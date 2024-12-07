@@ -339,7 +339,7 @@ TYPED_TEST(SHA256MultiBufTest, MultiBlockLongStrings)
 TYPED_TEST(SHA256MultiBufTest, StressRandom)
 {
     constexpr size_t N = TypeParam::lanes;
-    std::mt19937_64 rng(42);
+    std::mt19937_64 rng(42); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     std::uniform_int_distribution<size_t> len_dist(0, 1024);
 
     for (size_t iter = 0; iter < 200; ++iter)

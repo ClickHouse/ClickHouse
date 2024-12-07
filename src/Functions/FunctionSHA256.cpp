@@ -3,8 +3,9 @@
 /// Selects the implementation once at construction:
 /// - FIPS builds with FIPS enabled stay on OpenSSL EVP_sha256.
 /// - x86-64 with SHA-NI uses a direct pipelined SHA-NI kernel with in-register tail padding.
-/// - x86-64 with AVX-512 (without SHA-NI) uses a 16-lane multi-buffer kernel.
-/// - x86-64 with AVX2 (without SHA-NI or AVX-512) uses an 8-lane multi-buffer kernel.
+/// - x86-64 with AVX-512 (without SHA-NI) uses a 16-lane multi-buffer kernel for fixed-length inputs;
+///   variable `String` columns use OpenSSL to avoid multi-buffer regression on skewed lengths.
+/// - x86-64 `Default` target uses OpenSSL when available (OpenSSL already uses SHA-NI when present).
 /// - Other architectures fall back to OpenSSL EVP_sha256 (ARMv8 CE on AArch64), or a 2-lane
 ///   scalar multi-buffer kernel when OpenSSL is disabled.
 
@@ -753,7 +754,15 @@ public:
 #endif
 
 
-#if defined(__AVX2__)
+#if USE_SSL
+
+DECLARE_DEFAULT_CODE(
+
+using FunctionSHA256Impl = FunctionSHA256OpenSSLImpl;
+
+) // DECLARE_DEFAULT_CODE
+
+#elif defined(__AVX2__)
 
 DECLARE_DEFAULT_CODE(
 
@@ -765,14 +774,6 @@ public:
         return executeSHA256Batch<AVX2SHA256Ops>(arguments, input_rows_count);
     }
 };
-
-) // DECLARE_DEFAULT_CODE
-
-#elif USE_SSL
-
-DECLARE_DEFAULT_CODE(
-
-using FunctionSHA256Impl = FunctionSHA256OpenSSLImpl;
 
 ) // DECLARE_DEFAULT_CODE
 
@@ -967,10 +968,20 @@ struct AVX512SHA256Ops
 class FunctionSHA256Impl : public FunctionSHA256Base
 {
 public:
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+#if USE_SSL
+        /// Multi-buffer lanes are padded to the longest row; skewed `String` lengths lose to OpenSSL (see PR review).
+        if (checkAndGetColumn<ColumnString>(arguments[0].column.get()))
+            return openssl_impl.executeImpl(arguments, result_type, input_rows_count);
+#endif
         return executeSHA256Batch<AVX512SHA256Ops>(arguments, input_rows_count);
     }
+
+private:
+#if USE_SSL
+    TargetSpecific::Default::FunctionSHA256OpenSSLImpl openssl_impl;
+#endif
 };
 
 ) // DECLARE_X86_64_V4_SPECIFIC_CODE
