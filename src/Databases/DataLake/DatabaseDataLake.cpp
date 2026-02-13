@@ -47,6 +47,8 @@
 #include <Parsers/ASTDataType.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/SettingsChanges.h>
+#include <Storages/NamedCollectionsHelpers.h>
 
 namespace DB
 {
@@ -952,21 +954,43 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         if (database_engine_define->settings)
             database_settings.loadFromQuery(*database_engine_define, args.create_query.attach);
 
-        const auto & auth_header_str = database_settings[DatabaseDataLakeSetting::auth_header].value;
-        if (!auth_header_str.empty())
+        const ASTFunction * function_define = database_engine_define->engine;
+
+        ASTs engine_args;
+        if (function_define->arguments)
+            engine_args = function_define->arguments->children;
+
+        std::string url;
+        bool from_named_collection = false;
+
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, false))
         {
-            /// Validate `auth_header` against the forbidden HTTP header filter at creation time.
-            /// Only headers with a valid `name: value` format are accepted.
-            auto pos = auth_header_str.find(':');
-            if (pos != std::string::npos)
+            from_named_collection = true;
+            url = named_collection->getOrDefault<String>("url", "");
+
+            SettingsChanges collection_changes;
+            for (const auto & key : named_collection->getKeys())
             {
-                DB::HTTPHeaderEntries header_entries{{auth_header_str.substr(0, pos), auth_header_str.substr(pos + 1)}};
-                args.context->getGlobalContext()->getHTTPHeaderFilter().checkAndNormalizeHeaders(header_entries);
+                if (key == "url")
+                    continue;
+                collection_changes.emplace_back(key, named_collection->get<String>(key));
             }
-            else
-            {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid auth header format. Expected 'HeaderName: HeaderValue'");
-            }
+            /// Named collection values are applied first, then SETTINGS clause overrides them
+            /// (loadFromQuery was already called above).
+            /// To achieve the correct precedence we: apply collection, then re-apply SETTINGS.
+            auto settings_overrides = database_settings.allChanged();
+            database_settings.applyChanges(collection_changes);
+            database_settings.applyChanges(settings_overrides);
+
+            engine_args.clear();
+        }
+        else
+        {
+            for (auto & engine_arg : engine_args)
+                engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, args.context);
+
+            if (!engine_args.empty())
+                url = engine_args[0]->as<ASTLiteral>()->value.safeGet<String>();
         }
 
         auto catalog_type = database_settings[DB::DatabaseDataLakeSetting::catalog_type].value;
@@ -978,27 +1002,8 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         ///  mock glue catalog in tests only.
         bool requires_arguments = catalog_type != DatabaseDataLakeCatalogType::GLUE;
 
-        const ASTFunction * function_define = database_engine_define->engine;
-
-        ASTs engine_args;
-        if (requires_arguments && !function_define->arguments)
-        {
+        if (!from_named_collection && requires_arguments && engine_args.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", database_engine_name);
-        }
-
-        if (function_define->arguments)
-        {
-            engine_args = function_define->arguments->children;
-            if (requires_arguments && engine_args.empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", database_engine_name);
-        }
-
-        for (auto & engine_arg : engine_args)
-            engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, args.context);
-
-        std::string url;
-        if (!engine_args.empty())
-            url = engine_args[0]->as<ASTLiteral>()->value.safeGet<String>();
 
         auto engine_for_tables = database_engine_define->clone();
         ASTFunction * engine_func = engine_for_tables->as<ASTStorage &>().engine;
@@ -1006,6 +1011,12 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         {
             engine_func->arguments = make_intrusive<ASTExpressionList>();
         }
+
+        /// When using a named collection, the cloned engine AST still contains
+        /// the named collection reference in its arguments. Clear them so that
+        /// per-table engine gets only the table endpoint filled by tryGetTableImpl.
+        if (from_named_collection)
+            engine_func->arguments->children.clear();
 
         switch (catalog_type)
         {
