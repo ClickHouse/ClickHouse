@@ -21,6 +21,7 @@ from datetime import date
 import uuid
 
 from helpers.test_tools import TSV
+from helpers.unity_catalog import start_unity_catalog
 
 UC_LOG = "/var/lib/clickhouse/user_files/unitycatalog/uc.log"
 
