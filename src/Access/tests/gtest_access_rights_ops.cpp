@@ -1563,3 +1563,39 @@ TEST(AccessRightsElementsSerialization, PreciseAvoidsBackwardCompatibleWidening)
     ASSERT_EQ(deny_all.toStringPrecise(), "USAGE ON *.*");
     ASSERT_NE(deny_all.toStringPrecise(), read_file.toStringPrecise());
 }
+
+/// Verify that AccessFlags::operator< correctly orders flags whose set bits lie in
+/// the second or later 8-byte chunk of the internal bitset (bits >= 64). This checks
+/// correctness on big-endian hosts.
+/// DROP_DATABASE is the first AccessType with a bit position >= 64 (bit 64).
+/// DROP_TABLE has bit 65.  Two AccessFlags that share zero in their low 64 bits but
+/// differ in bit 64 or 65 exercise the second chunk of the loop.
+TEST(AccessFlags, LessOperatorHighBits)
+{
+    const AccessFlags drop_db  = AccessType::DROP_DATABASE;
+    const AccessFlags drop_tbl = AccessType::DROP_TABLE;
+    const AccessFlags none;
+
+    /// Basic sanity: none < drop_db < drop_tbl (lexicographic in LE word order)
+    ASSERT_TRUE(none     < drop_db);
+    ASSERT_TRUE(none     < drop_tbl);
+    ASSERT_TRUE(drop_db  < drop_tbl);
+
+    ASSERT_FALSE(drop_db  < none);
+    ASSERT_FALSE(drop_tbl < none);
+    ASSERT_FALSE(drop_tbl < drop_db);
+
+    /// Strict weak ordering: neither a < a
+    ASSERT_FALSE(drop_db  < drop_db);
+    ASSERT_FALSE(drop_tbl < drop_tbl);
+
+    /// Mix of low-bit and high-bit flags: low bit in chunk 0, high bit in chunk 1
+    const AccessFlags select_flag = AccessType::SELECT;
+    const AccessFlags select_and_drop_db = select_flag | drop_db;
+    const AccessFlags select_and_drop_tbl = select_flag | drop_tbl;
+
+    /// select_and_drop_db and select_and_drop_tbl share chunk 0 (SELECT bit),
+    /// so the tie is broken in chunk 1 by the DROP_DATABASE vs DROP_TABLE bit.
+    ASSERT_TRUE(select_and_drop_db < select_and_drop_tbl);
+    ASSERT_FALSE(select_and_drop_tbl < select_and_drop_db);
+}
