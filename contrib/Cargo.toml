@@ -11,6 +11,7 @@
 members = [
     "rust-contrib-workspace",
     "prql-cmake",
+    "daachorse-cmake",
     "polyglot-cmake",
     "vortex-cmake",
     "pcodec-cmake",

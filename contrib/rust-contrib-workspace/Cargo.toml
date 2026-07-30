@@ -11,6 +11,7 @@ crate-type = ["staticlib"]
 
 [features]
 prql = ["dep:_ch_rust_prql"]
+aho_corasick = ["dep:_ch_rust_aho_corasick"]
 polyglot = ["dep:_ch_rust_polyglot"]
 vortex = ["dep:_ch_rust_vortex"]
 pco = ["dep:_ch_rust_pco"]
@@ -21,6 +22,7 @@ dwarf = ["dep:_ch_rust_dwarf"]
 
 [dependencies]
 _ch_rust_prql = { path = "../prql-cmake", optional = true }
+_ch_rust_aho_corasick = { path = "../daachorse-cmake", optional = true }
 _ch_rust_polyglot = { path = "../polyglot-cmake", optional = true }
 _ch_rust_vortex = { path = "../vortex-cmake", optional = true }
 _ch_rust_pco = { path = "../pcodec-cmake", optional = true }
