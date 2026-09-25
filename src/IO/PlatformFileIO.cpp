@@ -376,6 +376,41 @@ int platformStat(const std::string & path, struct stat & out)
     return ::wstat(pathFromString(path).c_str(), &out);
 }
 
+int platformSetFileMode(int fd, mode_t mode)
+{
+    auto * handle = toHandle(fd);
+    if (handle == INVALID_HANDLE_VALUE)
+        return -1;
+
+    FILE_BASIC_INFO info{};
+    if (!GetFileInformationByHandleEx(
+            handle, FileBasicInfo, &info, sizeof(info)))
+    {
+        errno = EIO;
+        return -1;
+    }
+
+    if (mode & (S_IWUSR | S_IWGRP | S_IWOTH))
+    {
+        info.FileAttributes &= ~FILE_ATTRIBUTE_READONLY;
+        if (info.FileAttributes == 0)
+            info.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+    }
+    else
+    {
+        info.FileAttributes &= ~FILE_ATTRIBUTE_NORMAL;
+        info.FileAttributes |= FILE_ATTRIBUTE_READONLY;
+    }
+
+    if (!SetFileInformationByHandle(
+            handle, FileBasicInfo, &info, sizeof(info)))
+    {
+        errno = EACCES;
+        return -1;
+    }
+    return 0;
+}
+
 int platformUnlink(const std::string & path)
 {
     return ::_wunlink(pathFromString(path).c_str());
@@ -617,6 +652,11 @@ int platformOpenFile(const std::string & path, int flags, int mode)
 int platformStat(const std::string & path, struct stat & out)
 {
     return ::stat(path.c_str(), &out);
+}
+
+int platformSetFileMode(int fd, mode_t mode)
+{
+    return ::fchmod(fd, mode);
 }
 
 int platformUnlink(const std::string & path)
