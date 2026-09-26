@@ -4,7 +4,8 @@
 
 # An `ALTER` that commits while `OPTIMIZE ... FINAL` waits for an already running merge must be respected by
 # the merge `OPTIMIZE` runs after the wait: a column renamed during the wait keeps its values, and so does a
-# column added during the wait.
+# column added during the wait. `OPTIMIZE ... DEDUPLICATE` resolved its columns before the wait, so it does
+# not merge after a wait during which the columns changed, and still merges after a wait without an `ALTER`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -17,9 +18,11 @@ function on_exit()
 trap on_exit EXIT
 
 # The first `OPTIMIZE` pauses in its merge with all parts of the table merging, the second one waits for it.
+# The optional second argument is appended to the second `OPTIMIZE`.
 function start_optimize_waiting_for_a_merge()
 {
     local table=$1
+    local victim_clause=${2:-}
     waiting_query_id="${CLICKHOUSE_DATABASE}_${table}_waiting_$(random_str 10)"
 
     $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT merge_task_projection_stage_pause"
@@ -27,7 +30,7 @@ function start_optimize_waiting_for_a_merge()
     $CLICKHOUSE_CLIENT --query "OPTIMIZE TABLE $table FINAL" &
     $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT merge_task_projection_stage_pause PAUSE"
 
-    $CLICKHOUSE_CLIENT --query_id "$waiting_query_id" --query "OPTIMIZE TABLE $table FINAL" &
+    $CLICKHOUSE_CLIENT --query_id "$waiting_query_id" --query "OPTIMIZE TABLE $table FINAL $victim_clause" &
 
     local waiting=0
     for _ in {1..600}; do
@@ -42,7 +45,7 @@ function start_optimize_waiting_for_a_merge()
     echo "optimize waits: $waiting"
 }
 
-# The waiting `OPTIMIZE` merged after the wait, so the values checked below went through that merge.
+# Whether the waiting `OPTIMIZE` merged after the wait.
 function check_waiting_optimize_merged()
 {
     local merged
@@ -94,3 +97,36 @@ wait
 check_waiting_optimize_merged
 
 $CLICKHOUSE_CLIENT --query "SELECT id, d, x FROM t_add ORDER BY id"
+
+# `DEDUPLICATE BY *` does not merge after a wait during which a column was added.
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE t_dedup_add_column (id UInt64, d String, PROJECTION p (SELECT id, count() GROUP BY id))
+    ENGINE = MergeTree ORDER BY id SETTINGS deduplicate_merge_projection_mode = 'rebuild'"
+$CLICKHOUSE_CLIENT --query "SYSTEM STOP MERGES t_dedup_add_column"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_add_column SETTINGS async_insert = 0 VALUES (1, 'a')"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_add_column SETTINGS async_insert = 0 VALUES (2, 'b')"
+
+start_optimize_waiting_for_a_merge t_dedup_add_column "DEDUPLICATE BY *"
+$CLICKHOUSE_CLIENT --query "ALTER TABLE t_dedup_add_column ADD COLUMN x UInt64"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_add_column SETTINGS async_insert = 0 VALUES (1, 'a', 42)"
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT merge_task_projection_stage_pause"
+wait
+check_waiting_optimize_merged
+
+$CLICKHOUSE_CLIENT --query "SELECT id, d, x FROM t_dedup_add_column ORDER BY id, x"
+
+# Without an `ALTER` during the wait, `DEDUPLICATE BY *` merges and deduplicates after it.
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE t_dedup_no_alter (id UInt64, d String, PROJECTION p (SELECT id, count() GROUP BY id))
+    ENGINE = MergeTree ORDER BY id SETTINGS deduplicate_merge_projection_mode = 'rebuild'"
+$CLICKHOUSE_CLIENT --query "SYSTEM STOP MERGES t_dedup_no_alter"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_no_alter SETTINGS async_insert = 0 VALUES (1, 'a')"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_no_alter SETTINGS async_insert = 0 VALUES (2, 'b')"
+
+start_optimize_waiting_for_a_merge t_dedup_no_alter "DEDUPLICATE BY *"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_no_alter SETTINGS async_insert = 0 VALUES (1, 'a')"
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT merge_task_projection_stage_pause"
+wait
+check_waiting_optimize_merged
+
+$CLICKHOUSE_CLIENT --query "SELECT id, d FROM t_dedup_no_alter ORDER BY id"

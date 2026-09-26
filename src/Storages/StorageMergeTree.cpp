@@ -2045,6 +2045,7 @@ bool StorageMergeTree::merge(
 {
     auto table_lock_holder = lockForShare(RWLockImpl::NO_QUERY, (*getSettings())[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
     StorageMetadataPtr metadata_snapshot;  // assigned under the lock below; used later when constructing the merge task
+    StorageMetadataPtr metadata_snapshot_before_selection;
 
     auto merge_select_result = [&]()
     {
@@ -2059,6 +2060,7 @@ bool StorageMergeTree::merge(
         /// Bind the handle to a named lvalue first: converting an rvalue StorageMetadataHandle to StorageMetadataPtr is deleted.
         auto metadata_snapshot_handle = getInMemoryMetadataPtr(getContext(), false);
         metadata_snapshot = metadata_snapshot_handle;
+        metadata_snapshot_before_selection = metadata_snapshot;
 
         return selectPartsToMerge(
             metadata_snapshot,
@@ -2073,6 +2075,17 @@ bool StorageMergeTree::merge(
 
     if (merge_select_result.has_value())
     {
+        /// `OPTIMIZE ... DEDUPLICATE` resolved its columns and checked the projections against the structure from before the wait.
+        if (deduplicate && metadata_snapshot != metadata_snapshot_before_selection
+            && (metadata_snapshot->getColumns() != metadata_snapshot_before_selection->getColumns()
+                || metadata_snapshot->getProjections() != metadata_snapshot_before_selection->getProjections()))
+        {
+            merge_select_result.value()->finalize();
+            out_disable_reason = PreformattedMessage::create(
+                "The table columns or projections changed while waiting for already running merges before running OPTIMIZE with DEDUPLICATE");
+            return false;
+        }
+
         /// Copying a vector of columns `deduplicate by columns.
         IExecutableTask::TaskResultCallback f = [](bool) {};
         auto task = std::make_shared<MergePlainMergeTreeTask>(
