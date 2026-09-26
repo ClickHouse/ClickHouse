@@ -197,12 +197,14 @@ private:
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
       * Returns true if merge is finished successfully.
+      * `deduplicate_metadata_snapshot` is the structure `deduplicate_by_columns` were resolved and the projections checked against.
       */
     bool merge(
             bool aggressive,
             const String & partition_id,
             bool final, bool deduplicate,
             const Names & deduplicate_by_columns,
+            const StorageMetadataPtr & deduplicate_metadata_snapshot,
             bool cleanup,
             const MergeTreeTransactionPtr & txn,
             PreformattedMessage & out_disable_reason,

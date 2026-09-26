@@ -4,8 +4,9 @@
 
 # An `ALTER` that commits while `OPTIMIZE ... FINAL` waits for an already running merge must be respected by
 # the merge `OPTIMIZE` runs after the wait: a column renamed during the wait keeps its values, and so does a
-# column added during the wait. `OPTIMIZE ... DEDUPLICATE` resolved its columns before the wait, so it does
-# not merge after a wait during which the columns changed, and still merges after a wait without an `ALTER`.
+# column added during the wait. `OPTIMIZE ... DEDUPLICATE` resolved its columns and checked the projections
+# when it started, so it does not merge after the columns or projections changed, during its wait or while
+# it merged another partition, and still merges when nothing changed.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -17,20 +18,21 @@ function on_exit()
 }
 trap on_exit EXIT
 
-# The first `OPTIMIZE` pauses in its merge with all parts of the table merging, the second one waits for it.
-# The optional second argument is appended to the second `OPTIMIZE`.
+# The first `OPTIMIZE` pauses in its merge, the second one waits for it. The optional second and third
+# arguments replace `FINAL` in the second and in the first `OPTIMIZE`.
 function start_optimize_waiting_for_a_merge()
 {
     local table=$1
-    local victim_clause=${2:-}
+    local victim_arguments=${2:-FINAL}
+    local holder_arguments=${3:-FINAL}
     waiting_query_id="${CLICKHOUSE_DATABASE}_${table}_waiting_$(random_str 10)"
 
     $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT merge_task_projection_stage_pause"
     $CLICKHOUSE_CLIENT --query "SYSTEM START MERGES $table"
-    $CLICKHOUSE_CLIENT --query "OPTIMIZE TABLE $table FINAL" &
+    $CLICKHOUSE_CLIENT --query "OPTIMIZE TABLE $table $holder_arguments" &
     $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT merge_task_projection_stage_pause PAUSE"
 
-    $CLICKHOUSE_CLIENT --query_id "$waiting_query_id" --query "OPTIMIZE TABLE $table FINAL $victim_clause" &
+    $CLICKHOUSE_CLIENT --query_id "$waiting_query_id" --query "OPTIMIZE TABLE $table $victim_arguments" &
 
     local waiting=0
     for _ in {1..600}; do
@@ -106,7 +108,7 @@ $CLICKHOUSE_CLIENT --query "SYSTEM STOP MERGES t_dedup_add_column"
 $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_add_column SETTINGS async_insert = 0 VALUES (1, 'a')"
 $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_add_column SETTINGS async_insert = 0 VALUES (2, 'b')"
 
-start_optimize_waiting_for_a_merge t_dedup_add_column "DEDUPLICATE BY *"
+start_optimize_waiting_for_a_merge t_dedup_add_column "FINAL DEDUPLICATE BY *"
 $CLICKHOUSE_CLIENT --query "ALTER TABLE t_dedup_add_column ADD COLUMN x UInt64"
 $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_add_column SETTINGS async_insert = 0 VALUES (1, 'a', 42)"
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT merge_task_projection_stage_pause"
@@ -123,10 +125,51 @@ $CLICKHOUSE_CLIENT --query "SYSTEM STOP MERGES t_dedup_no_alter"
 $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_no_alter SETTINGS async_insert = 0 VALUES (1, 'a')"
 $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_no_alter SETTINGS async_insert = 0 VALUES (2, 'b')"
 
-start_optimize_waiting_for_a_merge t_dedup_no_alter "DEDUPLICATE BY *"
+start_optimize_waiting_for_a_merge t_dedup_no_alter "FINAL DEDUPLICATE BY *"
 $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_no_alter SETTINGS async_insert = 0 VALUES (1, 'a')"
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT merge_task_projection_stage_pause"
 wait
 check_waiting_optimize_merged
 
 $CLICKHOUSE_CLIENT --query "SELECT id, d FROM t_dedup_no_alter ORDER BY id"
+
+# `DEDUPLICATE` does not merge after a wait during which a projection was added.
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE t_dedup_add_projection (p UInt8, id UInt64, PROJECTION by_id (SELECT id, count() GROUP BY id))
+    ENGINE = MergeTree PARTITION BY p ORDER BY id SETTINGS deduplicate_merge_projection_mode = 'rebuild'"
+$CLICKHOUSE_CLIENT --query "SYSTEM STOP MERGES t_dedup_add_projection"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_add_projection SETTINGS async_insert = 0 VALUES (0, 1)"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_add_projection SETTINGS async_insert = 0 VALUES (0, 2)"
+
+start_optimize_waiting_for_a_merge t_dedup_add_projection "PARTITION 1 FINAL DEDUPLICATE" "PARTITION 0 FINAL"
+$CLICKHOUSE_CLIENT --query "ALTER TABLE t_dedup_add_projection ADD PROJECTION by_p_id (SELECT p, id, count() GROUP BY p, id)"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_add_projection SETTINGS async_insert = 0 VALUES (1, 1)"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_add_projection SETTINGS async_insert = 0 VALUES (1, 1)"
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT merge_task_projection_stage_pause"
+wait
+check_waiting_optimize_merged
+
+$CLICKHOUSE_CLIENT --query "SELECT id, count() FROM t_dedup_add_projection WHERE p = 1 GROUP BY id"
+
+# `DEDUPLICATE BY *` does not merge the next partition after a column was added while it merged one.
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE t_dedup_partitions (p UInt8, id UInt64, d String, PROJECTION by_id (SELECT id, count() GROUP BY id))
+    ENGINE = MergeTree PARTITION BY p ORDER BY id SETTINGS deduplicate_merge_projection_mode = 'rebuild'"
+$CLICKHOUSE_CLIENT --query "SYSTEM STOP MERGES t_dedup_partitions"
+for partition in 0 1; do
+    $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_partitions SETTINGS async_insert = 0 VALUES ($partition, 1, 'a')"
+    $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_partitions SETTINGS async_insert = 0 VALUES ($partition, 2, 'b')"
+done
+
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT merge_task_projection_stage_pause"
+$CLICKHOUSE_CLIENT --query "SYSTEM START MERGES t_dedup_partitions"
+$CLICKHOUSE_CLIENT --query "OPTIMIZE TABLE t_dedup_partitions FINAL DEDUPLICATE BY *" &
+$CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT merge_task_projection_stage_pause PAUSE"
+$CLICKHOUSE_CLIENT --query "ALTER TABLE t_dedup_partitions ADD COLUMN x UInt64"
+for partition in 0 1; do
+    $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_partitions SETTINGS async_insert = 0 VALUES ($partition, 1, 'a', 42)"
+done
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT merge_task_projection_stage_pause"
+wait
+
+$CLICKHOUSE_CLIENT --query "SELECT p, id, d, x FROM t_dedup_partitions ORDER BY p, id, x"
