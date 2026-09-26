@@ -6,7 +6,8 @@
 # the merge `OPTIMIZE` runs after the wait: a column renamed during the wait keeps its values, and so does a
 # column added during the wait. `OPTIMIZE ... DEDUPLICATE` resolved its columns and checked the projections
 # when it started, so it does not merge after the columns or projections changed: before the table read its
-# structure, during its wait or while it merged another partition. It still merges when nothing changed.
+# structure (also through an `Alias` table), during its wait or while it merged another partition. It still
+# merges when nothing changed.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -15,7 +16,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 function on_exit()
 {
     $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT merge_task_projection_stage_pause"
-    $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT mt_optimize_pause_before_metadata_read"
+    $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT optimize_query_pause_before_storage_call"
 }
 trap on_exit EXIT
 
@@ -183,15 +184,36 @@ $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_before_read SETTINGS async_inser
 $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_before_read SETTINGS async_insert = 0 VALUES (2, 'b')"
 
 waiting_query_id="${CLICKHOUSE_DATABASE}_t_dedup_before_read_waiting_$(random_str 10)"
-$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT mt_optimize_pause_before_metadata_read"
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT optimize_query_pause_before_storage_call"
 $CLICKHOUSE_CLIENT --query "SYSTEM START MERGES t_dedup_before_read"
 $CLICKHOUSE_CLIENT --query_id "$waiting_query_id" --query "
     OPTIMIZE TABLE t_dedup_before_read FINAL DEDUPLICATE BY * SETTINGS enable_shared_storage_snapshot_in_query = 0" &
-$CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT mt_optimize_pause_before_metadata_read PAUSE"
+$CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT optimize_query_pause_before_storage_call PAUSE"
 $CLICKHOUSE_CLIENT --query "ALTER TABLE t_dedup_before_read ADD COLUMN x UInt64"
 $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_before_read SETTINGS async_insert = 0 VALUES (1, 'a', 42)"
-$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT mt_optimize_pause_before_metadata_read"
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT optimize_query_pause_before_storage_call"
 wait
 check_waiting_optimize_merged
 
 $CLICKHOUSE_CLIENT --query "SELECT id, d, x FROM t_dedup_before_read ORDER BY id, x"
+
+# The same through an `Alias` table.
+$CLICKHOUSE_CLIENT --query "CREATE TABLE t_dedup_alias_target (id UInt64, d String) ENGINE = MergeTree ORDER BY id"
+$CLICKHOUSE_CLIENT --query "CREATE TABLE t_dedup_alias ENGINE = Alias('t_dedup_alias_target')"
+$CLICKHOUSE_CLIENT --query "SYSTEM STOP MERGES t_dedup_alias_target"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_alias_target SETTINGS async_insert = 0 VALUES (1, 'a')"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_alias_target SETTINGS async_insert = 0 VALUES (2, 'b')"
+
+waiting_query_id="${CLICKHOUSE_DATABASE}_t_dedup_alias_waiting_$(random_str 10)"
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT optimize_query_pause_before_storage_call"
+$CLICKHOUSE_CLIENT --query "SYSTEM START MERGES t_dedup_alias_target"
+$CLICKHOUSE_CLIENT --query_id "$waiting_query_id" --query "
+    OPTIMIZE TABLE t_dedup_alias FINAL DEDUPLICATE BY * SETTINGS enable_shared_storage_snapshot_in_query = 0" &
+$CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT optimize_query_pause_before_storage_call PAUSE"
+$CLICKHOUSE_CLIENT --query "ALTER TABLE t_dedup_alias_target ADD COLUMN x UInt64"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_alias_target SETTINGS async_insert = 0 VALUES (1, 'a', 42)"
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT optimize_query_pause_before_storage_call"
+wait
+check_waiting_optimize_merged
+
+$CLICKHOUSE_CLIENT --query "SELECT id, d, x FROM t_dedup_alias_target ORDER BY id, x"

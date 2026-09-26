@@ -10,6 +10,7 @@
 #include <Interpreters/InterpreterOptimizeQuery.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Common/typeid_cast.h>
+#include <Common/FailPoint.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
@@ -30,6 +31,11 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int THERE_IS_NO_COLUMN;
     extern const int NOT_IMPLEMENTED;
+}
+
+namespace FailPoints
+{
+    extern const char optimize_query_pause_before_storage_call[];
 }
 
 
@@ -136,6 +142,7 @@ BlockIO InterpreterOptimizeQuery::execute()
         return {};
     }
 
+    FailPointInjection::pauseFailPoint(FailPoints::optimize_query_pause_before_storage_call);
     table->optimize(query_ptr, metadata_snapshot, ast.partition, ast.final, ast.deduplicate, column_names, ast.cleanup, getContext());
     return {};
 }

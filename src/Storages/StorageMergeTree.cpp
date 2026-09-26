@@ -99,7 +99,6 @@ namespace FailPoints
     extern const char mt_alter_throw_after_mutation_registered[];
     extern const char mt_throw_after_mutation_commit[];
     extern const char mt_pause_before_register_mutation[];
-    extern const char mt_optimize_pause_before_metadata_read[];
     extern const char mt_alter_throw_in_durable_rollback[];
 }
 
@@ -2768,7 +2767,6 @@ bool StorageMergeTree::optimize(
     ContextPtr local_context)
 {
     assertNotReadonly();
-    FailPointInjection::pauseFailPoint(FailPoints::mt_optimize_pause_before_metadata_read);
 
     auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
 

@@ -361,7 +361,7 @@ void StorageAlias::truncate(
 
 bool StorageAlias::optimize(
     const ASTPtr & query,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & metadata_snapshot,
     const ASTPtr & partition,
     bool final,
     bool deduplicate,
@@ -370,8 +370,8 @@ bool StorageAlias::optimize(
     ContextPtr local_context)
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::OPTIMIZE});
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
-    return target_storage->optimize(query, target_metadata, partition, final, deduplicate,
+    /// `metadata_snapshot` is the target's metadata (see `getInMemoryMetadataPtr`) that `deduplicate_by_columns` were resolved against.
+    return target_storage->optimize(query, metadata_snapshot, partition, final, deduplicate,
                                     deduplicate_by_columns, cleanup, local_context);
 }
 

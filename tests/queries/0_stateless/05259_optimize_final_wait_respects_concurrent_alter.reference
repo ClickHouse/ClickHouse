@@ -33,3 +33,7 @@ optimize merges after the wait: 0
 1	a	0
 1	a	42
 2	b	0
+optimize merges after the wait: 0
+1	a	0
+1	a	42
+2	b	0
