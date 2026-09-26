@@ -99,6 +99,7 @@ namespace FailPoints
     extern const char mt_alter_throw_after_mutation_registered[];
     extern const char mt_throw_after_mutation_commit[];
     extern const char mt_pause_before_register_mutation[];
+    extern const char mt_optimize_pause_before_metadata_read[];
     extern const char mt_alter_throw_in_durable_rollback[];
 }
 
@@ -1819,6 +1820,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
     bool aggressive,
     const String & partition_id,
     bool final,
+    const StorageMetadataPtr & deduplicate_metadata_snapshot,
     TableLockHolder & /* table_lock_holder */,
     std::unique_lock<std::mutex> & lock,
     const MergeTreeTransactionPtr & txn,
@@ -2026,10 +2028,22 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
         }
     };
 
-    if (partition_id.empty())
-        return select_without_hint().and_then(construct_merge_select_entry);
-    else
-        return select_in_partition().and_then(construct_merge_select_entry);
+    /// `OPTIMIZE ... DEDUPLICATE` resolved its columns and checked the projections against `deduplicate_metadata_snapshot`.
+    const auto check_structure_for_deduplicate = [&](FutureMergedMutatedPartPtr future_part) -> std::expected<FutureMergedMutatedPartPtr, SelectMergeFailure>
+    {
+        if (deduplicate_metadata_snapshot && metadata_snapshot != deduplicate_metadata_snapshot
+            && (metadata_snapshot->getColumns() != deduplicate_metadata_snapshot->getColumns()
+                || metadata_snapshot->getProjections() != deduplicate_metadata_snapshot->getProjections()))
+            return std::unexpected(SelectMergeFailure{
+                .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
+                .explanation = PreformattedMessage::create("The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running"),
+            });
+
+        return future_part;
+    };
+
+    auto selected = partition_id.empty() ? select_without_hint() : select_in_partition();
+    return selected.and_then(check_structure_for_deduplicate).and_then(construct_merge_select_entry);
 }
 
 bool StorageMergeTree::merge(
@@ -2066,6 +2080,7 @@ bool StorageMergeTree::merge(
             aggressive,
             partition_id,
             final,
+            deduplicate ? deduplicate_metadata_snapshot : StorageMetadataPtr{},
             table_lock_holder,
             lock,
             txn,
@@ -2074,20 +2089,6 @@ bool StorageMergeTree::merge(
 
     if (merge_select_result.has_value())
     {
-        /// `OPTIMIZE ... DEDUPLICATE` resolved its columns and checked the projections against `deduplicate_metadata_snapshot`.
-        if (deduplicate && metadata_snapshot != deduplicate_metadata_snapshot
-            && (metadata_snapshot->getColumns() != deduplicate_metadata_snapshot->getColumns()
-                || metadata_snapshot->getProjections() != deduplicate_metadata_snapshot->getProjections()))
-        {
-            /// No merge list entry will be created for this merge, and it is the one that gives the TTL slot back.
-            if (isTTLMergeType(merge_select_result.value()->future_part->merge_type))
-                getContext()->getMergeList().cancelMergeWithTTL();
-            merge_select_result.value()->finalize();
-            out_disable_reason = PreformattedMessage::create(
-                "The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running");
-            return false;
-        }
-
         /// Copying a vector of columns `deduplicate by columns.
         IExecutableTask::TaskResultCallback f = [](bool) {};
         auto task = std::make_shared<MergePlainMergeTreeTask>(
@@ -2399,7 +2400,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
             return false;
 
         {
-            if (auto merge_select_result = selectPartsToMerge(metadata_snapshot, false, {}, false, shared_lock, lock, txn))
+            if (auto merge_select_result = selectPartsToMerge(metadata_snapshot, false, {}, false, /*deduplicate_metadata_snapshot=*/ nullptr, shared_lock, lock, txn))
                 merge_entry = std::move(merge_select_result.value());
             else
                 LOG_TRACE(LogFrequencyLimiter(log.load(), 300), "Didn't start merge: {}", merge_select_result.error().explanation.text);
@@ -2758,7 +2759,7 @@ size_t StorageMergeTree::clearOldPartsFromFilesystem(bool force, bool with_pause
 
 bool StorageMergeTree::optimize(
     const ASTPtr & /*query*/,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & query_metadata_snapshot,
     const ASTPtr & partition,
     bool final,
     bool deduplicate,
@@ -2767,6 +2768,7 @@ bool StorageMergeTree::optimize(
     ContextPtr local_context)
 {
     assertNotReadonly();
+    FailPointInjection::pauseFailPoint(FailPoints::mt_optimize_pause_before_metadata_read);
 
     auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
 
@@ -2794,6 +2796,21 @@ bool StorageMergeTree::optimize(
             LOG_DEBUG(log, "DEDUPLICATE BY all columns");
         else
             LOG_DEBUG(log, "DEDUPLICATE BY ('{}')", fmt::join(deduplicate_by_columns, "', '"));
+    }
+
+    /// For a direct `OPTIMIZE`, `deduplicate_by_columns` were resolved against `query_metadata_snapshot`, which differs
+    /// from `metadata_snapshot` if an `ALTER` committed between the two reads, as it can without `enable_shared_storage_snapshot_in_query`.
+    if (deduplicate && !deduplicate_by_columns.empty() && query_metadata_snapshot
+        && query_metadata_snapshot->getColumns().getNamesOfPhysical() != metadata_snapshot->getColumns().getNamesOfPhysical())
+    {
+        constexpr auto message = "Cannot OPTIMIZE table: {}";
+        constexpr auto reason = "The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running";
+        LOG_INFO(log, message, reason);
+
+        if (local_context->getSettingsRef()[Setting::optimize_throw_if_noop])
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_OPTIMIZE, message, reason);
+
+        return false;
     }
 
     auto txn = local_context->getCurrentTransaction();

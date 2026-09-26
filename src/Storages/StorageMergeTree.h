@@ -261,11 +261,13 @@ private:
     friend struct PlainCommittingBlockHolder;
 
     /// `metadata_snapshot` is re-read when the selection waits for running merges (`OPTIMIZE ... FINAL`).
+    /// If `deduplicate_metadata_snapshot` is set, no merge is selected when the columns or projections of `metadata_snapshot` differ from it.
     std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> selectPartsToMerge(
         StorageMetadataPtr & metadata_snapshot,
         bool aggressive,
         const String & partition_id,
         bool final,
+        const StorageMetadataPtr & deduplicate_metadata_snapshot,
         TableLockHolder & table_lock_holder,
         std::unique_lock<std::mutex> & lock,
         const MergeTreeTransactionPtr & txn,
