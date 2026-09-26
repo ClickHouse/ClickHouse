@@ -258,8 +258,9 @@ private:
     friend class MergeTreeMergePredicate;
     friend struct PlainCommittingBlockHolder;
 
+    /// `metadata_snapshot` is re-read when the selection waits for running merges (`OPTIMIZE ... FINAL`).
     std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> selectPartsToMerge(
-        const StorageMetadataPtr & metadata_snapshot,
+        StorageMetadataPtr & metadata_snapshot,
         bool aggressive,
         const String & partition_id,
         bool final,

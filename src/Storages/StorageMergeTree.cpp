@@ -1815,7 +1815,7 @@ void StorageMergeTree::loadMutations()
 }
 
 std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree::selectPartsToMerge(
-    const StorageMetadataPtr & metadata_snapshot,
+    StorageMetadataPtr & metadata_snapshot,
     bool aggressive,
     const String & partition_id,
     bool final,
@@ -1987,6 +1987,12 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                             .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
                             .explanation = PreformattedMessage::create("Timeout ({} ms) while waiting for already running merges before running OPTIMIZE with FINAL.", timeout_ms),
                         });
+
+                    /// The wait released `lock`: select again from the metadata, mutations and parts as they are now.
+                    auto metadata_snapshot_handle = getInMemoryMetadataPtr(getContext(), false);
+                    metadata_snapshot = metadata_snapshot_handle;
+                    merge_predicate = std::make_shared<MergeTreeMergePredicate>(*this, txn, lock);
+                    parts_collector = std::make_shared<MergeTreePartsCollector>(*this, txn, merge_predicate);
 
                     continue;
                 }
