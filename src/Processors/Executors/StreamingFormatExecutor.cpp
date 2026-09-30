@@ -1,5 +1,7 @@
 #include <Columns/IColumn.h>
+#include <Core/Block.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
+#include <Processors/Formats/IRowInputFormat.h>
 
 #include <base/scope_guard.h>
 #include <Common/FailPoint.h>
@@ -53,6 +55,13 @@ void StreamingFormatExecutor::createFormat()
     connect(new_format->getPort(), *port);
     adding_defaults_transform = std::move(new_adding_defaults_transform);
     format = std::move(new_format);
+
+    /// Without a defaults transform the rows need no per-chunk processing, so a row format can
+    /// append straight into `result_columns`, which `insertChunk` fills by position.
+    row_input_format = nullptr;
+    if (!adding_defaults_transform && blocksHaveEqualStructure(header, format->getPort().getHeader()))
+        if (auto * row_format = dynamic_cast<IRowInputFormat *>(format.get()); row_format && row_format->supportsReadInto())
+            row_input_format = row_format;
 }
 
 void StreamingFormatExecutor::resetParser()
@@ -114,6 +123,7 @@ size_t StreamingFormatExecutor::execute(ReadBuffer & buffer, size_t num_bytes)
         format->resetReadBuffer();
         if (!format->supportsResetParser())
         {
+            row_input_format = nullptr;
             port.reset();
             adding_defaults_transform.reset();
             format.reset();
@@ -130,6 +140,25 @@ size_t StreamingFormatExecutor::execute(size_t num_bytes)
     try
     {
         size_t new_rows = 0;
+
+        if (row_input_format)
+        {
+            while (true)
+            {
+                FailPointInjection::pauseFailPoint(FailPoints::async_insert_flush_pause_in_executor);
+
+                if (is_cancelled && is_cancelled())
+                    throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Format streaming was cancelled");
+
+                size_t rows = row_input_format->readInto(result_columns);
+                if (!rows)
+                    break;
+                new_rows += rows;
+            }
+            resetParser();
+            return new_rows;
+        }
+
         port->setNeeded();
         while (true)
         {
