@@ -60,7 +60,7 @@ void StreamingFormatExecutor::createFormat()
     /// append straight into `result_columns`, which `insertChunk` fills by position.
     row_input_format = nullptr;
     if (!adding_defaults_transform && blocksHaveEqualStructure(header, format->getPort().getHeader()))
-        if (auto * row_format = dynamic_cast<IRowInputFormat *>(format.get()); row_format && row_format->supportsReadInto())
+        if (auto * row_format = dynamic_cast<IRowInputFormat *>(format.get()); row_format && row_format->canReadInto())
             row_input_format = row_format;
 }
 
