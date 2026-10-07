@@ -4,9 +4,13 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/Serializations/SerializationJSON.h>
 #include <DataTypes/Serializations/SerializationObjectTypedPath.h>
 #include <DataTypes/Serializations/SerializationObjectTypedSharedDataPath.h>
@@ -72,6 +76,42 @@ String DataTypeObject::getCombinedSubcolumnName(const String & key)
     return String(1, COMBINED_SUBCOLUMN_PREFIX) + backQuote(key);
 }
 
+/// `DEFAULT PATH TYPE` cannot be or contain `Nothing`, `Dynamic`, `Variant` or `Object`.
+static bool containsDisallowedDefaultPathType(const IDataType & type)
+{
+    if (type.hasDynamicStructure())
+        return true;
+    auto type_id = type.getTypeId();
+    if (type_id == TypeIndex::Nothing || type_id == TypeIndex::Variant || type_id == TypeIndex::Dynamic || type_id == TypeIndex::Object)
+        return true;
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+        return containsDisallowedDefaultPathType(*nullable->getNestedType());
+    if (const auto * lc = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return containsDisallowedDefaultPathType(*lc->getDictionaryType());
+    if (const auto * arr = typeid_cast<const DataTypeArray *>(&type))
+        return containsDisallowedDefaultPathType(*arr->getNestedType());
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return containsDisallowedDefaultPathType(*map->getKeyType()) || containsDisallowedDefaultPathType(*map->getValueType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        for (const auto & elem : tuple->getElements())
+            if (containsDisallowedDefaultPathType(*elem))
+                return true;
+    }
+    return false;
+}
+
+static void checkDefaultPathType(const DataTypePtr & default_path_type, DataTypeObject::SchemaFormat schema_format)
+{
+    if (!default_path_type)
+        return;
+
+    if (containsDisallowedDefaultPathType(*default_path_type))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "DEFAULT PATH TYPE {} is not allowed in {} type: Nothing, Dynamic, Variant, Object and types containing them are not supported",
+            default_path_type->getName(), magic_enum::enum_name(schema_format));
+}
+
 DataTypeObject::DataTypeObject(
     const SchemaFormat & schema_format_,
     TypedPathsMap typed_paths_,
@@ -79,7 +119,8 @@ DataTypeObject::DataTypeObject(
     std::vector<String> path_regexps_to_skip_,
     size_t max_dynamic_paths_,
     size_t max_dynamic_types_,
-    std::unordered_set<String> shared_typed_paths_)
+    std::unordered_set<String> shared_typed_paths_,
+    DataTypePtr default_path_type_)
     : schema_format(schema_format_)
     , typed_paths(std::move(typed_paths_))
     , shared_typed_paths(std::move(shared_typed_paths_))
@@ -87,7 +128,10 @@ DataTypeObject::DataTypeObject(
     , path_regexps_to_skip(std::move(path_regexps_to_skip_))
     , max_dynamic_paths(max_dynamic_paths_)
     , max_dynamic_types(max_dynamic_types_)
+    , default_path_type(std::move(default_path_type_))
 {
+    checkDefaultPathType(default_path_type, schema_format);
+
     /// Check if regular expressions are valid.
     std::vector<std::unique_ptr<re2::RE2>> compiled_regexps_to_skip;
     compiled_regexps_to_skip.reserve(path_regexps_to_skip.size());
@@ -130,11 +174,13 @@ DataTypeObject::DataTypeObject(
     std::sort(sorted_typed_paths.begin(), sorted_typed_paths.end(), [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
 }
 
-DataTypeObject::DataTypeObject(const DB::DataTypeObject::SchemaFormat & schema_format_, size_t max_dynamic_paths_, size_t max_dynamic_types_)
+DataTypeObject::DataTypeObject(const DB::DataTypeObject::SchemaFormat & schema_format_, size_t max_dynamic_paths_, size_t max_dynamic_types_, DataTypePtr default_path_type_)
     : schema_format(schema_format_)
     , max_dynamic_paths(max_dynamic_paths_)
     , max_dynamic_types(max_dynamic_types_)
+    , default_path_type(std::move(default_path_type_))
 {
+    checkDefaultPathType(default_path_type, schema_format);
 }
 
 void DataTypeObject::insertDefaultInto(IColumn & column) const
@@ -148,8 +194,16 @@ void DataTypeObject::insertDefaultInto(IColumn & column) const
     {
         for (auto & [path, typed_column] : column_object.getTypedPaths())
             typed_paths.at(path)->insertDefaultInto(*typed_column);
-        for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
-            dynamic_column->insertDefault();
+        if (default_path_type)
+        {
+            for (auto & [_, dynamic_column] : column_object.getDynamicPaths())
+                column_object.insertDynamicPathDefault(*dynamic_column);
+        }
+        else
+        {
+            for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
+                dynamic_column->insertDefault();
+        }
         column_object.getSharedDataColumn().insertDefault();
     }
     catch (...)
@@ -157,9 +211,18 @@ void DataTypeObject::insertDefaultInto(IColumn & column) const
         for (auto & [_, typed_column] : column_object.getTypedPaths())
             if (typed_column->size() > prev_size)
                 typed_column->popBack(typed_column->size() - prev_size);
-        for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
-            if (dynamic_column->size() > prev_size)
-                dynamic_column->popBack(dynamic_column->size() - prev_size);
+        if (default_path_type)
+        {
+            for (auto & [_, dynamic_column] : column_object.getDynamicPaths())
+                if (dynamic_column->size() > prev_size)
+                    dynamic_column->popBack(dynamic_column->size() - prev_size);
+        }
+        else
+        {
+            for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
+                if (dynamic_column->size() > prev_size)
+                    dynamic_column->popBack(dynamic_column->size() - prev_size);
+        }
         auto & shared_data = column_object.getSharedDataColumn();
         if (shared_data.size() > prev_size)
             shared_data.popBack(shared_data.size() - prev_size);
@@ -169,6 +232,9 @@ void DataTypeObject::insertDefaultInto(IColumn & column) const
 
 bool DataTypeObject::isDefaultInsertTrivial() const
 {
+    if (default_path_type && !isNullableOrLowCardinalityNullable(default_path_type) && !default_path_type->isDefaultInsertTrivial())
+        return false;
+
     return std::all_of(typed_paths.begin(), typed_paths.end(),
         [](const auto & pair) { return pair.second->isDefaultInsertTrivial(); });
 }
@@ -219,7 +285,11 @@ bool DataTypeObject::equalsIgnoringSharedTypedPaths(const DataTypeObject & rhs) 
     }
 
     return schema_format == rhs.schema_format && paths_to_skip == rhs.paths_to_skip && path_regexps_to_skip == rhs.path_regexps_to_skip
-        && max_dynamic_types == rhs.max_dynamic_types && max_dynamic_paths == rhs.max_dynamic_paths;
+        && max_dynamic_types == rhs.max_dynamic_types && max_dynamic_paths == rhs.max_dynamic_paths
+        && (default_path_type
+                ? (rhs.default_path_type && default_path_type->equals(*rhs.default_path_type)
+                   && default_path_type->getName() == rhs.default_path_type->getName())
+                : !rhs.default_path_type);
 }
 
 SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSettings & settings) const
@@ -249,6 +319,7 @@ SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSetti
                     path_regexps_to_skip,
                     getDynamicType(),
                     dynamic_serialization,
+                    default_path_type,
                     buildJSONExtractTree<SimdJSONParser>(getPtr(), "JSON serialization"));
 #endif
 
@@ -261,6 +332,7 @@ SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSetti
                 path_regexps_to_skip,
                 getDynamicType(),
                 dynamic_serialization,
+                default_path_type,
                 buildJSONExtractTree<RapidJSONParser>(getPtr(), "JSON serialization"));
 #else
             return SerializationJSON<DummyJSONParser>::create(
@@ -271,6 +343,7 @@ SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSetti
                 path_regexps_to_skip,
                 getDynamicType(),
                 dynamic_serialization,
+                default_path_type,
                 buildJSONExtractTree<DummyJSONParser>(getPtr(), "JSON serialization"));
 #endif
     }
@@ -309,6 +382,12 @@ String DataTypeObject::doGetName() const
     {
         write_separator();
         out << "max_dynamic_paths=" << max_dynamic_paths;
+    }
+
+    if (default_path_type)
+    {
+        write_separator();
+        out << "DEFAULT PATH TYPE " << default_path_type->getName();
     }
 
     for (const auto & [path, type] : sorted_typed_paths)
@@ -354,18 +433,23 @@ MutableColumnPtr DataTypeObject::createColumn() const
     for (const auto & [path, type] : typed_paths)
         typed_path_columns[path] = type->createColumn();
 
-    return ColumnObject::create(std::move(typed_path_columns), max_dynamic_paths, max_dynamic_types);
+    return ColumnObject::create(std::move(typed_path_columns), max_dynamic_paths, max_dynamic_types, default_path_type);
 }
 
 DataTypePtr DataTypeObject::doCloneWithChildren(const DataTypes & new_children) const
 {
+    /// Children are the typed paths followed by the default path type (see `getNumberOfChildren`).
     TypedPathsMap new_typed_paths;
     new_typed_paths.reserve(sorted_typed_paths.size());
     for (size_t i = 0; i < sorted_typed_paths.size(); ++i)
         new_typed_paths.emplace(sorted_typed_paths[i].first, new_children[i]);
 
+    DataTypePtr new_default_path_type;
+    if (default_path_type)
+        new_default_path_type = new_children[sorted_typed_paths.size()];
+
     return make_intrusive<DataTypeObject>(
-        schema_format, std::move(new_typed_paths), paths_to_skip, path_regexps_to_skip, max_dynamic_paths, max_dynamic_types, shared_typed_paths);
+        schema_format, std::move(new_typed_paths), paths_to_skip, path_regexps_to_skip, max_dynamic_paths, max_dynamic_types, shared_typed_paths, std::move(new_default_path_type));
 }
 
 namespace
@@ -515,12 +599,43 @@ std::optional<String> tryGetPrefixedSubcolumn(std::string_view subcolumn_name, c
     return path + String(buf.position(), buf.available());
 }
 
+/// Extracts the runtime path column for a non-typed path of JSON(DEFAULT PATH TYPE T):
+/// dense `T` for non-Nullable `T` (missing path = default(T)), or `Variant(X)` for Nullable(X) / LC(Nullable(X)) (missing path = NULL).
+ColumnPtr extractRuntimePathColumn(const ColumnObject & object_column, const String & path, const DataTypePtr & default_path_type)
+{
+    if (auto dynamic_it = object_column.getDynamicPaths().find(path); dynamic_it != object_column.getDynamicPaths().end())
+        return dynamic_it->second;
+
+    auto result_column = DataTypeObject::getTypeOfRuntimePaths(default_path_type)->createColumn();
+    result_column->reserve(object_column.size());
+    ColumnObject::fillPathColumnFromSharedData(*result_column, path, object_column.getSharedDataPtr(), 0, object_column.size(), default_path_type);
+    return result_column;
+}
+
 /// Extracts the literal (Dynamic) column for the given path from a ColumnObject.
 /// Checks typed paths first, then dynamic paths, then falls back to shared data.
-ColumnPtr extractLiteralColumn(const ColumnObject & object_column, const String & path, size_t max_dynamic_types)
+/// With DEFAULT PATH TYPE T the literal of a non-typed path has type T (missing path reads as default(T) / NULL).
+ColumnPtr extractLiteralColumn(const ColumnObject & object_column, const String & path, size_t max_dynamic_types, const DataTypePtr & default_path_type = nullptr)
 {
     if (auto typed_it = object_column.getTypedPaths().find(path); typed_it != object_column.getTypedPaths().end())
         return typed_it->second;
+
+    if (default_path_type)
+    {
+        if (!isNullableOrLowCardinalityNullable(default_path_type))
+            return extractRuntimePathColumn(object_column, path, default_path_type);
+
+        if (auto dynamic_it = object_column.getDynamicPaths().find(path); dynamic_it != object_column.getDynamicPaths().end())
+        {
+            auto inner_type = removeNullableOrLowCardinalityNullable(default_path_type);
+            return DataTypeObject::getTypeOfRuntimePaths(default_path_type)->getSubcolumn(inner_type->getName(), dynamic_it->second);
+        }
+
+        auto result_column = default_path_type->createColumn();
+        result_column->reserve(object_column.size());
+        ColumnObject::fillPathColumnFromSharedData(*result_column, path, object_column.getSharedDataPtr(), 0, object_column.size(), default_path_type);
+        return result_column;
+    }
 
     if (auto dynamic_it = object_column.getDynamicPaths().find(path); dynamic_it != object_column.getDynamicPaths().end())
         return dynamic_it->second;
@@ -529,6 +644,33 @@ ColumnPtr extractLiteralColumn(const ColumnObject & object_column, const String 
     dynamic_column->reserve(object_column.size());
     ColumnObject::fillPathColumnFromSharedData(*dynamic_column, path, object_column.getSharedDataPtr(), 0, object_column.size());
     return dynamic_column;
+}
+
+/// Converts a runtime path column of JSON(DEFAULT PATH TYPE T) to Dynamic, turning absent rows
+/// (NULL in `Variant(X)` or `default(T)` in non-Nullable `T`) into Dynamic NULL.
+ColumnPtr runtimePathColumnToDynamic(const ColumnPtr & runtime_column, const DataTypePtr & default_path_type, const DataTypePtr & dynamic_result_type)
+{
+    auto runtime_type = DataTypeObject::getTypeOfRuntimePaths(default_path_type);
+    auto casted = castColumn({runtime_column, runtime_type, ""}, dynamic_result_type);
+    if (isNullableOrLowCardinalityNullable(default_path_type))
+        return casted;
+
+    const bool trivial_default = default_path_type->isDefaultInsertTrivial();
+    if (trivial_default && runtime_column->getNumberOfDefaultRows() == 0)
+        return casted;
+
+    ColumnPtr default_row = trivial_default ? nullptr : ColumnObject::createSingleDefaultRow(default_path_type);
+    auto result = dynamic_result_type->createColumn();
+    result->reserve(runtime_column->size());
+    for (size_t i = 0; i != runtime_column->size(); ++i)
+    {
+        bool is_default = default_row ? (runtime_column->compareAt(i, 0, *default_row, 1) == 0) : runtime_column->isDefaultAt(i);
+        if (is_default)
+            result->insertDefault();
+        else
+            result->insertFrom(*casted, i);
+    }
+    return result;
 }
 
 /// Extracts the sub-object column for the given path prefix from a ColumnObject.
@@ -556,10 +698,10 @@ ColumnPtr extractSubObjectColumn(const ColumnObject & object_column, const Strin
     result_object_column.setDynamicPaths(result_dynamic_paths);
 
     const auto & shared_data_offsets = object_column.getSharedDataOffsets();
-    const auto [shared_data_paths, shared_data_values] = object_column.getSharedDataPathsAndValues();
+    const auto [shared_data_paths, shared_data_values] = object_column.getSharedDataPathsAndDefaultTypeValues();
     auto & result_shared_data_offsets = result_object_column.getSharedDataOffsets();
     result_shared_data_offsets.reserve(shared_data_offsets.size());
-    auto [result_shared_data_paths, result_shared_data_values] = result_object_column.getSharedDataPathsAndValues();
+    auto [result_shared_data_paths, result_shared_data_values] = result_object_column.getSharedDataPathsAndDefaultTypeValues();
     for (size_t i = 0; i != shared_data_offsets.size(); ++i)
     {
         size_t start = shared_data_offsets[ssize_t(i) - 1];
@@ -587,6 +729,8 @@ ColumnPtr extractSubObjectColumn(const ColumnObject & object_column, const Strin
 /// so a sub-object whose only typed descendants are all NULL is treated as empty.
 /// When literal_type is set (typed path), the typed literal is cast to Dynamic before the merge
 /// so the result type is always Dynamic, including the empty-sub-object early return.
+/// With DEFAULT PATH TYPE T a non-typed literal is the sparse `Variant(T)` column cast to Dynamic,
+/// so present values keep type T and missing paths are NULL.
 ColumnPtr extractCombinedColumn(
     const ColumnObject & object_column,
     const String & path,
@@ -594,10 +738,15 @@ ColumnPtr extractCombinedColumn(
     const DataTypePtr & sub_object_type,
     const DataTypePtr & dynamic_result_type,
     size_t max_dynamic_types,
+    const DataTypePtr & default_path_type,
     bool skip_null_typed_paths = false,
     DataTypePtr literal_type = {})
 {
-    auto literal_column = extractLiteralColumn(object_column, path, max_dynamic_types);
+    ColumnPtr literal_column;
+    if (default_path_type && !literal_type)
+        literal_column = runtimePathColumnToDynamic(extractRuntimePathColumn(object_column, path, default_path_type), default_path_type, dynamic_result_type);
+    else
+        literal_column = extractLiteralColumn(object_column, path, max_dynamic_types);
     if (literal_type)
         literal_column = castColumn({literal_column, literal_type, ""}, dynamic_result_type);
 
@@ -653,7 +802,8 @@ DataTypePtr createSubObjectType(
     const std::unordered_set<String> & shared_typed_paths,
     DataTypeObject::SchemaFormat schema_format,
     size_t max_dynamic_paths,
-    size_t max_dynamic_types)
+    size_t max_dynamic_types,
+    const DataTypePtr & default_path_type)
 {
     DataTypeObject::TypedPathsMap typed_sub_paths;
     std::unordered_set<String> shared_typed_sub_paths;
@@ -669,7 +819,7 @@ DataTypePtr createSubObjectType(
     }
     return make_intrusive<DataTypeObject>(
         schema_format, std::move(typed_sub_paths), std::unordered_set<String>{}, std::vector<String>{},
-        max_dynamic_paths, max_dynamic_types, std::move(shared_typed_sub_paths));
+        max_dynamic_paths, max_dynamic_types, std::move(shared_typed_sub_paths), default_path_type);
 }
 
 /// Builds the sub-object type and serialization for a given path prefix.
@@ -685,7 +835,8 @@ std::pair<DataTypePtr, SerializationPtr> buildSubObjectTypeAndSerialization(
     size_t max_dynamic_paths,
     size_t max_dynamic_types,
     const DataTypePtr & dynamic_type,
-    const SerializationPtr & dynamic_serialization)
+    const SerializationPtr & dynamic_serialization,
+    const DataTypePtr & default_path_type)
 {
     /// The shared paths are read together by the typed shared data serialization below.
     std::unordered_map<String, SerializationPtr> typed_sub_paths_serializations;
@@ -711,8 +862,8 @@ std::pair<DataTypePtr, SerializationPtr> buildSubObjectTypeAndSerialization(
     if (!shared_typed_paths_under_prefix.empty())
         typed_shared_data_serialization = SerializationSubObjectTypedSharedData::create(prefix, std::move(shared_typed_paths_under_prefix), first_shared_path_index, all_shared_typed_paths.size());
 
-    auto sub_object_type = createSubObjectType(prefix, typed_paths, shared_typed_paths, schema_format, max_dynamic_paths, max_dynamic_types);
-    auto sub_object_serialization = SerializationSubObject::create(prefix, typed_sub_paths_serializations, dynamic_type, dynamic_serialization, typed_shared_data_serialization);
+    auto sub_object_type = createSubObjectType(prefix, typed_paths, shared_typed_paths, schema_format, max_dynamic_paths, max_dynamic_types, default_path_type);
+    auto sub_object_serialization = SerializationSubObject::create(prefix, typed_sub_paths_serializations, dynamic_type, dynamic_serialization, typed_shared_data_serialization, default_path_type);
     return {std::move(sub_object_type), std::move(sub_object_serialization)};
 }
 
@@ -825,8 +976,8 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
                         result_paths_column.insertData(typed_path.data(), typed_path.size());
                     for (const auto & [dynamic_path, _] : object_column.getDynamicPaths())
                         result_paths_column.insertData(dynamic_path.data(), dynamic_path.size());
-                    const auto [shared_data_paths, _] = object_column.getSharedDataPathsAndValues();
-                    result_paths_column.insertRangeFrom(*shared_data_paths, 0, shared_data_paths->size());
+                    const auto & shared_data_paths = object_column.getSharedDataPaths();
+                    result_paths_column.insertRangeFrom(shared_data_paths, 0, shared_data_paths.size());
                     result_array_column.getOffsets().push_back(result_paths_column.size());
                     result_array_column.insertManyDefaults(object_column.size() - 1);
                 }
@@ -847,7 +998,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
             const String prefix = *sub_object_subcolumn + ".";
             auto [sub_object_type, sub_object_serialization] = buildSubObjectTypeAndSerialization(
                 prefix, typed_paths, shared_typed_paths, typed_paths_serializations, object_serialization.getSharedTypedPaths(), schema_format,
-                max_dynamic_paths, max_dynamic_types, getDynamicType(), dynamic_path_serialization);
+                max_dynamic_paths, max_dynamic_types, getDynamicType(), dynamic_path_serialization, default_path_type);
 
             auto res = std::make_unique<SubcolumnInfo>();
             res->data = SubstreamData(sub_object_serialization);
@@ -899,20 +1050,22 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
             auto dynamic_result_type = getDynamicType();
             auto [sub_object_type, sub_object_serialization] = buildSubObjectTypeAndSerialization(
                 prefix, typed_paths, shared_typed_paths, typed_paths_serializations, object_serialization.getSharedTypedPaths(), schema_format,
-                max_dynamic_paths, max_dynamic_types, dynamic_result_type, dynamic_path_serialization);
+                max_dynamic_paths, max_dynamic_types, dynamic_result_type, dynamic_path_serialization, default_path_type);
 
+            auto literal_type = default_path_type ? getTypeOfRuntimePaths(default_path_type) : dynamic_result_type;
+            auto literal_inner_serialization = default_path_type ? literal_type->getDefaultSerialization() : dynamic_path_serialization;
             auto literal_serialization = SerializationObjectDynamicPath::create(
-                dynamic_path_serialization, combined_path, /*path_subcolumn=*/"", initial_array_level, dynamic_result_type, dynamic_path_serialization, dynamic_result_type);
+                literal_inner_serialization, combined_path, /*path_subcolumn=*/"", initial_array_level, dynamic_result_type, dynamic_path_serialization, literal_type, default_path_type);
 
             auto res = std::make_unique<SubcolumnInfo>();
             res->data = SubstreamData(SerializationObjectCombinedPath::create(
-                literal_serialization, sub_object_serialization, dynamic_result_type, sub_object_type));
+                literal_serialization, sub_object_serialization, dynamic_result_type, sub_object_type, default_path_type));
             res->data.type = dynamic_result_type;
 
             if (data.column)
             {
                 const auto & object_column = assert_cast<const ColumnObject &>(*data.column);
-                res->data.column = extractCombinedColumn(object_column, combined_path, prefix, sub_object_type, dynamic_result_type, max_dynamic_types);
+                res->data.column = extractCombinedColumn(object_column, combined_path, prefix, sub_object_type, dynamic_result_type, max_dynamic_types, default_path_type);
             }
 
             res->substreams_path.emplace_back(ISerialization::Substream::ObjectCombinedPath);
@@ -932,14 +1085,54 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
     {
         path_subcolumn = split.fullSubcolumn();
         res = std::make_unique<SubcolumnInfo>();
-        res->data = SubstreamData(dynamic_path_serialization);
-        res->data.type = make_intrusive<DataTypeDynamic>(max_dynamic_types);
+        if (default_path_type)
+        {
+            const bool is_nullable_default = isNullableOrLowCardinalityNullable(default_path_type);
+            auto inner_type = is_nullable_default ? removeNullableOrLowCardinalityNullable(default_path_type) : default_path_type;
+
+            /// A matching T / X / Nullable(T) hint is redundant, but retain the boundary
+            /// between the JSON path and a subcolumn of T (e.g. Array.size0).
+            if (!split.type_hint.empty())
+            {
+                auto normalized_hint = removeJSONTypeParameters(split.type_hint);
+                if (normalized_hint == removeJSONTypeParameters(default_path_type->getName())
+                    || normalized_hint == removeJSONTypeParameters(inner_type->getName())
+                    || (!is_nullable_default && default_path_type->canBeInsideNullable()
+                        && normalized_hint == removeJSONTypeParameters(makeNullable(default_path_type)->getName())))
+                    path_subcolumn = split.remaining;
+            }
+
+            if (is_nullable_default)
+            {
+                /// Nullable default paths are stored as `Variant(X)`, so resolve the path (and any subcolumn of it)
+                /// as a subcolumn of `Variant(X)`: `X` gives `SerializationVariantElement` (reading `Nullable(X)` /
+                /// `LowCardinality(Nullable(X))`), and `X.null` gives `SerializationVariantElementNullMap`.
+                auto runtime_type = getTypeOfRuntimePaths(default_path_type);
+                res->data = SubstreamData(runtime_type->getDefaultSerialization());
+                res->data.type = runtime_type;
+                path_subcolumn = path_subcolumn.empty() ? inner_type->getName() : inner_type->getName() + "." + path_subcolumn;
+            }
+            else
+            {
+                /// Non-Nullable default paths are stored directly as dense `T` columns.
+                res->data = SubstreamData(default_path_type->getDefaultSerialization());
+                res->data.type = default_path_type;
+            }
+        }
+        else
+        {
+            res->data = SubstreamData(dynamic_path_serialization);
+            res->data.type = make_intrusive<DataTypeDynamic>(max_dynamic_types);
+        }
     }
 
     if (data.column)
     {
         const auto & object_column = assert_cast<const ColumnObject &>(*data.column);
-        res->data.column = extractLiteralColumn(object_column, path, max_dynamic_types);
+        if (typed_it == typed_paths.end() && default_path_type)
+            res->data.column = extractRuntimePathColumn(object_column, path, default_path_type);
+        else
+            res->data.column = extractLiteralColumn(object_column, path, max_dynamic_types);
     }
 
     /// The element that identifies the path in the resolved path; every typed path is resolved here.
@@ -978,7 +1171,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
     else
     {
         res->data.serialization = SerializationObjectDynamicPath::create(
-            res->data.serialization, path, path_subcolumn, initial_array_level, getDynamicType(), dynamic_path_serialization, res->data.type);
+            res->data.serialization, path, path_subcolumn, initial_array_level, getDynamicType(), dynamic_path_serialization, res->data.type, default_path_type);
     }
 
     return res;
@@ -1046,6 +1239,7 @@ static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::
 
     size_t max_dynamic_types = DataTypeDynamic::DEFAULT_MAX_DYNAMIC_TYPES;
     size_t max_dynamic_paths = DataTypeObject::DEFAULT_MAX_DYNAMIC_PATHS;
+    DataTypePtr default_path_type;
 
     for (const auto & argument : arguments->children)
     {
@@ -1115,10 +1309,17 @@ static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::
 
             path_regexps_to_skip.push_back(literal->value.safeGet<String>());
         }
+        else if (object_type_argument->default_path_type)
+        {
+            if (default_path_type)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Found duplicated DEFAULT PATH TYPE argument in {} type", magic_enum::enum_name(schema_format));
+
+            default_path_type = DataTypeFactory::instance().get(object_type_argument->default_path_type);
+        }
     }
 
     std::sort(path_regexps_to_skip.begin(), path_regexps_to_skip.end());
-    return make_intrusive<DataTypeObject>(schema_format, std::move(typed_paths), std::move(paths_to_skip), std::move(path_regexps_to_skip), max_dynamic_paths, max_dynamic_types, std::move(shared_typed_paths));
+    return make_intrusive<DataTypeObject>(schema_format, std::move(typed_paths), std::move(paths_to_skip), std::move(path_regexps_to_skip), max_dynamic_paths, max_dynamic_types, std::move(shared_typed_paths), std::move(default_path_type));
 }
 
 const DataTypePtr & DataTypeObject::getTypeOfSharedData()
@@ -1126,6 +1327,18 @@ const DataTypePtr & DataTypeObject::getTypeOfSharedData()
     /// Array(Tuple(String, String))
     thread_local static DataTypePtr type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()}, Names{"paths", "values"}));
     return type;
+}
+
+DataTypePtr DataTypeObject::getTypeOfSharedData(const DataTypePtr & default_path_type)
+{
+    if (!default_path_type)
+        return getTypeOfSharedData();
+
+    auto values_type = isNullableOrLowCardinalityNullable(default_path_type)
+        ? removeNullableOrLowCardinalityNullable(default_path_type)
+        : default_path_type;
+    /// Array(Tuple(String, T_or_X))
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeString>(), std::move(values_type)}, Names{"paths", "values"}));
 }
 
 void DataTypeObject::updateHashImpl(SipHash & hash) const
@@ -1157,6 +1370,9 @@ void DataTypeObject::updateHashImpl(SipHash & hash) const
     hash.update(path_regexps_to_skip.size());
     for (const auto & regexp : path_regexps_to_skip)
         hash.update(regexp);
+
+    if (default_path_type)
+        default_path_type->updateHash(hash);
 }
 
 DataTypePtr DataTypeObject::getTypeOfNestedObjects() const
@@ -1169,12 +1385,23 @@ DataTypePtr DataTypeObject::getDynamicType() const
     return make_intrusive<DataTypeDynamic>(max_dynamic_types);
 }
 
+DataTypePtr DataTypeObject::getTypeOfRuntimePaths(const DataTypePtr & default_path_type)
+{
+    if (!default_path_type)
+        return make_intrusive<DataTypeDynamic>();
+
+    if (!isNullableOrLowCardinalityNullable(default_path_type))
+        return default_path_type;
+
+    return make_intrusive<DataTypeVariant>(DataTypes{removeNullableOrLowCardinalityNullable(default_path_type)});
+}
+
 ColumnPtr DataTypeObject::extractCombinedSubcolumn(const String & path, const ColumnPtr & column, bool skip_null_typed_paths) const
 {
     const auto & object_column = assert_cast<const ColumnObject &>(*column);
     const String prefix = path + ".";
 
-    auto sub_object_type = createSubObjectType(prefix, typed_paths, shared_typed_paths, schema_format, max_dynamic_paths, max_dynamic_types);
+    auto sub_object_type = createSubObjectType(prefix, typed_paths, shared_typed_paths, schema_format, max_dynamic_paths, max_dynamic_types, default_path_type);
     auto dynamic_result_type = getDynamicType();
 
     DataTypePtr literal_type;
@@ -1183,7 +1410,7 @@ ColumnPtr DataTypeObject::extractCombinedSubcolumn(const String & path, const Co
 
     return extractCombinedColumn(
         object_column, path, prefix, sub_object_type,
-        dynamic_result_type, max_dynamic_types,
+        dynamic_result_type, max_dynamic_types, default_path_type,
         skip_null_typed_paths, literal_type);
 }
 
@@ -1224,6 +1451,7 @@ To declare a column of `JSON` type, you can use the following syntax:
 (
     max_dynamic_paths=N,
     max_dynamic_types=M,
+    DEFAULT PATH TYPE DefaultTypeName,
     some.path TypeName,
     SHARED some.path TypeName,
     SKIP path.to.skip,
@@ -1238,8 +1466,14 @@ Where the parameters in the syntax above are defined as:
 | `max_dynamic_types`         | An optional parameter between `1` and `255` indicating how many different data types can be stored separately inside a single path column with type `Dynamic` across single block of data that is stored separately (for example across single data part for MergeTree table). <br/><br/>If this limit is exceeded, all new types will be stored together in a single structure called `shared variant`.                                                                                    | `32`          |
 | `some.path TypeName`        | An optional type hint for particular path in the JSON. Such paths will be always stored as sub-columns with specified type.                                                                                                                                                                                                                                                                                                                                                                                  |               |
 | `SHARED some.path TypeName` | A type hint whose path is stored in a MergeTree part together with the other `SHARED` paths of the column, in a constant number of files, instead of files of its own. See [`SHARED` typed paths](#shared-typed-paths). |
+| `DEFAULT PATH TYPE DefaultTypeName` | An optional type that is applied to every non-typed path (a path without an explicit `some.path TypeName` hint). During insert, each value of a non-typed path is coerced/validated against this type (a value that doesn't conform fails the insert, unless `type_json_skip_invalid_typed_paths` is enabled), and is stored with this type instead of its natural JSON type. `Nullable(X)` and `LowCardinality(Nullable(X))` are allowed; `Nothing`, `Dynamic`, `Variant`, `Object` types, and types containing them are not allowed as `DEFAULT PATH TYPE`. |               |
 | `SKIP path.to.skip`         | An optional hint for particular path that should be skipped during JSON parsing. Such paths will never be stored in the JSON column. If specified path is a nested JSON object, the whole nested object will be skipped.                                                                                                                                                                                                                                                                                     |               |
 | `SKIP REGEXP 'path_regexp'` | An optional hint with a regular expression that is used to skip paths during JSON parsing. All paths that match this regular expression will never be stored in the JSON column.                                                                                                                                                                                                                                                                                                                             |               |
+
+With `DEFAULT PATH TYPE T`, reading a non-typed path subcolumn `json.path` returns type `T`. JSON `null` input is always treated as a missing path.
+- For non-`Nullable` `T`, runtime paths are stored directly as dense `T` columns and `default(T)` (for example, `0` for `Int64`, `''` for `String`) is treated identically to a missing path: missing paths read as `default(T)`, and explicit `default(T)` values do not appear in JSON text output or path enumeration.
+- For `Nullable(X)` (or `LowCardinality(Nullable(X))`), missing paths read as `NULL` and do not appear in JSON text output or path enumeration, while explicit `default(X)` values (such as `0` or `''`) are preserved.
+`max_dynamic_types` has no effect with `DEFAULT PATH TYPE`.
 
 <WhenToUseJson />
 
@@ -2105,6 +2339,10 @@ This serialization is quite inefficient for writing data (so it's not recommende
 
 Note: because of storing some additional information inside the data structure, the disk storage size is higher with this serialization compared to
 `map` and `map_with_buckets` serializations.
+
+With `DEFAULT PATH TYPE T`, values of paths in this serialization are stored as dense `T` columns for non-`Nullable` `T`
+(where `default(T)` is treated identically to a missing path) and as `Variant(X)` for `Nullable(X)` / `LowCardinality(Nullable(X))`
+(where missing paths read as `NULL` and explicit `default(X)` values are preserved).
 
 For more detailed overview of the new shared data serializations and implementation details read the [blog post](https://clickhouse.com/blog/json-data-type-gets-even-better).
 

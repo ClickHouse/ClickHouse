@@ -1,8 +1,11 @@
+#include "config.h"
+
 #include <Processors/Formats/Impl/Parquet/VariantEncoding.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
@@ -28,6 +31,8 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
@@ -37,6 +42,7 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypesCache.h>
 #include <Formats/FormatSettings.h>
+#include <Formats/JSONExtractTree.h>
 #include <Interpreters/castColumn.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
@@ -48,8 +54,17 @@
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 
+#if USE_SIMDJSON
+#include <Common/JSONParsers/SimdJSONParser.h>
+#elif USE_RAPIDJSON
+#include <Common/JSONParsers/RapidJSONParser.h>
+#else
+#include <Common/JSONParsers/DummyJSONParser.h>
+#endif
+
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -67,6 +82,23 @@ namespace DB::ErrorCodes
 
 namespace DB::Parquet
 {
+
+#if USE_SIMDJSON
+using JSONParserForVariant = SimdJSONParser;
+#elif USE_RAPIDJSON
+using JSONParserForVariant = RapidJSONParser;
+#else
+using JSONParserForVariant = DummyJSONParser;
+#endif
+
+struct DefaultPathJSONExtractor
+{
+    std::unique_ptr<JSONExtractTreeNode<JSONParserForVariant>> node;
+    JSONExtractInsertSettings insert_settings;
+    FormatSettings serialize_format_settings;
+    FormatSettings parse_format_settings;
+    bool dst_has_datetime = false;
+};
 
 namespace
 {
@@ -225,9 +257,15 @@ Metadata parseMetadata(std::string_view blob)
 struct DecodeContext
 {
     const Metadata & metadata;
-    size_t max_depth;
-    bool escape_dots_in_json_keys;
-    TypedPathCasts * typed_path_casts;
+    size_t max_depth = 0;
+    bool escape_dots_in_json_keys = false;
+    TypedPathCasts * typed_path_casts = nullptr;
+    /// `type_json_skip_invalid_typed_paths`: a value of a non-typed path of `JSON(DEFAULT PATH TYPE T)`
+    /// that cannot be converted to `T` is skipped, the path is missing in this row.
+    bool skip_invalid_default_path_values = false;
+    std::shared_ptr<const DefaultPathJSONExtractor> * default_path_extractor = nullptr;
+    const FormatSettings * format_settings = nullptr;
+    mutable std::optional<JSONParserForVariant> json_parser;
 };
 
 void checkDepth(const DecodeContext & context, size_t depth)
@@ -280,6 +318,16 @@ public:
         const auto & typed_paths = type.getTypedPaths();
         auto it = typed_paths.find(path);
         return it == typed_paths.end() ? nullptr : &it->second;
+    }
+
+    [[nodiscard]] bool hasTypedPathWithPrefix(const String & prefix) const
+    {
+        for (const auto & [path, _] : type.getTypedPaths())
+        {
+            if (path.starts_with(prefix))
+                return true;
+        }
+        return false;
     }
 
     [[nodiscard]] bool typedPathsHaveTrivialDefaults() const { return typed_paths_have_trivial_defaults; }
@@ -695,10 +743,324 @@ void decodePrimitiveIntoColumn(std::string_view data, size_t pos, PrimitiveType 
         ErrorCodes::INCORRECT_DATA, "Malformed Parquet variant: unknown primitive type id {}", UInt16(type_id));
 }
 
+bool defaultPathConsumesObjectValue(const DataTypePtr & type)
+{
+    if (!type)
+        return false;
+    auto inner = removeNullable(removeLowCardinality(type));
+    if (inner->getTypeId() == TypeIndex::Map)
+        return true;
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(inner.get()))
+        return tuple_type->hasExplicitNames();
+    return false;
+}
+
+bool containsDateTimeType(const IDataType & type)
+{
+    if (isDateTime(type) || isDateTime64(type))
+        return true;
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+        return containsDateTimeType(*nullable->getNestedType());
+    if (const auto * lc = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return containsDateTimeType(*lc->getDictionaryType());
+    if (const auto * arr = typeid_cast<const DataTypeArray *>(&type))
+        return containsDateTimeType(*arr->getNestedType());
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return containsDateTimeType(*map->getKeyType()) || containsDateTimeType(*map->getValueType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        for (const auto & elem : tuple->getElements())
+            if (containsDateTimeType(*elem))
+                return true;
+    }
+    return false;
+}
+
+/// Serializes a Parquet variant value into JSON text so `DEFAULT PATH TYPE` coercion can delegate
+/// to the exact same `JSONExtractTree` nodes used by JSON text input.
+/// Returns true if any binary timestamp primitive was serialized in ISO format.
+bool serializeVariantValueAsJSON(
+    std::string_view data,
+    size_t pos,
+    const DecodeContext & context,
+    size_t depth,
+    WriteBuffer & ostr,
+    const FormatSettings & format_settings,
+    bool dst_has_datetime)
+{
+    const UInt8 header = readByte(data, pos);
+    const UInt8 value_header = header >> 2;
+
+    switch (BasicType(header & 0x03))
+    {
+        case BasicType::ShortString:
+            writeJSONString(ShortString::decode(data, pos + 1, value_header), ostr, format_settings);
+            return false;
+        case BasicType::Object:
+        {
+            checkDepth(context, depth + 1);
+            const ObjectLayout layout = ObjectLayout::deserialize(data, pos + 1, value_header);
+            writeChar('{', ostr);
+            bool wrote_iso_timestamp = false;
+            for (UInt32 i = 0; i < layout.num_elements; ++i)
+            {
+                if (i != 0)
+                    writeChar(',', ostr);
+                writeJSONString(context.metadata.getName(layout.fieldId(data, i)), ostr, format_settings);
+                writeChar(':', ostr);
+                wrote_iso_timestamp |= serializeVariantValueAsJSON(
+                    data, layout.valuePos(data, i), context, depth + 1, ostr, format_settings, dst_has_datetime);
+            }
+            writeChar('}', ostr);
+            return wrote_iso_timestamp;
+        }
+        case BasicType::Array:
+        {
+            checkDepth(context, depth + 1);
+            const ArrayLayout layout = ArrayLayout::deserialize(data, pos + 1, value_header);
+            writeChar('[', ostr);
+            bool wrote_iso_timestamp = false;
+            for (UInt32 i = 0; i < layout.num_elements; ++i)
+            {
+                if (i != 0)
+                    writeChar(',', ostr);
+                wrote_iso_timestamp |= serializeVariantValueAsJSON(
+                    data, layout.elementPos(data, i), context, depth + 1, ostr, format_settings, dst_has_datetime);
+            }
+            writeChar(']', ostr);
+            return wrote_iso_timestamp;
+        }
+        case BasicType::Primitive:
+            break;
+    }
+
+    const auto type_id = PrimitiveType(value_header);
+    switch (type_id)
+    {
+        case PrimitiveType::Null:
+            writeCString("null", ostr);
+            return false;
+        case PrimitiveType::True:
+            writeCString("true", ostr);
+            return false;
+        case PrimitiveType::False:
+            writeCString("false", ostr);
+            return false;
+        case PrimitiveType::Int8:
+            writeText(Int8Primitive::decode(data, pos + 1), ostr);
+            return false;
+        case PrimitiveType::Int16:
+            writeText(Int16Primitive::decode(data, pos + 1), ostr);
+            return false;
+        case PrimitiveType::Int32:
+            writeText(Int32Primitive::decode(data, pos + 1), ostr);
+            return false;
+        case PrimitiveType::Int64:
+            writeText(Int64Primitive::decode(data, pos + 1), ostr);
+            return false;
+        case PrimitiveType::Float:
+        {
+            const Float32 val = FloatPrimitive::decode(data, pos + 1);
+            if (std::isfinite(val))
+                writeText(val, ostr);
+            else
+            {
+                writeChar('"', ostr);
+                writeText(val, ostr);
+                writeChar('"', ostr);
+            }
+            return false;
+        }
+        case PrimitiveType::Double:
+        {
+            const Float64 val = DoublePrimitive::decode(data, pos + 1);
+            if (std::isfinite(val))
+                writeText(val, ostr);
+            else
+            {
+                writeChar('"', ostr);
+                writeText(val, ostr);
+                writeChar('"', ostr);
+            }
+            return false;
+        }
+        case PrimitiveType::String:
+            writeJSONString(StringPrimitive::decode(data, pos + 1), ostr, format_settings);
+            return false;
+        case PrimitiveType::Binary:
+            writeJSONString(BinaryPrimitive::decode(data, pos + 1), ostr, format_settings);
+            return false;
+        case PrimitiveType::Decimal4:
+        case PrimitiveType::Decimal8:
+        case PrimitiveType::Decimal16:
+        case PrimitiveType::Date:
+        case PrimitiveType::TimestampTZ:
+        case PrimitiveType::TimestampNTZ:
+        case PrimitiveType::TimestampNanosTZ:
+        case PrimitiveType::TimestampNanosNTZ:
+        case PrimitiveType::TimeNTZ:
+        case PrimitiveType::UUID:
+        {
+            const String type_name = getValueTypeName(data, pos);
+            const DataTypePtr type = getDataTypesCache().getType(type_name);
+            auto col = type->createColumn();
+            decodePrimitiveIntoColumn(data, pos + 1, type_id, *col);
+            type->getDefaultSerialization()->serializeTextJSON(*col, 0, ostr, format_settings);
+            const bool is_timestamp = type_id == PrimitiveType::TimestampTZ || type_id == PrimitiveType::TimestampNTZ
+                || type_id == PrimitiveType::TimestampNanosTZ || type_id == PrimitiveType::TimestampNanosNTZ;
+            return is_timestamp && dst_has_datetime;
+        }
+    }
+
+    throw Exception(
+        ErrorCodes::INCORRECT_DATA, "Malformed Parquet variant: unknown primitive type id {}", UInt16(value_header));
+}
+
+std::shared_ptr<const DefaultPathJSONExtractor> createDefaultPathJSONExtractor(
+    const DataTypePtr & values_type, const DecodeContext & context)
+{
+    auto extractor = std::make_shared<DefaultPathJSONExtractor>();
+    extractor->node = buildJSONExtractTree<JSONParserForVariant>(values_type, "JSON type with DEFAULT PATH TYPE");
+
+    const FormatSettings base = context.format_settings ? *context.format_settings : FormatSettings{};
+    extractor->insert_settings.escape_dots_in_json_keys = context.escape_dots_in_json_keys;
+    extractor->insert_settings.skip_invalid_typed_paths = context.skip_invalid_default_path_values;
+    extractor->insert_settings.use_partial_match_to_skip_paths_by_regexp = base.json.type_json_use_partial_match_to_skip_paths_by_regexp;
+    extractor->dst_has_datetime = containsDateTimeType(*values_type);
+
+    FormatSettings ser = base;
+    ser.json.quote_64bit_integers = false;
+    ser.json.quote_64bit_floats = false;
+    ser.json.quote_denormals = true;
+    ser.json.quote_decimals = true;
+    ser.float_precision = 0;
+    ser.decimal_trailing_zeros = false;
+    ser.trim_fixed_string = false;
+    ser.always_write_decimal_point_in_float_and_decimal = false;
+    ser.interval_output_format = FormatSettings::IntervalOutputFormat::Numeric;
+    ser.bool_true_representation = "true";
+    ser.bool_false_representation = "false";
+    ser.json.write_named_tuples_as_objects = true;
+    ser.json.skip_null_value_in_named_tuples = false;
+    ser.json.write_map_as_array_of_tuples = false;
+    ser.session_time_zone = nullptr;
+    ser.date_time_output_format = extractor->dst_has_datetime
+        ? FormatSettings::DateTimeOutputFormat::ISO
+        : FormatSettings::DateTimeOutputFormat::Simple;
+    extractor->serialize_format_settings = std::move(ser);
+    extractor->parse_format_settings = base;
+    return extractor;
+}
+
+/// Decodes a non-null Parquet variant value into a `DEFAULT PATH TYPE` values column.
+/// Exact-type matches decode directly; mismatched types delegate to `JSONExtractTree` so coercion
+/// matches JSON text input identically for scalars and structured values alike.
+/// Returns false, leaving `target` unchanged, if the value cannot be converted and
+/// `context.skip_invalid_default_path_values` is set. Malformed blobs always throw.
+bool decodeValueIntoDefaultPath(
+    std::string_view data,
+    size_t pos,
+    const DecodeContext & context,
+    size_t depth,
+    const DataTypePtr & values_type,
+    IColumn & target)
+{
+    const UInt8 value_header = readByte(data, pos);
+    const BasicType basic_type = BasicType(value_header & 0x03);
+    const UInt8 type_info = value_header >> 2;
+
+    if (const auto * lc_type = typeid_cast<const DataTypeLowCardinality *>(values_type.get());
+        lc_type && isString(lc_type->getDictionaryType()))
+    {
+        if (basic_type == BasicType::ShortString)
+        {
+            const std::string_view sv = ShortString::decode(data, pos + 1, type_info);
+            assert_cast<ColumnLowCardinality &>(target).insertData(sv.data(), sv.size());
+            return true;
+        }
+        if (basic_type == BasicType::Primitive && (PrimitiveType(type_info) == PrimitiveType::String || PrimitiveType(type_info) == PrimitiveType::Binary))
+        {
+            const std::string_view sv = PrimitiveType(type_info) == PrimitiveType::String
+                ? StringPrimitive::decode(data, pos + 1)
+                : BinaryPrimitive::decode(data, pos + 1);
+            assert_cast<ColumnLowCardinality &>(target).insertData(sv.data(), sv.size());
+            return true;
+        }
+    }
+
+    const String type_name = getValueTypeName(data, pos);
+    if (type_name == values_type->getName())
+    {
+        decodeValueIntoColumn(data, pos, context, depth, target);
+        return true;
+    }
+
+    std::shared_ptr<const DefaultPathJSONExtractor> local_extractor;
+    const DefaultPathJSONExtractor * extractor_ptr = nullptr;
+    if (context.default_path_extractor)
+    {
+        if (!*context.default_path_extractor)
+            *context.default_path_extractor = createDefaultPathJSONExtractor(values_type, context);
+        extractor_ptr = context.default_path_extractor->get();
+    }
+    else
+    {
+        local_extractor = createDefaultPathJSONExtractor(values_type, context);
+        extractor_ptr = local_extractor.get();
+    }
+
+    WriteBufferFromOwnString write_buf;
+    const bool wrote_iso_timestamp = serializeVariantValueAsJSON(
+        data, pos, context, depth, write_buf, extractor_ptr->serialize_format_settings, extractor_ptr->dst_has_datetime);
+
+    if (!context.json_parser)
+        context.json_parser.emplace();
+
+    JSONParserForVariant::Element element;
+    if (!context.json_parser->parse(write_buf.str(), element))
+    {
+        if (context.skip_invalid_default_path_values)
+            return false;
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Cannot parse Parquet variant value as JSON for default path type {}: {}",
+            values_type->getName(), write_buf.str().substr(0, 100));
+    }
+
+    FormatSettings iso_parse_settings;
+    const FormatSettings * parse_settings = &extractor_ptr->parse_format_settings;
+    if (wrote_iso_timestamp)
+    {
+        iso_parse_settings = extractor_ptr->parse_format_settings;
+        iso_parse_settings.date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
+        iso_parse_settings.session_time_zone = nullptr;
+        parse_settings = &iso_parse_settings;
+    }
+
+    String error;
+    if (!extractor_ptr->node->insertResultToColumn(target, element, extractor_ptr->insert_settings, *parse_settings, error))
+    {
+        if (context.skip_invalid_default_path_values)
+            return false;
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Cannot insert Parquet variant value into JSON default path of type {}: {}",
+            values_type->getName(), error);
+    }
+
+    return true;
+}
+
 void decodeValueIntoTypedPath(
     std::string_view data, size_t pos, const DecodeContext & context, size_t depth, const DataTypePtr & typed_type, IColumn & target)
 {
     const String type_name = getValueTypeName(data, pos);
+    if (type_name.empty())
+    {
+        typed_type->insertDefaultInto(target);
+        return;
+    }
+
     const String typed_type_name = typed_type->getName();
     if (type_name == typed_type_name)
     {
@@ -741,7 +1103,8 @@ void insertObjectPaths(
     ColumnObject & column,
     const JSONPathsFilter * filter,
     size_t prev_size,
-    VectorWithMemoryTracking<SharedDataValue> & shared_data_values)
+    VectorWithMemoryTracking<SharedDataValue> & shared_data_values,
+    UnorderedSetWithMemoryTracking<String> & seen_absent_default_paths)
 {
     const ObjectLayout layout = ObjectLayout::deserialize(data, pos, value_header);
 
@@ -772,28 +1135,73 @@ void insertObjectPaths(
             continue;
         }
 
-        if (BasicType(header & 0x03) == BasicType::Object)
+        const bool consume_object_as_default_path = column.hasDefaultPathType()
+            && defaultPathConsumesObjectValue(column.getDefaultPathValuesType())
+            && (!filter || !filter->hasTypedPathWithPrefix(path + "."));
+        if (BasicType(header & 0x03) == BasicType::Object && !consume_object_as_default_path)
         {
             checkDepth(context, depth + 1);
             insertObjectPaths(
-                data, value_pos + 1, header >> 2, context, depth + 1, path, false, column, filter, prev_size, shared_data_values);
+                data, value_pos + 1, header >> 2, context, depth + 1, path, false, column, filter, prev_size, shared_data_values, seen_absent_default_paths);
             continue;
         }
 
-        ColumnDynamic * dynamic_column = nullptr;
-        auto & dynamic_paths = column.getDynamicPathsPtrs();
-        if (auto it = dynamic_paths.find(path); it != dynamic_paths.end())
+        if (column.hasDefaultPathType() && seen_absent_default_paths.contains(path))
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Parquet variant object has the path '{}' more than once after flattening nested objects", path);
+
+        IColumn * dynamic_column = nullptr;
+        auto & dynamic_paths = column.getDynamicPaths();
+        auto it = dynamic_paths.find(path);
+        if (it != dynamic_paths.end())
         {
-            dynamic_column = it->second;
+            dynamic_column = it->second.get();
             if (dynamic_column->size() > prev_size)
                 throw Exception(
                     ErrorCodes::INCORRECT_DATA,
                     "Parquet variant object has the path '{}' more than once after flattening nested objects", path);
         }
-        else
+
+        /// With `DEFAULT PATH TYPE T` a dynamic path is dense `T` (non-Nullable) or `Variant(X)` (Nullable)
+        /// and the value is converted to `default_path_values_type` like for a typed path.
+        /// The value is converted before adding a new dynamic path, so a skipped value (or `default(T)` for non-Nullable T)
+        /// doesn't take a slot of `max_dynamic_paths`.
+        if (column.hasDefaultPathType())
         {
-            dynamic_column = column.tryToAddNewDynamicPath(path);
+            if (dynamic_column || column.canAddNewDynamicPath())
+            {
+                const auto & values_type = column.getDefaultPathValuesType();
+                auto value_column = values_type->createColumn();
+                if (!decodeValueIntoDefaultPath(data, value_pos, context, depth + 1, values_type, *value_column))
+                {
+                    if (dynamic_column)
+                        column.insertDynamicPathDefault(*dynamic_column);
+                    else
+                        seen_absent_default_paths.insert(std::move(path));
+                    continue;
+                }
+                if (!column.hasNullableDefaultPathType() && column.isDynamicPathDefaultAt(*value_column, 0))
+                {
+                    if (dynamic_column)
+                        column.insertDynamicPathDefault(*dynamic_column);
+                    else
+                        seen_absent_default_paths.insert(std::move(path));
+                    continue;
+                }
+                if (!dynamic_column)
+                    dynamic_column = column.tryToAddNewDefaultTypeDynamicPath(path);
+                column.insertDynamicPathValueFrom(*dynamic_column, *value_column, 0);
+            }
+            else
+            {
+                shared_data_values.push_back({std::move(path), value_pos, depth + 1});
+            }
+            continue;
         }
+
+        if (!dynamic_column)
+            dynamic_column = column.tryToAddNewDynamicPath(path);
 
         if (!dynamic_column)
         {
@@ -801,7 +1209,7 @@ void insertObjectPaths(
             continue;
         }
 
-        decodeValueIntoDynamic(data, value_pos, context, depth + 1, *dynamic_column);
+        decodeValueIntoDynamic(data, value_pos, context, depth + 1, assert_cast<ColumnDynamic &>(*dynamic_column));
     }
 }
 
@@ -817,13 +1225,14 @@ void decodeObjectIntoJSON(
     const size_t prev_size = column.size();
 
     VectorWithMemoryTracking<SharedDataValue> shared_data_values;
-    insertObjectPaths(data, pos, value_header, context, depth, "", true, column, filter, prev_size, shared_data_values);
+    UnorderedSetWithMemoryTracking<String> seen_absent_default_paths;
+    insertObjectPaths(data, pos, value_header, context, depth, "", true, column, filter, prev_size, shared_data_values, seen_absent_default_paths);
 
     /// Paths in shared data must be sorted.
     std::sort(
         shared_data_values.begin(), shared_data_values.end(), [](const auto & left, const auto & right) { return left.path < right.path; });
 
-    auto [shared_data_paths, shared_data_values_column] = column.getSharedDataPathsAndValues();
+    auto [shared_data_paths, shared_data_values_column] = column.getSharedDataPathsAndDefaultTypeValues();
     MutableColumnPtr tmp_dynamic_column;
     for (size_t i = 0; i < shared_data_values.size(); ++i)
     {
@@ -833,6 +1242,19 @@ void decodeObjectIntoJSON(
                 ErrorCodes::INCORRECT_DATA,
                 "Parquet variant object has the path '{}' more than once after flattening nested objects", value.path);
 
+        /// With `DEFAULT PATH TYPE T` shared data stores values of `default_path_values_type`.
+        if (column.hasDefaultPathType())
+        {
+            if (decodeValueIntoDefaultPath(data, value.pos, context, value.depth, column.getDefaultPathValuesType(), *shared_data_values_column))
+            {
+                if (!column.hasNullableDefaultPathType() && column.isDynamicPathDefaultAt(*shared_data_values_column, shared_data_values_column->size() - 1))
+                    shared_data_values_column->popBack(1);
+                else
+                    shared_data_paths->insertData(value.path.data(), value.path.size());
+            }
+            continue;
+        }
+
         if (!tmp_dynamic_column)
             tmp_dynamic_column = ColumnDynamic::create(column.getMaxDynamicTypes());
         auto & tmp_dynamic = assert_cast<ColumnDynamic &>(*tmp_dynamic_column);
@@ -841,7 +1263,7 @@ void decodeObjectIntoJSON(
             tmp_dynamic.popBack(1);
         decodeValueIntoDynamic(data, value.pos, context, value.depth, tmp_dynamic);
         ColumnObject::serializePathAndValueIntoSharedData(
-            shared_data_paths, shared_data_values_column, value.path, tmp_dynamic, 0);
+            shared_data_paths, assert_cast<ColumnString *>(shared_data_values_column), value.path, tmp_dynamic, 0);
     }
     column.getSharedDataOffsets().push_back(shared_data_paths->size());
 
@@ -857,11 +1279,11 @@ void decodeObjectIntoJSON(
             (*filter->findTypedPath(path))->insertDefaultInto(*typed_column);
     }
 
-    for (auto & [_, dynamic_column] : column.getDynamicPathsPtrs())
+    column.forEachDynamicPath([&](auto & dynamic_column)
     {
-        if (dynamic_column->size() == prev_size)
-            dynamic_column->insertDefault();
-    }
+        if (dynamic_column.size() == prev_size)
+            column.insertDynamicPathDefault(dynamic_column);
+    });
 }
 
 void decodeArrayIntoColumn(
@@ -1512,6 +1934,8 @@ private:
             SCOPE_EXIT({ depth -= levels; });
             if (path_info.type == ColumnObject::SortedPathsIterator::PathType::TYPED)
                 encode(*path_info.column, *type.getTypedPaths().at(String(path_info.path)), path_info.row, value);
+            else if (object.hasDefaultPathType())
+                encode(*path_info.column, *object.getDefaultPathValuesType(), path_info.row, value);
             else
                 encodeDynamic(assert_cast<const ColumnDynamic &>(*path_info.column), path_info.row, value);
         }
@@ -1578,10 +2002,12 @@ private:
 
 }
 
-VariantSettings::VariantSettings(const FormatSettings & format_settings)
-    : max_depth(format_settings.max_parser_depth)
-    , escape_dots_in_json_keys(format_settings.json.json_type_escape_dots_in_keys)
-    , use_partial_match_to_skip_paths_by_regexp(format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp)
+VariantSettings::VariantSettings(const FormatSettings & format_settings_)
+    : max_depth(format_settings_.max_parser_depth)
+    , escape_dots_in_json_keys(format_settings_.json.json_type_escape_dots_in_keys)
+    , use_partial_match_to_skip_paths_by_regexp(format_settings_.json.type_json_use_partial_match_to_skip_paths_by_regexp)
+    , skip_invalid_default_path_values(format_settings_.json.type_json_skip_invalid_typed_paths)
+    , format_settings(std::make_shared<FormatSettings>(format_settings_))
 {
 }
 
@@ -1618,7 +2044,11 @@ void VariantValueDecoder::decode(std::string_view metadata_blob, std::string_vie
         .metadata = parsed_metadata,
         .max_depth = settings.max_depth,
         .escape_dots_in_json_keys = settings.escape_dots_in_json_keys,
-        .typed_path_casts = &typed_path_casts};
+        .typed_path_casts = &typed_path_casts,
+        .skip_invalid_default_path_values = settings.skip_invalid_default_path_values,
+        .default_path_extractor = &default_path_extractor,
+        .format_settings = settings.format_settings.get(),
+        .json_parser = std::nullopt};
 
     /// `Nullable(JSON)`: values are decoded into the nested column, nulls (of the whole group or a variant
     /// null) get the default of `output_type`, NULL for a nullable column.

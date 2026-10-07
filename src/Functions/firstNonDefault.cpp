@@ -4,6 +4,7 @@
 #include <Columns/IColumn.h>
 
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -69,8 +70,16 @@ void markNonDefaultRows(const IColumn & column, const IDataType & type, PaddedPO
         const auto & object_column = assert_cast<const ColumnObject &>(column);
         for (const auto & [path, path_column] : object_column.getTypedPaths())
             markNonDefaultRows(*path_column, *object_type->getTypedPaths().at(path), non_default);
+        const auto & default_path_type = object_type->getDefaultPathType();
+        const bool has_non_nullable_default_path_type
+            = default_path_type && !isNullableOrLowCardinalityNullable(default_path_type);
         for (const auto & [path, path_column] : object_column.getDynamicPaths())
-            markNonDefaultRows(*path_column, non_default);
+        {
+            if (has_non_nullable_default_path_type)
+                markNonDefaultRows(*path_column, *default_path_type, non_default);
+            else
+                markNonDefaultRows(*path_column, non_default);
+        }
         markNonDefaultRows(*object_column.getSharedDataPtr(), non_default);
     }
     else if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(&type))

@@ -3806,6 +3806,324 @@ ColumnPtr convertObjectColumns(
         dst_max_dynamic_types);
 }
 
+/// Direct Object-to-Object conversion when source and destination share the exact same
+/// `DEFAULT PATH TYPE` and no typed paths are added or removed. Reuses unchanged typed paths,
+/// dynamic paths, and shared data directly without a JSON text round-trip, preserving exact
+/// timestamps and binary-accepted values (e.g. `Array(Tuple())`) across placement and skip changes.
+ColumnPtr convertDefaultPathTypeObjectColumns(
+    const ColumnPtr & src_col_ptr,
+    const DataTypeObject & dst_type,
+    const ObjectConversionPlan & plan,
+    size_t rows,
+    const FormatSettings & format_settings,
+    const FunctionConvertSettingsPtr & convert_settings)
+{
+    const auto & src = assert_cast<const ColumnObject &>(*src_col_ptr);
+    const auto & src_typed_paths = src.getTypedPaths();
+    const auto & src_dynamic_paths = src.getDynamicPaths();
+
+    const size_t dst_global_max_dynamic_paths = dst_type.getMaxDynamicPaths();
+    const size_t dst_max_dynamic_types = dst_type.getMaxDynamicTypes();
+
+    const bool has_new_skip_rules = plan.hasNewSkipRules();
+    auto shouldSkip = [&](std::string_view path) -> bool
+    {
+        if (!has_new_skip_rules)
+            return false;
+
+        for (const auto & skip_path : plan.new_skip_paths)
+        {
+            if (path == skip_path || isDescendantPath(path, skip_path))
+                return true;
+        }
+
+        const bool partial = format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
+        auto matchesRegexp = [partial](std::string_view prefix, const auto & regexp)
+        {
+            const re2::StringPiece piece(prefix.data(), prefix.size());
+            return partial ? RE2::PartialMatch(piece, *regexp) : RE2::FullMatch(piece, *regexp);
+        };
+
+        for (const auto & regexp : plan.skip_regexps)
+        {
+            if (matchesRegexp({}, regexp))
+                return true;
+
+            for (size_t pos = 0;;)
+            {
+                size_t dot = path.find('.', pos);
+                std::string_view prefix = dot == std::string_view::npos ? path : path.substr(0, dot);
+                if (matchesRegexp(prefix, regexp))
+                    return true;
+                if (dot == std::string_view::npos)
+                    break;
+                pos = dot + 1;
+            }
+        }
+
+        return false;
+    };
+
+    const bool skip_invalid = format_settings.json.type_json_skip_invalid_typed_paths;
+
+    using PathToColumnMap = UnorderedMapWithMemoryTracking<String, ColumnPtr>;
+    PathToColumnMap dst_typed_columns;
+    const auto & dst_typed_path_types = dst_type.getTypedPaths();
+
+    for (const auto & path : plan.unchanged_typed_paths)
+    {
+        if (shouldSkip(path))
+        {
+            const auto & type = dst_typed_path_types.at(path);
+            auto col = type->createColumn();
+            type->insertManyDefaultsInto(*col, rows);
+            dst_typed_columns[path] = std::move(col);
+        }
+        else
+        {
+            dst_typed_columns[path] = src_typed_paths.at(path);
+        }
+    }
+
+    for (const auto & [path, type_pair] : plan.changed_typed_paths)
+    {
+        const auto & [from_tp, to_tp] = type_pair;
+        if (shouldSkip(path))
+        {
+            auto col = to_tp->createColumn();
+            to_tp->insertManyDefaultsInto(*col, rows);
+            dst_typed_columns[path] = std::move(col);
+            continue;
+        }
+
+        auto it = src_typed_paths.find(path);
+        const bool converts_instants = isDateTimeToDateTimeConversion(from_tp, to_tp);
+        const bool nullable_mismatch = hasNullableMismatchForCast(from_tp, to_tp);
+        const bool can_strip_nullable = nullable_mismatch
+            && (converts_instants || nullableMismatchIsOnlyDifference(from_tp, to_tp))
+            && strippedNullsGetTrivialDefaults(from_tp, to_tp)
+            && (format_settings.null_as_default
+                || (format_settings.json.type_json_skip_null_typed_paths
+                    && !hasNullableMismatchForCast(removeNullableOrLowCardinalityNullable(from_tp), to_tp)));
+
+        if ((!converts_instants
+                && (skip_invalid
+                    || needsFormatParseFallback(from_tp, format_settings)
+                    || parsesDateTimeNumbersUnlikeCast(to_tp, format_settings)))
+            || (nullable_mismatch && !can_strip_nullable))
+        {
+            dst_typed_columns[path]
+                = convertTypedColumnToTyped(it->second, from_tp, to_tp, rows, format_settings, /*skip_on_failure=*/skip_invalid);
+        }
+        else
+        {
+            auto src_col = it->second;
+            auto src_type = from_tp;
+            if (nullable_mismatch)
+            {
+                if (auto stripped = removeNullableForCast(src_col, src_type, to_tp))
+                {
+                    src_col = std::move(stripped->first);
+                    src_type = std::move(stripped->second);
+                }
+            }
+
+            ColumnPtr cast_result;
+            if (castMatchesParse(src_col, src_type, to_tp))
+                cast_result = castColumnRejectingInvalid(src_col, src_type, to_tp, convert_settings);
+
+            dst_typed_columns[path] = cast_result
+                ? cast_result
+                : convertTypedColumnToTyped(it->second, from_tp, to_tp, rows, format_settings, /*skip_on_failure=*/skip_invalid);
+        }
+    }
+
+    /// Keep a parse-time upper bound if the source carried one; otherwise honour the destination limit.
+    size_t dst_max_dynamic_paths_upper_bound = src.getMaxDynamicPathsUpperBound() < src.getGlobalMaxDynamicPaths()
+        ? std::min(dst_global_max_dynamic_paths, src.getMaxDynamicPathsUpperBound())
+        : dst_global_max_dynamic_paths;
+
+    VectorWithMemoryTracking<String> sorted_src_dynamic_paths;
+    sorted_src_dynamic_paths.reserve(src_dynamic_paths.size());
+    for (const auto & [path, _] : src_dynamic_paths)
+    {
+        if (!shouldSkip(path))
+            sorted_src_dynamic_paths.push_back(path);
+    }
+    std::sort(sorted_src_dynamic_paths.begin(), sorted_src_dynamic_paths.end());
+
+    PathToColumnMap dst_dynamic_columns;
+    VectorWithMemoryTracking<std::pair<String, ColumnPtr>> overflow_dynamic_paths;
+    for (const auto & path : sorted_src_dynamic_paths)
+    {
+        const auto & col = src_dynamic_paths.at(path);
+        if (dst_dynamic_columns.size() < dst_max_dynamic_paths_upper_bound)
+            dst_dynamic_columns[path] = col;
+        else
+            overflow_dynamic_paths.emplace_back(path, col);
+    }
+
+    auto [src_paths_col, src_values_col] = src.getSharedDataPathsAndDefaultTypeValues();
+    const bool can_promote_from_shared = !src_paths_col->empty() && dst_dynamic_columns.size() < dst_max_dynamic_paths_upper_bound;
+    bool shared_data_reusable = overflow_dynamic_paths.empty() && !can_promote_from_shared;
+    if (shared_data_reusable && has_new_skip_rules && !src_paths_col->empty())
+    {
+        for (size_t i = 0; i < src_paths_col->size(); ++i)
+        {
+            if (shouldSkip(src_paths_col->getDataAt(i)))
+            {
+                shared_data_reusable = false;
+                break;
+            }
+        }
+    }
+
+    ColumnPtr dst_shared_data;
+    if (shared_data_reusable)
+    {
+        dst_shared_data = src.getSharedDataNestedColumn().getPtr();
+    }
+    else
+    {
+        MutableColumns paths_and_values;
+        paths_and_values.emplace_back(ColumnString::create());
+        paths_and_values.emplace_back(src.getDefaultPathValuesType()->createColumn());
+        auto dst_shared_data_col = ColumnArray::create(ColumnTuple::create(std::move(paths_and_values)));
+        auto & dst_shared_offsets = dst_shared_data_col->getOffsets();
+        auto & dst_shared_tuple = assert_cast<ColumnTuple &>(dst_shared_data_col->getData());
+        auto & dst_shared_paths_col = assert_cast<ColumnString &>(dst_shared_tuple.getColumn(0));
+        auto & dst_shared_values_col = dst_shared_tuple.getColumn(1);
+        dst_shared_offsets.reserve(rows);
+
+        /// When `max_dynamic_paths` increases or `SKIP` frees dynamic slots, promote non-skipped paths
+        /// from `src` shared data into `dst_dynamic_columns` in first-appearance order so placement
+        /// matches the format+parse path without going through JSON text.
+        UnorderedMapWithMemoryTracking<String, MutableColumnPtr> promoted_dynamic_columns;
+        const size_t promote_slots = dst_max_dynamic_paths_upper_bound > dst_dynamic_columns.size()
+            ? dst_max_dynamic_paths_upper_bound - dst_dynamic_columns.size()
+            : 0;
+
+        auto createPromotedDynamicColumn = [&]() -> MutableColumnPtr
+        {
+            if (!src.hasNullableDefaultPathType())
+                return src.getDefaultPathValuesType()->createColumn();
+            MutableColumns variants;
+            variants.push_back(src.getDefaultPathValuesType()->createColumn());
+            return ColumnVariant::create(std::move(variants));
+        };
+
+        const auto & src_shared_offsets = src.getSharedDataOffsets();
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const size_t src_start = src_shared_offsets[static_cast<ssize_t>(row) - 1];
+            const size_t src_end = src_shared_offsets[row];
+            size_t src_idx = src_start;
+            size_t overflow_idx = 0;
+
+            auto writeSourceEntry = [&](size_t idx)
+            {
+                auto path = src_paths_col->getDataAt(idx);
+                if (shouldSkip(path))
+                    return;
+
+                if (promote_slots > 0)
+                {
+                    String path_str(path);
+                    auto it = promoted_dynamic_columns.find(path_str);
+                    if (it == promoted_dynamic_columns.end() && promoted_dynamic_columns.size() < promote_slots && !dst_dynamic_columns.contains(path_str))
+                    {
+                        auto col = createPromotedDynamicColumn();
+                        if (row > 0)
+                            src.insertDynamicPathManyDefaults(*col, row);
+                        it = promoted_dynamic_columns.emplace(std::move(path_str), std::move(col)).first;
+                    }
+                    if (it != promoted_dynamic_columns.end())
+                    {
+                        src.insertDynamicPathValueFrom(*it->second, *src_values_col, idx);
+                        return;
+                    }
+                }
+
+                dst_shared_paths_col.insertData(path.data(), path.size());
+                dst_shared_values_col.insertFrom(*src_values_col, idx);
+            };
+
+            auto writeOverflowEntry = [&](size_t idx)
+            {
+                const auto & [path, col] = overflow_dynamic_paths[idx];
+                if (src.isDynamicPathDefaultAt(*col, row))
+                    return;
+                auto [val_col, val_row] = src.getDynamicPathValue(*col, row);
+                dst_shared_paths_col.insertData(path.data(), path.size());
+                dst_shared_values_col.insertFrom(*val_col, val_row);
+            };
+
+            while (src_idx < src_end && overflow_idx < overflow_dynamic_paths.size())
+            {
+                auto src_path = src_paths_col->getDataAt(src_idx);
+                const auto & overflow_path = overflow_dynamic_paths[overflow_idx].first;
+                if (src_path < overflow_path)
+                {
+                    writeSourceEntry(src_idx++);
+                }
+                else if (overflow_path < src_path)
+                {
+                    writeOverflowEntry(overflow_idx++);
+                }
+                else
+                {
+                    writeOverflowEntry(overflow_idx++);
+                    ++src_idx;
+                }
+            }
+
+            while (src_idx < src_end)
+                writeSourceEntry(src_idx++);
+            while (overflow_idx < overflow_dynamic_paths.size())
+                writeOverflowEntry(overflow_idx++);
+
+            for (auto & [_, col] : promoted_dynamic_columns)
+            {
+                if (col->size() == row)
+                    src.insertDynamicPathDefault(*col);
+            }
+
+            dst_shared_offsets.push_back(dst_shared_paths_col.size());
+        }
+
+        for (auto & [path, col] : promoted_dynamic_columns)
+            dst_dynamic_columns[path] = std::move(col);
+
+        dst_shared_data = std::move(dst_shared_data_col);
+    }
+
+    size_t effective_max_dynamic_paths = dst_max_dynamic_paths_upper_bound;
+    if (!assert_cast<const ColumnArray &>(*dst_shared_data).getData().empty())
+        effective_max_dynamic_paths = dst_dynamic_columns.size();
+
+    return ColumnObject::create(
+        dst_typed_columns,
+        dst_dynamic_columns,
+        dst_shared_data,
+        effective_max_dynamic_paths,
+        dst_max_dynamic_paths_upper_bound,
+        dst_global_max_dynamic_paths,
+        dst_max_dynamic_types,
+        /*statistics_=*/{},
+        dst_type.getDefaultPathType());
+}
+
+template <typename Predicate>
+bool objectContainsType(const DataTypeObject & obj, const Predicate & pred)
+{
+    if (const auto & dpt = obj.getDefaultPathType(); dpt && anyInTypeTree(*dpt, pred))
+        return true;
+    for (const auto & [_, typed_path_type] : obj.getTypedPaths())
+        if (anyInTypeTree(*typed_path_type, pred))
+            return true;
+    return false;
+}
+
 /// Format+parse fallback for Object->Object conversion (existing approach).
 ColumnPtr convertObjectViaFormatParse(
     ColumnsWithTypeAndName & arguments,
@@ -3820,6 +4138,42 @@ ColumnPtr convertObjectViaFormatParse(
     ColumnStringHelpers::WriteHelper<ColumnString> write_helper(assert_cast<ColumnString &>(*json_string), input_rows_count);
     auto & write_buffer = write_helper.getWriteBuffer();
     FormatSettings format_settings = getJSONRoundTripFormatSettings(cast_settings.format_settings);
+    /// The text holds stored values, not user input, so a date/time is read back in its type's zone.
+    FunctionConvertSettings parse_settings = cast_settings;
+    parse_settings.format_settings.session_time_zone = nullptr;
+
+    const auto * src_object = checkAndGetDataType<DataTypeObject>(arguments[0].type.get());
+    const auto * dst_object = checkAndGetDataType<DataTypeObject>(result_type.get());
+    const bool involves_default_path_type = (src_object && src_object->getDefaultPathType())
+        || (dst_object && dst_object->getDefaultPathType());
+    if (dst_object && involves_default_path_type)
+    {
+        auto is_date_time = [](const IDataType & t) { return isDateTime(t) || isDateTime64(t); };
+        auto is_decimal = [](const IDataType & t) { return isDecimal(t); };
+
+        /// Preserve full Decimal precision (e.g. Decimal(20, 2)) through the JSON text round-trip
+        /// instead of emitting an unquoted JSON number that would be parsed via Float64.
+        /// Keep plain `JSON` without Decimal typed paths unquoted so `Dynamic` infers a number.
+        if (dst_object->getDefaultPathType() || objectContainsType(*dst_object, is_decimal))
+            format_settings.json.quote_decimals = true;
+
+        const bool dst_has_datetime = objectContainsType(*dst_object, is_date_time)
+            || (!dst_object->getDefaultPathType()
+                && parse_settings.format_settings.try_infer_datetimes
+                && src_object
+                && objectContainsType(*src_object, is_date_time));
+        if (dst_has_datetime)
+        {
+            /// Preserve exact UTC instant across time zone changes, DST fall-back hours, and user
+            /// `date_time_output_format` / `date_time_input_format` settings.
+            format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::ISO;
+            parse_settings.format_settings.date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
+        }
+        else
+        {
+            format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::Simple;
+        }
+    }
     auto serialization = arguments[0].type->getDefaultSerialization();
     for (size_t i = 0; i < input_rows_count; ++i)
     {
@@ -3827,10 +4181,6 @@ ColumnPtr convertObjectViaFormatParse(
         write_helper.finishRow();
     }
     write_helper.finalize();
-
-    /// The text holds stored values, not user input, so a date/time is read back in its type's zone.
-    FunctionConvertSettings parse_settings = cast_settings;
-    parse_settings.format_settings.session_time_zone = nullptr;
 
     ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), make_intrusive<DataTypeString>(), "")};
     if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
@@ -3850,7 +4200,10 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
     {
         const auto & to_typed = to_object->getTypedPaths();
         const auto & from_typed = from_object->getTypedPaths();
-        if (std::all_of(from_typed.begin(), from_typed.end(),
+        const auto & from_dpt = from_object->getDefaultPathType();
+        const auto & to_dpt = to_object->getDefaultPathType();
+        const bool same_dpt_name = (!from_dpt && !to_dpt) || (from_dpt && to_dpt && from_dpt->getName() == to_dpt->getName());
+        if (same_dpt_name && std::all_of(from_typed.begin(), from_typed.end(),
                 [&](const auto & entry) { return entry.second->getName() == to_typed.at(entry.first)->getName(); }))
             return createIdentityWrapper(from_type);
     }
@@ -3867,55 +4220,88 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
     }
 
     /// Optimized Object(JSON) -> Object(JSON) conversion: avoid full serialize+parse when
-    /// only a subset of paths are affected by parameter changes (typed paths, skip rules).
+    /// only a subset of paths are affected by parameter changes (typed paths, skip rules, placement).
     if (const auto * from_object = checkAndGetDataType<DataTypeObject>(from_type.get());
         from_object && from_object->getSchemaFormat() == DataTypeObject::SchemaFormat::JSON
         && to_object->getSchemaFormat() == DataTypeObject::SchemaFormat::JSON)
     {
-        auto plan = buildObjectConversionPlan(*from_object, *to_object);
+        const auto & from_dpt = from_object->getDefaultPathType();
+        const auto & to_dpt = to_object->getDefaultPathType();
+        const bool both_plain = !from_dpt && !to_dpt;
+        const bool same_dpt = from_dpt && to_dpt && from_dpt->getName() == to_dpt->getName();
 
-        /// Identity: only metadata changes (e.g. removing skip rules) — return source column directly.
-        if (plan.isIdentity())
+        if (both_plain || same_dpt)
         {
-            return [](ColumnsWithTypeAndName & arguments, const DataTypePtr &, const ColumnNullable *, size_t)
-            {
-                return arguments[0].column;
-            };
-        }
+            auto plan = buildObjectConversionPlan(*from_object, *to_object);
 
-        /// Optimized path: reuse sub-columns by pointer, CAST only changed paths.
-        /// Skip for accurateCastOrNull — the format+parse fallback already handles
-        /// OrNull semantics (catches exceptions and returns NULL on failure).
-        if (plan.canOptimize() && settings.json_use_optimized_type_conversion
-            && cast_type != CastType::accurateOrNull)
-        {
-            auto captured_format_settings = settings.format_settings;
-            /// The nested CASTs must reproduce what the JSON parser would do, so they parse date/time with
-            /// date_time_input_format rather than cast_string_to_date_time_mode, and follow the parser's
-            /// overflow policy: it throws only when date_time_overflow_behavior is 'throw' and otherwise
-            /// saturates (see JSONExtractTree). NULLs in a Dynamic become defaults instead of throwing.
-            /// The constructor drops the CAST-only flags that the parser does not honour.
-            auto overflow_behavior = captured_format_settings.throwOnDateTimeOverflow()
-                ? FormatSettings::DateTimeOverflowBehavior::Throw
-                : FormatSettings::DateTimeOverflowBehavior::Saturate;
-            auto captured_convert_settings = std::make_shared<const FunctionConvertSettings>(
-                settings,
-                overflow_behavior,
-                captured_format_settings.date_time_input_format,
-                /*cast_keep_nullable_=*/false);
-            return [this, requested_result_is_nullable, captured_plan = std::move(plan), captured_format_settings, captured_convert_settings]
-                (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
+            /// Identity: only metadata changes (e.g. removing skip rules) — return source column directly.
+            if (plan.isIdentity())
             {
-                const auto & dst_type_obj = assert_cast<const DataTypeObject &>(*result_type);
-                if (auto result = convertObjectColumns(
-                        arguments[0].column, dst_type_obj, captured_plan, input_rows_count, captured_format_settings, captured_convert_settings))
-                    return result;
+                return [](ColumnsWithTypeAndName & arguments, const DataTypePtr &, const ColumnNullable *, size_t)
+                {
+                    return arguments[0].column;
+                };
+            }
 
-                /// The block needs semantics the optimized path cannot reproduce.
-                return convertObjectViaFormatParse(
-                    arguments, result_type, nullable_source, input_rows_count,
-                    settings, requested_result_is_nullable, cast_type);
-            };
+            if (same_dpt
+                && settings.json_use_optimized_type_conversion
+                && cast_type != CastType::accurateOrNull
+                && plan.new_typed_paths.empty()
+                && plan.removed_typed_paths.empty()
+                && !plan.has_structural_type_change)
+            {
+                auto captured_format_settings = settings.format_settings;
+                auto overflow_behavior = captured_format_settings.throwOnDateTimeOverflow()
+                    ? FormatSettings::DateTimeOverflowBehavior::Throw
+                    : FormatSettings::DateTimeOverflowBehavior::Saturate;
+                auto captured_convert_settings = std::make_shared<const FunctionConvertSettings>(
+                    settings,
+                    overflow_behavior,
+                    captured_format_settings.date_time_input_format,
+                    /*cast_keep_nullable_=*/false);
+                return [captured_plan = std::move(plan), captured_format_settings, captured_convert_settings]
+                    (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count) -> ColumnPtr
+                {
+                    const auto & dst_type_obj = assert_cast<const DataTypeObject &>(*result_type);
+                    return convertDefaultPathTypeObjectColumns(
+                        arguments[0].column, dst_type_obj, captured_plan, input_rows_count, captured_format_settings, captured_convert_settings);
+                };
+            }
+
+            /// Optimized path for plain JSON: reuse sub-columns by pointer, CAST only changed paths.
+            /// Skip for accurateCastOrNull — the format+parse fallback already handles
+            /// OrNull semantics (catches exceptions and returns NULL on failure).
+            if (both_plain && plan.canOptimize() && settings.json_use_optimized_type_conversion
+                && cast_type != CastType::accurateOrNull)
+            {
+                auto captured_format_settings = settings.format_settings;
+                /// The nested CASTs must reproduce what the JSON parser would do, so they parse date/time with
+                /// date_time_input_format rather than cast_string_to_date_time_mode, and follow the parser's
+                /// overflow policy: it throws only when date_time_overflow_behavior is 'throw' and otherwise
+                /// saturates (see JSONExtractTree). NULLs in a Dynamic become defaults instead of throwing.
+                /// The constructor drops the CAST-only flags that the parser does not honour.
+                auto overflow_behavior = captured_format_settings.throwOnDateTimeOverflow()
+                    ? FormatSettings::DateTimeOverflowBehavior::Throw
+                    : FormatSettings::DateTimeOverflowBehavior::Saturate;
+                auto captured_convert_settings = std::make_shared<const FunctionConvertSettings>(
+                    settings,
+                    overflow_behavior,
+                    captured_format_settings.date_time_input_format,
+                    /*cast_keep_nullable_=*/false);
+                return [this, requested_result_is_nullable, captured_plan = std::move(plan), captured_format_settings, captured_convert_settings]
+                    (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
+                {
+                    const auto & dst_type_obj = assert_cast<const DataTypeObject &>(*result_type);
+                    if (auto result = convertObjectColumns(
+                            arguments[0].column, dst_type_obj, captured_plan, input_rows_count, captured_format_settings, captured_convert_settings))
+                        return result;
+
+                    /// The block needs semantics the optimized path cannot reproduce.
+                    return convertObjectViaFormatParse(
+                        arguments, result_type, nullable_source, input_rows_count,
+                        settings, requested_result_is_nullable, cast_type);
+                };
+            }
         }
 
         /// Fall through to format+parse below.

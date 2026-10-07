@@ -25,21 +25,23 @@ SerializationObjectSharedDataPath::SerializationObjectSharedDataPath(
     const DataTypePtr & dynamic_type_,
     const SerializationPtr & dynamic_serialization_,
     const DataTypePtr & subcolumn_type_,
-    size_t bucket_)
+    size_t bucket_,
+    const DataTypePtr & default_path_type_)
     : SerializationWrapper(nested_)
     , serialization_version(serialization_version_)
-    , serialization_map(DataTypeObject::getTypeOfSharedData()->getDefaultSerialization())
+    , serialization_map(DataTypeObject::getTypeOfSharedData(default_path_type_)->getDefaultSerialization())
     , path(path_)
     , path_subcolumn(path_subcolumn_)
     , path_subcolumn_array_level(path_subcolumn_array_level_)
     , dynamic_type(dynamic_type_)
     , subcolumn_type(subcolumn_type_)
     , dynamic_serialization(dynamic_serialization_)
+    , default_path_type(default_path_type_)
     , bucket(bucket_)
 {
 }
 
-UInt128 SerializationObjectSharedDataPath::getHash(const SerializationPtr & nested_, SerializationObjectSharedData::SerializationVersion serialization_version_, const String & path_, const String & path_subcolumn_, size_t path_subcolumn_array_level_, const DataTypePtr & dynamic_type_, const SerializationPtr & dynamic_serialization_, const DataTypePtr & subcolumn_type_, size_t bucket_)
+UInt128 SerializationObjectSharedDataPath::getHash(const SerializationPtr & nested_, SerializationObjectSharedData::SerializationVersion serialization_version_, const String & path_, const String & path_subcolumn_, size_t path_subcolumn_array_level_, const DataTypePtr & dynamic_type_, const SerializationPtr & dynamic_serialization_, const DataTypePtr & subcolumn_type_, size_t bucket_, const DataTypePtr & default_path_type_)
 {
     SipHash hash;
     hash.update("ObjectSharedDataPath");
@@ -58,16 +60,19 @@ UInt128 SerializationObjectSharedDataPath::getHash(const SerializationPtr & nest
     hash.update(subcolumn_type_name.size());
     hash.update(subcolumn_type_name);
     hash.update(bucket_);
+    auto default_path_type_name = default_path_type_ ? default_path_type_->getName() : "";
+    hash.update(default_path_type_name.size());
+    hash.update(default_path_type_name);
     return hash.get128();
 }
 
-SerializationPtr SerializationObjectSharedDataPath::create(const SerializationPtr & nested_, SerializationObjectSharedData::SerializationVersion serialization_version_, const String & path_, const String & path_subcolumn_, size_t path_subcolumn_array_level_, const DataTypePtr & dynamic_type_, const SerializationPtr & dynamic_serialization_, const DataTypePtr & subcolumn_type_, size_t bucket)
+SerializationPtr SerializationObjectSharedDataPath::create(const SerializationPtr & nested_, SerializationObjectSharedData::SerializationVersion serialization_version_, const String & path_, const String & path_subcolumn_, size_t path_subcolumn_array_level_, const DataTypePtr & dynamic_type_, const SerializationPtr & dynamic_serialization_, const DataTypePtr & subcolumn_type_, size_t bucket, const DataTypePtr & default_path_type_)
 {
     if (!nested_->supportsPooling() || !dynamic_serialization_->supportsPooling())
-        return std::shared_ptr<ISerialization>(new SerializationObjectSharedDataPath(nested_, serialization_version_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_, bucket));
+        return std::shared_ptr<ISerialization>(new SerializationObjectSharedDataPath(nested_, serialization_version_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_, bucket, default_path_type_));
     return ISerialization::pooled(
-        getHash(nested_, serialization_version_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_, bucket),
-        [&] { return new SerializationObjectSharedDataPath(nested_, serialization_version_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_, bucket); });
+        getHash(nested_, serialization_version_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_, bucket, default_path_type_),
+        [&] { return new SerializationObjectSharedDataPath(nested_, serialization_version_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_, bucket, default_path_type_); });
 }
 
 struct DeserializeBinaryBulkStateObjectSharedDataPath : public ISerialization::DeserializeBinaryBulkState
@@ -101,8 +106,8 @@ void SerializationObjectSharedDataPath::enumerateStreams(
 
         const auto * deserialize_state = data.deserialize_state ? checkAndGetState<DeserializeBinaryBulkStateObjectSharedDataPath>(data.deserialize_state) : nullptr;
         auto map_data = SubstreamData(serialization_map)
-                            .withType(data.type ? DataTypeObject::getTypeOfSharedData() : nullptr)
-                            .withColumn(data.column ? DataTypeObject::getTypeOfSharedData()->createColumn() : nullptr)
+                            .withType(data.type ? DataTypeObject::getTypeOfSharedData(default_path_type) : nullptr)
+                            .withColumn(data.column ? DataTypeObject::getTypeOfSharedData(default_path_type)->createColumn() : nullptr)
                             .withSerializationInfo(data.serialization_info)
                             .withDeserializeState(deserialize_state ? deserialize_state->map_state : nullptr);
         serialization_map->enumerateStreams(settings, callback, map_data);
@@ -238,9 +243,10 @@ void SerializationObjectSharedDataPath::deserializeBinaryBulkWithMultipleStreams
     auto * shared_data_path_state = checkAndGetState<DeserializeBinaryBulkStateObjectSharedDataPath>(state);
 
     /// `path_subcolumn` keeps the array level it was requested at, so every extraction resolves it the same way.
+    const auto path_type = default_path_type ? DataTypeObject::getTypeOfRuntimePaths(default_path_type) : dynamic_type;
     auto extract_subcolumn = [&](const ColumnPtr & path_column)
     {
-        return dynamic_type->getSubcolumn(path_subcolumn, path_column, path_subcolumn_array_level);
+        return path_type->getSubcolumn(path_subcolumn, path_column, path_subcolumn_array_level);
     };
 
     if (serialization_version.value == SerializationObjectSharedData::SerializationVersion::MAP || serialization_version.value == SerializationObjectSharedData::SerializationVersion::MAP_WITH_BUCKETS)
@@ -256,7 +262,7 @@ void SerializationObjectSharedDataPath::deserializeBinaryBulkWithMultipleStreams
             /// Otherwise deserialize the whole shared data map and cache it for other path subcolumns.
             else
             {
-                auto mutable_map_column = DataTypeObject::getTypeOfSharedData()->createColumn();
+                auto mutable_map_column = DataTypeObject::getTypeOfSharedData(default_path_type)->createColumn();
                 serialization_map->deserializeBinaryBulkWithMultipleStreams(*mutable_map_column, limit, settings, shared_data_path_state->map_state, cache);
                 num_read_rows = mutable_map_column->size();
                 map_column = std::move(mutable_map_column);
@@ -275,7 +281,7 @@ void SerializationObjectSharedDataPath::deserializeBinaryBulkWithMultipleStreams
             /// If we don't have it in cache, deserialize the bucket's map into a fresh column and cache it.
             else
             {
-                auto mutable_map_column = DataTypeObject::getTypeOfSharedData()->createColumn();
+                auto mutable_map_column = DataTypeObject::getTypeOfSharedData(default_path_type)->createColumn();
                 serialization_map->deserializeBinaryBulkWithMultipleStreams(*mutable_map_column, limit, settings, shared_data_path_state->map_state, cache);
                 map_column = std::move(mutable_map_column);
                 addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, map_column, map_column->size());
@@ -287,17 +293,17 @@ void SerializationObjectSharedDataPath::deserializeBinaryBulkWithMultipleStreams
 
         size_t map_column_offset = map_column->size() - num_read_rows;
 
-        /// If we need to read a subcolumn from Dynamic column, create an empty Dynamic column, fill it and extract subcolumn.
-        auto temp_dynamic_column = path_subcolumn.empty() ? MutableColumnPtr{} : dynamic_type->createColumn();
+        /// If we need to read a subcolumn from path column, create a temporary path column, fill it and extract subcolumn.
+        auto temp_dynamic_column = path_subcolumn.empty() ? MutableColumnPtr{} : path_type->createColumn();
         IColumn & dynamic_column = path_subcolumn.empty() ? column : *temp_dynamic_column;
         /// Check if we don't have any paths in shared data in current range.
         const auto & offsets = assert_cast<const ColumnArray &>(*map_column).getOffsets();
         if (offsets.back() == offsets[ssize_t(map_column_offset) - 1])
-            dynamic_column.insertManyDefaults(num_read_rows);
+            ColumnObject::insertManyDefaultValues(dynamic_column, path_type, num_read_rows);
         else
-            ColumnObject::fillPathColumnFromSharedData(dynamic_column, path, map_column, map_column_offset, map_column->size());
+            ColumnObject::fillPathColumnFromSharedData(dynamic_column, path, map_column, map_column_offset, map_column->size(), default_path_type);
 
-        /// Extract subcolumn from Dynamic column if needed.
+        /// Extract subcolumn from path column if needed.
         if (!path_subcolumn.empty())
         {
             auto subcolumn = extract_subcolumn(dynamic_column.getPtr());
@@ -313,7 +319,9 @@ void SerializationObjectSharedDataPath::deserializeBinaryBulkWithMultipleStreams
         auto * shared_data_structure_state = checkAndGetState<SerializationObjectSharedData::DeserializeBinaryBulkStateObjectSharedDataStructure>(shared_data_path_state->structure_state);
         auto chunk_structures = SerializationObjectSharedData::deserializeStructure(limit, settings, *shared_data_structure_state, cache);
         auto paths_infos_chunks = SerializationObjectSharedData::deserializePathsInfos(*chunk_structures, *shared_data_structure_state, settings, cache);
-        auto paths_data_chunks = SerializationObjectSharedData::deserializePathsData(*chunk_structures, *paths_infos_chunks, *shared_data_structure_state, settings, dynamic_type, dynamic_serialization, cache);
+        auto paths_data_chunks = SerializationObjectSharedData::deserializePathsData(
+            *chunk_structures, *paths_infos_chunks, *shared_data_structure_state, settings,
+            path_type, default_path_type ? path_type->getDefaultSerialization() : dynamic_serialization, cache);
 
         for (size_t chunk_idx = 0; chunk_idx != chunk_structures->size(); ++chunk_idx)
         {
@@ -330,13 +338,13 @@ void SerializationObjectSharedDataPath::deserializeBinaryBulkWithMultipleStreams
             {
                 if (path_subcolumn.empty())
                 {
-                    column.insertManyDefaults(chunk_structure.limit);
+                    ColumnObject::insertManyDefaultValues(column, path_type, chunk_structure.limit);
                 }
                 /// A subcolumn of a NULL path value is not always the column default (a null map reads 1).
                 else
                 {
-                    auto null_dynamic_column = dynamic_type->createColumn();
-                    null_dynamic_column->insertManyDefaults(chunk_structure.limit);
+                    auto null_dynamic_column = path_type->createColumn();
+                    ColumnObject::insertManyDefaultValues(*null_dynamic_column, path_type, chunk_structure.limit);
                     auto subcolumn = extract_subcolumn(std::move(null_dynamic_column));
                     column.insertRangeFrom(*subcolumn, 0, subcolumn->size());
                 }

@@ -2,8 +2,10 @@
 #include <Formats/FormatSettings.h>
 #include <DataTypes/DataTypesCache.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnCompressed.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnVariant.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
@@ -59,6 +61,11 @@ const SerializationPtr & getDynamicSerialization()
     return dynamic_serialization;
 }
 
+bool defaultPathTypesEqual(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    return lhs ? rhs && lhs->equals(*rhs) : !rhs;
+}
+
 struct ColumnObjectCheckpoint : public ColumnCheckpoint
 {
     using CheckpointsMap = UnorderedMapWithMemoryTracking<std::string_view, ColumnCheckpointPtr>;
@@ -86,14 +93,28 @@ ColumnObject::ColumnObject(
     size_t max_dynamic_paths_upper_bound_,
     size_t global_max_dynamic_paths_,
     size_t max_dynamic_types_,
-    const StatisticsPtr & statistics_)
+    const StatisticsPtr & statistics_,
+    const DataTypePtr & default_path_type_)
     : shared_data(std::move(shared_data_))
+    , default_path_type(default_path_type_)
+    , nullable_default_path_type(default_path_type && isNullableOrLowCardinalityNullable(default_path_type))
+    , default_path_values_type(default_path_type ? (nullable_default_path_type ? removeNullableOrLowCardinalityNullable(default_path_type) : default_path_type) : nullptr)
+    , default_path_values_serialization(default_path_values_type ? default_path_values_type->getDefaultSerialization() : nullptr)
+    , default_path_default_value_column(
+          default_path_type && !nullable_default_path_type && !default_path_type->isDefaultInsertTrivial()
+              ? createSingleDefaultRow(default_path_type)
+              : nullptr)
     , max_dynamic_paths(max_dynamic_paths_)
     , max_dynamic_paths_upper_bound(max_dynamic_paths_upper_bound_)
     , global_max_dynamic_paths(global_max_dynamic_paths_)
     , max_dynamic_types(max_dynamic_types_)
     , statistics(statistics_)
 {
+    /// Manual builders must produce the layout the type declares: `T` or `Variant(X)` dynamic paths and
+    /// `Array(Tuple(String, T_or_X))` shared data with `DEFAULT PATH TYPE T`, `Dynamic` and `String` ones otherwise.
+    if (shared_data->getName() != createSharedDataColumn()->getName())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected shared data column {} in ColumnObject constructor", shared_data->getName());
+
     typed_paths.reserve(typed_paths_.size());
     sorted_typed_paths.reserve(typed_paths_.size());
     for (auto & [path, column] : typed_paths_)
@@ -108,23 +129,34 @@ ColumnObject::ColumnObject(
         sorted_typed_path_columns.push_back(typed_paths.find(path)->second.get());
 
     dynamic_paths.reserve(dynamic_paths_.size());
-    dynamic_paths_ptrs.reserve(dynamic_paths_.size());
+    if (!default_path_type)
+        dynamic_paths_ptrs.reserve(dynamic_paths_.size());
     for (auto & [path, column] : dynamic_paths_)
     {
         /// Capture the raw pointer from the `MutableColumnPtr` before moving it. Going through
         /// `it->second.get()` after the move would call `WrappedPtr::get` (non-const), which
         /// asserts `use_count() == 1`; that breaks when this constructor is reached via
         /// `create(const ColumnPtr &, ...)` while the caller still holds shared references.
+        checkDynamicPathColumn(path, *column);
         auto * raw_ptr = column.get();
         auto it = dynamic_paths.emplace(path, std::move(column)).first;
-        dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(raw_ptr);
+        if (!default_path_type)
+            dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(raw_ptr);
         sorted_dynamic_paths.insert(it->first);
     }
 }
 
 ColumnObject::ColumnObject(
-    UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_, size_t max_dynamic_paths_, size_t max_dynamic_types_)
-    : max_dynamic_paths(max_dynamic_paths_)
+    UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_, size_t max_dynamic_paths_, size_t max_dynamic_types_, const DataTypePtr & default_path_type_)
+    : default_path_type(default_path_type_)
+    , nullable_default_path_type(default_path_type && isNullableOrLowCardinalityNullable(default_path_type))
+    , default_path_values_type(default_path_type ? (nullable_default_path_type ? removeNullableOrLowCardinalityNullable(default_path_type) : default_path_type) : nullptr)
+    , default_path_values_serialization(default_path_values_type ? default_path_values_type->getDefaultSerialization() : nullptr)
+    , default_path_default_value_column(
+          default_path_type && !nullable_default_path_type && !default_path_type->isDefaultInsertTrivial()
+              ? createSingleDefaultRow(default_path_type)
+              : nullptr)
+    , max_dynamic_paths(max_dynamic_paths_)
     , max_dynamic_paths_upper_bound(max_dynamic_paths_)
     , global_max_dynamic_paths(max_dynamic_paths_)
     , max_dynamic_types(max_dynamic_types_)
@@ -145,10 +177,55 @@ ColumnObject::ColumnObject(
     for (const auto & path : sorted_typed_paths)
         sorted_typed_path_columns.push_back(typed_paths.find(path)->second.get());
 
+    shared_data = createSharedDataColumn();
+}
+
+MutableColumnPtr ColumnObject::createSharedDataColumn() const
+{
     MutableColumns paths_and_values;
     paths_and_values.emplace_back(ColumnString::create());
-    paths_and_values.emplace_back(ColumnString::create());
-    shared_data = ColumnArray::create(ColumnTuple::create(std::move(paths_and_values)));
+    if (default_path_values_type)
+        paths_and_values.emplace_back(default_path_values_type->createColumn());
+    else
+        paths_and_values.emplace_back(ColumnString::create());
+    return ColumnArray::create(ColumnTuple::create(std::move(paths_and_values)));
+}
+
+MutableColumnPtr ColumnObject::createDynamicPathColumn() const
+{
+    if (!default_path_type)
+        return ColumnDynamic::create(max_dynamic_types);
+
+    if (!nullable_default_path_type)
+        return default_path_values_type->createColumn();
+
+    MutableColumns variants;
+    variants.push_back(default_path_values_type->createColumn());
+    return ColumnVariant::create(std::move(variants));
+}
+
+void ColumnObject::checkDynamicPathColumn(std::string_view path, const IColumn & column) const
+{
+    /// Names are compared: `structureEquals` of `LowCardinality` depends on the width of its indexes,
+    /// and `ColumnDynamic::structureEquals` also compares the limit on types, which may legitimately differ.
+    bool matches = false;
+    if (!default_path_type)
+    {
+        matches = typeid_cast<const ColumnDynamic *>(&column) != nullptr;
+    }
+    else if (!nullable_default_path_type)
+    {
+        matches = column.getName() == getSharedDataPathsAndDefaultTypeValues().second->getName();
+    }
+    else
+    {
+        const auto * variant = typeid_cast<const ColumnVariant *>(&column);
+        matches = variant && variant->getNumVariants() == 1
+            && variant->getVariantByGlobalDiscriminator(0).getName() == getSharedDataPathsAndDefaultTypeValues().second->getName();
+    }
+
+    if (!matches)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column {} for dynamic path {} in ColumnObject", column.getName(), path);
 }
 
 ColumnObject::ColumnObject(const ColumnObject & other)
@@ -157,6 +234,11 @@ ColumnObject::ColumnObject(const ColumnObject & other)
     , dynamic_paths(other.dynamic_paths)
     , dynamic_paths_ptrs(other.dynamic_paths_ptrs)
     , shared_data(other.shared_data)
+    , default_path_type(other.default_path_type)
+    , nullable_default_path_type(other.nullable_default_path_type)
+    , default_path_values_type(other.default_path_values_type)
+    , default_path_values_serialization(other.default_path_values_serialization)
+    , default_path_default_value_column(other.default_path_default_value_column)
     , max_dynamic_paths(other.max_dynamic_paths)
     , max_dynamic_paths_upper_bound(other.max_dynamic_paths_upper_bound)
     , global_max_dynamic_paths(other.global_max_dynamic_paths)
@@ -200,7 +282,8 @@ ColumnObject::Ptr ColumnObject::create(
     size_t max_dynamic_paths_upper_bound_,
     size_t global_max_dynamic_paths_,
     size_t max_dynamic_types_,
-    const ColumnObject::StatisticsPtr & statistics_)
+    const ColumnObject::StatisticsPtr & statistics_,
+    const DataTypePtr & default_path_type_)
 {
     UnorderedMapWithMemoryTracking<String, MutableColumnPtr> mutable_typed_paths;
     mutable_typed_paths.reserve(typed_paths_.size());
@@ -220,7 +303,8 @@ ColumnObject::Ptr ColumnObject::create(
         max_dynamic_paths_upper_bound_,
         global_max_dynamic_paths_,
         max_dynamic_types_,
-        statistics_);
+        statistics_,
+        default_path_type_);
 }
 
 ColumnObject::MutablePtr ColumnObject::create(
@@ -231,14 +315,15 @@ ColumnObject::MutablePtr ColumnObject::create(
     size_t max_dynamic_paths_upper_bound_,
     size_t global_max_dynamic_paths_,
     size_t max_dynamic_types_,
-    const ColumnObject::StatisticsPtr & statistics_)
+    const ColumnObject::StatisticsPtr & statistics_,
+    const DataTypePtr & default_path_type_)
 {
-    return Base::create(std::move(typed_paths_), std::move(dynamic_paths_), std::move(shared_data_), max_dynamic_paths_, max_dynamic_paths_upper_bound_, global_max_dynamic_paths_, max_dynamic_types_, statistics_);
+    return Base::create(std::move(typed_paths_), std::move(dynamic_paths_), std::move(shared_data_), max_dynamic_paths_, max_dynamic_paths_upper_bound_, global_max_dynamic_paths_, max_dynamic_types_, statistics_, default_path_type_);
 }
 
-ColumnObject::MutablePtr ColumnObject::create(UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_, size_t max_dynamic_paths_, size_t max_dynamic_types_)
+ColumnObject::MutablePtr ColumnObject::create(UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_, size_t max_dynamic_paths_, size_t max_dynamic_types_, const DataTypePtr & default_path_type_)
 {
-    return Base::create(std::move(typed_paths_), max_dynamic_paths_, max_dynamic_types_);
+    return Base::create(std::move(typed_paths_), max_dynamic_paths_, max_dynamic_types_, default_path_type_);
 }
 
 std::string ColumnObject::getName() const
@@ -247,6 +332,8 @@ std::string ColumnObject::getName() const
     ss << "Object(";
     ss << "max_dynamic_paths=" << global_max_dynamic_paths;
     ss << ", max_dynamic_types=" << max_dynamic_types;
+    if (default_path_type)
+        ss << ", DEFAULT PATH TYPE " << default_path_type->getName();
     for (const auto & path : sorted_typed_paths)
         ss << ", " << path << " " << typed_paths.find(path)->second->getName();
     ss << ")";
@@ -273,7 +360,8 @@ MutableColumnPtr ColumnObject::cloneEmpty() const
         max_dynamic_paths_upper_bound,
         global_max_dynamic_paths,
         max_dynamic_types,
-        statistics);
+        statistics,
+        default_path_type);
 }
 
 MutableColumnPtr ColumnObject::cloneResized(size_t size) const
@@ -286,7 +374,20 @@ MutableColumnPtr ColumnObject::cloneResized(size_t size) const
     UnorderedMapWithMemoryTracking<String, MutableColumnPtr> resized_dynamic_paths;
     resized_dynamic_paths.reserve(dynamic_paths.size());
     for (const auto & [path, column] : dynamic_paths)
-        resized_dynamic_paths[path] = column->cloneResized(size);
+    {
+        if (default_path_default_value_column && size > column->size())
+        {
+            auto resized = column->cloneEmpty();
+            resized->reserve(size);
+            resized->insertRangeFrom(*column, 0, column->size());
+            insertDynamicPathManyDefaults(*resized, size - column->size());
+            resized_dynamic_paths[path] = std::move(resized);
+        }
+        else
+        {
+            resized_dynamic_paths[path] = column->cloneResized(size);
+        }
+    }
 
     return ColumnObject::create(
         std::move(resized_typed_paths),
@@ -296,7 +397,117 @@ MutableColumnPtr ColumnObject::cloneResized(size_t size) const
         max_dynamic_paths_upper_bound,
         global_max_dynamic_paths,
         max_dynamic_types,
-        statistics);
+        statistics,
+        default_path_type);
+}
+
+std::pair<const IColumn *, size_t> ColumnObject::getDynamicPathValue(const IColumn & path_column, size_t n) const
+{
+    chassert(default_path_type);
+    if (!nullable_default_path_type)
+        return {&path_column, n};
+
+    const auto & variant = assert_cast<const ColumnVariant &>(path_column);
+    return {&variant.getVariantByGlobalDiscriminator(0), variant.offsetAt(n)};
+}
+
+ColumnPtr ColumnObject::createSingleDefaultRow(const DataTypePtr & type)
+{
+    auto col = type->createColumn();
+    type->insertDefaultInto(*col);
+    return col;
+}
+
+void ColumnObject::insertManyDefaultValues(IColumn & column, const DataTypePtr & type, size_t n)
+{
+    if (!n)
+        return;
+
+    if (!type || type->isDefaultInsertTrivial())
+    {
+        column.insertManyDefaults(n);
+        return;
+    }
+
+    auto default_row = createSingleDefaultRow(type);
+    column.insertManyFrom(*default_row, 0, n);
+}
+
+bool ColumnObject::isDynamicPathDefaultAt(const IColumn & path_column, size_t n) const
+{
+    if (!default_path_default_value_column)
+        return path_column.isDefaultAt(n);
+
+    return path_column.compareAt(n, 0, *default_path_default_value_column, 1) == 0;
+}
+
+UInt64 ColumnObject::getDynamicPathNumberOfDefaultRows(const IColumn & path_column) const
+{
+    if (!default_path_default_value_column)
+        return path_column.getNumberOfDefaultRows();
+
+    UInt64 count = 0;
+    const size_t n = path_column.size();
+    for (size_t i = 0; i < n; ++i)
+        count += (path_column.compareAt(i, 0, *default_path_default_value_column, 1) == 0);
+    return count;
+}
+
+void ColumnObject::insertDynamicPathDefault(IColumn & path_column) const
+{
+    if (!default_path_default_value_column)
+        path_column.insertDefault();
+    else
+        path_column.insertFrom(*default_path_default_value_column, 0);
+}
+
+void ColumnObject::insertDynamicPathManyDefaults(IColumn & path_column, size_t n) const
+{
+    if (!n)
+        return;
+
+    if (!default_path_default_value_column)
+        path_column.insertManyDefaults(n);
+    else
+        path_column.insertManyFrom(*default_path_default_value_column, 0, n);
+}
+
+std::pair<ColumnPtr, size_t> ColumnObject::getDynamicPathValuePtr(const ColumnPtr & path_column, size_t n) const
+{
+    chassert(default_path_type);
+    if (isDynamicPathDefaultAt(*path_column, n))
+        return {nullptr, 0};
+
+    if (!nullable_default_path_type)
+        return {path_column, n};
+
+    const auto & variant = assert_cast<const ColumnVariant &>(*path_column);
+    return {variant.getVariantPtrByGlobalDiscriminator(0), variant.offsetAt(n)};
+}
+
+void ColumnObject::insertDynamicPathValueFrom(IColumn & path_column, const IColumn & src, size_t n) const
+{
+    chassert(default_path_type);
+    if (!nullable_default_path_type)
+        path_column.insertFrom(src, n);
+    else
+        assert_cast<ColumnVariant &>(path_column).insertIntoVariantFrom(0, src, n);
+}
+
+void ColumnObject::serializeDynamicPathValueBinary(const IColumn & path_column, size_t n, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    chassert(default_path_values_serialization);
+    auto [val_column, val_row] = getDynamicPathValue(path_column, n);
+    default_path_values_serialization->serializeBinary(*val_column, val_row, ostr, settings);
+}
+
+void ColumnObject::deserializeDynamicPathValueBinary(IColumn & path_column, ReadBuffer & istr, const FormatSettings & settings) const
+{
+    chassert(default_path_values_serialization);
+    if (!nullable_default_path_type)
+        default_path_values_serialization->deserializeBinary(path_column, istr, settings);
+    else
+        assert_cast<ColumnVariant &>(path_column).deserializeBinaryIntoVariant(0, default_path_values_serialization, istr, settings);
 }
 
 Field ColumnObject::operator[](size_t n) const
@@ -308,6 +519,30 @@ Field ColumnObject::operator[](size_t n) const
 
     for (const auto & [path, column] : typed_paths)
         object[path] = (*column)[n];
+
+    if (default_path_type)
+    {
+        for (const auto & [path, column] : dynamic_paths)
+        {
+            if (!isDynamicPathDefaultAt(*column, n))
+            {
+                auto [val_column, val_row] = getDynamicPathValue(*column, n);
+                object[path] = (*val_column)[val_row];
+            }
+        }
+
+        const auto & shared_data_offsets = getSharedDataOffsets();
+        const auto [shared_paths, shared_values] = getSharedDataPathsAndDefaultTypeValues();
+        size_t start = shared_data_offsets[static_cast<ssize_t>(n) - 1];
+        size_t end = shared_data_offsets[n];
+        for (size_t i = start; i != end; ++i)
+        {
+            String path{shared_paths->getDataAt(i)};
+            object[path] = (*shared_values)[i];
+        }
+        return object;
+    }
+
     for (const auto & [path, column] : dynamic_paths_ptrs)
     {
         /// Output only non-null values from dynamic paths. We cannot distinguish cases when
@@ -363,58 +598,101 @@ void ColumnObject::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t 
 
     if (options.notFull(name_buf))
     {
-        for (const auto & [path, column] : dynamic_paths_ptrs)
+        if (default_path_type)
         {
-            if (!options.notFull(name_buf))
-                break;
+            for (const auto & [path, column] : dynamic_paths)
+            {
+                if (!options.notFull(name_buf))
+                    break;
 
-            /// Output only non-null values from dynamic paths. We cannot distinguish cases when
-            /// dynamic path has Null value and when it's absent in the row and consider them equivalent.
-            if (column->isNullAt(n))
-                continue;
+                if (isDynamicPathDefaultAt(*column, n))
+                    continue;
 
-            if (first)
-                first = false;
-            else
-                name_buf << ", ";
-            writeDoubleQuoted(path, name_buf);
-            column->getValueNameImpl(name_buf, n, options);
+                if (first)
+                    first = false;
+                else
+                    name_buf << ", ";
+                writeDoubleQuoted(path, name_buf);
+                auto [val_column, val_row] = getDynamicPathValue(*column, n);
+                val_column->getValueNameImpl(name_buf, val_row, options);
+            }
+        }
+        else
+        {
+            for (const auto & [path, column] : dynamic_paths_ptrs)
+            {
+                if (!options.notFull(name_buf))
+                    break;
+
+                /// Output only non-null values from dynamic paths. We cannot distinguish cases when
+                /// dynamic path has Null value and when it's absent in the row and consider them equivalent.
+                if (column->isNullAt(n))
+                    continue;
+
+                if (first)
+                    first = false;
+                else
+                    name_buf << ", ";
+                writeDoubleQuoted(path, name_buf);
+                column->getValueNameImpl(name_buf, n, options);
+            }
         }
     }
 
     if (options.notFull(name_buf))
     {
         const auto & shared_data_offsets = getSharedDataOffsets();
-        const auto [shared_paths, shared_values] = getSharedDataPathsAndValues();
         size_t start = shared_data_offsets[static_cast<ssize_t>(n) - 1];
         size_t end = shared_data_offsets[n];
-        for (size_t i = start; i != end; ++i)
+        if (default_path_type)
         {
-            if (!options.notFull(name_buf))
-                break;
-
-            if (first)
-                first = false;
-            else
-                name_buf << ", ";
-
-            String path{shared_paths->getDataAt(i)};
-            writeDoubleQuoted(path, name_buf);
-
-            auto value_data = shared_values->getDataAt(i);
-            ReadBufferFromMemory buf(value_data);
-            auto decoded_type = decodeDataType(buf);
-
-            if (isNothing(decoded_type))
+            const auto [shared_paths, shared_values] = getSharedDataPathsAndDefaultTypeValues();
+            for (size_t i = start; i != end; ++i)
             {
-                name_buf << ": NULL";
-                continue;
+                if (!options.notFull(name_buf))
+                    break;
+
+                if (first)
+                    first = false;
+                else
+                    name_buf << ", ";
+
+                String path{shared_paths->getDataAt(i)};
+                writeDoubleQuoted(path, name_buf);
+                shared_values->getValueNameImpl(name_buf, i, options);
             }
+        }
+        else
+        {
+            const auto [shared_paths, shared_values] = getSharedDataPathsAndValues();
+            for (size_t i = start; i != end; ++i)
+            {
+                if (!options.notFull(name_buf))
+                    break;
 
-            const auto column = decoded_type->createColumn();
-            decoded_type->getDefaultSerialization()->deserializeBinary(*column, buf, getDefaultFormatSettings());
+                if (first)
+                    first = false;
+                else
+                    name_buf << ", ";
 
-            column->getValueNameImpl(name_buf, 0, options);
+                String path{shared_paths->getDataAt(i)};
+                writeDoubleQuoted(path, name_buf);
+
+                auto value_data = shared_values->getDataAt(i);
+                ReadBufferFromMemory buf(value_data);
+                auto decoded_type = decodeDataType(buf);
+
+                if (isNothing(decoded_type))
+                {
+                    name_buf << ": NULL";
+                    continue;
+                }
+
+                const auto column = decoded_type->createColumn();
+                decoded_type->getDefaultSerialization()->deserializeBinary(*column, buf, getDefaultFormatSettings());
+
+                column->getValueNameImpl(name_buf, 0, options);
+            }
         }
     }
 
@@ -430,10 +708,21 @@ bool ColumnObject::isDefaultAt(size_t n) const
             return false;
     }
 
-    for (const auto & [path, column] : dynamic_paths_ptrs)
+    if (default_path_type)
     {
-        if (!column->isDefaultAt(n))
-            return false;
+        for (const auto & [path, column] : dynamic_paths)
+        {
+            if (!isDynamicPathDefaultAt(*column, n))
+                return false;
+        }
+    }
+    else
+    {
+        for (const auto & [path, column] : dynamic_paths_ptrs)
+        {
+            if (!column->isDefaultAt(n))
+                return false;
+        }
     }
 
     if (!shared_data->isDefaultAt(n))
@@ -454,7 +743,7 @@ UInt64 ColumnObject::getNumberOfDefaultRows() const
     non_default_anywhere.resize_fill(num_rows);  /// zero-initialised via memset
     size_t num_non_default = 0;
 
-    auto add_non_defaults_of = [&](const IColumn & column)
+    auto add_non_defaults_of = [&](const IColumn & column, bool is_dynamic_path = false)
     {
         if (num_non_default == num_rows)
             return;
@@ -463,6 +752,19 @@ UInt64 ColumnObject::getNumberOfDefaultRows() const
         if (column.size() != num_rows)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Subcolumn of a JSON column has {} rows, but the column has {} rows", column.size(), num_rows);
+
+        if (is_dynamic_path && default_path_default_value_column)
+        {
+            for (size_t idx = 0; idx != num_rows; ++idx)
+            {
+                if (!non_default_anywhere[idx] && !isDynamicPathDefaultAt(column, idx))
+                {
+                    non_default_anywhere[idx] = 1;
+                    ++num_non_default;
+                }
+            }
+            return;
+        }
 
         const size_t num_defaults_in_column = column.getNumberOfDefaultRows();
         if (num_defaults_in_column == num_rows)
@@ -489,8 +791,7 @@ UInt64 ColumnObject::getNumberOfDefaultRows() const
     for (const auto & [path, column] : typed_paths)
         add_non_defaults_of(*column);
 
-    for (const auto & [path, column] : dynamic_paths_ptrs)
-        add_non_defaults_of(*column);
+    forEachDynamicPath([&](std::string_view, const auto & column) { add_non_defaults_of(column, /*is_dynamic_path=*/true); });
 
     add_non_defaults_of(*shared_data);
 
@@ -505,10 +806,28 @@ bool ColumnObject::hasOnlyTypeDefaults() const
             return false;
     }
 
-    for (const auto & [path, column] : dynamic_paths_ptrs)
+    if (default_path_type)
     {
-        if (!column->hasOnlyTypeDefaults())
-            return false;
+        for (const auto & [path, column] : dynamic_paths)
+        {
+            if (default_path_default_value_column)
+            {
+                if (getDynamicPathNumberOfDefaultRows(*column) != column->size())
+                    return false;
+            }
+            else if (!column->hasOnlyTypeDefaults())
+            {
+                return false;
+            }
+        }
+    }
+    else
+    {
+        for (const auto & [path, column] : dynamic_paths_ptrs)
+        {
+            if (!column->hasOnlyTypeDefaults())
+                return false;
+        }
     }
 
     return shared_data->hasOnlyTypeDefaults();
@@ -524,20 +843,34 @@ void ColumnObject::insertData(const char *, size_t)
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertData is not supported for {}", getName());
 }
 
-ColumnDynamic * ColumnObject::tryToAddNewDynamicPath(std::string_view path)
+IColumn * ColumnObject::tryToAddNewDynamicPathImpl(std::string_view path)
 {
     if (dynamic_paths.size() == max_dynamic_paths)
         return nullptr;
 
-    auto new_dynamic_column = ColumnDynamic::create(max_dynamic_types);
+    auto new_dynamic_column = createDynamicPathColumn();
     new_dynamic_column->reserve(shared_data->capacity());
-    new_dynamic_column->insertManyDefaults(size());
+    insertDynamicPathManyDefaults(*new_dynamic_column, size());
     auto it = dynamic_paths.emplace(path, std::move(new_dynamic_column)).first;
-    auto it_ptr = dynamic_paths_ptrs.emplace(path, assert_cast<ColumnDynamic *>(it->second.get())).first;
+    if (!default_path_type)
+        dynamic_paths_ptrs.emplace(path, assert_cast<ColumnDynamic *>(it->second.get()));
     sorted_dynamic_paths.insert(it->first);
     /// Invalidate statistics because they refer to the old set of dynamic paths.
     statistics.reset();
-    return it_ptr->second;
+    return it->second.get();
+}
+
+ColumnDynamic * ColumnObject::tryToAddNewDynamicPath(std::string_view path)
+{
+    chassert(!default_path_type);
+    auto * column = tryToAddNewDynamicPathImpl(path);
+    return column ? assert_cast<ColumnDynamic *>(column) : nullptr;
+}
+
+IColumn * ColumnObject::tryToAddNewDefaultTypeDynamicPath(std::string_view path)
+{
+    chassert(default_path_type);
+    return tryToAddNewDynamicPathImpl(path);
 }
 
 void ColumnObject::addNewDynamicPath(std::string_view path, MutableColumnPtr column)
@@ -548,14 +881,16 @@ void ColumnObject::addNewDynamicPath(std::string_view path, MutableColumnPtr col
     if (!empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Setting specific column for dynamic path is allowed only for empty object column");
 
+    checkDynamicPathColumn(path, *column);
     auto it = dynamic_paths.emplace(path, std::move(column)).first;
-    dynamic_paths_ptrs.emplace(path, assert_cast<ColumnDynamic *>(it->second.get()));
+    if (!default_path_type)
+        dynamic_paths_ptrs.emplace(path, assert_cast<ColumnDynamic *>(it->second.get()));
     sorted_dynamic_paths.insert(it->first);
 }
 
 void ColumnObject::addNewDynamicPath(std::string_view path)
 {
-    if (!tryToAddNewDynamicPath(path))
+    if (!tryToAddNewDynamicPathImpl(path))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot add new dynamic path as the limit ({}) on dynamic paths is reached", max_dynamic_paths);
 }
 
@@ -617,11 +952,12 @@ void ColumnObject::setDynamicPaths(const VectorWithMemoryTracking<String> & path
     size_t size = this->size();
     for (const auto & path : paths)
     {
-        auto new_dynamic_column = ColumnDynamic::create(max_dynamic_types);
+        auto new_dynamic_column = createDynamicPathColumn();
         if (size)
-            new_dynamic_column->insertManyDefaults(size);
+            insertDynamicPathManyDefaults(*new_dynamic_column, size);
         auto it = dynamic_paths.emplace(path, std::move(new_dynamic_column)).first;
-        dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(it->second.get());
+        if (!default_path_type)
+            dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(it->second.get());
         sorted_dynamic_paths.insert(it->first);
     }
 }
@@ -636,8 +972,10 @@ void ColumnObject::setDynamicPaths(const VectorWithMemoryTracking<std::pair<Stri
         /// `column` may still be held by the caller (`use_count > 1`), so detach
         /// via `IColumn::mutate` before storing to satisfy the COW ownership
         /// invariant on the `WrappedPtr` in `dynamic_paths`.
+        checkDynamicPathColumn(path, *column);
         auto it = dynamic_paths.emplace(path, IColumn::mutate(column)).first;
-        dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(it->second.get());
+        if (!default_path_type)
+            dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(it->second.get());
         sorted_dynamic_paths.insert(it->first);
     }
 
@@ -650,8 +988,73 @@ void ColumnObject::insert(const Field & x)
 {
     const auto & object = x.safeGet<Object>();
     auto & shared_data_offsets = getSharedDataOffsets();
-    auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndValues();
     size_t current_size = size();
+
+    if (default_path_type)
+    {
+        auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndDefaultTypeValues();
+        for (const auto & [path, value_field] : object)
+        {
+            if (auto typed_it = typed_paths.find(path); typed_it != typed_paths.end())
+            {
+                typed_it->second->insert(value_field);
+            }
+            else if (value_field.isNull())
+            {
+                /// Null means the path is absent.
+            }
+            else if (auto dynamic_it = dynamic_paths.find(path); dynamic_it != dynamic_paths.end())
+            {
+                insertDynamicPathValue(*dynamic_it->second, [&](IColumn & col) { col.insert(value_field); return true; });
+            }
+            else if (!nullable_default_path_type)
+            {
+                /// Insert into `shared_data_values` first to check `isDefaultAt` without allocating a temporary column;
+                /// a default value is equivalent to an absent path and creates neither a dynamic path nor a shared data entry.
+                shared_data_values->insert(value_field);
+                size_t value_idx = shared_data_values->size() - 1;
+                if (isDynamicPathDefaultAt(*shared_data_values, value_idx))
+                {
+                    shared_data_values->popBack(1);
+                }
+                else if (auto * dynamic_path_column = tryToAddNewDefaultTypeDynamicPath(path))
+                {
+                    dynamic_path_column->insertFrom(*shared_data_values, value_idx);
+                    shared_data_values->popBack(1);
+                }
+                else
+                {
+                    shared_data_paths->insertData(path.data(), path.size());
+                }
+            }
+            else if (auto * dynamic_path_column = tryToAddNewDefaultTypeDynamicPath(path))
+            {
+                insertDynamicPathValue(*dynamic_path_column, [&](IColumn & col) { col.insert(value_field); return true; });
+            }
+            else
+            {
+                shared_data_paths->insertData(path.data(), path.size());
+                shared_data_values->insert(value_field);
+            }
+        }
+
+        shared_data_offsets.push_back(shared_data_paths->size());
+
+        for (auto & [_, column] : typed_paths)
+        {
+            if (column->size() == current_size)
+                column->insertDefault();
+        }
+
+        for (auto & [_, column] : dynamic_paths)
+        {
+            if (column->size() == current_size)
+                insertDynamicPathDefault(*column);
+        }
+        return;
+    }
+
+    auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndValues();
     for (const auto & [path, value_field] : object)
     {
         if (auto typed_it = typed_paths.find(path); typed_it != typed_paths.end())
@@ -704,10 +1107,10 @@ bool ColumnObject::tryInsert(const Field & x)
 
     const auto & object = x.safeGet<Object>();
     auto & shared_data_offsets = getSharedDataOffsets();
-    auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndValues();
+    auto [shared_data_paths, shared_data_values_generic] = getSharedDataPathsAndDefaultTypeValues();
     size_t prev_size = size();
     size_t prev_paths_size = shared_data_paths->size();
-    size_t prev_values_size = shared_data_values->size();
+    size_t prev_values_size = shared_data_values_generic->size();
     /// Save all newly added dynamic paths. In case of failure
     /// we should remove them.
     UnorderedSetWithMemoryTracking<String> new_dynamic_paths;
@@ -722,23 +1125,109 @@ bool ColumnObject::tryInsert(const Field & x)
         /// Remove all newly added dynamic paths.
         for (const auto & path : new_dynamic_paths)
         {
-            dynamic_paths_ptrs.erase(path);
+            if (!default_path_type)
+                dynamic_paths_ptrs.erase(path);
             sorted_dynamic_paths.erase(path);
             dynamic_paths.erase(path);
         }
 
-        for (auto & [_, column] : dynamic_paths_ptrs)
+        forEachDynamicPath([&](std::string_view, auto & column)
         {
-            if (column->size() != prev_size)
-                column->popBack(column->size() - prev_size);
-        }
+            if (column.size() != prev_size)
+                column.popBack(column.size() - prev_size);
+        });
 
         if (shared_data_paths->size() != prev_paths_size)  /// NOLINT(clang-analyzer-core.NullDereference)
             shared_data_paths->popBack(shared_data_paths->size() - prev_paths_size);
-        if (shared_data_values->size() != prev_values_size)
-            shared_data_values->popBack(shared_data_values->size() - prev_values_size);
+        if (shared_data_values_generic->size() != prev_values_size)
+            shared_data_values_generic->popBack(shared_data_values_generic->size() - prev_values_size);
     };
 
+    if (default_path_type)
+    {
+        for (const auto & [path, value_field] : object)
+        {
+            if (auto typed_it = typed_paths.find(path); typed_it != typed_paths.end())
+            {
+                if (!typed_it->second->tryInsert(value_field))
+                {
+                    restore_sizes();
+                    return false;
+                }
+            }
+            else if (value_field.isNull())
+            {
+                /// Null means the path is absent.
+            }
+            else if (auto dynamic_it = dynamic_paths.find(path); dynamic_it != dynamic_paths.end())
+            {
+                if (!insertDynamicPathValue(*dynamic_it->second, [&](IColumn & col) { return col.tryInsert(value_field); }))
+                {
+                    restore_sizes();
+                    return false;
+                }
+            }
+            else if (!nullable_default_path_type)
+            {
+                if (!shared_data_values_generic->tryInsert(value_field))
+                {
+                    restore_sizes();
+                    return false;
+                }
+                size_t value_idx = shared_data_values_generic->size() - 1;
+                if (isDynamicPathDefaultAt(*shared_data_values_generic, value_idx))
+                {
+                    shared_data_values_generic->popBack(1);
+                }
+                else if (auto * dynamic_path_column = tryToAddNewDefaultTypeDynamicPath(path))
+                {
+                    new_dynamic_paths.insert(String(path));
+                    dynamic_path_column->insertFrom(*shared_data_values_generic, value_idx);
+                    shared_data_values_generic->popBack(1);
+                }
+                else
+                {
+                    shared_data_paths->insertData(path.data(), path.size());
+                }
+            }
+            else if (auto * dynamic_path_column = tryToAddNewDefaultTypeDynamicPath(path))
+            {
+                new_dynamic_paths.insert(String(path));
+                if (!insertDynamicPathValue(*dynamic_path_column, [&](IColumn & col) { return col.tryInsert(value_field); }))
+                {
+                    restore_sizes();
+                    return false;
+                }
+            }
+            else
+            {
+                if (!shared_data_values_generic->tryInsert(value_field))
+                {
+                    restore_sizes();
+                    return false;
+                }
+                shared_data_paths->insertData(path.data(), path.size());
+            }
+        }
+
+        shared_data_offsets.push_back(shared_data_paths->size());
+
+        for (auto & [_, column] : typed_paths)
+        {
+            if (column->size() == prev_size)
+                column->insertDefault();
+        }
+
+        for (auto & [_, column] : dynamic_paths)
+        {
+            if (column->size() == prev_size)
+                insertDynamicPathDefault(*column);
+        }
+
+        return true;
+    }
+
+    auto * shared_data_values = assert_cast<ColumnString *>(shared_data_values_generic);
     for (const auto & [path, value_field] : object)
     {
         if (auto typed_it = typed_paths.find(path); typed_it != typed_paths.end())
@@ -816,17 +1305,32 @@ void ColumnObject::doInsertFrom(const IColumn & src, size_t n)
     /// We can reach the limit of dynamic paths, and in this case
     /// the rest of dynamic paths will be inserted into shared data.
     VectorWithMemoryTracking<std::string_view> src_dynamic_paths_for_shared_data;
-    for (const auto & [path, column] : src_object_column.dynamic_paths)
+    if (default_path_type)
     {
-        /// Check if we already have such dynamic path.
-        if (auto it = dynamic_paths_ptrs.find(path); it != dynamic_paths_ptrs.end())
-            it->second->insertFrom(*column, n);
-        /// Try to add a new dynamic path.
-        else if (auto * dynamic_path_column = tryToAddNewDynamicPath(path))
-            dynamic_path_column->insertFrom(*column, n);
-        /// Limit on dynamic paths is reached, add path to shared data later.
-        else
-            src_dynamic_paths_for_shared_data.push_back(path);
+        for (const auto & [path, column] : src_object_column.dynamic_paths)
+        {
+            if (auto it = dynamic_paths.find(path); it != dynamic_paths.end())
+                it->second->insertFrom(*column, n);
+            else if (auto * dynamic_path_column = tryToAddNewDefaultTypeDynamicPath(path))
+                dynamic_path_column->insertFrom(*column, n);
+            else
+                src_dynamic_paths_for_shared_data.push_back(path);
+        }
+    }
+    else
+    {
+        for (const auto & [path, column] : src_object_column.dynamic_paths)
+        {
+            /// Check if we already have such dynamic path.
+            if (auto it = dynamic_paths_ptrs.find(path); it != dynamic_paths_ptrs.end())
+                it->second->insertFrom(*column, n);
+            /// Try to add a new dynamic path.
+            else if (auto * dynamic_path_column = tryToAddNewDynamicPath(path))
+                dynamic_path_column->insertFrom(*column, n);
+            /// Limit on dynamic paths is reached, add path to shared data later.
+            else
+                src_dynamic_paths_for_shared_data.push_back(path);
+        }
     }
 
     /// Finally, insert paths from shared data.
@@ -865,17 +1369,32 @@ void ColumnObject::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
     /// We can reach the limit of dynamic paths, and in this case
     /// the rest of dynamic paths will be inserted into shared data.
     VectorWithMemoryTracking<std::string_view> src_dynamic_paths_for_shared_data;
-    for (const auto & [path, column] : src_object_column.dynamic_paths)
+    if (default_path_type)
     {
-        /// Check if we already have such dynamic path.
-        if (auto it = dynamic_paths_ptrs.find(path); it != dynamic_paths_ptrs.end())
-            it->second->insertRangeFrom(*column, start, length);
-        /// Try to add a new dynamic path.
-        else if (auto * dynamic_path_column = tryToAddNewDynamicPath(path))
-            dynamic_path_column->insertRangeFrom(*column, start, length);
-        /// Limit on dynamic paths is reached, add path to shared data later.
-        else
-            src_dynamic_paths_for_shared_data.push_back(path);
+        for (const auto & [path, column] : src_object_column.dynamic_paths)
+        {
+            if (auto it = dynamic_paths.find(path); it != dynamic_paths.end())
+                it->second->insertRangeFrom(*column, start, length);
+            else if (auto * dynamic_path_column = tryToAddNewDefaultTypeDynamicPath(path))
+                dynamic_path_column->insertRangeFrom(*column, start, length);
+            else
+                src_dynamic_paths_for_shared_data.push_back(path);
+        }
+    }
+    else
+    {
+        for (const auto & [path, column] : src_object_column.dynamic_paths)
+        {
+            /// Check if we already have such dynamic path.
+            if (auto it = dynamic_paths_ptrs.find(path); it != dynamic_paths_ptrs.end())
+                it->second->insertRangeFrom(*column, start, length);
+            /// Try to add a new dynamic path.
+            else if (auto * dynamic_path_column = tryToAddNewDynamicPath(path))
+                dynamic_path_column->insertRangeFrom(*column, start, length);
+            /// Limit on dynamic paths is reached, add path to shared data later.
+            else
+                src_dynamic_paths_for_shared_data.push_back(path);
+        }
     }
 
     /// Finally, insert paths from shared data.
@@ -890,9 +1409,44 @@ void ColumnObject::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
 
 void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::ColumnObject & src_object_column, VectorWithMemoryTracking<std::string_view> && src_dynamic_paths_for_shared_data, size_t start, size_t length)
 {
+    if (default_path_type)
+        insertFromSharedDataAndFillRemainingDynamicPathsImpl<true>(src_object_column, std::move(src_dynamic_paths_for_shared_data), start, length);
+    else
+        insertFromSharedDataAndFillRemainingDynamicPathsImpl<false>(src_object_column, std::move(src_dynamic_paths_for_shared_data), start, length);
+}
+
+template <bool with_default_path_type>
+void ColumnObject::insertDynamicPathIntoSharedData(ColumnString & shared_data_paths, IColumn & shared_data_values, std::string_view path, const IColumn & column, size_t n) const
+{
+    if constexpr (with_default_path_type)
+    {
+        if (isDynamicPathDefaultAt(column, n))
+            return;
+
+        shared_data_paths.insertData(path.data(), path.size());
+        auto [val_column, val_row] = getDynamicPathValue(column, n);
+        shared_data_values.insertFrom(*val_column, val_row);
+    }
+    else
+    {
+        serializePathAndValueIntoSharedData(&shared_data_paths, assert_cast<ColumnString *>(&shared_data_values), path, assert_cast<const ColumnDynamic &>(column), n);
+    }
+}
+
+template <bool with_default_path_type>
+void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPathsImpl(const DB::ColumnObject & src_object_column, VectorWithMemoryTracking<std::string_view> && src_dynamic_paths_for_shared_data, size_t start, size_t length)
+{
     /// Paths in shared data are sorted, so paths from src_dynamic_paths_for_shared_data should be inserted properly
     /// to keep paths sorted. Let's sort them in advance.
     std::sort(src_dynamic_paths_for_shared_data.begin(), src_dynamic_paths_for_shared_data.end());
+
+    auto get_src_dynamic_path = [&](std::string_view path) -> const IColumn &
+    {
+        if constexpr (with_default_path_type)
+            return *src_object_column.dynamic_paths.find(path)->second;
+        else
+            return *src_object_column.dynamic_paths_ptrs.find(path)->second;
+    };
 
     /// Check if src object doesn't have any paths in shared data in specified range.
     /// The offsets of the source are not kept in a variable across the insertion,
@@ -910,30 +1464,53 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
         /// Otherwise insert required src dynamic columns into shared data.
         else
         {
-            const auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndValues();
+            auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndDefaultTypeValues();
             auto & shared_data_offsets = getSharedDataOffsets();
             for (size_t i = start; i != start + length; ++i)
             {
                 /// Paths in src_dynamic_paths_for_shared_data are already sorted.
                 for (const auto path : src_dynamic_paths_for_shared_data)
-                    serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, path, *src_object_column.dynamic_paths_ptrs.find(path)->second, i);
+                    insertDynamicPathIntoSharedData<with_default_path_type>(*shared_data_paths, *shared_data_values, path, get_src_dynamic_path(path), i);
                 shared_data_offsets.push_back(shared_data_paths->size());
             }
         }
 
         /// Insert default values in all remaining dynamic paths.
-        for (auto & [_, column] : dynamic_paths_ptrs)
+        if constexpr (with_default_path_type)
         {
-            if (column->size() == current_size)
-                column->insertManyDefaults(length);
+            for (auto & [_, column] : dynamic_paths)
+            {
+                if (column->size() == current_size)
+                    insertDynamicPathManyDefaults(*column, length);
+            }
+        }
+        else
+        {
+            for (auto & [_, column] : dynamic_paths_ptrs)
+            {
+                if (column->size() == current_size)
+                    column->insertManyDefaults(length);
+            }
         }
         return;
     }
 
     /// Src object column contains some paths in shared data in specified range.
     /// Iterate over this range and insert all required paths into shared data or dynamic paths.
-    const auto [src_shared_data_paths, src_shared_data_values] = src_object_column.getSharedDataPathsAndValues();
-    const auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndValues();
+    const auto [src_shared_data_paths, src_shared_data_values] = [&]()
+    {
+        if constexpr (with_default_path_type)
+            return src_object_column.getSharedDataPathsAndDefaultTypeValues();
+        else
+            return src_object_column.getSharedDataPathsAndValues();
+    }();
+    const auto [shared_data_paths, shared_data_values] = [&]()
+    {
+        if constexpr (with_default_path_type)
+            return getSharedDataPathsAndDefaultTypeValues();
+        else
+            return getSharedDataPathsAndValues();
+    }();
     auto & shared_data_offsets = getSharedDataOffsets();
     for (size_t row = start; row != start + length; ++row)
     {
@@ -947,17 +1524,40 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
         {
             auto path = src_shared_data_paths->getDataAt(i);
             /// Check if we have this path in dynamic paths.
-            if (auto it = dynamic_paths_ptrs.find(path); it != dynamic_paths_ptrs.end())
+            IColumn * target_dynamic_column = nullptr;
+            if constexpr (with_default_path_type)
             {
-                /// Deserialize binary value into dynamic column from shared data.
-                if (it->second->size() != current_size)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of dynamic path {}: {} != {}", path, it->second->size(), current_size);
-
-                deserializeValueFromSharedData(src_shared_data_values, i, *it->second);
+                if (auto it = dynamic_paths.find(path); it != dynamic_paths.end())
+                {
+                    if (it->second->size() != current_size)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of dynamic path {}: {} != {}", path, it->second->size(), current_size);
+                    target_dynamic_column = it->second.get();
+                }
+                else
+                {
+                    target_dynamic_column = tryToAddNewDefaultTypeDynamicPath(path);
+                }
             }
-            else if (auto * dynamic_path_column = tryToAddNewDynamicPath(path))
+            else
             {
-                deserializeValueFromSharedData(src_shared_data_values, i, *dynamic_path_column);
+                if (auto it = dynamic_paths_ptrs.find(path); it != dynamic_paths_ptrs.end())
+                {
+                    if (it->second->size() != current_size)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of dynamic path {}: {} != {}", path, it->second->size(), current_size);
+                    target_dynamic_column = it->second;
+                }
+                else
+                {
+                    target_dynamic_column = tryToAddNewDynamicPath(path);
+                }
+            }
+
+            if (target_dynamic_column)
+            {
+                if constexpr (with_default_path_type)
+                    insertDynamicPathValueFrom(*target_dynamic_column, *src_shared_data_values, i);
+                else
+                    deserializeValueFromSharedData(src_shared_data_values, i, *target_dynamic_column);
             }
             else
             {
@@ -967,7 +1567,7 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
                        && src_dynamic_paths_for_shared_data[src_dynamic_paths_for_shared_data_index] < path)
                 {
                     const auto dynamic_path = src_dynamic_paths_for_shared_data[src_dynamic_paths_for_shared_data_index];
-                    serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, dynamic_path, *src_object_column.dynamic_paths_ptrs.find(dynamic_path)->second, row);
+                    insertDynamicPathIntoSharedData<with_default_path_type>(*shared_data_paths, *shared_data_values, dynamic_path, get_src_dynamic_path(dynamic_path), row);
                     ++src_dynamic_paths_for_shared_data_index;
                 }
 
@@ -981,16 +1581,27 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
         for (; src_dynamic_paths_for_shared_data_index != src_dynamic_paths_for_shared_data.size(); ++src_dynamic_paths_for_shared_data_index)
         {
             const auto dynamic_path = src_dynamic_paths_for_shared_data[src_dynamic_paths_for_shared_data_index];
-            serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, dynamic_path, *src_object_column.dynamic_paths_ptrs.find(dynamic_path)->second, row);
+            insertDynamicPathIntoSharedData<with_default_path_type>(*shared_data_paths, *shared_data_values, dynamic_path, get_src_dynamic_path(dynamic_path), row);
         }
 
         shared_data_offsets.push_back(shared_data_paths->size());
 
         /// Insert default value in all remaining dynamic paths.
-        for (auto & [_, column] : dynamic_paths_ptrs)
+        if constexpr (with_default_path_type)
         {
-            if (column->size() == current_size)
-                column->insertDefault();
+            for (auto & [_, column] : dynamic_paths)
+            {
+                if (column->size() == current_size)
+                    insertDynamicPathDefault(*column);
+            }
+        }
+        else
+        {
+            for (auto & [_, column] : dynamic_paths_ptrs)
+            {
+                if (column->size() == current_size)
+                    column->insertDefault();
+            }
         }
     }
 }
@@ -1028,8 +1639,7 @@ void ColumnObject::insertDefault()
     {
         for (auto & [_, column] : typed_paths)
             column->insertDefault();
-        for (auto & [_, column] : dynamic_paths_ptrs)
-            column->insertDefault();
+        forEachDynamicPath([&](std::string_view, auto & column) { insertDynamicPathDefault(column); });
         shared_data->insertDefault();
     }
     catch (...)
@@ -1037,9 +1647,11 @@ void ColumnObject::insertDefault()
         for (auto & [_, column] : typed_paths)
             if (column->size() > prev_size)
                 column->popBack(column->size() - prev_size);
-        for (auto & [_, column] : dynamic_paths_ptrs)
-            if (column->size() > prev_size)
-                column->popBack(column->size() - prev_size);
+        forEachDynamicPath([&](std::string_view, auto & column)
+        {
+            if (column.size() > prev_size)
+                column.popBack(column.size() - prev_size);
+        });
         if (shared_data->size() > prev_size)
             shared_data->popBack(shared_data->size() - prev_size);
         throw;
@@ -1053,8 +1665,7 @@ void ColumnObject::insertManyDefaults(size_t length)
     {
         for (auto & [_, column] : typed_paths)
             column->insertManyDefaults(length);
-        for (auto & [_, column] : dynamic_paths_ptrs)
-            column->insertManyDefaults(length);
+        forEachDynamicPath([&](std::string_view, auto & column) { insertDynamicPathManyDefaults(column, length); });
         shared_data->insertManyDefaults(length);
     }
     catch (...)
@@ -1062,9 +1673,11 @@ void ColumnObject::insertManyDefaults(size_t length)
         for (auto & [_, column] : typed_paths)
             if (column->size() > prev_size)
                 column->popBack(column->size() - prev_size);
-        for (auto & [_, column] : dynamic_paths_ptrs)
-            if (column->size() > prev_size)
-                column->popBack(column->size() - prev_size);
+        forEachDynamicPath([&](std::string_view, auto & column)
+        {
+            if (column.size() > prev_size)
+                column.popBack(column.size() - prev_size);
+        });
         if (shared_data->size() > prev_size)
             shared_data->popBack(shared_data->size() - prev_size);
         throw;
@@ -1075,8 +1688,7 @@ void ColumnObject::popBack(size_t n)
 {
     for (auto & [_, column] : typed_paths)
         column->popBack(n);
-    for (auto & [_, column] : dynamic_paths_ptrs)
-        column->popBack(n);
+    forEachDynamicPath([&](std::string_view, auto & column) { column.popBack(n); });
     shared_data->popBack(n);
 }
 
@@ -1091,7 +1703,11 @@ ColumnCheckpointPtr ColumnObject::getCheckpoint() const
         return checkpoints;
     };
 
-    return std::make_shared<ColumnObjectCheckpoint>(size(), get_checkpoints(typed_paths), get_checkpoints(dynamic_paths_ptrs), shared_data->getCheckpoint());
+    return std::make_shared<ColumnObjectCheckpoint>(
+        size(),
+        get_checkpoints(typed_paths),
+        default_path_type ? get_checkpoints(dynamic_paths) : get_checkpoints(dynamic_paths_ptrs),
+        shared_data->getCheckpoint());
 }
 
 void ColumnObject::updateCheckpoint(ColumnCheckpoint & checkpoint) const
@@ -1138,7 +1754,8 @@ void ColumnObject::rollback(const ColumnCheckpoint & checkpoint)
         {
             if (is_dynamic_paths)
             {
-                dynamic_paths_ptrs.erase(name);
+                if (!default_path_type)
+                    dynamic_paths_ptrs.erase(name);
                 sorted_dynamic_paths.erase(name);
             }
 
@@ -1173,46 +1790,54 @@ void ColumnObject::serializeDynamicPathsAndSharedDataIntoArena(size_t n, Arena &
     size_t offset = shared_data_offsets[static_cast<ssize_t>(n) - 1];
     size_t end = shared_data_offsets[static_cast<ssize_t>(n)];
     size_t num_paths = (end - offset);
-    /// Don't serialize Nulls from dynamic paths.
+    /// Don't serialize absent values (Null or default(T) for non-Nullable default path type) from dynamic paths.
     for (const auto & [_, column] : dynamic_paths)
-        num_paths += !column->isNullAt(n);
+        num_paths += !isDynamicPathDefaultAt(*column, n);
 
     char * pos = arena.allocContinue(sizeof(size_t), begin);
     memcpy(pos, &num_paths, sizeof(size_t));
     res = std::string_view{pos - res.size(), res.size() + sizeof(size_t)};
 
+    auto serialize_dynamic_path = [&](std::string_view path_name)
+    {
+        const IColumn * dynamic_column = default_path_type ? dynamic_paths.find(path_name)->second.get() : dynamic_paths_ptrs.find(path_name)->second;
+        if (!isDynamicPathDefaultAt(*dynamic_column, n))
+        {
+            WriteBufferFromOwnString buf;
+            if (default_path_type)
+                serializeDynamicPathValueBinary(*dynamic_column, n, buf, getDefaultFormatSettings());
+            else
+                getDynamicSerialization()->serializeBinary(*dynamic_column, n, buf, getDefaultFormatSettings());
+            serializePathAndValueIntoArena(arena, begin, path_name, buf.str(), res);
+        }
+    };
+
     auto dynamic_paths_it = sorted_dynamic_paths.begin();
-    auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndValues();
+    auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndDefaultTypeValues();
     for (size_t i = offset; i != end; ++i)
     {
         auto path = shared_data_paths->getDataAt(i);
         /// Paths in shared data are sorted. Serialize all paths from dynamic paths that go before this path in sorted order.
         while (dynamic_paths_it != sorted_dynamic_paths.end() && *dynamic_paths_it < path)
         {
-            const auto * dynamic_column = dynamic_paths_ptrs.find(*dynamic_paths_it)->second;
-            /// Don't serialize Nulls.
-            if (!dynamic_column->isNullAt(n))
-            {
-                WriteBufferFromOwnString buf;
-                getDynamicSerialization()->serializeBinary(*dynamic_column, n, buf, getDefaultFormatSettings());
-                serializePathAndValueIntoArena(arena, begin, std::string_view(*dynamic_paths_it), buf.str(), res);
-            }
+            serialize_dynamic_path(*dynamic_paths_it);
             ++dynamic_paths_it;
         }
-        serializePathAndValueIntoArena(arena, begin, std::string_view(path), shared_data_values->getDataAt(i), res);
+        if (default_path_values_serialization)
+        {
+            WriteBufferFromOwnString buf;
+            default_path_values_serialization->serializeBinary(*shared_data_values, i, buf, getDefaultFormatSettings());
+            serializePathAndValueIntoArena(arena, begin, std::string_view(path), buf.str(), res);
+        }
+        else
+        {
+            serializePathAndValueIntoArena(arena, begin, std::string_view(path), assert_cast<const ColumnString &>(*shared_data_values).getDataAt(i), res);
+        }
     }
 
     /// Serialize all remaining paths in dynamic paths.
     for (; dynamic_paths_it != sorted_dynamic_paths.end(); ++dynamic_paths_it)
-    {
-        const auto * dynamic_column = dynamic_paths_ptrs.find(*dynamic_paths_it)->second;
-        if (!dynamic_column->isNullAt(n))
-        {
-            WriteBufferFromOwnString buf;
-            getDynamicSerialization()->serializeBinary(*dynamic_column, n, buf, getDefaultFormatSettings());
-            serializePathAndValueIntoArena(arena, begin, std::string_view(*dynamic_paths_it), buf.str(), res);
-        }
-    }
+        serialize_dynamic_path(*dynamic_paths_it);
 }
 
 void ColumnObject::serializePathAndValueIntoArena(DB::Arena & arena, const char *& begin, std::string_view path, std::string_view value, std::string_view & res) const
@@ -1243,7 +1868,7 @@ void ColumnObject::deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in
     size_t num_paths = 0;
     readBinaryLittleEndian<size_t>(num_paths, in);
 
-    const auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndValues();
+    const auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndDefaultTypeValues();
     const size_t shared_data_row_start = shared_data_paths->size();
     for (size_t i = 0; i != num_paths; ++i)
     {
@@ -1279,7 +1904,10 @@ void ColumnObject::deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in
         auto deserialize_dynamic_value = [&](IColumn & column)
         {
             const size_t value_start = in.count();
-            getDynamicSerialization()->deserializeBinary(column, in, getDefaultFormatSettings());
+            if (default_path_type)
+                deserializeDynamicPathValueBinary(column, in, getDefaultFormatSettings());
+            else
+                getDynamicSerialization()->deserializeBinary(column, in, getDefaultFormatSettings());
             const size_t read_size = in.count() - value_start;
             if (read_size != value_size)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -1295,7 +1923,7 @@ void ColumnObject::deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in
             deserialize_dynamic_value(*dynamic_it->second);
         }
         /// Try to add a new dynamic path.
-        else if (auto * dynamic_path_column = tryToAddNewDynamicPath(path))
+        else if (auto * dynamic_path_column = tryToAddNewDynamicPathImpl(path))
         {
             deserialize_dynamic_value(*dynamic_path_column);
         }
@@ -1309,18 +1937,26 @@ void ColumnObject::deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in
             std::string_view value(in.position(), value_size);
             in.ignore(value_size);
             shared_data_paths->insertData(path.data(), path.size());
-            shared_data_values->insertData(value.data(), value.size());
+            if (default_path_values_serialization)
+            {
+                ReadBufferFromMemory value_buf(value);
+                default_path_values_serialization->deserializeBinary(*shared_data_values, value_buf, getDefaultFormatSettings());
+            }
+            else
+            {
+                assert_cast<ColumnString &>(*shared_data_values).insertData(value.data(), value.size());
+            }
         }
     }
 
     getSharedDataOffsets().push_back(shared_data_paths->size());
 
-    /// Insert default value in all remaining  dynamic paths.
-    for (auto & [_, column] : dynamic_paths_ptrs)
+    /// Insert default value in all remaining dynamic paths.
+    forEachDynamicPath([&](std::string_view, auto & column)
     {
-        if (column->size() == current_size)
-            column->insertDefault();
-    }
+        if (column.size() == current_size)
+            insertDynamicPathDefault(column);
+    });
 }
 
 void ColumnObject::updateHashWithValue(size_t n, SipHash & hash) const
@@ -1329,20 +1965,67 @@ void ColumnObject::updateHashWithValue(size_t n, SipHash & hash) const
         typed_paths.find(path)->second->updateHashWithValue(n, hash);
 
     /// The hash of the object in row should not depend on the way we store paths (in dynamic paths or in shared data)
-    /// and should be the same for the same objects. To support it we update hash with path and its value (if not null) in
+    /// and should be the same for the same objects. To support it we update hash with path and its value (if present) in
     /// sorted by path order from both dynamic paths and shared data.
-    const auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndValues();
     const auto & shared_data_offsets = getSharedDataOffsets();
     size_t start = shared_data_offsets[static_cast<ssize_t>(n) - 1];
     size_t end = shared_data_offsets[static_cast<ssize_t>(n)];
 
     /// The number of paths and the size of each path delimit the object, as in `serializeDynamicPathsAndSharedDataIntoArena`.
     size_t num_paths = end - start;
-    for (const auto & [_, column] : dynamic_paths_ptrs)
-        num_paths += !column->isNullAt(n);
+    if (default_path_type)
+    {
+        for (const auto & [_, column] : dynamic_paths)
+            num_paths += !isDynamicPathDefaultAt(*column, n);
+    }
+    else
+    {
+        for (const auto & [_, column] : dynamic_paths_ptrs)
+            num_paths += !column->isNullAt(n);
+    }
     hash.update(num_paths);
 
     auto dynamic_paths_it = sorted_dynamic_paths.begin();
+
+    if (default_path_type)
+    {
+        const auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndDefaultTypeValues();
+        for (size_t i = start; i != end; ++i)
+        {
+            auto path = shared_data_paths->getDataAt(i);
+            while (dynamic_paths_it != sorted_dynamic_paths.end() && *dynamic_paths_it < path)
+            {
+                const auto & dynamic_column = *dynamic_paths.find(*dynamic_paths_it)->second;
+                if (!isDynamicPathDefaultAt(dynamic_column, n))
+                {
+                    hash.update(dynamic_paths_it->size());
+                    hash.update(*dynamic_paths_it);
+                    auto [val_column, val_row] = getDynamicPathValue(dynamic_column, n);
+                    val_column->updateHashWithValue(val_row, hash);
+                }
+                ++dynamic_paths_it;
+            }
+
+            hash.update(path.size());
+            hash.update(path);
+            shared_data_values->updateHashWithValue(i, hash);
+        }
+
+        for (; dynamic_paths_it != sorted_dynamic_paths.end(); ++dynamic_paths_it)
+        {
+            const auto & dynamic_column = *dynamic_paths.find(*dynamic_paths_it)->second;
+            if (!isDynamicPathDefaultAt(dynamic_column, n))
+            {
+                hash.update(dynamic_paths_it->size());
+                hash.update(*dynamic_paths_it);
+                auto [val_column, val_row] = getDynamicPathValue(dynamic_column, n);
+                val_column->updateHashWithValue(val_row, hash);
+            }
+        }
+        return;
+    }
+
+    const auto [shared_data_paths, shared_data_values] = getSharedDataPathsAndValues();
     for (size_t i = start; i != end; ++i)
     {
         auto path = shared_data_paths->getDataAt(i);
@@ -1438,20 +2121,20 @@ void ColumnObject::computeHashInto(size_t row_begin, size_t row_end, UInt32 * ha
     else
     {
         PaddedPODArray<UInt32> value_hash(n);
-        for (const auto & [path, column] : dynamic_paths_ptrs)
+        for (const auto & [path, column] : dynamic_paths)
         {
             column->computeHashInto(row_begin, row_end, value_hash.data(), /*initial=*/true);
             const UInt32 path_hash = updateWeakHash32(
                 reinterpret_cast<const UInt8 *>(path.data()), path.size(), WEAK_HASH32_INITIAL_VALUE);
             for (size_t i = 0; i < n; ++i)
             {
-                /// An absent/NULL path contributes nothing, so `{"a":1}` and `{"a":1,"b":null}` agree.
-                if (!column->isNullAt(row_begin + i))
+                /// An absent/NULL/default path contributes nothing, so `{"a":1}` and `{"a":1,"b":null}` agree.
+                if (!isDynamicPathDefaultAt(*column, row_begin + i))
                     object_hash[i] += combineWeakHash32(value_hash[i], path_hash);
             }
         }
 
-        const auto [shared_paths, shared_values] = getSharedDataPathsAndValues();
+        const auto [shared_paths, shared_values] = getSharedDataPathsAndDefaultTypeValues();
         const auto & shared_offsets = getSharedDataOffsets();
         const size_t entries_begin = shared_offsets[static_cast<ssize_t>(row_begin) - 1];
         const size_t num_entries = shared_offsets[static_cast<ssize_t>(row_end) - 1] - entries_begin;
@@ -1459,7 +2142,10 @@ void ColumnObject::computeHashInto(size_t row_begin, size_t row_end, UInt32 * ha
         {
             /// The whole range is hashed in one call so the deserialization can be batched by type.
             PODArray<UInt32> entry_hash(num_entries);
-            ColumnDynamic::hashSharedValues(*shared_values, entries_begin, num_entries, entry_hash.data());
+            if (default_path_type)
+                shared_values->computeHashInto(entries_begin, entries_begin + num_entries, entry_hash.data(), /*initial=*/true);
+            else
+                ColumnDynamic::hashSharedValues(assert_cast<const ColumnString &>(*shared_values), entries_begin, num_entries, entry_hash.data());
 
             for (size_t i = 0; i < n; ++i)
             {
@@ -1489,8 +2175,7 @@ void ColumnObject::updateHashFast(SipHash & hash) const
 {
     for (const auto & [_, column] : typed_paths)
         column->updateHashFast(hash);
-    for (const auto & [_, column] : dynamic_paths_ptrs)
-        column->updateHashFast(hash);
+    forEachDynamicPath([&](std::string_view, const auto & column) { column.updateHashFast(hash); });
     shared_data->updateHashFast(hash);
 }
 
@@ -1506,12 +2191,14 @@ ColumnPtr ColumnObject::filter(FilterView filt, ssize_t result_size_hint) const
         filtered_typed_paths[path] = IColumn::mutate(column->filter(filt, result_size_hint));
 
     UnorderedMapWithMemoryTracking<String, MutableColumnPtr> filtered_dynamic_paths;
-    filtered_dynamic_paths.reserve(dynamic_paths_ptrs.size());
-    for (const auto & [path, column] : dynamic_paths_ptrs)
-        filtered_dynamic_paths[path] = IColumn::mutate(column->filter(filt, result_size_hint));
+    filtered_dynamic_paths.reserve(dynamic_paths.size());
+    forEachDynamicPath([&](std::string_view path, const auto & column)
+    {
+        filtered_dynamic_paths[String(path)] = IColumn::mutate(column.filter(filt, result_size_hint));
+    });
 
     auto filtered_shared_data = IColumn::mutate(shared_data->filter(filt, result_size_hint));
-    return ColumnObject::create(std::move(filtered_typed_paths), std::move(filtered_dynamic_paths), std::move(filtered_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
+    return ColumnObject::create(std::move(filtered_typed_paths), std::move(filtered_dynamic_paths), std::move(filtered_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics, default_path_type);
 }
 
 void ColumnObject::filter(FilterView filt)
@@ -1519,8 +2206,7 @@ void ColumnObject::filter(FilterView filt)
     for (auto & [path, column] : typed_paths)
         column->assumeMutable()->filter(filt);
 
-    for (const auto & [path, column] : dynamic_paths_ptrs)
-        column->filter(filt);
+    forEachDynamicPath([&](std::string_view, auto & column) { column.filter(filt); });
 
     shared_data->filter(filt);
 
@@ -1531,8 +2217,7 @@ void ColumnObject::expand(FilterView mask, bool inverted)
 {
     for (auto & [_, column] : typed_paths)
         column->expand(mask, inverted);
-    for (auto & [_, column] : dynamic_paths_ptrs)
-        column->expand(mask, inverted);
+    forEachDynamicPath([&](std::string_view, auto & column) { column.expand(mask, inverted); });
     shared_data->expand(mask, inverted);
 }
 
@@ -1546,12 +2231,14 @@ ColumnPtr ColumnObject::permute(PermutationView perm, size_t limit) const
         permuted_typed_paths[path] = IColumn::mutate(column->permute(perm, limit));
 
     UnorderedMapWithMemoryTracking<String, MutableColumnPtr> permuted_dynamic_paths;
-    permuted_dynamic_paths.reserve(dynamic_paths_ptrs.size());
-    for (const auto & [path, column] : dynamic_paths_ptrs)
-        permuted_dynamic_paths[path] = IColumn::mutate(column->permute(perm, limit));
+    permuted_dynamic_paths.reserve(dynamic_paths.size());
+    forEachDynamicPath([&](std::string_view path, const auto & column)
+    {
+        permuted_dynamic_paths[String(path)] = IColumn::mutate(column.permute(perm, limit));
+    });
 
     auto permuted_shared_data = IColumn::mutate(shared_data->permute(perm, limit));
-    return ColumnObject::create(std::move(permuted_typed_paths), std::move(permuted_dynamic_paths), std::move(permuted_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
+    return ColumnObject::create(std::move(permuted_typed_paths), std::move(permuted_dynamic_paths), std::move(permuted_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics, default_path_type);
 }
 
 ColumnPtr ColumnObject::index(const IColumn & indexes, size_t limit) const
@@ -1564,12 +2251,14 @@ ColumnPtr ColumnObject::index(const IColumn & indexes, size_t limit) const
         indexed_typed_paths[path] = IColumn::mutate(column->index(indexes, limit));
 
     UnorderedMapWithMemoryTracking<String, MutableColumnPtr> indexed_dynamic_paths;
-    indexed_dynamic_paths.reserve(dynamic_paths_ptrs.size());
-    for (const auto & [path, column] : dynamic_paths_ptrs)
-        indexed_dynamic_paths[path] = IColumn::mutate(column->index(indexes, limit));
+    indexed_dynamic_paths.reserve(dynamic_paths.size());
+    forEachDynamicPath([&](std::string_view path, const auto & column)
+    {
+        indexed_dynamic_paths[String(path)] = IColumn::mutate(column.index(indexes, limit));
+    });
 
     auto indexed_shared_data = IColumn::mutate(shared_data->index(indexes, limit));
-    return ColumnObject::create(std::move(indexed_typed_paths), std::move(indexed_dynamic_paths), std::move(indexed_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
+    return ColumnObject::create(std::move(indexed_typed_paths), std::move(indexed_dynamic_paths), std::move(indexed_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics, default_path_type);
 }
 
 ColumnPtr ColumnObject::replicate(OffsetsView replicate_offsets) const
@@ -1582,12 +2271,14 @@ ColumnPtr ColumnObject::replicate(OffsetsView replicate_offsets) const
         replicated_typed_paths[path] = IColumn::mutate(column->replicate(replicate_offsets));
 
     UnorderedMapWithMemoryTracking<String, MutableColumnPtr> replicated_dynamic_paths;
-    replicated_dynamic_paths.reserve(dynamic_paths_ptrs.size());
-    for (const auto & [path, column] : dynamic_paths_ptrs)
-        replicated_dynamic_paths[path] = IColumn::mutate(column->replicate(replicate_offsets));
+    replicated_dynamic_paths.reserve(dynamic_paths.size());
+    forEachDynamicPath([&](std::string_view path, const auto & column)
+    {
+        replicated_dynamic_paths[String(path)] = IColumn::mutate(column.replicate(replicate_offsets));
+    });
 
     auto replicated_shared_data = IColumn::mutate(shared_data->replicate(replicate_offsets));
-    return ColumnObject::create(std::move(replicated_typed_paths), std::move(replicated_dynamic_paths), std::move(replicated_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
+    return ColumnObject::create(std::move(replicated_typed_paths), std::move(replicated_dynamic_paths), std::move(replicated_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics, default_path_type);
 }
 
 VectorWithMemoryTracking<MutableColumnPtr> ColumnObject::scatter(size_t num_columns, SelectorView selector) const
@@ -1605,20 +2296,20 @@ VectorWithMemoryTracking<MutableColumnPtr> ColumnObject::scatter(size_t num_colu
 
     VectorWithMemoryTracking<UnorderedMapWithMemoryTracking<String, MutableColumnPtr>> scattered_dynamic_paths(num_columns);
     for (auto & dynamic_paths_ : scattered_dynamic_paths)
-        dynamic_paths_.reserve(dynamic_paths_ptrs.size());
+        dynamic_paths_.reserve(dynamic_paths.size());
 
-    for (const auto & [path, column] : dynamic_paths_ptrs)
+    forEachDynamicPath([&](std::string_view path, const auto & column)
     {
-        auto scattered_columns = column->scatter(num_columns, selector);
+        auto scattered_columns = column.scatter(num_columns, selector);
         for (size_t i = 0; i != num_columns; ++i)
-            scattered_dynamic_paths[i][path] = std::move(scattered_columns[i]);
-    }
+            scattered_dynamic_paths[i][String(path)] = std::move(scattered_columns[i]);
+    });
 
     auto scattered_shared_data_columns = shared_data->scatter(num_columns, selector);
     VectorWithMemoryTracking<MutableColumnPtr> result_columns;
     result_columns.reserve(num_columns);
     for (size_t i = 0; i != num_columns; ++i)
-        result_columns.emplace_back(ColumnObject::create(std::move(scattered_typed_paths[i]), std::move(scattered_dynamic_paths[i]), std::move(scattered_shared_data_columns[i]), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics));
+        result_columns.emplace_back(ColumnObject::create(std::move(scattered_typed_paths[i]), std::move(scattered_dynamic_paths[i]), std::move(scattered_shared_data_columns[i]), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics, default_path_type));
     return result_columns;
 }
 
@@ -1672,8 +2363,7 @@ void ColumnObject::reserve(size_t n)
 {
     for (auto & [_, column] : typed_paths)
         column->reserve(n);
-    for (auto & [_, column] : dynamic_paths_ptrs)
-        column->reserve(n);
+    forEachDynamicPath([&](std::string_view, auto & column) { column.reserve(n); });
     shared_data->reserve(n);
 }
 
@@ -1686,8 +2376,7 @@ void ColumnObject::shrinkToFit()
 {
     for (auto & [_, column] : typed_paths)
         column->shrinkToFit();
-    for (auto & [_, column] : dynamic_paths_ptrs)
-        column->shrinkToFit();
+    forEachDynamicPath([](std::string_view, auto & column) { column.shrinkToFit(); });
     shared_data->shrinkToFit();
 }
 
@@ -1695,8 +2384,7 @@ void ColumnObject::ensureOwnership()
 {
     for (auto & [_, column] : typed_paths)
         column->ensureOwnership();
-    for (auto & [_, column] : dynamic_paths_ptrs)
-        column->ensureOwnership();
+    forEachDynamicPath([](std::string_view, auto & column) { column.ensureOwnership(); });
     shared_data->ensureOwnership();
 }
 
@@ -1705,8 +2393,7 @@ size_t ColumnObject::byteSize() const
     size_t size = 0;
     for (const auto & [_, column] : typed_paths)
         size += column->byteSize();
-    for (const auto & [_, column] : dynamic_paths_ptrs)
-        size += column->byteSize();
+    forEachDynamicPath([&](std::string_view, const auto & column) { size += column.byteSize(); });
     size += shared_data->byteSize();
     return size;
 }
@@ -1716,8 +2403,7 @@ size_t ColumnObject::byteSizeAt(size_t n) const
     size_t size = 0;
     for (const auto & [_, column] : typed_paths)
         size += column->byteSizeAt(n);
-    for (const auto & [_, column] : dynamic_paths_ptrs)
-        size += column->byteSizeAt(n);
+    forEachDynamicPath([&](std::string_view, const auto & column) { size += column.byteSizeAt(n); });
     size += shared_data->byteSizeAt(n);
     return size;
 }
@@ -1727,8 +2413,7 @@ size_t ColumnObject::allocatedBytes() const
     size_t size = 0;
     for (const auto & [_, column] : typed_paths)
         size += column->allocatedBytes();
-    for (const auto & [_, column] : dynamic_paths_ptrs)
-        size += column->allocatedBytes();
+    forEachDynamicPath([&](std::string_view, const auto & column) { size += column.allocatedBytes(); });
     size += shared_data->allocatedBytes();
     return size;
 }
@@ -1737,8 +2422,7 @@ void ColumnObject::protect()
 {
     for (auto & [_, column] : typed_paths)
         column->protect();
-    for (auto & [_, column] : dynamic_paths_ptrs)
-        column->protect();
+    forEachDynamicPath([](std::string_view, auto & column) { column.protect(); });
     shared_data->protect();
 }
 
@@ -1758,7 +2442,8 @@ void ColumnObject::forEachMutableSubcolumn(DB::IColumn::MutableColumnCallback ca
     {
         auto it = dynamic_paths.find(path);
         callback(it->second);
-        dynamic_paths_ptrs[it->first] = assert_cast<ColumnDynamic *>(it->second.get());
+        if (!default_path_type)
+            dynamic_paths_ptrs[it->first] = assert_cast<ColumnDynamic *>(it->second.get());
     }
     callback(shared_data);
 }
@@ -1779,7 +2464,8 @@ void ColumnObject::forEachMutableSubcolumnRecursively(DB::IColumn::RecursiveMuta
         auto it = dynamic_paths.find(path);
         callback(*it->second);
         it->second->forEachMutableSubcolumnRecursively(callback);
-        dynamic_paths_ptrs[it->first] = assert_cast<ColumnDynamic *>(it->second.get());
+        if (!default_path_type)
+            dynamic_paths_ptrs[it->first] = assert_cast<ColumnDynamic *>(it->second.get());
     }
     callback(*shared_data);
     shared_data->forEachMutableSubcolumnRecursively(callback);
@@ -1817,7 +2503,8 @@ bool ColumnObject::structureEquals(const IColumn & rhs) const
 {
     /// 2 Object columns have equal structure if they have the same typed paths and global_max_dynamic_paths/max_dynamic_types.
     const auto * rhs_object = typeid_cast<const ColumnObject *>(&rhs);
-    if (!rhs_object || typed_paths.size() != rhs_object->typed_paths.size() || global_max_dynamic_paths != rhs_object->global_max_dynamic_paths || max_dynamic_types != rhs_object->max_dynamic_types)
+    if (!rhs_object || typed_paths.size() != rhs_object->typed_paths.size() || global_max_dynamic_paths != rhs_object->global_max_dynamic_paths || max_dynamic_types != rhs_object->max_dynamic_types
+        || !defaultPathTypesEqual(default_path_type, rhs_object->default_path_type))
         return false;
 
     for (const auto & [path, column] : typed_paths)
@@ -1843,13 +2530,13 @@ ColumnPtr ColumnObject::compress(bool force_compression) const
     }
 
     UnorderedMapWithMemoryTracking<String, ColumnPtr> compressed_dynamic_paths;
-    compressed_dynamic_paths.reserve(dynamic_paths_ptrs.size());
-    for (const auto & [path, column] : dynamic_paths_ptrs)
+    compressed_dynamic_paths.reserve(dynamic_paths.size());
+    forEachDynamicPath([&](std::string_view path, const auto & column)
     {
-        auto compressed_column = column->compress(force_compression);
+        auto compressed_column = column.compress(force_compression);
         byte_size += compressed_column->byteSize();
-        compressed_dynamic_paths[path] = std::move(compressed_column);
-    }
+        compressed_dynamic_paths[String(path)] = std::move(compressed_column);
+    });
 
     auto compressed_shared_data = shared_data->compress(force_compression);
     byte_size += compressed_shared_data->byteSize();
@@ -1862,7 +2549,8 @@ ColumnPtr ColumnObject::compress(bool force_compression) const
          my_max_dynamic_paths_upper_bound = max_dynamic_paths_upper_bound,
          my_global_max_dynamic_paths = global_max_dynamic_paths,
          my_max_dynamic_types = max_dynamic_types,
-         my_statistics = statistics]() mutable
+         my_statistics = statistics,
+         my_default_path_type = default_path_type]() mutable
     {
         /// See the comment in `filter`: a column that was really compressed is decompressed into a
         /// fresh, exclusively owned column, so `IColumn::mutate` on the rvalue is free, while the
@@ -1887,7 +2575,7 @@ ColumnPtr ColumnObject::compress(bool force_compression) const
             decompressed_dynamic_paths[path] = IColumn::mutate(column->decompress());
 
         auto decompressed_shared_data = IColumn::mutate(my_compressed_shared_data->decompress());
-        return ColumnPtr(ColumnObject::create(std::move(decompressed_typed_paths), std::move(decompressed_dynamic_paths), std::move(decompressed_shared_data), my_max_dynamic_paths, my_max_dynamic_paths_upper_bound, my_global_max_dynamic_paths, my_max_dynamic_types, my_statistics));
+        return ColumnPtr(ColumnObject::create(std::move(decompressed_typed_paths), std::move(decompressed_dynamic_paths), std::move(decompressed_shared_data), my_max_dynamic_paths, my_max_dynamic_paths_upper_bound, my_global_max_dynamic_paths, my_max_dynamic_types, my_statistics, my_default_path_type));
     };
 
     return ColumnCompressed::create(size(), byte_size, decompress);
@@ -1897,8 +2585,7 @@ void ColumnObject::finalize()
 {
     for (auto & [_, column] : typed_paths)
         column->finalize();
-    for (auto & [_, column] : dynamic_paths_ptrs)
-        column->finalize();
+    forEachDynamicPath([](std::string_view, auto & column) { column.finalize(); });
     shared_data->finalize();
 }
 
@@ -1907,8 +2594,7 @@ bool ColumnObject::isFinalized() const
     bool finalized = true;
     for (const auto & [_, column] : typed_paths)
         finalized &= column->isFinalized();
-    for (const auto & [_, column] : dynamic_paths_ptrs)
-        finalized &= column->isFinalized();
+    forEachDynamicPath([&](std::string_view, const auto & column) { finalized &= column.isFinalized(); });
     finalized &= shared_data->isFinalized();
     return finalized;
 }
@@ -1962,13 +2648,13 @@ void ColumnObject::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr>
 
     auto add_dynamic_paths = [&](const ColumnObject & source_object)
     {
-        for (const auto & [path, dynamic_column_ptr] : source_object.dynamic_paths_ptrs)
+        source_object.forEachDynamicPath([&](std::string_view path, const auto & dynamic_column)
         {
-            auto it = path_to_total_number_of_non_null_values.find(path);
+            auto it = path_to_total_number_of_non_null_values.find(String(path));
             if (it == path_to_total_number_of_non_null_values.end())
                 it = path_to_total_number_of_non_null_values.emplace(path, 0).first;
-            it->second += (dynamic_column_ptr->size() - dynamic_column_ptr->getNumberOfDefaultRows());
-        }
+            it->second += (dynamic_column.size() - source_object.getDynamicPathNumberOfDefaultRows(dynamic_column));
+        });
     };
 
     /// The later loop over `source_columns` relies on this check.
@@ -1984,7 +2670,7 @@ void ColumnObject::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr>
     /// will insert new types to SharedVariant only when that limit is reached.
     /// Raising the limit is only safe while nothing has been spilled yet: otherwise a path could be
     /// promoted to a dynamic path while the earlier rows still keep it in shared data.
-    if (getSharedDataPathsAndValues().first->empty())
+    if (getSharedDataPaths().empty())
         max_dynamic_paths = max_dynamic_paths_upper_bound;
 
     /// Check if the number of all dynamic paths exceeds the limit.
@@ -2066,13 +2752,21 @@ void ColumnObject::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr>
 
     for (const auto & [path, source_dynamic_columns] : dynamic_paths_source_columns)
     {
-        /// ColumnDynamic::prepareForSquashing may not preallocate enough memory for discriminators and offsets
-        /// because source columns may not have this dynamic path (and so dynamic columns filled with nulls).
-        /// For this reason we first call ColumnDynamic::reserve with resulting size to preallocate memory for
-        /// discriminators and offsets and ColumnDynamic::prepareVariantsForSquashing to preallocate memory
-        /// for all variants inside Dynamic.
-        dynamic_paths_ptrs[path]->reserve(total_size * factor);
-        dynamic_paths_ptrs[path]->prepareVariantsForSquashing(source_dynamic_columns, factor);
+        if (default_path_type)
+        {
+            dynamic_paths[path]->reserve(total_size * factor);
+            dynamic_paths[path]->prepareForSquashing(source_dynamic_columns, factor);
+        }
+        else
+        {
+            /// ColumnDynamic::prepareForSquashing may not preallocate enough memory for discriminators and offsets
+            /// because source columns may not have this dynamic path (and so dynamic columns filled with nulls).
+            /// For this reason we first call ColumnDynamic::reserve with resulting size to preallocate memory for
+            /// discriminators and offsets and ColumnDynamic::prepareVariantsForSquashing to preallocate memory
+            /// for all variants inside Dynamic.
+            dynamic_paths_ptrs[path]->reserve(total_size * factor);
+            dynamic_paths_ptrs[path]->prepareVariantsForSquashing(source_dynamic_columns, factor);
+        }
     }
 }
 
@@ -2081,7 +2775,7 @@ bool ColumnObject::dynamicStructureEquals(const IColumn & rhs) const
     const auto * rhs_object = typeid_cast<const ColumnObject *>(&rhs);
     if (!rhs_object || typed_paths.size() != rhs_object->typed_paths.size()
         || global_max_dynamic_paths != rhs_object->global_max_dynamic_paths || max_dynamic_types != rhs_object->max_dynamic_types
-        || dynamic_paths.size() != rhs_object->dynamic_paths.size())
+        || dynamic_paths.size() != rhs_object->dynamic_paths.size() || !defaultPathTypesEqual(default_path_type, rhs_object->default_path_type))
         return false;
 
     for (const auto & [path, column] : typed_paths)
@@ -2128,17 +2822,17 @@ void ColumnObject::chooseDynamicStructureForMerge(const VectorWithMemoryTracking
         /// During deserialization from MergeTree we will have statistics from the whole
         /// data part with number of non null values for each dynamic path.
         const auto & source_statistics = source_object.getOrCalculateStatistics();
-        for (const auto & [path, column_ptr] : source_object.dynamic_paths_ptrs)
+        source_object.forEachDynamicPath([&](std::string_view path, const auto & column)
         {
-            auto it = path_to_total_number_of_non_null_values.find(path);
+            auto it = path_to_total_number_of_non_null_values.find(String(path));
             if (it == path_to_total_number_of_non_null_values.end())
                 it = path_to_total_number_of_non_null_values.emplace(path, 0).first;
-            size_t size = column_ptr->size() - column_ptr->getNumberOfDefaultRows();
-            auto statistics_it = source_statistics->dynamic_paths_statistics.find(path);
+            size_t size = column.size() - source_object.getDynamicPathNumberOfDefaultRows(column);
+            auto statistics_it = source_statistics->dynamic_paths_statistics.find(String(path));
             if (statistics_it != source_statistics->dynamic_paths_statistics.end())
                 size = statistics_it->second;
             it->second += size;
-        }
+        });
 
         /// Add paths from shared data statistics. It can help extracting frequent paths
         /// from shared data to dynamic paths.
@@ -2178,8 +2872,9 @@ void ColumnObject::chooseDynamicStructureForMerge(const VectorWithMemoryTracking
         /// Fill dynamic_paths with first max_dynamic_paths paths in sorted list.
         for (const auto & [_, path] : paths_with_sizes)
         {
-            auto it = dynamic_paths.emplace(path, ColumnDynamic::create(max_dynamic_types)).first;
-            dynamic_paths_ptrs.emplace(path, assert_cast<ColumnDynamic *>(it->second.get()));
+            auto it = dynamic_paths.emplace(path, createDynamicPathColumn()).first;
+            if (!default_path_type)
+                dynamic_paths_ptrs.emplace(path, assert_cast<ColumnDynamic *>(it->second.get()));
             sorted_dynamic_paths.insert(it->first);
         }
     }
@@ -2188,8 +2883,9 @@ void ColumnObject::chooseDynamicStructureForMerge(const VectorWithMemoryTracking
     {
         for (const auto & [path, _] : path_to_total_number_of_non_null_values)
         {
-            auto it = dynamic_paths.emplace(path, ColumnDynamic::create(max_dynamic_types)).first;
-            dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(it->second.get());
+            auto it = dynamic_paths.emplace(path, createDynamicPathColumn()).first;
+            if (!default_path_type)
+                dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(it->second.get());
             sorted_dynamic_paths.insert(it->first);
         }
     }
@@ -2240,9 +2936,10 @@ void ColumnObject::takeExactDynamicStructureFrom(const IColumn & source)
     sorted_dynamic_paths.clear();
     for (const auto & [path, column] : source_object.getDynamicPaths())
     {
-        auto it = dynamic_paths.emplace(path, ColumnDynamic::create(max_dynamic_types)).first;
+        auto it = dynamic_paths.emplace(path, createDynamicPathColumn()).first;
         it->second->takeExactDynamicStructureFrom(*column);
-        dynamic_paths_ptrs.emplace(path, assert_cast<ColumnDynamic *>(it->second.get()));
+        if (!default_path_type)
+            dynamic_paths_ptrs.emplace(path, assert_cast<ColumnDynamic *>(it->second.get()));
         sorted_dynamic_paths.insert(it->first);
     }
 
@@ -2267,12 +2964,12 @@ ColumnObject::StatisticsPtr ColumnObject::getOrCalculateStatistics() const
 
     auto calculated_statistics = std::make_shared<Statistics>();
     for (const auto & [path, column] : dynamic_paths)
-        calculated_statistics->dynamic_paths_statistics[path] = column->size() - column->getNumberOfDefaultRows();
+        calculated_statistics->dynamic_paths_statistics[path] = column->size() - getDynamicPathNumberOfDefaultRows(*column);
 
-    const auto [shared_data_paths, _] = getSharedDataPathsAndValues();
-    for (size_t i = 0; i != shared_data_paths->size(); ++i)
+    const auto & shared_data_paths = getSharedDataPaths();
+    for (size_t i = 0; i != shared_data_paths.size(); ++i)
     {
-        auto path = shared_data_paths->getDataAt(i);
+        auto path = shared_data_paths.getDataAt(i);
         if (auto it = calculated_statistics->shared_data_paths_statistics.find(path); it != calculated_statistics->shared_data_paths_statistics.end())
             ++it->second;
         else if (calculated_statistics->shared_data_paths_statistics.size() < ColumnObject::Statistics::MAX_SHARED_DATA_STATISTICS_SIZE)
@@ -2423,7 +3120,8 @@ size_t ColumnObject::findPathLowerBoundInSharedData(std::string_view path, const
     return it.index;
 }
 
-void ColumnObject::fillPathColumnFromSharedData(IColumn & path_column, std::string_view path, const ColumnPtr & shared_data_column, size_t start, size_t end)
+void ColumnObject::fillPathColumnFromSharedData(
+    IColumn & path_column, std::string_view path, const ColumnPtr & shared_data_column, size_t start, size_t end, const DataTypePtr & default_path_type)
 {
     const auto & shared_data_array = assert_cast<const ColumnArray &>(*shared_data_column);
     const auto & shared_data_offsets = shared_data_array.getOffsets();
@@ -2432,12 +3130,49 @@ void ColumnObject::fillPathColumnFromSharedData(IColumn & path_column, std::stri
     /// Check if we have at least one row with data.
     if (first_offset == last_offset)
     {
-        path_column.insertManyDefaults(end - start);
+        if (default_path_type && !isNullableOrLowCardinalityNullable(default_path_type) && !default_path_type->isDefaultInsertTrivial() && !typeid_cast<ColumnVariant *>(&path_column))
+            insertManyDefaultValues(path_column, default_path_type, end - start);
+        else
+            path_column.insertManyDefaults(end - start);
         return;
     }
 
     const auto & shared_data_tuple = assert_cast<const ColumnTuple &>(shared_data_array.getData());
     const auto & shared_data_paths = assert_cast<const ColumnString &>(shared_data_tuple.getColumn(0));
+    if (default_path_type)
+    {
+        const auto & shared_data_values = shared_data_tuple.getColumn(1);
+        auto * variant_column = typeid_cast<ColumnVariant *>(&path_column);
+        auto * nullable_column = typeid_cast<ColumnNullable *>(&path_column);
+        ColumnPtr default_row;
+        if (!variant_column && !nullable_column && !isNullableOrLowCardinalityNullable(default_path_type) && !default_path_type->isDefaultInsertTrivial())
+            default_row = createSingleDefaultRow(default_path_type);
+        for (size_t i = start; i != end; ++i)
+        {
+            size_t paths_start = shared_data_offsets[static_cast<ssize_t>(i) - 1];
+            size_t paths_end = shared_data_offsets[static_cast<ssize_t>(i)];
+            auto lower_bound_path_index = ColumnObject::findPathLowerBoundInSharedData(path, shared_data_paths, paths_start, paths_end);
+            if (lower_bound_path_index != paths_end && shared_data_paths.getDataAt(lower_bound_path_index) == path)
+            {
+                if (variant_column)
+                    variant_column->insertIntoVariantFrom(0, shared_data_values, lower_bound_path_index);
+                else if (nullable_column)
+                    nullable_column->insertFromNotNullable(shared_data_values, lower_bound_path_index);
+                else
+                    path_column.insertFrom(shared_data_values, lower_bound_path_index);
+            }
+            else if (default_row)
+            {
+                path_column.insertFrom(*default_row, 0);
+            }
+            else
+            {
+                path_column.insertDefault();
+            }
+        }
+        return;
+    }
+
     const auto & shared_data_values = assert_cast<const ColumnString &>(shared_data_tuple.getColumn(1));
     const auto & dynamic_serialization = getDynamicSerialization();
     for (size_t i = start; i != end; ++i)
@@ -2467,7 +3202,7 @@ ColumnObject::SortedPathsIterator::SortedPathsIterator(const ColumnObject & colu
     , row(row_)
     , skip_typed_nulls(skip_typed_nulls_)
 {
-    std::tie(shared_data_paths, shared_data_values) = column_object.getSharedDataPathsAndValues();
+    std::tie(shared_data_paths, shared_data_values) = column_object.getSharedDataPathsAndDefaultTypeValues();
     const auto & shared_data_offsets = column_object.getSharedDataOffsets();
     shared_data_it = shared_data_offsets[static_cast<ssize_t>(row) - 1];
     shared_data_end = shared_data_offsets[row];
@@ -2504,7 +3239,7 @@ int ColumnObject::SortedPathsIterator::compare(const SortedPathsIterator & rhs, 
     /// already serialized in Dynamic binary form, so compare them directly via
     /// ColumnDynamic::compareSerializedValues (same order as the materializing path). Any other
     /// combination keeps the materializing path unchanged.
-    if (current_path_type == PathType::SHARED_DATA && rhs.current_path_type == PathType::SHARED_DATA)
+    if (!column_object.default_path_type && current_path_type == PathType::SHARED_DATA && rhs.current_path_type == PathType::SHARED_DATA)
         return ColumnDynamic::compareSerializedValues(getCurrentSharedDataValue(), rhs.getCurrentSharedDataValue(), nan_direction_hint);
 
     auto [column, n] = getCurrentPathColumnAndRow();
@@ -2522,8 +3257,8 @@ void ColumnObject::SortedPathsIterator::setCurrentPath()
     /// We have 3 sorted lists of paths - typed paths, dynamic paths and paths in shared data.
     /// We store iterators for each of these lists. Here we try to find the iterator with the lexicographically smallest path.
 
-    /// Null in dynamic path is considered as absence of this path.
-    while (dynamic_paths_it != dynamic_paths_end && column_object.dynamic_paths.find(*dynamic_paths_it)->second->isNullAt(row))
+    /// Default (Null, or default(T) for non-Nullable default path type) in dynamic path is considered as absence of this path.
+    while (dynamic_paths_it != dynamic_paths_end && column_object.isDynamicPathDefaultAt(*column_object.dynamic_paths.find(*dynamic_paths_it)->second, row))
         ++dynamic_paths_it;
 
     /// If requested, skip typed paths whose value is null (treat them as absent).
@@ -2576,14 +3311,21 @@ std::pair<ColumnPtr, size_t> ColumnObject::SortedPathsIterator::getCurrentPathCo
     switch (current_path_type)
     {
         case PathType::DYNAMIC:
-            return {column_object.dynamic_paths.find(*dynamic_paths_it)->second, row};
+        {
+            const auto & column = column_object.dynamic_paths.find(*dynamic_paths_it)->second;
+            if (column_object.default_path_type)
+                return column_object.getDynamicPathValuePtr(column, row);
+            return {column, row};
+        }
         case PathType::TYPED:
             return {column_object.typed_paths.find(*typed_paths_it)->second, row};
         case PathType::SHARED_DATA:
         {
+            if (column_object.default_path_type)
+                return {shared_data_values->getPtr(), shared_data_it};
             auto tmp_column = ColumnDynamic::create();
             tmp_column->reserve(1);
-            ColumnObject::deserializeValueFromSharedData(shared_data_values, shared_data_it, *tmp_column);
+            ColumnObject::deserializeValueFromSharedData(assert_cast<const ColumnString *>(shared_data_values), shared_data_it, *tmp_column);
             return {std::move(tmp_column), 0};
         }
     }
@@ -2591,7 +3333,7 @@ std::pair<ColumnPtr, size_t> ColumnObject::SortedPathsIterator::getCurrentPathCo
 
 std::string_view ColumnObject::SortedPathsIterator::getCurrentSharedDataValue() const
 {
-    return shared_data_values->getDataAt(shared_data_it);
+    return assert_cast<const ColumnString *>(shared_data_values)->getDataAt(shared_data_it);
 }
 
 ColumnObject::SortedPathsIterator::PathInfo ColumnObject::SortedPathsIterator::getCurrentPathInfo(bool materialize_shared_data_value) const
@@ -2599,7 +3341,7 @@ ColumnObject::SortedPathsIterator::PathInfo ColumnObject::SortedPathsIterator::g
     PathInfo path_info;
     path_info.type = current_path_type;
     path_info.path = getCurrentPath();
-    if (current_path_type != PathType::SHARED_DATA || materialize_shared_data_value)
+    if (current_path_type != PathType::SHARED_DATA || materialize_shared_data_value || column_object.default_path_type)
         std::tie(path_info.column, path_info.row) = getCurrentPathColumnAndRow();
     return path_info;
 }
@@ -2608,9 +3350,16 @@ void ColumnObject::SortedPathsIterator::serializeCurrentValueBinary(
     const UnorderedMapWithMemoryTracking<String, SerializationPtr> & typed_path_serializations,
     WriteBuffer & buf) const
 {
+    if (column_object.default_path_values_serialization && current_path_type != PathType::TYPED)
+    {
+        auto [column, n] = getCurrentPathColumnAndRow();
+        column_object.default_path_values_serialization->serializeBinary(*column, n, buf, getDefaultFormatSettings());
+        return;
+    }
+
     if (current_path_type == PathType::SHARED_DATA)
     {
-        auto value_data = shared_data_values->getDataAt(shared_data_it);
+        auto value_data = assert_cast<const ColumnString *>(shared_data_values)->getDataAt(shared_data_it);
         buf.write(value_data.data(), value_data.size());
         return;
     }
@@ -2688,7 +3437,7 @@ void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset)
     /// `chassert(use_count() == 1)`. `shared_data` may be referenced from a substream cache after
     /// `deserializeBinaryBulkWithMultipleStreams` and have `use_count() > 1` at this point.
     const auto & shared_data_offsets = std::as_const(*this).getSharedDataOffsets();
-    const auto [shared_data_paths, shared_data_values] = std::as_const(*this).getSharedDataPathsAndValues();
+    const auto [shared_data_paths, shared_data_values] = std::as_const(*this).getSharedDataPathsAndDefaultTypeValues();
     /// Remember the first row with duplicates if any. We will start repair from this row.
     std::optional<size_t> first_row_with_duplicates = std::nullopt;
     size_t size = shared_data_offsets.size();
@@ -2720,7 +3469,7 @@ void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset)
     /// Use the `const` view of `shared_data` for `cloneResized` so the call does not go through
     /// `WrappedPtr::operator->` -> `assumeMutableRef` when `shared_data` is referenced from a substream cache.
     auto new_shared_data = std::as_const(shared_data)->cloneResized(*first_row_with_duplicates);
-    const auto [new_shared_data_paths, new_shared_data_values, new_shared_data_offsets] = getSharedDataPathsValuesAndOffsets(*new_shared_data);
+    const auto [new_shared_data_paths, new_shared_data_values, new_shared_data_offsets] = getSharedDataPathsDefaultTypeValuesAndOffsets(*new_shared_data);
     new_shared_data_offsets->reserve(size);
     PathToColumnMap new_dynamic_paths;
     /// `dynamic_paths` entries may be referenced from a substream cache (`use_count() > 1`)
@@ -2741,8 +3490,8 @@ void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset)
                 new_shared_data_paths->insertFrom(*shared_data_paths, j);
                 new_shared_data_values->insertFrom(*shared_data_values, j);
             }
-            /// We update dynamic path with value from shared data only if dynamic path has NULL at this row.
-            else if (it->second->isNullAt(i))
+            /// We update dynamic path with value from shared data only if dynamic path is absent at this row.
+            else if (isDynamicPathDefaultAt(*it->second, i))
             {
                 auto new_it = new_dynamic_paths.find(path);
                 if (new_it == new_dynamic_paths.end())
@@ -2751,13 +3500,24 @@ void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset)
                     new_it->second->reserve(size);
                 }
 
-                deserializeValueFromSharedData(shared_data_values, j, *new_it->second);
+                if (default_path_type)
+                    insertDynamicPathValueFrom(*new_it->second, *shared_data_values, j);
+                else
+                    deserializeValueFromSharedData(assert_cast<const ColumnString *>(shared_data_values), j, *new_it->second);
             }
             /// Situation when both values in dynamic path and shared data are non-NULL should not be possible
-            /// and we cannot repair it anyhow. Throw logical error exception in this case.
+            /// and we cannot repair it anyhow. Throw exception in this case.
+            else if (default_path_type)
+            {
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Path {} is present both in dynamic paths and shared data and has two non-null values at the row {}",
+                    path,
+                    i);
+            }
             else
             {
-                auto value = shared_data_values->getDataAt(j);
+                auto value = assert_cast<const ColumnString *>(shared_data_values)->getDataAt(j);
                 ReadBufferFromMemory buf(value);
                 auto type_from_shared_data = decodeDataType(buf);
                 if (!isNothing(type_from_shared_data))
@@ -2788,7 +3548,8 @@ void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset)
     {
         if (column->size() != size)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of new dynamic path {}: {} != {}", path, column->size(), size);
-        dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(column.get());
+        if (!default_path_type)
+            dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(column.get());
         dynamic_paths[path] = std::move(column);
     }
 
@@ -2826,11 +3587,22 @@ bool ColumnObject::isEmptyAt(size_t n, bool skip_null_typed_paths) const
         }
     }
 
-    /// Check if all dynamic paths have NULL at this row.
-    for (const auto & [path, column] : dynamic_paths_ptrs)
+    /// Check if all dynamic paths are absent at this row.
+    if (default_path_type)
     {
-        if (!column->isNullAt(n))
-            return false;
+        for (const auto & [path, column] : dynamic_paths)
+        {
+            if (!isDynamicPathDefaultAt(*column, n))
+                return false;
+        }
+    }
+    else
+    {
+        for (const auto & [path, column] : dynamic_paths_ptrs)
+        {
+            if (!column->isNullAt(n))
+                return false;
+        }
     }
 
     /// Check if there are no paths in shared data.

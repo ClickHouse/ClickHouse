@@ -20,6 +20,7 @@ namespace DB::Parquet
 {
 
 class JSONPathsFilter;
+struct DefaultPathJSONExtractor;
 
 struct VariantSettings
 {
@@ -29,6 +30,8 @@ struct VariantSettings
     size_t max_depth = DBMS_DEFAULT_MAX_PARSER_DEPTH;
     bool escape_dots_in_json_keys = false;
     bool use_partial_match_to_skip_paths_by_regexp = true;
+    bool skip_invalid_default_path_values = false;
+    std::shared_ptr<const FormatSettings> format_settings;
 };
 
 using TypedPathCasts = UnorderedMapWithMemoryTracking<String, CastColumnToType>;
@@ -50,6 +53,7 @@ private:
     /// Set for `JSON`.
     std::shared_ptr<const JSONPathsFilter> filter;
     TypedPathCasts typed_path_casts;
+    std::shared_ptr<const DefaultPathJSONExtractor> default_path_extractor;
 };
 
 class VariantValueEncoder

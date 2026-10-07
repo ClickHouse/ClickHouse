@@ -9,6 +9,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -325,7 +326,14 @@ static bool hasInvalidColumnDefault(const IDataType & type)
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
         return std::ranges::any_of(tuple_type->getElements(), [](const auto & element) { return hasInvalidColumnDefault(*element); });
     if (const auto * object_type = typeid_cast<const DataTypeObject *>(&type))
-        return std::ranges::any_of(object_type->getTypedPaths(), [](const auto & path) { return hasInvalidColumnDefault(*path.second); });
+    {
+        if (std::ranges::any_of(object_type->getTypedPaths(), [](const auto & path) { return hasInvalidColumnDefault(*path.second); }))
+            return true;
+        if (const auto & default_path_type = object_type->getDefaultPathType();
+            default_path_type && !isNullableOrLowCardinalityNullable(default_path_type))
+            return hasInvalidColumnDefault(*default_path_type);
+        return false;
+    }
     return false;
 }
 
@@ -377,12 +385,19 @@ static void fillUnusedRowsWithValidValues(IColumn & column, const IDataType & ty
     }
     else if (const auto * object_type = typeid_cast<const DataTypeObject *>(&type))
     {
-        auto & typed_paths = assert_cast<ColumnObject &>(column).getTypedPaths();
+        auto & object_column = assert_cast<ColumnObject &>(column);
+        auto & typed_paths = object_column.getTypedPaths();
         for (const auto & [path, path_type] : object_type->getTypedPaths())
         {
             auto it = typed_paths.find(path);
             if (it != typed_paths.end())
                 fillUnusedRowsWithValidValues(it->second->assumeMutableRef(), *path_type, mask);
+        }
+        if (const auto & default_path_type = object_type->getDefaultPathType();
+            default_path_type && !isNullableOrLowCardinalityNullable(default_path_type) && hasInvalidColumnDefault(*default_path_type))
+        {
+            for (auto & [_, path_column] : object_column.getDynamicPaths())
+                fillUnusedRowsWithValidValues(path_column->assumeMutableRef(), *default_path_type, mask);
         }
     }
 }

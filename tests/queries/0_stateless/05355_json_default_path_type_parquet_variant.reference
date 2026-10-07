@@ -1,0 +1,41 @@
+Int64	1	2	1096	1	UInt8	500	Int64	1099	Int64
+Nullable(Int64)	1	2	1097	1	UInt8	500	Nullable(Int64)	1099	Nullable(Int64)
+String	1	2	1097	1	UInt8	500	String	1099	String
+LowCardinality(String)	1	2	1097	1	UInt8	500	LowCardinality(String)	1099	LowCardinality(String)
+LowCardinality(Nullable(String))	1	2	1097	1	UInt8	500	LowCardinality(Nullable(String))	1099	LowCardinality(Nullable(String))
+INCORRECT_DATA
+1	{"a":1,"b":{"d":{"e":1}}}	['a','b.d.e']	[]
+1	{"a":1,"b":{"d":{"e":1}}}	[]	['a','b.d.e']
+1	{"a":1,"b":{"d":{"e":1}}}	['a','b.d.e']	[]
+{"a":1,"b":2}
+1	{}
+INCORRECT_DATA
+{}
+{}
+{"a":0.1}
+{"a":0.1}
+{"a":{"x":1}}
+{"a":{"x":1}}
+{"a":{"k":42}}
+{"a":[[1,2],[3]]}
+{"a":[1,"hi"]}
+{"a":[{"x":1},null,{"x":2}]}
+{"a":1,"b":-1}
+{"a":1,"b":-1}
+{"c":3}
+{}
+{"a":[[],[]]}
+{"a":[[],[]]}
+{}
+{"a":1}
+{"a":1}
+{"a":true,"b":true}
+{"a":true,"b":true}
+["x","y"]	[{"k":1}]
+["x","y"]	[{"k":1}]
+{"a":[1,""],"b":[2,"hi"]}
+{"a":[1,""],"b":[2,"hi"]}
+{"a":{"x":1,"y":""}}
+{"a":{"x":1,"y":""}}
+INCORRECT_DATA
+INCORRECT_DATA

@@ -42,38 +42,37 @@ struct AggregateFunctionDistinctJSONPathsData
     {
         for (const auto & [path, _] : column.getTypedPaths())
             data.insert(path);
-        for (const auto & [path, dynamic_column] : column.getDynamicPathsPtrs())
+        for (const auto & [path, dynamic_column] : column.getDynamicPaths())
         {
-            /// Add path from dynamic paths only if it's not NULL in this row.
-            if (!dynamic_column->isNullAt(row_num))
+            /// Add path from dynamic paths only if it's present in this row.
+            if (!column.isDynamicPathDefaultAt(*dynamic_column, row_num))
                 data.insert(path);
         }
 
         /// Iterate over paths in shared data in this row.
-        const auto [shared_data_paths, _] = column.getSharedDataPathsAndValues();
+        const auto & shared_data_paths = column.getSharedDataPaths();
         const auto & shared_data_offsets = column.getSharedDataOffsets();
         const size_t start = shared_data_offsets[static_cast<ssize_t>(row_num) - 1];
         const size_t end = shared_data_offsets[static_cast<ssize_t>(row_num)];
         for (size_t i = start; i != end; ++i)
-            data.insert(std::string{shared_data_paths->getDataAt(i)});
+            data.insert(std::string{shared_data_paths.getDataAt(i)});
     }
 
     void addWholeColumn(const ColumnObject & column, const UnorderedMapWithMemoryTracking<String, String> &)
     {
         for (const auto & [path, _] : column.getTypedPaths())
             data.insert(path);
-        for (const auto & [path, dynamic_column] : column.getDynamicPathsPtrs())
+        for (const auto & [path, dynamic_column] : column.getDynamicPaths())
         {
-            /// Add dynamic path only if it has at least one non-null value.
-            /// getNumberOfDefaultRows for Dynamic column is O(1).
-            if (dynamic_column->getNumberOfDefaultRows() != dynamic_column->size())
+            /// Add dynamic path only if it has at least one non-default value.
+            if (column.getDynamicPathNumberOfDefaultRows(*dynamic_column) != dynamic_column->size())
                 data.insert(path);
         }
 
         /// Iterate over all paths in shared data.
-        const auto [shared_data_paths, _] = column.getSharedDataPathsAndValues();
-        for (size_t i = 0; i != shared_data_paths->size(); ++i)
-            data.insert(std::string{shared_data_paths->getDataAt(i)});
+        const auto & shared_data_paths = column.getSharedDataPaths();
+        for (size_t i = 0; i != shared_data_paths.size(); ++i)
+            data.insert(std::string{shared_data_paths.getDataAt(i)});
     }
 
     void merge(const AggregateFunctionDistinctJSONPathsData & other)
@@ -131,6 +130,25 @@ struct AggregateFunctionDistinctJSONPathsAndTypesData
     {
         for (const auto & [path, _] : column.getTypedPaths())
             data[path].insert(typed_paths_type_names.at(path));
+        /// With `DEFAULT PATH TYPE T` all non-typed present values have type `default_path_values_type`.
+        const auto & default_path_values_type = column.getDefaultPathValuesType();
+        if (default_path_values_type)
+        {
+            const auto & type_name = default_path_values_type->getName();
+            for (const auto & [path, dynamic_column] : column.getDynamicPaths())
+            {
+                if (!column.isDynamicPathDefaultAt(*dynamic_column, row_num))
+                    data[path].insert(type_name);
+            }
+            const auto & shared_data_paths = column.getSharedDataPaths();
+            const auto & shared_data_offsets = column.getSharedDataOffsets();
+            const size_t start = shared_data_offsets[static_cast<ssize_t>(row_num) - 1];
+            const size_t end = shared_data_offsets[static_cast<ssize_t>(row_num)];
+            for (size_t i = start; i != end; ++i)
+                data[std::string{shared_data_paths.getDataAt(i)}].insert(type_name);
+            return;
+        }
+
         for (const auto & [path, dynamic_column] : column.getDynamicPathsPtrs())
         {
             if (!dynamic_column->isNullAt(row_num))
@@ -158,11 +176,27 @@ struct AggregateFunctionDistinctJSONPathsAndTypesData
     {
         for (const auto & [path, _] : column.getTypedPaths())
             data[path].insert(typed_paths_type_names.at(path));
+        /// With `DEFAULT PATH TYPE T` all non-typed present values have type `default_path_values_type`.
+        const auto & default_path_values_type = column.getDefaultPathValuesType();
+        if (default_path_values_type)
+        {
+            const auto & type_name = default_path_values_type->getName();
+            for (const auto & [path, dynamic_column] : column.getDynamicPaths())
+            {
+                if (column.getDynamicPathNumberOfDefaultRows(*dynamic_column) != dynamic_column->size())
+                    data[path].insert(type_name);
+            }
+            const auto & shared_data_paths = column.getSharedDataPaths();
+            for (size_t i = 0; i != shared_data_paths.size(); ++i)
+                data[std::string{shared_data_paths.getDataAt(i)}].insert(type_name);
+            return;
+        }
+
         for (const auto & [path, dynamic_column] : column.getDynamicPathsPtrs())
         {
             /// Add dynamic path only if it has at least one non-null value.
             /// getNumberOfDefaultRows for Dynamic column is O(1).
-            if (dynamic_column->getNumberOfDefaultRows() != dynamic_column->size())
+            if (column.getDynamicPathNumberOfDefaultRows(*dynamic_column) != dynamic_column->size())
                 dynamic_column->getAllTypeNamesInto(data[path]);
         }
 
