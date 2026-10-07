@@ -22,6 +22,7 @@
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 
@@ -1520,10 +1521,50 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// We can insert any field to Dynamic column.
         return src;
     }
-    else if (isObject(type))
+    else if (const DataTypeObject * type_object = typeid_cast<const DataTypeObject *>(&type))
     {
         if (src.getType() == Field::Types::Object)
-            return src; /// Already in needed type.
+        {
+            const auto & typed_paths = type_object->getTypedPaths();
+            const auto & default_path_type = type_object->getDefaultPathType();
+            if (typed_paths.empty() && !default_path_type)
+                return src;
+
+            const auto & src_object = src.safeGet<Object>();
+            Object res;
+            for (const auto & [path, value] : src_object)
+            {
+                if (auto it = typed_paths.find(path); it != typed_paths.end())
+                {
+                    if (value.isNull())
+                    {
+                        res[path] = value;
+                    }
+                    else
+                    {
+                        auto converted = convertFieldToType(value, *it->second, nullptr, format_settings, strict, convert_inexact_floats);
+                        if (converted.isNull())
+                            return Field(Null());
+                        res[path] = std::move(converted);
+                    }
+                }
+                else if (default_path_type)
+                {
+                    if (value.isNull())
+                        continue;
+
+                    auto converted = convertFieldToType(value, *default_path_type, nullptr, format_settings, strict, convert_inexact_floats);
+                    if (converted.isNull())
+                        return Field(Null());
+                    res[path] = std::move(converted);
+                }
+                else
+                {
+                    res[path] = value;
+                }
+            }
+            return Field(std::move(res));
+        }
 
         /// TODO: add conversion from Map/Tuple to Object.
     }

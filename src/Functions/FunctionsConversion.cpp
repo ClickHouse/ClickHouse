@@ -3806,6 +3806,17 @@ ColumnPtr convertObjectColumns(
         dst_max_dynamic_types);
 }
 
+template <typename Predicate>
+bool objectContainsType(const DataTypeObject & obj, const Predicate & pred)
+{
+    if (const auto & dpt = obj.getDefaultPathType(); dpt && anyInTypeTree(*dpt, pred))
+        return true;
+    for (const auto & [_, typed_path_type] : obj.getTypedPaths())
+        if (anyInTypeTree(*typed_path_type, pred))
+            return true;
+    return false;
+}
+
 /// Format+parse fallback for Object->Object conversion (existing approach).
 ColumnPtr convertObjectViaFormatParse(
     ColumnsWithTypeAndName & arguments,
@@ -3820,6 +3831,42 @@ ColumnPtr convertObjectViaFormatParse(
     ColumnStringHelpers::WriteHelper<ColumnString> write_helper(assert_cast<ColumnString &>(*json_string), input_rows_count);
     auto & write_buffer = write_helper.getWriteBuffer();
     FormatSettings format_settings = getJSONRoundTripFormatSettings(cast_settings.format_settings);
+    /// The text holds stored values, not user input, so a date/time is read back in its type's zone.
+    FunctionConvertSettings parse_settings = cast_settings;
+    parse_settings.format_settings.session_time_zone = nullptr;
+
+    const auto * src_object = checkAndGetDataType<DataTypeObject>(arguments[0].type.get());
+    const auto * dst_object = checkAndGetDataType<DataTypeObject>(result_type.get());
+    const bool involves_default_path_type = (src_object && src_object->getDefaultPathType())
+        || (dst_object && dst_object->getDefaultPathType());
+    if (dst_object && involves_default_path_type)
+    {
+        auto is_date_time = [](const IDataType & t) { return isDateTime(t) || isDateTime64(t); };
+        auto is_decimal = [](const IDataType & t) { return isDecimal(t); };
+
+        /// Preserve full Decimal precision (e.g. Decimal(20, 2)) through the JSON text round-trip
+        /// instead of emitting an unquoted JSON number that would be parsed via Float64.
+        /// Keep plain `JSON` without Decimal typed paths unquoted so `Dynamic` infers a number.
+        if (dst_object->getDefaultPathType() || objectContainsType(*dst_object, is_decimal))
+            format_settings.json.quote_decimals = true;
+
+        const bool dst_has_datetime = objectContainsType(*dst_object, is_date_time)
+            || (!dst_object->getDefaultPathType()
+                && parse_settings.format_settings.try_infer_datetimes
+                && src_object
+                && objectContainsType(*src_object, is_date_time));
+        if (dst_has_datetime)
+        {
+            /// Preserve exact UTC instant across time zone changes, DST fall-back hours, and user
+            /// `date_time_output_format` / `date_time_input_format` settings.
+            format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::ISO;
+            parse_settings.format_settings.date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
+        }
+        else
+        {
+            format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::Simple;
+        }
+    }
     auto serialization = arguments[0].type->getDefaultSerialization();
     for (size_t i = 0; i < input_rows_count; ++i)
     {
@@ -3827,10 +3874,6 @@ ColumnPtr convertObjectViaFormatParse(
         write_helper.finishRow();
     }
     write_helper.finalize();
-
-    /// The text holds stored values, not user input, so a date/time is read back in its type's zone.
-    FunctionConvertSettings parse_settings = cast_settings;
-    parse_settings.format_settings.session_time_zone = nullptr;
 
     ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), make_intrusive<DataTypeString>(), "")};
     if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
@@ -3850,7 +3893,10 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
     {
         const auto & to_typed = to_object->getTypedPaths();
         const auto & from_typed = from_object->getTypedPaths();
-        if (std::all_of(from_typed.begin(), from_typed.end(),
+        const auto & from_dpt = from_object->getDefaultPathType();
+        const auto & to_dpt = to_object->getDefaultPathType();
+        const bool same_dpt_name = (!from_dpt && !to_dpt) || (from_dpt && to_dpt && from_dpt->getName() == to_dpt->getName());
+        if (same_dpt_name && std::all_of(from_typed.begin(), from_typed.end(),
                 [&](const auto & entry) { return entry.second->getName() == to_typed.at(entry.first)->getName(); }))
             return createIdentityWrapper(from_type);
     }
@@ -3870,7 +3916,8 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
     /// only a subset of paths are affected by parameter changes (typed paths, skip rules).
     if (const auto * from_object = checkAndGetDataType<DataTypeObject>(from_type.get());
         from_object && from_object->getSchemaFormat() == DataTypeObject::SchemaFormat::JSON
-        && to_object->getSchemaFormat() == DataTypeObject::SchemaFormat::JSON)
+        && to_object->getSchemaFormat() == DataTypeObject::SchemaFormat::JSON
+        && !from_object->getDefaultPathType() && !to_object->getDefaultPathType())
     {
         auto plan = buildObjectConversionPlan(*from_object, *to_object);
 

@@ -151,13 +151,12 @@ void SerializationSubObject::enumerateStreams(
     /// If deserialize state is provided, enumerate streams for dynamic paths and shared data.
     if (deserialize_state)
     {
-        DataTypePtr type = make_intrusive<DataTypeDynamic>();
         for (const auto & [path, state] : deserialize_state->dynamic_path_states)
         {
             settings.path.push_back(Substream::ObjectDynamicPath);
             settings.path.back().object_path_name = path;
             auto path_data = SubstreamData(dynamic_serialization)
-                                 .withType(type_object ? type : nullptr)
+                                 .withType(type_object ? dynamic_type : nullptr)
                                  .withColumn(nullptr)
                                  .withSerializationInfo(data.serialization_info)
                                  .withDeserializeState(state);
@@ -169,7 +168,7 @@ void SerializationSubObject::enumerateStreams(
         /// We will need to read shared data to find all paths with requested prefix.
         settings.path.push_back(Substream::ObjectSharedData);
         auto shared_data_substream_data = SubstreamData(deserialize_state->shared_data_serialization)
-                                              .withType(DataTypeObject::getTypeOfSharedData())
+                                              .withType(DataTypeObject::getTypeOfSharedDataForDynamicType(dynamic_type))
                                               .withColumn(column_object ? column_object->getSharedDataPtr() : nullptr)
                                               .withSerializationInfo(data.serialization_info)
                                               .withDeserializeState(deserialize_state ? deserialize_state->shared_data_state : nullptr);

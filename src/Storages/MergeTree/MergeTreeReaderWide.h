@@ -96,6 +96,8 @@ private:
         void markPrefetched(const String & stream_name);
         void unmarkPrefetched(const String & stream_name);
         void clearPrefetched();
+        bool isPrefixDeserialized(const String & stream_name) const;
+        void markPrefixDeserialized(const String & stream_name);
 
         /// Read by stream since the last `registerReadRanges`, see `CompressedReadBufferBase::setRangesReadSink`. Like the
         /// streams, only the map is guarded: the ranges of a stream are appended to by its buffer, on the task that owns
@@ -111,6 +113,7 @@ private:
         mutable std::mutex mutex;
         std::map<String, std::unique_ptr<MergeTreeReaderStream>> streams;
         std::unordered_set<String> prefetched;
+        std::unordered_set<String> prefix_deserialized;
         UnorderedMapWithMemoryTracking<String, RangesRead> ranges_read TSA_GUARDED_BY(mutex);
         /// The elements of `ranges_read`, whose addresses don't change, in a vector to be registered as is.
         VectorWithMemoryTracking<RangesRead *> ranges_read_list TSA_GUARDED_BY(mutex);

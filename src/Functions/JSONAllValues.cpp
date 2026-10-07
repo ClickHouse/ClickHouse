@@ -96,6 +96,13 @@ private:
         const auto & typed_path_columns = column_object.getTypedPaths();
         const auto & dynamic_path_columns = column_object.getDynamicPaths();
         auto dynamic_serialization = SerializationDynamic::create();
+        /// With DEFAULT PATH TYPE T runtime paths are `Variant(X)` and shared data stores values of `X`.
+        SerializationPtr default_path_values_serialization;
+        if (const auto & default_path_type = type_object.getDefaultPathType())
+        {
+            dynamic_serialization = DataTypeObject::getTypeOfRuntimePaths(default_path_type)->getDefaultSerialization();
+            default_path_values_serialization = column_object.getDefaultPathValuesSerialization();
+        }
 
         VectorWithMemoryTracking<PathInfo> sorted_paths;
         sorted_paths.reserve(typed_path_types.size() + dynamic_path_columns.size());
@@ -118,7 +125,7 @@ private:
         UnorderedMapWithMemoryTracking<String, MutableColumnPtr> shared_columns_cache;
 
         const auto & shared_data_offsets = column_object.getSharedDataOffsets();
-        const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndValues();
+        const auto [shared_data_paths, shared_data_values] = column_object.getSharedDataPathsAndDefaultTypeValues();
 
         for (size_t i = 0; i != shared_data_offsets.size(); ++i)
         {
@@ -139,7 +146,10 @@ private:
                 }
 
                 /// Emit the shared data value.
-                emitSharedDataValue(shared_data_values->getDataAt(j), format_settings, result_data, shared_serializations_cache, shared_columns_cache);
+                if (default_path_values_serialization)
+                    serializeValueIntoResult(*default_path_values_serialization, *shared_data_values, j, format_settings, result_data);
+                else
+                    emitSharedDataValue(assert_cast<const ColumnString &>(*shared_data_values).getDataAt(j), format_settings, result_data, shared_serializations_cache, shared_columns_cache);
             }
 
             /// Emit remaining typed/dynamic paths after all shared data for this row.
