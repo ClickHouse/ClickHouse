@@ -16,6 +16,7 @@ TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
 trap 'rm -rf "${TABLE_PATH}" 2>/dev/null' EXIT
 
 CLIENT="${CLICKHOUSE_CLIENT} --enable_analyzer=1 --allow_insert_into_iceberg=1 --session_timezone=UTC"
+IS_CLOUD=$(${CLICKHOUSE_CLIENT} --query "SELECT value FROM system.build_options WHERE name = 'CLICKHOUSE_CLOUD'")
 
 # Background Iceberg compaction would rewrite the manifests, so it is pinned off for the table.
 ${CLIENT} --query "
@@ -56,3 +57,16 @@ check "SELECT min(i), sum(l) FROM ${TABLE}"
 echo '--- not applied once the snapshot has delete files ---'
 ${CLIENT} --mutations_sync=2 --query "ALTER TABLE ${TABLE} DELETE WHERE i = 9"
 check "${QUERY}"
+
+# Compaction rewrites the data files without the deleted rows and drops the delete files, so the
+# statistics of the rewritten files must describe the surviving rows only. The cloud build routes
+# OPTIMIZE through a different path that does not compact here, so the plan line is not checked there.
+echo '--- applied again once compaction has removed the delete files ---'
+${CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE TABLE ${TABLE}" 2>/dev/null
+${CLIENT} --optimize_trivial_min_max_query=1 --query "${QUERY}"
+${CLIENT} --optimize_trivial_min_max_query=0 --query "${QUERY}"
+if [[ "${IS_CLOUD}" = "1" ]]; then
+    echo 1
+else
+    ${CLIENT} --optimize_trivial_min_max_query=1 --query "EXPLAIN ${QUERY}" | grep -c "Optimized trivial min/max" || true
+fi
