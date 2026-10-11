@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/Compaction/MergeSelectors/SimpleMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/TTLMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/TrivialMergeSelector.h>
+#include <Storages/MergeTree/MergeTreeIndexClearTTL.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeType.h>
 
@@ -63,7 +64,9 @@ MergeSelectorChoices pack(const ChooseContext & ctx, PartsRanges && ranges, Merg
 {
     auto create_choice = [&](PartsRange && parts, MergeType merge_type)
     {
-        const bool apply_patch_parts = ctx.merge_tree_settings[MergeTreeSetting::apply_patches_on_merge];
+        /// A `TTLClearIndex` merge leaves patches pending.
+        const bool apply_patch_parts = merge_type != MergeType::TTLClearIndex
+            && ctx.merge_tree_settings[MergeTreeSetting::apply_patches_on_merge];
         PartsRange patch_parts = apply_patch_parts ? ctx.predicate.getPatchesToApplyOnMerge(parts) : PartsRange{};
         return MergeSelectorChoice{std::move(parts), std::move(patch_parts), merge_type, MergeCoverage::PartitionSegment};
     };
@@ -119,6 +122,29 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
 
         if (auto merge_ranges = recompress_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
             return pack(ctx, std::move(merge_ranges), MergeType::TTLRecompress);
+    }
+
+    /// Clearing expired index files - 5 priority. `TTLClearIndex` merges hardlink the part's files, so no size limit applies.
+    if (!ctx.merge_constraints.empty() && ctx.metadata_snapshot.hasAnyIndexClearTTL())
+    {
+        TTLIndexClearMergeSelector index_clear_ttl_selector(ctx.current_time);
+        std::vector<MergeConstraint> ttl_constraints(ctx.merge_constraints.size(), {std::numeric_limits<size_t>::max(), std::numeric_limits<size_t>::max()});
+
+        /// A `TTLClearIndex` merge removes the indexes that have expired by the part's TTL values, and leaves patches
+        /// pending. A lightweight update can't write a sorting or partition key column, but it can write any other
+        /// column that a `CLEAR INDEX` TTL reads, so then the merge must not take a part with pending patches.
+        Names key_columns = ctx.metadata_snapshot.getColumnsRequiredForSortingKey();
+        key_columns.append_range(ctx.metadata_snapshot.getColumnsRequiredForPartitionKey());
+        IMergeSelector::RangeFilter range_filter = ctx.range_filter;
+        if (!indexClearTTLsReadOnly(ctx.metadata_snapshot, key_columns))
+            range_filter = [&ctx](PartsRangeView range)
+            {
+                return (!ctx.range_filter || ctx.range_filter(range))
+                    && ctx.predicate.getPatchesToApplyOnMerge(PartsRange(range.begin(), range.end())).empty();
+            };
+
+        if (auto merge_ranges = index_clear_ttl_selector.select(ctx.ranges, ttl_constraints, range_filter); !merge_ranges.empty())
+            return pack(ctx, std::move(merge_ranges), MergeType::TTLClearIndex);
     }
 
     return {};
