@@ -336,4 +336,28 @@ time_t TTLRecompressMergeSelector::getTTLAppliedAt(const PartitionStatistics & p
     return partition_stats.recompression_ttl_applied_at;
 }
 
+/// `TTLClearIndex` merges don't wait for `merge_with_ttl_timeout`, like `TTLDrop` merges, because the new part has
+/// no expired index files left.
+TTLIndexClearMergeSelector::TTLIndexClearMergeSelector(const PartitionsStatistics & partitions_stats_, time_t current_time_)
+    : ITTLMergeSelector(partitions_stats_, /*merge_timeout_=*/0, current_time_, /*max_parts_to_merge_at_once_=*/1)
+{
+}
+
+time_t TTLIndexClearMergeSelector::getTTLForPart(const PartProperties & part) const
+{
+    return part.next_index_clear_ttl;
+}
+
+bool TTLIndexClearMergeSelector::canConsiderPart(const PartProperties & part) const
+{
+    /// `TTLClearIndex` merges hardlink the part's files, so neither the part size nor a volume that avoids
+    /// merges matters.
+    return part.can_clear_indexes;
+}
+
+time_t TTLIndexClearMergeSelector::getTTLAppliedAt(const PartitionStatistics &) const
+{
+    return 0;
+}
+
 }
