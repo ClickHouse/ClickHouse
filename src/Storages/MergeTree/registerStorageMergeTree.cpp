@@ -1303,6 +1303,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             MergeTreeData::createVirtuals(metadata.hasPartitionKey() ? &metadata.partition_key : nullptr),
             !local_settings[Setting::allow_reserved_column_names] && !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()),
             args.engine_name);
+    if (is_fresh_definition)
+        metadata.validateTTLIndexClearTargets();
 
     if (replicated)
     {
