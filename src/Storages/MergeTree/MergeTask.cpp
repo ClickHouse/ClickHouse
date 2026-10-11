@@ -1,5 +1,6 @@
 #include <base/pathToString.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
+#include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterWide.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/Statistics/Statistics.h>
@@ -50,6 +51,7 @@
 #include <Storages/MergeTree/MergeProjectionPartsTask.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
+#include <Storages/MergeTree/MergeTreeIndexClearTTL.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
 #include <Storages/MergeTree/MergeTreeSequentialSource.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -412,7 +414,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
 
     for (const auto & index : skip_indexes)
     {
-        if (exclude_index_names.contains(index.name)) /// user requested to skip this index during merge
+        if (exclude_index_names.contains(index.name)) /// user requested to skip this index during merge, or its `CLEAR INDEX` rule expired
             continue;
 
         /// Inert indices (a removed index type kept only for attach compatibility) hold no data and
@@ -513,6 +515,73 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
     global_ctx->need_block_offset_in_merge |= key_columns.contains(BlockOffsetColumn::name);
 }
 
+static void writeChecksumsFile(
+    IDataPartStorage & storage, const MergeTreeDataPartChecksums & checksums, const WriteSettings & write_settings, bool sync)
+{
+    auto out_checksums = storage.writeFile("checksums.txt", 4096, write_settings);
+    checksums.write(*out_checksums);
+    out_checksums->finalize();
+    if (sync)
+        out_checksums->sync();
+}
+
+static void pruneExpiredIndexFilesFromPart(
+    const MergeTreeData::MutableDataPartPtr & part,
+    const StorageMetadataPtr & metadata_snapshot,
+    time_t current_time,
+    bool sync,
+    const ReadSettings & read_settings,
+    const WriteSettings & write_settings)
+{
+    const auto clear_index_files = getExpiredIndexFiles(*part, metadata_snapshot, current_time);
+    if (clear_index_files.files.empty())
+        return;
+
+    auto & storage = part->getDataPartStorage();
+    bool removed_any = false;
+
+    if (clear_index_files.packed_archive_dirty)
+    {
+        /// Packed virtual files are read back from the archive produced by the merge. Object-storage
+        /// transactions do not expose that archive through the part storage until it is checkpointed.
+        storage.checkpointTransaction();
+        const auto & disk_storage = dynamic_cast<const DataPartStorageOnDiskBase &>(storage);
+        disk_storage.filterPackedSkipIndicesArchiveTo(
+            clear_index_files.files,
+            storage,
+            write_settings,
+            read_settings,
+            part->checksums,
+            sync);
+        if (!part->checksums.has(String(SKIP_INDICES_PACKED_FILENAME)))
+        {
+            storage.removeFileIfExists(String(SKIP_INDICES_PACKED_FILENAME));
+            disk_storage.resetSkipIndicesPackedReader();
+        }
+        removed_any = true;
+    }
+
+    for (const auto & file : clear_index_files.files)
+    {
+        if (part->checksums.has(file))
+        {
+            storage.removeFileIfExists(file);
+            part->checksums.remove(file);
+            removed_any = true;
+        }
+    }
+
+    if (removed_any)
+    {
+        writeChecksumsFile(storage, part->checksums, write_settings, sync);
+        auto sync_guard = sync ? storage.getDirectorySyncGuard() : nullptr;
+
+        part->setBytesOnDisk(part->checksums.getTotalSizeOnDisk());
+        part->setBytesUncompressedOnDisk(part->checksums.getTotalSizeUncompressedOnDisk());
+        part->calculateColumnsAndSecondaryIndicesSizesOnDisk();
+    }
+}
+
 String MergeTask::buildTempPartBasename(const String & prefix, const String & part_name, const String & suffix)
 {
     if (suffix.empty() || !suffix.starts_with(DRY_RUN_TEMP_INFIX))
@@ -530,6 +599,50 @@ String MergeTask::buildTempPartBasename(const String & prefix, const String & pa
 bool MergeTask::isRowsTTLExpired(const IMergeTreeDataPart & part, time_t time)
 {
     return part.ttl_infos.table_ttl.min != 0 && part.ttl_infos.table_ttl.max <= time;
+}
+
+/// Whether the merge can write a new value to a column that a `CLEAR INDEX` TTL reads. Otherwise each merged row
+/// has the `CLEAR INDEX` TTLs of one of the source rows.
+static bool mergeMayWriteIndexClearTTLInputs(
+    const StorageInMemoryMetadata & metadata,
+    const MergeTreeData::MergingParams & merging_params,
+    bool runs_ttl_step)
+{
+    /// `GROUP BY ... SET` can write any column outside the `GROUP BY` key.
+    if (runs_ttl_step && metadata.hasAnyGroupByTTL())
+        return true;
+
+    /// Column TTLs don't write sorting or partition key columns. Lightweight updates can't write a column that a TTL reads.
+    bool may_write_non_key_columns = runs_ttl_step;
+    switch (merging_params.mode)
+    {
+        case MergeTreeData::MergingParams::Ordinary:
+        case MergeTreeData::MergingParams::Replacing:
+        case MergeTreeData::MergingParams::Collapsing:
+        case MergeTreeData::MergingParams::VersionedCollapsing:
+            break;
+        /// These merges don't aggregate sorting or partition key columns.
+        case MergeTreeData::MergingParams::Summing:
+        case MergeTreeData::MergingParams::Coalescing:
+            may_write_non_key_columns = true;
+            break;
+        /// These merges don't aggregate sort columns, but can aggregate a column that a sorting key expression
+        /// reads, and with `allow_tuple_element_aggregation` the elements of a sort column.
+        case MergeTreeData::MergingParams::Aggregating:
+            if (merging_params.allow_tuple_element_aggregation || !indexClearTTLsReadOnly(metadata, metadata.getSortingKeyColumns()))
+                return true;
+            break;
+        /// These merges round the time column.
+        case MergeTreeData::MergingParams::Graphite:
+            return true;
+    }
+
+    if (!may_write_non_key_columns)
+        return false;
+
+    Names key_columns = metadata.getColumnsRequiredForSortingKey();
+    key_columns.append_range(metadata.getColumnsRequiredForPartitionKey());
+    return !indexClearTTLsReadOnly(metadata, key_columns);
 }
 
 bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
@@ -955,6 +1068,31 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         auto exclude_indexes_string = (*merge_tree_settings)[MergeTreeSetting::exclude_materialize_skip_indexes_on_merge].toString();
         if (!exclude_indexes_string.empty())
             exclude_index_names = parseIdentifiersOrStringLiteralsToSet(exclude_indexes_string, global_ctx->context->getSettingsRef());
+    }
+
+    /// We want the merged part to lose an index once its `CLEAR INDEX` rule has expired for every merged row.
+    ///
+    ///  - A merge that can't write a column that a `CLEAR INDEX` TTL reads leaves out the indexes that have expired by
+    ///    the source parts' TTL values.
+    ///  - A merge that can write one keeps every index. With a TTL step, the step recalculates the TTL values from the
+    ///    merged rows, and `pruneExpiredIndexFilesFromPart` removes the expired indexes after `finalizePart`. Without
+    ///    one, the merge drops the source parts' `CLEAR INDEX` TTL values, so the merged part keeps its indexes. A part
+    ///    without those TTL values doesn't have all TTLs calculated, so its next merge recalculates the TTL values.
+    ///
+    /// When TTL values are being recalculated, the stored ones may be stale, so the merge keeps every index. Unlike
+    /// TTL delete, a later `SYSTEM STOP TTL MERGES` doesn't abort the merge, because leaving out an index adds no work.
+    if (global_ctx->metadata_snapshot->hasAnyIndexClearTTL())
+    {
+        if (!mergeMayWriteIndexClearTTLInputs(
+                *global_ctx->metadata_snapshot, global_ctx->merging_params, ctx->need_remove_expired_values))
+        {
+            if (!ctx->force_ttl && !global_ctx->ttl_merges_blocker->isCancelled())
+                for (const auto & [index_name, _] : getIndexesWithExpiredClearTTL(
+                         *global_ctx->metadata_snapshot, global_ctx->new_data_part->ttl_infos, global_ctx->time_of_merge))
+                    exclude_index_names.insert(index_name);
+        }
+        else if (!ctx->need_remove_expired_values)
+            global_ctx->new_data_part->ttl_infos.index_clear_ttl.clear();
     }
 
     const bool has_block_columns = enabledBlockNumberColumn(global_ctx) && enabledBlockOffsetColumn(global_ctx);
@@ -3022,6 +3160,15 @@ bool MergeTask::MergeProjectionsStage::finalizeProjectionsAndWholeMerge() const
         global_ctx->to->finalizePart(global_ctx->new_data_part, global_ctx->gathered_data, ctx->need_sync, nullptr);
     else
         global_ctx->to->finalizePart(global_ctx->new_data_part, global_ctx->gathered_data, ctx->need_sync, &global_ctx->storage_columns);
+
+    if (!global_ctx->ttl_merges_blocker->isCancelled())
+        pruneExpiredIndexFilesFromPart(
+            global_ctx->new_data_part,
+            global_ctx->metadata_snapshot,
+            global_ctx->time_of_merge,
+            ctx->need_sync,
+            global_ctx->context->getReadSettings(),
+            global_ctx->context->getWriteSettings());
 
     auto cached_marks = global_ctx->to->releaseCachedMarks();
     for (auto & [name, marks] : cached_marks)
