@@ -23,6 +23,8 @@ enum class MergeType : uint8_t
     TTLDrop = 4,
     /// Merge assigned to aggregate rows by a `GROUP BY` TTL
     TTLGroupBy = 5,
+    /// Merge that deletes the files of expired skip indexes from one part and hardlinks the rest of its files
+    TTLClearIndex = 6,
 };
 
 /// Specification of merge in terms of part coverage.
