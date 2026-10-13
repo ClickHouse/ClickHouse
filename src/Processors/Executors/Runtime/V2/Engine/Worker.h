@@ -26,7 +26,7 @@ class Worker
     ExecutingProcessor * tryPick();
     ExecutingProcessor * pickFromBatch(std::span<ExecutingProcessor *> batch, bool source_not_empty);
     size_t trySteal(size_t rounds);
-    bool anyWorkHasAppeared() const;
+    bool noWorkLeft() const;
 
     /// Population.
     void pushManyLifo(std::span<ExecutingProcessor * const> many);

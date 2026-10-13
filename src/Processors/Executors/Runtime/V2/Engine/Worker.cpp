@@ -102,7 +102,7 @@ ExecutingProcessor * Worker::pick(WorkerSlot & slot, std::atomic_bool * yield_fl
             if (!pool.coordinator.startParking(worker_id))
                 continue;
 
-            if (!anyWorkHasAppeared())
+            if (noWorkLeft())
             {
                 metrics.parks += 1;
                 futexWaitFetch(wakeups, wakeups_before);
@@ -178,16 +178,16 @@ size_t Worker::trySteal(size_t rounds)
     return 0;
 }
 
-bool Worker::anyWorkHasAppeared() const
+bool Worker::noWorkLeft() const
 {
     if (pool.async_ready_tasks.size() > 0 || pool.global_tasks.size() > 0)
-        return true;
+        return false;
 
     for (const Worker & other : pool.workers)
         if (&other != this && other.local_tasks.size() > 0)
-            return true;
+            return false;
 
-    return false;
+    return true;
 }
 
 void Worker::pushManyLifo(std::span<ExecutingProcessor * const> many)
