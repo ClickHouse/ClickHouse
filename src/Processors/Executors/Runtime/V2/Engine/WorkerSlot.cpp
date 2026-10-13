@@ -10,11 +10,11 @@ namespace Runtime::V2
 
 static constexpr UInt64 check_period_ns = 1'000'000;
 
-WorkerSlot::WorkerSlot(AcquiredSlotPtr slot_, MemoryReservation * reservation_, MemoryTracker * tracker_)
+WorkerSlot::WorkerSlot(AcquiredSlotPtr slot_, MemoryReservation * memory_reservation_, MemoryTracker * memory_tracker_)
     : slot(std::move(slot_))
     , lease(dynamic_cast<ISlotLease *>(slot.get()))
-    , reservation(reservation_)
-    , tracker(tracker_)
+    , memory_reservation(memory_reservation_)
+    , memory_tracker(memory_tracker_)
 {
     if (lease)
         lease->startConsumption();
@@ -22,7 +22,7 @@ WorkerSlot::WorkerSlot(AcquiredSlotPtr slot_, MemoryReservation * reservation_, 
 
 bool WorkerSlot::keepRunning()
 {
-    if (!lease && !reservation)
+    if (!lease && !memory_reservation)
         return true;
 
     const UInt64 now_ns = clock_gettime_ns();
@@ -33,8 +33,8 @@ bool WorkerSlot::keepRunning()
     if (lease && !lease->renew())
         return false;
 
-    if (reservation && tracker)
-        reservation->syncWithMemoryTracker(tracker);
+    if (memory_reservation && memory_tracker)
+        memory_reservation->syncWithMemoryTracker(memory_tracker);
 
     return true;
 }

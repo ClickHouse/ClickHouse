@@ -1,4 +1,5 @@
 #include <Processors/Executors/Runtime/V2/PipelineExecutor.h>
+#include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
 #include <Processors/Executors/Runtime/Wyrd/Facade/Invariants.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/ProcessList.h>
@@ -17,20 +18,15 @@ namespace Runtime::V2
 namespace
 {
 
-bool checkTimeLimit(const QueryStatusPtr & process_list_element)
+bool checkTimeLimit(const ExecutionOptions & options)
 {
-    return !process_list_element || process_list_element->checkTimeLimit();
+    return !options.process_list_element || options.process_list_element->checkTimeLimit();
 }
 
-void syncMemoryReservation(const QueryStatusPtr & process_list_element)
+void syncMemoryReservation(const ExecutionOptions & options)
 {
-    if (!process_list_element)
-        return;
-
-    auto * reservation = process_list_element->getMemoryReservation();
-    auto * tracker = process_list_element->getMemoryTracker();
-    if (reservation && tracker)
-        reservation->syncWithMemoryTracker(tracker);
+    if (options.memory_reservation && options.memory_tracker)
+        options.memory_reservation->syncWithMemoryTracker(options.memory_tracker);
 }
 
 }
@@ -78,7 +74,7 @@ void PipelineExecutor::start(size_t num_threads, bool concurrency_control)
 
 void PipelineExecutor::finalize()
 {
-    if (!checkTimeLimit(process_list_element))
+    if (!checkTimeLimit(options))
         cancel(IProcessor::CancelReason::CancelledByTimeout);
 
     switch (pipeline->cancelReason())
@@ -99,13 +95,13 @@ void PipelineExecutor::finalize()
     if (read_progress_callback)
         pipeline->reportReadProgress(*read_progress_callback);
 
-    syncMemoryReservation(process_list_element);
+    syncMemoryReservation(options);
     pipeline->finish();
 }
 
 void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
 {
-    if (!checkTimeLimit(process_list_element))
+    if (!checkTimeLimit(options))
         cancel(IProcessor::CancelReason::CancelledByTimeout);
 
     num_threads = std::max<size_t>(num_threads, 1);

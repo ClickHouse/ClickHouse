@@ -19,8 +19,8 @@ namespace Runtime::V2
 struct ExecutionOptions
 {
     QueryStatusPtr process_list_element;
-    MemoryReservation * reservation = nullptr;
-    MemoryTracker * tracker = nullptr;
+    MemoryReservation * memory_reservation = nullptr;
+    MemoryTracker * memory_tracker = nullptr;
     ReadProgressCallback * read_progress_callback = nullptr;
     StepProfiler * step_profiler = nullptr;
     bool profile_processors = false;

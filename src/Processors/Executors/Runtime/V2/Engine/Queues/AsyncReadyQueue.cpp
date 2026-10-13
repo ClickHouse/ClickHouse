@@ -25,7 +25,7 @@ void AsyncReadyQueue::pushMany(std::span<ExecutingProcessor * const> many)
     count.store(entries.size());
 }
 
-size_t AsyncReadyQueue::popManyLifo(std::span<ExecutingProcessor *> out, size_t sharers)
+size_t AsyncReadyQueue::popMany(std::span<ExecutingProcessor *> out, size_t sharers)
 {
     if (count.load() == 0)
         return 0;

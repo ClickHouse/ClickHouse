@@ -19,7 +19,7 @@ public:
     AsyncReadyQueue();
 
     void pushMany(std::span<ExecutingProcessor * const> many);
-    size_t popManyLifo(std::span<ExecutingProcessor *> out, size_t sharers);
+    size_t popMany(std::span<ExecutingProcessor *> out, size_t sharers);
     size_t size() const;
 
 private:

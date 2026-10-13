@@ -16,7 +16,7 @@ GlobalQueue::GlobalQueue(size_t capacity)
     Wyrd::setName(count, "global_tasks.count");
 }
 
-void GlobalQueue::pushManyFifo(std::span<ExecutingProcessor * const> many)
+void GlobalQueue::pushMany(std::span<ExecutingProcessor * const> many)
 {
     if (many.empty())
         return;
@@ -26,7 +26,7 @@ void GlobalQueue::pushManyFifo(std::span<ExecutingProcessor * const> many)
     count.store(entries.size());
 }
 
-size_t GlobalQueue::popManyFifo(std::span<ExecutingProcessor *> out, size_t sharers)
+size_t GlobalQueue::popMany(std::span<ExecutingProcessor *> out, size_t sharers)
 {
     if (count.load() == 0)
         return 0;

@@ -115,19 +115,19 @@ ExecutingProcessor * Worker::pick(WorkerSlot & slot, std::atomic_bool * yield_fl
 
 ExecutingProcessor * Worker::tryPick()
 {
-    if (const size_t count = pool.async_ready_tasks.popManyLifo(std::span(tmp_buffer).first(max_take_from_async_ready), pool.coordinator.registeredWorkers()))
+    if (const size_t count = pool.async_ready_tasks.popMany(std::span(tmp_buffer).first(max_take_from_async_ready), pool.coordinator.registeredWorkers()))
     {
         metrics.async_picks += 1;
         return pickFromBatch(std::span(tmp_buffer).first(count), pool.async_ready_tasks.size() > 0);
     }
 
-    if (auto * picked = local_tasks.popLifo())
+    if (auto * picked = local_tasks.pop())
     {
         metrics.local_picks += 1;
         return picked;
     }
 
-    if (const size_t count = pool.global_tasks.popManyFifo(std::span(tmp_buffer).first(max_take_from_global), pool.coordinator.registeredWorkers()))
+    if (const size_t count = pool.global_tasks.popMany(std::span(tmp_buffer).first(max_take_from_global), pool.coordinator.registeredWorkers()))
     {
         metrics.global_picks += 1;
         return pickFromBatch(std::span(tmp_buffer).first(count), pool.global_tasks.size() > 0);
@@ -148,7 +148,7 @@ ExecutingProcessor * Worker::tryPick()
 ExecutingProcessor * Worker::pickFromBatch(std::span<ExecutingProcessor *> batch, bool source_not_empty)
 {
     injectShuffle(batch);
-    pushManyLifo(batch.first(batch.size() - 1));
+    pushMany(batch.first(batch.size() - 1));
     if (batch.size() > 1 || source_not_empty)
         wakeWorker();
     return batch.back();
@@ -166,7 +166,7 @@ size_t Worker::trySteal(size_t rounds)
             if (&other == this)
                 continue;
 
-            const UInt32 count = other.stealFifo(tmp_buffer);
+            const UInt32 count = other.steal(tmp_buffer);
             if (count == 0)
                 continue;
 
@@ -190,13 +190,13 @@ bool Worker::noWorkLeft() const
     return true;
 }
 
-void Worker::pushManyLifo(std::span<ExecutingProcessor * const> many)
+void Worker::pushMany(std::span<ExecutingProcessor * const> many)
 {
     const size_t room = std::min<size_t>(many.size(), local_tasks.freeSlots());
     const size_t kept = injectEarlyOffload(room);
     metrics.offloads += many.size() - kept;
-    pool.global_tasks.pushManyFifo(many.first(many.size() - kept));
-    local_tasks.pushManyLifo(many.last(kept));
+    pool.global_tasks.pushMany(many.first(many.size() - kept));
+    local_tasks.pushMany(many.last(kept));
 }
 
 void Worker::wakeWorker()
@@ -223,7 +223,7 @@ void Worker::execute(ExecutingProcessor & executing)
     runner.run(executing);
 
     const auto & runnable = runner.getRunnable();
-    pushManyLifo(runnable);
+    pushMany(runnable);
 
     const auto & poll_requests = runner.getPollRequests();
     if (!poll_requests.empty())
@@ -255,9 +255,9 @@ void Worker::finishRun()
         pool.options.step_profiler->addWorkIntervals(runner.extractWorkIntervals());
 }
 
-UInt32 Worker::stealFifo(std::span<ExecutingProcessor *> out)
+UInt32 Worker::steal(std::span<ExecutingProcessor *> out)
 {
-    return local_tasks.stealFifo(out);
+    return local_tasks.steal(out);
 }
 
 void Worker::handOver()
@@ -265,9 +265,9 @@ void Worker::handOver()
     size_t moved = 0;
     while (local_tasks.size() > 0)
     {
-        if (const size_t count = local_tasks.stealFifo(tmp_buffer))
+        if (const size_t count = local_tasks.steal(tmp_buffer))
         {
-            pool.global_tasks.pushManyFifo(std::span(tmp_buffer).first(count));
+            pool.global_tasks.pushMany(std::span(tmp_buffer).first(count));
             moved += count;
         }
     }

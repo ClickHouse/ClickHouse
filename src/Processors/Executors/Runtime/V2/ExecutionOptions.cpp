@@ -24,8 +24,8 @@ ExecutionOptions makeExecutionOptions(QueryStatusPtr process_list_element)
         const auto & settings = context->getSettingsRef();
         options.profile_processors = settings[Setting::log_processors_profiles] && context->getProcessorsProfileLog();
         options.trace_processors = settings[Setting::opentelemetry_trace_processors];
-        options.reservation = process_list_element->getMemoryReservation();
-        options.tracker = process_list_element->getMemoryTracker();
+        options.memory_reservation = process_list_element->getMemoryReservation();
+        options.memory_tracker = process_list_element->getMemoryTracker();
     }
     options.process_list_element = std::move(process_list_element);
     return options;

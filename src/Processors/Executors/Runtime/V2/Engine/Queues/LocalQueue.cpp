@@ -58,7 +58,7 @@ LocalQueue::LocalQueue(std::string name)
         Wyrd::setName(buffer[index].value, "{}.slot[{}]", name, index);
 }
 
-UInt32 LocalQueue::pushManyLifo(std::span<ExecutingProcessor * const> many)
+UInt32 LocalQueue::pushMany(std::span<ExecutingProcessor * const> many)
 {
     const UInt32 current_head = head.load();
     const auto [tail, taken] = unpackBounds(bounds.load());
@@ -70,7 +70,7 @@ UInt32 LocalQueue::pushManyLifo(std::span<ExecutingProcessor * const> many)
     return count;
 }
 
-ExecutingProcessor * LocalQueue::popLifo()
+ExecutingProcessor * LocalQueue::pop()
 {
     const UInt32 new_head = head.load() - 1;
     head.store(new_head);
@@ -119,7 +119,7 @@ ExecutingProcessor * LocalQueue::popLifo()
     }
 }
 
-UInt32 LocalQueue::stealFifo(std::span<ExecutingProcessor *> out)
+UInt32 LocalQueue::steal(std::span<ExecutingProcessor *> out)
 {
     /// Try lock steal range.
     Wyrd::SpinWait spin_wait;

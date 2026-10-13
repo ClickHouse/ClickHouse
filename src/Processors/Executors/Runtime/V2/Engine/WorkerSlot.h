@@ -15,7 +15,7 @@ namespace Runtime::V2
 class WorkerSlot
 {
 public:
-    WorkerSlot(AcquiredSlotPtr slot_, MemoryReservation * reservation_, MemoryTracker * tracker_);
+    WorkerSlot(AcquiredSlotPtr slot_, MemoryReservation * memory_reservation_, MemoryTracker * memory_tracker_);
 
     bool keepRunning();
 
@@ -27,8 +27,8 @@ private:
     UInt64 last_check_ns = 0;
 
     /// Memory synchronization
-    MemoryReservation * reservation;
-    MemoryTracker * tracker;
+    MemoryReservation * memory_reservation;
+    MemoryTracker * memory_tracker;
 };
 
 }

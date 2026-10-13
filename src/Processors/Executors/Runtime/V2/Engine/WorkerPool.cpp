@@ -85,7 +85,7 @@ void WorkerPool::initializeExecution()
     auto roots = pipeline.sinks();
     for (auto * root : roots)
         root->status.store(ExecutingProcessor::Status::Prepare);
-    global_tasks.pushManyFifo(roots);
+    global_tasks.pushMany(roots);
 }
 
 void WorkerPool::runSlot(AcquiredSlotPtr slot, std::atomic_bool * yield_flag)
@@ -95,7 +95,7 @@ void WorkerPool::runSlot(AcquiredSlotPtr slot, std::atomic_bool * yield_flag)
     coordinator.enter(worker_id);
     try
     {
-        WorkerSlot worker_slot(std::move(slot), options.reservation, options.tracker);
+        WorkerSlot worker_slot(std::move(slot), options.memory_reservation, options.memory_tracker);
         workers[worker_id].run(worker_slot, yield_flag);
     }
     catch (...)

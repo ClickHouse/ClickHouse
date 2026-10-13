@@ -29,7 +29,7 @@ class Worker
     bool noWorkLeft() const;
 
     /// Population.
-    void pushManyLifo(std::span<ExecutingProcessor * const> many);
+    void pushMany(std::span<ExecutingProcessor * const> many);
     void wakeWorker();
     void execute(ExecutingProcessor & executing);
     void finishRun();
@@ -40,7 +40,7 @@ public:
     void run(WorkerSlot & slot, std::atomic_bool * yield_flag);
     const WorkerMetrics & getMetrics() const;
 
-    UInt32 stealFifo(std::span<ExecutingProcessor *> out);
+    UInt32 steal(std::span<ExecutingProcessor *> out);
     void handOver();
     void wake();
 

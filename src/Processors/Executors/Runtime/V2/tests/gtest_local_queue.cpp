@@ -20,7 +20,7 @@ namespace
 bool pushOne(LocalQueue & ring, ExecutingProcessor & record)
 {
     ExecutingProcessor * entry = &record;
-    return ring.pushManyLifo(std::span(&entry, 1)) == 1;
+    return ring.pushMany(std::span(&entry, 1)) == 1;
 }
 
 }
@@ -33,13 +33,13 @@ WYRD_TEST(LocalQueue, OwnerTakesNewestAndThiefTakesOldest)
         EXPECT_TRUE(pushOne(ring, record));
 
     std::array<ExecutingProcessor *, 1> stolen{};
-    EXPECT_EQ(ring.stealFifo(stolen), 1u);
+    EXPECT_EQ(ring.steal(stolen), 1u);
     EXPECT_EQ(stolen[0], records.data());
 
-    EXPECT_EQ(ring.popLifo(), &records[2]);
-    EXPECT_EQ(ring.popLifo(), &records[1]);
-    EXPECT_EQ(ring.popLifo(), nullptr);
-    EXPECT_EQ(ring.stealFifo(stolen), 0u);
+    EXPECT_EQ(ring.pop(), &records[2]);
+    EXPECT_EQ(ring.pop(), &records[1]);
+    EXPECT_EQ(ring.pop(), nullptr);
+    EXPECT_EQ(ring.steal(stolen), 0u);
     EXPECT_EQ(ring.size(), 0u);
 }
 
@@ -51,16 +51,16 @@ WYRD_TEST(LocalQueue, StealTakesHalfRoundedUpWithinSpan)
         EXPECT_TRUE(pushOne(ring, record));
 
     std::array<ExecutingProcessor *, 8> stolen{};
-    EXPECT_EQ(ring.stealFifo(stolen), 3u);
+    EXPECT_EQ(ring.steal(stolen), 3u);
     for (size_t index = 0; index < 3; ++index)
         EXPECT_EQ(stolen[index], &records[index]);
 
     std::array<ExecutingProcessor *, 1> one{};
-    EXPECT_EQ(ring.stealFifo(one), 1u);
+    EXPECT_EQ(ring.steal(one), 1u);
     EXPECT_EQ(one[0], &records[3]);
 
-    EXPECT_EQ(ring.popLifo(), &records[4]);
-    EXPECT_EQ(ring.popLifo(), nullptr);
+    EXPECT_EQ(ring.pop(), &records[4]);
+    EXPECT_EQ(ring.pop(), nullptr);
     EXPECT_EQ(ring.size(), 0u);
 }
 
@@ -73,7 +73,7 @@ WYRD_TEST(LocalQueue, FullRingRefusesPushUntilSteal)
     EXPECT_FALSE(pushOne(ring, records.back()));
 
     std::array<ExecutingProcessor *, LocalQueue::capacity> stolen{};
-    EXPECT_EQ(ring.stealFifo(stolen), LocalQueue::capacity / 2);
+    EXPECT_EQ(ring.steal(stolen), LocalQueue::capacity / 2);
     EXPECT_TRUE(pushOne(ring, records.back()));
     EXPECT_EQ(ring.size(), LocalQueue::capacity / 2 + 1);
 }
@@ -103,7 +103,7 @@ WYRD_TEST(LocalQueue, EveryPushedEntryIsTakenExactlyOnce, .runs = 10000, .simula
             {
                 while (!pushOne(ring, record))
                 {
-                    if (auto * popped = ring.popLifo())
+                    if (auto * popped = ring.pop())
                         take(popped);
                     Wyrd::progress();
                 }
@@ -111,13 +111,13 @@ WYRD_TEST(LocalQueue, EveryPushedEntryIsTakenExactlyOnce, .runs = 10000, .simula
 
                 if (Wyrd::randomEvent(owner_pop_probability))
                 {
-                    if (auto * popped = ring.popLifo())
+                    if (auto * popped = ring.pop())
                         take(popped);
                     Wyrd::progress();
                 }
             }
 
-            while (auto * popped = ring.popLifo())
+            while (auto * popped = ring.pop())
             {
                 take(popped);
                 Wyrd::progress();
@@ -133,7 +133,7 @@ WYRD_TEST(LocalQueue, EveryPushedEntryIsTakenExactlyOnce, .runs = 10000, .simula
             std::span<ExecutingProcessor *> stolen(buffer.data(), batch);
             while (!owner_done.load())
             {
-                const UInt32 count = ring.stealFifo(stolen);
+                const UInt32 count = ring.steal(stolen);
                 for (UInt32 offset = 0; offset < count; ++offset)
                     take(stolen[offset]);
                 Wyrd::progress();
