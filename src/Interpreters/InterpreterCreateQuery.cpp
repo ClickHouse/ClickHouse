@@ -80,6 +80,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/checkDefinitionFunctionsAccess.h>
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -2580,6 +2581,10 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         checkExportAccess(create);
         checkDictionaryEngineAccess(create);
     }
+
+    /// After UDF expansion and `AS` resolution, before the handoff to `ON CLUSTER` or the `Replicated` database.
+    if (isFreshTableDefinition(mode, create.attach_short_syntax))
+        checkDefinitionFunctionsAccess(create, getContext());
 
     /// The definition persisted below must not depend on the session setting, because reloads and
     /// replicas re-derive the key type from the stored text. This must happen after normalization:
