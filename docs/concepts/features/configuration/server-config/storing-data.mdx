@@ -992,13 +992,40 @@ These settings should be defined in the disk configuration section. This table l
 
 > **Note**: Size values support units like `ki`, `Mi`, `Gi`, etc. (e.g., `10Gi`).
 
+### Filesystem cache for a local disk {#filesystem-cache-for-a-local-disk}
+
+A disk of type `local` can carry its own filesystem cache, configured as a nested `filesystem_cache` section in the disk definition in server configuration. This is intended for a slower local disk (for example an EBS volume) whose hot data should be served from a faster local disk (for example ephemeral NVMe instance storage), without changing how the data itself is stored: part files keep their plain local layout, so an existing volume needs no data migration, unlike switching the disk to `local_blob_storage`.
+
+```xml
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <ebs>
+                <type>local</type>
+                <path>/ebs/clickhouse/</path>
+                <filesystem_cache>
+                    <path>/nvme/filesystem_cache/</path>
+                    <max_size>100Gi</max_size>
+                </filesystem_cache>
+            </ebs>
+        </disks>
+    </storage_configuration>
+</clickhouse>
+```
+
+The section accepts the same settings as a cache disk (see the table above); `path` and `max_size` (or `max_size_ratio_to_total_space`) are required, and the cache path must not lie inside the disk path or vice versa. The cache is named after the disk, so it appears under that name in `system.filesystem_cache` and can be dropped with `SYSTEM DROP FILESYSTEM CACHE`.
+
+The cache is write-through by default: files written by `INSERT`, merges, mutations and fetches are put into the cache as they are written. Set `<cache_on_write_operations>0</cache_on_write_operations>` in the `filesystem_cache` section to make it read-through only. Cached entries are keyed by inode, and every overwrite, truncation or removal of a file evicts its entry, so a rewrite at the same path is never served stale. Losing the cache disk is safe: the cache simply starts empty. Per-query read behaviour is controlled by `enable_filesystem_cache`, as with cache disks. Background download is disabled for the cache of a local disk.
+
+The cache cannot be defined for a disk created from SQL with `disk(type = local, ...)`.
+
 ## File Cache Query/Profile Settings {#file-cache-query-profile-settings}
 
 | Setting                                                       | Type    | Default                 | Description                                                                                                                                                    |
 |---------------------------------------------------------------|---------|-------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `enable_filesystem_cache`                                     | Boolean | `true`                  | Enables/disables cache usage per query, even when using a `cache` disk type.                                                                                   |
 | `read_from_filesystem_cache_if_exists_otherwise_bypass_cache` | Boolean | `false`                 | When enabled, uses cache only if data exists; new data won't be cached.                                                                                        |
-| `enable_filesystem_cache_on_write_operations`                 | Boolean | `false` (Cloud: `true`) | Enables write-through cache. Requires `cache_on_write_operations` in cache config.                                                                             |
+| `enable_filesystem_cache_on_write_operations`                 | Boolean | `true`                  | Enables write-through cache. Requires `cache_on_write_operations` in cache config.                                                                             |
 | `enable_filesystem_cache_log`                                 | Boolean | `false`                 | Enables detailed cache usage logging to `system.filesystem_cache_log`.                                                                                         |
 | `filesystem_cache_allow_background_download`                  | Boolean | `true`                  | Allows partially downloaded segments to be finished in the background. Disable to keep downloads in the foreground for the current query/session.             |
 

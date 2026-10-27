@@ -349,6 +349,11 @@ std::optional<String> DataPartStorageOnDiskBase::getCacheName() const
     return std::nullopt;
 }
 
+void DataPartStorageOnDiskBase::removeFromCacheIfExists(const std::string & file_name) const
+{
+    volume->getDisk()->removeFromCacheIfExists(fs::path(root_path) / part_dir / file_name);
+}
+
 bool DataPartStorageOnDiskBase::supportZeroCopyReplication() const
 {
     return volume->getDisk()->supportZeroCopyReplication();

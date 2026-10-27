@@ -1,0 +1,15 @@
+Expected result without cache
+120000	959040000	954455040
+Subset reads prime only some granules and segments
+1
+Full read after partial population
+120000	959040000	954455040
+Cancelled queries in the middle of segment downloads
+Concurrent overlapping reads and a merge
+120000	959040000	954455040
+Part data passes checksum verification after cached reads
+1
+Compact part multi-column seek reads and ReplacingMergeTree merge
+15632500	815800
+15632500	815800
+3750	162457500

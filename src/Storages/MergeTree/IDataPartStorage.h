@@ -146,6 +146,9 @@ public:
     /// Get path on remote filesystem from file name on local filesystem.
     [[nodiscard]] virtual std::vector<std::string> getRemotePaths(const std::string & file_name) const = 0;
 
+    /// Evict the file from the filesystem cache of its disk, if the disk has one.
+    virtual void removeFromCacheIfExists(const std::string & /* file_name */) const {}
+
     [[nodiscard]] virtual UInt64 calculateTotalSizeOnDisk() const = 0;
 
     /// Open the file for read and return ReadBufferFromFileBase object.

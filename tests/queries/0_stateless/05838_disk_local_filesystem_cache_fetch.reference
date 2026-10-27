@@ -1,0 +1,3 @@
+A part fetched from another replica is written through to the filesystem cache
+cache grew after fetch
+20000	199990000

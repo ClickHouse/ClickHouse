@@ -9595,12 +9595,13 @@ Use cache for remote filesystem. This setting does not turn on/off cache for dis
 Filesystem cache name to use for stateless table engines or data lakes
 )", 0, \
         {"24.10", "", "", "Filesystem cache name to use for stateless table engines or data lakes"}) \
-    DECLARE(Bool, enable_filesystem_cache_on_write_operations, false, R"(
+    DECLARE(Bool, enable_filesystem_cache_on_write_operations, true, R"(
 Enables or disables `write-through` cache. If set to `false`, the `write-through` cache is disabled for write operations. If set to `true`, `write-through` cache is enabled as long as `cache_on_write_operations` is turned on in the server config's cache disk configuration section.
 See ["Using local cache"](/concepts/features/configuration/server-config/storing-data#using-local-cache) for more details.
 
 Cloud default value: `1`.
-)", 0) \
+)", 0, \
+        {"26.12", false, true, "Enable the write-through filesystem cache by default. It still requires `cache_on_write_operations` on the cache disk."}) \
     DECLARE(Bool, enable_filesystem_cache_log, false, R"(
 Allows to record the filesystem caching log for each query
 )", 0) \

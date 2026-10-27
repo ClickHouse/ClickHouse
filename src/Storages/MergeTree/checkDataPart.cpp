@@ -697,11 +697,18 @@ IMergeTreeDataPart::Checksums checkDataPart(
         for (auto it = data_part_storage.iterate(); it->isValid(); it->next())
         {
             auto file_name = it->name();
-            if (!data_part_storage.existsDirectory(file_name))
+            if (data_part_storage.existsDirectory(file_name))
+                continue;
+
+            if (data_part_storage.isStoredOnRemoteDisk())
             {
                 auto remote_paths = data_part_storage.getRemotePaths(file_name);
                 for (const auto & remote_path : remote_paths)
                     cache.removePathIfExists(remote_path, FileCache::getCommonOrigin().user_id);
+            }
+            else
+            {
+                data_part_storage.removeFromCacheIfExists(file_name);
             }
         }
 
