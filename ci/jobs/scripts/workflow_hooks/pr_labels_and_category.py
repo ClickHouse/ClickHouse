@@ -257,6 +257,13 @@ AGENT_PRS = {
             "assignees": ["alexbakharew"],
         },
     ],
+    "CountDocula": [
+        {
+            "branch_prefix": "docs/",  # the documentation agent of the docs team
+            "labels": [Labels.CAN_BE_TESTED, "comp-documentation"],
+            "assignees": ["dhtclk"],
+        },
+    ],
 }
 
 
