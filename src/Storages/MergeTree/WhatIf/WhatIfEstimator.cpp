@@ -192,10 +192,11 @@ WhatIfCandidateResult evaluateIndex(
     const ReadFromMergeTree::AnalysisResult & analysis,
     const RangesInDataParts & saved_parts,
     const WhatIfSettings & settings,
-    std::vector<UInt8> * surviving_marks,
-    ContextPtr context)
+    std::vector<UInt8> * surviving_marks)
 {
     const auto & data = read_step->getMergeTreeData();
+    /// the scope of the read, so a subquery's own `SETTINGS` apply as in a real read
+    const auto context = read_step->getContext();
 
     WhatIfCandidateResult result;
     result.name = index_desc.name;
@@ -203,7 +204,6 @@ WhatIfCandidateResult evaluateIndex(
     result.total_parts = data.getActivePartsCount();
     result.total_marks = data.getTotalMarksCount();
 
-    /// `context` already has the inner-SELECT settings applied, so these checks match a real read
     if (!context->getSettingsRef()[Setting::use_skip_indexes])
     {
         result.status = WhatIfCandidateResult::NotApplicable;
@@ -448,7 +448,7 @@ WhatIfResult estimateHypotheticalObjects(
     const bool query_with_final = read_step->isQueryWithFinal();
 
     /// Mirror a real read's skip-index state, use_skip_indexes, off under FINAL unless use_skip_indexes_if_final
-    const auto & effective_settings = plan_context->getSettingsRef();
+    const auto & effective_settings = read_step->getContext()->getSettingsRef();
     const bool effective_use_skip_indexes = effective_settings[Setting::use_skip_indexes]
         && !(query_with_final && !effective_settings[Setting::use_skip_indexes_if_final]);
 
@@ -550,7 +550,7 @@ WhatIfResult estimateHypotheticalObjects(
         if (want_combined)
             surviving_marks.assign(result.baseline_marks, 0);
         auto index_result = evaluateIndex(
-            index_desc, read_step, analysis, baseline_parts, settings, want_combined ? &surviving_marks : nullptr, plan_context);
+            index_desc, read_step, analysis, baseline_parts, settings, want_combined ? &surviving_marks : nullptr);
 
         /// push empirically-evaluated candidates in a per-mark survival set we can intersect
         if (want_combined && index_result.status == WhatIfCandidateResult::Applicable && index_result.estimate_source == WhatIfCandidateResult::Empirical)
