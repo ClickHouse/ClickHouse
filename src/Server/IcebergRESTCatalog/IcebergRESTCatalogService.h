@@ -85,6 +85,8 @@ private:
     [[nodiscard]] IcebergRESTResponse handleDropTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleUpdateTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleCommitTransaction(const RoutedRequest & request) const;
+    [[nodiscard]] IcebergRESTResponse handleRegisterTable(const RoutedRequest & request) const;
+    [[nodiscard]] IcebergRESTResponse handleUnregisterTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleRenameTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleReportMetrics(const RoutedRequest & request) const;
 

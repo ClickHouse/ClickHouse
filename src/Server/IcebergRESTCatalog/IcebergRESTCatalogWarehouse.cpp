@@ -225,6 +225,12 @@ bool IcebergRESTCatalogWarehouse::dropTable(const IcebergNamespaceName & ns, con
     return store->dropTable(ns, table);
 }
 
+IcebergRESTCatalogWarehouse::RemoveTableResult IcebergRESTCatalogWarehouse::unregisterTable(
+    const IcebergNamespaceName & ns, const String & table, const IcebergTablePointer & expected) const
+{
+    return store->unregisterTable(ns, table, expected);
+}
+
 IcebergRESTCatalogWarehouse::RenameTableResult IcebergRESTCatalogWarehouse::renameTable(
     const IcebergNamespaceName & source_ns, const String & source, const IcebergNamespaceName & dest_ns, const String & dest) const
 {
