@@ -660,12 +660,17 @@ public:
     using Offsets = PaddedPODArray<Offset>;
     [[nodiscard]] virtual Ptr replicate(const Offsets & offsets) const = 0;
 
-    /** Split column to smaller columns. Each value goes to column index, selected by corresponding element of 'selector'.
-      * Selector must contain values from 0 to num_columns - 1.
-      * For default implementation, see scatterImpl.
-      */
+    /// Splits the column into `num_columns` pieces, routing row `i` to piece `selector[i]` in `[0, num_columns)` while
+    /// preserving row order. `SmallSelector` supports at most 65536 pieces (`LOGICAL_ERROR` otherwise).
     using Selector = PaddedPODArray<UInt64>;
-    [[nodiscard]] virtual VectorWithMemoryTracking<MutablePtr> scatter(size_t num_columns, const Selector & selector) const = 0;
+    using SmallSelector = PaddedPODArray<UInt16>;
+    [[nodiscard]] VectorWithMemoryTracking<MutablePtr> scatter(size_t num_columns, const Selector & selector) const;
+    [[nodiscard]] VectorWithMemoryTracking<MutablePtr> scatter(size_t num_columns, const SmallSelector & selector) const;
+
+    /// Like `scatter`, with the rows per piece already counted. `counts.size()` is the number of pieces, and `counts[k]` must be
+    /// the number of rows with `selector[i] == k`. Throws `LOGICAL_ERROR` when `counts` does not sum to the selector size.
+    [[nodiscard]] VectorWithMemoryTracking<MutablePtr> scatterWithCounts(const Selector & selector, std::span<const size_t> counts) const;
+    [[nodiscard]] VectorWithMemoryTracking<MutablePtr> scatterWithCounts(const SmallSelector & selector, std::span<const size_t> counts) const;
 
     /// Insert data from several other columns according to source mask (used in vertical merge).
     /// For now it is a helper to de-virtualize calls to insert*() functions inside gather loop
@@ -1031,6 +1036,10 @@ public:
     virtual void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<Ptr> & /*source_columns*/) {}
 
 protected:
+    /// Implements `scatter` and `scatterWithCounts`. `counts` holds the rows per piece and sums to the selector size.
+    [[nodiscard]] virtual VectorWithMemoryTracking<MutablePtr> doScatter(const Selector & selector, std::span<const size_t> counts) const = 0;
+    [[nodiscard]] virtual VectorWithMemoryTracking<MutablePtr> doScatter(const SmallSelector & selector, std::span<const size_t> counts) const = 0;
+
     template <typename Compare, typename Sort, typename PartialSort>
     void getPermutationImpl(size_t limit, Permutation & res, Compare compare, Sort full_sort, PartialSort partial_sort) const;
 
@@ -1141,8 +1150,9 @@ private:
     IColumnHelper() = default;
     IColumnHelper(const IColumnHelper &) = default;
 
-    /// Devirtualize insertFrom.
-    [[nodiscard]] VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const IColumn::Selector & selector) const override;
+    /// Uses `ColumnsScatter::scatter` when `ColumnsScatter::hasKernel` holds, otherwise a devirtualized `insertFrom` loop.
+    [[nodiscard]] VectorWithMemoryTracking<MutableColumnPtr> doScatter(const IColumn::Selector & selector, std::span<const size_t> counts) const override;
+    [[nodiscard]] VectorWithMemoryTracking<MutableColumnPtr> doScatter(const IColumn::SmallSelector & selector, std::span<const size_t> counts) const override;
 
     /// Devirtualize insertFrom and insertRangeFrom.
     void gather(ColumnGathererStream & gatherer) override;

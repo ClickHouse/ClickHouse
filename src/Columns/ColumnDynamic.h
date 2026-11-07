@@ -279,18 +279,6 @@ public:
         return create(variant_column_ptr->replicate(replicate_offsets), variant_info, max_dynamic_types, global_max_dynamic_types, statistics);
     }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override
-    {
-        checkStackSize();
-        VectorWithMemoryTracking<MutableColumnPtr> scattered_variant_columns = variant_column_ptr->scatter(num_columns, selector);
-        VectorWithMemoryTracking<MutableColumnPtr> scattered_columns;
-        scattered_columns.reserve(num_columns);
-        for (auto & scattered_variant_column : scattered_variant_columns)
-            scattered_columns.emplace_back(create(std::move(scattered_variant_column), variant_info, max_dynamic_types, global_max_dynamic_types, statistics));
-
-        return scattered_columns;
-    }
-
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint) const override;
 #else
@@ -538,7 +526,32 @@ public:
     DataTypePtr getTypeAt(size_t row_num) const;
     void getAllTypeNamesInto(UnorderedSetWithMemoryTracking<String> & names) const;
 
+protected:
+    VectorWithMemoryTracking<MutableColumnPtr> doScatter(const Selector & selector, std::span<const size_t> counts) const override
+    {
+        return scatterImpl(selector, counts);
+    }
+
+    VectorWithMemoryTracking<MutableColumnPtr> doScatter(const SmallSelector & selector, std::span<const size_t> counts) const override
+    {
+        return scatterImpl(selector, counts);
+    }
+
 private:
+    template <typename SelectorType>
+    VectorWithMemoryTracking<MutableColumnPtr> scatterImpl(const SelectorType & selector, std::span<const size_t> counts) const
+    {
+        checkStackSize();
+        VectorWithMemoryTracking<MutableColumnPtr> scattered_variant_columns = variant_column_ptr->scatterWithCounts(selector, counts);
+        VectorWithMemoryTracking<MutableColumnPtr> scattered_columns;
+        scattered_columns.reserve(counts.size());
+        for (auto & scattered_variant_column : scattered_variant_columns)
+            scattered_columns.emplace_back(
+                create(std::move(scattered_variant_column), variant_info, max_dynamic_types, global_max_dynamic_types, statistics));
+
+        return scattered_columns;
+    }
+
     void createVariantInfo(const DataTypePtr & variant_type);
 
     /// Combine current variant with the other variant and return global discriminators mapping

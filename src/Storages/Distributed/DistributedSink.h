@@ -65,7 +65,8 @@ private:
     /// cancellation flag itself rather than having another thread cancel it.
     void throwIfCancelled();
 
-    IColumn::Selector createSelector(const Block & source_block) const;
+    template <typename Id = UInt64>
+    PaddedPODArray<Id> createSelector(const Block & source_block) const;
 
     void writeAsync(const Block & block);
 

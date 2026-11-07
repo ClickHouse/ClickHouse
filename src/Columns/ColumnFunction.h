@@ -54,9 +54,6 @@ public:
     ColumnPtr permute(const Permutation & perm, size_t limit) const override;
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns,
-                                          const IColumn::Selector & selector) const override;
-
     void getExtremes(Field &, Field &, size_t, size_t) const override {}
 
     size_t byteSize() const override;
@@ -206,7 +203,14 @@ public:
     const ShortCircuitArgumentStatisticsPtr & getShortCircuitArgumentStatistics() const { return short_circuit_argument_statistics; }
     const ColumnsWithTypeAndName & getCapturedColumns() const { return captured_columns; }
 
+protected:
+    VectorWithMemoryTracking<MutableColumnPtr> doScatter(const Selector & selector, std::span<const size_t> counts) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> doScatter(const SmallSelector & selector, std::span<const size_t> counts) const override;
+
 private:
+    template <typename SelectorType>
+    VectorWithMemoryTracking<MutableColumnPtr> scatterImpl(const SelectorType & selector, std::span<const size_t> counts) const;
+
     size_t elements_size;
     FunctionBasePtr function;
     ColumnsWithTypeAndName captured_columns;

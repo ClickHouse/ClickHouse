@@ -36,6 +36,8 @@
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 
+#include <numeric>
+
 using Hash = CityHash_v1_0_2::uint128;
 using HashState = SipHash;
 
@@ -350,20 +352,38 @@ bool isColumnConst(const IColumn & column)
     return checkColumn<ColumnConst>(column);
 }
 
-template <typename Derived, typename Parent>
-VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatter(size_t num_columns, const IColumn::Selector & selector) const
+namespace
 {
-    const auto & self = static_cast<const Derived &>(*this);
+
+template <typename SelectorType>
+void checkScatterCounts(const SelectorType & selector, std::span<const size_t> counts)
+{
+    const size_t total = std::accumulate(counts.begin(), counts.end(), size_t{0});
+
+    if (total != selector.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Scatter counts sum to {}, but the selector has {} rows", total, selector.size());
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    const auto recount = countColumnsSizeInSelector(counts.size(), selector);
+    if (!std::ranges::equal(recount, counts))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Scatter counts do not match the selector");
+#endif
+}
+
+template <typename Derived, typename SelectorType>
+VectorWithMemoryTracking<MutableColumnPtr>
+scatterImpl(const Derived & self, const SelectorType & selector, std::span<const size_t> counts)
+{
     size_t num_rows = self.size();
 
     if (num_rows != selector.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Size of selector: {} doesn't match size of column: {}", selector.size(), num_rows);
 
+    const size_t num_columns = counts.size();
     VectorWithMemoryTracking<MutableColumnPtr> columns(num_columns);
     for (auto & column : columns)
         column = self.cloneEmpty();
 
-    const auto counts = countColumnsSizeInSelector(num_columns, selector);
     for (size_t i = 0; i < num_columns; ++i)
     {
         if (counts[i] > 1)
@@ -371,9 +391,47 @@ VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatt
     }
 
     for (size_t i = 0; i < num_rows; ++i)
-        static_cast<Derived &>(*columns[selector[i]]).insertFrom(*this, i);
+        static_cast<Derived &>(*columns[selector[i]]).insertFrom(self, i);
 
     return columns;
+}
+
+}
+
+VectorWithMemoryTracking<IColumn::MutablePtr> IColumn::scatter(size_t num_columns, const Selector & selector) const
+{
+    const auto counts = countColumnsSizeInSelector(num_columns, selector);
+    return doScatter(selector, counts);
+}
+
+VectorWithMemoryTracking<IColumn::MutablePtr> IColumn::scatter(size_t num_columns, const SmallSelector & selector) const
+{
+    const auto counts = countColumnsSizeInSelector(num_columns, selector);
+    return doScatter(selector, counts);
+}
+
+VectorWithMemoryTracking<IColumn::MutablePtr> IColumn::scatterWithCounts(const Selector & selector, std::span<const size_t> counts) const
+{
+    checkScatterCounts(selector, counts);
+    return doScatter(selector, counts);
+}
+
+VectorWithMemoryTracking<IColumn::MutablePtr> IColumn::scatterWithCounts(const SmallSelector & selector, std::span<const size_t> counts) const
+{
+    checkScatterCounts(selector, counts);
+    return doScatter(selector, counts);
+}
+
+template <typename Derived, typename Parent>
+VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::doScatter(const IColumn::Selector & selector, std::span<const size_t> counts) const
+{
+    return scatterImpl(static_cast<const Derived &>(*this), selector, counts);
+}
+
+template <typename Derived, typename Parent>
+VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::doScatter(const IColumn::SmallSelector & selector, std::span<const size_t> counts) const
+{
+    return scatterImpl(static_cast<const Derived &>(*this), selector, counts);
 }
 
 template <typename Derived, typename Parent>
