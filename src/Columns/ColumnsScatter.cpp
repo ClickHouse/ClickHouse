@@ -18,8 +18,10 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
+#include <atomic>
+#include <cstring>
 #include <limits>
+#include <numeric>
 #include <string_view>
 #include <type_traits>
 #include <typeinfo>
@@ -38,6 +40,31 @@ namespace ColumnsScatter
 
 namespace
 {
+
+constexpr size_t LINE_BYTES = 64;
+constexpr size_t COMBINING_MIN_PIECES = 256;
+constexpr size_t COMBINING_MAX_PIECES = 65536;
+constexpr size_t COMBINING_MIN_LINES_PER_PIECE = 2;
+constexpr bool COMBINING_ENABLED =
+#if defined(__aarch64__)
+    false;
+#else
+    true;
+#endif
+constexpr size_t SCATTER_BATCH_MIN_ROWS = 256 << 10;
+constexpr size_t SCATTER_BATCH_LINES_PER_PIECE = 64;
+
+UInt32 * scratchFills(ScatterScratch & scratch)
+{
+    chassert(scratch.mode() == StoreMode::Combined);
+    return reinterpret_cast<UInt32 *>(scratch.cursors.data() + scratch.cursors.size());
+}
+
+char * scratchLines(ScatterScratch & scratch)
+{
+    const uintptr_t end_of_fills = reinterpret_cast<uintptr_t>(scratchFills(scratch) + scratch.cursors.size());
+    return reinterpret_cast<char *>((end_of_fills + LINE_BYTES - 1) & ~static_cast<uintptr_t>(LINE_BYTES - 1));
+}
 
 enum class Kind : UInt8
 {
@@ -102,7 +129,6 @@ Kind kernelKind(const IColumn & column)
     return entry.kind;
 }
 
-/// The rule of `hasKernel`. `nested` is true inside an `Array` or a `Nullable`.
 bool accepts(const IColumn & column, bool nested)
 {
     switch (kernelKind(column))
@@ -134,15 +160,13 @@ void checkPieceCount(size_t num_pieces)
     }
 }
 
-/// Where row `row` starts in the nested column. Reads `offsets[row - 1]`. For row 0 this is the 0 that every padded
-/// array of offsets holds before its start.
+/// For `row == 0`, relies on the zero stored at `offsets[-1]` by `PaddedPODArray`.
 ALWAYS_INLINE UInt64 startOf(const UInt64 * offsets, size_t row)
 {
     return offsets[static_cast<ssize_t>(row) - 1];
 }
 
-/// The cursors of a `String` piece. One 32-byte record per piece, so that a row touches one cache line of cursors
-/// instead of one line in each of three arrays.
+/// Padded to 32 bytes so a piece's cursors fit in one cache line.
 struct StringCursor
 {
     char * chars = nullptr;
@@ -151,32 +175,25 @@ struct StringCursor
     UInt64 padding = 0;
 };
 
-/// The cursors of the offsets of an `Array` piece.
 struct ArrayCursor
 {
     UInt64 * offsets = nullptr;
     UInt64 last_offset = 0;
 };
 
-/// The scattered column, or one of its nested columns: the source being scattered, and the cursors of every piece.
 struct Node
 {
     Kind kind = Kind::None;
-    /// Fixed: the size of a row in bytes.
-    size_t width = 0;
-    /// A `String` or an `Array` is here or below.
-    bool needs_sizes = false;
-    /// Nullable: the null map, then the nested column. Tuple: the elements. Array: the elements.
+    size_t width = 0; /// Row byte size for `Kind::Fixed`.
+    bool needs_sizes = false; /// True if this node or a descendant is `Kind::String` or `Kind::Array`.
+    /// `Kind::Nullable`: `{null_map, nested}`; `Kind::Tuple` / `Kind::Array`: element column(s).
     VectorWithMemoryTracking<Node> children;
 
-    /// The source. Fixed: its rows. String: its chars.
-    const char * data = nullptr;
-    /// The source. String, Array: its offsets.
-    const UInt64 * offsets = nullptr;
+    const char * data = nullptr; /// Source row bytes (`Kind::Fixed`) or chars (`Kind::String`).
+    const UInt64 * offsets = nullptr; /// Source offsets (`Kind::String`, `Kind::Array`).
 
-    /// One per piece. String: the number of bytes of chars. Array: the number of elements.
-    PaddedPODArray<size_t> sizes;
-    PaddedPODArray<char *> cursors;
+    PaddedPODArray<size_t> sizes; /// Per-piece char bytes (`Kind::String`) or element count (`Kind::Array`).
+    ScatterScratch scratch;
     PaddedPODArray<StringCursor> string_cursors;
     PaddedPODArray<ArrayCursor> array_cursors;
 };
@@ -184,8 +201,6 @@ struct Node
 template <typename T, typename Column>
 using WithConstOf = std::conditional_t<std::is_const_v<Column>, const T, T>;
 
-/// Calls `f(i, part)` for each nested column `part` of `column` that `children[i]` of its node stands for. `Column` is
-/// `IColumn` or `const IColumn`.
 template <typename Column, typename F>
 void forEachChild(Kind kind, Column & column, F && f)
 {
@@ -215,8 +230,8 @@ void forEachChild(Kind kind, Column & column, F && f)
     }
 }
 
-/// The nodes of `column` and of its nested columns, with the cursors of `num_pieces` pieces.
-Node buildNode(const IColumn & column, size_t num_pieces)
+/// `rows` is total rows across sources, or `0` under `Kind::Array` where elements are copied by range.
+Node buildNode(const IColumn & column, size_t num_pieces, size_t rows, bool allow_combining)
 {
     Node node;
     node.kind = kernelKind(column);
@@ -224,7 +239,7 @@ Node buildNode(const IColumn & column, size_t num_pieces)
     {
         case Kind::Fixed:
             node.width = column.sizeOfValueIfFixed();
-            node.cursors.resize_fill(num_pieces, nullptr);
+            node.scratch.init(num_pieces, chooseStoreMode(node.width, num_pieces, rows, allow_combining));
             break;
         case Kind::String:
             node.needs_sizes = true;
@@ -247,13 +262,12 @@ Node buildNode(const IColumn & column, size_t num_pieces)
         column,
         [&](size_t, const IColumn & part)
         {
-            node.children.push_back(buildNode(part, num_pieces));
+            node.children.push_back(buildNode(part, num_pieces, node.kind == Kind::Array ? 0 : rows, allow_combining));
             node.needs_sizes = node.needs_sizes || node.children.back().needs_sizes;
         });
     return node;
 }
 
-/// Points the node at `column`, the source that is sized or scattered next.
 void bindSource(Node & node, const IColumn & column)
 {
     if (node.kind == Kind::Fixed)
@@ -273,7 +287,6 @@ void bindSource(Node & node, const IColumn & column)
     forEachChild(node.kind, column, [&](size_t i, const IColumn & part) { bindSource(node.children[i], part); });
 }
 
-/// Adds the sizes of rows `[begin, end)` of the source to piece `piece`.
 void sizeRange(Node & node, size_t begin, size_t end, size_t piece)
 {
     switch (node.kind)
@@ -303,7 +316,6 @@ void sizeRange(Node & node, size_t begin, size_t end, size_t piece)
     }
 }
 
-/// Adds the sizes of the rows of the source to their pieces.
 template <typename Id>
 void sizeRows(Node & node, const Id * ids, size_t n)
 {
@@ -352,7 +364,6 @@ void sizeRows(Node & node, const Id * ids, size_t n)
     }
 }
 
-/// Appends `rows` uninitialized values to an empty fixed-width column and returns them.
 std::span<char> growUninitialized(IColumn & column, size_t rows)
 {
     /// `insertRawUninitialized` alone would grow by powers of two.
@@ -360,11 +371,8 @@ std::span<char> growUninitialized(IColumn & column, size_t rows)
     return column.insertRawUninitialized(rows);
 }
 
-/// `column` is the part of piece `piece` that `node` stands for. Sizes every array of `column` for its `rows` rows and
-/// seeds the cursors of the piece.
 void preparePiece(Node & node, IColumn & column, size_t piece, size_t rows)
 {
-    /// A piece with no rows keeps what `cloneEmpty` gave it.
     if (rows == 0)
         return;
 
@@ -372,8 +380,12 @@ void preparePiece(Node & node, IColumn & column, size_t piece, size_t rows)
     switch (node.kind)
     {
         case Kind::Fixed:
-            node.cursors[piece] = growUninitialized(column, rows).data();
+        {
+            char * cursor = growUninitialized(column, rows).data();
+            chassert(node.scratch.mode() != StoreMode::Combined || reinterpret_cast<uintptr_t>(cursor) % node.width == 0);
+            node.scratch.seed(piece, cursor);
             break;
+        }
         case Kind::String:
         {
             auto & string = assert_cast<ColumnString &>(column);
@@ -404,11 +416,10 @@ void preparePiece(Node & node, IColumn & column, size_t piece, size_t rows)
 /// values.
 ALWAYS_INLINE void copyRowExact(char * __restrict dst, const char * __restrict src, size_t width)
 {
-    /// Fixed-size copies, because a `memcpy` of a runtime size is a libc call per row.
+    /// Fixed-size copies, because a `memcpy` of a runtime size is a function call per row.
     if (width >= 16)
     {
-        /// A 32-byte stride, so that the backend still pairs the loads and the stores (ldp/stp on AArch64). The barriers
-        /// stop the loop-idiom pass from turning the loop back into a `memcpy` call.
+        /// Stop the loop-idiom pass from turning the loop back into a `memcpy` call.
         size_t i = 0;
         for (; i + 32 <= width; i += 32)
         {
@@ -469,10 +480,9 @@ void scatterFixedRowsOfAnyWidth(size_t width, const Id * ids, const char * data,
     }
 }
 
-/// Copies row i of `data` to the cursor of piece `ids[i]`, writing exactly `width` bytes per row.
+/// Copies row `i` of `data` to the cursor of piece `ids[i]`, writing exactly `width` bytes per row. Not inlined into
+/// `scatterRows`, where the x86-64 loops of widths 3, 5, 6 and 7 with `UInt64` ids get longer.
 template <typename Id>
-/// Not inlined into `scatterRows`: there, the loops of the widths 3, 5, 6 and 7 with `UInt64` ids take half an
-/// instruction more per row on x86-64.
 NO_INLINE void scatterFixedRows(size_t width, const Id * ids, const char * data, size_t n, char ** cursors)
 {
     switch (width)
@@ -487,9 +497,62 @@ NO_INLINE void scatterFixedRows(size_t width, const Id * ids, const char * data,
     }
 }
 
-/// Copies the chars of each row to its piece and appends its offset, rebased on the piece. Reads and writes up to 15
-/// bytes past a row. The source and the chars of every piece are padded, and the next row of a piece overwrites the
-/// bytes written past the previous one.
+bool combiningSupportsWidth(size_t width)
+{
+    return width == 1 || width == 2 || width == 4 || width == 8 || width == 16;
+}
+
+using Line = char __attribute__((vector_size(LINE_BYTES)));
+
+template <size_t width, typename Id>
+void scatterFixedRowsCombinedOfWidth(const Id * ids, const char * data, size_t n, char * staging, char ** cursors, UInt32 * fill)
+{
+    for (size_t i = 0; i < n; ++i)
+    {
+        const size_t piece = ids[i];
+        char * line = staging + piece * LINE_BYTES;
+        UInt32 filled = fill[piece];
+        __builtin_memcpy_inline(line + filled, data + i * width, width);
+        filled += width;
+        if (filled == LINE_BYTES)
+        {
+            char * cursor = cursors[piece];
+            const UInt32 misalignment = static_cast<UInt32>(reinterpret_cast<uintptr_t>(cursor) & (LINE_BYTES - 1));
+            if (misalignment) /// The first line of a piece starts at its cursor, so it takes regular stores.
+            {
+                __builtin_memcpy(cursor, line + misalignment, LINE_BYTES - misalignment);
+                cursors[piece] = cursor + (LINE_BYTES - misalignment);
+            }
+            else
+            {
+                __builtin_nontemporal_store(*reinterpret_cast<const Line *>(line), reinterpret_cast<Line *>(cursor));
+                cursors[piece] = cursor + LINE_BYTES;
+            }
+            filled = 0;
+        }
+        fill[piece] = filled;
+    }
+}
+
+/// Precondition: `combiningSupportsWidth(width)`, and every cursor is a multiple of `width`.
+template <typename Id>
+NO_INLINE void scatterFixedRowsCombined(size_t width, const Id * ids, const char * data, size_t n, ScatterScratch & scratch)
+{
+    char * const staging = scratchLines(scratch);
+    char ** const cursors = scratch.cursors.data();
+    UInt32 * const fill = scratchFills(scratch);
+    switch (width)
+    {
+        case 1: scatterFixedRowsCombinedOfWidth<1>(ids, data, n, staging, cursors, fill); return;
+        case 2: scatterFixedRowsCombinedOfWidth<2>(ids, data, n, staging, cursors, fill); return;
+        case 4: scatterFixedRowsCombinedOfWidth<4>(ids, data, n, staging, cursors, fill); return;
+        case 8: scatterFixedRowsCombinedOfWidth<8>(ids, data, n, staging, cursors, fill); return;
+        case 16: scatterFixedRowsCombinedOfWidth<16>(ids, data, n, staging, cursors, fill); return;
+        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Write combining does not support rows of {} bytes", width);
+    }
+}
+
+/// `PaddedPODArray` absorbs the 15-byte read/write overflow, and the next row overwrites any trailing bytes.
 template <typename Id>
 void scatterStringRows(const Id * ids, const char * chars, const UInt64 * offsets, size_t n, StringCursor * cursors)
 {
@@ -508,7 +571,6 @@ void scatterStringRows(const Id * ids, const char * chars, const UInt64 * offset
     }
 }
 
-/// Appends the offsets of rows `[begin, end)` to a piece, rebased on its last offset.
 ALWAYS_INLINE void appendOffsets(const UInt64 * offsets, size_t begin, size_t end, UInt64 *& cursor, UInt64 & last_offset)
 {
     const UInt64 first = startOf(offsets, begin);
@@ -520,8 +582,6 @@ ALWAYS_INLINE void appendOffsets(const UInt64 * offsets, size_t begin, size_t en
     last_offset = base + (startOf(offsets, end) - first);
 }
 
-/// Copies rows `[begin, end)` of `width` bytes each to piece `piece`. Reads and writes up to 15 bytes past the range,
-/// as `scatterStringRows` does.
 ALWAYS_INLINE void copyFixedRange(const char * data, size_t width, char ** cursors, size_t begin, size_t end, size_t piece)
 {
     char * dst = cursors[piece];
@@ -530,8 +590,6 @@ ALWAYS_INLINE void copyFixedRange(const char * data, size_t width, char ** curso
     cursors[piece] = dst + bytes;
 }
 
-/// Copies strings `[begin, end)` to piece `piece`. Reads and writes up to 15 bytes past the chars, as
-/// `scatterStringRows` does.
 ALWAYS_INLINE void
 copyStringRange(const char * chars, const UInt64 * offsets, StringCursor * cursors, size_t begin, size_t end, size_t piece)
 {
@@ -549,7 +607,7 @@ void copyRange(Node & node, size_t begin, size_t end, size_t piece)
     switch (node.kind)
     {
         case Kind::Fixed:
-            copyFixedRange(node.data, node.width, node.cursors.data(), begin, end, piece);
+            copyFixedRange(node.data, node.width, node.scratch.cursors.data(), begin, end, piece);
             return;
         case Kind::String:
             copyStringRange(node.data, node.offsets, node.string_cursors.data(), begin, end, piece);
@@ -571,8 +629,6 @@ void copyRange(Node & node, size_t begin, size_t end, size_t piece)
     }
 }
 
-/// Appends the offset of each row to its piece, rebased on the piece, and copies the row's elements with
-/// `copy_elements(begin, end, piece)`.
 template <typename Id, typename CopyElements>
 void scatterArrayRowsWith(const Id * ids, const UInt64 * offsets, size_t n, ArrayCursor * cursors, CopyElements copy_elements)
 {
@@ -597,15 +653,14 @@ void scatterArrayRows(Node & node, const Id * ids, size_t n)
     ArrayCursor * cursors = node.array_cursors.data();
     switch (elements.kind)
     {
-        /// Fixed and `String` elements get a loop with the copy inlined, without a `copyRange` call per row.
+        /// `Fixed` and `String` elements get a loop with the copy inlined, without a `copyRange` call per row.
         case Kind::Fixed:
             scatterArrayRowsWith(
                 ids,
-        /// `Fixed` and `String` elements get a loop with the copy inlined, without a `copyRange` call per row.
                 node.offsets,
                 n,
                 cursors,
-                [data = elements.data, width = elements.width, element_cursors = elements.cursors.data()](
+                [data = elements.data, width = elements.width, element_cursors = elements.scratch.cursors.data()](
                     size_t begin, size_t end, size_t piece) { copyFixedRange(data, width, element_cursors, begin, end, piece); });
             return;
         case Kind::String:
@@ -631,14 +686,23 @@ void scatterArrayRows(Node & node, const Id * ids, size_t n)
     }
 }
 
-/// Scatters the rows of the source to the cursors of their pieces.
+void drainNode(Node & node)
+{
+    node.scratch.drain();
+    for (Node & child : node.children)
+        drainNode(child);
+}
+
 template <typename Id>
 void scatterRows(Node & node, const Id * ids, size_t n)
 {
     switch (node.kind)
     {
         case Kind::Fixed:
-            scatterFixedRows(node.width, ids, node.data, n, node.cursors.data());
+            if (node.scratch.mode() == StoreMode::Combined)
+                scatterFixedRowsCombined(node.width, ids, node.data, n, node.scratch);
+            else
+                scatterFixedRows(node.width, ids, node.data, n, node.scratch.cursors.data());
             return;
         case Kind::String:
             scatterStringRows(ids, node.data, node.offsets, n, node.string_cursors.data());
@@ -656,17 +720,18 @@ void scatterRows(Node & node, const Id * ids, size_t n)
     }
 }
 
-/// Scatters the sources with the typed kernels. Precondition: `hasKernel(*sources[0])`. Throws `LOGICAL_ERROR` when
-/// another source does not have the structure of the first one.
+/// Precondition: `hasKernel(*sources[0])`.
 template <typename Id>
 VectorWithMemoryTracking<MutableColumnPtr> scatterWithKernels(
-    std::span<const IColumn * const> sources, std::span<const std::span<const Id>> ids, std::span<const size_t> counts)
+    std::span<const IColumn * const> sources,
+    std::span<const std::span<const Id>> ids,
+    std::span<const size_t> counts,
+    bool allow_combining)
 {
     const IColumn & sample = *sources[0];
     const size_t num_pieces = counts.size();
-    Node root = buildNode(sample, num_pieces);
+    Node root = buildNode(sample, num_pieces, std::accumulate(counts.begin(), counts.end(), size_t{0}), allow_combining);
 
-    /// The pieces are clones of source 0, so another class, width, tuple size or `Decimal` scale would misread rows.
     for (size_t b = 1; b < sources.size(); ++b)
         if (!sources[b]->structureEquals(sample))
             throw Exception(
@@ -697,10 +762,10 @@ VectorWithMemoryTracking<MutableColumnPtr> scatterWithKernels(
         bindSource(root, *sources[b]);
         scatterRows(root, ids[b].data(), ids[b].size());
     }
+    drainNode(root);
     return pieces;
 }
 
-/// True if every source is a `Const` and all their values serialize to the same bytes, so `+0.0` and `-0.0` differ.
 bool allConstWithSameValue(std::span<const IColumn * const> sources)
 {
     if (!std::ranges::all_of(sources, [](const IColumn * source) { return source->isConst(); }))
@@ -724,8 +789,6 @@ bool allConstWithSameValue(std::span<const IColumn * const> sources)
         });
 }
 
-/// Throws `LOGICAL_ERROR` when the sources differ in `TypeIndex`. `Const`, `Sparse` and `Replicated` report the type of
-/// the column they hold, so a wrapped source matches a full source of that type.
 void checkSameDataType(std::span<const IColumn * const> sources)
 {
     for (size_t b = 1; b < sources.size(); ++b)
@@ -740,12 +803,17 @@ void checkSameDataType(std::span<const IColumn * const> sources)
 
 template <typename Id>
 VectorWithMemoryTracking<MutableColumnPtr> scatterSeveral(
-    std::span<const IColumn * const> sources, std::span<const std::span<const Id>> ids, std::span<const size_t> counts);
+    std::span<const IColumn * const> sources,
+    std::span<const std::span<const Id>> ids,
+    std::span<const size_t> counts,
+    bool allow_combining);
 
-/// Several sources of a `Tuple`, one element at a time.
 template <typename Id>
 VectorWithMemoryTracking<MutableColumnPtr> scatterTupleElements(
-    std::span<const IColumn * const> sources, std::span<const std::span<const Id>> ids, std::span<const size_t> counts)
+    std::span<const IColumn * const> sources,
+    std::span<const std::span<const Id>> ids,
+    std::span<const size_t> counts,
+    bool allow_combining)
 {
     const size_t num_elements = assert_cast<const ColumnTuple &>(*sources[0]).tupleSize();
     for (size_t b = 1; b < sources.size(); ++b)
@@ -771,7 +839,8 @@ VectorWithMemoryTracking<MutableColumnPtr> scatterTupleElements(
     {
         for (size_t b = 0; b < sources.size(); ++b)
             element_sources[b] = &assert_cast<const ColumnTuple &>(*sources[b]).getColumn(element);
-        element_pieces[element] = scatterSeveral(element_sources, ids, counts);
+        checkSameDataType(element_sources);
+        element_pieces[element] = scatterSeveral(element_sources, ids, counts, allow_combining);
     }
 
     for (size_t piece = 0; piece < counts.size(); ++piece)
@@ -784,22 +853,23 @@ VectorWithMemoryTracking<MutableColumnPtr> scatterTupleElements(
     return pieces;
 }
 
-/// Several sources of a `Map`, through their nested `Array` columns, as `ColumnMap::scatter` does with one.
 template <typename Id>
 VectorWithMemoryTracking<MutableColumnPtr> scatterMapNested(
-    std::span<const IColumn * const> sources, std::span<const std::span<const Id>> ids, std::span<const size_t> counts)
+    std::span<const IColumn * const> sources,
+    std::span<const std::span<const Id>> ids,
+    std::span<const size_t> counts,
+    bool allow_combining)
 {
-    ColumnRawPtrs nested(sources.size());
+    VectorWithMemoryTracking<const IColumn *> nested(sources.size());
     for (size_t b = 0; b < sources.size(); ++b)
         nested[b] = &assert_cast<const ColumnMap &>(*sources[b]).getNestedColumn();
-    auto pieces = scatterSeveral(nested, ids, counts);
+    auto pieces = scatterSeveral(nested, ids, counts, allow_combining);
     const auto & statistics = assert_cast<const ColumnMap &>(*sources[0]).getStatistics();
     for (auto & piece : pieces)
         piece = ColumnMap::create(std::move(piece), statistics);
     return pieces;
 }
 
-/// Each source's own `scatter`, joined with `insertRangeFrom`.
 template <typename Id>
 VectorWithMemoryTracking<MutableColumnPtr> scatterEachSource(
     std::span<const IColumn * const> sources, std::span<const std::span<const Id>> ids, std::span<const size_t> counts)
@@ -827,17 +897,19 @@ VectorWithMemoryTracking<MutableColumnPtr> scatterEachSource(
 /// Several sources with no wrappers.
 template <typename Id>
 VectorWithMemoryTracking<MutableColumnPtr> scatterSeveral(
-    std::span<const IColumn * const> sources, std::span<const std::span<const Id>> ids, std::span<const size_t> counts)
+    std::span<const IColumn * const> sources,
+    std::span<const std::span<const Id>> ids,
+    std::span<const size_t> counts,
+    bool allow_combining)
 {
-    checkSameDataType(sources);
     const IColumn & sample = *sources[0];
 
     if (kernelKind(sample) == Kind::Tuple)
-        return scatterTupleElements(sources, ids, counts);
+        return scatterTupleElements(sources, ids, counts, allow_combining);
     if (typeid_cast<const ColumnMap *>(&sample))
-        return scatterMapNested(sources, ids, counts);
+        return scatterMapNested(sources, ids, counts, allow_combining);
     if (accepts(sample, false))
-        return scatterWithKernels(sources, ids, counts);
+        return scatterWithKernels(sources, ids, counts, allow_combining);
 
     return scatterEachSource(sources, ids, counts);
 }
@@ -852,13 +924,11 @@ void histogramImpl(const Id * ids, size_t n, Counter * hist, Counter * lanes, si
         return;
     }
 
-    /// Four consecutive rows increment counters in four different lanes. This breaks the load-increment-store
-    /// dependency chain between rows with the same id.
+    /// Four consecutive rows go to four lanes, so nearby rows with the same id do not wait on each other's increment.
     size_t i = 0;
     for (; i + 4 <= n; i += 4)
     {
         ++lanes[0 * fanout + ids[i + 0]];
-    /// Four consecutive rows go to four lanes, so nearby rows with the same id do not wait on each other's increment.
         ++lanes[1 * fanout + ids[i + 1]];
         ++lanes[2 * fanout + ids[i + 2]];
         ++lanes[3 * fanout + ids[i + 3]];
@@ -887,12 +957,15 @@ VectorWithMemoryTracking<MutableColumnPtr> scatter(
 {
     const std::array<const IColumn *, 1> sources{&column};
     const std::array<std::span<const Id>, 1> ids{std::span<const Id>(selector.data(), selector.size())};
-    return scatterWithKernels<Id>(sources, ids, counts);
+    return scatterWithKernels<Id>(sources, ids, counts, false);
 }
 
 template <typename Id>
 VectorWithMemoryTracking<MutableColumnPtr> scatter(
-    std::span<const IColumn * const> sources, std::span<const std::span<const Id>> ids, std::span<const size_t> counts)
+    std::span<const IColumn * const> sources,
+    std::span<const std::span<const Id>> ids,
+    std::span<const size_t> counts,
+    bool allow_combining)
 {
     checkPieceCount<Id>(counts.size());
     if (sources.empty())
@@ -922,7 +995,7 @@ VectorWithMemoryTracking<MutableColumnPtr> scatter(
     if (sources.size() == 1)
     {
         if (hasKernel(*sources[0]))
-            return scatterWithKernels(sources, ids, counts);
+            return scatterWithKernels(sources, ids, counts, allow_combining);
         const PaddedPODArray<Id> selector(ids[0].data(), ids[0].data() + ids[0].size());
         return sources[0]->scatterWithCounts(selector, counts);
     }
@@ -945,7 +1018,7 @@ VectorWithMemoryTracking<MutableColumnPtr> scatter(
         holders.push_back(source->convertToFullIfWrapped());
         normalized.push_back(holders.back().get());
     }
-    return scatterSeveral<Id>(normalized, ids, counts);
+    return scatterSeveral<Id>(normalized, ids, counts, allow_combining);
 }
 
 template <typename Id>
@@ -986,15 +1059,90 @@ template VectorWithMemoryTracking<MutableColumnPtr>
 template VectorWithMemoryTracking<MutableColumnPtr>
     scatter<UInt64>(const IColumn &, const PaddedPODArray<UInt64> &, std::span<const size_t>);
 template VectorWithMemoryTracking<MutableColumnPtr>
-    scatter<UInt16>(std::span<const IColumn * const>, std::span<const std::span<const UInt16>>, std::span<const size_t>);
+    scatter<UInt16>(std::span<const IColumn * const>, std::span<const std::span<const UInt16>>, std::span<const size_t>, bool);
 template VectorWithMemoryTracking<MutableColumnPtr>
-    scatter<UInt64>(std::span<const IColumn * const>, std::span<const std::span<const UInt64>>, std::span<const size_t>);
+    scatter<UInt64>(std::span<const IColumn * const>, std::span<const std::span<const UInt64>>, std::span<const size_t>, bool);
 template VectorWithMemoryTracking<size_t> countRowsPerPiece<UInt16>(std::span<const std::span<const UInt16>>, size_t);
 template VectorWithMemoryTracking<size_t> countRowsPerPiece<UInt64>(std::span<const std::span<const UInt64>>, size_t);
 
+size_t scatterBatchRowsTarget(size_t fanout)
+{
+    return std::max(SCATTER_BATCH_MIN_ROWS, fanout * SCATTER_BATCH_LINES_PER_PIECE * (LINE_BYTES / sizeof(UInt64)));
+}
+
+StoreMode chooseStoreMode(size_t width, size_t pieces, size_t rows, bool allow_combining)
+{
+    if (!allow_combining || !COMBINING_ENABLED || !combiningSupportsWidth(width)
+        || pieces < COMBINING_MIN_PIECES || pieces > COMBINING_MAX_PIECES)
+        return StoreMode::Direct;
+    return rows >= pieces * COMBINING_MIN_LINES_PER_PIECE * (LINE_BYTES / width) ? StoreMode::Combined : StoreMode::Direct;
+}
+
+void ScatterScratch::init(size_t fanout, StoreMode mode_)
+{
+    size_t spare_bytes = 0;
+    if (mode_ == StoreMode::Combined)
+        spare_bytes = fanout * sizeof(UInt32) + LINE_BYTES - 1 + fanout * LINE_BYTES;
+    const size_t elements = fanout + (spare_bytes + sizeof(char *) - 1) / sizeof(char *);
+    if (cursors.capacity() != elements)
+    {
+        PaddedPODArray<char *> exact;
+        exact.reserve_exact(elements);
+        cursors.swap(exact);
+    }
+    cursors.clear();
+    cursors.resize_fill(fanout, nullptr);
+    if (mode_ == StoreMode::Combined)
+        std::fill_n(scratchFills(*this), fanout, 0);
+}
+
+void ScatterScratch::seed(size_t piece, char * cursor)
+{
+    if (mode() == StoreMode::Combined)
+    {
+        chassert(cursors[piece] == nullptr);
+        scratchFills(*this)[piece] = static_cast<UInt32>(reinterpret_cast<uintptr_t>(cursor) & (LINE_BYTES - 1));
+    }
+    cursors[piece] = cursor;
+}
+
+void ScatterScratch::drain()
+{
+    if (mode() == StoreMode::Combined)
+    {
+        UInt32 * const fill = scratchFills(*this);
+        char * const staging = scratchLines(*this);
+        for (size_t piece = 0; piece < cursors.size(); ++piece)
+        {
+            const UInt32 filled = fill[piece];
+            if (!filled)
+                continue;
+            char * cursor = cursors[piece];
+            const UInt32 start = static_cast<UInt32>(reinterpret_cast<uintptr_t>(cursor) & (LINE_BYTES - 1));
+            if (filled > start)
+                memcpy(cursor, staging + piece * LINE_BYTES + start, filled - start);
+            fill[piece] = 0;
+        }
+        /// Non-temporal stores are weakly ordered.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+    }
+    std::fill(cursors.begin(), cursors.end(), nullptr);
+}
+
 void scatterPidChunk(size_t width, const UInt16 * pids, const char * data, size_t n, ScatterScratch & scratch)
 {
-    scatterFixedRows(width, pids, data, n, scratch.cursors.data());
+    if (scratch.mode() == StoreMode::Direct)
+    {
+        scatterFixedRows(width, pids, data, n, scratch.cursors.data());
+        return;
+    }
+
+    if (!combiningSupportsWidth(width))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Write combining does not support rows of {} bytes", width);
+    for (const char * cursor : scratch.cursors)
+        if ((reinterpret_cast<uintptr_t>(cursor) & (width - 1)) != 0)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A piece cursor is not a multiple of the row width {}", width);
+    scatterFixedRowsCombined(width, pids, data, n, scratch);
 }
 
 void histogramPidChunk(const UInt16 * pids, size_t n, UInt64 * hist, UInt64 * lanes, size_t fanout)
