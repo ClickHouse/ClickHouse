@@ -748,7 +748,6 @@ private:
     struct BlockState
     {
         alignas(ALP_BUFFER_ALIGNMENT) Int64 encoded[ALP_BLOCK_MAX_FLOAT_COUNT];
-        alignas(ALP_BUFFER_ALIGNMENT) UInt64 bitpacked[ALP_BLOCK_MAX_FLOAT_COUNT];
     };
 
     BlockState block;
@@ -813,10 +812,9 @@ private:
                 static_cast<UInt32>(bits),
                 static_cast<UInt32>(exception_count));
 
-        // Read bit-packed values into temporary buffer and decode
-        memcpy(block.bitpacked, source, bitpacked_size);
+        // Unpack the bit-packed values straight from the stream
+        bitUnpackEncodedFloats(source, bits, frame_of_reference);
         source += bitpacked_size;
-        bitUnpackEncodedFloats(bits, frame_of_reference);
 
         // Write decoded values to output buffer
         char * dest_start = dest;
@@ -845,9 +843,9 @@ private:
         }
     }
 
-    void bitUnpackEncodedFloats(const UInt8 bits, const Int64 frame_of_reference)
+    void bitUnpackEncodedFloats(const char * source, const UInt8 bits, const Int64 frame_of_reference)
     {
-        const UInt64 * __restrict in = block.bitpacked;
+        const UInt64 * __restrict in = reinterpret_cast<const UInt64 *>(source);
         UInt64 * __restrict out = reinterpret_cast<UInt64 *>(block.encoded);
 
         Compression::FFOR::bitUnpack<ALP_BLOCK_MAX_FLOAT_COUNT>(in, out, bits, frame_of_reference);
@@ -1160,10 +1158,7 @@ private:
     struct BlockState
     {
         alignas(ALP_BUFFER_ALIGNMENT) UInt16 encoded_left[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        alignas(ALP_BUFFER_ALIGNMENT) UInt16 bitpacked_left[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-
         alignas(ALP_BUFFER_ALIGNMENT) Unsigned encoded_right[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        alignas(ALP_BUFFER_ALIGNMENT) Unsigned bitpacked_right[ALP_BLOCK_MAX_FLOAT_COUNT]{};
     };
 
     DictParams dict_params;
@@ -1260,15 +1255,13 @@ private:
                 static_cast<UInt32>(dict_size),
                 static_cast<UInt32>(exception_count));
 
-        // Read left part bit-packed indices into temporary buffer and decode
-        memcpy(block.bitpacked_left, source, bitpacked_left_bytes);
+        // Unpack left part indices straight from the stream
+        Compression::FFOR::bitUnpack(reinterpret_cast<const UInt16 *>(source), block.encoded_left, dict_bits, 0);
         source += bitpacked_left_bytes;
-        Compression::FFOR::bitUnpack(block.bitpacked_left, block.encoded_left, dict_bits, 0);
 
-        // Read right part bit-packed values into temporary buffer and decode
-        memcpy(block.bitpacked_right, source, bitpacked_right_bytes);
+        // Unpack right part values straight from the stream
+        Compression::FFOR::bitUnpack(reinterpret_cast<const Unsigned *>(source), block.encoded_right, right_bits, 0);
         source += bitpacked_right_bytes;
-        Compression::FFOR::bitUnpack(block.bitpacked_right, block.encoded_right, right_bits, 0);
 
         // Write decoded values to output buffer
         char * dest_start = dest;

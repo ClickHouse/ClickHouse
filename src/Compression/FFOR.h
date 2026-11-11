@@ -15,9 +15,11 @@
  * Important:
  *   * Original FastLanes implementation processes 1024 values only. Avoid using values other than 1024 at all costs as code likely won't auto-vectorise!
  *   * Input and output arrays must be aligned to 64-byte boundary for optimal access performance.
+ *     The bit-packed input of bitUnpack may have any alignment as it points into a compressed stream.
  *   * This implementation is generic to number of values, but changing this affects compatibility with FastLanes reference implementation.
 */
 
+#include <base/unaligned.h>
 #include <Common/Exception.h>
 
 namespace DB
@@ -197,7 +199,7 @@ ALWAYS_INLINE void bitUnpackStep(const T * __restrict in, T * __restrict out, co
     if constexpr (bits == 0) // Zero bits: all values equal to base
         out[index + out_offset] = base;
     else if constexpr (bits == width) // Full-width: direct copy
-        out[index + out_offset] = in[index + out_offset] + base;
+        out[index + out_offset] = unalignedLoad<T>(in + index + out_offset) + base;
     else
     {
         constexpr UInt8 shift = (step * bits) % width;
@@ -215,7 +217,7 @@ ALWAYS_INLINE void bitUnpackStep(const T * __restrict in, T * __restrict out, co
             if constexpr (is_in_value_available)
             {
                 // Get next input word
-                pack = in[index + in_offset];
+                pack = unalignedLoad<T>(in + index + in_offset);
                 v |= (pack & mask2) << bits_to_full_width;
             }
         }
@@ -224,7 +226,7 @@ ALWAYS_INLINE void bitUnpackStep(const T * __restrict in, T * __restrict out, co
             if constexpr (shift == 0)
             {
                 if constexpr (is_in_value_available)
-                    pack = in[index + in_offset];
+                    pack = unalignedLoad<T>(in + index + in_offset);
                 else
                     pack = 0;
             }
