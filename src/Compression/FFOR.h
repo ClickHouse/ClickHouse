@@ -77,19 +77,19 @@ ALWAYS_INLINE void bitPackStep(const T * __restrict in, T * __restrict out, cons
         constexpr UInt8 shift = (step * bits) % width;
         constexpr T mask = (T{1} << bits) - 1;
 
-        if constexpr (step > 0 && shift < bits) // Word boundary crossed
+        if constexpr (step > 0 && shift < bits) /// Word boundary crossed
         {
-            // Flush accumulator to output
+            /// Flush accumulator to output
             constexpr UInt16 out_offset = iterations * (((step - 1) * bits) / width);
             out[out_offset + index] = agg;
 
-            if constexpr (step >= width) // End of iteration chunk
+            if constexpr (step >= width) /// End of iteration chunk
                 return;
 
-            // Start new accumulator with spill-over bits from previous input value
+            /// Start new accumulator with spill-over bits from previous input value
             if constexpr (shift > 0)
             {
-                // Carry high bits from previous value
+                /// Carry high bits from previous value
                 constexpr UInt16 in_prev_offset = iterations * (step - 1);
                 constexpr UInt8 prev_shift = bits - shift;
                 T v = in[in_prev_offset + index] - base;
@@ -98,14 +98,14 @@ ALWAYS_INLINE void bitPackStep(const T * __restrict in, T * __restrict out, cons
                 agg = v;
             }
             else
-                agg = 0; // Aligned, no spill-over
+                agg = 0; /// Aligned, no spill-over
         }
         else if constexpr (step == 0)
             agg = 0;
 
         if constexpr (step < width)
         {
-            // Take current value bits and add to accumulator
+            /// Take current value bits and add to accumulator
             constexpr UInt16 in_offset = iterations * step;
             T v = in[in_offset + index] - base;
             v &= mask;
@@ -115,7 +115,7 @@ ALWAYS_INLINE void bitPackStep(const T * __restrict in, T * __restrict out, cons
     }
     else if constexpr (bits == width && step < width)
     {
-        // Direct copy for full-width values
+        /// Direct copy for full-width values
         constexpr UInt16 offset = iterations * step;
         out[offset + index] = in[offset + index] - base;
     }
@@ -150,7 +150,7 @@ void bitPack(const T * __restrict in, T * __restrict out, const T base)
 
     for (UInt16 i = 0; i < iterations; ++i)
     {
-        [&]<UInt8... step>(std::integer_sequence<UInt8, step ...>) ALWAYS_INLINE
+        [&]<UInt8... step>(std::integer_sequence<UInt8, step...>) ALWAYS_INLINE
         {
             T state = 0;
             ((bitPackStep<T, bits, step, values>(in, out, base, i, state)), ...);
@@ -168,14 +168,9 @@ consteval auto makeBitPackDispatchTable()
     constexpr UInt8 size = get_width<T>() + 1;
     return [&]<UInt8... bits>(std::integer_sequence<UInt8, bits...>)
     {
-        using fn = void(*)(const T * __restrict, T * __restrict, T);
-        return std::array<fn, size>
-        {
-            +[](const T * __restrict in, T * __restrict out, const T base)
-            {
-                bitPack<T, bits, values>(in, out, base);
-            }...
-        };
+        using fn = void (*)(const T * __restrict, T * __restrict, T);
+        return std::array<fn, size>{+[](const T * __restrict in, T * __restrict out, const T base)
+                                    { bitPack<T, bits, values>(in, out, base); }...};
     }(std::make_integer_sequence<UInt8, size>{});
 }
 
@@ -196,9 +191,9 @@ ALWAYS_INLINE void bitUnpackStep(const T * __restrict in, T * __restrict out, co
     constexpr UInt16 iterations = get_iterations<T, values>();
     constexpr UInt16 out_offset = iterations * step;
 
-    if constexpr (bits == 0) // Zero bits: all values equal to base
+    if constexpr (bits == 0) /// Zero bits: all values equal to base
         out[index + out_offset] = base;
-    else if constexpr (bits == width) // Full-width: direct copy
+    else if constexpr (bits == width) /// Full-width: direct copy
         out[index + out_offset] = unalignedLoad<T>(in + index + out_offset) + base;
     else
     {
@@ -208,20 +203,20 @@ ALWAYS_INLINE void bitUnpackStep(const T * __restrict in, T * __restrict out, co
         constexpr bool is_in_value_available = step < width - 1;
 
         T v;
-        if constexpr (bits_to_full_width < bits) // Value spans word boundary
+        if constexpr (bits_to_full_width < bits) /// Value spans word boundary
         {
-            constexpr T mask1 = (T{1} << bits_to_full_width) - T{1}; // Mask for lower part of value from current word
-            constexpr T mask2 = (T{1} << (bits - bits_to_full_width)) - T{1}; // Mask for upper part of value from next word
+            constexpr T mask1 = (T{1} << bits_to_full_width) - T{1}; /// Mask for lower part of value from current word
+            constexpr T mask2 = (T{1} << (bits - bits_to_full_width)) - T{1}; /// Mask for upper part of value from next word
 
             v = (pack >> shift) & mask1;
             if constexpr (is_in_value_available)
             {
-                // Get next input word
+                /// Get next input word
                 pack = unalignedLoad<T>(in + index + in_offset);
                 v |= (pack & mask2) << bits_to_full_width;
             }
         }
-        else // Value fits within current word
+        else /// Value fits within current word
         {
             if constexpr (shift == 0)
             {
@@ -265,7 +260,7 @@ void bitUnpack(const T * __restrict in, T * __restrict out, const T base)
 
     for (UInt16 i = 0; i < iterations; ++i)
     {
-        [&]<UInt8... step>(std::integer_sequence<UInt8, step ...>) ALWAYS_INLINE
+        [&]<UInt8... step>(std::integer_sequence<UInt8, step...>) ALWAYS_INLINE
         {
             T pack = 0;
             ((bitUnpackStep<T, bits, step, values>(in, out, base, i, pack)), ...);
@@ -283,14 +278,9 @@ consteval auto makeBitUnpackDispatchTable()
     constexpr UInt8 size = get_width<T>() + 1;
     return [&]<UInt8... bits>(std::integer_sequence<UInt8, bits...>)
     {
-        using fn = void(*)(const T * __restrict, T * __restrict, T);
-        return std::array<fn, size>
-        {
-            +[](const T * __restrict in, T * __restrict out, const T base)
-            {
-                bitUnpack<T, bits, values>(in, out, base);
-            }...
-        };
+        using fn = void (*)(const T * __restrict, T * __restrict, T);
+        return std::array<fn, size>{+[](const T * __restrict in, T * __restrict out, const T base)
+                                    { bitUnpack<T, bits, values>(in, out, base); }...};
     }(std::make_integer_sequence<UInt8, size>{});
 }
 }
@@ -390,7 +380,7 @@ ALWAYS_INLINE UInt16 calculateBitpackedBytes(const UInt8 bits)
     return bits * values / 8;
 }
 
-// Explicit instantiations to reduce compilation times and binary size
+/// Explicit instantiations to reduce compilation times and binary size
 
 extern template void bitPack<DEFAULT_VALUES>(const UInt16 * __restrict, UInt16 * __restrict, UInt8, UInt16);
 extern template void bitPack<DEFAULT_VALUES>(const UInt32 * __restrict, UInt32 * __restrict, UInt8, UInt32);
