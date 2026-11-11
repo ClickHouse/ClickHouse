@@ -6,6 +6,8 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
+#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkSharedSubqueriesAreMaterialized.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
@@ -35,6 +37,29 @@ namespace
                         toString(result.start_time, context.result_timestamp_scale),
                         toString(result.end_time, context.result_timestamp_scale),
                         toString(result.step, context.result_timestamp_scale));
+    }
+
+    /// Whether the result of a vector has the column `histograms` (see getResultColumns): over a table storing native histograms.
+    bool resultHasHistogramsColumn(const ConverterContext & context)
+    {
+        return context.time_series_version >= TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS;
+    }
+
+    /// The type of the column `histograms` of the result.
+    DataTypePtr getResultHistogramsType(const ConverterContext & context)
+    {
+        return TimeSeriesHistogramsColumns::makeHistogramsArrayType(context.result_timestamp_type);
+    }
+
+    /// materialize([]::<histograms type>) AS histograms: the functions evaluate the float samples only, so the column is empty until a
+    /// function evaluating the histogram samples produces the result.
+    ASTPtr makeEmptyHistogramsColumn(const ConverterContext & context)
+    {
+        ASTPtr histograms = makeASTFunction(
+            "materialize",
+            makeASTFunction("CAST", make_intrusive<ASTLiteral>(Array{}), make_intrusive<ASTLiteral>(getResultHistogramsType(context)->getName())));
+        histograms->setAlias(ColumnNames::Histograms);
+        return histograms;
     }
 
     /// Finalizes a SQL query returning a scalar as two columns "time", "value".
@@ -172,7 +197,7 @@ namespace
         {
             case StoreMethod::EMPTY:
             {
-                /// SELECT * FROM null('tags Array(Tuple(String, String)), timestamp result_timestamp_type, value Float64')
+                /// SELECT * FROM null('tags Array(Tuple(String, String)), timestamp result_timestamp_type, value Float64[, histograms <type>]')
                 SelectQueryBuilder builder;
                 builder.select_list.push_back(make_intrusive<ASTAsterisk>());
 
@@ -180,6 +205,8 @@ namespace
                     ColumnNames::Tags,
                     ColumnNames::Timestamp, context.result_timestamp_type->getName(),
                     ColumnNames::Value);
+                if (resultHasHistogramsColumn(context))
+                    structure += fmt::format(", {} {}", ColumnNames::Histograms, getResultHistogramsType(context)->getName());
 
                 builder.from_table_function = makeASTFunction("null", make_intrusive<ASTLiteral>(std::move(structure)));
 
@@ -283,6 +310,8 @@ namespace
         builder.select_list.push_back(std::move(tags));
         builder.select_list.push_back(std::move(timestamp));
         builder.select_list.push_back(std::move(value));
+        if (resultHasHistogramsColumn(context))
+            builder.select_list.push_back(makeEmptyHistogramsColumn(context));
 
         builder.where = std::move(where);
 
@@ -322,13 +351,15 @@ namespace
         {
             case StoreMethod::EMPTY:
             {
-                /// SELECT * FROM null('tags Array(Tuple(String, String)), samples Array(Tuple(result_timestamp_type, Float64))')
+                /// SELECT * FROM null('tags Array(Tuple(String, String)), samples Array(Tuple(result_timestamp_type, Float64))[, histograms <type>]')
                 SelectQueryBuilder builder;
                 builder.select_list.push_back(make_intrusive<ASTAsterisk>());
 
                 String structure = fmt::format("{} Array(Tuple(String, String)), {} Array(Tuple({}, Float64))",
                     ColumnNames::Tags,
                     samples_outer_column_name, context.result_timestamp_type->getName());
+                if (resultHasHistogramsColumn(context))
+                    structure += fmt::format(", {} {}", ColumnNames::Histograms, getResultHistogramsType(context)->getName());
 
                 builder.from_table_function = makeASTFunction("null", make_intrusive<ASTLiteral>(std::move(structure)));
 
@@ -513,6 +544,8 @@ namespace
         SelectQueryBuilder builder;
         builder.select_list.push_back(std::move(tags));
         builder.select_list.push_back(std::move(time_series));
+        if (resultHasHistogramsColumn(context))
+            builder.select_list.push_back(makeEmptyHistogramsColumn(context));
 
         builder.where = std::move(where);
         builder.group_by = std::move(group_by);

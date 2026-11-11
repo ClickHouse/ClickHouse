@@ -105,8 +105,10 @@ def check_queries_in_prometheus_reader(eps=0):
 # Executes the test queries in ClickHouse and test the results.
 def check_queries_in_clickhouse(eps=0):
     for query, _, chresult in test_queries:
+        # The data has no native histograms, so the `histograms` column is always empty; `EXCEPT` without `STRICT` also accepts
+        # the result over a table of version 9, which has no such column.
         assert tsv_close_to(
-            node.query(f"SELECT * FROM prometheusQuery(prometheus, '{query}', {timestamp})"),
+            node.query(f"SELECT * EXCEPT (histograms) FROM prometheusQuery(prometheus, '{query}', {timestamp})"),
             chresult,
             eps=eps,
         )

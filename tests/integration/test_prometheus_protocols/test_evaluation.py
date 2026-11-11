@@ -97,8 +97,10 @@ def execute_query_in_clickhouse_http_api(query, timestamp, expect_error=False):
 # Executes a prometheus query in ClickHouse via SQL query
 def execute_query_in_clickhouse_sql(query, timestamp, expect_error=False):
     quoted_query = "'" + query.replace("'", "''") + "'"
+    # The data of these tests has no native histograms, so the `histograms` column of a vector or a matrix is always empty;
+    # `EXCEPT` without `STRICT` also accepts the results without that column (scalars and strings).
     sql_query = (
-        f"SELECT * FROM prometheusQuery(prometheus, {quoted_query}, {timestamp})"
+        f"SELECT * EXCEPT (histograms) FROM prometheusQuery(prometheus, {quoted_query}, {timestamp})"
     )
     if expect_error:
         return node.query_and_get_error(sql_query)
@@ -150,7 +152,7 @@ def execute_range_query_in_clickhouse_http_api(query, start_time, end_time, step
 # Executes a range query in ClickHouse via SQL query
 def execute_range_query_in_clickhouse_sql(query, start_time, end_time, step):
     return node.query(
-        f"SELECT * FROM prometheusQueryRange(prometheus, '{query}', {start_time}, {end_time}, {step})"
+        f"SELECT * EXCEPT (histograms) FROM prometheusQueryRange(prometheus, '{query}', {start_time}, {end_time}, {step})"
     )
 
 
@@ -2542,35 +2544,35 @@ def test_date_time_functions_zero_arg_with_float32_scalar():
     try:
         assert tsv_close_to(
             node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute()', 1770582700)"
+                "SELECT * EXCEPT (histograms) FROM prometheusQuery(prometheus_f32, 'minute()', 1770582700)"
             ),
             [["[]", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
             node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute(vector(time()))', 1770582700)"
+                "SELECT * EXCEPT (histograms) FROM prometheusQuery(prometheus_f32, 'minute(vector(time()))', 1770582700)"
             ),
             [["[]", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
             node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute(vector(scalar(vector(time()))))', 1770582700)"
+                "SELECT * EXCEPT (histograms) FROM prometheusQuery(prometheus_f32, 'minute(vector(scalar(vector(time()))))', 1770582700)"
             ),
             [["[]", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
             node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute(vector(+time()))', 1770582700)"
+                "SELECT * EXCEPT (histograms) FROM prometheusQuery(prometheus_f32, 'minute(vector(+time()))', 1770582700)"
             ),
             [["[]", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
             node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute()', 1770582580, 1770582700, 60)"
+                "SELECT * EXCEPT (histograms) FROM prometheusQueryRange(prometheus_f32, 'minute()', 1770582580, 1770582700, 60)"
             ),
             [
                 [
@@ -2582,7 +2584,7 @@ def test_date_time_functions_zero_arg_with_float32_scalar():
 
         assert tsv_close_to(
             node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute(vector(time()))', 1770582580, 1770582700, 60)"
+                "SELECT * EXCEPT (histograms) FROM prometheusQueryRange(prometheus_f32, 'minute(vector(time()))', 1770582580, 1770582700, 60)"
             ),
             [
                 [
@@ -2594,7 +2596,7 @@ def test_date_time_functions_zero_arg_with_float32_scalar():
 
         assert tsv_close_to(
             node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute(vector(scalar(vector(time()))))', 1770582580, 1770582700, 60)"
+                "SELECT * EXCEPT (histograms) FROM prometheusQueryRange(prometheus_f32, 'minute(vector(scalar(vector(time()))))', 1770582580, 1770582700, 60)"
             ),
             [
                 [
@@ -2606,7 +2608,7 @@ def test_date_time_functions_zero_arg_with_float32_scalar():
 
         assert tsv_close_to(
             node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute(vector(+time()))', 1770582580, 1770582700, 60)"
+                "SELECT * EXCEPT (histograms) FROM prometheusQueryRange(prometheus_f32, 'minute(vector(+time()))', 1770582580, 1770582700, 60)"
             ),
             [
                 [
@@ -2640,7 +2642,7 @@ def test_range_functions_with_varying_scalar_on_float32_table():
         # t=110 plus 110 seconds of growth (20 + 110) and the fitted value at t=120 plus 120 seconds (30 + 120).
         assert tsv_close_to(
             node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32_range, 'predict_linear(m[30], time())', 110, 120, 10)"
+                "SELECT * EXCEPT (histograms) FROM prometheusQueryRange(prometheus_f32_range, 'predict_linear(m[30], time())', 110, 120, 10)"
             ),
             [
                 [
@@ -2654,7 +2656,7 @@ def test_range_functions_with_varying_scalar_on_float32_table():
         # smallest value in the first window (10) and the greatest value in the second one (30).
         assert tsv_close_to(
             node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32_range, 'quantile_over_time(scalar(q), m[30])', 110, 120, 10)"
+                "SELECT * EXCEPT (histograms) FROM prometheusQueryRange(prometheus_f32_range, 'quantile_over_time(scalar(q), m[30])', 110, 120, 10)"
             ),
             [
                 [

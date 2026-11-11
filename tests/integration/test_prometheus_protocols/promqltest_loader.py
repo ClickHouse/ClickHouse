@@ -709,12 +709,15 @@ def sql_literal(expr: str) -> str:
 
 def eval_sql(table: str, case: EvalCase) -> str:
     expr = sql_literal(case.expr)
+    # The cases with native histograms are excluded (see `EvalCase.exclusion_reason`), so the `histograms` column of a vector or a
+    # matrix is always empty; `parse_sql_result` expects the columns without it. `EXCEPT` without `STRICT` also accepts the results
+    # without that column (scalars and strings).
     if case.kind == "range":
         return (
-            f"SELECT * FROM prometheusQueryRange({table}, {expr}, "
+            f"SELECT * EXCEPT (histograms) FROM prometheusQueryRange({table}, {expr}, "
             f"{case.start_s}, {case.end_s}, {case.step_s})"
         )
-    return f"SELECT * FROM prometheusQuery({table}, {expr}, {case.time_s})"
+    return f"SELECT * EXCEPT (histograms) FROM prometheusQuery({table}, {expr}, {case.time_s})"
 
 
 def values_approx_equal(a: float, b: float) -> bool:

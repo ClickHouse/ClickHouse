@@ -313,12 +313,12 @@ The function returns different columns depending on the result type of the query
 
 | Result Type | Result Columns | Example |
 |-------------|----------------|---------|
-| vector      | tags Array(Tuple(String, String)), timestamp DateTime64(S, TZ), value Float64 | prometheusQuery(mytable, 'up') |
-| matrix      | tags Array(Tuple(String, String)), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, 'up[1m]') |
+| vector      | tags Array(Tuple(String, String)), timestamp DateTime64(S, TZ), value Float64[, histograms] | prometheusQuery(mytable, 'up') |
+| matrix      | tags Array(Tuple(String, String)), samples Array(Tuple(DateTime64(S, TZ), Float64))[, histograms] | prometheusQuery(mytable, 'up[1m]') |
 | scalar      | timestamp DateTime64(S, TZ), value Float64 | prometheusQuery(mytable, '1h30m') |
 | string      | timestamp DateTime64(S, TZ), value String | prometheusQuery(mytable, '"abc"') |
 
-The values are always `Float64` regardless of the type of the values in the TimeSeries table. The scale `S` of the timestamps is the scale
+The values are always `Float64` regardless of the type of the values in the TimeSeries table. Over a table storing native histograms (version 12 or later) a vector or matrix also has the column `histograms` of the type of the table's `histograms` column with the timestamps of the result; the functions evaluate the float samples only, so it is empty. The scale `S` of the timestamps is the scale
 of the timestamps in the table, but not less than 3 (milliseconds). The time zone `TZ` is the time zone of `evaluation_time` if it has
 type `DateTime` or `DateTime64` with a time zone, otherwise it is the time zone of the timestamps in the table.
 
@@ -401,12 +401,12 @@ The function returns different columns depending on the result type of the query
 
 | Result Type | Result Columns | Example |
 |-------------|----------------|---------|
-| vector      | tags Array(Tuple(String, String)), timestamp DateTime64(S, TZ), value Float64 | prometheusQuery(mytable, 'up') |
-| matrix      | tags Array(Tuple(String, String)), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, 'up[1m]') |
+| vector      | tags Array(Tuple(String, String)), timestamp DateTime64(S, TZ), value Float64[, histograms] | prometheusQuery(mytable, 'up') |
+| matrix      | tags Array(Tuple(String, String)), samples Array(Tuple(DateTime64(S, TZ), Float64))[, histograms] | prometheusQuery(mytable, 'up[1m]') |
 | scalar      | timestamp DateTime64(S, TZ), value Float64 | prometheusQuery(mytable, '1h30m') |
 | string      | timestamp DateTime64(S, TZ), value String | prometheusQuery(mytable, '"abc"') |
 
-The values are always `Float64` regardless of the type of the values in the TimeSeries table. The scale `S` of the timestamps is the scale
+The values are always `Float64` regardless of the type of the values in the TimeSeries table. Over a table storing native histograms (version 12 or later) a vector or matrix also has the column `histograms` of the type of the table's `histograms` column with the timestamps of the result; the functions evaluate the float samples only, so it is empty. The scale `S` of the timestamps is the scale
 of the timestamps in the table, but not less than 3 (milliseconds). The time zone `TZ` is the time zone of `start_time` and `end_time`
 if they have type `DateTime` or `DateTime64` with the same time zone, otherwise it is the time zone of the timestamps in the table.
 
