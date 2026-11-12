@@ -904,7 +904,12 @@ namespace
         /// so they aren't copied into a table pinned to an earlier version.
         if (new_version < TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES)
             old_settings.removeSettings({"samples_bucket_step_seconds", "samples_partition_by", "samples_index_granularity_bytes",
-                                         "recent_samples_bucket_step_seconds", "recent_samples_index_granularity_bytes", "samples_downsampling_periods"});
+                                         "recent_samples_bucket_step_seconds", "recent_samples_index_granularity_bytes"});
+
+        /// The `samples_downsampling_periods` setting exists from version MIN_WITH_SAMPLES_DOWNSAMPLING (see TimeSeriesVersion.h),
+        /// so it isn't copied into a table pinned to an earlier version.
+        if (new_version < TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING)
+            old_settings.removeSetting("samples_downsampling_periods");
 
         /// The same for the settings of the histograms, which exist from version MIN_WITH_NATIVE_HISTOGRAMS.
         if (new_version < TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
