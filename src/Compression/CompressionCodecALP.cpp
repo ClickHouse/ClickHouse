@@ -7,6 +7,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/IAST.h>
 #include <base/unaligned.h>
+#include <Common/CacheLine.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -811,6 +812,10 @@ private:
                 source_end - source,
                 static_cast<UInt32>(bits),
                 static_cast<UInt32>(exception_count));
+
+        /// FFOR reads the payload in 128-byte jumps, so request its cache lines up front to fetch cold ones in parallel.
+        for (size_t offset = 0; offset < bitpacked_size; offset += CH_CACHE_LINE_SIZE)
+            __builtin_prefetch(source + offset);
 
         /// Unpack the bit-packed values straight from the stream
         bitUnpackEncodedFloats(source, bits, frame_of_reference);
