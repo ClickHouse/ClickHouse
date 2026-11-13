@@ -308,7 +308,7 @@ void bitPack(const UInt16 * __restrict in, UInt16 * __restrict out, const UInt8 
 
 /**
  * Unpacks bit-packed UInt16 input values.
- * \note Input and output arrays must be 'values' elements long and aligned to 64-byte boundary for optimal access performance.
+ * \note Input: calculateBitpackedBytes(bits) bytes, any alignment. Output: 'values' elements, 64-byte aligned for optimal performance.
  */
 template <UInt16 values = DEFAULT_VALUES>
 void bitUnpack(const UInt16 * __restrict in, UInt16 * __restrict out, const UInt8 bits, const UInt16 base)
@@ -334,7 +334,7 @@ void bitPack(const UInt32 * __restrict in, UInt32 * __restrict out, const UInt8 
 
 /**
  * Unpacks bit-packed UInt32 input values.
- * \note Input and output arrays must be 'values' elements long and aligned to 64-byte boundary for optimal access performance.
+ * \note Input: calculateBitpackedBytes(bits) bytes, any alignment. Output: 'values' elements, 64-byte aligned for optimal performance.
  */
 template <UInt16 values = DEFAULT_VALUES>
 void bitUnpack(const UInt32 * __restrict in, UInt32 * __restrict out, const UInt8 bits, const UInt32 base)
@@ -360,7 +360,7 @@ void bitPack(const UInt64 * __restrict in, UInt64 * __restrict out, const UInt8 
 
 /**
  * Unpacks bit-packed UInt64 input values.
- * \note Input and output arrays must be 'values' elements long and aligned to 64-byte boundary for optimal access performance.
+ * \note Input: calculateBitpackedBytes(bits) bytes, any alignment. Output: 'values' elements, 64-byte aligned for optimal performance.
  */
 template <UInt16 values = DEFAULT_VALUES>
 void bitUnpack(const UInt64 * __restrict in, UInt64 * __restrict out, const UInt8 bits, const UInt64 base)

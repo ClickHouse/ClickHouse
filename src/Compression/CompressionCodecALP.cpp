@@ -10,6 +10,7 @@
 #include <Common/CacheLine.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
+#include <Common/TargetSpecific.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <algorithm>
@@ -717,6 +718,30 @@ private:
     }
 };
 
+/// `Int64` → `Float64` conversion doesn't vectorise on AVX2, so this loop is also compiled for AVX-512.
+MULTITARGET_FUNCTION_X86_V4(
+    MULTITARGET_FUNCTION_HEADER(template <FLOAT T> void),
+    decodeValuesImpl,
+    MULTITARGET_FUNCTION_BODY(
+        (const Int64 * __restrict encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * __restrict dest) /// NOLINT
+        {
+            for (size_t i = 0; i < float_count; ++i, dest += sizeof(T))
+                unalignedStoreLittleEndian<T>(dest, ALPFloatUtils::decodeValue<T>(encoded[i], exponent, fraction));
+        }))
+
+template <FLOAT T>
+void decodeValues(const Int64 * encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * dest)
+{
+#if USE_X86_64_MULTITARGET_CODE
+    if (isArchSupported(TargetArch::x86_64_v4))
+    {
+        decodeValuesImpl_x86_64_v4<T>(encoded, exponent, fraction, float_count, dest);
+        return;
+    }
+#endif
+    decodeValuesImpl<T>(encoded, exponent, fraction, float_count, dest);
+}
+
 template <FLOAT T>
 class ALPCodecDecoder
 {
@@ -823,11 +848,8 @@ private:
 
         /// Write decoded values to output buffer
         char * dest_start = dest;
-        for (UInt16 i = 0; i < float_count; ++i, dest += sizeof(T))
-        {
-            const T decoded_value = ALPFloatUtils::decodeValue<T>(block.encoded[i], exponent, fraction);
-            unalignedStoreLittleEndian<T>(dest, decoded_value);
-        }
+        decodeValues<T>(block.encoded, exponent, fraction, float_count, dest);
+        dest += float_count * sizeof(T);
 
         /// Write exceptions into corresponding positions in output buffer
         for (UInt16 i = 0; i < exception_count; ++i)
