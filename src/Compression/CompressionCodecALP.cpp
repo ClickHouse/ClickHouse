@@ -1290,19 +1290,22 @@ private:
         Compression::FFOR::bitUnpack(reinterpret_cast<const Unsigned *>(source), block.encoded_right, right_bits, 0);
         source += bitpacked_right_bytes;
 
+        /// If any dictionary index is invalid, the maximum one is. Checking it up front keeps the loop below branch-free.
+        UInt16 max_dict_index = 0;
+        for (UInt16 i = 0; i < float_count; ++i)
+            max_dict_index = std::max(max_dict_index, block.encoded_left[i]);
+        if (unlikely(max_dict_index >= dict_size))
+            throw Exception(
+                ErrorCodes::CANNOT_DECOMPRESS,
+                "Cannot decompress ALP(RD)-encoded data, invalid dictionary index: {}, dict size: {}",
+                max_dict_index,
+                static_cast<UInt16>(dict_size));
+
         /// Write decoded values to output buffer
         char * dest_start = dest;
         for (UInt16 i = 0; i < float_count; ++i, dest += sizeof(T))
         {
-            const UInt16 dict_index = block.encoded_left[i];
-            if (unlikely(dict_index >= dict_size))
-                throw Exception(
-                    ErrorCodes::CANNOT_DECOMPRESS,
-                    "Cannot decompress ALP(RD)-encoded data, invalid dictionary index: {}, dict size: {}",
-                    dict_index,
-                    static_cast<UInt16>(dict_size));
-
-            const UInt16 left_part = dict_params.values[dict_index];
+            const UInt16 left_part = dict_params.values[block.encoded_left[i]];
             const Unsigned right_part = block.encoded_right[i];
             const Unsigned decoded_value = (static_cast<Unsigned>(left_part) << right_bits) | right_part;
 
