@@ -15,10 +15,15 @@ integration:
 Resync involves the following operations in order:
 1. The existing ClickPipe is dropped, and a new "resync" ClickPipe is kicked off. Thus, changes to source table structures will be picked up when you resync.
 2. The resync ClickPipe creates (or replaces) a new set of destination tables which have the same names as the original tables except with a `_resync` suffix.
-3. Initial load is performed on the `_resync` tables.
-4. The `_resync` tables are then swapped with the original tables. Soft deleted rows are transferred from the original tables to the `_resync` tables before the swap.
+3. Initial load is performed on the `_resync` tables of every table in the pipe. Tables are loaded according to the [snapshot number of tables in parallel](/integrations/clickpipes/postgres/parallel-initial-load#tables-parallel-pg-snapshot) setting (one at a time by default), so a `_resync` table stays empty until its turn.
+4. Once every table is loaded, the `_resync` tables are swapped with the original tables. Soft deleted rows are transferred from the original tables to the `_resync` tables before the swap.
+5. CDC starts for all tables and replays the changes made on the source since the resync started.
 
 All the settings of the original ClickPipe are retained in the resync ClickPipe. The statistics of the original ClickPipe are cleared in the UI.
+
+<Warning>
+A resync reloads every table in the pipe, even if you only need one. Until the swap, the original tables keep their old data and receive no changes, and Postgres retains WAL for the new replication slot for the whole resync. Make sure `max_slot_wal_keep_size` and source storage cover the time needed to reload all tables. A pipe can't be paused during the snapshot, so tables can't be removed from a running resync. To reload a single table, follow [Resyncing specific tables](/integrations/clickpipes/postgres/table-resync) instead.
+</Warning>
 
 ### Use cases for resyncing a ClickPipe {#use-cases-postgres-resync}
 
@@ -53,5 +58,5 @@ since initial load with parallel threads is involved each time.
 5. Head over to the **Metrics** tab.
 6. In around 5 seconds (and also on page refresh), the status of the pipe should be **Setup** or **Snapshot**.
 7. The initial load of the resync can be monitored in the **Tables** tab - in the **Initial Load Stats** section.
-8. Once the initial load is complete, the pipe will atomically swap the `_resync` tables with the original tables. During the swap, the status will be **Resync**.
-9. Once the swap is complete, the pipe will enter the **Running** state and perform CDC if enabled.
+8. Once the initial load of every table is complete, the pipe swaps each `_resync` table with its original table using an atomic [`EXCHANGE TABLES`](/reference/statements/exchange), one table after another. No table is empty during the swap, but for a short time some tables have the new data and others the old. During the swap, the status will be **Resync**.
+9. Once the swap is complete, the pipe will enter the **Running** state and perform CDC if enabled. CDC first replays the changes made since the resync started, so the tables stay behind the source until that backlog is processed.
