@@ -130,12 +130,12 @@ private:
 
     void initBuckets();
     /// Create empty join for in-memory processing.
-    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0);
+    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, bool parallel = false);
 
     /// Add right table block to the @join. Calls @rehash on overflow.
     void addBlockToJoinImpl(Block block, JoinBuildContext context);
 
-    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`.
+    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex` exclusively.
     void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
 
@@ -196,7 +196,7 @@ private:
 
     InMemoryJoinPtr hash_join;
     Block hash_join_sample_block;
-    mutable std::mutex hash_join_mutex;
+    mutable SharedMutex hash_join_mutex;
 
     /// What the buckets built and already released held, for the `max_rows_in_join` /
     /// `max_bytes_in_join` check. The bucket in memory right now is added on top, see `checkSizeLimits`.
