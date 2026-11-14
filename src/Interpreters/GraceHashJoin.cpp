@@ -235,7 +235,7 @@ public:
     TemporaryBlockStreamReaderHolder getRightTableReader(const RightPart & part)
     {
         ensureState(State::JOINING_BLOCKS);
-        return right_file.getReadStream(part.position);
+        return right_file.getReadStream(part.position, part.end);
     }
 
     AccumulatedBlockReader getLeftTableReader()
@@ -273,7 +273,9 @@ private:
         right_part_bytes += block.bytes();
         if (right_part_bytes >= RIGHT_PART_BYTES)
         {
-            right_parts.push_back({right_file.getHolder()->startNewBlock(), 0});
+            const size_t next_position = right_file.getHolder()->startNewBlock();
+            right_parts.back().end = next_position;
+            right_parts.push_back(RightPart{.position = next_position});
             right_part_bytes = 0;
         }
     }
@@ -874,7 +876,7 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
         bool parallel = load_threads > 1 && !table_join->legacyJoinSizeLimitsTriggerSpilling() && table_join->sizeLimits().max_bytes == 0
             && table_join->preferParallelHashLayout(
                 table_join->hashJoinLayout(), current_bucket->rightRows(), table_join->parallelHashJoinThreshold());
-        hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), prev_keys_num, parallel);
+        hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), prev_keys_num, parallel ? load_threads : 0);
         /// The bucket splits at half of the threshold: an empty two-level table that took more than half of that would split it on every block.
         if (parallel && external_join_threshold > 0 && hash_join->getTotalByteCount() * 4 > external_join_threshold)
         {
@@ -922,9 +924,9 @@ size_t GraceHashJoin::loadBucketInParallel(const std::vector<RightPart> & parts,
 
     auto next_part = std::make_shared<std::atomic<size_t>>(0);
     auto num_rows = std::make_shared<std::atomic<size_t>>(0);
-    auto load = [this, parts, next_part, num_rows](size_t stream)
+    auto load = [this, parts, next_part, num_rows, threads](size_t stream)
     {
-        const auto context = JoinBuildContext::forStream(stream, max_threads);
+        const auto context = JoinBuildContext::forStream(stream, threads);
         for (size_t i = next_part->fetch_add(1); i < parts.size(); i = next_part->fetch_add(1))
         {
             auto reader = current_bucket->getRightTableReader(parts[i]);
@@ -949,13 +951,13 @@ size_t GraceHashJoin::loadBucketInParallel(const std::vector<RightPart> & parts,
     return num_rows->load();
 }
 
-GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bucket_id, size_t reserve_num, bool parallel)
+GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bucket_id, size_t reserve_num, size_t parallel_streams)
 {
     /// One bucket unless the bucket is loaded on several threads: an empty two-level table counts against
-    /// `max_bytes_before_external_join`. Each build stream finds its lists by its own id, so the join gets `max_threads` of them.
+    /// `max_bytes_before_external_join`. A one-bucket join still gets `max_threads` build streams, one per caller.
     auto join = std::make_unique<HashJoin>(
         table_join, right_sample_block, any_take_last_row, reserve_num, bucket_id,
-        parallel ? HashJoinBuildLayout::twoLevel(max_threads) : HashJoinBuildLayout::oneBucket(max_threads));
+        parallel_streams > 0 ? HashJoinBuildLayout::twoLevel(parallel_streams) : HashJoinBuildLayout::oneBucket(max_threads));
     /// A bucket that outgrows memory is rebucketed, which reads its right blocks back out - and that
     /// can happen at any point, so these blocks are never dropped.
     join->keepRightBlocksForAnotherAlgorithm();
@@ -988,7 +990,7 @@ void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftove
     /// first: a throw must not leave `hash_join` pointing at a join whose data is gone.
     auto released_join = std::move(hash_join);
     auto right_blocks = released_join->releaseJoinedBlocks(/* restructure */ false);
-    const bool parallel = released_join->supportParallelJoin();
+    const size_t parallel_streams = released_join->supportParallelJoin() ? released_join->getMaxBuildThreads() : 0;
     released_join.reset();
 
     {
@@ -1017,7 +1019,7 @@ void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftove
     /// new modulus, so ~half stay here and the rest are flushed to disk. Reserving for the
     /// full `prev_keys_num` would allocate a power-of-two buffer for the pre-rehash size and
     /// immediately blow past `max_bytes_before_external_join`.
-    hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), prev_keys_num / 2, parallel);
+    hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), prev_keys_num / 2, parallel_streams);
 
     if (leftover.rows() > 0)
         hash_join->addBlockToJoin(leftover, leftover.rows(), context.callerChecksLimits());

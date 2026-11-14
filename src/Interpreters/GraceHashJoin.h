@@ -130,16 +130,17 @@ private:
     SpillableAdapter<GraceHashJoin> spillable{*this};
 
     void initBuckets();
-    /// Create empty join for in-memory processing.
-    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, bool parallel = false);
+    /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
+    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
 
     /// Add right table block to the @join. Calls @rehash on overflow.
     void addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load = false);
 
-    /// A part of a bucket's right file that a reader can start at: `position` is a block boundary.
+    /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
     struct RightPart
     {
         size_t position = 0;
+        size_t end = 0;
         size_t num_blocks = 0;
     };
 

@@ -241,7 +241,8 @@ public:
     /// in the file from which the data written after this call can be read with `readFromPosition`.
     size_t startNewBlock();
     /// Reads the data from `position` returned by `startNewBlock`, finishes writing if needed.
-    std::unique_ptr<ReadBuffer> readFromPosition(size_t position);
+    /// A nonzero `until_position` (a later `startNewBlock` result) bounds the read, so a remote file requests only that range.
+    std::unique_ptr<ReadBuffer> readFromPosition(size_t position, size_t until_position = 0);
 
     CompressedWriteBuffer & getCompressedWriteBuffer();
 
@@ -302,8 +303,8 @@ public:
     TemporaryBlockStreamHolder(SharedHeader header_, std::shared_ptr<TemporaryDataOnDiskScope> parent_, size_t reserve_size = 0);
 
     TemporaryBlockStreamReaderHolder getReadStream() const;
-    /// Reads from `position` returned by `TemporaryDataBuffer::startNewBlock`.
-    TemporaryBlockStreamReaderHolder getReadStream(size_t position) const;
+    /// Reads from `position` up to `until_position` (0: to the end), both returned by `TemporaryDataBuffer::startNewBlock`.
+    TemporaryBlockStreamReaderHolder getReadStream(size_t position, size_t until_position) const;
 
     TemporaryDataBuffer::Stat finishWriting() const;
     const Block & getHeader() const { return header; }
