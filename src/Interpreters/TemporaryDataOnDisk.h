@@ -302,6 +302,8 @@ public:
     TemporaryBlockStreamHolder(SharedHeader header_, std::shared_ptr<TemporaryDataOnDiskScope> parent_, size_t reserve_size = 0);
 
     TemporaryBlockStreamReaderHolder getReadStream() const;
+    /// Reads from `position` returned by `TemporaryDataBuffer::startNewBlock`.
+    TemporaryBlockStreamReaderHolder getReadStream(size_t position) const;
 
     TemporaryDataBuffer::Stat finishWriting() const;
     const Block & getHeader() const { return header; }

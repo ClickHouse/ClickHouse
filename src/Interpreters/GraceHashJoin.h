@@ -11,6 +11,7 @@
 
 #include <Common/MultiVersion.h>
 #include <Common/SharedMutex.h>
+#include <Common/ThreadPool_fwd.h>
 #include <base/defines.h>
 
 #include <mutex>
@@ -133,9 +134,19 @@ private:
     InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, bool parallel = false);
 
     /// Add right table block to the @join. Calls @rehash on overflow.
-    void addBlockToJoinImpl(Block block, JoinBuildContext context);
+    void addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load = false);
 
-    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex` exclusively.
+    /// A part of a bucket's right file that a reader can start at: `position` is a block boundary.
+    struct RightPart
+    {
+        size_t position = 0;
+        size_t num_blocks = 0;
+    };
+
+    /// Loads the current bucket's right file on `threads` threads, each reading its own parts. Returns the rows read.
+    size_t loadBucketInParallel(const std::vector<RightPart> & parts, size_t threads);
+
+    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
     void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
 
@@ -196,7 +207,12 @@ private:
 
     InMemoryJoinPtr hash_join;
     Block hash_join_sample_block;
-    mutable SharedMutex hash_join_mutex;
+    mutable std::mutex hash_join_mutex;
+    /// Taken shared by the inserts of a bucket loaded on several threads, and
+    /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
+    SharedMutex load_mutex;
+    /// The same threads load every bucket.
+    std::unique_ptr<ThreadPool> load_pool;
 
     /// What the buckets built and already released held, for the `max_rows_in_join` /
     /// `max_bytes_in_join` check. The bucket in memory right now is added on top, see `checkSizeLimits`.

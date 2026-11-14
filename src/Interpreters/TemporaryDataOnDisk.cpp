@@ -637,6 +637,13 @@ TemporaryBlockStreamReaderHolder TemporaryBlockStreamHolder::getReadStream() con
     return TemporaryBlockStreamReaderHolder(holder->read(), header, DBMS_TCP_PROTOCOL_VERSION);
 }
 
+TemporaryBlockStreamReaderHolder TemporaryBlockStreamHolder::getReadStream(size_t position) const
+{
+    if (!holder)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary block stream is not initialized");
+    return TemporaryBlockStreamReaderHolder(holder->readFromPosition(position), header, DBMS_TCP_PROTOCOL_VERSION);
+}
+
 TemporaryDataBuffer::~TemporaryDataBuffer()
 {
     if (!finalized)

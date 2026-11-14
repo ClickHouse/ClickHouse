@@ -151,6 +151,9 @@ namespace
                 indices.push_back(bucket_index);
         }
     }
+
+    /// A reader holds about two buffers of DBMS_DEFAULT_BUFFER_SIZE: a part is several times that.
+    constexpr size_t RIGHT_PART_BYTES = 8 * DBMS_DEFAULT_BUFFER_SIZE;
 }
 
 class GraceHashJoin::FileBucket : boost::noncopyable
@@ -185,6 +188,7 @@ public:
         std::unique_lock<std::mutex> lock(right_file_mutex);
         addBlockImpl(block, right_file, lock);
         right_rows += block.rows();
+        addToRightPart(block);
     }
 
     bool tryAddLeftBlock(const Block & block)
@@ -199,22 +203,39 @@ public:
         if (!addBlockImpl(block, right_file, lock))
             return false;
         right_rows += block.rows();
+        addToRightPart(block);
         return true;
     }
 
     bool empty() const { return is_empty.load(); }
     size_t rightRows() const { return right_rows.load(); }
 
-    AccumulatedBlockReader startJoining()
+    std::vector<RightPart> startJoining()
     {
         LOG_TRACE(log, "Joining file bucket {}", idx);
+        std::vector<RightPart> parts;
         {
             std::unique_lock<std::mutex> left_lock(left_file_mutex);
             std::unique_lock<std::mutex> right_lock(right_file_mutex);
 
             state = State::JOINING_BLOCKS;
+            for (const auto & part : right_parts)
+                if (part.num_blocks > 0)
+                    parts.push_back(part);
         }
+        return parts;
+    }
+
+    AccumulatedBlockReader getRightTableReader()
+    {
+        ensureState(State::JOINING_BLOCKS);
         return AccumulatedBlockReader(right_file.getReadStream(), right_file_mutex);
+    }
+
+    TemporaryBlockStreamReaderHolder getRightTableReader(const RightPart & part)
+    {
+        ensureState(State::JOINING_BLOCKS);
+        return right_file.getReadStream(part.position);
     }
 
     AccumulatedBlockReader getLeftTableReader()
@@ -245,6 +266,18 @@ private:
         return true;
     }
 
+    /// Caller holds `right_file_mutex` and has written `block` to the right file.
+    void addToRightPart(const Block & block)
+    {
+        ++right_parts.back().num_blocks;
+        right_part_bytes += block.bytes();
+        if (right_part_bytes >= RIGHT_PART_BYTES)
+        {
+            right_parts.push_back({right_file.getHolder()->startNewBlock(), 0});
+            right_part_bytes = 0;
+        }
+    }
+
     void transition(State expected, State desired)
     {
         State prev = state.exchange(desired);
@@ -266,6 +299,9 @@ private:
 
     std::atomic_bool is_empty = true;
     std::atomic<size_t> right_rows = 0;
+    /// Guarded by `right_file_mutex`.
+    std::vector<RightPart> right_parts = {RightPart{}};
+    size_t right_part_bytes = 0;
 
     std::atomic<State> state;
 
@@ -831,41 +867,32 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
             continue;
         }
 
+        const auto right_parts = current_bucket->startJoining();
+        const size_t load_threads = std::min(max_threads, right_parts.size());
         /// Built like an in-memory join of the bucket's size. Not in legacy mode, nor with `max_bytes_in_join`, which would
         /// count every bucket's empty two-level table.
-        bool parallel = max_threads > 1 && !table_join->legacyJoinSizeLimitsTriggerSpilling() && table_join->sizeLimits().max_bytes == 0
+        bool parallel = load_threads > 1 && !table_join->legacyJoinSizeLimitsTriggerSpilling() && table_join->sizeLimits().max_bytes == 0
             && table_join->preferParallelHashLayout(
                 table_join->hashJoinLayout(), current_bucket->rightRows(), table_join->parallelHashJoinThreshold());
         hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), prev_keys_num, parallel);
-        /// The bucket splits at half of the threshold. An empty two-level table that took more than half of that would split it on every block.
-        if (parallel && hash_join->getTotalByteCount() * 4 > external_join_threshold)
+        /// The bucket splits at half of the threshold: an empty two-level table that took more than half of that would split it on every block.
+        if (parallel && external_join_threshold > 0 && hash_join->getTotalByteCount() * 4 > external_join_threshold)
         {
             parallel = false;
             hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), prev_keys_num);
         }
-        auto right_reader = std::make_shared<AccumulatedBlockReader>(current_bucket->startJoining());
-        auto num_rows = std::make_shared<std::atomic<size_t>>(0); /// count rows that were written and rehashed
-        auto load = [this, right_reader, num_rows](JoinBuildContext context)
-        {
-            for (Block block = right_reader->read(); !block.empty(); block = right_reader->read())
-            {
-                num_rows->fetch_add(block.rows(), std::memory_order_relaxed);
-                addBlockToJoinImpl(std::move(block), context);
-            }
-        };
+        size_t num_rows = 0; /// count rows that were written and rehashed
         if (parallel)
-        {
-            ThreadPool pool(CurrentMetrics::GraceHashJoinLoadThreads, CurrentMetrics::GraceHashJoinLoadThreadsActive,
-                CurrentMetrics::GraceHashJoinLoadThreadsScheduled, max_threads - 1);
-            ThreadPoolCallbackRunnerLocal<void> runner(pool, ThreadName::GRACE_HASH_JOIN_LOAD);
-            for (size_t stream = 1; stream < max_threads; ++stream)
-                runner.enqueueAndKeepTrack([load, stream, num_streams = max_threads] { load(JoinBuildContext::forStream(stream, num_streams)); });
-            /// This thread reads as well, so the bucket is loaded even if no pool thread starts.
-            load(JoinBuildContext::forStream(0, max_threads));
-            runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
-        }
+            num_rows = loadBucketInParallel(right_parts, load_threads);
         else
-            load(JoinBuildContext::serial());
+        {
+            auto right_reader = current_bucket->getRightTableReader();
+            for (Block block = right_reader.read(); !block.empty(); block = right_reader.read())
+            {
+                num_rows += block.rows();
+                addBlockToJoinImpl(std::move(block), JoinBuildContext::serial());
+            }
+        }
         hash_join->onBuildPhaseFinish();
 
         /// The same hard cap as during the build phase, now that this bucket's hash table is complete.
@@ -875,7 +902,7 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
             stop_after_current_bucket = true;
 
         LOG_TRACE(log, "Loaded bucket {} with {}(/{}) rows, {}",
-            bucket_idx, hash_join->getTotalRowCount(), num_rows->load(), ReadableSize(hash_join->getTotalByteCount()));
+            bucket_idx, hash_join->getTotalRowCount(), num_rows, ReadableSize(hash_join->getTotalByteCount()));
 
         return std::make_unique<DelayedBlocks>(current_bucket->idx, buckets, hash_join, left_key_names, right_key_names);
     }
@@ -884,6 +911,42 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
 
     current_bucket = nullptr;
     return nullptr;
+}
+
+size_t GraceHashJoin::loadBucketInParallel(const std::vector<RightPart> & parts, size_t threads)
+{
+    if (!load_pool)
+        load_pool = std::make_unique<ThreadPool>(CurrentMetrics::GraceHashJoinLoadThreads,
+            CurrentMetrics::GraceHashJoinLoadThreadsActive, CurrentMetrics::GraceHashJoinLoadThreadsScheduled, max_threads - 1);
+    LOG_TRACE(log, "Loading bucket {} from {} parts on {} threads", current_bucket->idx, parts.size(), threads);
+
+    auto next_part = std::make_shared<std::atomic<size_t>>(0);
+    auto num_rows = std::make_shared<std::atomic<size_t>>(0);
+    auto load = [this, parts, next_part, num_rows](size_t stream)
+    {
+        const auto context = JoinBuildContext::forStream(stream, max_threads);
+        for (size_t i = next_part->fetch_add(1); i < parts.size(); i = next_part->fetch_add(1))
+        {
+            auto reader = current_bucket->getRightTableReader(parts[i]);
+            for (size_t block_num = 0; block_num < parts[i].num_blocks; ++block_num)
+            {
+                Block block = reader->read();
+                if (block.empty())
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} of grace hash join bucket {} ended after {} of {} blocks",
+                        i, current_bucket->idx, block_num, parts[i].num_blocks);
+                num_rows->fetch_add(block.rows(), std::memory_order_relaxed);
+                addBlockToJoinImpl(std::move(block), context, /*parallel_load=*/ true);
+            }
+        }
+    };
+
+    ThreadPoolCallbackRunnerLocal<void> runner(*load_pool, ThreadName::GRACE_HASH_JOIN_LOAD);
+    for (size_t stream = 1; stream < threads; ++stream)
+        runner.enqueueAndKeepTrack([load, stream] { load(stream); });
+    /// This thread loads parts as well, so the bucket is loaded even if no pool thread starts.
+    load(0);
+    runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
+    return num_rows->load();
 }
 
 GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bucket_id, size_t reserve_num, bool parallel)
@@ -979,6 +1042,8 @@ ProcessorMemoryStats GraceHashJoin::getMemoryStats() const
 
 size_t GraceHashJoin::spill(size_t at_least_bytes)
 {
+    /// No insert of a parallel load is in flight while the bucket is split.
+    std::lock_guard load_lock(load_mutex);
     std::lock_guard lock(hash_join_mutex);
     if (!at_least_bytes || !canForceRepartition())
         return 0;
@@ -991,7 +1056,7 @@ size_t GraceHashJoin::spill(size_t at_least_bytes)
     return before > after ? before - after : 0;
 }
 
-void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context)
+void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load)
 {
     block = prepareRightBlock(block);
     Buckets buckets_snapshot = getCurrentBuckets();
@@ -1009,8 +1074,9 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context)
 
     /// A join with several slots takes concurrent inserts, so they share the lock; a split takes it alone.
     bool block_added = false;
+    if (parallel_load)
     {
-        std::shared_lock lock(hash_join_mutex);
+        std::shared_lock load_lock(load_mutex);
         if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets()
             && !(external_join_threshold > 0 && hash_join->getTotalByteCount() * 2 >= external_join_threshold))
         {
@@ -1023,6 +1089,9 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context)
 
     // Add block to the in-memory join
     {
+        std::unique_lock load_lock(load_mutex, std::defer_lock);
+        if (parallel_load)
+            load_lock.lock();
         std::lock_guard lock(hash_join_mutex);
         if (!hash_join)
             hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index));
