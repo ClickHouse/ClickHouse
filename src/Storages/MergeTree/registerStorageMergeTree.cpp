@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/IvfOrganization.h>
 #include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMergeTree.h>
@@ -54,6 +55,7 @@ namespace Setting
 {
     extern const SettingsBool allow_deprecated_syntax_for_merge_tree;
     extern const SettingsBool enable_unique_key;
+    extern const SettingsBool allow_experimental_ivf_organization;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool create_table_empty_primary_key_by_default;
@@ -937,6 +939,18 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                         "UNIQUE KEY contains duplicate column `{}`",
                         uk_column);
             }
+        }
+
+        if (args.storage_def->organized_by)
+        {
+            /// Fresh definitions only, as for UNIQUE KEY: previously validated metadata loads with the setting off.
+            if (is_fresh_definition && !local_settings[Setting::allow_experimental_ivf_organization])
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "ORGANIZED BY is an experimental feature. Set the setting `allow_experimental_ivf_organization = 1` to enable it");
+
+            /// The arguments are checked here, the columns and the primary key in MergeTreeData::checkProperties.
+            metadata.organization = args.storage_def->organized_by->clone();
+            parseIvfOrganization(metadata.organization);
         }
 
         /// Previously validated definitions must stay loadable even if the current strictness settings

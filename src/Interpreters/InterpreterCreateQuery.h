@@ -146,6 +146,10 @@ private:
     /// `doCreateOrReplaceTable`, so the fill is authorized against `published_table_name` instead.
     BlockIO fillTableIfNeeded(const ASTCreateQuery & create, const String & published_table_name = {});
 
+    /// Creates the hidden objects owned by the IVF organization (ORGANIZED BY IVF(...)) of a newly created table: the centroids
+    /// table and dictionary. Must be called under the DDL guard of the table.
+    void createIvfInnerObjectsIfNeeded(const ASTCreateQuery & create);
+
     /// Whether this CREATE MATERIALIZED VIEW ... POPULATE should be populated atomically: the feature
     /// setting is enabled and the query is an immediate INSERT SELECT into a non-window, non-clone view.
     [[nodiscard]] bool shouldPopulateMaterializedViewAtomically(const ASTCreateQuery & create) const;

@@ -1,0 +1,101 @@
+#pragma once
+
+#include <Core/Field.h>
+#include <Core/Names.h>
+#include <Interpreters/Context_fwd.h>
+#include <Interpreters/StorageID.h>
+#include <Parsers/IAST_fwd.h>
+
+#include <optional>
+
+namespace DB
+{
+
+class ASTCreateQuery;
+class ColumnsDescription;
+struct KeyDescription;
+struct StorageInMemoryMetadata;
+
+/// IVF organization of a MergeTree table:
+///
+///     ORGANIZED BY IVF(vec, cid, distance_function, dimensions, samples = ..., clustering = f(k, ...)[, target_cluster_size = n])
+///
+/// The rows are organized into clusters of vectors: `cid` is the cluster of the vector `vec` (usually computed by
+/// `assignCentroid(vec, 'table')`) and is a column of the primary key, so clusters are ranges of the primary key. The table owns a
+/// hidden centroids table and a dictionary over it, which are trained in the background from the samples table, and a vector search
+/// `ORDER BY distance_function(vec, reference) LIMIT k` reads only the clusters nearest to the reference vector.
+struct IvfOrganization
+{
+    String vector_column;
+    String cluster_id_column;
+    String distance_function;
+    UInt64 dimensions = 0;
+    String samples_table;
+    /// Aggregate function which trains the centroids from the samples, and its parameters. By contract, the first parameter
+    /// is the number of clusters k, and the function returns either the k centroids as Array(Array(Float32)) or a tree of
+    /// centroids as Array(Tuple(vec Array(Float32), level UInt8, cid UInt32, parent UInt32[, radius Float32])) with k leaves.
+    String clustering_function;
+    Array clustering_parameters;
+    /// If not 0, clusters with more than this number of rows are split in the background (their rows stay where they are).
+    UInt64 target_cluster_size = 0;
+};
+
+/// Parses and checks the ORGANIZED BY clause (not the specific parameters of the clustering function).
+IvfOrganization parseIvfOrganization(const ASTPtr & organization);
+
+/// Whether the stored CREATE query has an ORGANIZED BY clause. Does not require loading the table.
+bool hasIvfOrganization(const ASTCreateQuery & create);
+
+/// Checks the organization against its table: the vector column is Array(Float32|Float64|BFloat16), the cluster id column is UInt64
+/// and in the primary key; with check_samples_table, the samples table must exist, have the vector column and at least k rows, and
+/// the clustering function must accept the parameters and return centroids.
+void checkIvfOrganizationForTable(
+    const StorageInMemoryMetadata & metadata,
+    const KeyDescription & primary_key,
+    bool check_samples_table,
+    const String & current_database,
+    ContextPtr context);
+
+/// Whether the query replays the DDL of another replica in the Shared Catalog (ClickHouse Cloud).
+bool isSharedCatalogReplay(const ContextPtr & context);
+
+/// Internal objects of an IVF table : the centroids table (level, cid, cid_end, parent, vec, active, radius, generation,
+/// generation_size, split_from, created_at = the time of the write) and a dictionary over it. Level 0 holds the leaves; each write
+/// (training, split) is a generation with its expected size. A leaf is retired if it is not active or another leaf has it as
+/// split_from. Every leaf owns the range of cluster ids [cid, cid_end): training spreads the leaves over the ids below 2^63, and the
+/// children of a split take the two halves of the rest of the range of their parent, so that a cluster and all clusters split from
+/// it are one range of the primary key.
+StorageID getIvfCentroidsTableID(const StorageID & table_id);
+StorageID getIvfCentroidsDictionaryID(const StorageID & table_id);
+
+/// Registers a table with an IVF organization for the background task which splits overgrown clusters, and starts the task (once
+/// per server). The task visits only registered tables. Called whenever the metadata of such a table is set (CREATE, ATTACH,
+/// startup); tables which no longer exist are removed by the task itself.
+void registerIvfTable(const UUID & table_uuid);
+
+/// If the name refers to a table with an IVF organization or to the centroids dictionary of such a table, returns the qualified
+/// name of the dictionary and the table. The dictionary is found through the table UUID in its name, so it does not depend on the
+/// table name. Access to the hidden objects is granted through access to the table.
+struct IvfCentroidsDictionary
+{
+    String dictionary_name;
+    StorageID table_id;
+};
+std::optional<IvfCentroidsDictionary> tryGetIvfCentroidsDictionary(const String & name, const ContextPtr & context);
+
+/// In a new table, replaces references to the table itself in assignCentroid(..., 'table') (e.g. in the DEFAULT expression of the
+/// cluster id column) by the name of its centroids dictionary, which stays valid after RENAME and EXCHANGE. Returns whether
+/// anything was replaced.
+bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & columns);
+
+/// Creates the hidden objects of a newly created IVF table (not on ATTACH).
+void createIvfInnerObjects(const StorageID & table_id, const String & table_engine, const StorageInMemoryMetadata & metadata, ContextPtr context);
+
+/// Trains the centroids of a newly created IVF table in the background: runs the clustering function over the samples table,
+/// fills the centroids table and reloads the dictionary. Failures are logged.
+void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context);
+
+/// Drops the hidden objects of an IVF table.
+void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context);
+
+}

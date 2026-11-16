@@ -73,6 +73,8 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/IvfOrganization.h>
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -1595,6 +1597,8 @@ namespace
             storage.set(storage.ttl_table, source.ttl_table->clone());
         if (!storage.unique_key && source.unique_key)
             storage.set(storage.unique_key, source.unique_key->clone());
+        if (!storage.organized_by && source.organized_by)
+            storage.set(storage.organized_by, source.organized_by->clone());
 
         mergeStorageSettings(storage, source.settings);
     }
@@ -1880,6 +1884,8 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
                     inherited->reset(inherited->ttl_table);
                 if (create.storage->unique_key)
                     inherited->reset(inherited->unique_key);
+                if (create.storage->organized_by)
+                    inherited->reset(inherited->organized_by);
                 if (inherited->settings && create.storage->settings)
                     for (const auto & change : create.storage->settings->changes)
                         inherited->settings->changes.removeSetting(change.name);
@@ -2147,7 +2153,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         /// stored table metadata. `InterpreterSetQuery::applySettingsFromQuery` (called from
         /// `executeQueryImpl` before this interpreter) has already hoisted session settings
         /// out of `create.storage->settings`, so anything still here is either engine-specific
-        /// (`ORDER BY`, `PARTITION BY`, `PRIMARY KEY`, `SAMPLE BY`, `TTL`, `UNIQUE KEY`, MergeTree
+        /// (`ORDER BY`, `PARTITION BY`, `PRIMARY KEY`, `SAMPLE BY`, `TTL`, `UNIQUE KEY`, `ORGANIZED BY`, MergeTree
         /// `SETTINGS`) or a top-level `ASTCreateQuery` field (`COMMENT`, `REFRESH`, `SQL SECURITY`,
         /// `TO target`, `EMPTY`, `CLONE`, `AS SELECT`, `UUID`, etc.).
         bool has_dropped_clauses = false;
@@ -2162,6 +2168,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 || storage.sample_by != nullptr
                 || storage.ttl_table != nullptr
                 || storage.unique_key != nullptr
+                || storage.organized_by != nullptr
                 || storage.settings != nullptr;
         }
 
@@ -2499,6 +2506,30 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         return doCreateOrReplaceTemporaryTable(create, properties, mode);
     }
 
+    if (!create.attach && hasIvfOrganization(create))
+    {
+        /// These create the table under a temporary name and rename it, which skips creating the hidden objects of the table.
+        if (create.replace_table || create.isCreateQueryWithImmediateInsertSelect())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "CREATE OR REPLACE, REPLACE and CREATE ... AS SELECT are not supported for tables with ORGANIZED BY");
+
+        /// A copy would get its own centroids, but keep the cluster ids (CLONE AS) and the assignCentroid references of the source.
+        if (!as_table_saved.empty())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "CREATE TABLE ... AS and CREATE TABLE ... CLONE AS are not supported for tables with ORGANIZED BY");
+
+        /// The hidden objects are created by internal DDL, supported in Atomic and Shared (Cloud) databases only.
+        if (create.isTemporary())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ORGANIZED BY is not supported for temporary tables");
+        const String database_engine = database ? database->getEngineName() : "";
+        if (database_engine != "Atomic" && database_engine != "Shared")
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "ORGANIZED BY is only supported in Atomic and Shared databases, not in {}", database_engine);
+        const String table_engine = create.storage->engine ? create.storage->engine->name : "";
+        if (table_engine.starts_with("Replicated"))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ORGANIZED BY is not supported for {} tables", table_engine);
+    }
+
     if (create.replace_table
         || (create.replace_view && (database->getEngineName() == "Atomic" || database->getEngineName() == "Replicated")))
     {
@@ -2617,6 +2648,10 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         return {};
     }
 
+    /// Under the DDL guard of the table, so that a concurrent RENAME, EXCHANGE or DROP cannot see the table without them.
+    if (!create.attach)
+        createIvfInnerObjectsIfNeeded(create);
+
     /// A materialized view with POPULATE subscribes to new inserts of its source table and, at the same
     /// time, must be filled with the data that already exists in the source. Doing these two steps
     /// independently is racy: a row inserted concurrently can be routed to the view and also appear in the
@@ -2646,6 +2681,47 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// If table has dependencies - add them to the graph
     addTableDependencies(create, query_ptr, getContext());
     return fillTableIfNeeded(create);
+}
+
+void InterpreterCreateQuery::createIvfInnerObjectsIfNeeded(const ASTCreateQuery & create)
+{
+    if (create.isView() || create.is_dictionary || !hasIvfOrganization(create))
+        return;
+
+    auto table = DatabaseCatalog::instance().tryGetTable({create.getDatabase(), create.getTable()}, getContext());
+    /// A table which was just created is never deferred, so nothing is loaded here (e.g. tables defined by table functions).
+    if (!castStorage<MergeTreeData>(table, DeferredTable::Skip))
+        return;
+
+    const auto metadata = table->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
+    const StorageID table_id = table->getStorageID();
+    try
+    {
+        createIvfInnerObjects(table_id, table->getName(), *metadata, getContext());
+        scheduleIvfTraining(table_id, *metadata, getContext());
+    }
+    catch (...)
+    {
+        /// Fail-close: do not leave a table without the hidden objects of its organization. The synchronous drop waits until
+        /// nothing references the table, so the reference held here must be released first.
+        table.reset();
+        dropIvfInnerObjects(table_id, getContext());
+
+        /// The caller holds the DDL guard of the table, which is not recursive.
+        auto drop_query = make_intrusive<ASTDropQuery>();
+        drop_query->setDatabase(table_id.getDatabaseName());
+        drop_query->setTable(table_id.getTableName());
+        drop_query->kind = ASTDropQuery::Kind::Drop;
+        drop_query->if_exists = true;
+        drop_query->sync = true;
+        drop_query->no_ddl_lock = true;
+        auto drop_context = Context::createCopy(getContext()->getGlobalContext());
+        drop_context->setSettings(getContext()->getSettingsRef());
+        drop_context->setDDLOrOnClusterInternal(true);
+        ASTPtr ast_drop_query = drop_query;
+        InterpreterDropQuery(ast_drop_query, drop_context).execute();
+        throw;
+    }
 }
 
 namespace
@@ -2795,6 +2871,12 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     database = DatabaseCatalog::instance().getDatabase(create.getDatabase());
     bool has_explicit_uuid = create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs();
     assertOrSetUUID(create, database);
+
+    /// References of the table to itself in assignCentroid are replaced by its IVF centroids dictionary, which needs the UUID.
+    ColumnsDescription columns = properties.columns;
+    if (!create.attach && hasIvfOrganization(create) && create.columns_list && create.columns_list->columns
+        && rewriteIvfSelfReferences(StorageID(create.getDatabase(), create.getTable(), create.uuid), columns))
+        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(columns));
 
     String storage_name = create.is_dictionary ? "Dictionary" : "Table";
     auto storage_already_exists_error_code = create.is_dictionary ? ErrorCodes::DICTIONARY_ALREADY_EXISTS : ErrorCodes::TABLE_ALREADY_EXISTS;
@@ -3002,7 +3084,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         {
             try
             {
-                res = database->maybeCreateTableInExternalCatalog(getContext(), create, properties.columns);
+                res = database->maybeCreateTableInExternalCatalog(getContext(), create, columns);
             }
             catch (const Exception & e)
             {
@@ -3019,7 +3101,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 data_path,
                 getContext(),
                 getContext()->getGlobalContext(),
-                properties.columns,
+                columns,
                 properties.constraints,
                 mode,
                 is_restore_from_backup);

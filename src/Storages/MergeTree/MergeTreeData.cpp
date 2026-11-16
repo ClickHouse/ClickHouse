@@ -140,6 +140,7 @@
 #include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularityAdaptive.h>
+#include <Storages/MergeTree/IvfOrganization.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -1723,6 +1724,20 @@ void MergeTreeData::checkProperties(
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
             "Vector similarity index can only be used with MergeTree setting 'index_granularity_bytes' != 0");
 
+    /// ORGANIZED BY IVF(...) is checked on every change of the metadata, e.g. ALTER of the vector or cluster id column. The samples
+    /// table is checked only at CREATE (old and new metadata are the same object then), since on ATTACH it may not be loaded yet
+    /// or may have been dropped later.
+    if (new_metadata.hasOrganization())
+    {
+        const bool is_create = (&new_metadata == &old_metadata);
+        checkIvfOrganizationForTable(
+            new_metadata,
+            new_primary_key,
+            /*check_samples_table=*/ !attach && is_create,
+            getStorageID().getDatabaseName(),
+            local_context ? local_context : getContext());
+    }
+
     /// TTL on a UNIQUE KEY table cannot be honored: TTL delete / recompression /
     /// GROUP BY are enforced during merges, and merges are disabled on UNIQUE KEY
     /// tables until merge-side bitmap reconciliation lands. Reject at CREATE so the
@@ -1971,6 +1986,10 @@ void MergeTreeData::setProperties(
     }
 
     updateCachesAfterMetadataPublish(new_metadata, old_metadata);
+
+    /// Tables with an IVF organization are maintained by a background task, which visits only registered tables.
+    if (new_metadata.hasOrganization())
+        registerIvfTable(getStorageID().uuid);
 }
 
 void MergeTreeData::updateCachesAfterMetadataPublish(
@@ -14313,6 +14332,16 @@ bool MergeTreeData::canReplacePartition(const DataPartPtr & src_part) const
         return false;
 
     return true;
+}
+
+void MergeTreeData::checkTableCanBeRenamed(const StorageID & new_name) const
+{
+    if (new_name.getDatabaseName() == getStorageID().getDatabaseName())
+        return;
+    const auto metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ false);
+    if (metadata->hasOrganization())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Table {} with ORGANIZED BY can not be moved to another database", getStorageID().getNameForLogs());
 }
 
 void MergeTreeData::checkTableCanBeDropped(ContextPtr query_context) const
