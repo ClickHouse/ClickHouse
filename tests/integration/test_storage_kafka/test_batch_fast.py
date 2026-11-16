@@ -3623,6 +3623,60 @@ last_used_and_last_poll_time: equal
         instance.query(f"DROP TABLE IF EXISTS test.{kafka_table}_target SYNC")
 
 
+@pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
+def test_system_kafka_consumers_num_messages_skipped(kafka_cluster, create_query_generator):
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+
+    admin_client = k.get_admin_client(kafka_cluster)
+
+    topic_name = "system_kafka_cons_skipped" + k.get_topic_postfix(create_query_generator)
+
+    with k.kafka_topic(admin_client, topic_name):
+        messages = [json.dumps({"key": i, "value": i}) for i in range(5)]
+        messages += ["}{very_broken_message,", "}another{very_broken_message,", "not a json at all"]
+        messages += [json.dumps({"key": i, "value": i}) for i in range(5, 10)]
+        k.kafka_produce(kafka_cluster, topic_name, messages)
+
+        instance.query(
+            f"""
+            DROP TABLE IF EXISTS test.{kafka_table} SYNC;
+            DROP TABLE IF EXISTS test.{kafka_table}_view SYNC;
+            DROP TABLE IF EXISTS test.{kafka_table}_target SYNC;
+
+            {create_query_generator(
+                kafka_table,
+                "key UInt64, value UInt64",
+                topic_list=topic_name,
+                consumer_group=topic_name,
+                settings={"kafka_skip_broken_messages": 10}
+            )};
+
+            CREATE TABLE test.{kafka_table}_target (key UInt64, value UInt64) ENGINE=MergeTree ORDER BY tuple();
+            CREATE MATERIALIZED VIEW test.{kafka_table}_view TO test.{kafka_table}_target AS SELECT * FROM test.{kafka_table};
+            """
+        )
+
+        count = instance.query_with_retry(
+            f"SELECT count() FROM test.{kafka_table}_target",
+            check_callback=lambda res: int(res) == 10,
+        )
+        assert int(count) == 10
+
+        num_messages_skipped = instance.query_with_retry(
+            f"SELECT sum(num_messages_skipped) FROM system.kafka_consumers WHERE database='test' AND table='{kafka_table}'",
+            check_callback=lambda res: int(res) == 3,
+        )
+        assert int(num_messages_skipped) == 3
+
+        instance.query(f"DROP TABLE test.{kafka_table}_view SYNC")
+        instance.query(f"DROP TABLE test.{kafka_table} SYNC")
+        instance.query(f"DROP TABLE IF EXISTS test.{kafka_table}_target SYNC")
+
+
 def test_system_kafka_consumers_rebalance(kafka_cluster, max_retries=15):
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"

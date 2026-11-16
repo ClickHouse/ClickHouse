@@ -53,6 +53,7 @@ struct ConsumerStatistics // system.kafka_consumers data
     Assignments assignments;
     UInt64 last_poll_time;
     UInt64 num_messages_read;
+    UInt64 num_messages_skipped;
     UInt64 last_commit_timestamp;
     UInt64 last_rebalance_timestamp;
     UInt64 num_commits;

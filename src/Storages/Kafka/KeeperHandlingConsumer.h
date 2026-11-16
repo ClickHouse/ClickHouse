@@ -150,6 +150,7 @@ public:
     /// The same. Makes a poll that waits for a broker look at the flag that stops the consumer.
     void notifyStopped() const { kafka_consumer->notifyStopped(); }
     IKafkaExceptionInfoSinkPtr getExceptionInfoSink() const;
+    void addNumMessagesSkipped(UInt64 num) { kafka_consumer->addNumMessagesSkipped(num); }
 private:
     using TopicPartition = KafkaConsumer2::TopicPartition;
     using TopicPartitions = KafkaConsumer2::TopicPartitions;

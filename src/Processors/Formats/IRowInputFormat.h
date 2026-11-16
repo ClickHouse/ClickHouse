@@ -100,6 +100,8 @@ protected:
 
     size_t getApproxBytesReadForChunk() const override { return approx_bytes_read_for_chunk; }
 
+    size_t getNumSkippedRowsWithErrors() const override { return num_errors; }
+
     void setRowsReadBefore(size_t rows) override { total_rows = rows; }
     void setSerializationHints(const SerializationInfoByName & hints) override;
 
