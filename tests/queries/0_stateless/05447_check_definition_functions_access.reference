@@ -26,5 +26,7 @@ Unprivileged functions
 OK
 Unprivileged ALTER ON CLUSTER
 OK
+Stored definition replay
+OK
 With the privilege
 OK

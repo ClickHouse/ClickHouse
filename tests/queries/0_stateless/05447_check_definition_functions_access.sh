@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database
+# Tags: zookeeper, no-replicated-database, no-fasttest
 # zookeeper: `ON CLUSTER`.
 # no-replicated-database: `ON CLUSTER` is not supported in a `Replicated` database.
+# no-fasttest: creates a `Replicated` database.
 
 # Functions of the expressions stored in a table definition are checked against the user who declares them.
 # `demangle` requires the `INTROSPECTION` privilege.
@@ -25,7 +26,16 @@ $CLICKHOUSE_CLIENT -q "
 function run()
 {
     echo "$1"
-    $CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 -q "$2" 2>&1 | grep -o -m1 'ACCESS_DENIED' || echo 'OK'
+    local output
+    if output=$($CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 -q "$2" 2>&1)
+    then
+        echo 'OK'
+    elif grep -q -F 'necessary to have the grant demangle ON' <<< "$output"
+    then
+        echo 'ACCESS_DENIED'
+    else
+        grep -o -m1 -E 'Code: [0-9]+' <<< "$output" || echo "$output"
+    fi
 }
 
 run "ORDER BY" "CREATE TABLE $db.t (s String) ENGINE = MergeTree ORDER BY demangle(s)"
@@ -43,6 +53,18 @@ run "ALTER ON CLUSTER ADD COLUMN" "ALTER TABLE $db.dst ON CLUSTER test_shard_loc
 
 run "Unprivileged functions" "CREATE TABLE $db.t (s String) ENGINE = MergeTree ORDER BY cityHash64(s) PARTITION BY length(s)"
 run "Unprivileged ALTER ON CLUSTER" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD INDEX i length(s) TYPE minmax"
+
+# A definition rebuilt from stored metadata is not checked. `SYSTEM DROP DATABASE REPLICA ... WITH TABLES` recreates
+# the tables stored in Keeper. The replica `s1|r9` is a stub without a database.
+path="/test/${CLICKHOUSE_DATABASE}/rdb"
+$CLICKHOUSE_CLIENT -q "CREATE DATABASE ${db}_rdb ENGINE = Replicated('$path', 's1', 'r1')"
+$CLICKHOUSE_CLIENT --distributed_ddl_output_mode=none -q "CREATE TABLE ${db}_rdb.t (s String) ENGINE = ReplicatedMergeTree ORDER BY demangle(s)"
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO system.zookeeper (name, path, value) SETTINGS async_insert = 0 VALUES ('log_ptr', '$path/replicas/s1|r9', '0');
+    DROP DATABASE ${db}_rdb SYNC;
+    GRANT SYSTEM DROP REPLICA, CREATE TABLE ON *.* TO $user;
+"
+run "Stored definition replay" "SYSTEM DROP DATABASE REPLICA 's1|r9' FROM ZKPATH '$path' WITH TABLES"
 
 $CLICKHOUSE_CLIENT -q "GRANT INTROSPECTION ON *.* TO $user"
 run "With the privilege" "CREATE TABLE $db.t2 (s String) ENGINE = MergeTree ORDER BY demangle(s)"
