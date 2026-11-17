@@ -103,7 +103,7 @@ ASTs getGridAggregateFunctionSampleArguments(const SQLQueryPiece & range_vector,
         case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
         {
             /// Can't get in here: the store method CONST_STRING is incompatible with a range vector, and a grid with histograms is
-            /// consumed by the functions over histograms only, never by a subquery (see selectorRequestsHistograms).
+            /// consumed by the functions over histograms and by finalizeSQL() only, never by a subquery (see selectorRequestsHistograms).
             throwUnexpectedStoreMethod(range_vector, context);
         }
     }

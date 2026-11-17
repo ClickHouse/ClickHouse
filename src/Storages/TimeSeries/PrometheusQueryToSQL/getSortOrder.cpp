@@ -89,7 +89,7 @@ std::optional<SortOrder> getSortOrder(const SQLQueryPiece & result)
             return getSortOrderOfLimitAggregation(aggregation, result);
     }
 
-    if (result.store_method == StoreMethod::VECTOR_GRID)
+    if ((result.store_method == StoreMethod::VECTOR_GRID) || (result.store_method == StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS))
     {
         /// Other instant vectors are sorted by tags, as range vectors are.
         return SortOrder{{make_intrusive<ASTIdentifier>(ColumnNames::Tags)}, 1};

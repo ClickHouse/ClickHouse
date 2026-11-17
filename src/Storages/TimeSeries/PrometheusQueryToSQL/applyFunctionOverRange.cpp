@@ -223,7 +223,8 @@ namespace
                             function_name, getPromQLText(argument, context));
         }
 
-        /// Range selectors don't request histograms yet, so no fixed `@` can arrive here; its handling comes with `rate`.
+        /// A range selector requests histograms only as the whole query (see selectorRequestsHistograms), never under a range function,
+        /// so no fixed `@` can arrive here; its handling comes with `rate`.
         chassert(!getFixedAtModifier(argument));
         const auto aggregation_range = getRangeAggregationRange(argument, node_range, context);
 

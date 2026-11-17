@@ -98,6 +98,12 @@ public:
         return isFloatAt(row) ? count_float.getData()[row] : static_cast<Float64>(count_int.getData()[row]);
     }
 
+    /// The count of the zero bucket of sample `row` of either flavour, as `Float64`.
+    [[nodiscard]] Float64 zeroCountAt(size_t row) const
+    {
+        return isFloatAt(row) ? zero_count_float.getData()[row] : static_cast<Float64>(zero_count_int.getData()[row]);
+    }
+
     /// The buckets of row `row` of `positive_int` or `negative_int`.
     static IntPairs intPairsAt(const ColumnArray & pairs, size_t row);
 
@@ -126,6 +132,8 @@ protected:
         const ColumnTuple & tuple);
     friend TimeSeriesHistogramPayloadColumnsViewImpl<false> makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(
         ColumnTuple & tuple);
+    friend TimeSeriesHistogramPayloadColumnsViewImpl<true> makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(
+        const ColumnTuple & tuple);
 };
 
 
@@ -184,5 +192,6 @@ TimeSeriesHistogramPayloadColumnsView makeTimeSeriesHistogramPayloadColumnsViewF
 /// The payload view over a tuple of the payload elements only (see `TimeSeriesHistogramsColumns::getPayloadTupleType`), e.g. the nested
 /// column of the elements of a histogram grid. Throws ILLEGAL_COLUMN on a tuple of another type.
 TimeSeriesHistogramPayloadColumnsMutableView makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(ColumnTuple & tuple);
+TimeSeriesHistogramPayloadColumnsView makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(const ColumnTuple & tuple);
 
 }

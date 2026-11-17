@@ -1,3 +1,4 @@
+import json
 import struct
 
 import pytest
@@ -5,6 +6,8 @@ import requests
 
 from helpers.cluster import ClickHouseCluster
 from .prometheus_test_utils import (
+    execute_query_via_http_api,
+    execute_range_query_via_http_api,
     extract_protobuf_from_remote_read_response,
     get_response_to_remote_read,
     get_response_to_remote_write,
@@ -18,8 +21,9 @@ from .prometheus_test_utils import (
 # can be exercised, including what a real Prometheus never sends. See test_write_read.py for a real sender.
 # A TimeSeries table of the current version stores the histograms in the `histograms` column of its samples table, in the same
 # rows as the float samples (one row per series and bucket); the stored rows are checked through the inner tables, so the checks
-# of the writes don't depend on the outer read path. Remote read returns the stored histograms as Prometheus messages. How the sink
-# lays the samples out in rows and time ranges is covered by the stateless tests (05458_timeseries_histograms_insert).
+# of the writes don't depend on the outer read path. Remote read returns the stored histograms as Prometheus messages, and the query
+# endpoints of the HTTP API return them as Prometheus's JSON (the tests at the end of the file). How the sink lays the samples out
+# in rows and time ranges is covered by the stateless tests (05458_timeseries_histograms_insert).
 
 cluster = ClickHouseCluster(__file__)
 
@@ -390,3 +394,141 @@ def test_fields_of_the_other_flavour_are_ignored():
         f"{TIMESTAMP_MS + 1000}\ttrue\tunknown\t0\t0\t2\t0\t0\t[]\t[]\t2.5\t0\t[(0,2.5)]\t[]\t[]\n"
     )
 
+
+# The query endpoints of the HTTP API return the histogram samples of a selector as Prometheus does: a sample of an instant vector as
+# `"histogram": [<time>, {...}]` instead of `"value"`, a series of a range vector with `"histograms": [[<time>, {...}], ...]` next to
+# `"values"`, each key only when the series has samples of its kind. The histogram object has `count` and `sum` as strings and the
+# non-empty buckets as `[<boundaries>, "<lower>", "<upper>", "<count>"]` in the order of the values they count; `boundaries` tells
+# which bounds belong to the bucket: 0 the upper one, 1 the lower one, 3 both. The expected objects below are what Prometheus itself
+# writes for these histograms.
+
+TIME_S = TIMESTAMP_MS // 1000
+
+# Schema 3 has 8 buckets per power of two: the bound of the bucket index i is 2^(i/8). The negative bucket comes first, then the zero
+# bucket, then the positive buckets.
+INTEGER_HISTOGRAM = types_pb2.Histogram(
+    count_int=12,
+    sum=12.5,
+    schema=3,
+    zero_threshold=0.001,
+    zero_count_int=2,
+    positive_spans=[span(-2, 2), span(1, 1)],
+    positive_deltas=[3, -1, 1],
+    negative_spans=[span(0, 1)],
+    negative_deltas=[2],
+    timestamp=TIMESTAMP_MS,
+)
+INTEGER_HISTOGRAM_JSON = {
+    "count": "12",
+    "sum": "12.5",
+    "buckets": [
+        [1, "-1", "-0.9170040432046711", "2"],
+        [3, "-0.001", "0.001", "2"],
+        [0, "0.7711054127039704", "0.8408964152537144", "3"],
+        [0, "0.8408964152537144", "0.9170040432046711", "2"],
+        [0, "1", "1.0905077326652577", "3"],
+    ],
+}
+
+# Schema 0: the bound of the bucket index i is 2^i. The counts of a float histogram are written as floats.
+FLOAT_HISTOGRAM = types_pb2.Histogram(
+    count_float=5.5,
+    sum=3.25,
+    schema=0,
+    zero_threshold=0.001,
+    zero_count_float=0.5,
+    positive_spans=[span(0, 2)],
+    positive_counts=[2.5, 2.5],
+    timestamp=TIMESTAMP_MS,
+)
+FLOAT_HISTOGRAM_JSON = {
+    "count": "5.5",
+    "sum": "3.25",
+    "buckets": [[3, "-0.001", "0.001", "0.5"], [0, "0.5", "1", "2.5"], [0, "1", "2", "2.5"]],
+}
+
+# Custom buckets: the bounds come from `custom_values`, the first bucket starts at -Inf and owns both of its bounds.
+CUSTOM_BUCKETS_HISTOGRAM = types_pb2.Histogram(
+    count_int=9,
+    sum=4.2,
+    schema=-53,
+    custom_values=[0.1, 0.5, 1],
+    positive_spans=[span(0, 3)],
+    positive_deltas=[2, 1, 1],
+    timestamp=TIMESTAMP_MS,
+)
+CUSTOM_BUCKETS_HISTOGRAM_JSON = {
+    "count": "9",
+    "sum": "4.2",
+    "buckets": [[3, "-Inf", "0.1", "2"], [0, "0.1", "0.5", "3"], [0, "0.5", "1", "4"]],
+}
+
+
+def labels(name):
+    return {"__name__": name, "job": "api"}
+
+
+def instant_query(query, time):
+    return json.loads(execute_query_via_http_api(node.ip_address, 9093, "/api/v1/query", query, timestamp=time))
+
+
+def range_query(query, start, end, step):
+    return json.loads(execute_range_query_via_http_api(node.ip_address, 9093, "/api/v1/query_range", query, start, end, step))
+
+
+def test_query_api_returns_histograms():
+    send(
+        make_write_request(
+            (labels("custom"), [CUSTOM_BUCKETS_HISTOGRAM]),
+            (labels("float"), [FLOAT_HISTOGRAM]),
+            (labels("floats"), [], {TIMESTAMP_MS: 1.5}),
+            (labels("integer"), [INTEGER_HISTOGRAM]),
+        )
+    )
+
+    # The series come sorted by their labels; a float sample keeps its `value`.
+    assert instant_query('{job="api"}', TIME_S) == {
+        "resultType": "vector",
+        "result": [
+            {"metric": labels("custom"), "histogram": [TIME_S, CUSTOM_BUCKETS_HISTOGRAM_JSON]},
+            {"metric": labels("float"), "histogram": [TIME_S, FLOAT_HISTOGRAM_JSON]},
+            {"metric": labels("floats"), "value": [TIME_S, "1.5"]},
+            {"metric": labels("integer"), "histogram": [TIME_S, INTEGER_HISTOGRAM_JSON]},
+        ],
+    }
+
+    # A range selector alone returns the raw samples of the window as a matrix.
+    assert instant_query("integer[30s]", TIME_S) == {
+        "resultType": "matrix",
+        "result": [{"metric": labels("integer"), "histograms": [[TIME_S, INTEGER_HISTOGRAM_JSON]]}],
+    }
+
+
+def test_query_range_api_returns_histograms():
+    # `mixed` has the histogram and a float sample 20 s later: each step takes the newest sample of either kind within the lookback,
+    # so the histogram is at the first two steps and the float sample at the last one.
+    send(
+        make_write_request(
+            (labels("integer"), [INTEGER_HISTOGRAM]),
+            (labels("mixed"), [INTEGER_HISTOGRAM], {TIMESTAMP_MS + 20000: 1.5}),
+        )
+    )
+
+    assert range_query('{job="api"}', TIME_S, TIME_S + 20, 10) == {
+        "resultType": "matrix",
+        "result": [
+            {
+                "metric": labels("integer"),
+                "histograms": [
+                    [TIME_S, INTEGER_HISTOGRAM_JSON],
+                    [TIME_S + 10, INTEGER_HISTOGRAM_JSON],
+                    [TIME_S + 20, INTEGER_HISTOGRAM_JSON],
+                ],
+            },
+            {
+                "metric": labels("mixed"),
+                "values": [[TIME_S + 20, "1.5"]],
+                "histograms": [[TIME_S, INTEGER_HISTOGRAM_JSON], [TIME_S + 10, INTEGER_HISTOGRAM_JSON]],
+            },
+        ],
+    }

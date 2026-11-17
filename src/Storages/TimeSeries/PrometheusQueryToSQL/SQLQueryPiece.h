@@ -50,10 +50,11 @@ enum class StoreMethod
     /// point. The aggregate function writes a winning stale histogram as NULL, as a stale float value becomes NULL (see
     /// fromSelector.cpp). An empty array means its kind is present at no grid point and stays empty under `offset` and `@`; a non-empty
     /// one has one element per grid point, at least one of them not NULL. The generated SQL tests emptiness and reads the elements of
-    /// the histograms (see applyNativeHistogramFunction).
+    /// the histograms (see applyNativeHistogramFunction), or passes them on as they are (see finalizeSQL.cpp).
     /// Produced by an instant selector whose consumers handle histograms (see selectorRequestsHistograms) through
-    /// `timeSeriesLastToGrid(samples, histograms)`; consumed by `histogram_count`, `histogram_sum` and `histogram_avg`.
-    /// Can be used only with type ResultType::INSTANT_VECTOR.
+    /// `timeSeriesLastToGrid(samples, histograms)`; consumed by `histogram_count`, `histogram_sum` and `histogram_avg`, and by
+    /// finalizeSQL() at the root.
+    /// Can be used with ResultType::INSTANT_VECTOR, and with RANGE_VECTOR at the root.
     VECTOR_GRID_WITH_HISTOGRAMS,
 
     /// The two store methods below hold the samples read from the TimeSeries table by a selector, not aligned to the time grid.
@@ -77,7 +78,8 @@ enum class StoreMethod
     ///   as in `samples`).
     /// SAMPLES_WITH_HISTOGRAMS is produced by selectors over a table storing native histograms (a table of a version not before
     /// TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS) when the consumers of the selector handle histograms (see
-    /// selectorRequestsHistograms); only `last_over_time` of an instant selector consumes it, producing VECTOR_GRID_WITH_HISTOGRAMS.
+    /// selectorRequestsHistograms): `last_over_time` of an instant selector, producing VECTOR_GRID_WITH_HISTOGRAMS, or finalizeSQL()
+    /// at the root of a range selector.
     /// Both histogram store methods are transitional: they mark the pieces carrying histograms while only some consumers handle
     /// them and while reading the `histograms` column of a float-only series isn't free. Once neither holds, every selector of
     /// such a table returns both columns, VECTOR_GRID carries them, and these two values go away.

@@ -97,7 +97,8 @@ SELECT timestamp, value FROM timeSeriesSelector(ts, 'm_mixed', 0, 1000, 'timesta
 -- A histogram-only series makes no rows.
 SELECT count() FROM timeSeriesSelector(ts, 'm_hist', 0, 1000, 'timestamp_and_value');
 
-SELECT '-- PromQL without a function over histograms reads the float samples only: the histogram of m_mixed at 110 is ignored, a histogram-only series gives nothing';
+-- A bare selector returns the newest sample of either kind (see 05620_promql_selector_native_histograms).
+SELECT '-- PromQL: a bare selector gives a NULL value for the histogram of m_mixed at 110 and for a histogram-only series; sum_over_time and count read the float samples only';
 SELECT position(plan, 'histograms') = 0
 FROM
 (

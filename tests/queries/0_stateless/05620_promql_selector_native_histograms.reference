@@ -1,0 +1,31 @@
+-- instant vector: a histogram row has value NULL and the histogram in the column `histogram`
+{'__name__':'h','job':'api'}	1970-01-01 00:02:05.000	\N	(true,'not_reset',0,0.001,4.5,0,0,6,1,[],[],[(0,2),(1,2)],[(1,1)],[])
+{'__name__':'f','job':'api'}	1970-01-01 00:02:05.000	\N	(true,'unknown',1,0.001,2,0,0,2.5,0.5,[],[],[(0,2)],[],[])
+-- the newest sample of either kind wins: the histogram at 110 over the float sample at 100, the float sample at 130 over the histogram
+{'__name__':'mixed','job':'api'}	1970-01-01 00:01:55.000	\N	(true,'unknown',0,0,0.25,0,0,1,0,[],[],[(0,1)],[],[])
+{'__name__':'mixed','job':'api'}	1970-01-01 00:02:15.000	2	\N
+-- all series at 125, sorted by tags: a float-only series has histogram NULL, the stale series yields no row
+{'__name__':'f','job':'api'}	1970-01-01 00:02:05.000	\N	(true,'unknown',1,0.001,2,0,0,2.5,0.5,[],[],[(0,2)],[],[])
+{'__name__':'h','job':'api'}	1970-01-01 00:02:05.000	\N	(true,'not_reset',0,0.001,4.5,0,0,6,1,[],[],[(0,2),(1,2)],[(1,1)],[])
+{'__name__':'m','job':'api'}	1970-01-01 00:02:05.000	2	\N
+{'__name__':'mixed','job':'api'}	1970-01-01 00:02:05.000	\N	(true,'unknown',0,0,0.25,0,0,1,0,[],[],[(0,1)],[],[])
+-- a stale histogram hides the older histogram; before the marker the histogram is returned
+{'__name__':'stale','job':'api'}	1970-01-01 00:01:45.000	\N	(true,'unknown',0,0,1,0,0,1,0,[],[],[(0,1)],[],[])
+-- offset and @ modifiers belong to the selector: the timestamp is the evaluation time
+{'__name__':'h','job':'api'}	1970-01-01 00:01:55.000	\N	(true,'unknown',0,0.001,1.5,0,0,3,1,[],[],[(0,2)],[],[])
+{'__name__':'h','job':'api'}	1970-01-01 00:16:40.000	\N	(true,'not_reset',0,0.001,4.5,0,0,6,1,[],[],[(0,2),(1,2)],[(1,1)],[])
+-- range vector: the histograms of the series on the grid next to its float samples
+{'__name__':'h','job':'api'}	[]	[('1970-01-01 00:01:40.000',true,'unknown',0,0.001,1.5,0,0,3,1,[],[],[(0,2)],[],[]),('1970-01-01 00:01:50.000',true,'unknown',0,0.001,1.5,0,0,3,1,[],[],[(0,2)],[],[]),('1970-01-01 00:02:00.000',true,'not_reset',0,0.001,4.5,0,0,6,1,[],[],[(0,2),(1,2)],[(1,1)],[]),('1970-01-01 00:02:10.000',true,'not_reset',0,0.001,4.5,0,0,6,1,[],[],[(0,2),(1,2)],[(1,1)],[])]
+{'__name__':'mixed','job':'api'}	[('1970-01-01 00:01:40.000',1),('1970-01-01 00:02:10.000',2)]	[('1970-01-01 00:01:50.000',true,'unknown',0,0,0.25,0,0,1,0,[],[],[(0,1)],[],[]),('1970-01-01 00:02:00.000',true,'unknown',0,0,0.25,0,0,1,0,[],[],[(0,1)],[],[])]
+{'__name__':'m','job':'api'}	[('1970-01-01 00:01:40.000',1),('1970-01-01 00:01:50.000',2)]	[]
+{'__name__':'stale','job':'api'}	[]	[('1970-01-01 00:01:40.000',true,'unknown',0,0,1,0,0,1,0,[],[],[(0,1)],[],[])]
+{'__name__':'h','job':'api'}	[]	[('1970-01-01 00:01:40.000',true,'not_reset',0,0.001,4.5,0,0,6,1,[],[],[(0,2),(1,2)],[(1,1)],[]),('1970-01-01 00:01:50.000',true,'not_reset',0,0.001,4.5,0,0,6,1,[],[],[(0,2),(1,2)],[(1,1)],[])]
+-- a range selector alone returns the raw samples of both kinds in the window, stale markers left out
+{'__name__':'h','job':'api'}	[]	[('1970-01-01 00:01:40.000',false,'unknown',0,0.001,1.5,3,1,0,0,[(0,2)],[],[],[],[]),('1970-01-01 00:02:00.000',false,'not_reset',0,0.001,4.5,6,1,0,0,[(0,2),(1,2)],[(1,1)],[],[],[])]
+{'__name__':'mixed','job':'api'}	[('1970-01-01 00:01:40.000',1),('1970-01-01 00:02:10.000',2)]	[('1970-01-01 00:01:50.000',false,'unknown',0,0,0.25,1,0,0,0,[(0,1)],[],[],[],[])]
+{'__name__':'m','job':'api'}	[('1970-01-01 00:01:40.000',1),('1970-01-01 00:01:50.000',2)]	[]
+{'__name__':'stale','job':'api'}	[]	[('1970-01-01 00:01:40.000',false,'unknown',0,0,1,1,0,0,0,[(0,1)],[],[],[],[])]
+{'__name__':'h','job':'api'}	[]	[('1970-01-01 00:01:40.000',false,'unknown',0,0.001,1.5,3,1,0,0,[(0,2)],[],[],[],[]),('1970-01-01 00:02:00.000',false,'not_reset',0,0.001,4.5,6,1,0,0,[(0,2),(1,2)],[(1,1)],[],[],[])]
+-- a function over the selector evaluates the float samples only
+{'job':'api'}	[('1970-01-01 00:01:40.000',1),('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',2)]	[]
+{}	1970-01-01 00:02:05.000	1	\N

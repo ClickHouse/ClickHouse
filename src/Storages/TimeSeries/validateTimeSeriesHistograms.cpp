@@ -6,6 +6,7 @@
 #include <Formats/FormatSettings.h>
 #include <IO/WriteBufferFromString.h>
 #include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Core/TimeSeries/TimeSeriesHistogramBuckets.h>
 
 #include <algorithm>
 #include <cmath>
@@ -25,9 +26,9 @@ namespace ErrorCodes
 namespace
 {
     /// The schema values Prometheus accepts.
-    constexpr Int8 exponential_schema_min = -4;
-    constexpr Int8 exponential_schema_max = 8;
-    constexpr Int8 custom_buckets_schema = -53;
+    constexpr Int8 exponential_schema_min = TimeSeriesHistogramBuckets::MIN_EXPONENTIAL_SCHEMA;
+    constexpr Int8 exponential_schema_max = TimeSeriesHistogramBuckets::MAX_EXPONENTIAL_SCHEMA;
+    constexpr Int8 custom_buckets_schema = TimeSeriesHistogramBuckets::CUSTOM_BUCKETS_SCHEMA;
 
     using ColumnsView = TimeSeriesHistogramsColumnsView;
 

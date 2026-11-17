@@ -5,7 +5,8 @@
 -- column `histogram` with the elements of the table's `histograms` column but `timestamp`, and its `value` is `Nullable`: a row has
 -- either a float sample or a histogram sample, the other column is NULL. A range vector has the column `histograms`, of the type of
 -- the table's `histograms` column with the timestamps of the result. The functions evaluate the float samples only, so `histogram` is
--- NULL and `histograms` is empty. The columns follow the table version: a table of version 11 has neither.
+-- NULL and `histograms` is empty for any query but a bare selector (whose histograms are tested in
+-- 05620_promql_selector_native_histograms). The columns follow the table version: a table of version 11 has neither.
 
 SET allow_experimental_time_series_table = 1;
 SET session_timezone = 'UTC';
@@ -35,13 +36,13 @@ DESCRIBE prometheusQueryRange(ts_v11, 'm', 100, 110, 10);
 SELECT '-- a scalar has no histogram column';
 DESCRIBE prometheusQuery(ts, 'scalar(m)', 110);
 
-SELECT '-- no histograms: a float series, a function over it, an empty result; a histogram-only series yields no row';
+SELECT '-- no histograms: a float series, a function over it, an empty result; a histogram-only series yields no row under a function';
 SELECT * FROM prometheusQuery(ts, 'm', 110);
 SELECT * FROM prometheusQuery(ts, 'abs(m)', 110);
 SELECT * FROM prometheusQueryRange(ts, 'm', 100, 110, 10);
 SELECT * FROM prometheusQuery(ts, 'absent(m)', 110);
-SELECT * FROM prometheusQuery(ts, 'h', 110);
-SELECT * FROM prometheusQueryRange(ts, 'h', 100, 110, 10);
+SELECT * FROM prometheusQuery(ts, 'abs(h)', 110);
+SELECT * FROM prometheusQueryRange(ts, 'abs(h)', 100, 110, 10);
 SELECT * FROM prometheusQuery(ts_v11, 'm', 110);
 
 -- The generated SQL casts to `Nullable(Tuple)`, and `clamp` with min > max gives a result known to be empty, built from a structure

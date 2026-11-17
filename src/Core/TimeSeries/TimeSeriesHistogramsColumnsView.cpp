@@ -322,4 +322,9 @@ TimeSeriesHistogramPayloadColumnsMutableView makeTimeSeriesHistogramPayloadColum
         TimeSeriesHistogramPayloadColumnsMutableView::FromSource{}, PayloadTupleSource{tuple}};
 }
 
+TimeSeriesHistogramPayloadColumnsView makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(const ColumnTuple & tuple)
+{
+    return TimeSeriesHistogramPayloadColumnsView{TimeSeriesHistogramPayloadColumnsView::FromSource{}, PayloadTupleSource{tuple}};
+}
+
 }

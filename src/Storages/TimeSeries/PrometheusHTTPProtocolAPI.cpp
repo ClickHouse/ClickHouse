@@ -28,6 +28,9 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Core/TimeSeries/TimeSeriesHistogramBuckets.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
@@ -47,10 +50,13 @@
 #include <Core/Types.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnString.h>
 
 #include <fmt/format.h>
+
+#include <optional>
 
 
 namespace DB
@@ -428,6 +434,24 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseInstantVectorBlock(WriteBuffer
     UInt32 timestamp_scale = tryGetDecimalScale(*timestamp_data_type).value_or(0);
     const auto & value_column = result_block.getByName(TimeSeriesColumnNames::Value).column;
 
+    /// Over a table storing native histograms the result has the column `histogram` (see getResultColumns): a row whose sample is
+    /// a histogram has it there and `value` NULL, and is written as `"histogram":[<timestamp>,{...}]` instead of `"value"`.
+    ColumnPtr histogram_column;
+    const ColumnNullable * nullable_histograms = nullptr;
+    std::optional<TimeSeriesHistogramPayloadColumnsView> histograms;
+    if (const auto * histogram_column_with_type = result_block.findByName(std::string_view{TimeSeriesColumnNames::Histogram}))
+    {
+        histogram_column = histogram_column_with_type->column;
+        /// A result without histograms has a constant NULL there (see finalizeSQL.cpp): expanding it would cost a default payload per row.
+        if (!isColumnConst(*histogram_column) || !histogram_column->isNullAt(0))
+        {
+            histogram_column = histogram_column->convertToFullColumnIfConst();
+            nullable_histograms = &typeid_cast<const ColumnNullable &>(*histogram_column);
+            histograms.emplace(makeTimeSeriesHistogramPayloadColumnsViewFromPayloadTuple(
+                typeid_cast<const ColumnTuple &>(nullable_histograms->getNestedColumn())));
+        }
+    }
+
     WriteBufferFromOwnString timestamp_buffer;
     writeTimestamp(timestamp_buffer, timestamp_column->getInt(0), timestamp_scale);
     const std::string_view timestamp_text = timestamp_buffer.stringView();
@@ -447,21 +471,33 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseInstantVectorBlock(WriteBuffer
 
         writeString(",", response);
 
-        // Write value [timestamp, "value"]
-        writeString("\"value\":[", response);
+        if (histograms && !nullable_histograms->isNullAt(i))
+        {
+            // Write histogram [timestamp, {histogram}]
+            writeString("\"histogram\":[", response);
+            writeString(timestamp_text, response);
+            writeString(",", response);
+            writeHistogram(response, *histograms, i);
+            writeString("]}", response);
+        }
+        else
+        {
+            // Write value [timestamp, "value"]
+            writeString("\"value\":[", response);
 
-        // Write timestamp
-        writeString(timestamp_text, response);
+            // Write timestamp
+            writeString(timestamp_text, response);
 
-        writeString(",", response);
+            writeString(",", response);
 
-        // Write value
-        Float64 value = value_column->getFloat64(i);
-        writeString("\"", response);
-        writeScalar(response, value);
-        writeString("\"", response);
+            // Write value
+            Float64 value = value_column->getFloat64(i);
+            writeString("\"", response);
+            writeScalar(response, value);
+            writeString("\"", response);
 
-        writeString("]}", response);
+            writeString("]}", response);
+        }
         need_comma = true;
     }
 }
@@ -484,6 +520,26 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseRangeVectorBlock(WriteBuffer &
 
     UInt32 timestamp_scale = tryGetDecimalScale(*timestamp_data_type).value_or(0);
 
+    /// Over a table storing native histograms the result has the column `histograms` (see getResultColumns), written as
+    /// `"histograms":[[<timestamp>,{...}],...]` next to `"values"`. As Prometheus, a series gets each key only when it has samples
+    /// of that kind; every row has samples of at least one kind (see finalizeSQL.cpp). A result without histograms has a constant
+    /// empty array there, cheap to expand.
+    ColumnPtr histograms_column_holder;
+    const ColumnArray * histograms_column = nullptr;
+    std::optional<TimeSeriesHistogramsColumnsView> histograms;
+    UInt32 histograms_timestamp_scale = 0;
+    if (const auto * histograms_column_with_type = result_block.findByName(std::string_view{TimeSeriesColumnNames::Histograms}))
+    {
+        histograms_column_holder = histograms_column_with_type->column->convertToFullColumnIfConst();
+        histograms_column = &typeid_cast<const ColumnArray &>(*histograms_column_holder);
+        histograms.emplace(typeid_cast<const ColumnTuple &>(histograms_column->getData()));
+        const DataTypePtr histograms_timestamp_type = TimeSeriesHistogramsColumns::tryGetTimestampType(histograms_column_with_type->type);
+        if (!histograms_timestamp_type)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of the result of a Prometheus query has an unexpected type {}",
+                TimeSeriesColumnNames::Histograms, histograms_column_with_type->type->getName());
+        histograms_timestamp_scale = tryGetDecimalScale(*histograms_timestamp_type).value_or(0);
+    }
+
     bool need_comma = !first;
 
     for (size_t i = 0; i < result_block.rows(); ++i)
@@ -496,29 +552,55 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseRangeVectorBlock(WriteBuffer &
         // Write labels
         writeString(R"("metric":)", response);
         writeTags(response, result_block, i);
-        writeString(",", response);
 
-        // Extract time series data
-        writeString(R"("values":[)", response);
-
+        // Write the float samples
         size_t start = (i == 0) ? 0 : offsets[static_cast<ssize_t>(i) - 1];
         size_t end = offsets[i];
 
-        for (size_t j = start; j < end; ++j)
+        if (start < end)
         {
-            if (j > start)
-                writeString(",", response);
+            writeString(R"(,"values":[)", response);
 
-            writeString("[", response);
-            DateTime64 timestamp = timestamp_column.getInt(j);
-            writeTimestamp(response, timestamp, timestamp_scale);
-            writeString(",\"", response);
-            Float64 value = value_column.getFloat64(j);
-            writeScalar(response, value);
-            writeString("\"]", response);
+            for (size_t j = start; j < end; ++j)
+            {
+                if (j > start)
+                    writeString(",", response);
+
+                writeString("[", response);
+                DateTime64 timestamp = timestamp_column.getInt(j);
+                writeTimestamp(response, timestamp, timestamp_scale);
+                writeString(",\"", response);
+                Float64 value = value_column.getFloat64(j);
+                writeScalar(response, value);
+                writeString("\"]", response);
+            }
+
+            writeString("]", response);
         }
 
-        writeString("]}", response);
+        // Write the histogram samples
+        if (histograms_column && histograms_column->getSize(i))
+        {
+            writeString(R"(,"histograms":[)", response);
+
+            const size_t histograms_start = histograms_column->getOffset(i);
+            const size_t histograms_end = histograms_start + histograms_column->getSize(i);
+            for (size_t j = histograms_start; j < histograms_end; ++j)
+            {
+                if (j > histograms_start)
+                    writeString(",", response);
+
+                writeString("[", response);
+                writeTimestamp(response, histograms->timestamps.getInt(j), histograms_timestamp_scale);
+                writeString(",", response);
+                writeHistogram(response, *histograms, j);
+                writeString("]", response);
+            }
+
+            writeString("]", response);
+        }
+
+        writeString("}", response);
         need_comma = true;
     }
 }
@@ -1135,6 +1217,42 @@ void PrometheusHTTPProtocolAPI::writeTags(WriteBuffer & response, const Block & 
     writeString("}", response);
 }
 
+
+void PrometheusHTTPProtocolAPI::writeHistogram(WriteBuffer & response, const TimeSeriesHistogramPayloadColumnsView & histograms, size_t row)
+{
+    /// {"count":"<count>","sum":"<sum>","buckets":[[<boundaries>,"<lower>","<upper>","<count>"],...]} as Prometheus writes it:
+    /// `boundaries` tells which bounds belong to the bucket, 0 - the upper one, 1 - the lower one, 2 - neither, 3 - both; the empty
+    /// buckets are left out, and the key `buckets` when none is left.
+    writeString(R"({"count":")", response);
+    writeScalar(response, histograms.countAt(row));
+    writeString(R"(","sum":")", response);
+    writeScalar(response, histograms.sum.getData()[row]);
+    writeString("\"", response);
+
+    bool first_bucket = true;
+    TimeSeriesHistogramBuckets::forEachBucket(histograms, row, [&](const TimeSeriesHistogramBucket & bucket)
+    {
+        if (bucket.count == 0)
+            return;
+
+        writeString(first_bucket ? R"(,"buckets":[[)" : ",[", response);
+        first_bucket = false;
+
+        const int boundaries = bucket.lower_inclusive ? (bucket.upper_inclusive ? 3 : 1) : (bucket.upper_inclusive ? 0 : 2);
+        writeIntText(boundaries, response);
+        writeString(",\"", response);
+        writeScalar(response, bucket.lower);
+        writeString("\",\"", response);
+        writeScalar(response, bucket.upper);
+        writeString("\",\"", response);
+        writeScalar(response, bucket.count);
+        writeString("\"]", response);
+    });
+
+    if (!first_bucket)
+        writeString("]", response);
+    writeString("}", response);
+}
 
 void PrometheusHTTPProtocolAPI::writeTimestamp(WriteBuffer & response, DateTime64 value, UInt32 scale)
 {

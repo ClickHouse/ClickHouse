@@ -1,0 +1,17 @@
+-- the result type: the stored histogram tuples with the type of the timestamps
+Array(Tuple(timestamp DateTime64(3), is_float Bool, counter_reset_hint Enum8(\'unknown\' = 0, \'reset\' = 1, \'not_reset\' = 2, \'gauge\' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))
+Array(Tuple(timestamp DateTime, is_float Bool, counter_reset_hint Enum8(\'unknown\' = 0, \'reset\' = 1, \'not_reset\' = 2, \'gauge\' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))
+Array(Tuple(timestamp UInt32, is_float Bool, counter_reset_hint Enum8(\'unknown\' = 0, \'reset\' = 1, \'not_reset\' = 2, \'gauge\' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))
+-- the histograms of the grid with the timestamps of their points; an empty grid and a grid of NULLs give an empty array
+1	[('1970-01-01 00:01:40.000',false,'unknown',0,0,1.5,3,0,0,0,[(0,3)],[],[],[],[]),('1970-01-01 00:02:00.000',true,'unknown',0,0,5,0,0,2.5,0,[],[],[(0,2.5)],[],[])]
+2	[]
+3	[('1970-01-01 00:01:40.000',false,'not_reset',3,0.001,1,1,1,0,0,[],[],[],[],[]),('1970-01-01 00:01:50.000',false,'not_reset',-53,0,2,2,0,0,0,[(0,2)],[],[],[],[1.5]),('1970-01-01 00:02:00.000',false,'unknown',0,0,3,3,0,0,0,[(0,1)],[(0,2)],[],[],[])]
+4	[]
+1	[(100,false,'unknown',0,0,1.5,3,0,0,0,[(0,3)],[],[],[],[]),(120,true,'unknown',0,0,5,0,0,2.5,0,[],[],[(0,2.5)],[],[])]
+-- a grid of one point
+1	[('1970-01-01 00:01:40.000',false,'unknown',0,0,1.5,3,0,0,0,[(0,3)],[],[],[],[])]
+-- an empty array of values gives an empty array too; a non-empty array must have as many elements as the grid has points
+[]
+[]
+[('1970-01-01 00:01:40.000',1),('1970-01-01 00:02:00.000',3)]
+2	[]

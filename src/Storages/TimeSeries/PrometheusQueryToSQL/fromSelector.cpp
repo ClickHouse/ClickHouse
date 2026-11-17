@@ -4,6 +4,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
@@ -32,12 +33,14 @@ namespace
     /// (StoreMethod::SAMPLES_WITH_HISTOGRAMS, then StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS). It does when the table stores histograms
     /// and every consumer on the path from it to the root handles them, so that the histograms are read only where they are evaluated
     /// and any other query keeps the plan of a float-only table. The consumers handling histograms are the instant selector itself (its
-    /// implicit `last_over_time`, see `fromSelector`) and the functions over histograms (see `isNativeHistogramFunction`), which produce
-    /// a float grid: above them anything goes. An `offset` or `@` modifier belongs to the selector. A range selector, a bare selector and
-    /// the other functions evaluate the float samples only.
+    /// implicit `last_over_time`, see `fromSelector`), the functions over histograms (see `isNativeHistogramFunction`), which produce
+    /// a float grid so that above them anything goes, and the root of the query, which returns the histogram samples of an instant or
+    /// a range selector in the result (see finalizeSQL.cpp). An `offset` or `@` modifier belongs to the selector. The other functions
+    /// evaluate the float samples only.
     bool selectorRequestsHistograms(const Node * node, const ConverterContext & context)
     {
-        if (!context.table_has_histograms || (node->node_type != NodeType::InstantSelector))
+        const bool is_instant_selector = (node->node_type == NodeType::InstantSelector);
+        if (!context.table_has_histograms || !(is_instant_selector || (node->node_type == NodeType::RangeSelector)))
             return false;
 
         const Node * selector = node;
@@ -45,7 +48,10 @@ namespace
             selector = selector->parent;
 
         const Node * consumer = selector->parent;
-        if (!consumer || (consumer->node_type != NodeType::Function))
+        if (!consumer)
+            return true;
+        /// A range selector is consumed by the range functions, which evaluate the float samples only.
+        if (!is_instant_selector || (consumer->node_type != NodeType::Function))
             return false;
 
         return isNativeHistogramFunction(static_cast<const PrometheusQueryTree::Function *>(consumer)->function_name);
@@ -67,9 +73,6 @@ namespace
         const bool table_has_bucketed_samples = (context.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
         const bool request_histograms = selectorRequestsHistograms(node, context);
         chassert(!request_histograms || table_has_bucketed_samples);
-
-        /// Only an instant selector requests the histograms, and its stale markers are left for `timeSeriesLastToGrid` to see.
-        chassert(!(filter_stale_markers && request_histograms));
         const StoreMethod store_method = request_histograms ? StoreMethod::SAMPLES_WITH_HISTOGRAMS
             : table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE;
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, store_method};
@@ -121,9 +124,30 @@ namespace
 
             builder.select_list.push_back(std::move(samples));
 
-            /// Not filtered: see the assertion on `filter_stale_markers` above.
             if (request_histograms)
-                builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Histograms));
+            {
+                ASTPtr histograms = make_intrusive<ASTIdentifier>(ColumnNames::Histograms);
+
+                /// arrayFilter(histogram -> NOT <histogram.sum is a stale marker>, histograms) AS histograms
+                /// A stale histogram carries the stale marker in `sum` (see TimeSeriesHistogramsColumns).
+                if (filter_stale_markers)
+                {
+                    const String iterator_name = "histogram";
+                    histograms = makeASTFunction(
+                        "arrayFilter",
+                        makeASTFunction(
+                            "lambda",
+                            makeASTFunction("tuple", make_intrusive<ASTIdentifier>(iterator_name)),
+                            makeASTFunction("not", isStaleMarker(makeASTFunction(
+                                "tupleElement",
+                                make_intrusive<ASTIdentifier>(iterator_name),
+                                make_intrusive<ASTLiteral>(String{TimeSeriesHistogramsColumns::getName(TimeSeriesHistogramsColumn::Sum)}))))),
+                        std::move(histograms));
+                    histograms->setAlias(ColumnNames::Histograms);
+                }
+
+                builder.select_list.push_back(std::move(histograms));
+            }
         }
         else
         {
@@ -350,7 +374,7 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
 
 SQLQueryPiece fromSelector(const PrometheusQueryTree::RangeSelector * range_selector_node, ConverterContext & context)
 {
-    /// The range functions evaluate the float samples only (see selectorRequestsHistograms), so the histograms aren't requested.
+    /// The histograms are requested only when the range selector is the whole query (see selectorRequestsHistograms).
     return fromRangeSelector(
         range_selector_node->getInstantSelector(), range_selector_node, /* filter_stale_markers = */ true, context);
 }

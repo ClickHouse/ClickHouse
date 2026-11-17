@@ -10,8 +10,10 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnsCommon.h>
+#include <Common/assert_cast.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
+#include <Core/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Interpreters/Context.h>
 #include <base/arithmeticOverflow.h>
 #include <base/sanitizer_defs.h>
@@ -41,6 +43,9 @@ namespace ErrorCodes
 ///
 /// Function timeSeriesFromGrid(start_timestamp, end_timestamp, step, [value1, value2, value3, ..., valueN]) converts array of values [value1, value2, value3, ...]
 /// to array of tuples [(start_timestamp, value1), (start_timestamp + step, value2), (start_timestamp + 2 * step, value3), ..., (end_timestamp, valueN)].
+/// The values can also be the histogram grid of `timeSeriesLastToGrid(samples, histograms)` (see
+/// TimeSeriesHistogramsColumns::getHistogramGridType): then the result holds the stored histogram tuples of the grid points whose
+/// element isn't NULL, `(timestamp, <payload>)`. An empty array of either kind gives an empty array.
 template <bool with_values>
 class FunctionTimeSeriesRange final : public IFunction
 {
@@ -68,7 +73,8 @@ public:
     /// with the broadest decimal-scale among the inputs (e.g. a `DateTime64(3)`
     /// argument promotes the result), which isn't expressible in the DSL.
     /// `timeSeriesFromGrid` wraps each timestamp with the matching value from
-    /// the trailing `Array(Float*)` / `Array(Nullable(Float*))` argument.
+    /// the trailing `Array(Float*)` / `Array(Nullable(Float*))` argument, or
+    /// returns the stored histogram tuples for a histogram grid.
     [[nodiscard]] String getSignatureString() const override
     {
         if constexpr (with_values)
@@ -126,6 +132,8 @@ public:
         if constexpr (with_values)
         {
             const auto & values_type = arguments[3].type;
+            if (isHistogramGrid(values_type))
+                return TimeSeriesHistogramsColumns::makeHistogramsArrayType(timestamp_type);
             auto value_type = removeNullable(typeid_cast<const DataTypeArray &>(*values_type).getNestedType());
             return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
         }
@@ -133,6 +141,12 @@ public:
         {
             return make_intrusive<DataTypeArray>(timestamp_type);
         }
+    }
+
+    /// Whether the values are the histogram grid of `timeSeriesLastToGrid(samples, histograms)`.
+    static bool isHistogramGrid(const DataTypePtr & values_type)
+    {
+        return values_type->equals(*TimeSeriesHistogramsColumns::getHistogramGridType());
     }
 
     static void checkDataTypes(const ColumnsWithTypeAndName & arguments)
@@ -162,7 +176,7 @@ public:
             const auto & values_type = arguments[3].type;
             if (!isArray(values_type))
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Argument #{} of function {} has wrong type {}, it must be {}",
-                                4, name, values_type, "an array of values");
+                                4, name, values_type, "an array of values or a histogram grid");
         }
     }
 
@@ -252,6 +266,14 @@ public:
                                const DataTypePtr & result_type,
                                size_t num_rows) const
     {
+        /// Supplied by getReturnTypeImpl: the stored histogram tuple for the histogram grid, a pair (timestamp, value) otherwise.
+        bool values_are_histograms = false;
+        if constexpr (with_values)
+        {
+            const auto & result_tuple_type = typeid_cast<const DataTypeTuple &>(*typeid_cast<const DataTypeArray &>(*result_type).getNestedType());
+            values_are_histograms = (result_tuple_type.getElements().size() == TimeSeriesHistogramsColumns::getPayloadElements().size() + 1);
+        }
+
         const IColumn * values = nullptr;
         std::optional<IColumn::OffsetsView> values_offsets;
         std::optional<NullMapView> null_map;
@@ -276,6 +298,7 @@ public:
             }
             values_offsets = array_column->getOffsets();
             values = &array_column->getData();
+            /// A histogram grid is an array of nullable payload tuples too, so its histograms are copied like values.
             if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(values))
             {
                 null_map = nullable_column->tryGetNullMapData();
@@ -289,7 +312,9 @@ public:
         {
             const auto & result_tuple_type = typeid_cast<const DataTypeTuple &>(*typeid_cast<const DataTypeArray &>(*result_type).getNestedType());
             result_timestamp_type = result_tuple_type.getElement(0);
-            result_value_type = result_tuple_type.getElement(1);
+            /// The stored histogram tuple is flat, so its element after the timestamp is `is_float`, not the payload: the payload is
+            /// accumulated as one tuple, the nested column of the grid, and spread into the result at the end.
+            result_value_type = values_are_histograms ? TimeSeriesHistogramsColumns::getPayloadTupleType() : result_tuple_type.getElement(1);
         }
         else
         {
@@ -361,6 +386,7 @@ public:
             }
 
             size_t values_base_offset = 0;
+            bool row_is_empty = false;
             bool row_has_no_nulls = true;
             /// The number of array elements this row appends: `timeSeriesFromGrid` skips the NULL values.
             size_t row_points = num_steps;
@@ -368,10 +394,15 @@ public:
             {
                 values_base_offset = (*values_offsets)[static_cast<ssize_t>(i) - 1];
                 size_t num_values = (*values_offsets)[i] - values_base_offset;
-                if (num_values != num_steps)
+                /// An empty array stands for a series without a sample of its kind at any grid point, as `timeSeriesLastToGrid(samples, histograms)`
+                /// writes it (see StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS in SQLQueryPiece.h).
+                row_is_empty = (num_values == 0);
+                if (row_is_empty)
+                    row_points = 0;
+                else if (num_values != num_steps)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Number of values ({}) doesn't match number of steps ({})", num_values, num_steps);
 
-                row_has_no_nulls = !null_map
+                row_has_no_nulls = row_is_empty || !null_map
                     || memoryIsZero(null_map->data(), values_base_offset, values_base_offset + num_steps);
                 if (!row_has_no_nulls)
                     row_points = num_steps - countBytesInFilter(null_map->data() + values_base_offset, 0, num_steps);
@@ -391,6 +422,11 @@ public:
 
             if constexpr (with_values)
             {
+                if (row_is_empty)
+                {
+                    res_offsets->insert(res_timestamps->size());
+                    continue;
+                }
 
                 if (row_has_no_nulls)
                 {
@@ -427,7 +463,22 @@ public:
         }
 
         if constexpr (with_values)
+        {
+            if (values_are_histograms)
+            {
+                /// The stored tuple is flat: every element at its position of the registry (see TimeSeriesHistogramsColumns::getTuplePosition).
+                /// The payload columns are moved out of the accumulated tuple, which keeps no other reference to them, so `mutate` doesn't
+                /// clone them.
+                auto & payload_tuple = assert_cast<ColumnTuple &>(*res_values);
+                MutableColumns stored_columns(TimeSeriesHistogramsColumns::getPayloadElements().size() + 1);
+                stored_columns[TimeSeriesHistogramsColumns::getTimestampPosition()] = std::move(res_timestamps);
+                for (const auto element : TimeSeriesHistogramsColumns::getPayloadElements())
+                    stored_columns[TimeSeriesHistogramsColumns::getTuplePosition(element)]
+                        = IColumn::mutate(std::move(payload_tuple.getColumnPtr(static_cast<size_t>(element))));
+                return ColumnArray::create(ColumnTuple::create(std::move(stored_columns)), std::move(res_offsets));
+            }
             return ColumnArray::create(ColumnTuple::create(Columns{std::move(res_timestamps), std::move(res_values)}), std::move(res_offsets));
+        }
         else
             return ColumnArray::create(std::move(res_timestamps), std::move(res_offsets));
     }
@@ -479,15 +530,21 @@ If the number of the values doesn't match the number of the timestamps, the func
 
 NULL values in `[x1, x2, x3, ...]` are skipped but the current timestamp is still incremented.
 For example, for `[value1, NULL, x2]` the function returns `[(start_timestamp, x1), (start_timestamp + 2 * step, x2)]`.
+An empty array of values stands for a series without a value at any point of the grid and gives an empty array.
+
+`values` can also be a histogram grid: the element `histograms` of the result of the aggregate function
+`timeSeriesLastToGrid(samples, histograms)`, an array with one element per grid point, NULL or the payload of the native histogram
+at the point. Then the function returns the histograms of the grid as the `histograms` column of a `TimeSeries` table stores them:
+tuples of the timestamp of the point and the payload.
     )";
     FunctionDocumentation::Syntax syntax = "timeSeriesFromGrid(start_timestamp, end_timestamp, step, values)";
     FunctionDocumentation::Arguments arguments = {
         {"start_timestamp", "Start of the grid.", {"DateTime64", "DateTime", "UInt32"}},
         {"end_timestamp", "End of the grid.", {"DateTime64", "DateTime", "UInt32"}},
         {"step", "Step of the grid in seconds", {"Decimal64", "Decimal32", "UInt32/64"}},
-        {"values", "Array of values", {"Array(Float*)", "Array(Nullable(Float*))"}}
+        {"values", "Array of values, or a histogram grid `Array(Nullable(Tuple(is_float Bool, counter_reset_hint Enum8('unknown' = 0, 'reset' = 1, 'not_reset' = 2, 'gauge' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64))))` as returned by `timeSeriesLastToGrid(samples, histograms)`.", {"Array(Float*)", "Array(Nullable(Float*))", "Array(Nullable(Tuple(...)))"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns values from the source array of values combined with timestamps on a regular time grid described by `start_timestamp` and `step`.", {"Array(Tuple(DateTime64, Float64))"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns values from the source array of values combined with timestamps on a regular time grid described by `start_timestamp` and `step`. For a histogram grid, returns its histograms with the timestamps of their grid points, as the `histograms` column of a `TimeSeries` table stores them.", {"Array(Tuple(DateTime64, Float64))", "Array(Tuple(timestamp DateTime64, is_float Bool, ...))"}};
     FunctionDocumentation::Examples examples = {
     {
         "Usage example",

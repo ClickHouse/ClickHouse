@@ -15,6 +15,8 @@ class StorageTimeSeries;
 class PrometheusQueryTree;
 class PullingAsyncPipelineExecutor;
 enum class PrometheusQueryResultType;
+template <bool is_const>
+class TimeSeriesHistogramPayloadColumnsViewImpl;
 
 /// Helper class to support the query and metadata endpoints of the Prometheus HTTP API.
 /// Implements /api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata, /federate
@@ -127,6 +129,9 @@ private:
     void writeQueryResponseInstantVectorBlock(WriteBuffer & response, const Block & result_block, bool first);
     void writeQueryResponseRangeVectorBlock(WriteBuffer & response, const Block & result_block, bool first);
     void writeTags(WriteBuffer & response, const Block & result_block, size_t row_index);
+
+    /// Writes the histogram sample `row` of `histograms` as the object of the Prometheus HTTP API: `{"count":...,"sum":...,"buckets":[...]}`.
+    void writeHistogram(WriteBuffer & response, const TimeSeriesHistogramPayloadColumnsViewImpl<true> & histograms, size_t row);
     void writeTimestamp(WriteBuffer & response, DateTime64 value, UInt32 scale);
     void writeScalar(WriteBuffer & response, Float64 value);
 

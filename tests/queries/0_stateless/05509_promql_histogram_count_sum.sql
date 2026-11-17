@@ -75,7 +75,7 @@ SELECT tags, value FROM prometheusQuery(ts, 'histogram_sum(m)', 115);
 SELECT tags, value FROM prometheusQuery(ts, 'histogram_count(m)', 125);
 SELECT tags, value FROM prometheusQuery(ts, 'histogram_count(m)', 135);
 SELECT tags, value FROM prometheusQuery(ts, 'histogram_sum(m)', 135);
--- The bare selector still evaluates the float samples only.
+-- The bare selector returns the newest sample of either kind (see 05620_promql_selector_native_histograms): the histogram at 110, so `value` is NULL.
 SELECT tags, value FROM prometheusQuery(ts, 'm', 115);
 
 SELECT '-- a float histogram, custom buckets, a large integer count';
