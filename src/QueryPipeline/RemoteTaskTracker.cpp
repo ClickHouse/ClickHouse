@@ -6,10 +6,14 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/ProfileEvents.h>
+#include <Common/ThreadGroupSwitcher.h>
 #include <Common/logger_useful.h>
+#include <Common/setThreadName.h>
 #include <Poco/Exception.h>
 #include <Poco/Message.h>
 
+#include <algorithm>
 #include <chrono>
 
 namespace CurrentMetrics
@@ -19,30 +23,29 @@ namespace CurrentMetrics
     extern const Metric TaskTrackerThreadsScheduled;
 }
 
+namespace ProfileEvents
+{
+    extern const Event DistributedPlanTaskCancelRequests;
+    extern const Event DistributedPlanTaskForgetRequests;
+    extern const Event DistributedPlanTaskStatusRequests;
+}
+
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
-    extern const int CANNOT_SCHEDULE_TASK;
     extern const int LOGICAL_ERROR;
-    extern const int INCORRECT_DATA;
+    extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
 }
 
-namespace FailPoints
-{
-    extern const char distributed_plan_status_check_reenqueue_fault[];
-}
-
-RemoteTaskTracker::RemoteTaskTracker(Int64 max_in_flight_requests_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
+RemoteTaskTracker::RemoteTaskTracker(size_t workers, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
     : context(std::move(context_))
     , query_status(context->getProcessListElement())
-    , max_in_flight_requests(max_in_flight_requests_)
     , cancellation(std::move(cancellation_))
     , stage_wakeup(std::move(stage_wakeup_))
     , thread_pool(CurrentMetrics::TaskTrackerThreads, CurrentMetrics::TaskTrackerThreadsActive, CurrentMetrics::TaskTrackerThreadsScheduled,
-        max_in_flight_requests, max_in_flight_requests, 2 * max_in_flight_requests)
+        workers, workers, /*queue_size=*/ 0)
     , logger(std::move(logger_))
 {
 }
@@ -66,7 +69,8 @@ void RemoteTaskTracker::registerTask(const String & stage_name, RunningTaskInfo 
 {
     auto task_name = task_info.task_id;
     std::lock_guard g(lock);
-    registered_tasks.try_emplace(task_name, RegisteredTask{stage_name, std::move(task_info), std::nullopt});
+    registered_tasks.try_emplace(task_name, RegisteredTask{stage_name, task_info});
+    stage_tasks[stage_name][task_name] = std::move(task_info);
 
     if (!all_stages.contains(stage_name))
         all_stages[stage_name] = std::make_shared<StageInfo>(stage_name);
@@ -75,13 +79,39 @@ void RemoteTaskTracker::registerTask(const String & stage_name, RunningTaskInfo 
 
 void RemoteTaskTracker::startPolling(const String & stage_name, const String & task_name)
 {
+    String endpoint_uri;
     {
         std::lock_guard g(lock);
         if (cancel_started)
             return;
+        auto stage_it = stage_tasks.find(stage_name);
+        if (stage_it == stage_tasks.end())
+            return;
+        auto task_it = stage_it->second.find(task_name);
+        if (task_it == stage_it->second.end())
+            return;
+        auto & worker = polled_workers[task_it->second.endpoint_uri];
+        worker.tasks.push_back({stage_name, task_it->second});
+        if (worker.polling)
+            return;
+        worker.polling = true;
+        endpoint_uri = task_it->second.endpoint_uri;
     }
-    addTaskToCheckQueue(stage_name, task_name);
-    enqueueGetStatus();
+
+    try
+    {
+        /// `this`: the destructor joins `thread_pool` before the members are destroyed.
+        thread_pool.scheduleOrThrow([this, endpoint_uri]
+        {
+            ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
+            pollWorker(endpoint_uri);
+        });
+    }
+    catch (...)
+    {
+        stopPolling(endpoint_uri);
+        recordFailure(std::current_exception());
+    }
 }
 
 bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms)
@@ -125,57 +155,43 @@ bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UI
 void RemoteTaskTracker::cancel()
 {
     VectorWithMemoryTracking<RunningTaskInfo> tasks_to_cancel;
-    VectorWithMemoryTracking<RunningTaskInfo> tasks_to_forget;
     {
         std::lock_guard g(lock);
-        if (std::exchange(cancel_started, true))
-            return;
-        for (const auto & [_, task] : registered_tasks)
+        cancel_started = true;
+        for (auto & [stage_name, started_tasks] : stage_tasks)
         {
-            if (task.hasEnded())
-                tasks_to_forget.push_back(task.info);
-            else
-                tasks_to_cancel.push_back(task.info);
+            for (auto & [task_name, task_info] : started_tasks)
+                tasks_to_cancel.push_back(task_info);
+            started_tasks.clear();
         }
-        /// Clear queues so that `enqueueGetStatus` doesn't pick up stale task names.
-        stages_to_check.clear();
-        for (auto & [_, stage] : all_stages)
-            stage->tasks_to_check.clear();
+        for (auto & [_, worker] : polled_workers)
+            worker.tasks.clear();
     }
 
+    if (tasks_to_cancel.empty())
+        return;
+    MapWithMemoryTracking<String, VectorWithMemoryTracking<RunningTaskInfo>> tasks_by_worker;
     for (auto & task : tasks_to_cancel)
+        tasks_by_worker[task.endpoint_uri].push_back(std::move(task));
+
+    ThreadPool teardown_pool(CurrentMetrics::TaskTrackerThreads, CurrentMetrics::TaskTrackerThreadsActive, CurrentMetrics::TaskTrackerThreadsScheduled,
+        tasks_by_worker.size(), /*max_free_threads=*/ 0, /*queue_size=*/ 0);
+    for (auto & [endpoint_uri, tasks] : tasks_by_worker)
     {
-        LOG_TRACE(logger, "Cancelling task {} on host {}", task.task_id, task.endpoint_uri);
         try
         {
-            cancelTask(task.endpoint_uri, task.task_id, context);
+            teardown_pool.scheduleOrThrow([this, endpoint_uri, worker_tasks = std::move(tasks)] mutable
+            {
+                ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
+                tearDownWorker(endpoint_uri, std::move(worker_tasks));
+            });
         }
         catch (...)
         {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
+            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("Cannot tear down the tasks on {}; leaving them for the worker to reclaim", endpoint_uri));
         }
     }
-
-    /// Waits for each task to end, since its last status carries its failure and its last logs; a task that is still
-    /// running is forgotten anyway, and the worker drops it when it ends.
-    for (auto & task : tasks_to_cancel)
-    {
-        if (auto terminal_status = waitForTaskTerminal(task))
-        {
-            /// Its failure can be the root cause of the teardown: the initiator often sees an
-            /// effect first, e.g. the result reader's socket closing.
-            const auto status = parseWorkerTaskStatus(terminal_status->status);
-            if (status != WorkerTaskStatus::Finished && status != WorkerTaskStatus::UnknownTask)
-                recordTaskFailureOnce(task, *terminal_status);
-        }
-        else
-            LOG_WARNING(logger, "Task {} on {} did not reach a terminal state after cancellation; "
-                "the worker drops it when it ends", task.task_id, task.endpoint_uri);
-        tryForgetTask(task);
-    }
-
-    for (const auto & task : tasks_to_forget)
-        tryForgetTask(task);
+    teardown_pool.wait();
 }
 
 void RemoteTaskTracker::recordTaskFailureOnce(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status)
@@ -267,17 +283,49 @@ void RemoteTaskTracker::handleWorkerLogs(const RunningTaskInfo & task, Distribut
             newly_dropped, task.endpoint_uri));
 }
 
-void RemoteTaskTracker::checkStatusFunc(const String & stage_name, const RunningTaskInfo & task)
+void RemoteTaskTracker::pollWorker(const String & endpoint_uri)
 {
-    checkCancelled();
-
-    UInt32 wait_milliseconds = 300;
-
-    auto task_status = getTaskStatus(task.endpoint_uri, task.task_id, wait_milliseconds, context);
-    if (!applyTaskUpdate(task.task_id, std::move(task_status)))
+    while (true)
     {
-        /// Add the task back to the end of the queue
-        addTaskToCheckQueue(stage_name, task.task_id);
+        VectorWithMemoryTracking<PolledTask> tasks;
+        {
+            std::lock_guard g(lock);
+            auto & worker = polled_workers[endpoint_uri];
+            if (cancel_started || worker.tasks.empty())
+            {
+                worker.polling = false;
+                return;
+            }
+            tasks = worker.tasks;
+        }
+
+        try
+        {
+            checkCancelled();
+            Strings task_ids;
+            for (const auto & task : tasks)
+                task_ids.push_back(task.info.task_id);
+            ProfileEvents::increment(ProfileEvents::DistributedPlanTaskStatusRequests);
+            auto statuses = getTaskStatuses(endpoint_uri, task_ids, /*wait_for_ms=*/ 300, context);
+
+            Strings ended_ids;
+            for (size_t i = 0; i < tasks.size(); ++i)
+                if (applyTaskUpdate(tasks[i].info.task_id, std::move(statuses[i].status)))
+                    ended_ids.push_back(tasks[i].info.task_id);
+            if (ended_ids.empty())
+                continue;
+
+            /// Only after recording the failures: a forgotten task answers the teardown's poll with "Unknown task", which
+            /// carries none.
+            tryForgetTasks(endpoint_uri, ended_ids);
+        }
+        catch (...)
+        {
+            stopPolling(endpoint_uri);
+            /// recordFailure logs and stores the exception; the query stops.
+            recordFailure(std::current_exception());
+            return;
+        }
     }
 }
 
@@ -299,120 +347,124 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     if (progress_callback)
         progress_callback(update.progress);
 
-    const auto status = parseWorkerTaskStatus(update.status);
-    const bool finished = status == WorkerTaskStatus::Finished;
-    if (!finished && status != WorkerTaskStatus::Running)
+    const bool finished = update.status == "Finished";
+    if (!finished && update.status != "Running")
         recordTaskFailureOnce(task, update);
 
-    /// After its failure is recorded and before the stage's waiter wakes, so a teardown that follows does not cancel an ended task.
-    {
-        std::lock_guard g(lock);
-        registered_tasks.at(unique_task_id).status = status;
-    }
-
-    if (!isStatusEnded(status))
+    if (!isTerminalTaskStatus(update.status))
         return false;
 
+    /// Stops polling it.
+    {
+        std::lock_guard g(lock);
+        std::erase_if(polled_workers[task.endpoint_uri].tasks, [&task](const PolledTask & polled) { return polled.info.task_id == task.task_id; });
+    }
+
     if (finished)
-        setTaskFinished(registered.stage_name);
+        setTaskFinished(registered.stage_name, task.task_id);
     return true;
 }
 
-void RemoteTaskTracker::tryForgetTask(const RunningTaskInfo & task) noexcept
+void RemoteTaskTracker::stopPolling(const String & endpoint_uri)
 {
+    std::lock_guard g(lock);
+    polled_workers[endpoint_uri].polling = false;
+}
+
+void RemoteTaskTracker::tearDownWorker(const String & endpoint_uri, VectorWithMemoryTracking<RunningTaskInfo> tasks) noexcept
+{
+    Strings task_ids;
+    for (const auto & task : tasks)
+    {
+        LOG_TRACE(logger, "Cancelling task {} on host {}", task.task_id, endpoint_uri);
+        task_ids.push_back(task.task_id);
+    }
     try
     {
-        forgetTask(task.endpoint_uri, task.task_id, context);
+        ProfileEvents::increment(ProfileEvents::DistributedPlanTaskCancelRequests);
+        cancelTasks(endpoint_uri, task_ids, context);
     }
     catch (...)
     {
-        tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("forgetTask {} on {}", task.task_id, task.endpoint_uri));
+        tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("cancelTasks on {}", endpoint_uri));
     }
-}
 
-RemoteTaskTracker::WorkerTaskStatus RemoteTaskTracker::parseWorkerTaskStatus(const String & status)
-{
-    if (status == "Running")
-        return WorkerTaskStatus::Running;
-    if (status == "Failing")
-        return WorkerTaskStatus::Failing;
-    if (status == "Finished")
-        return WorkerTaskStatus::Finished;
-    if (status == "Cancelled")
-        return WorkerTaskStatus::Cancelled;
-    if (status == "Failed")
-        return WorkerTaskStatus::Failed;
-    if (status == "Unknown task")
-        return WorkerTaskStatus::UnknownTask;
-    throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown status '{}' of a task from a stateless worker", status);
-}
-
-bool RemoteTaskTracker::isStatusEnded(WorkerTaskStatus status)
-{
-    switch (status)
-    {
-        case WorkerTaskStatus::Running:
-        case WorkerTaskStatus::Failing:
-            return false;
-        case WorkerTaskStatus::Finished:
-        case WorkerTaskStatus::Cancelled:
-        case WorkerTaskStatus::Failed:
-        case WorkerTaskStatus::UnknownTask:
-            return true;
-    }
-    UNREACHABLE();
-}
-
-std::optional<DistributedQueryTaskStatus> RemoteTaskTracker::waitForTaskTerminal(const RunningTaskInfo & task) noexcept
-{
-    constexpr UInt32 poll_wait_ms = 300;
+    /// `forget` drops the worker's only handle to a task, so forgetting one that is still running would orphan a fragment
+    /// that keeps writing exchange and temporary outputs. `cancel` only requests termination, so wait for the terminal
+    /// state before forgetting, and leave a task that does not settle for the worker to reclaim on shutdown.
+    Strings ended_ids;
     constexpr size_t max_polls = 10;
-    for (size_t poll = 0; poll < max_polls; ++poll)
+    for (size_t poll = 0; poll < max_polls && !tasks.empty(); ++poll)
     {
         try
         {
-            auto task_status = getTaskStatus(task.endpoint_uri, task.task_id, poll_wait_ms, context, /*for_cleanup*/ true);
+            task_ids.clear();
+            for (const auto & task : tasks)
+                task_ids.push_back(task.task_id);
+            ProfileEvents::increment(ProfileEvents::DistributedPlanTaskStatusRequests);
+            auto statuses = getTaskStatuses(endpoint_uri, task_ids, /*wait_for_ms=*/ 300, context, /*for_cleanup=*/ true);
 
-            /// A task cancelled early (e.g. LIMIT satisfied) still delivers its logs
-            /// through the cleanup polls.
-            handleWorkerLogs(task, task_status);
-
-            const auto status = parseWorkerTaskStatus(task_status.status);
-            if (isStatusEnded(status))
-                return task_status;
-            /// Freeing the resources of a failing task can take longer than this wait.
-            if (status == WorkerTaskStatus::Failing)
-                recordTaskFailureOnce(task, task_status);
+            VectorWithMemoryTracking<RunningTaskInfo> running;
+            for (size_t i = 0; i < tasks.size(); ++i)
+            {
+                auto & task_status = statuses[i].status;
+                /// A task cancelled early (e.g. LIMIT satisfied) still delivers its logs through the cleanup polls.
+                handleWorkerLogs(tasks[i], task_status);
+                if (isTerminalTaskStatus(task_status.status))
+                {
+                    /// Its failure can be the root cause of the teardown: the initiator often sees an effect first, e.g. the
+                    /// result reader's socket closing.
+                    if (task_status.status != "Finished" && task_status.status != "Unknown task")
+                        recordTaskFailureOnce(tasks[i], task_status);
+                    ended_ids.push_back(tasks[i].task_id);
+                    continue;
+                }
+                /// Freeing the resources of a failing task can take longer than this wait.
+                if (task_status.status == "Failing")
+                    recordTaskFailureOnce(tasks[i], task_status);
+                running.push_back(std::move(tasks[i]));
+            }
+            tasks = std::move(running);
         }
         catch (const Poco::TimeoutException &)
         {
             /// A cleanup poll has a short receive timeout, so a slow worker is expected to exceed it.
-            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("waitForTaskTerminal {} on {}", task.task_id, task.endpoint_uri), LogsLevel::warning);
-            return std::nullopt;
+            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("Waiting for the tasks on {} to end", endpoint_uri), LogsLevel::warning);
+            break;
         }
         catch (...)
         {
-            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("waitForTaskTerminal {} on {}", task.task_id, task.endpoint_uri));
-            return std::nullopt;
+            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("Waiting for the tasks on {} to end", endpoint_uri));
+            break;
         }
     }
-    return std::nullopt;
+
+    if (!ended_ids.empty())
+        tryForgetTasks(endpoint_uri, ended_ids);
+    for (const auto & task : tasks)
+        LOG_WARNING(logger, "Task {} on {} did not reach a terminal state after cancellation; leaving it for the worker to reclaim",
+            task.task_id, endpoint_uri);
 }
 
-void RemoteTaskTracker::addTaskToCheckQueue(const String & stage_name, const String & task_name)
+void RemoteTaskTracker::tryForgetTasks(const String & endpoint_uri, const Strings & task_ids) noexcept
 {
-    std::lock_guard g(lock);
-    StageInfoPtr stage;
-    stage = all_stages[stage_name];
-    stage->tasks_to_check.push_back(task_name);
-
-    /// If this stage didn't have any tasks to check before we added this task then the stage is not it the queue for checking,
-    /// so we add it to the queue.
-    if (stage->tasks_to_check.size() == 1)
-        stages_to_check.push_back(stage);
+    try
+    {
+        ProfileEvents::increment(ProfileEvents::DistributedPlanTaskForgetRequests);
+        forgetTasks(endpoint_uri, task_ids, context);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("forgetTasks on {}", endpoint_uri));
+    }
 }
 
-void RemoteTaskTracker::setTaskFinished(const String & stage_name)
+bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)
+{
+    return status != "Running" && status != "Failing";
+}
+
+void RemoteTaskTracker::setTaskFinished(const String & stage_name, const String & task_name)
 {
     std::lock_guard g(lock);
     auto & stage = all_stages[stage_name];
@@ -427,82 +479,8 @@ void RemoteTaskTracker::setTaskFinished(const String & stage_name)
         /// `waitForStage` waits on this promise, so tell the waiter its answer changed.
         notifyStageWakeup(stage_wakeup);
     }
-}
 
-std::optional<std::pair<String, String>> RemoteTaskTracker::getNextTaskToCheck()
-{
-    if (stages_to_check.empty())
-        return {};
-
-    auto stage = stages_to_check.front();
-    stages_to_check.pop_front();
-
-    if (stage->tasks_to_check.empty())    /// TODO: should not happen, but let's be safe
-        return {};
-
-    auto task = stage->tasks_to_check.front();
-    stage->tasks_to_check.pop_front();
-
-    /// If there are more tasks to check in the stage then put the stage back to the end of the queue
-    if (!stage->tasks_to_check.empty())
-        stages_to_check.push_back(stage);
-
-    return std::make_pair(stage->name, task);
-}
-
-void RemoteTaskTracker::enqueueGetStatus()
-{
-    std::lock_guard g(lock);
-
-    if (in_flight_request_count >= max_in_flight_requests)
-        return;
-
-    /// Choose next task to check
-    auto task = getNextTaskToCheck();
-    if (!task)
-        return;
-
-    /// Skip a task that ended or whose query is being torn down.
-    auto task_it = registered_tasks.find(task->second);
-    if (cancel_started || task_it == registered_tasks.end() || task_it->second.hasEnded())
-        return;
-    auto task_info = task_it->second.info;
-
-    thread_pool.scheduleOrThrow([this, task, task_info]()
-        {
-            try
-            {
-                checkStatusFunc(task->first, task_info);
-            }
-            catch (...)
-            {
-                /// recordFailure logs and stores the exception. Ok.
-                recordFailure(std::current_exception());
-            }
-            /// Decrement the in-flight counter before scheduling the next check so
-            /// the next `enqueueGetStatus` is not gated by an already-finished slot.
-            /// Otherwise, when the counter sits at the limit, every re-enqueue
-            /// inside `checkStatusFunc` sees a full pipeline, all in-flight checks
-            /// then decrement to zero, and no further check is ever scheduled.
-            --in_flight_request_count;
-            /// The re-enqueue must not escape the worker lambda: scheduleOrThrow can throw
-            /// (CANNOT_SCHEDULE_TASK on shutdown, MEMORY_LIMIT_EXCEEDED), and an escaping
-            /// exception is rethrown by thread_pool.wait() in ~TaskTracker.
-            try
-            {
-                fiu_do_on(FailPoints::distributed_plan_status_check_reenqueue_fault,
-                {
-                    throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Injected re-enqueue fault");
-                });
-                enqueueGetStatus();
-            }
-            catch (...)
-            {
-                /// recordFailure logs and stores the exception. Ok.
-                recordFailure(std::current_exception());
-            }
-        });
-    ++in_flight_request_count;
+    stage_tasks[stage_name].erase(task_name); // TODO: really need to erase?
 }
 
 }

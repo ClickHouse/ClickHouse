@@ -61,7 +61,7 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
     , context(std::move(context_))
     , cancellation(std::move(cancellation_))
     , logger(std::move(logger_))
-    , running_tasks(8, context, cancellation, std::move(stage_wakeup_), logger)
+    , running_tasks(std::max<size_t>(workers.size(), 1), context, cancellation, std::move(stage_wakeup_), logger)
     , batch_dispatch(context->getSettingsRef()[Setting::distributed_plan_task_dispatch_batching])
     , stages_per_flush(stagesPerFlush(context))
 {
