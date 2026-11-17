@@ -220,6 +220,8 @@ struct Settings
 
     void write(WriteBuffer & out) const;
     size_t read(ReadBuffer & in, bool skip_invalid_values = false, Strings * unknown_names = nullptr);
+    /// Equivalent to `read` on a fresh object followed by `changes`, without materializing all settings.
+    static SettingsChanges readChanges(ReadBuffer & in);
     /// Equivalent to Settings().write(out) but faster.
     static void writeEmpty(WriteBuffer & out);
 
