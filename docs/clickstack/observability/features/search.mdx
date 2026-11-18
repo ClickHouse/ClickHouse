@@ -58,6 +58,14 @@ The same search syntax is used to filter events in dashboards and charts.
   easy debugging of time queries.
 - You can highlight a histogram bar to zoom into a specific time range as well.
 
+### Filter sidebar {#filter-sidebar}
+
+The filter sidebar lists the fields of the current results and their most common values. Select a value to filter on it.
+
+- `Map` and JSON columns, such as `LogAttributes` and `ResourceAttributes`, are grouped under their column name. Large groups have their own **Search keys...** box.
+- Each `Map` column fetches its own keys, so one large column doesn't crowd out the others. To see more keys per column, raise **Filter Keys Fetch Limit** in [Query settings](/clickstack/observability/managing/config#query-settings).
+- Keys appear first and their values fill in as they arrive, so you can start filtering before the whole sidebar has loaded.
+
 ### SQL search syntax {#sql-syntax}
 
 You can optionally toggle search inputs to be in SQL mode. This will accept any valid
@@ -69,6 +77,12 @@ expressed in Lucene syntax.
 To specify the columns to display in the search results, you can use the `SELECT`
 input. This is a SQL `SELECT` expression for the columns to select in the search page.
 Aliases aren't supported at this time (ex. you cannot use `column as "alias"`).
+
+### Copying and exporting rows {#copy-export-rows}
+
+Select rows in the results table with the checkboxes that appear when you hover over a row, and `Shift`-click a checkbox to select a range. Then open the selection menu above the table (for example **3 selected**) and choose **Download CSV**, **Copy as CSV**, **Copy as JSON**, or **Clear selection**.
+
+The export contains only the selected rows and the columns currently shown. Selecting rows turns live tail off, and running the search again clears the selection.
 
 ## Saved searches {#saved-searches}
 
