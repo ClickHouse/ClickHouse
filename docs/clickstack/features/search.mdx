@@ -99,6 +99,29 @@ Select rows in the results table with the checkboxes that appear when you hover 
 
 The export contains only the selected rows and the columns currently shown. Selecting rows turns live tail off. Export before you run the search again or change the time range or sort order, because that can clear the selection.
 
+## Inspecting events and traces {#inspecting-events}
+
+Click a row to open it in the event side panel. Its tabs depend on the event: a log has **Overview** and **Column Values**, and a span opens on **Trace**, where selecting a span in the waterfall shows that span's **Overview** and **Column Values**.
+
+To expand rows inline instead, open **User preferences** and, under **Search results**, set **Row click** to **Expand inline**. The **Open in side panel** button that appears on hover still opens the panel.
+
+### Column Values {#column-values}
+
+The **Column Values** tab lists the row's columns. Its gear menu (**Properties view options**) includes:
+
+- **Show materialized and alias columns**: adds the table's `MATERIALIZED` and `ALIAS` columns, which `SELECT *` leaves out. If the connection's user can't change settings, such as a `readonly` user, the row fails to load with this option on.
+- **Property order**: sort keys A–Z or Z–A, or keep the original key order of a `Map` column or JSON body.
+
+### Trace Logs {#trace-logs}
+
+For a span or log with a trace ID, the **Trace Logs** tab lists the trace's logs in chronological order. For a span, its trace source must have a [Correlated Log Source](/clickstack/managing/config#correlated-sources). Click **Open in search** to continue on the Search page.
+
+### Exceptions {#exceptions}
+
+The **Overview** tab shows an **Exception** section for any log or span with `exception.type`, `exception.message`, or `exception.stacktrace` attributes, and for spans with exception events. For a span, that's the **Overview** of the span selected in the trace waterfall. In the trace waterfall, error logs and exception span events are highlighted in red.
+
+Span events are only loaded when the trace source sets **Span Events Expression**. See [Traces](/clickstack/managing/config#traces).
+
 ## Saved searches {#saved-searches}
 
 You can save your searches for quick access later. Once saved, your searches will appear on the `Saved Searches` page, making it easy to revisit frequently used search queries without having to reconstruct them.
