@@ -1,10 +1,6 @@
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
-#include <Functions/FunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedWebAssembly.h>
+#include <Functions/UserDefined/FunctionProperties.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -50,45 +46,15 @@ void ExpressionInfoMatcher::visit(const ASTFunction & ast_function, const ASTPtr
     }
     else
     {
-        /// User-defined functions are not registered in `FunctionFactory`, so they have to be resolved
-        /// through their own factories, the same way `ActionsVisitor` and `TreeOptimizer` do. Otherwise
-        /// a non-deterministic `EXECUTABLE` or `WASM` UDF looks like an unknown function here and is
-        /// treated as deterministic, so a predicate over it may be pushed into a subquery and the
-        /// function evaluated twice per row.
-        ///
-        /// An `EXECUTABLE` UDF is not stateful, so only its `deterministic` flag matters. Read it from the
-        /// configuration instead of instantiating the function: `UserDefinedExecutableFunctionFactory::tryGet`
-        /// builds a `UserDefinedFunction` with an empty `parameters` array, and that constructor throws
-        /// `BAD_ARGUMENTS` for a parametric UDF such as `test_function_parameter_python(1)(k)`, which would
-        /// turn a mere optimizer walk into a query failure.
-        if (auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(ast_function.name, data.getContext()))
+        /// A non-deterministic `EXECUTABLE` or `WASM` UDF must not look like an unknown function here: it would be treated as
+        /// deterministic, so a predicate over it may be pushed into a subquery and the function evaluated twice per row.
+        /// A name that is not a function, e.g. `lambda`, is not found and is skipped.
+        if (const auto properties = tryGetFunctionProperties(ast_function.name, data.getContext()))
         {
-            if (!*is_deterministic)
-                data.is_deterministic_function = false;
-            return;
-        }
-
-        FunctionOverloadResolverPtr function;
-
-        {
-            auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(ast_function.name);
-            if (user_defined_function && user_defined_function->as<ASTCreateWasmFunctionQuery>())
-            {
-                UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(data.getContext());
-                function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(ast_function.name, data.getContext());
-            }
-        }
-
-        if (!function)
-            function = FunctionFactory::instance().tryGet(ast_function.name, data.getContext());
-
-        /// Skip lambda, tuple and other special functions
-        if (function)
-        {
-            if (function->isStateful())
+            if (properties->is_stateful)
                 data.is_stateful_function = true;
 
-            if (!function->isDeterministicInScopeOfQuery())
+            if (!properties->is_deterministic_in_scope_of_query)
                 data.is_deterministic_function = false;
         }
     }

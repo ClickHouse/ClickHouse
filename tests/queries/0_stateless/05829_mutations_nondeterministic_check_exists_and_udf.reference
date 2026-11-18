@@ -1,0 +1,10 @@
+-- replicated rejected
+1	10
+2	20
+-- replicated allowed
+1	11
+2	21
+-- on fly rejected
+-- untuple by argument
+1	0
+2	0
