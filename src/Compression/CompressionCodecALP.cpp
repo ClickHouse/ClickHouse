@@ -1147,8 +1147,6 @@ template <FLOAT T>
 class ALPRDCodecDecoder
 {
 public:
-    explicit ALPRDCodecDecoder() { dict_params.values.reserve(ALP_RD_MAX_DICT_SIZE); }
-
     UInt32 decode(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size)
     {
         if (uncompressed_size % sizeof(T) != 0)
@@ -1179,7 +1177,8 @@ private:
     struct DictParams
     {
         UInt8 left_bits{};
-        VectorWithMemoryTracking<UInt16> values;
+        UInt8 dict_size{};
+        UInt16 left_parts[ALP_RD_MAX_DICT_SIZE]{};
     };
 
     struct BlockState
@@ -1228,7 +1227,7 @@ private:
         /// Read dictionary values
         const UInt32 dict_value_limit = 1 << dict_params.left_bits;
 
-        dict_params.values.clear();
+        dict_params.dict_size = dict_size;
         for (UInt16 i = 0; i < dict_size; ++i)
         {
             const UInt16 dict_entry = unalignedLoadLittleEndian<UInt16>(source);
@@ -1241,8 +1240,11 @@ private:
 
             source += sizeof(UInt16);
 
-            dict_params.values.push_back(dict_entry);
+            dict_params.left_parts[i] = dict_entry;
         }
+
+        /// The lookup in `decodeBlock` reads all entries, so the unused ones repeat entry 0
+        std::fill(dict_params.left_parts + dict_size, std::end(dict_params.left_parts), dict_params.left_parts[0]);
     }
 
     void decodeBlock(const char *& source, const char * source_end, char *& dest, const char * dest_end, const UInt16 float_count)
@@ -1261,7 +1263,7 @@ private:
         }
 
         /// Calculate additional parameters based on header values
-        UInt8 dict_size = static_cast<UInt8>(dict_params.values.size());
+        const UInt8 dict_size = dict_params.dict_size;
         UInt8 dict_bits = ALPUtils<T>::calcRdDictBits(dict_size);
         UInt8 right_bits = ALPUtils<T>::calcRdRightBits(dict_params.left_bits);
 
@@ -1290,7 +1292,7 @@ private:
         Compression::FFOR::bitUnpack(reinterpret_cast<const Unsigned *>(source), block.encoded_right, right_bits, 0);
         source += bitpacked_right_bytes;
 
-        /// If any dictionary index is invalid, the maximum one is. Checking it up front keeps the loop below branch-free.
+        /// If any dictionary index is invalid, the maximum one is. Checking it up front keeps the loops below branch-free.
         UInt16 max_dict_index = 0;
         for (UInt16 i = 0; i < float_count; ++i)
             max_dict_index = std::max(max_dict_index, block.encoded_left[i]);
@@ -1301,16 +1303,26 @@ private:
                 max_dict_index,
                 static_cast<UInt16>(dict_size));
 
-        /// Write decoded values to output buffer
-        char * dest_start = dest;
-        for (UInt16 i = 0; i < float_count; ++i, dest += sizeof(T))
+#if defined(__aarch64__) && !defined(DEBUG_OR_SANITIZER_BUILD)
+#pragma clang loop vectorize(enable)
+#endif
+        for (UInt16 i = 0; i < float_count; ++i)
         {
-            const UInt16 left_part = dict_params.values[block.encoded_left[i]];
-            const Unsigned right_part = block.encoded_right[i];
-            const Unsigned decoded_value = (static_cast<Unsigned>(left_part) << right_bits) | right_part;
-
-            unalignedStoreLittleEndian<Unsigned>(dest, decoded_value);
+            const UInt16 dict_index = block.encoded_left[i];
+            UInt16 left_part = dict_params.left_parts[0];
+            for (UInt8 d = 1; d < ALP_RD_MAX_DICT_SIZE; ++d)
+                left_part = dict_index == d ? dict_params.left_parts[d] : left_part;
+            block.encoded_left[i] = left_part;
         }
+
+        /// Write decoded values to output buffer
+        char * const dest_start = dest;
+        for (UInt16 i = 0; i < float_count; ++i)
+        {
+            const Unsigned decoded_value = (static_cast<Unsigned>(block.encoded_left[i]) << right_bits) | block.encoded_right[i];
+            unalignedStoreLittleEndian<Unsigned>(dest_start + i * sizeof(T), decoded_value);
+        }
+        dest += float_count * sizeof(T);
 
         /// Write exceptions into corresponding positions in output buffer
         for (UInt16 i = 0; i < exception_count; ++i)
