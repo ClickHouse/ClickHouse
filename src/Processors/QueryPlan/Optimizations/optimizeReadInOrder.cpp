@@ -139,9 +139,18 @@ struct FindReadingStepContext
     bool inside_collapsing_exchange_pair = false;
 
     /// The joins which must be pinned to their order-preserving mode by `keepLeftPipelineInOrder`
-    /// when the in-order read is installed. `FilledJoinStep` never appears here: a filled join
-    /// preserves the left order unconditionally and needs no pin.
+    /// when the in-order read is installed. A filled join preserves the left order itself, but its
+    /// step may regroup the left rows before it (see `ScatterByKeyRangesTransform`).
     ListWithMemoryTracking<JoinStep *> joins_to_keep_in_order = {};
+    ListWithMemoryTracking<FilledJoinStep *> filled_joins_to_keep_in_order = {};
+
+    void keepJoinsInOrder() const
+    {
+        for (auto * join_step : joins_to_keep_in_order)
+            join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+        for (auto * join_step : filled_joins_to_keep_in_order)
+            join_step->keepLeftPipelineInOrder();
+    }
 
     /// Every join the traversal descended through, filled or not. The join-specific guards (the
     /// parallel-replica bailouts and the no-virtual-row INNER check) must see all of them: a
@@ -255,8 +264,7 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
         if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step))
         {
             join_ptr = join_step->getJoin().get();
-            /// FilledJoinStep is expected to preserve left block order, thus no need to call
-            /// keepLeftPipelineInOrder. It also doesn't resize or modify the pipeline.
+            /// The join of a FilledJoinStep preserves the left block order itself.
             chassert(join_ptr->preservesLeftBlockOrder());
         }
 
@@ -279,6 +287,8 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
                     data.traversed_joins.push_back(join_ptr);
                     if (auto * plain_join_step = typeid_cast<JoinStep *>(step))
                         data.joins_to_keep_in_order.push_back(plain_join_step);
+                    else if (auto * filled_join_step = typeid_cast<FilledJoinStep *>(step))
+                        data.filled_joins_to_keep_in_order.push_back(filled_join_step);
                 }
                 return reading_step;
             }
@@ -1602,8 +1612,7 @@ InputOrderInfoPtr buildInputOrderInfo(
             if (!find_reading_ctx.traversed_joins.empty())
                 reading->setPreferMultipleStreams();
 
-            for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
-                join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+            find_reading_ctx.keepJoinsInOrder();
         }
 
         return order_info.input_order;
@@ -1627,8 +1636,7 @@ InputOrderInfoPtr buildInputOrderInfo(
             if (find_reading_ctx.passed_residual_cpu_step || !find_reading_ctx.traversed_joins.empty())
                 merge->setPreferMultipleStreams();
 
-            for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
-                join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+            find_reading_ctx.keepJoinsInOrder();
         }
 
         return order_info.input_order;
@@ -1647,8 +1655,7 @@ InputOrderInfoPtr buildInputOrderInfo(
                 order_info.input_order->direction, optimization_settings);
             if (!can_read)
                 return nullptr;
-            for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
-                join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+            find_reading_ctx.keepJoinsInOrder();
         }
 
         return order_info.input_order;
@@ -1715,8 +1722,7 @@ InputOrder buildInputOrderInfo(
             /// Prevent PrefetchingConcatProcessor from collapsing them into one.
             reading->setPreferMultipleStreams();
 
-            for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
-                join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+            find_reading_ctx.keepJoinsInOrder();
         }
 
         return order_info;
@@ -1744,8 +1750,7 @@ InputOrder buildInputOrderInfo(
             merge->setPreferMultipleStreams();
         }
 
-        for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
-            join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+        find_reading_ctx.keepJoinsInOrder();
         return order_info;
     }
 
@@ -1764,8 +1769,7 @@ InputOrder buildInputOrderInfo(
                 return {};
         }
 
-        for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
-            join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+        find_reading_ctx.keepJoinsInOrder();
         return order_info;
     }
 
@@ -1903,8 +1907,7 @@ InputOrder buildInputOrderInfo(
         /// collapsing the streams into one and serializing the deduplication.
         reading->setPreferMultipleStreams();
 
-        for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
-            join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+        find_reading_ctx.keepJoinsInOrder();
         return order_info;
     }
     if (auto * merge = typeid_cast<ReadFromMerge *>(reading_node->step.get()))
@@ -1928,8 +1931,7 @@ InputOrder buildInputOrderInfo(
         /// `ReadFromMergeTree` path above; forward the opt-out to the child reads.
         merge->setPreferMultipleStreams();
 
-        for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
-            join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+        find_reading_ctx.keepJoinsInOrder();
         return order_info;
     }
 
@@ -1951,8 +1953,7 @@ InputOrder buildInputOrderInfo(
                 order_info.input_order->direction, optimization_settings))
             return {};
 
-        for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
-            join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+        find_reading_ctx.keepJoinsInOrder();
         return order_info;
     }
 
@@ -2014,8 +2015,7 @@ InputOrder buildInputOrderInfo(LimitByStep & limit_by, QueryPlan::Node & node, c
         /// distinct-in-order opt out above).
         reading->setPreferMultipleStreams();
 
-        for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
-            join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+        find_reading_ctx.keepJoinsInOrder();
         return order_info;
     }
 
@@ -2038,8 +2038,7 @@ InputOrder buildInputOrderInfo(LimitByStep & limit_by, QueryPlan::Node & node, c
         /// above; forward the opt-out to the child reads.
         merge->setPreferMultipleStreams();
 
-        for (auto * join_step : find_reading_ctx.joins_to_keep_in_order)
-            join_step->keepLeftPipelineInOrder(/* disable_squashing */ true);
+        find_reading_ctx.keepJoinsInOrder();
         return order_info;
     }
 
