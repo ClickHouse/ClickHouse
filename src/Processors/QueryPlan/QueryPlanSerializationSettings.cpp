@@ -127,6 +127,7 @@ namespace DB
     DECLARE(UInt64, window_sliding_aggregation_min_frame_rows, 0, "The smallest window frame, in rows, for which an aggregate function over a frame with a moving start is calculated from merged partial aggregation states. 0 turns it off, which is also what a plan from a peer that does not know the setting means.", 0) \
     \
     DECLARE(Bool, enable_lazy_columns_replication, false, "When enabled, replication of columns data during ARRAY JOIN and JOIN is performed lazily", 0) \
+    DECLARE(HashJoinAmacMode, enable_amac_in_hash_join, HashJoinAmacMode::AUTO, "Asynchronous memory access chaining (AMAC) for hash join lookups: `auto`, `on` or `off`. See the corresponding query setting in `Settings`.", 0) \
     DECLARE(Bool, enable_software_prefetch_in_join, true, "Enable use of software prefetch in hash join probe phase", 0) \
     DECLARE(Bool, legacy_join_size_limits_trigger_spilling, false, "Treat max_rows_in_join / max_bytes_in_join as a spill trigger instead of a hard cap", 0) \
     DECLARE(Bool, serialize_string_in_memory_with_zero_byte, true, "Serialize String values during aggregation with zero byte at the end. Enable to keep compatibility when querying cluster of incompatible versions.", 0) \

@@ -1,0 +1,17 @@
+0
+0
+zero key in the right table	left any	48	1	1
+zero key in the right table	inner all	48	1	1
+zero key in the right table	asof	48	1	1
+zero key in the right table	left semi	48	1	1
+zero key in the right table	right all	48	1	1
+zero key in the right table	inner any	48	1	1
+zero key in the right table	inner any, keys only	48	1	1
+no zero key in the right table	left any	48	1	1
+no zero key in the right table	inner all	48	1	1
+no zero key in the right table	asof	48	1	1
+no zero key in the right table	left semi	48	1	1
+zero key in the right table	off	14	[0]
+zero key in the right table	on	14	[12]
+no zero key in the right table	off	8	[0]
+no zero key in the right table	on	8	[12]

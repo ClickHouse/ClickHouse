@@ -326,6 +326,10 @@ public:
     template <typename Maps>
     BuildResult insert(const InsertSettings & settings, const InsertRows & rows, size_t stream, absl::FunctionRef<void(size_t)> add_bytes)
     {
+        /// An insert may move the cells of a bucket, and the AMAC lookup reads them from where `freezeForProbing` listed them.
+        chassert(
+            amac_support == AmacSupport::Unsupported,
+            "A hash join table that the AMAC lookup may take got an insert after `freezeForProbing`");
         return dispatchType([&]<Type TYPE>() { return insertTyped<TYPE, Maps>(settings, rows, arena(stream), add_bytes); });
     }
 
@@ -378,8 +382,20 @@ public:
         dispatchType([&]<Type TYPE>() { typedMap<TYPE, Maps>(*this).forEachMapped(std::forward<F>(f)); });
     }
 
-    /// Computes the cell prefix sums and the min/max bounds of a direct-addressed map. Call it after the last insert.
+    /// Lists the cells of every bucket, computes the min/max bounds of a direct-addressed map, and decides whether the AMAC
+    /// lookup may take the table. Call it after the last insert.
     void freezeForProbing();
+
+    bool shouldUseAmacLookup(HashJoinAmacMode mode) const
+    {
+        if (mode == HashJoinAmacMode::OFF)
+            return false;
+        if (mode == HashJoinAmacMode::ON)
+            return amac_support != AmacSupport::Unsupported;
+        return amac_support == AmacSupport::LargeTable;
+    }
+
+    bool bucketsAreRobinHood() const { return buckets_are_robin_hood; }
 
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
@@ -840,6 +856,14 @@ private:
     std::vector<std::unique_ptr<Arena>> arenas;
     BuildSlots slots;
     std::atomic<size_t> num_keys = 0;
+    enum class AmacSupport : uint8_t
+    {
+        Unsupported,
+        SmallTable,
+        LargeTable,
+    };
+    AmacSupport amac_support = AmacSupport::Unsupported;
+    bool buckets_are_robin_hood = false;
 };
 
 }

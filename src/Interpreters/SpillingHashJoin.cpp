@@ -413,6 +413,11 @@ void SpillingHashJoin::keepLeftPipelineInOrder()
     keep_left_block_order = true;
 }
 
+void SpillingHashJoin::allowLeftRowsReordering()
+{
+    hash_join->allowLeftRowsReordering();
+}
+
 void SpillingHashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)
 {
     chosen_join->onProbePhaseFinish(matched_right_rows);

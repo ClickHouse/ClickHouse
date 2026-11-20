@@ -1,7 +1,15 @@
 #include <Interpreters/HashJoin/JoinRightColumns.h>
+#include <Interpreters/ExpressionActions.h>
+#include <Interpreters/HashJoin/MatchedRowsStats.h>
+#include <Common/ProfileEvents.h>
 #include <base/MemorySanitizer.h>
 
 #include <algorithm>
+
+namespace ProfileEvents
+{
+extern const Event JoinProbeAmacRows;
+}
 
 namespace DB
 {
@@ -93,18 +101,33 @@ ProbeRows rowsToProbe(const JoinRightColumnsData & data, size_t k)
     return {.first = data.batch_first_row, .rows = nullptr, .size = data.batch_rows};
 }
 
+FindKeysFn ringFn(const JoinRightColumnsData & data, size_t k)
+{
+    const auto & ring = k == 0 ? data.functions.find_keys_ring_first : data.functions.find_keys_ring_later;
+    return ring[data.tables[k]->bucketsAreRobinHood()];
+}
+
 size_t findKeysOfDisjunct(JoinRightColumnsData & data, size_t k)
 {
+    const Functions & functions = data.functions;
     DisjunctState & disjunct = data.left_block_state.disjuncts[k];
-    return (k == 0 ? data.functions.find_keys_first : data.functions.find_keys_later)(
-        {.table = *data.tables[k],
-         .disjunct = disjunct,
-         .rows = rowsToProbe(data, k),
-         .enable_prefetch = data.added_columns.enable_prefetch,
-         .base = data.batch_first_row,
-         .words = data.matchWordsOf(k),
-         .key_offsets = data.key_offsets,
-         .max_output_rows = data.max_joined_rows - std::min<size_t>(data.added_rows, data.max_joined_rows)});
+    const ProbeRows probe_rows = rowsToProbe(data, k);
+    const FindKeysArgs args{
+        .table = *data.tables[k],
+        .disjunct = disjunct,
+        .rows = probe_rows,
+        .enable_prefetch = data.added_columns.enable_prefetch,
+        .base = data.batch_first_row,
+        .words = data.matchWordsOf(k),
+        .key_offsets = data.key_offsets,
+        .max_output_rows = data.max_joined_rows - std::min<size_t>(data.added_rows, data.max_joined_rows)};
+    const FindKeysFn ring = probe_rows.size && args.table.shouldUseAmacLookup(data.added_columns.amac_mode) ? ringFn(data, k) : nullptr;
+    if (!ring)
+        return (k == 0 ? functions.find_keys_first : functions.find_keys_later)(args);
+    if (const PrepareKeysFn prepare_keys = k == 0 ? functions.prepare_keys_first : functions.prepare_keys_later)
+        prepare_keys(args);
+    ProfileEvents::increment(ProfileEvents::JoinProbeAmacRows, probe_rows.size);
+    return ring(args);
 }
 
 /// For a join that stops at the first match: removes the rows that disjunct `k` matched from `unmatched_rows`. The match
@@ -138,6 +161,209 @@ void keepUnmatchedRows(JoinRightColumnsData & data, size_t k)
     unmatched_rows.resize(kept);
 }
 
+ColumnPtr buildAdditionalFilter(
+    size_t first_row,
+    const PODArray<UInt64> & selected_rows,
+    const IColumn::Offsets & row_replicate_offset,
+    const AddedColumns & added_columns)
+{
+    ColumnPtr result_column;
+    do
+    {
+        if (selected_rows.empty())
+        {
+            result_column = ColumnUInt8::create();
+            break;
+        }
+
+        if (!added_columns.additional_filter_expression)
+        {
+            auto filter = ColumnUInt8::create();
+            filter->insertMany(1, selected_rows.size());
+            result_column = std::move(filter);
+            break;
+        }
+
+        auto required_cols = added_columns.additional_filter_expression->getRequiredColumnsWithTypes();
+        if (required_cols.empty())
+        {
+            Block block;
+            added_columns.additional_filter_expression->execute(block);
+            result_column = block.getByPosition(0).column->cloneResized(selected_rows.size());
+            break;
+        }
+
+        ColumnsWithTypeAndName required_columns;
+        required_columns.reserve(required_cols.size());
+        auto rhs_pos_it = added_columns.additional_filter_required_rhs_pos.begin();
+        auto req_cols_it = required_cols.begin();
+        for (size_t pos = 0; pos < required_cols.size(); ++pos, ++req_cols_it)
+        {
+            if (rhs_pos_it != added_columns.additional_filter_required_rhs_pos.end() && pos == rhs_pos_it->first)
+            {
+                const auto & req_col = *req_cols_it;
+                required_columns.emplace_back(nullptr, req_col.type, req_col.name);
+
+                auto col = req_col.type->createColumn();
+                for (const UInt64 selected_row : selected_rows)
+                {
+                    const auto * block = added_columns.lazy_output.stored_columns[refWordBlockNo(selected_row)];
+                    const auto [src_col, row_pos] = getBlockColumnAndRow(block, refWordRowNo(selected_row), rhs_pos_it->second);
+                    col->insertFrom(*src_col, row_pos);
+                }
+                required_columns[pos].column = std::move(col);
+                ++rhs_pos_it;
+            }
+            else
+            {
+                const auto & col_name = req_cols_it->name;
+                const auto * src_col = added_columns.left_block.findByName(col_name);
+                if (!src_col)
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR,
+                        "required columns: [{}], but not found any in left table. left table: {}, required column: {}",
+                        required_cols.toString(),
+                        added_columns.left_block.dumpNames(),
+                        col_name);
+
+                auto new_col = src_col->column->cloneEmpty();
+                for (size_t i = 0; i < row_replicate_offset.size(); ++i)
+                {
+                    size_t rows = row_replicate_offset[i] - row_replicate_offset[static_cast<ssize_t>(i) - 1];
+                    if (rows)
+                        new_col->insertManyFrom(*src_col->column, first_row + i, rows);
+                }
+                required_columns.push_back({std::move(new_col), src_col->type, col_name});
+            }
+        }
+
+        Block executed_block(std::move(required_columns));
+
+        for (const auto & col : executed_block.getColumnsWithTypeAndName())
+            if (!col.column || !col.type)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Illegal nullptr column in input block: {}", executed_block.dumpStructure());
+
+        added_columns.additional_filter_expression->execute(executed_block);
+        result_column = executed_block.getByPosition(0).column->convertToFullColumnIfConst();
+        executed_block.clear();
+    } while (false);
+
+    result_column = result_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    if (result_column->isNullable())
+    {
+        /// Convert `Nullable(UInt8)` to `UInt8` ensuring that `NULL`s are zeros without copying when uniquely owned.
+        ColumnPtr mask_column = assert_cast<const ColumnNullable &>(*result_column).getNullMapColumnPtr();
+
+        MutableColumnPtr mutable_column;
+        {
+            ColumnPtr nested_column = assert_cast<const ColumnNullable &>(*result_column).getNestedColumnPtr();
+            result_column.reset();
+            mutable_column = IColumn::mutate(std::move(nested_column));
+        }
+
+        auto & column_data = assert_cast<ColumnUInt8 &>(*mutable_column).getData();
+        const auto & mask_column_data = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
+        for (size_t i = 0; i < column_data.size(); ++i)
+        {
+            if (mask_column_data[i])
+                column_data[i] = 0;
+        }
+        return mutable_column;
+    }
+    return result_column;
+}
+
+}
+
+void addFoundRowAllWithFlagPerRow(
+    const RowRefList & mapped,
+    AddedColumns & added,
+    IColumn::Offset & current_offset,
+    KnownRowsHolder & known_rows,
+    JoinStuff::JoinUsedFlags * claim_flags,
+    bool is_last_disjunct,
+    PODArray<UInt64> & new_known_rows)
+{
+    new_known_rows.clear();
+
+    for (const UInt64 ref_word : refsOf(mapped.word))
+    {
+        if (known_rows.isKnown(ref_word))
+            continue;
+
+        if (claim_flags && !claim_flags->setUsedOnce<true>(refWordBlockNo(ref_word), refWordRowNo(ref_word)))
+            continue;
+
+        added.appendFromBlock(ref_word);
+        ++current_offset;
+        if (!is_last_disjunct)
+            new_known_rows.push_back(ref_word);
+    }
+
+    if (!is_last_disjunct)
+        known_rows.add(new_known_rows.begin(), new_known_rows.end());
+}
+
+ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data)
+{
+    AddedColumns & added_columns = data.added_columns;
+    const size_t num_disjuncts = data.tables.size();
+
+    PODArray<UInt64> & selected_rows = data.left_block_state.selected_rows;
+    selected_rows.clear();
+    selected_rows.reserve(data.batch_rows);
+
+    IColumn::Offsets & row_replicate_offset = data.left_block_state.row_replicate_offset;
+    row_replicate_offset.clear();
+    row_replicate_offset.reserve(data.batch_rows);
+
+    PODArray<UInt64> & new_known_rows = data.left_block_state.new_known_rows;
+    KnownRowsHolder known_rows;
+    for (size_t i = 0; i < data.batch_rows && data.added_rows + selected_rows.size() < data.max_joined_rows; ++i)
+    {
+        if (num_disjuncts == 1)
+        {
+            /// No fast path for a single row is needed: a single ref lives inline in the cell word, and the iterator
+            /// decodes it without touching the arena node.
+            if (const MatchWord word = data.matchWordsOf(0)[i])
+                for (const UInt64 ref_word : refsOf(word))
+                    selected_rows.push_back(ref_word);
+        }
+        else
+        {
+            known_rows.clear();
+            for (size_t k = 0; k < num_disjuncts; ++k)
+            {
+                const MatchWord word = data.matchWordsOf(k)[i];
+                if (!word)
+                    continue;
+                const bool is_last_disjunct = k + 1 == num_disjuncts;
+                new_known_rows.clear();
+                for (const UInt64 ref_word : refsOf(word))
+                {
+                    if (known_rows.isKnown(ref_word))
+                        continue;
+                    selected_rows.push_back(ref_word);
+                    if (!is_last_disjunct)
+                        new_known_rows.push_back(ref_word);
+                }
+                if (!is_last_disjunct)
+                    known_rows.add(new_known_rows.begin(), new_known_rows.end());
+            }
+        }
+        row_replicate_offset.push_back(selected_rows.size());
+    }
+    data.added_rows += selected_rows.size();
+
+    ColumnPtr filter_col = buildAdditionalFilter(data.batch_first_row, selected_rows, row_replicate_offset, added_columns);
+    if (added_columns.match_stats) [[unlikely]]
+    {
+        const PaddedPODArray<UInt8> & filter_flags = assert_cast<const ColumnUInt8 &>(*filter_col).getData();
+        for (size_t row = 0; row < selected_rows.size(); ++row)
+            if (filter_flags[row])
+                added_columns.match_stats->markRightMatched(selected_rows[row]);
+    }
+    return filter_col;
 }
 
 size_t runProbe(
@@ -168,15 +394,12 @@ size_t runProbe(
 
     if (!functions.max_batch_rows)
     {
-        /// The pass writes its row refs in place, and the row refs of a block start empty.
-        auto & row_refs = added_columns.lazy_output.row_refs;
-        chassert(row_refs.empty());
-        row_refs.resize(rows);
-        data.match_words = row_refs.data();
         data.batch_first_row = data.first_row;
         data.batch_rows = rows;
         const size_t num_search_batches = (rows + max_search_batch_rows - 1) / max_search_batch_rows;
         data.search_batch_rows = num_search_batches ? (rows + num_search_batches - 1) / num_search_batches : 0;
+        if (functions.uses_amac)
+            ProfileEvents::increment(ProfileEvents::JoinProbeAmacRows, rows);
         return functions.add_matches(data);
     }
 

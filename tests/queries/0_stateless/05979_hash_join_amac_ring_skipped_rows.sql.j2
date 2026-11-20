@@ -1,0 +1,139 @@
+-- The AMAC ring of a hash join probe skips the left rows with a `NULL` key or an `ON` condition on the left table that
+-- is false. It must find what ordinary lookup finds, for every key type, map and layout: with a `NULL` key in every 5th
+-- row and a false condition in every 7th row, with runs of 32 to 70 skipped rows at the start, in the middle and at the
+-- end of a block, in a block of only skipped rows, and in a block of only zero keys, with and without the zero key in
+-- the right table. Every key type gets the same keys, so every join of a kind gives the same result, which must match
+-- a count computed without a join.
+
+SET enable_join_fixed_hash_table_conversion = 0;
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;
+SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+SET enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0;
+
+{% set key_columns = [
+    ('k32', 'UInt32', 'toUInt32(id)'),
+    ('k32b', 'UInt32', 'toUInt32(id * 31)'),
+    ('k64', 'UInt64', 'id'),
+    ('k64b', 'UInt64', 'id * 31'),
+    ('k64c', 'UInt64', 'id * 131'),
+    ('k16a', 'UInt16', 'toUInt16(id % 65536)'),
+    ('k16b', 'UInt16', 'toUInt16(intDiv(id, 65536))'),
+    ('kf3', 'FixedString(3)', 'toFixedString(substring(reinterpretAsString(id), 1, 3), 3)'),
+    ('k8', 'UInt8', 'toUInt8(intDiv(id, 16777216) % 256)'),
+    ('ks', 'String', "if(id = 0, '', concat(toString(id), repeat('x', id % 3)))"),
+    ('kls', 'String', "if(id = 0, '', concat('a prefix of 21 bytes ', toString(id), repeat('x', id % 3)))"),
+    ('kfs', 'FixedString(40)', "toFixedString(leftPad(toString(id), 40, '0'), 40)"),
+] -%}
+{% macro key_column_definitions(nullable) -%}
+{% for name, type, expression in key_columns %}, {{ name }} {{ type }} DEFAULT {{ expression }}{% endfor %}
+{%- if nullable %}{% for name, type, expression in key_columns %}, {{ name }}n Nullable({{ type }}) DEFAULT if(null_key, NULL, {{ name }}){% endfor %}{% endif %}
+{%- endmacro -%}
+
+{# The types of the hash join map. #}
+{% set classes = [
+    ('key32', ['k32'], ''),
+    ('key64', ['k64'], ''),
+    ('key_string', ['ks'], 'enable_packed_string_keys_in_hash_join = 0'),
+    ('key_fixed_string', ['kfs'], ''),
+    ('keys32', ['k16a', 'k16b'], ''),
+    ('keys64', ['k32', 'k32b'], ''),
+    ('keys128', ['k64', 'k64b'], ''),
+    ('keys256', ['k64', 'k64b', 'k64c'], ''),
+    ('keys32 of 3 and 1 bytes', ['kf3', 'k8'], ''),
+    ('key_packed_string', ['ks'], ''),
+    ('key_packed_string of long strings', ['kls'], ''),
+    ('hashed', ['ks', 'k64b'], ''),
+] -%}
+
+{# The right rows of an id: one, two for a third of the ids, none for an odd id or one above 10000. #}
+{% macro rows_of_id(zero_rows) -%}
+multiIf(id = 0, {{ zero_rows }}, id % 2 = 0 AND id BETWEEN 2 AND 10000, 1 + (intDiv(id, 2) % 3 = 0), 0)
+{%- endmacro -%}
+
+{# Name, whether the first left key column is the `Nullable` one, extra `ON` condition, and which left rows are skipped. #}
+{% set variants = [
+    ('null keys', true, '', 'null_key'),
+    ('false conditions', false, ' AND l.c', 'NOT c'),
+    ('null keys and false conditions', true, ' AND l.c', 'null_key OR NOT c'),
+] -%}
+
+{# Name, join, extra `ON` condition, checksum, row count computed without a join, variants, right table, right rows of
+   the zero id. `r.kn` is nonzero in every right row. The `ON` condition on the left table of an `INNER`, `SEMI` or
+   `RIGHT` join becomes a filter below the join, so the joins with a false condition are `LEFT` and `ASOF`. #}
+{% set kinds = [
+    ('left any', 'LEFT ANY JOIN', '', 'sum(cityHash64(l.x, r.kn))', 'count()', variants, 'r', 1),
+    ('left all', 'LEFT JOIN', '', 'sum(cityHash64(l.x, r.v))', 'sum(if(NOT ($skip) AND $rows > 0, $rows, 1))', variants, 'r', 1),
+    ('asof', 'ASOF JOIN', ' AND l.t >= r.t', 'sum(cityHash64(l.x, r.v))', 'countIf(NOT ($skip) AND $rows > 0 AND t >= 1)', variants, 'r', 1),
+    ('left anti', 'LEFT ANTI JOIN', '', 'sum(cityHash64(l.x))', 'countIf(($skip) OR $rows = 0)', variants, 'r', 1),
+    ('right all', 'RIGHT JOIN', '', 'sum(cityHash64(l.x, r.v))', 'sum(if($skip, 0, $rows)) + (SELECT count() FROM r WHERE id NOT IN (SELECT id FROM l WHERE NOT ($skip)))', variants[:1], 'r', 1),
+    ('left any, no zero key in the right table', 'LEFT ANY JOIN', '', 'sum(cityHash64(l.x, r.kn))', 'count()', variants, 'r2', 0),
+] -%}
+
+{% set half_hits = 'if(x % 16 = 8, 0, 2 * (1 + x * 7919 % 5000) + intDiv(x, 3) % 2)' -%}
+{% set runs = 'number < 32 OR number BETWEEN 500 AND 532 OR number BETWEEN 1000 AND 1069 OR number BETWEEN 2731 AND 2799 OR number >= 8143' -%}
+{# Rows, id, `NULL` key, `ON` condition. The search batches of a block of 8193 rows start at rows 0, 2731 and 5462. #}
+{% set blocks = [
+    (300, half_hits, 'x % 5 = 0', 'x % 7 != 0'),
+    (8193, half_hits, 'x % 5 = 0', 'x % 7 != 0'),
+    (300, half_hits, 'number < 32', 'number >= 32'),
+    (8193, half_hits, runs, 'NOT (' ~ runs ~ ')'),
+    (40, half_hits, '1', '0'),
+    (300, '0', 'x % 5 = 0', 'x % 7 != 0'),
+] -%}
+{% set left_rows = namespace(rows = 0) -%}
+
+CREATE TABLE r (id UInt64, v UInt64, t UInt32, kn UInt64 DEFAULT id + 1 {{ key_column_definitions(false) }}) ENGINE = Memory;
+INSERT INTO r (id, v, t) SELECT 2 * (number + 1), number, 1 FROM numbers(5000);
+INSERT INTO r (id, v, t) SELECT 6 * (number + 1), 5000 + number, 2 FROM numbers(1666);
+INSERT INTO r (id, v, t) VALUES (0, 6666, 1);
+CREATE TABLE r2 (id UInt64, v UInt64, t UInt32, kn UInt64 DEFAULT id + 1 {{ key_column_definitions(false) }}) ENGINE = Memory;
+INSERT INTO r2 (id, v, t) SELECT id, v, t FROM r WHERE id != 0;
+
+CREATE TABLE l (block_rows UInt32, x UInt64, id UInt64, t UInt32, null_key UInt8, c UInt8 {{ key_column_definitions(true) }}) ENGINE = Memory;
+{% for rows, id, null_key, condition in blocks -%}
+INSERT INTO l (block_rows, x, id, t, null_key, c)
+    SELECT {{ rows }}, {{ left_rows.rows }} + number AS x, {{ id }}, x % 4, {{ null_key }}, {{ condition }} FROM numbers({{ rows }})
+    SETTINGS max_block_size = {{ rows }}, max_threads = 1, max_insert_threads = 1;
+{% set left_rows.rows = left_rows.rows + rows -%}
+{% endfor %}
+-- Each insert above is one block, and the join reads it as one block.
+SELECT countIf(blockSize() != block_rows) FROM l;
+
+CREATE TABLE results (variant String, kind String, class String, rows UInt64, checksum UInt64) ENGINE = Memory;
+
+{% for layout in ['serial', 'parallel'] -%}
+{% for kind, join, condition, checksum, expected, kind_variants, right, zero_rows in kinds -%}
+{% for mode in ['on', 'off'] -%}
+SET enable_amac_in_hash_join = '{{ mode }}', hash_join_layout = '{{ layout }}',
+    log_comment = 'amac ring skipped rows|{{ layout }}|{{ kind }}|{{ kind_variants | length * classes | length }}|{{ mode }}';
+INSERT INTO results
+{% for variant, nullable, variant_condition, skip in kind_variants -%}
+{% set outer = loop -%}
+{% for class, columns, settings in classes -%}
+{% if not (outer.first and loop.first) %}UNION ALL
+{% endif -%}
+SELECT '{{ variant }}', '{{ kind }}', '{{ class }}', * FROM (SELECT count(), {{ checksum }} FROM l {{ join }} {{ right }} AS r
+    ON {% for column in columns %}{% if not loop.first %} AND {% endif %}l.{{ column }}{% if loop.first and nullable %}n{% endif %} = r.{{ column }}{% endfor %}{{ variant_condition }}{{ condition }}{% if settings %} SETTINGS {{ settings }}{% endif %})
+{% endfor -%}
+{% endfor -%}
+;
+{% endfor -%}
+{% endfor -%}
+{% endfor %}
+-- Every join of a kind and variant, with each key type, layout and `enable_amac_in_hash_join`, gives one result.
+{% for kind, join, condition, checksum, expected, kind_variants, right, zero_rows in kinds -%}
+{% for variant, nullable, variant_condition, skip in kind_variants -%}
+SELECT '{{ kind }}', '{{ variant }}', count(), uniqExact(rows, checksum),
+    any(rows) = (SELECT {{ expected | replace('$rows', rows_of_id(zero_rows)) | replace('$skip', skip) }} FROM l)
+FROM results WHERE variant = '{{ variant }}' AND kind = '{{ kind }}';
+{% endfor -%}
+{% endfor %}
+-- With `on`, the ring looks up every left row of each join of an insert: {{ left_rows.rows }} rows per join.
+SYSTEM FLUSH LOGS query_log;
+SELECT splitByChar('|', log_comment)[4] AS joins, splitByChar('|', log_comment)[5] AS mode, count(),
+    groupUniqArray(ProfileEvents['JoinProbeAmacRows'] / {{ left_rows.rows }})
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND query_kind = 'Insert'
+    AND log_comment LIKE 'amac ring skipped rows|%'
+GROUP BY joins, mode ORDER BY joins, mode;
