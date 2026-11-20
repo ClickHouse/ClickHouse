@@ -1,0 +1,109 @@
+-- The AMAC ring of a hash join probe walks the collision chain of a key itself, and must go on from the last cell of the
+-- buffer to the first. The present keys below have their home cell in the last 10 cells of a buffer of 256 cells,
+-- and in the last of the 256 parts of a split hash table: their `intHashCRC32`, the hash of a `UInt64` join key, has
+-- the high byte 255 and the low byte 246 or more. The 100 keys fill the last 10 cells and the first 90 cells, and the
+-- absent keys have their home cells in the same last 10 cells, so their lookups walk past the end of the buffer.
+-- The joins must give what ordinary lookup gives. Then the joins that may return the left rows in any order must keep
+-- every left row whole when they return the rows in the order in which the ring finished them, and `auto` must not use
+-- the ring for this small hash table.
+
+SET enable_join_fixed_hash_table_conversion = 0;
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;
+SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+
+{% set present_keys = """[
+    1000000062486, 1000000063004, 1000000066983, 1000000067501, 1000000071038, 1000000071540, 1000000074959, 1000000075461,
+    1000000078040, 1000000078546, 1000000082281, 1000000082787, 1000000086448, 1000000086970, 1000000090113, 1000000090635,
+    1000000096670, 1000000097172, 1000000100399, 1000000100901, 1000000104694, 1000000105212, 1000000108871, 1000000109389,
+    1000000114000, 1000000114522, 1000000117985, 1000000118507, 1000000121912, 1000000122418, 1000000126345, 1000000126851,
+    1000000391221, 1000000391743, 1000000392747, 1000000395652, 1000000396174, 1000000397210, 1000000399709, 1000000400215,
+    1000000400713, 1000000403692, 1000000404198, 1000000404728, 1000000407791, 1000000408827, 1000000409329, 1000000411998,
+    1000000413002, 1000000413504, 1000000416653, 1000000417171, 1000000417689, 1000000420412, 1000000420898, 1000000421416,
+    1000000422819, 1000000423357, 1000000423863, 1000000426514, 1000000427020, 1000000427526, 1000000430273, 1000000431317,
+    1000000431839, 1000000434544, 1000000435556, 1000000436078, 1000000438643, 1000000439161, 1000000439655, 1000000442562,
+    1000000443080, 1000000443606, 1000000446491, 1000000446993, 1000000448005, 1000000450986, 1000000451488, 1000000452532,
+    1000000653377, 1000000653899, 1000000654421, 1000000657904, 1000000658426, 1000000658916, 1000000661801, 1000000662307,
+    1000000663351, 1000000665752, 1000000666258, 1000000667270, 1000000670353, 1000000670863, 1000000671365, 1000000674592,
+    1000000675134, 1000000675636, 1000000678387, 1000000679399
+]""" -%}
+{% set absent_keys = """[
+    2000000126427, 2000000126929, 2000000130154, 2000000130656, 2000000134323, 2000000134841, 2000000138498, 2000000139016,
+    2000000141589, 2000000142111, 2000000145572, 2000000146094, 2000000149629, 2000000150135, 2000000154060, 2000000154566,
+    2000000155731, 2000000156249, 2000000160226, 2000000160744, 2000000164155, 2000000164657, 2000000168074, 2000000168576,
+    2000000173213, 2000000173719, 2000000177452, 2000000177958, 2000000181749, 2000000182271, 2000000185412, 2000000185934,
+    2000000516678, 2000000517208, 2000000517714, 2000000521207, 2000000521705, 2000000522211, 2000000524580, 2000000525616,
+    2000000526138, 2000000528533, 2000000529537, 2000000530059, 2000000532630, 2000000533148, 2000000533634, 2000000536871,
+    2000000537389, 2000000537907, 2000000541182, 2000000541684, 2000000542688, 2000000544847, 2000000545349, 2000000546385,
+    2000000551376, 2000000551898, 2000000552910, 2000000555105, 2000000555627, 2000000556671, 2000000559288, 2000000559794,
+    2000000560300, 2000000563465, 2000000563971, 2000000564509, 2000000567562, 2000000568606, 2000000569108, 2000000571579,
+    2000000572591, 2000000573093, 2000000576104, 2000000576630, 2000000577148, 2000000580569, 2000000581063, 2000000581581,
+    2000000778296, 2000000779308, 2000000779814, 2000000782729, 2000000783773, 2000000784279, 2000000787290, 2000000787780,
+    2000000788302, 2000000791275, 2000000791797, 2000000792319, 2000000794850, 2000000795368, 2000000796412, 2000000799059,
+    2000000799577, 2000000800589, 2000000803210, 2000000803712
+]""" -%}
+
+CREATE TABLE r (k UInt64, v UInt64) ENGINE = Memory;
+INSERT INTO r SELECT arrayJoin({{ present_keys }}) AS k, k;
+
+-- Even rows have a present key and odd rows an absent one. Every key is in 10 rows. `c` checks that a row stays whole.
+CREATE TABLE l (x UInt64, k UInt64, kn Nullable(UInt64), c UInt64) ENGINE = Memory;
+INSERT INTO l
+    SELECT number AS x, if(x % 2 = 0, {{ present_keys }}[1 + intDiv(x, 2) % 100], {{ absent_keys }}[1 + intDiv(x, 2) % 100]) AS k, k, cityHash64(x, k)
+    FROM numbers(2000) SETTINGS max_block_size = 2000, max_threads = 1, max_insert_threads = 1;
+
+{# Name, join, `ON`, checksum, and computed without a join: rows, checksum. A `Nullable` key without `NULL` keys still
+   makes the ring check each row for a `NULL` key. #}
+{% set kinds = [
+    ('left any', 'LEFT ANY JOIN', 'l.k = r.k', 'sum(cityHash64(l.x, r.v))', 'count()', 'sum(cityHash64(x, if(x % 2 = 0, k, 0)))'),
+    ('left any, Nullable key', 'LEFT ANY JOIN', 'l.kn = r.k', 'sum(cityHash64(l.x, r.v))', 'count()', 'sum(cityHash64(x, if(x % 2 = 0, k, 0)))'),
+    ('inner all', 'INNER JOIN', 'l.k = r.k', 'sum(cityHash64(l.x, r.v))', 'countIf(x % 2 = 0)', 'sumIf(cityHash64(x, k), x % 2 = 0)'),
+    ('right all', 'RIGHT JOIN', 'l.k = r.k', 'sum(cityHash64(l.x, r.v))', 'countIf(x % 2 = 0)', 'sumIf(cityHash64(x, k), x % 2 = 0)'),
+    ('inner any', 'INNER ANY JOIN', 'l.k = r.k', 'sum(cityHash64(r.v))', 'uniqExactIf(k, x % 2 = 0)', 'arraySum(key -> cityHash64(key), groupUniqArrayIf(k, x % 2 = 0))'),
+    ('left semi', 'LEFT SEMI JOIN', 'l.k = r.k', 'sum(cityHash64(l.x))', 'countIf(x % 2 = 0)', 'sumIf(cityHash64(x), x % 2 = 0)'),
+] -%}
+
+CREATE TABLE results (kind String, rows UInt64, checksum UInt64) ENGINE = Memory;
+
+{% for layout in ['serial', 'parallel'] -%}
+{% for mode in ['on', 'off'] -%}
+SET enable_amac_in_hash_join = '{{ mode }}', hash_join_layout = '{{ layout }}', log_comment = 'amac ring buffer end|{{ mode }}';
+{% for kind, join, on, checksum, expected_rows, expected_checksum in kinds -%}
+INSERT INTO results SELECT '{{ kind }}', count(), {{ checksum }} FROM l {{ join }} r ON {{ on }};
+{% endfor -%}
+{% endfor -%}
+{% endfor %}
+-- Every join of a kind, with each layout and `enable_amac_in_hash_join`, gives the result computed without a join.
+{% for kind, join, on, checksum, expected_rows, expected_checksum in kinds -%}
+SELECT '{{ kind }}', count(), uniqExact(rows, checksum), any(rows) = (SELECT {{ expected_rows }} FROM l),
+    any(checksum) = (SELECT {{ expected_checksum }} FROM l)
+FROM results WHERE kind = '{{ kind }}';
+{% endfor %}
+-- A join that may return the left rows in any order returns them in the order in which the ring finished them, which
+-- is not the order of the rows here. `INNER ANY` still gives each key to its first left row. With a `LIMIT` after the
+-- join and `query_plan_min_columns_for_join_lazy_indexing = 1`, the join indexes the left columns instead of copying
+-- them. Each left row must stay whole.
+{% for kind, join, right_column, rows in [('inner any', 'INNER ANY JOIN', 'r.v', 'range(0, 200, 2)'), ('left semi', 'LEFT SEMI JOIN', 'l.k', 'range(0, 2000, 2)')] -%}
+{% for lazy in [0, 1] -%}
+SELECT '{{ kind }}', {{ lazy }}, arraySort(xs) = {{ rows }}, xs != arraySort(xs), broken
+FROM
+(
+    SELECT groupArray(x) AS xs, countIf(c != cityHash64(x, k) OR v != k) AS broken
+    FROM (SELECT l.x AS x, l.k AS k, l.c AS c, {{ right_column }} AS v FROM l {{ join }} r ON l.k = r.k LIMIT 100000)
+)
+SETTINGS enable_amac_in_hash_join = 'on', hash_join_layout = 'serial', max_threads = 1,
+    query_plan_max_limit_for_join_lazy_indexing = 0, query_plan_min_columns_for_join_lazy_indexing = {{ lazy }};
+{% endfor -%}
+{% endfor %}
+-- `auto` uses the ring only for a hash table larger than the L2 and L3 caches.
+INSERT INTO results SELECT 'left any, auto', count(), sum(cityHash64(l.x, r.v)) FROM l LEFT ANY JOIN r ON l.k = r.k
+SETTINGS enable_amac_in_hash_join = 'auto', hash_join_layout = 'serial', log_comment = 'amac ring buffer end|auto';
+SELECT (SELECT (rows, checksum) FROM results WHERE kind = 'left any, auto') = (SELECT any((rows, checksum)) FROM results WHERE kind = 'left any');
+
+-- With `on`, the ring looks up all 2000 left rows.
+SYSTEM FLUSH LOGS query_log;
+SELECT splitByChar('|', log_comment)[2] AS mode, count(), groupUniqArray(ProfileEvents['JoinProbeAmacRows'])
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND query_kind = 'Insert'
+    AND log_comment LIKE 'amac ring buffer end|%'
+GROUP BY mode ORDER BY mode;

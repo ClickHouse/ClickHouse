@@ -8,14 +8,10 @@
 namespace DB
 {
 
-template <bool flag_per_row>
-class KnownRowsHolder;
-
 /// Keep already joined rows to prevent duplication if many disjuncts
 ///   if for a particular pair of rows condition looks like TRUE or TRUE or TRUE
 ///   we want to have it once in resultset
-template<>
-class KnownRowsHolder<true>
+class KnownRowsHolder
 {
 public:
     /// The encoded RowRef word (the INLINE_FLAG bit is always set, so equality of
@@ -72,22 +68,6 @@ public:
         return items <= MAX_LINEAR
             ? std::find(std::cbegin(array_holder), std::cbegin(array_holder) + items, needle) != std::cbegin(array_holder) + items
             : set_holder_ptr->has(needle);
-    }
-};
-
-template<>
-class KnownRowsHolder<false>
-{
-public:
-    template<class InputIt>
-    void add(InputIt, InputIt)
-    {
-    }
-
-    template<class Needle>
-    static bool isKnown(const Needle &)
-    {
-        return false;
     }
 };
 

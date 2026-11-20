@@ -1,0 +1,123 @@
+-- Tags: long
+-- A part of a split hash join table switches to the Robin Hood mode once it has more than 32768 keys, and the AMAC ring
+-- of the probe takes the table only when every part has switched. Each of the 256 parts gets 32800 of the 8396800
+-- numbers below, and about 35000 of the 9000000 strings. In the Robin Hood mode a lookup of an absent key stops at a
+-- cell that is closer to its own home cell than the key would be. The joins check the ring with `UInt64`,
+-- `String` and packed `String` keys, with `NULL` keys, with the used flags of `INNER ANY`, in the second branch of
+-- an `OR`, in a block of 30000 rows that the second branch of a join with a condition on both tables looks up at
+-- once, and past the end of the cells of a part. The 100 present keys below are in part 42 with their home cell in
+-- the last 32 of its 65536 cells (their `intHashCRC32` has the high byte 42 and the low 16 bits 65504 or more), and
+-- so are the 100 absent keys.
+-- Each join runs once, with `on`, and its result must match the one computed without a join.
+
+SET enable_join_fixed_hash_table_conversion = 0;
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;
+SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+SET hash_join_layout = 'parallel', enable_robin_hood_hash_for_joins = 1;
+
+{% set present_keys = """[
+    1000000431722, 1000001015298, 1000001540461, 1000002086410, 1000002615653, 1000003064077, 1000003587682, 1000004123238,
+    1000004642057, 1000005225825, 1000005751310, 1000006062317, 1000006586242, 1000007444458, 1000007972997, 1000008486017,
+    1000009012206, 1000009218950, 1000009737449, 1000010273678, 1000010796257, 1000011654281, 1000012184550, 1000012697570,
+    1000013222029, 1000013428965, 1000013948810, 1000014379814, 1000014898249, 1000015875105, 1000016401230, 1000016930634,
+    1000017459237, 1000017514573, 1000018038562, 1000018556997, 1000019076906, 1000020053826, 1000020578349, 1000021107753,
+    1000021637958, 1000021693230, 1000022215745, 1000023097438, 1000023629617, 1000023963481, 1000024483894, 1000025005106,
+    1000025523037, 1000026254133, 1000026780762, 1000027308861, 1000027839570, 1000028173370, 1000028695381, 1000029216593,
+    1000029732926, 1000030464086, 1000030992185, 1000031415189, 1000031941882, 1000032394386, 1000032912381, 1000033449977,
+    1000033970326, 1000034550014, 1000035082129, 1000035592438, 1000036120473, 1000036573169, 1000037089438, 1000037627034,
+    1000038149109, 1000038728605, 1000039259378, 1000039603729, 1000040120702, 1000040982806, 1000041510521, 1000042021501,
+    1000042552594, 1000042755450, 1000043276821, 1000043781490, 1000044298781, 1000045161077, 1000045688090, 1000046199070,
+    1000046730865, 1000046933529, 1000047454582, 1000047949274, 1000048470709, 1000049443549, 1000049974706, 1000050502070,
+    1000051029721, 1000051089073, 1000051605982, 1000052160185
+]""" -%}
+{% set absent_keys = """[
+    2000000222843, 2000000560659, 2000001085820, 2000001598840, 2000002128407, 2000002855551, 2000003378448, 2000003805628,
+    2000004329171, 2000004777659, 2000005306836, 2000005836240, 2000006361791, 2000006945495, 2000007464376, 2000008016607,
+    2000008539568, 2000008988120, 2000009517751, 2000010047155, 2000010572252, 2000011155892, 2000011675355, 2000012036804,
+    2000012563883, 2000013426115, 2000013943468, 2000014464680, 2000014985671, 2000015188399, 2000015720128, 2000016214439,
+    2000016742088, 2000017604256, 2000018121167, 2000018642379, 2000019163812, 2000019366604, 2000019897763, 2000020316431,
+    2000020848224, 2000021820936, 2000022341991, 2000022879587, 2000023396876, 2000023456356, 2000023983371, 2000024527468,
+    2000025058563, 2000026031467, 2000026552836, 2000027090432, 2000027607407, 2000027666695, 2000028194408, 2000029029515,
+    2000029551588, 2000029885324, 2000030416099, 2000030927079, 2000031455112, 2000032186336, 2000032702607, 2000033241064,
+    2000033761415, 2000034095343, 2000034627456, 2000035138436, 2000035665131, 2000036396163, 2000036914156, 2000037412672,
+    2000037929007, 2000038381639, 2000038909736, 2000039437100, 2000039967811, 2000040547371, 2000041069380, 2000041589795,
+    2000042107724, 2000042560292, 2000043086923, 2000043614287, 2000044146464, 2000044726088, 2000045246503, 2000045513152,
+    2000046032559, 2000047025863, 2000047550888, 2000048063916, 2000048593603, 2000048665259, 2000049188292, 2000049724067,
+    2000050243020, 2000051236260, 2000051761867, 2000052274895
+]""" -%}
+
+-- Every other row of `li` and `ls` misses the first branch of an `OR`. `k_absent` misses it in every row.
+CREATE TABLE li (x UInt64, k UInt64, kn Nullable(UInt64), k1 UInt64, k_absent UInt64 DEFAULT 1000 + x) ENGINE = Memory;
+CREATE TABLE ls (x UInt64, s String, s1 String, sn Nullable(String) DEFAULT if(x % 5 = 0, NULL, s)) ENGINE = Memory;
+{% set half_hits = 'if(x % 16 = 8, 0, if(intDiv(x, 3) % 2 = 0, x * 7919 % 8396800, 8396800 + x * 7919))' -%}
+{% set offset = namespace(rows = 0) -%}
+{% for rows, key in [
+    (300, half_hits),
+    (8193, half_hits),
+    (2000, 'if(x % 2 = 0, ' ~ present_keys ~ '[1 + intDiv(x, 2) % 100], ' ~ absent_keys ~ '[1 + intDiv(x, 2) % 100])'),
+    (30000, half_hits),
+] -%}
+INSERT INTO li (x, k, kn, k1) SELECT {{ offset.rows }} + number AS x, {{ key }} AS k, if(x % 5 = 0, NULL, k), if(x % 2 = 0, x % 1000, 1000 + x)
+    FROM numbers({{ rows }}) SETTINGS max_block_size = {{ rows }}, max_threads = 1, max_insert_threads = 1;
+{% set offset.rows = offset.rows + rows -%}
+{% endfor -%}
+{% for rows in [300, 8193] -%}
+INSERT INTO ls (x, s, s1) SELECT {{ loop.index0 * 300 }} + number AS x,
+        if(x % 16 = 8, '', toString(if(intDiv(x, 3) % 2 = 0, x * 7919 % 9000000, 9000000 + x * 7919))), toString(if(x % 2 = 0, x % 1000, 1000 + x))
+    FROM numbers({{ rows }}) SETTINGS max_block_size = {{ rows }}, max_threads = 1, max_insert_threads = 1;
+{% endfor %}
+{% set numbers = '(SELECT number AS k, number AS v, number % 1000 AS k1 FROM numbers(8396800) UNION ALL SELECT arrayJoin(' ~ present_keys ~ ') AS k, k, k % 1000) AS r' -%}
+{% set strings = '(SELECT toString(number) AS s, toString(number % 1000) AS s1 FROM numbers(9000000)) AS r' -%}
+{% set unpacked = 'enable_packed_string_keys_in_hash_join = 0' -%}
+{% set packed = 'enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0' -%}
+{% set present = '(k < 8396800 OR has(' ~ present_keys ~ ', k))' -%}
+{% set present_string = "(s != '' AND toUInt64(s) < 9000000)" -%}
+{# Name, mode, settings, left table, join, checksum, and computed without a join: rows, checksum, rows that the ring
+   looks up. #}
+{% set joins = [
+    ('UInt64 keys', 'on', '', 'li', 'LEFT ANY JOIN ' ~ numbers ~ ' ON l.k = r.k', 'sum(cityHash64(l.x, r.v))',
+        'count()', 'sum(cityHash64(x, if(' ~ present ~ ', k, 0)))', 'count()'),
+    ('Nullable UInt64 keys', 'on', '', 'li', 'LEFT ANY JOIN ' ~ numbers ~ ' ON l.kn = r.k', 'sum(cityHash64(l.x, r.v))',
+        'count()', 'sum(cityHash64(x, if(kn IS NOT NULL AND ' ~ present ~ ', k, 0)))', 'count()'),
+    ('UInt64 keys, INNER ANY', 'on', '', 'li', 'INNER ANY JOIN ' ~ numbers ~ ' ON l.k = r.k', 'sum(cityHash64(r.v))',
+        'uniqExactIf(k, ' ~ present ~ ')', 'arraySum(arrayMap(v -> cityHash64(v), groupUniqArrayIf(k, ' ~ present ~ ')))', 'count()'),
+    ('UInt64 keys, OR', 'on', '', 'li', 'LEFT ANY JOIN ' ~ numbers ~ ' ON l.k1 = r.k1 OR l.k = r.k',
+        'sum(cityHash64(l.x, r.k1, if(l.k1 < 1000, 0, r.k)))',
+        'count()', 'sum(cityHash64(x, multiIf(k1 < 1000, k1, ' ~ present ~ ', k % 1000, 0), if(k1 < 1000 OR NOT ' ~ present ~ ', 0, k)))',
+        'count() + countIf(k1 >= 1000)'),
+    ('UInt64 keys, OR with a condition on both tables', 'on', 'max_joined_block_size_rows = 1000000', 'li',
+        'INNER JOIN ' ~ numbers ~ ' ON (l.k_absent = r.k1 AND r.v >= l.x) OR l.k = r.k', 'sum(cityHash64(l.x, r.v))',
+        'countIf(' ~ present ~ ')', 'sumIf(cityHash64(x, k), ' ~ present ~ ')', 'count()'),
+    ('String keys', 'on', unpacked, 'ls', 'LEFT SEMI JOIN ' ~ strings ~ ' ON l.s = r.s', 'sum(cityHash64(l.x))',
+        'countIf(' ~ present_string ~ ')', 'sumIf(cityHash64(x), ' ~ present_string ~ ')', 'count()'),
+    ('String keys, OR', 'on', unpacked, 'ls', 'LEFT SEMI JOIN ' ~ strings ~ ' ON l.s1 = r.s1 OR l.s = r.s', 'sum(cityHash64(l.x))',
+        'countIf(toUInt64(s1) < 1000 OR ' ~ present_string ~ ')', 'sumIf(cityHash64(x), toUInt64(s1) < 1000 OR ' ~ present_string ~ ')',
+        'count() + countIf(toUInt64(s1) >= 1000)'),
+    ('Nullable String keys', 'on', unpacked, 'ls', 'LEFT SEMI JOIN ' ~ strings ~ ' ON l.sn = r.s', 'sum(cityHash64(l.x))',
+        'countIf(sn IS NOT NULL AND ' ~ present_string ~ ')', 'sumIf(cityHash64(x), sn IS NOT NULL AND ' ~ present_string ~ ')', 'count()'),
+    ('Nullable packed String keys', 'on', packed, 'ls', 'LEFT SEMI JOIN ' ~ strings ~ ' ON l.sn = r.s', 'sum(cityHash64(l.x))',
+        'countIf(sn IS NOT NULL AND ' ~ present_string ~ ')', 'sumIf(cityHash64(x), sn IS NOT NULL AND ' ~ present_string ~ ')', 'count()'),
+    ('packed String keys, OR', 'on', packed, 'ls', 'LEFT SEMI JOIN ' ~ strings ~ ' ON l.s1 = r.s1 OR l.s = r.s', 'sum(cityHash64(l.x))',
+        'countIf(toUInt64(s1) < 1000 OR ' ~ present_string ~ ')', 'sumIf(cityHash64(x), toUInt64(s1) < 1000 OR ' ~ present_string ~ ')',
+        'count() + countIf(toUInt64(s1) >= 1000)'),
+] -%}
+
+CREATE TABLE results (name String, rows UInt64, checksum UInt64) ENGINE = Memory;
+{% for name, mode, settings, left, join, checksum, expected_rows, expected_checksum, ring_rows in joins %}
+INSERT INTO results SELECT '{{ name }}', count(), {{ checksum }} FROM {{ left }} AS l {{ join }}
+SETTINGS enable_amac_in_hash_join = '{{ mode }}', log_comment = 'amac ring robin hood|{{ name }}'{% if settings %}, {{ settings }}{% endif %};
+{%- endfor %}
+
+-- The result of each join, and whether the ring looked up the rows computed here. In a join with an `OR`, the ring
+-- of the first branch looks up every row, and the ring of the second branch the rows the first branch missed. With a
+-- condition on both tables, only the second branch uses the ring, and it looks up every row.
+SYSTEM FLUSH LOGS query_log;
+{% for name, mode, settings, left, join, checksum, expected_rows, expected_checksum, ring_rows in joins -%}
+SELECT '{{ name }}',
+    (SELECT rows = (SELECT {{ expected_rows }} FROM {{ left }}) AND checksum = (SELECT {{ expected_checksum }} FROM {{ left }}) FROM results WHERE name = '{{ name }}'),
+    (SELECT ProfileEvents['JoinProbeAmacRows'] = (SELECT {{ ring_rows }} FROM {{ left }})
+     FROM system.query_log
+     WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND query_kind = 'Insert'
+        AND log_comment = 'amac ring robin hood|{{ name }}');
+{% endfor -%}

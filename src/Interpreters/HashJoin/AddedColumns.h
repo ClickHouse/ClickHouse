@@ -52,6 +52,13 @@ struct JoinOnKeyColumns
 /// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
 const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
 
+enum class ProbeOutput : UInt8
+{
+    Default,
+    FilteredOffsets, /// Left rows are selected via 0/1 `offsets_to_replicate` rather than `matched_rows`.
+    Selected, /// Left row indexes and right refs are paired in completion order.
+};
+
 struct LazyOutput
 {
     /// Entries share the encoding of the join hash map cell values (see RowRefs.h):
@@ -76,6 +83,7 @@ struct LazyOutput
 
     bool join_data_sorted = false;
     bool output_by_row_list = false;
+    ProbeOutput probe_output = ProbeOutput::Default;
 
     ColumnAccessIndexes output_access_indexes;
     std::optional<size_t> row_store_row_length;
@@ -154,6 +162,8 @@ public:
         , additional_filter_required_rhs_pos(additional_filter_required_rhs_pos_)
         , rows_to_add(left_block_.rows())
         , enable_prefetch(join.enableSoftwarePrefetch())
+        , amac_mode(join.getTableJoin().hashJoinAmacMode())
+        , allow_reordering(!is_join_get_ && !join.preservesLeftBlockOrder())
         , is_join_get(is_join_get_)
     {
         size_t num_columns_to_add = block_with_columns_to_add.columns();
@@ -254,11 +264,13 @@ public:
     size_t rows_to_add;
     bool need_filter = false;
     bool enable_prefetch = true;
+    HashJoinAmacMode amac_mode;
+    bool allow_reordering;
 
     MutableColumns columns;
     IColumn::Offsets offsets_to_replicate;
     IColumn::Filter filter;
-    /// For every row with a match, if we set filter[row] = 1, we also add this row to `matched_rows` for faster ScatteredBlock::filter().
+    /// Left row positions in output order. `ProbeOutput::Selected` may permute them.
     IColumn::Offsets matched_rows;
 
     /// for lazy

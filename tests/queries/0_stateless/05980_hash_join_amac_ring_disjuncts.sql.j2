@@ -1,0 +1,171 @@
+-- With an `OR` in `ON`, the AMAC ring of a hash join probe looks up the keys of each `OR` branch separately. It must find
+-- what ordinary lookup finds, for every key type and layout:
+-- - in the second branch of `LEFT ANY`, `LEFT SEMI` and `INNER ANY`, which looks up only the rows that the first branch
+--   did not match: lists of 1, 33, 256, 4096 and 8192 rows, a list that starts in the second batch of a block, and an
+--   empty list;
+-- - with a false condition in the first branch and `NULL` keys in the second;
+-- - in both branches of `LEFT ANTI`, and in the second branch of `RIGHT` and of a join with a condition on both tables,
+--   which looks up all the rows that the first branch reached: up to a whole block of 30000 rows, or, under a row
+--   limit, ranges that start inside the block.
+-- The keys that the first branch finds are multiples of 4, those that the second branch finds 2 more than a multiple
+-- of 4, and both branches have the zero key. Every key type gets the same keys, so every join of a kind gives the same
+-- result, which must match the result computed without a join.
+
+SET enable_join_fixed_hash_table_conversion = 0;
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;
+SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+SET enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0;
+
+{% set key_columns = [
+    ('k32', 'UInt32', 'toUInt32($id)'),
+    ('k32b', 'UInt32', 'toUInt32($id * 31)'),
+    ('k64', 'UInt64', '$id'),
+    ('k64b', 'UInt64', '$id * 31'),
+    ('k64c', 'UInt64', '$id * 131'),
+    ('k16a', 'UInt16', 'toUInt16($id % 65536)'),
+    ('k16b', 'UInt16', 'toUInt16(intDiv($id, 65536))'),
+    ('kf3', 'FixedString(3)', 'toFixedString(substring(reinterpretAsString($id), 1, 3), 3)'),
+    ('k8', 'UInt8', 'toUInt8(intDiv($id, 16777216) % 256)'),
+    ('ks', 'String', "if($id = 0, '', concat(toString($id), repeat('x', $id % 3)))"),
+    ('kls', 'String', "if($id = 0, '', concat('a prefix of 21 bytes ', toString($id), repeat('x', $id % 3)))"),
+    ('kfs', 'FixedString(40)', "toFixedString(leftPad(toString($id), 40, '0'), 40)"),
+] -%}
+{% macro key_column_definitions(prefix, id) -%}
+{% for name, type, expression in key_columns %}, {{ prefix }}{{ name }} {{ type }} DEFAULT {{ expression | replace('$id', id) }}{% endfor %}
+{%- endmacro -%}
+{% macro nullable_key_column_definitions(prefix, null_key) -%}
+{% for name, type, expression in key_columns %}, {{ prefix }}{{ name }}n Nullable({{ type }}) DEFAULT if({{ null_key }}, NULL, {{ prefix }}{{ name }}){% endfor %}
+{%- endmacro -%}
+
+{# The types of the hash join map. #}
+{% set classes = [
+    ('key32', ['k32'], ''),
+    ('key64', ['k64'], ''),
+    ('key_string', ['ks'], 'enable_packed_string_keys_in_hash_join = 0'),
+    ('key_fixed_string', ['kfs'], ''),
+    ('keys32', ['k16a', 'k16b'], ''),
+    ('keys64', ['k32', 'k32b'], ''),
+    ('keys128', ['k64', 'k64b'], ''),
+    ('keys256', ['k64', 'k64b', 'k64c'], ''),
+    ('keys32 of 3 and 1 bytes', ['kf3', 'k8'], ''),
+    ('key_packed_string', ['ks'], ''),
+    ('key_packed_string of long strings', ['kls'], ''),
+    ('hashed', ['ks', 'k64b'], ''),
+] -%}
+
+{# The right rows of an id: one, two for a third of the ids, none for an odd id or one above 10000. #}
+{% macro rows_of(id) -%}
+multiIf({{ id }} = 0, 1, {{ id }} % 2 = 0 AND {{ id }} BETWEEN 2 AND 10000, 1 + (intDiv({{ id }}, 2) % 3 = 0), 0)
+{%- endmacro -%}
+
+{# Name, false condition of the first branch, whether the second branch has `NULL` keys, and the rows each branch
+   matches. #}
+{% set all_rows_variant = ('all rows', '', false, rows_of('ida') ~ ' > 0', rows_of('idb') ~ ' > 0') -%}
+{% set skipped_rows_variant = ('skipped rows', ' AND l.c', true, 'c AND ' ~ rows_of('ida') ~ ' > 0', 'NOT null_b AND ' ~ rows_of('idb') ~ ' > 0') -%}
+
+{# Name, left table, join, condition on both tables in the first branch, settings, checksum, and computed without a
+   join: rows, checksum ('' when not computed), rows that the ring looks up, variants. `INNER ANY` takes one left row
+   per key, so its checksums read the key. In a join with a condition on both tables, the ring looks up only the keys
+   of the second branch. #}
+{% set kinds = [
+    ('left any', 'l', 'LEFT ANY JOIN', '', '', 'sum(cityHash64(l.x, r.kn))',
+        'count()', 'sum(cityHash64(x, multiIf($a, ida + 1, $b, idb + 1, 0)))', 'count() + countIf(NOT ($a))',
+        [all_rows_variant, skipped_rows_variant]),
+    ('left semi', 'l', 'LEFT SEMI JOIN', '', '', 'sum(cityHash64(l.x))',
+        'countIf(($a) OR ($b))', 'sumIf(cityHash64(x), ($a) OR ($b))', 'count() + countIf(NOT ($a))',
+        [all_rows_variant, skipped_rows_variant]),
+    ('inner any', 'l', 'INNER ANY JOIN', '', '', 'sum(cityHash64(r.kn))',
+        'uniqExactIf(if($a, ida, idb), ($a) OR ($b))',
+        'arraySum(key -> cityHash64(key + 1), groupUniqArrayIf(if($a, ida, idb), ($a) OR ($b)))',
+        'count() + countIf(NOT ($a))',
+        [all_rows_variant, skipped_rows_variant]),
+    ('left anti', 'l', 'LEFT ANTI JOIN', '', '', 'sum(cityHash64(l.x))',
+        'countIf(NOT (($a) OR ($b)))', 'sumIf(cityHash64(x), NOT (($a) OR ($b)))', '2 * count()',
+        [all_rows_variant]),
+    ('right all', 'l', 'RIGHT JOIN', '', '', 'sum(cityHash64(l.x, r.v))',
+        'sum(if($a, ' ~ rows_of('ida') ~ ', 0) + if($b, ' ~ rows_of('idb') ~ ', 0))'
+            ~ ' + (SELECT count() FROM r WHERE id NOT IN (SELECT ida FROM l WHERE $a) AND id NOT IN (SELECT idb FROM l WHERE $b))',
+        '', 'count()',
+        [all_rows_variant]),
+    ('inner all, condition on both tables', 'lm', 'INNER JOIN', ' AND r.t >= l.t2', 'max_joined_block_size_rows = 1000000',
+        'sum(cityHash64(l.x, r.v))',
+        'sum(if($a, ' ~ rows_of('ida') ~ ' - (t2 = 2), 0) + if($b, ' ~ rows_of('idb') ~ ', 0))', '', 'count()',
+        [all_rows_variant]),
+    ('inner all, condition on both tables, row limit 12000', 'lm', 'INNER JOIN', ' AND r.t >= l.t2', 'max_joined_block_size_rows = 12000',
+        'sum(cityHash64(l.x, r.v))',
+        'sum(if($a, ' ~ rows_of('ida') ~ ' - (t2 = 2), 0) + if($b, ' ~ rows_of('idb') ~ ', 0))', '', 'count()',
+        [all_rows_variant]),
+] -%}
+
+{# The first branch misses the rows of `first_misses`. Its zero key is in the rows 9 of 16, and that of the second
+   branch in the rows 4 of 16. Rows, rows that the first branch misses. #}
+{% set first_key = 'if($first_misses, 4 * (1 + x * 7919 % 2500) + 1, if(number % 16 = 9, 0, 4 * (1 + x * 7919 % 2500)))' -%}
+{% set second_key = 'if(number % 16 = 4, 0, 4 * (x * 7919 % 2500) + 2 + intDiv(x, 3) % 2)' -%}
+{% set tables = [
+    ('l', [(2, 'number % 2 = 0'), (66, 'number % 2 = 0'), (512, 'number % 2 = 0'), (8192, '1'), (8193, 'number % 2 = 0'), (300, '0')]),
+    ('lm', [(8192, '0'), (8193, '0'), (30000, '0')]),
+] -%}
+
+CREATE TABLE r (id UInt64, v UInt64, t UInt32, kn UInt64 DEFAULT id + 1 {{ key_column_definitions('', 'id') }}) ENGINE = Memory;
+INSERT INTO r (id, v, t) SELECT 2 * (number + 1), number, 1 FROM numbers(5000);
+INSERT INTO r (id, v, t) SELECT 6 * (number + 1), 5000 + number, 2 FROM numbers(1666);
+INSERT INTO r (id, v, t) VALUES (0, 6666, 1);
+
+{% for table, blocks in tables -%}
+CREATE TABLE {{ table }} (block_rows UInt32, x UInt64, ida UInt64, idb UInt64, c UInt8, null_b UInt8, t2 UInt32
+    {{ key_column_definitions('a_', 'ida') }} {{ key_column_definitions('b_', 'idb') }} {{ nullable_key_column_definitions('b_', 'null_b') }}) ENGINE = Memory;
+{% set offset = namespace(rows = 0) -%}
+{% for rows, first_misses in blocks -%}
+INSERT INTO {{ table }} (block_rows, x, ida, idb, c, null_b, t2)
+    SELECT {{ rows }}, {{ offset.rows }} + number AS x, {{ first_key | replace('$first_misses', first_misses) }}, {{ second_key }}, x % 7 != 0, x % 5 = 0, x % 3
+    FROM numbers({{ rows }}) SETTINGS max_block_size = {{ rows }}, max_threads = 1, max_insert_threads = 1;
+{% set offset.rows = offset.rows + rows -%}
+{% endfor -%}
+{% endfor %}
+-- Each insert above is one block, and the join reads it as one block.
+SELECT countIf(blockSize() != block_rows) FROM l;
+SELECT countIf(blockSize() != block_rows) FROM lm;
+
+CREATE TABLE results (kind String, variant String, class String, rows UInt64, checksum UInt64) ENGINE = Memory;
+
+{% for layout in ['serial', 'parallel'] -%}
+{% for kind, table, join, mixed, kind_settings, checksum, expected_rows, expected_checksum, ring_rows, variants in kinds -%}
+{% for variant, first_condition, nullable, first_matches, second_matches in variants -%}
+{% for mode in ['on', 'off'] -%}
+SET enable_amac_in_hash_join = '{{ mode }}', hash_join_layout = '{{ layout }}',
+    log_comment = 'amac ring disjuncts|{{ layout }}|{{ kind }}|{{ variant }}|{{ mode }}';
+INSERT INTO results
+{% for class, columns, class_settings in classes -%}
+{% set settings = [class_settings, kind_settings] | select | join(', ') -%}
+{% if not loop.first %}UNION ALL
+{% endif -%}
+SELECT '{{ kind }}', '{{ variant }}', '{{ class }}', * FROM (SELECT count(), {{ checksum }} FROM {{ table }} AS l {{ join }} r
+    ON ({% for column in columns %}{% if not loop.first %} AND {% endif %}l.a_{{ column }} = r.{{ column }}{% endfor %}{{ first_condition }}{{ mixed }})
+    OR ({% for column in columns %}{% if not loop.first %} AND {% endif %}l.b_{{ column }}{% if loop.first and nullable %}n{% endif %} = r.{{ column }}{% endfor %})
+    {%- if settings %} SETTINGS {{ settings }}{% endif %})
+{% endfor -%}
+;
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+{% endfor %}
+{% macro computed(expression, table, first_matches, second_matches) -%}
+(SELECT {{ expression | replace('$a', first_matches) | replace('$b', second_matches) }} FROM {{ table }})
+{%- endmacro -%}
+-- Every join of a kind and variant, with each key type, layout and `enable_amac_in_hash_join`, gives one result.
+SYSTEM FLUSH LOGS query_log;
+{% for kind, table, join, mixed, kind_settings, checksum, expected_rows, expected_checksum, ring_rows, variants in kinds -%}
+{% for variant, first_condition, nullable, first_matches, second_matches in variants -%}
+SELECT '{{ kind }}', '{{ variant }}', count(), uniqExact(rows, checksum), any(rows) = {{ computed(expected_rows, table, first_matches, second_matches) }}
+    {%- if expected_checksum %}, any(checksum) = {{ computed(expected_checksum, table, first_matches, second_matches) }}{% endif %},
+    -- With `on`, the ring of each of the 12 joins of an insert looks up the rows computed here.
+    (SELECT groupUniqArrayIf(ProfileEvents['JoinProbeAmacRows'], splitByChar('|', log_comment)[5] = 'on') = [12 * {{ computed(ring_rows, table, first_matches, second_matches) }}]
+        AND groupUniqArrayIf(ProfileEvents['JoinProbeAmacRows'], splitByChar('|', log_comment)[5] = 'off') = [0]
+    FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND query_kind = 'Insert'
+        AND log_comment LIKE 'amac ring disjuncts|%' AND splitByChar('|', log_comment)[3] = '{{ kind }}'
+        AND splitByChar('|', log_comment)[4] = '{{ variant }}')
+FROM results WHERE kind = '{{ kind }}' AND variant = '{{ variant }}';
+{% endfor -%}
+{% endfor %}

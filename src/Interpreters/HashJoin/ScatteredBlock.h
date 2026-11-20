@@ -285,38 +285,20 @@ struct ScatteredBlock : private boost::noncopyable
         selector = Selector(std::move(new_selector));
     }
 
-    /// Creates ColumnReplicated to lazily apply index from `selector` to the `block`
-    void filterBySelectorLazily()
+    /// Keeps the rows at positions `rows_to_keep` of a block whose selector is one range starting at row 0, in that order,
+    /// which may differ from the input order.
+    void gather(IColumn::Offsets && rows_to_keep, bool lazy)
     {
-        if (block.empty() || !wasScattered())
-            return;
-
-        if (selector.isContinuousRange())
-        {
-            filterBySelector();
-            return;
-        }
-
-        /// The general case when `selector` is non-trivial (likely the result of applying a filter)
-        auto indexes_col = selector.getIndexes().getPtr();
-        auto columns = block.getColumns();
-        transformColumnsWithSharedIndex(
-            columns,
-            [&](const ColumnPtr & index) { return index->index(selector.getIndexes(), /*limit*/ 0); },
-            [&](ColumnPtr & col)
-            {
-                if (col->isConst())
-                    col = col->index(selector.getIndexes(), /*limit*/ 0);
-                else
-                    col = ColumnReplicated::create(col, indexes_col);
-            }
-        );
-        block.setColumns(columns);
-        selector = Selector(block.rows());
+        if (!selector.isContinuousRange() || selector.getRange().first != 0)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected gather of a block that is not one range starting at row 0");
+        auto indexes = Indexes::create();
+        indexes->getData() = std::move(rows_to_keep);
+        applyIndexes(std::move(indexes), lazy);
     }
 
-    /// Applies `selector` to the `block` in-place
-    void filterBySelector()
+    /// Applies `selector` to the `block` in-place. With `lazy`, a selector of indexes wraps the non-constant columns in
+    /// `ColumnReplicated` instead of copying them.
+    void filterBySelector(bool lazy = false)
     {
         if (block.empty() || !wasScattered())
             return;
@@ -332,14 +314,7 @@ struct ScatteredBlock : private boost::noncopyable
             selector = Selector(block.rows());
             return;
         }
-
-        /// The general case when `selector` is non-trivial (likely the result of applying a filter)
-        auto columns = block.getColumns();
-        transformColumnsWithSharedIndex(
-            columns,
-            [&](const ColumnPtr & col) { return col->index(selector.getIndexes(), /*limit*/ 0); });
-        block.setColumns(columns);
-        selector = Selector(block.rows());
+        applyIndexes(selector.getIndexes().getPtr(), lazy);
     }
 
     /// Cuts first `num_rows` rows from `block` in place and returns a block with the remaining rows
@@ -364,6 +339,21 @@ struct ScatteredBlock : private boost::noncopyable
     }
 
 private:
+    void applyIndexes(ColumnPtr indexes, bool lazy)
+    {
+        auto columns = block.getColumns();
+        auto select = [&](const ColumnPtr & col) { return col->index(*indexes, /*limit*/ 0); };
+        transformColumnsWithSharedIndex(columns, select, [&](ColumnPtr & col)
+        {
+            if (lazy && !col->isConst())
+                col = ColumnReplicated::create(col, indexes);
+            else
+                col = select(col);
+        });
+        block.setColumns(columns);
+        selector = Selector(block.rows());
+    }
+
     Block block;
     Selector selector;
 };

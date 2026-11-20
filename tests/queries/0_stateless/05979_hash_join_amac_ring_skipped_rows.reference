@@ -1,0 +1,21 @@
+0
+left any	null keys	48	1	1
+left any	false conditions	48	1	1
+left any	null keys and false conditions	48	1	1
+left all	null keys	48	1	1
+left all	false conditions	48	1	1
+left all	null keys and false conditions	48	1	1
+asof	null keys	48	1	1
+asof	false conditions	48	1	1
+asof	null keys and false conditions	48	1	1
+left anti	null keys	48	1	1
+left anti	false conditions	48	1	1
+left anti	null keys and false conditions	48	1	1
+right all	null keys	48	1	1
+left any, no zero key in the right table	null keys	48	1	1
+left any, no zero key in the right table	false conditions	48	1	1
+left any, no zero key in the right table	null keys and false conditions	48	1	1
+12	off	2	[0]
+12	on	2	[12]
+36	off	10	[0]
+36	on	10	[36]

@@ -1,0 +1,10 @@
+UInt64 keys	1	1
+Nullable UInt64 keys	1	1
+UInt64 keys, INNER ANY	1	1
+UInt64 keys, OR	1	1
+UInt64 keys, OR with a condition on both tables	1	1
+String keys	1	1
+String keys, OR	1	1
+Nullable String keys	1	1
+Nullable packed String keys	1	1
+packed String keys, OR	1	1
