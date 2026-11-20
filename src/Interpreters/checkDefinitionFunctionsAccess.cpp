@@ -23,7 +23,8 @@ void checkExpression(const IAST * ast, const ContextPtr & context)
         return;
 
     if (const auto * function = ast->as<ASTFunction>())
-        FunctionFactory::instance().tryGet(function->name, context);
+        if (auto resolver = FunctionFactory::instance().tryGet(function->name, context))
+            resolver->checkAccessOnBuild();
 
     for (const auto & child : ast->children)
         checkExpression(child.get(), context);

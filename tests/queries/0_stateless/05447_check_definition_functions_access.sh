@@ -54,6 +54,15 @@ run "ALTER ON CLUSTER ADD COLUMN" "ALTER TABLE $db.dst ON CLUSTER test_shard_loc
 run "Unprivileged functions" "CREATE TABLE $db.t (s String) ENGINE = MergeTree ORDER BY cityHash64(s) PARTITION BY length(s)"
 run "Unprivileged ALTER ON CLUSTER" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD INDEX i length(s) TYPE minmax"
 
+# A `Replicated` database executes the query from its queue without the user.
+$CLICKHOUSE_CLIENT -q "CREATE DATABASE ${db}_repl ENGINE = Replicated('/test/${CLICKHOUSE_DATABASE}/repl', 's1', 'r1')"
+$CLICKHOUSE_CLIENT --distributed_ddl_output_mode=none -q "CREATE TABLE ${db}_repl.dst (s String) ENGINE = ReplicatedMergeTree ORDER BY s"
+$CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE, ALTER ON ${db}_repl.* TO $user"
+run "Replicated database CREATE" "CREATE TABLE ${db}_repl.t (s String) ENGINE = ReplicatedMergeTree ORDER BY demangle(s)"
+run "Replicated database ALTER ADD COLUMN" "ALTER TABLE ${db}_repl.dst ADD COLUMN x String DEFAULT demangle(s)"
+run "Replicated database unprivileged functions" "ALTER TABLE ${db}_repl.dst ADD COLUMN y String DEFAULT lower(s)"
+$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_repl SYNC"
+
 # A definition rebuilt from stored metadata is not checked. `SYSTEM DROP DATABASE REPLICA ... WITH TABLES` recreates
 # the tables stored in Keeper. The replica `s1|r9` is a stub without a database.
 path="/test/${CLICKHOUSE_DATABASE}/rdb"

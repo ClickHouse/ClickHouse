@@ -26,6 +26,12 @@ Unprivileged functions
 OK
 Unprivileged ALTER ON CLUSTER
 OK
+Replicated database CREATE
+ACCESS_DENIED
+Replicated database ALTER ADD COLUMN
+ACCESS_DENIED
+Replicated database unprivileged functions
+OK
 Stored definition replay
 OK
 With the privilege
