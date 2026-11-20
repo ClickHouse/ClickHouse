@@ -28,7 +28,7 @@ struct UsedAnchors
 void collectUsedAnchors(const google::protobuf::Message & message, UsedAnchors & used)
 {
     const auto * reflection = message.GetReflection();
-    VectorWithMemoryTracking<const google::protobuf::FieldDescriptor *> fields;
+    std::vector<const google::protobuf::FieldDescriptor *> fields; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `ListFields` fills a std::vector
     reflection->ListFields(message, &fields);
     for (const auto * field : fields)
     {
