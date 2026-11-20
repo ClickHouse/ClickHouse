@@ -21,6 +21,8 @@ Endpoints:
   POST /v1/chat/slow_first           — like `/v1/chat/completions` without a schema, but the request
       with the user message `0` sleeps SLOW_FIRST_RESPONSE_SECONDS. `/concurrency` reports in
       `served_while_slow` how many other requests were served while it was in flight.
+  POST /v1/chat/slow_first_fail_second — like `/v1/chat/slow_first`, but the request with the user
+      message `1` fails at once with a 400.
   POST /v1/chat/jitter               — like `/v1/chat/completions` without a schema (echoes the user
       message), but sleeps a random 0 to JITTER_MAX_SECONDS first, so concurrent requests complete out
       of order.
@@ -395,6 +397,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with _LOCK:
                     if SLOW_FIRST["in_flight"]:
                         SLOW_FIRST["served_while_slow"] += 1
+            self._send_json(200, make_success_response(message))
+            return
+
+        if parsed.path == "/v1/chat/slow_first_fail_second":
+            message = extract_user_message(body)
+            if message == "0":
+                time.sleep(SLOW_FIRST_RESPONSE_SECONDS)
+            elif message == "1":
+                self._send_json(400, make_error_response("invalid request", error_type="invalid_request_error"))
+                return
             self._send_json(200, make_success_response(message))
             return
 

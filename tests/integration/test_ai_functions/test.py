@@ -148,6 +148,13 @@ def started_cluster() -> typing.Generator[ClickHouseCluster, None, None]:
             f"api_key = 'test-key'"
         )
         instance.query(
+            f"CREATE NAMED COLLECTION ai_slow_first_fail_second AS "
+            f"provider = 'openai', "
+            f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/slow_first_fail_second', "
+            f"model = 'test-model', "
+            f"api_key = 'test-key'"
+        )
+        instance.query(
             f"CREATE NAMED COLLECTION ai_jitter AS "
             f"provider = 'openai', "
             f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/jitter', "
@@ -2974,6 +2981,21 @@ def test_slow_request_does_not_hold_up_other_rows(started_cluster):
     assert served_while_slow >= 10, (
         f"only {served_while_slow} of the other 19 rows were served while the slow request was in flight"
     )
+
+
+def test_no_request_after_one_has_thrown(started_cluster):
+    """Row 1 fails while row 0 is still in flight. No request is issued for the remaining rows, though
+    their slot is free."""
+    qid = unique_query_id("ai_no_request_after_throw")
+    error = instance.query_and_get_error(
+        "SELECT aiGenerate(toString(number), map('credentials', 'ai_slow_first_fail_second')) "
+        "FROM numbers(20) FORMAT Null",
+        settings={"ai_function_max_concurrent_requests_per_thread": 2},
+        query_id=qid,
+    )
+    assert "RECEIVED_ERROR_FROM_REMOTE_IO_SERVER" in error, error
+    api_calls = int(get_profile_events(qid, "ExceptionWhileProcessing")["api_calls"])
+    assert api_calls == 2, f"expected requests for rows 0 and 1 only, got {api_calls}"
 
 
 def test_concurrent_responses_map_to_their_rows(started_cluster):

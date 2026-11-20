@@ -208,6 +208,7 @@ bool isPending(const std::future<std::optional<Response>> & request)
 
 /// Issues requests for items `0..count-1` with at most `max_in_flight` of them in flight, and passes their
 /// responses to `apply` in item order. A completed request frees its slot while earlier ones are in flight.
+/// Responses completed after a pending one are kept until it completes, up to `count` of them.
 /// `submit(i, completions)` returns an empty future when item `i` issues no request; `apply(i, response)` then
 /// receives nothing, as it does for a request that failed with `ai_function_throw_on_error` disabled.
 /// No request is issued once one has thrown. Throws once the query is killed or exceeds its time limit.
