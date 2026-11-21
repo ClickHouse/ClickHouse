@@ -116,11 +116,11 @@ public:
         size_t record_bytes;
         UInt32 records_per_line;
 
-        ALWAYS_INLINE char * append(size_t partition) { return append(partition, record_bytes, records_per_line); }
+        [[nodiscard]] ALWAYS_INLINE char * append(size_t partition) const { return append(partition, record_bytes, records_per_line); }
 
         /// The same with the record size and the records per line of `startCombining` given by a caller that may know
         /// them at compile time.
-        ALWAYS_INLINE char * append(size_t partition, size_t record_bytes_, UInt32 records_per_line_)
+        [[nodiscard]] ALWAYS_INLINE char * append(size_t partition, size_t record_bytes_, UInt32 records_per_line_) const
         {
             chassert(record_bytes_ == record_bytes && records_per_line_ == records_per_line);
             UInt32 records = fill[partition];
