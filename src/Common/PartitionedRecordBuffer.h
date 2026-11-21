@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -85,7 +86,8 @@ public:
     /// thousands of chunks on as many pages, so each append can miss the TLB and the cache, and its store waits for
     /// both. Combined appends write their records to one cache line per partition, in a contiguous array that stays in
     /// the cache, and a full line goes to the partition's chunk with one append of all its records, copied as a whole
-    /// line. A record still never straddles two chunks, and `finishAppending` writes the lines that are not full.
+    /// line. A record still never straddles two chunks, and `finishAppending` writes the lines that are not full into
+    /// the room reserved when they started, so it allocates nothing unless plain appends to a partition took that room.
     /// `record_bytes` is the size of every record, and `written_bytes` the most bytes that writing a record stores from
     /// its start: the bytes past a record stay in its line. Returns false, and leaves combining off, where a line would
     /// hold fewer than two records. Combined and plain appends may be mixed; the records of a partition are then not
@@ -122,9 +124,9 @@ public:
         {
             chassert(record_bytes_ == record_bytes && records_per_line_ == records_per_line);
             UInt32 records = fill[partition];
-            if (records == records_per_line_) [[unlikely]]
+            if (records >= records_per_line_) [[unlikely]]
             {
-                buffer->flushCombinedLine(partition);
+                buffer->startCombinedLine(partition);
                 records = 0;
             }
             fill[partition] = static_cast<UInt8>(records + 1);
@@ -155,7 +157,13 @@ public:
     template <typename Callback>
     void forEachChunk(size_t partition, Callback && callback) const;
 
-    [[nodiscard]] UInt64 recordsOf(size_t partition) const { return chains[partition].closed_chunk_records + cursors[partition].records; }
+    [[nodiscard]] UInt64 recordsOf(size_t partition) const
+    {
+        UInt64 records = chains[partition].closed_chunk_records + cursors[partition].records;
+        if (combine_records_per_line && combine_fill[partition] != combine_line_unreserved)
+            records += combine_fill[partition];
+        return records;
+    }
 
     /// Releases the partition's chunks and resets its cursor. Consumers may release distinct partitions
     /// concurrently, after `finishAppending`.
@@ -192,6 +200,9 @@ private:
     static constexpr size_t release_batch_blocks = 16;
     /// How many partitions ahead `releasePartitions` prefetches the header of a partition's first chunk.
     static constexpr size_t release_prefetch_partitions = 8;
+    /// The fill of a line that holds no records and whose partition has no room reserved for one. It exceeds every
+    /// records-per-line count.
+    static constexpr UInt8 combine_line_unreserved = std::numeric_limits<UInt8>::max();
 
     struct Block;
     struct ChunkHeader;
@@ -231,17 +242,18 @@ private:
     ALWAYS_INLINE void flushCombined(size_t partition)
     {
         const UInt32 fill = combine_fill[partition];
+        chassert(fill > 0 && fill <= combine_records_per_line);
         char * to = append(partition, fill * combine_record_bytes);
         memcpy(to, combine_lines + partition * combine_line_bytes, combine_line_bytes);
         cursors[partition].records += fill - 1;
-        combine_fill[partition] = 0;
+        combine_fill[partition] = combine_line_unreserved;
     }
 
     /// Writes every line that holds records to its chunk.
     void flushAllCombined();
 
-    /// `flushCombined` out of line, for the loop of `CombiningAppender`.
-    NO_INLINE void flushCombinedLine(size_t partition);
+    /// Writes the partition's full line to its chunk, if it holds one, and makes room in the chunk for the next line.
+    NO_INLINE void startCombinedLine(size_t partition);
 
     /// Gives back `references` references to `block`: that of its carver, or those of chunks carved from it. The block
     /// is freed with its last reference, and then leaves `live_allocations`.

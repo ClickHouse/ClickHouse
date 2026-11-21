@@ -71,44 +71,54 @@ PartitionedRecordBuffer::~PartitionedRecordBuffer()
 bool PartitionedRecordBuffer::startCombining(size_t record_bytes, size_t written_bytes)
 {
     chassert(record_bytes > 0 && written_bytes >= record_bytes);
-    if (combine_records_per_line && combine_record_bytes == record_bytes)
+    const size_t records_per_line = written_bytes > combine_line_bytes ? 0 : combinedRecordsPerLine(record_bytes, written_bytes);
+    if (records_per_line >= 2 && records_per_line == combine_records_per_line && record_bytes == combine_record_bytes)
         return true;
-    if (written_bytes > combine_line_bytes)
-        return false;
-    const size_t records_per_line = combinedRecordsPerLine(record_bytes, written_bytes);
-    if (records_per_line < 2)
-        return false;
-
     if (combine_records_per_line)
         flushAllCombined();
-    else
+    if (records_per_line < 2)
     {
-        combine_fill = std::make_unique<UInt8[]>(num_partitions);
-        combine_storage = std::make_unique_for_overwrite<char[]>(num_partitions * combine_line_bytes + CH_CACHE_LINE_SIZE);
+        combine_records_per_line = 0;
+        return false;
+    }
+    if (!combine_lines)
+    {
+        auto fill = std::make_unique_for_overwrite<UInt8[]>(num_partitions);
+        std::fill_n(fill.get(), num_partitions, combine_line_unreserved);
+        auto storage = std::make_unique_for_overwrite<char[]>(num_partitions * combine_line_bytes + CH_CACHE_LINE_SIZE);
+        combine_fill = std::move(fill);
+        combine_storage = std::move(storage);
         combine_lines = reinterpret_cast<char *>(
             ::Memory::alignUp(reinterpret_cast<uintptr_t>(combine_storage.get()), CH_CACHE_LINE_SIZE));
     }
+    chassert(records_per_line <= combine_line_bytes);
     combine_record_bytes = record_bytes;
-    combine_records_per_line = static_cast<UInt8>(std::min<size_t>(records_per_line, std::numeric_limits<UInt8>::max()));
+    combine_records_per_line = static_cast<UInt8>(records_per_line);
     return true;
 }
 
-void PartitionedRecordBuffer::flushCombinedLine(size_t partition)
+void PartitionedRecordBuffer::startCombinedLine(size_t partition)
 {
-    flushCombined(partition);
+    /// The flush leaves the line unreserved, which it stays if `startChunk` throws.
+    if (combine_fill[partition] != combine_line_unreserved)
+        flushCombined(partition);
+    const size_t line_record_bytes = combine_records_per_line * combine_record_bytes;
+    if (cursors[partition].remaining < line_record_bytes)
+        startChunk(partition, line_record_bytes);
+    combine_fill[partition] = 0;
 }
 
 void PartitionedRecordBuffer::flushAllCombined()
 {
     for (size_t partition = 0; partition < num_partitions; ++partition)
-        if (combine_fill[partition])
+        if (combine_fill[partition] != combine_line_unreserved)
             flushCombined(partition);
 }
 
 void PartitionedRecordBuffer::clear()
 {
     if (combine_records_per_line)
-        std::fill_n(combine_fill.get(), num_partitions, UInt8{0});
+        std::fill_n(combine_fill.get(), num_partitions, combine_line_unreserved);
     /// The carvers drop their claims first, so only chunks hold the blocks. Every chunk is either carved from a block
     /// or allocated on its own, and both count as live allocations. With none left, no partition holds a chunk: the
     /// consumers released them all, which also reset their chains and cursors. The walk over the partitions is then
