@@ -66,6 +66,13 @@ SELECT 'UInt64 key, no aggregates, spilled',
 
 SELECT toUInt64(intHash64(number) % 100000) AS k, count() AS c FROM numbers_mt(400000) GROUP BY k FORMAT Null
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'combined_key_records_liveness';
+SELECT toUInt64(intHash64(number) % 100000) AS k, count() AS c FROM numbers_mt(400000) GROUP BY k FORMAT Null
+SETTINGS enable_adaptive_aggregator = 1, max_bytes_before_external_group_by = 1, log_comment = 'combined_key_records_spill_count';
+SELECT toUInt64(intHash64(number) % 100000) AS k FROM numbers_mt(400000) GROUP BY k FORMAT Null
+SETTINGS enable_adaptive_aggregator = 1, max_bytes_before_external_group_by = 1, log_comment = 'combined_key_records_spill_keys';
 SYSTEM FLUSH LOGS query_log;
 SELECT 'producers froze', ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = 'combined_key_records_liveness' AND type = 'QueryFinish';
+SELECT 'staged records spilled', log_comment, ProfileEvents['AdaptiveAggregationSpills'] > 0 FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment IN ('combined_key_records_spill_count', 'combined_key_records_spill_keys') AND type = 'QueryFinish'
+ORDER BY log_comment;

@@ -48,6 +48,7 @@ public:
     /// Padding after the last record permits bounded reads and writes past a record
     /// by vectorized comparison and copy routines.
     static constexpr size_t tail_padding_bytes = 64;
+    static_assert(combine_line_bytes <= tail_padding_bytes, "A combining line is copied whole past its records");
     /// The cap that the chunks of a partition double up to, unless the caller chooses another.
     static constexpr size_t default_max_chunk_bytes = 8 << 10;
 
@@ -115,8 +116,6 @@ public:
         char * lines;
         size_t record_bytes;
         UInt32 records_per_line;
-
-        [[nodiscard]] ALWAYS_INLINE char * append(size_t partition) const { return append(partition, record_bytes, records_per_line); }
 
         /// The same with the record size and the records per line of `startCombining` given by a caller that may know
         /// them at compile time.

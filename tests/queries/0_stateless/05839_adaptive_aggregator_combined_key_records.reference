@@ -13,3 +13,5 @@ UInt64 key, count, 20 threads	1
 UInt64 key, count, spilled	1
 UInt64 key, no aggregates, spilled	1
 producers froze	1
+staged records spilled	combined_key_records_spill_count	1
+staged records spilled	combined_key_records_spill_keys	1

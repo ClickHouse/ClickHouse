@@ -85,7 +85,8 @@ std::vector<std::string> splitSizedRecords(std::string_view bytes)
 /// record are junk that the next record of the line overwrites.
 void appendCombined(PartitionedRecordBuffer & buffer, size_t partition, const std::string & record, size_t written_bytes = 0)
 {
-    char * destination = buffer.combiningAppender().append(partition);
+    const auto appender = buffer.combiningAppender();
+    char * destination = appender.append(partition, appender.record_bytes, appender.records_per_line);
     std::memcpy(destination, record.data(), record.size());
     if (written_bytes > record.size())
         std::memset(destination + record.size(), 0xEE, written_bytes - record.size());
