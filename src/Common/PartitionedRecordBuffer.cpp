@@ -68,8 +68,47 @@ PartitionedRecordBuffer::~PartitionedRecordBuffer()
     clear();
 }
 
+bool PartitionedRecordBuffer::startCombining(size_t record_bytes, size_t written_bytes)
+{
+    chassert(record_bytes > 0 && written_bytes >= record_bytes);
+    if (combine_records_per_line && combine_record_bytes == record_bytes)
+        return true;
+    if (written_bytes > combine_line_bytes)
+        return false;
+    const size_t records_per_line = combinedRecordsPerLine(record_bytes, written_bytes);
+    if (records_per_line < 2)
+        return false;
+
+    if (combine_records_per_line)
+        flushAllCombined();
+    else
+    {
+        combine_fill = std::make_unique<UInt8[]>(num_partitions);
+        combine_storage = std::make_unique_for_overwrite<char[]>(num_partitions * combine_line_bytes + CH_CACHE_LINE_SIZE);
+        combine_lines = reinterpret_cast<char *>(
+            ::Memory::alignUp(reinterpret_cast<uintptr_t>(combine_storage.get()), CH_CACHE_LINE_SIZE));
+    }
+    combine_record_bytes = record_bytes;
+    combine_records_per_line = static_cast<UInt8>(std::min<size_t>(records_per_line, std::numeric_limits<UInt8>::max()));
+    return true;
+}
+
+void PartitionedRecordBuffer::flushCombinedLine(size_t partition)
+{
+    flushCombined(partition);
+}
+
+void PartitionedRecordBuffer::flushAllCombined()
+{
+    for (size_t partition = 0; partition < num_partitions; ++partition)
+        if (combine_fill[partition])
+            flushCombined(partition);
+}
+
 void PartitionedRecordBuffer::clear()
 {
+    if (combine_records_per_line)
+        std::fill_n(combine_fill.get(), num_partitions, UInt8{0});
     /// The carvers drop their claims first, so only chunks hold the blocks. Every chunk is either carved from a block
     /// or allocated on its own, and both count as live allocations. With none left, no partition holds a chunk: the
     /// consumers released them all, which also reset their chains and cursors. The walk over the partitions is then
@@ -187,6 +226,8 @@ void PartitionedRecordBuffer::startChunk(size_t partition, size_t bytes)
 
 void PartitionedRecordBuffer::finishAppending()
 {
+    if (combine_records_per_line)
+        flushAllCombined();
     for (size_t partition = 0; partition < num_partitions; ++partition)
         if (ChunkHeader * last = chains[partition].last)
             last->used = static_cast<UInt32>(cursors[partition].pos - last->records());

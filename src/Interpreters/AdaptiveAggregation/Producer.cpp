@@ -795,6 +795,71 @@ void NO_INLINE Aggregator::executeFrozenImpl(
     }
 }
 
+/// Stages the count or key-only records of a fixed-width key through the partitions' combining lines (see
+/// `PartitionedRecordBuffer::startCombining`) and returns how many records it staged. It is out of line, so the loops of
+/// the other records in `appendDelayedRecords` compile as without it, and it keeps what it reads in parameters and
+/// locals, which the stores of the records cannot alias. The key is copied whole, as `write_key` does, so a record
+/// writes up to `sizeof(RecordKey)` bytes past its header. `constant_stride` is the record size when it is known at
+/// compile time, that of a key stored whole, or 0, which keeps the loop's live values few enough for the registers.
+template <typename RecordKey, typename Record, size_t constant_stride>
+static NO_INLINE size_t appendCombinedKeyRecords(
+    const Record & format,
+    PartitionedRecordBuffer & partitions,
+    const AdaptivePartitionLayout routing,
+    const UInt64 * const row_hashes,
+    const char * const keys,
+    const UInt32 * const multiplicities,
+    const size_t rows)
+{
+    auto appender = partitions.combiningAppender();
+    const size_t stride = constant_stride ? constant_stride : appender.record_bytes;
+    const UInt32 records_per_line = constant_stride
+        ? static_cast<UInt32>(PartitionedRecordBuffer::combinedRecordsPerLine(constant_stride, Record::key_offset + sizeof(RecordKey)))
+        : appender.records_per_line;
+    chassert(stride == format.bytesForKey(0, 0));
+
+    /// A count past the format's `max_count` continues in further records of the key, which the rare second pass
+    /// below writes, so this loop carries no state from one row to the next.
+    bool has_large_counts = false;
+    for (size_t i = 0; i < rows; ++i)
+    {
+        UInt32 count = 0;
+        if constexpr (Record::with_count)
+        {
+            const UInt32 rows_of_key = multiplicities[i];
+            count = std::min(rows_of_key, Record::max_count);
+            has_large_counts |= rows_of_key > Record::max_count;
+        }
+        const char * key = keys + i * sizeof(RecordKey);
+        char * record = appender.append(routing.partitionOf(row_hashes[i]), stride, records_per_line);
+        memcpy(format.writeHeader(record, 0, 0, count), key, sizeof(RecordKey));
+        chassert(format.readKey(record, 0) == unalignedLoad<RecordKey>(key));
+    }
+
+    size_t records = rows;
+    if constexpr (Record::with_count)
+    {
+        if (has_large_counts) [[unlikely]]
+        {
+            for (size_t i = 0; i < rows; ++i)
+            {
+                if (multiplicities[i] <= Record::max_count)
+                    continue;
+                const size_t partition = routing.partitionOf(row_hashes[i]);
+                const char * key = keys + i * sizeof(RecordKey);
+                for (UInt32 rest = multiplicities[i] - Record::max_count; rest;)
+                {
+                    const UInt32 count = std::min(rest, Record::max_count);
+                    memcpy(format.writeHeader(appender.append(partition, stride, records_per_line), 0, 0, count), key, sizeof(RecordKey));
+                    rest -= count;
+                    ++records;
+                }
+            }
+        }
+    }
+    return records;
+}
+
 template <typename Method, typename State>
 AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     const AggregateFunctionInstruction * aggregate_instructions,
@@ -884,8 +949,33 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     size_t key_bytes = 0;
     size_t record_bytes = 0;
 
+    /// The count and key-only records of a fixed-width key are of one size, mostly a dozen bytes or less, and go to the
+    /// partitions' combining lines a line at a time (see `appendCombinedKeyRecords`).
+    const auto append_combined_key_records = [&]<typename Record>(const Record & format) ALWAYS_INLINE
+    {
+        const UInt32 * multiplicities = nullptr;
+        if constexpr (Record::with_count)
+            multiplicities = misses.getMultiplicities().data();
+        constexpr size_t whole_key_stride = Record::key_offset + sizeof(RecordKey);
+        const size_t records = format.bytesForKey(0, 0) == whole_key_stride
+            ? appendCombinedKeyRecords<RecordKey, Record, whole_key_stride>(
+                  format, partitions, layout, hashes, staged_keys, multiplicities, total)
+            : appendCombinedKeyRecords<RecordKey, Record, 0>(format, partitions, layout, hashes, staged_keys, multiplicities, total);
+        key_bytes += records * format.keyBytes(0);
+        record_bytes += records * format.bytesForKey(0, 0);
+    };
+
     const auto append_key_records = [&]<typename Record>(const Record & format) ALWAYS_INLINE
     {
+        if constexpr (!is_keys_and_packed_string<RecordKey> && !adaptive_key_stages_bytes<RecordKey>)
+        {
+            if (partitions.startCombining(format.bytesForKey(0, 0), Record::key_offset + sizeof(RecordKey)))
+            {
+                append_combined_key_records(format);
+                return;
+            }
+        }
+
         for (size_t i = 0; i < total; ++i)
         {
             prefetch_append(i);
