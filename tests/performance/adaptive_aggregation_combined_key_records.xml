@@ -1,0 +1,10 @@
+<test>
+    <!-- High-cardinality GROUP BY whose frozen producers stage count and key-only records of fixed-width keys. -->
+    <query>SELECT intHash64(number) % 10000000 AS k, count() FROM numbers_mt(100000000) GROUP BY k FORMAT Null</query>
+    <query>SELECT intHash64(number) % 10000000 AS k, count() FROM numbers_mt(100000000) GROUP BY k FORMAT Null SETTINGS max_threads = 8</query>
+    <query>SELECT intHash64(number) % 10000000 AS k, count() FROM numbers_mt(100000000) GROUP BY k FORMAT Null SETTINGS max_threads = 4</query>
+    <query>SELECT toUInt64(intHash64(number) % 10000000) AS k, count() FROM numbers_mt(100000000) GROUP BY k FORMAT Null SETTINGS max_threads = 4</query>
+    <query>SELECT intHash64(number) % 10000000 AS k FROM numbers_mt(100000000) GROUP BY k FORMAT Null SETTINGS max_threads = 4</query>
+    <query>SELECT toUInt32(intHash32(number) % 50000) AS a, toUInt16(intHash32(number + 1) % 200) AS b, count() FROM numbers_mt(100000000) GROUP BY a, b FORMAT Null SETTINGS max_threads = 4</query>
+    <query>SELECT ClientIP, count() FROM hits_100m_single GROUP BY ClientIP FORMAT Null</query>
+</test>
