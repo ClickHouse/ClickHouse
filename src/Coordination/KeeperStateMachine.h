@@ -259,9 +259,9 @@ public:
     /// propagates to abort startup; a second successful call is a no-op.
     std::optional<OrphanLogTailConflict> findOrphanConflictInLogTail(uint64_t start_idx, uint64_t end_idx);
 
-    /// Discards the whole log if its entry at the latest snapshot's index has another term, i.e. the log
-    /// does not continue the snapshot. Called by `KeeperServer::startup` before the raft server starts.
-    /// Returns true if the log was discarded.
+    /// Discards the whole log if it does not continue the latest snapshot: its entry at the snapshot's index has another
+    /// term or, when the log starts right after the snapshot, its first entry has a lower term. Called by
+    /// `KeeperServer::startup` before the raft server starts. Returns true if the log was discarded.
     bool discardLogNotContinuingSnapshot();
 
     /// Non-empty only between `init()` and `findOrphanConflictInLogTail()`. For tests/introspection.

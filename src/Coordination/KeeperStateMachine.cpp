@@ -525,21 +525,36 @@ bool KeeperStateMachine::discardLogNotContinuingSnapshot()
         return false;
 
     const uint64_t snapshot_idx = snapshot->get_last_log_idx();
-    if (snapshot_idx < log_store->start_index() || snapshot_idx >= log_store->next_slot())
-        return false;
+    const uint64_t snapshot_term = snapshot->get_last_log_term();
+    const uint64_t start_idx = log_store->start_index();
+    const uint64_t next_slot = log_store->next_slot();
 
-    const uint64_t log_term = log_store->term_at(snapshot_idx);
-    if (log_term == snapshot->get_last_log_term())
+    uint64_t checked_idx = 0;
+    if (snapshot_idx >= start_idx && snapshot_idx < next_slot)
+    {
+        if (log_store->term_at(snapshot_idx) == snapshot_term)
+            return false;
+        checked_idx = snapshot_idx;
+    }
+    else if (snapshot_idx + 1 == start_idx && start_idx < next_slot)
+    {
+        /// Terms never decrease along a log, so a log continuing the snapshot starts with a term >= the snapshot's.
+        if (log_store->term_at(start_idx) >= snapshot_term)
+            return false;
+        checked_idx = start_idx;
+    }
+    else
         return false;
 
     LOG_WARNING(
         log,
-        "Log entry {} has term {}, but the snapshot at that index has term {}, discarding logs {} - {}",
+        "Log entry {} has term {}, so the log does not continue the snapshot at index {} with term {}, discarding logs {} - {}",
+        checked_idx,
+        log_store->term_at(checked_idx),
         snapshot_idx,
-        log_term,
-        snapshot->get_last_log_term(),
-        log_store->start_index(),
-        log_store->next_slot() - 1);
+        snapshot_term,
+        start_idx,
+        next_slot - 1);
     log_store->discard_all(snapshot_idx);
     return true;
 }
