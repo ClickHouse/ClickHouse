@@ -813,6 +813,8 @@ void KeeperServer::startup(const Poco::Util::AbstractConfiguration & config, boo
     state_machine->setLogStore(state_manager->getLogStore().get());
 
     auto log_store = state_manager->load_log_store();
+    /// A snapshot install can stop after saving the snapshot and before discarding a log that does not continue it.
+    state_machine->discardLogNotContinuingSnapshot();
     last_log_idx_on_disk = log_store->next_slot() - 1;
     LOG_TRACE(log, "Last local log idx {}", last_log_idx_on_disk.load());
 

@@ -518,6 +518,32 @@ bool conflictsWithRemovedSubtree(std::string_view path, RequestPathKind kind, st
 
 }
 
+bool KeeperStateMachine::discardLogNotContinuingSnapshot()
+{
+    auto snapshot = last_snapshot();
+    if (!log_store || !snapshot)
+        return false;
+
+    const uint64_t snapshot_idx = snapshot->get_last_log_idx();
+    if (snapshot_idx < log_store->start_index() || snapshot_idx >= log_store->next_slot())
+        return false;
+
+    const uint64_t log_term = log_store->term_at(snapshot_idx);
+    if (log_term == snapshot->get_last_log_term())
+        return false;
+
+    LOG_WARNING(
+        log,
+        "Log entry {} has term {}, but the snapshot at that index has term {}, discarding logs {} - {}",
+        snapshot_idx,
+        log_term,
+        snapshot->get_last_log_term(),
+        log_store->start_index(),
+        log_store->next_slot() - 1);
+    log_store->discard_all(snapshot_idx);
+    return true;
+}
+
 std::optional<KeeperStateMachine::OrphanLogTailConflict>
 KeeperStateMachine::findOrphanConflictInLogTail(uint64_t start_idx, uint64_t end_idx)
 {

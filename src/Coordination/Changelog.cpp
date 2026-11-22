@@ -4552,8 +4552,10 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
             last_log_index + 1,
             max_log_id.load(std::memory_order_relaxed));
 
-        for (const auto & [_, changelog_description] : existing_changelogs)
+        /// Newest first, so an interrupted discard leaves a prefix of the log.
+        for (auto it = existing_changelogs.rbegin(); it != existing_changelogs.rend(); ++it)
         {
+            const auto & changelog_description = it->second;
             LOG_INFO(log, "Removing changelog {} because all logs are discarded", changelog_description->getPathSafe());
             pending_removes.push_back(removeChangelogAsync(changelog_description));
             changelog_description->marked_as_deleted = true;

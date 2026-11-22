@@ -712,7 +712,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAll)
         this->keeper_context);
     changelog.init(0, 0);
 
-    for (size_t i = 0; i < 8; ++i)
+    for (size_t i = 0; i < 12; ++i)
     {
         auto entry = getLogEntry("hello world", 1);
         changelog.append(entry);
@@ -721,12 +721,23 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAll)
     waitDurableLogs(changelog);
     EXPECT_TRUE(fs::exists("./logs/changelog_1_5.bin" + this->extension));
     EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
+    EXPECT_TRUE(fs::exists("./logs/changelog_11_15.bin" + this->extension));
 
-    this->keeper_context->setLastCommitIndex(5);
-    changelog.compact(5);
+    /// The files are removed newest first: pause at the second removal.
+    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+    bool discarded = false;
+    std::thread discarder([&] { discarded = changelog.discard_all(5); });
+    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+    DB::FailPointInjection::notifyFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+    assertFileDeleted("./logs/changelog_11_15.bin" + this->extension);
+    EXPECT_TRUE(fs::exists("./logs/changelog_1_5.bin" + this->extension));
+    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
+    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+    discarder.join();
+    EXPECT_TRUE(discarded);
 
-    /// The next changelog has the path of the removed one.
-    EXPECT_TRUE(changelog.discard_all(5));
+    /// The next changelog has the path of a removed one.
     EXPECT_EQ(changelog.size(), 0);
     EXPECT_EQ(changelog.start_index(), 6);
     EXPECT_EQ(changelog.next_slot(), 6);
@@ -740,6 +751,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAll)
     waitDurableLogs(changelog);
 
     assertFileDeleted("./logs/changelog_1_5.bin" + this->extension);
+    assertFileDeleted("./logs/changelog_11_15.bin" + this->extension);
     EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
 
     DB::KeeperLogStore changelog_reader(
