@@ -195,6 +195,13 @@ bool KeeperLogStore::compact(uint64_t last_log_index)
     return true;
 }
 
+bool KeeperLogStore::discard_all(uint64_t last_log_index)
+{
+    ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
+    changelog.discardAllEntries(last_log_index);
+    return true;
+}
+
 bool KeeperLogStore::flush()
 {
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);

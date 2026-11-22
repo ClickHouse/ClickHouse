@@ -63,6 +63,9 @@ public:
     /// Entries from last_log_index can be removed from memory and from disk
     bool compact(uint64_t last_log_index) override;
 
+    /// Remove all entries, the next one gets index last_log_index + 1
+    bool discard_all(uint64_t last_log_index) override;
+
     /// Call fsync to the stored data
     bool flush() override;
 

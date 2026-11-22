@@ -1739,6 +1739,11 @@ bool KeeperStateMachine::apply_snapshot(nuraft::snapshot & s)
                             snapshot_deserialization_result.snapshot_meta->get_last_log_term());
 
                     snapshot_buf = nullptr;
+                    {
+                        /// Batches of entries replaced by the snapshot are never committed or rolled back.
+                        std::lock_guard cache_lock(request_cache_mutex);
+                        parsed_batch_cache.clear();
+                    }
                     preprocess_uncommitted_entries(last_uncommitted_log_idx);
                     /// An apply may legitimately target an index at or below the mark — never regress.
                     advanceLatestSnapshotMeta(snapshot_deserialization_result.snapshot_meta);

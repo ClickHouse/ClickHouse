@@ -58,6 +58,7 @@
 namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
+    extern const CoordinationSettingsUInt64 min_request_size_for_cache;
     extern const CoordinationSettingsUInt64 snapshot_transfer_chunk_size;
     extern const CoordinationSettingsBool snapshot_transfer_remote_disk_streaming;
 }
@@ -1628,6 +1629,178 @@ TEST_P(CoordinationTest, ApplySnapshotPreservesEphemeralTailForClosePreprocess)
     state_machine->commit(3, close_entry->get_buf());
     EXPECT_FALSE(committedNodeExists(state_machine->getStorageUnsafe(), "/ephemeral"));
     EXPECT_EQ(state_machine->last_commit_index(), 3);
+}
+
+/// A node preprocessed entries 2..4 as the leader of term 1. A snapshot at 2 is installed: from a
+/// leader of term 2 (diverged, NuRaft discards the log and rolls back 4 and 3) or of term 1 (the
+/// log continues the snapshot, NuRaft compacts it and the tail is replayed).
+TEST_P(CoordinationTest, ApplySnapshotAfterDiscardingDivergedLog)
+{
+    static constexpr int64_t session_id = 1;
+    static constexpr int64_t absorbed_xid = 2;
+
+    for (uint64_t log_entry_version : {0, 1})
+    {
+        for (bool diverged : {true, false})
+        {
+            SCOPED_TRACE(fmt::format("log_entry_version {}, diverged {}", log_entry_version, diverged));
+
+            ChangelogDirTest snapshots("./snapshots");
+            ChangelogDirTest logs("./logs");
+
+            auto settings = std::make_shared<DB::CoordinationSettings>();
+            (*settings)[DB::CoordinationSetting::compress_snapshots_with_zstd_format] = true;
+            (*settings)[DB::CoordinationSetting::min_request_size_for_cache] = 1;
+            auto ctx = ::makeKeeperContext(GetParam(), settings);
+            ctx->setLocalLogsPreprocessed();
+            ctx->setDigestEnabled(true);
+            ctx->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots"));
+            ctx->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", "./logs"));
+
+            DB::KeeperLogStore changelog({}, {}, DB::ReadAheadSettings{}, ctx);
+            changelog.init(0, 1000);
+            DB::SnapshotsQueue snapshots_queue{1};
+            auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+            state_machine->init();
+            state_machine->setLogStore(&changelog);
+
+            const auto make_entry = [&](uint64_t term, int64_t xid, Coordination::ZooKeeperRequestPtr request)
+            {
+                request->xid = xid;
+                DB::KeeperRequestBatch batch;
+                batch.requests.push_back(DB::KeeperRequestForSession{.session_id = session_id, .request = std::move(request)});
+                auto buffers = DB::KeeperStateMachine::serializeRequestBatch(batch, log_entry_version);
+                EXPECT_EQ(buffers.size(), 1);
+                return nuraft::cs_new<nuraft::log_entry>(term, buffers.at(0));
+            };
+            const auto make_create = [](const std::string & path, const std::string & data)
+            {
+                auto request = std::make_shared<Coordination::ZooKeeperCreateRequest>();
+                request->path = path;
+                request->data = data;
+                return request;
+            };
+            const auto make_set = [](const std::string & path, const std::string & data)
+            {
+                auto request = std::make_shared<Coordination::ZooKeeperSetRequest>();
+                request->path = path;
+                request->data = data;
+                request->version = -1;
+                return request;
+            };
+            /// As in the PreAppendLogLeader branch of `KeeperServer::callbackFunc`.
+            const auto leader_pre_append = [&](nuraft::buffer & data)
+            {
+                DB::KeeperStateMachine::ZooKeeperLogSerializationVersion serialization_version{};
+                size_t patched_fields_offset = 0;
+                auto batch = state_machine->parseRequestBatch(data, /*final=*/false, &serialization_version, &patched_fields_offset);
+                batch->first_zxid = state_machine->getNextZxid();
+                auto digest = state_machine->preprocessBatch(*batch, /*lock_mutex=*/true);
+                ASSERT_TRUE(digest.has_value());
+                batch->digest = *digest;
+                batch->committed_log_idx = static_cast<int64_t>(state_machine->last_commit_index());
+                DB::KeeperStateMachine::patchSerializedRequestBatch(data, serialization_version, patched_fields_offset, *batch);
+            };
+
+            auto base_entry = make_entry(1, 1, make_create("/node", "base"));
+            changelog.append(base_entry);
+            state_machine->pre_commit(1, base_entry->get_buf());
+            state_machine->commit(1, base_entry->get_buf());
+
+            std::vector<LogEntryPtr> old_entries{
+                make_entry(1, absorbed_xid, make_set("/node", "old_2")),
+                make_entry(1, 3, make_create("/old", "x")),
+                make_entry(1, 4, make_set("/node", "old_4"))};
+            for (size_t i = 0; i < old_entries.size(); ++i)
+            {
+                leader_pre_append(old_entries[i]->get_buf());
+                changelog.append(old_entries[i]);
+                state_machine->pre_commit(i + 2, old_entries[i]->get_buf());
+            }
+            changelog.end_of_append_batch(0, 0);
+            waitDurableLogs(changelog);
+
+            auto config = std::make_shared<nuraft::cluster_config>();
+            DB::KeeperSnapshotManager manager(3, ctx, true);
+            nuraft::ptr<nuraft::buffer> snapshot_buf;
+            uint64_t snapshot_term = diverged ? 2 : 1;
+            if (diverged)
+            {
+                auto leader_storage = DB::KeeperStorage::create(500, "", ctx);
+                addNode(*leader_storage, "/node", "new_2");
+                TSA_SUPPRESS_WARNING_FOR_WRITE(leader_storage->zxid) = 2;
+                DB::KeeperStorageSnapshot leader_snapshot(
+                    leader_storage.get(), std::make_shared<DB::SnapshotMetadata>(2, snapshot_term, config), nullptr, ctx->getWriteSnapshotVersion());
+                snapshot_buf = manager.serializeSnapshotToBuffer(leader_snapshot);
+            }
+            else
+            {
+                state_machine->commit(2, old_entries[0]->get_buf());
+                DB::KeeperStorageSnapshot leader_snapshot(
+                    &state_machine->getStorageUnsafe(),
+                    std::make_shared<DB::SnapshotMetadata>(2, snapshot_term, config),
+                    nullptr,
+                    ctx->getWriteSnapshotVersion());
+                snapshot_buf = manager.serializeSnapshotToBuffer(leader_snapshot);
+            }
+            nuraft::snapshot snapshot(2, snapshot_term, config);
+            saveSingleObjectSnapshot(*state_machine, snapshot, snapshot_buf);
+
+            /// What NuRaft does to the log before it applies the snapshot.
+            if (diverged)
+            {
+                auto suffix = changelog.log_entries(3, 5);
+                ASSERT_NE(suffix, nullptr);
+                ASSERT_EQ(suffix->size(), 2);
+                ASSERT_TRUE(changelog.discard_all(2));
+                state_machine->rollback(4, suffix->at(1)->get_buf());
+                state_machine->rollback(3, suffix->at(0)->get_buf());
+            }
+            else
+            {
+                ASSERT_TRUE(changelog.compact(2));
+            }
+            ASSERT_TRUE(state_machine->apply_snapshot(snapshot));
+            EXPECT_EQ(state_machine->last_commit_index(), 2);
+            EXPECT_EQ(changelog.start_index(), 3);
+
+            if (diverged)
+            {
+                auto & storage = state_machine->getStorageUnsafe();
+                EXPECT_EQ(changelog.next_slot(), 3);
+                EXPECT_EQ(storage.getLastUncommittedLogIdx(), 0);
+                EXPECT_EQ(committedNodeData(storage, "/node"), "new_2");
+                EXPECT_FALSE(committedNodeExists(storage, "/old"));
+                EXPECT_EQ(uncommittedNodeData(storage, "/old"), "<NO NODE>");
+
+                /// The new leader's entry has the key of the absorbed entry 2.
+                auto new_entry = make_entry(2, absorbed_xid, make_create("/old", "y"));
+                changelog.append(new_entry);
+                state_machine->pre_commit(3, new_entry->get_buf());
+                state_machine->commit(3, new_entry->get_buf());
+                EXPECT_EQ(committedNodeData(storage, "/old"), "y");
+                EXPECT_EQ(committedNodeData(storage, "/node"), "new_2");
+                changelog.end_of_append_batch(0, 0);
+                waitDurableLogs(changelog);
+
+                DB::KeeperLogStore changelog_reader({}, {}, DB::ReadAheadSettings{}, ctx);
+                changelog_reader.init(2, 1000);
+                EXPECT_EQ(changelog_reader.next_slot(), 4);
+                EXPECT_EQ(changelog_reader.entry_at(3)->get_term(), 2);
+            }
+            else
+            {
+                auto & storage = state_machine->getStorageUnsafe();
+                EXPECT_EQ(changelog.next_slot(), 5);
+                EXPECT_EQ(storage.getLastUncommittedLogIdx(), 4);
+                state_machine->commit(3, old_entries[1]->get_buf());
+                state_machine->commit(4, old_entries[2]->get_buf());
+                EXPECT_EQ(committedNodeData(storage, "/node"), "old_4");
+                EXPECT_EQ(committedNodeData(storage, "/old"), "x");
+                EXPECT_EQ(state_machine->last_commit_index(), 4);
+            }
+        }
+    }
 }
 
 TEST_P(CoordinationTest, CorruptSnapshotPrefixFailsBeforeDroppingStorage)

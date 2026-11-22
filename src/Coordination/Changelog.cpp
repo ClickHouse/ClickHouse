@@ -4529,6 +4529,63 @@ void Changelog::compact(uint64_t up_to_log_index)
     LOG_INFO(log, "Compaction up to {} finished new min index {}, new max index {}", up_to_log_index, getStartIndex(), max_log_id.load(std::memory_order_relaxed));
 }
 
+void Changelog::discardAllEntries(uint64_t last_log_index)
+{
+    if (!initialized)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before discarding records");
+
+    /// wait for all appends to finish before removing the files they write to
+    flush();
+
+    {
+        std::lock_guard lock{durable_idx_mutex};
+        last_durable_idx = std::min(last_durable_idx, last_log_index);
+    }
+
+    std::vector<ChangelogFileOperationPtr> pending_removes;
+
+    {
+        std::lock_guard lock(writer_mutex);
+        LOG_WARNING(
+            log,
+            "Discarding all logs, the next log index will be {}, our max log id is {}",
+            last_log_index + 1,
+            max_log_id.load(std::memory_order_relaxed));
+
+        for (const auto & [_, changelog_description] : existing_changelogs)
+        {
+            LOG_INFO(log, "Removing changelog {} because all logs are discarded", changelog_description->getPathSafe());
+            pending_removes.push_back(removeChangelogAsync(changelog_description));
+            changelog_description->marked_as_deleted = true;
+        }
+        existing_changelogs.clear();
+        max_log_id.store(last_log_index, std::memory_order_relaxed);
+    }
+
+    /// The new changelog can have the same path as a removed one.
+    for (const auto & op : pending_removes)
+    {
+        op->done.wait(false);
+        if (auto error = op->getError())
+        {
+            tryLogException(
+                std::move(error),
+                log,
+                fmt::format(
+                    "Failed to remove a changelog while discarding all logs up to {}. Terminating to avoid an inconsistent changelog state",
+                    last_log_index),
+                LogsLevel::fatal);
+            std::terminate();
+        }
+    }
+
+    entry_storage.cleanUpTo(last_log_index + 1);
+    entry_storage.cleanAfter(last_log_index);
+
+    std::lock_guard lock(writer_mutex);
+    current_writer->rotate(last_log_index + 1);
+}
+
 uint64_t Changelog::getNextEntryIndex() const
 {
     return max_log_id.load(std::memory_order_relaxed) + 1;

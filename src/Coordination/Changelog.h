@@ -589,6 +589,9 @@ public:
     /// Remove log files with to_log_index <= up_to_log_index.
     void compact(uint64_t up_to_log_index);
 
+    /// Remove all entries and log files; the next entry gets index last_log_index + 1.
+    void discardAllEntries(uint64_t last_log_index);
+
     uint64_t getNextEntryIndex() const;
 
     uint64_t getStartIndex() const;

@@ -3,6 +3,7 @@
 #if USE_NURAFT
 #include <Coordination/tests/gtest_coordination_common.h>
 
+#include <Coordination/InMemoryLogStore.h>
 #include <Coordination/KeeperLogStore.h>
 #include <Disks/DiskEncrypted.h>
 #include <base/defines.h>
@@ -697,6 +698,72 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompaction)
     EXPECT_EQ(changelog_reader.start_index(), 7);
     EXPECT_EQ(changelog_reader.next_slot(), 8);
     EXPECT_EQ(changelog_reader.last_entry()->get_term(), 60);
+}
+
+TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAll)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    DB::KeeperLogStore changelog(
+        DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
+        DB::FlushSettings(),
+        DB::ReadAheadSettings{},
+        this->keeper_context);
+    changelog.init(0, 0);
+
+    for (size_t i = 0; i < 8; ++i)
+    {
+        auto entry = getLogEntry("hello world", 1);
+        changelog.append(entry);
+    }
+    changelog.end_of_append_batch(0, 0);
+    waitDurableLogs(changelog);
+    EXPECT_TRUE(fs::exists("./logs/changelog_1_5.bin" + this->extension));
+    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
+
+    this->keeper_context->setLastCommitIndex(5);
+    changelog.compact(5);
+
+    /// The next changelog has the path of the removed one.
+    EXPECT_TRUE(changelog.discard_all(5));
+    EXPECT_EQ(changelog.size(), 0);
+    EXPECT_EQ(changelog.start_index(), 6);
+    EXPECT_EQ(changelog.next_slot(), 6);
+
+    for (size_t i = 0; i < 2; ++i)
+    {
+        auto entry = getLogEntry("new term", 2);
+        changelog.append(entry);
+    }
+    changelog.end_of_append_batch(0, 0);
+    waitDurableLogs(changelog);
+
+    assertFileDeleted("./logs/changelog_1_5.bin" + this->extension);
+    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
+
+    DB::KeeperLogStore changelog_reader(
+        DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
+        DB::FlushSettings(),
+        DB::ReadAheadSettings{},
+        this->keeper_context);
+    changelog_reader.init(5, 0);
+
+    EXPECT_EQ(changelog_reader.size(), 2);
+    EXPECT_EQ(changelog_reader.start_index(), 6);
+    EXPECT_EQ(changelog_reader.next_slot(), 8);
+    EXPECT_EQ(changelog_reader.entry_at(6)->get_term(), 2);
+    EXPECT_EQ(changelog_reader.entry_at(7)->get_term(), 2);
+
+    DB::InMemoryLogStore in_memory_store;
+    for (size_t i = 0; i < 3; ++i)
+    {
+        auto entry = getLogEntry("hello world", 1);
+        in_memory_store.append(entry);
+    }
+    EXPECT_TRUE(in_memory_store.discard_all(1));
+    EXPECT_EQ(in_memory_store.start_index(), 2);
+    EXPECT_EQ(in_memory_store.next_slot(), 2);
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperations)
