@@ -55,6 +55,7 @@
 #include <Storages/PartitionCommands.h>
 #include <Storages/SelectQueryDescription.h>
 #include <Storages/ExecuteCommands.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ConstraintsDescription.h>
@@ -963,6 +964,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             checkNoRowPolicyForExport(captured_alter, default_database, context);
             checkNoRowPolicyForPartitionSources(captured_alter, default_database, context, /*hosts_run_without_user=*/ throw_if_unresolved);
 
+            /// For the same reason, the targets of an `Alias` are authorized here.
+            StorageAlias::checkTargetChainAccessIfAlias(
+                StorageID{default_database, captured_alter.getTable()}, context, AccessType::ALTER, throw_if_unresolved);
+
             /// `throw_if_unresolved` means the hosts do not run the query as this user.
             if (throw_if_unresolved)
             {
@@ -1021,6 +1026,12 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
+        /// The other replicas execute the query without the user, so the targets of an `Alias` are authorized here.
+        if (!skip_access_check)
+        {
+            StorageAlias::checkTargetChainAccessIfAlias(table, getContext(), AccessType::ALTER);
+        }
+
         checkAddedConstraintPermissions(alter, table_id.database_name, getContext());
         checkRefreshDependencies(alter, table_id.database_name, getContext());
         /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.

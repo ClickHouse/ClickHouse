@@ -37,6 +37,7 @@
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Databases/DatabaseReplicated.h>
+#include <Storages/StorageAlias.h>
 
 #include "config.h"
 
@@ -151,6 +152,24 @@ static bool hasTableFailedToLoad(const IDatabase & database, const String & tabl
     }
 }
 
+/// The hosts of `ON CLUSTER` may execute the query without the user, so for `TRUNCATE` the targets of an `Alias` are
+/// authorized on the initiator, as the alias does it itself when it truncates them. `query` is the query sent to the hosts.
+static void addAliasTargetCheckForTruncateOnCluster(DDLQueryOnClusterParams & params, const ASTPtr & query, const ContextPtr & context)
+{
+    if (query->as<const ASTDropQuery &>().kind != ASTDropQuery::Kind::Truncate)
+    {
+        return;
+    }
+
+    params.additional_access_check = [query, context](const String & cluster_default_database, bool workers_run_without_user)
+    {
+        const auto & truncate = query->as<const ASTDropQuery &>();
+        const auto & database = truncate.getDatabase().empty() ? cluster_default_database : truncate.getDatabase();
+        StorageAlias::checkTargetChainAccessIfAlias(
+            StorageID{database, truncate.getTable()}, context, AccessType::TRUNCATE, workers_run_without_user);
+    };
+}
+
 
 InterpreterDropQuery::InterpreterDropQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_) : WithMutableContext(context_), query_ptr(query_ptr_)
 {
@@ -181,6 +200,7 @@ BlockIO InterpreterDropQuery::executeSingleDropQuery(const ASTPtr & drop_query_p
     {
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccessForDDLOnCluster();
+        addAliasTargetCheckForTruncateOnCluster(params, current_query_ptr, getContext());
         return executeDDLQueryOnCluster(current_query_ptr, getContext(), params);
     }
 
@@ -412,6 +432,8 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
 
             DDLQueryOnClusterParams params;
             params.access_to_check = getRequiredAccessForDDLOnCluster();
+            /// `TRUNCATE TABLE IF EMPTY ... ON CLUSTER` comes here, not to the branch in `executeSingleDropQuery`.
+            addAliasTargetCheckForTruncateOnCluster(params, new_query_ptr, getContext());
             return executeDDLQueryOnCluster(new_query_ptr, getContext(), params);
         }
 
@@ -422,11 +444,20 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
                 /// Authorized by the caller.
             }
             else if (query.kind == ASTDropQuery::Kind::Detach)
+            {
                 context_->checkAccess(drop_storage, table_id);
+            }
             else if (query.kind == ASTDropQuery::Kind::Truncate)
+            {
                 context_->checkAccess(AccessType::TRUNCATE, table_id);
+                /// The submitting replica authorizes the targets of an `Alias` when it executes its copy, but a refusal is reported
+                /// before the query is enqueued.
+                StorageAlias::checkTargetChainAccessIfAlias(table, context_, AccessType::TRUNCATE);
+            }
             else if (query.kind == ASTDropQuery::Kind::Drop)
+            {
                 context_->checkAccess(drop_storage, table_id);
+            }
 
             if (ddl_guard)
                 ddl_guard->releaseTableLock();
