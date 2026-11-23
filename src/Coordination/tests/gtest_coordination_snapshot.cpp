@@ -5682,6 +5682,50 @@ TEST_P(CoordinationTest, ChunkedSameIndexReceiveDoesNotRewritePublishedSnapshot)
     EXPECT_FALSE(restored_storage->nodes_storage->getCommittedNodeSimple("/duplicate", /*out_stats=*/nullptr, /*out_data=*/nullptr));
 }
 
+TEST_P(CoordinationTest, ChunkedLastObjectSaveErrorRestartsTransfer)
+{
+    ChangelogDirTest snapshots("./snapshots");
+    ChangelogDirTest rocks("./rocksdb");
+
+    auto ctx = makeContextForSnapshotApply(use_lsmt_storage, "./snapshots", "./rocksdb");
+    ctx->setServerState(DB::KeeperContext::Phase::RUNNING);
+
+    DB::SnapshotsQueue snapshots_queue{1};
+    auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+    state_machine->init();
+
+    std::shared_ptr<DB::KeeperStorage> storage = DB::KeeperStorage::create(500, "", ctx);
+    addNode(*storage, "/node", "data");
+    auto buf = makeInstallBuffer(*storage, 10, ctx);
+    ASSERT_GT(buf->size(), 1);
+    const size_t first_chunk_size = buf->size() / 2;
+    auto first_chunk = sliceBuffer(buf, 0, first_chunk_size);
+    auto second_chunk = sliceBuffer(buf, first_chunk_size, buf->size() - first_chunk_size);
+    nuraft::snapshot snapshot(10, 0, std::make_shared<nuraft::cluster_config>());
+
+    uint64_t obj_id = 0;
+    state_machine->save_logical_snp_obj(snapshot, obj_id, *first_chunk, /*is_first_obj=*/true, /*is_last_obj=*/false);
+    EXPECT_EQ(obj_id, 1);
+
+    /// Make saving the last chunk fail: finalizing the receive removes its marker file.
+    size_t removed_markers = 0;
+    for (const auto & entry : fs::directory_iterator("./snapshots"))
+        if (entry.path().filename().string().starts_with(DB::tmp_keeper_file_prefix))
+            removed_markers += fs::remove(entry.path());
+    ASSERT_EQ(removed_markers, 1);
+
+    EXPECT_NO_THROW(state_machine->save_logical_snp_obj(snapshot, obj_id, *second_chunk, /*is_first_obj=*/false, /*is_last_obj=*/true));
+    EXPECT_EQ(obj_id, 0);
+
+    state_machine->save_logical_snp_obj(snapshot, obj_id, *first_chunk, /*is_first_obj=*/true, /*is_last_obj=*/false);
+    EXPECT_EQ(obj_id, 1);
+    state_machine->save_logical_snp_obj(snapshot, obj_id, *second_chunk, /*is_first_obj=*/false, /*is_last_obj=*/true);
+    EXPECT_EQ(obj_id, 2);
+    EXPECT_TRUE(state_machine->apply_snapshot(snapshot));
+    EXPECT_TRUE(committedNodeExists(state_machine->getStorageUnsafe(), "/node"));
+    EXPECT_EQ(state_machine->last_commit_index(), 10);
+}
+
 TEST_P(CoordinationTest, ApplySnapshotDoesNotWaitForLocalCreate)
 {
     using namespace std::chrono_literals;
