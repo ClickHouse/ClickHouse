@@ -35,8 +35,15 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
+}
+
+namespace FailPoints
+{
+    extern const char distributed_plan_status_poll_pause_before_snapshot[];
+    extern const char distributed_plan_status_poll_snapshot_fault[];
 }
 
 RemoteTaskTracker::RemoteTaskTracker(size_t workers, String unique_query_id_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
@@ -296,20 +303,25 @@ void RemoteTaskTracker::pollWorker(const String & endpoint_uri)
 {
     while (true)
     {
-        VectorWithMemoryTracking<PolledTask> tasks;
-        {
-            std::lock_guard g(lock);
-            auto & worker = polled_workers[endpoint_uri];
-            if (cancel_started || worker.tasks.empty())
-            {
-                worker.polling = false;
-                return;
-            }
-            tasks = worker.tasks;
-        }
-
         try
         {
+            FailPointInjection::pauseFailPoint(FailPoints::distributed_plan_status_poll_pause_before_snapshot);
+            VectorWithMemoryTracking<PolledTask> tasks;
+            {
+                std::lock_guard g(lock);
+                auto & worker = polled_workers[endpoint_uri];
+                if (cancel_started || worker.tasks.empty())
+                {
+                    worker.polling = false;
+                    return;
+                }
+                fiu_do_on(FailPoints::distributed_plan_status_poll_snapshot_fault,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while copying the tasks to poll on {}", endpoint_uri);
+                });
+                tasks = worker.tasks;
+            }
+
             checkCancelled();
             Strings task_ids;
             for (const auto & task : tasks)
