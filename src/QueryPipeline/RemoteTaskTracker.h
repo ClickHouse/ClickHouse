@@ -33,10 +33,13 @@ public:
     {
         String endpoint_uri;
         String task_id;
+        /// Its batch was handed to the worker client, so the task can be on the worker.
+        bool sent = false;
     };
 
     /// One status poller per worker runs at a time.
-    RemoteTaskTracker(size_t workers, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
+    RemoteTaskTracker(size_t workers, String unique_query_id_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_,
+        StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
 
     ~RemoteTaskTracker();
 
@@ -53,9 +56,12 @@ public:
     /// Wait for all tasks of the stage to finish
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
 
-    /// Cancels the tasks still tracked, once: they leave `stage_tasks` here. Collects them under the lock and tears each
-    /// worker down in parallel without it, so that the pollers can exit. It can run on the killed query's own thread, so its
-    /// requests skip the query cancellation check.
+    /// Marks the tasks of a batch as sent; false, and nothing marked, once `cancel` has started, so the batch is not sent.
+    bool markSent(const VectorWithMemoryTracking<std::pair<String, String>> & stage_and_task_ids);
+
+    /// Tears down the tracked tasks on their workers, once: they leave `stage_tasks` here, and those never sent are dropped.
+    /// Each worker is torn down in parallel and without the lock, so that the pollers can exit. It can run on the killed
+    /// query's own thread, so its requests skip the query cancellation check.
     void cancel();
 
     /// Applies a status of the task: forwards its progress and logs, records its failure, stops polling an ended task, and
@@ -88,8 +94,12 @@ private:
 
     void stopPolling(const String & endpoint_uri);
 
-    /// Cancels the tasks of one worker, waits a bounded time for them to end and forgets those that did.
+    /// Cancels the query on one worker, waits a bounded time for its sent tasks to end, since their last statuses carry their
+    /// failures and their last logs, and forgets them all: the worker drops a task that is still running when it ends.
     void tearDownWorker(const String & endpoint_uri, VectorWithMemoryTracking<RunningTaskInfo> tasks) noexcept;
+
+    /// How long the teardown waits for the tasks of one worker to end, for their last statuses.
+    static constexpr Int64 TEARDOWN_WAIT_MS = 3000;
 
     void tryForgetTasks(const String & endpoint_uri, const Strings & task_ids) noexcept;
 
@@ -109,6 +119,8 @@ private:
 
     using StageInfoPtr = std::shared_ptr<StageInfo>;
 
+    const size_t workers_count;
+    const String unique_query_id;
     ContextPtr context;
     QueryStatusPtr query_status;
 

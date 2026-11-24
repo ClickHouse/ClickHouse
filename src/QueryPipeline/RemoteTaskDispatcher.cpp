@@ -61,7 +61,8 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
     , context(std::move(context_))
     , cancellation(std::move(cancellation_))
     , logger(std::move(logger_))
-    , running_tasks(std::max<size_t>(workers.size(), 1), context, cancellation, std::move(stage_wakeup_), logger)
+    , running_tasks(std::max<size_t>(workers.size(), 1), toString(unique_query_id_), context, cancellation, std::move(stage_wakeup_),
+        logger)
     , batch_dispatch(context->getSettingsRef()[Setting::distributed_plan_task_dispatch_batching])
     , stages_per_flush(stagesPerFlush(context))
 {
@@ -212,13 +213,21 @@ void RemoteTaskDispatcher::sendQueuedBatches(const WorkerIndex worker, const std
     {
         while (auto batch = takeNextBatch(*queue))
         {
-            size_t task_count = 0;
+            VectorWithMemoryTracking<std::pair<String, String>> stage_and_task_ids;
             for (const auto & batch_stage : batch->stages)
-                task_count += batch_stage.tasks.size();
-            LOG_DEBUG(logger, "Sending a batch of {} tasks of {} stages to {}", task_count, batch->stages.size(), worker_endpoint_uris[worker]);
+                for (const auto & batch_task : batch_stage.tasks)
+                    stage_and_task_ids.emplace_back(batch_stage.name, makeUniqueTaskId(unique_query_id, batch_task.task.task_id));
+            if (!running_tasks.markSent(stage_and_task_ids))
+            {
+                std::lock_guard lock(queue->mutex);
+                queue->batches.clear();
+                queue->send_in_flight = false;
+                return;
+            }
+            LOG_DEBUG(logger, "Sending a batch of {} tasks of {} stages to {}", stage_and_task_ids.size(), batch->stages.size(), worker_endpoint_uris[worker]);
             sendTaskBatch(worker_endpoint_uris[worker], unique_query_id_string, *batch, unique_query_id_string, collectors, context);
             ProfileEvents::increment(ProfileEvents::DistributedPlanTaskBatches);
-            ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasksSent, task_count);
+            ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasksSent, stage_and_task_ids.size());
             for (const auto & batch_stage : batch->stages)
                 for (const auto & batch_task : batch_stage.tasks)
                     running_tasks.startPolling(batch_stage.name, makeUniqueTaskId(unique_query_id, batch_task.task.task_id));
