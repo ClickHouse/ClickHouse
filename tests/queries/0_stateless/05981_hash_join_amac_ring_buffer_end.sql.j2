@@ -5,7 +5,8 @@
 -- absent keys have their home cells in the same last 10 cells, so their lookups walk past the end of the buffer.
 -- The joins must give what ordinary lookup gives. Then the joins that may return the left rows in any order must keep
 -- every left row whole when they return the rows in the order in which the ring finished them, and `auto` must not use
--- the ring for this small hash table.
+-- the ring for this small hash table. With one build stream, the parallel layout splits the table into 256 parts by the
+-- same high byte.
 
 SET enable_join_fixed_hash_table_conversion = 0;
 SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
@@ -67,7 +68,7 @@ CREATE TABLE results (kind String, rows UInt64, checksum UInt64) ENGINE = Memory
 
 {% for layout in ['serial', 'parallel'] -%}
 {% for mode in ['on', 'off'] -%}
-SET enable_amac_in_hash_join = '{{ mode }}', hash_join_layout = '{{ layout }}', log_comment = 'amac ring buffer end|{{ mode }}';
+SET enable_amac_in_hash_join = '{{ mode }}', hash_join_layout = '{{ layout }}', max_threads = 1, log_comment = 'amac ring buffer end|{{ mode }}';
 {% for kind, join, on, checksum, expected_rows, expected_checksum in kinds -%}
 INSERT INTO results SELECT '{{ kind }}', count(), {{ checksum }} FROM l {{ join }} r ON {{ on }};
 {% endfor -%}

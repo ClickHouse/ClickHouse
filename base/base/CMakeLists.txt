@@ -16,6 +16,7 @@ set (SRCS
     Decimal.cpp
     getAvailableMemoryAmount.cpp
     getFQDNOrHostName.cpp
+    getCPUDataCacheSize.cpp
     getL2CacheSize.cpp
     getMemoryAmount.cpp
     getPageSize.cpp

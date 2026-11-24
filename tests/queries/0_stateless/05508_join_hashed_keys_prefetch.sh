@@ -5,9 +5,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# Joins on keys that use the `hashed` and `two_level_hashed` maps, on a table with 150000 rows, so that they prefetch. A
-# prefetching join must neither build nor prefetch the key of a row that it skips.
-
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE big ENGINE = MergeTree ORDER BY id AS
     SELECT number + 1 AS id, toString(number % 70000) AS s, number % 3 AS u, if(number % 5 = 0, NULL, s) AS ns, (ns, number) AS tn,

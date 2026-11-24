@@ -631,6 +631,8 @@ struct SortedLookupVectorBase
 
     // This will be synchronized by the rwlock mutex in Join.h
     virtual void insert(const IColumn &, UInt32 block_no, size_t) = 0;
+    /// Insert a value given as its bytes in the layout of the `ASOF` column.
+    virtual void insertValue(const char * value, UInt32 block_no, size_t row_num) = 0;
 
     // This needs to be synchronized internally. Returns nullptr when there is no match.
     virtual const RowRef * findAsof(const IColumn &, size_t) = 0;
@@ -643,4 +645,6 @@ struct SortedLookupVectorBase
 // Source: https://github.com/ClickHouse/ClickHouse/issues/4906
 using AsofRowRefs = std::unique_ptr<SortedLookupVectorBase>;
 AsofRowRefs createAsofRowRef(TypeIndex type, ASOFJoinInequality inequality);
+/// The size of the object that `createAsofRowRef` allocates for one key.
+size_t asofRowRefBytes(TypeIndex type, ASOFJoinInequality inequality);
 }

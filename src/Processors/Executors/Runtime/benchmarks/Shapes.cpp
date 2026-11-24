@@ -202,7 +202,7 @@ void addHashJoin(
     auto output_names = header->getNameSet();
     output_names.merge(build_header->getNameSet());
 
-    auto join = HashJoin::create(table_join, build_header, HashJoinBuildLayout::twoLevel(max_streams));
+    auto join = HashJoin::create(table_join, build_header, HashJoinBuildLayout::parallelLayout(max_streams));
     auto step = std::make_unique<JoinStep>(
         header, build_header, std::move(join), max_block_size, 0, 0, max_streams, std::move(output_names), /*use_new_analyzer=*/ true);
 

@@ -82,6 +82,8 @@ public:
 
     [[nodiscard]] Kind getKind() const { return kind; }
 
+    [[nodiscard]] const ColumnPtr & getColumn() const { return column; }
+
 private:
     ColumnPtr column;
     size_t size;

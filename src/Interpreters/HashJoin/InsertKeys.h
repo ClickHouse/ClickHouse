@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Interpreters/HashJoin/AddedColumns.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/RowRefs.h>
@@ -11,13 +12,10 @@
 
 namespace ProfileEvents
 {
-extern const Event HashJoinPreallocatedElementsInHashTables;
 extern const Event JoinPackedStringKeysInline;
 extern const Event JoinPackedStringKeysHashed;
 }
 
-/// The build insert of the hash join: the emplace step, `insertKeys`, which stores each row that the emplace step emplaces,
-/// and the part of `HashJoinTable::insert` that depends on the key type.
 namespace DB::JoinBuild
 {
 
@@ -29,8 +27,6 @@ struct BuildRows
     size_t size = 0;
 };
 
-/// One insert into one map: what it reads besides the map and the key getter, and where it writes. No other insert into the
-/// map runs meanwhile.
 struct InsertKeysArgs
 {
     BuildRows rows;
@@ -38,38 +34,36 @@ struct InsertKeysArgs
     const JoinCommon::JoinMask & join_mask;
     Arena & pool;
     bool enable_prefetch = false;
-    /// The insert adds its count of new keys here, also when it throws: the keys added before the throw stay in the map.
     std::atomic<size_t> & num_keys;
-    /// For a key getter that builds many keys at once (`PreparedJoinKeys`): the skip bytes of the block, and, if set, the
-    /// keys that the slot scatter of the parallel layout built for every row of the block that it routed (`buildAllKeys`).
     const UInt8 * skip = nullptr;
-    const PaddedPODArray<UInt128> * prebuilt_keys = nullptr;
 
-    /// What storing a row reads. The `ASOF` fields are set only for `MapsAsof`.
     UInt32 block_no = 0;
     bool any_take_last_row = false;
+    bool must_keep_right_blocks = false;
     const IColumn * asof_column = nullptr;
     TypeIndex asof_type{};
     ASOFJoinInequality asof_inequality{};
 };
 
-/// Emplaces the selected rows in order, skipping NULL keys and rows excluded by the ON mask. Each call to `store` must
-/// finish before the next emplace, which may move cells. Returns whether a NULL key was skipped.
-/// Inline the loop so the values that `store` captures from `insertKeys` can stay in registers.
-template <typename Maps, bool row_list, typename Map, typename KeyGetter, typename Store>
-ALWAYS_INLINE bool emplaceWithPrefetch(Map & map, KeyGetter & key_getter_, const InsertKeysArgs & args, Store && store)
+template <typename Maps, bool row_list, typename Map, typename KeyGetter>
+NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter_, const InsertKeysArgs & args)
 {
-    /// Copy the getter when that is cheap: the loop reloads a getter behind a reference after every out-of-line `RowRefList::insert`.
+    using Mapped = typename Maps::MappedType;
+    /// Locals, and a copy of the getter when it is trivially copyable, so that the loop does not reload them after its stores and calls.
     std::conditional_t<std::is_trivially_copyable_v<KeyGetter>, KeyGetter, KeyGetter &> key_getter = key_getter_;
 
-    /// Locals, so that the stores in the loop do not make it reload them.
     const size_t size = args.rows.size;
     const size_t first [[maybe_unused]] = args.rows.first;
     const UInt64 * const list [[maybe_unused]] = args.rows.rows;
     const ConstNullMapPtr null_map = args.null_map;
     const JoinCommon::JoinMask & join_mask = args.join_mask;
     Arena & pool = args.pool;
-    const auto row_of = [&](size_t i) __attribute__((always_inline)) -> size_t
+    [[maybe_unused]] const UInt32 block_no = args.block_no;
+    [[maybe_unused]] const bool any_take_last_row = args.any_take_last_row;
+    [[maybe_unused]] const IColumn * const asof_column = args.asof_column;
+    [[maybe_unused]] const TypeIndex asof_type = args.asof_type;
+    [[maybe_unused]] const ASOFJoinInequality asof_inequality = args.asof_inequality;
+    const auto row_of = [&](size_t i) ALWAYS_INLINE -> size_t
     {
         if constexpr (row_list)
             return list[i];
@@ -77,46 +71,40 @@ ALWAYS_INLINE bool emplaceWithPrefetch(Map & map, KeyGetter & key_getter_, const
             return first + i;
     };
 
-    constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
+    BuildResult result;
+    size_t new_keys = 0;
+    SCOPE_EXIT({ args.num_keys.fetch_add(new_keys, std::memory_order_relaxed); });
 
-    /// A two-level map skips the size check of `shouldUseJoinPrefetch`: summing its buckets would race with the resizes that
-    /// other threads do under their own slot locks.
+    constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
     bool use_prefetch = false;
     if constexpr (can_prefetch)
-        use_prefetch = Map::NUM_BUCKETS > 1 ? args.enable_prefetch : shouldUseJoinPrefetch(args.enable_prefetch, &map);
+        use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &map);
 
-    bool skipped_null_key = false;
-
-    /// A prepared key getter builds the keys of many rows at once, and builds no key for a row that the skip bytes of the
-    /// block mark. Its keys are prepared before the prefetcher is created, so that the prefetcher times only the lookups
-    /// when it calibrates its look-ahead. A row list is in ascending order.
+    /// Prepare keys before creating the prefetcher so look-ahead calibration times only the lookups.
     constexpr bool prepared = PreparedKeyGetter<KeyGetter>;
     [[maybe_unused]] const UInt8 * const skip = args.skip;
     if constexpr (prepared)
     {
-        if (args.prebuilt_keys && size)
-            key_getter.usePrebuiltKeys(*args.prebuilt_keys, row_of(0));
-        else if constexpr (row_list)
+        if constexpr (row_list)
             key_getter.prepareAscendingRows({list, size}, skip);
         else
             key_getter.prepareRange({first, first + size}, skip);
 
-        /// The loop below skips the rows with a NULL key by the skip bytes. As with the other key getters, such a row still
-        /// keeps the block. ALL and ASOF maps keep every block anyway.
+        /// `NULL` keys are skipped via `skip`, but still keep the block for `RIGHT` and `FULL` joins.
         if constexpr (std::is_same_v<Maps, HashJoin::MapsOne>)
         {
             UInt8 any_null = 0;
             if (null_map)
                 for (size_t i = 0; i < size; ++i)
                     any_null |= (*null_map)[row_of(i)];
-            skipped_null_key = any_null != 0;
+            result.is_inserted |= any_null != 0;
         }
     }
 
     auto prefetcher = makeJoinPrefetcher(
         use_prefetch,
         size,
-        [&](size_t k) __attribute__((always_inline))
+        [&](size_t k) ALWAYS_INLINE
         {
             if constexpr (can_prefetch)
             {
@@ -144,7 +132,9 @@ ALWAYS_INLINE bool emplaceWithPrefetch(Map & map, KeyGetter & key_getter_, const
             chassert(!null_map || ind < null_map->size());
             if (null_map && (*null_map)[ind])
             {
-                skipped_null_key = true;
+                /// `NULL` keys are not inserted, but their block is kept for `RIGHT` and `FULL` joins.
+                if constexpr (std::is_same_v<Maps, HashJoin::MapsOne>)
+                    result.is_inserted = true;
                 continue;
             }
 
@@ -153,86 +143,45 @@ ALWAYS_INLINE bool emplaceWithPrefetch(Map & map, KeyGetter & key_getter_, const
         }
 
         auto emplace_result = key_getter.emplaceKey(map, ind, pool);
-        store(ind, emplace_result);
-    }
-    return skipped_null_key;
-}
+        new_keys += emplace_result.isInserted();
 
-/// Inserts the rows `args.rows` into `map`, and stores each row right after the emplace of its key. The `is_inserted` it returns
-/// comes from these rows only.
-///
-/// Kept out of line: with the libc++ 23 headers the inliner folds the loop into its caller, which then overlaps fewer of its
-/// independent cache misses with join software prefetch on (TPC-H Q9 1.3x slower at 4 to 16 threads on aarch64).
-template <typename Maps, bool row_list, typename Map, typename KeyGetter>
-NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter, const InsertKeysArgs & args)
-{
-    using Mapped = typename Maps::MappedType;
-
-    /// Locals, so that the stores and calls of the loop do not make it reload them from `args`.
-    [[maybe_unused]] const UInt32 block_no = args.block_no;
-    [[maybe_unused]] const bool any_take_last_row = args.any_take_last_row;
-    [[maybe_unused]] Arena & pool = args.pool;
-    [[maybe_unused]] const IColumn * const asof_column = args.asof_column;
-    [[maybe_unused]] const TypeIndex asof_type = args.asof_type;
-    [[maybe_unused]] const ASOFJoinInequality asof_inequality = args.asof_inequality;
-
-    /// The store writes `result` only for a key that is already in the map. The loop has no register left for it, so a write on
-    /// every row would cost a load and a store.
-    BuildResult result;
-    /// Also counts the keys inserted before a throw, as the caller does for the bytes.
-    size_t new_keys = 0;
-    SCOPE_EXIT({ args.num_keys.fetch_add(new_keys, std::memory_order_relaxed); });
-
-    const bool skipped_null_key = emplaceWithPrefetch<Maps, row_list>(
-        map,
-        key_getter,
-        args,
-        [&]([[maybe_unused]] size_t ind, auto & emplace_result) __attribute__((always_inline))
+        if constexpr (std::is_same_v<Maps, HashJoin::MapsAsof>)
         {
-            new_keys += emplace_result.isInserted();
-
-            if constexpr (std::is_same_v<Maps, HashJoin::MapsAsof>)
+            Mapped * time_series_map = &emplace_result.getMapped();
+            if (emplace_result.isInserted())
+                time_series_map = new (time_series_map) Mapped(createAsofRowRef(asof_type, asof_inequality));
+            (*time_series_map)->insert(*asof_column, block_no, ind);
+        }
+        else if constexpr (std::is_same_v<Maps, HashJoin::MapsOne>)
+        {
+            if (emplace_result.isInserted())
+                new (&emplace_result.getMapped()) Mapped(block_no, ind);
+            else if (any_take_last_row)
             {
-                Mapped * time_series_map = &emplace_result.getMapped();
-                if (emplace_result.isInserted())
-                    time_series_map = new (time_series_map) Mapped(createAsofRowRef(asof_type, asof_inequality));
-                (*time_series_map)->insert(*asof_column, block_no, ind);
+                new (&emplace_result.getMapped()) Mapped(block_no, ind);
+                result.is_inserted = true;
             }
-            else if constexpr (std::is_same_v<Maps, HashJoin::MapsOne>)
-            {
-                if (emplace_result.isInserted())
-                    new (&emplace_result.getMapped()) Mapped(block_no, ind);
-                else if (any_take_last_row)
-                {
-                    new (&emplace_result.getMapped()) Mapped(block_no, ind);
-                    result.is_inserted = true;
-                }
-            }
-            else if constexpr (std::is_same_v<Maps, HashJoin::MapsAll>)
-            {
-                if (emplace_result.isInserted())
-                    new (&emplace_result.getMapped()) Mapped(block_no, ind);
-                else
-                {
-                    /// A single ref is stored inline in the value of the hash table; the first duplicate
-                    /// switches the value to a pointer to an arena-allocated list of refs.
-                    emplace_result.getMapped().insert(RowRef(block_no, ind).encode(), pool);
-                    result.all_values_unique = false;
-                }
-            }
+        }
+        else if constexpr (std::is_same_v<Maps, HashJoin::MapsAll>)
+        {
+            if (emplace_result.isInserted())
+                new (&emplace_result.getMapped()) Mapped(block_no, ind);
             else
             {
-                /// A set map holds no reference to a right row, so there is nothing to do beyond adding the key.
-                /// The key is still counted: `~HashJoin` statistics and the runtime filter read the key count.
-                static_assert(SetJoinMaps<Maps>);
+                emplace_result.getMapped().insert(RowRef(block_no, ind).encode(), pool);
+                result.all_values_unique = false;
             }
-        });
-    if constexpr (std::is_same_v<Maps, HashJoin::MapsOne> || SetJoinMaps<Maps>)
+        }
+        else
+            static_assert(SetJoinMaps<Maps>);
+    }
+
+    if constexpr (SetJoinMaps<Maps>)
+        result.is_inserted = args.must_keep_right_blocks && new_keys != 0;
+    else if constexpr (std::is_same_v<Maps, HashJoin::MapsOne>)
         result.is_inserted |= new_keys != 0;
-    /// NULL keys are not inserted into the hash table; their block is kept for RIGHT and FULL joins. A set map is never used by
-    /// one of those.
-    if constexpr (!SetJoinMaps<Maps>)
-        result.is_inserted |= skipped_null_key;
+    else
+        result.is_inserted = true;
     return result;
 }
 
@@ -240,11 +189,6 @@ NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter, const Insert
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-extern const int LOGICAL_ERROR;
-}
 
 template <typename Maps>
 BuildResult
@@ -261,35 +205,20 @@ template <HashJoin::Type TYPE, typename Maps>
 BuildResult HashJoinTable::insertTyped(
     const InsertSettings & settings, const InsertRows & rows, Arena & arena, absl::FunctionRef<void(size_t)> add_bytes)
 {
-    using Map = JoinMapOf<TYPE, Maps>;
+    if constexpr (!std::is_void_v<JoinPartitionedFormOf<TYPE, Maps>>)
+    {
+        if (isPartitioned())
+            return insertInto<TYPE, Maps>(partitionedView<TYPE, Maps>(), settings, rows, arena, add_bytes);
+    }
+    return insertInto<TYPE, Maps>(singleView<TYPE, Maps>(), settings, rows, arena, add_bytes);
+}
+
+template <HashJoin::Type TYPE, typename Maps, typename Map>
+BuildResult HashJoinTable::insertInto(
+    Map & map, const InsertSettings & settings, const InsertRows & rows, Arena & arena, absl::FunctionRef<void(size_t)> add_bytes)
+{
     using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
     constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
-
-    Map & map = typedMap<TYPE, Maps>(*this);
-
-    std::vector<ScatteredBlock::Selector> scattered;
-    std::span<const ScatteredBlock::Selector> per_slot(&rows.selector, 1);
-    /// If the key getter can build its keys ahead, the scatter builds them here once, for the inserts of all slots.
-    PaddedPODArray<UInt128> prebuilt_keys;
-    /// Only the parallel layout has more than one slot, and only its maps have more than one bucket.
-    if constexpr (Map::NUM_BUCKETS > 1)
-    {
-        if (slots.size() > 1)
-        {
-            scattered = scatterBySlot<TYPE, is_asof_join>(map, rows, prebuilt_keys);
-            per_slot = scattered;
-        }
-    }
-    else
-        chassert(slots.size() == 1);
-    if constexpr (!PreparedKeyGetter<KeyGetter>)
-        chassert(prebuilt_keys.empty(), "Join keys were built ahead for a key getter that does not read them");
-    if (!prebuilt_keys.empty() && prebuilt_keys.size() != rows.key_columns.at(0)->size())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "{} join keys were built ahead for a block of {} rows",
-            prebuilt_keys.size(),
-            rows.key_columns.at(0)->size());
 
     KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
 
@@ -300,9 +229,9 @@ BuildResult HashJoinTable::insertTyped(
         .pool = arena,
         .enable_prefetch = settings.enable_software_prefetch,
         .num_keys = num_keys,
-        .prebuilt_keys = prebuilt_keys.empty() ? nullptr : &prebuilt_keys,
         .block_no = rows.stored_block_no,
         .any_take_last_row = settings.any_take_last_row,
+        .must_keep_right_blocks = settings.must_keep_right_blocks,
     };
     if constexpr (is_asof_join)
     {
@@ -310,58 +239,38 @@ BuildResult HashJoinTable::insertTyped(
         args.asof_type = *settings.asof_type;
         args.asof_inequality = settings.asof_inequality;
     }
-    /// The skip bytes of the block, for the inserts of all slots.
     if constexpr (PreparedKeyGetter<KeyGetter>)
         args.skip = key_getter.skipOrAllSelected(buildRowSkipData(rows.null_map, rows.join_mask, key_getter.skip_buffer));
 
-    /// No other call allocates in `arena` meanwhile. The guard also counts what was allocated before a throw, as the slots do below.
     const size_t arena_bytes_before = arena.allocatedBytes();
-    SCOPE_EXIT({ add_bytes(arena.allocatedBytes() - arena_bytes_before); });
+    const size_t buffer_bytes_before = map.getBufferSizeInBytes();
+    SCOPE_EXIT({
+        const size_t buffer_bytes = map.getBufferSizeInBytes();
+        add_bytes(arena.allocatedBytes() - arena_bytes_before + buffer_bytes - buffer_bytes_before);
+        if constexpr (is_join_partitioned_view<Map>)
+            publishPartitionCapacity(map.commonCapacity(), buffer_bytes, map.isRobinHood());
+    });
 
+    const ScatteredBlock::Selector & selector = rows.selector;
     BuildResult result;
-    if constexpr (!SetJoinMaps<Maps>)
-        result.is_inserted = !std::is_same_v<Maps, HashJoin::MapsOne>;
-
-    auto insert_slot = [&](size_t slot)
+    if (selector.isContinuousRange())
     {
-        const ScatteredBlock::Selector & selector = per_slot[slot];
-        const size_t bytes_before = slots.slotBytes(map, slot);
-        /// Under the slot lock so a concurrent limit check cannot miss this slot. Also when an insert throws: the
-        /// rows before it stay in the map, and `StorageJoin` keeps serving them.
-        SCOPE_EXIT({ add_bytes(slots.slotBytes(map, slot) - bytes_before); });
+        const auto range = selector.getRange();
+        args.rows = {.first = range.first, .size = range.second - range.first};
+        result = JoinBuild::insertKeys<Maps, /*row_list=*/false>(map, key_getter, args);
+    }
+    else
+    {
+        const auto & indexes = selector.getIndexes().getData();
+        args.rows = {.rows = indexes.data(), .size = indexes.size()};
+        result = JoinBuild::insertKeys<Maps, /*row_list=*/true>(map, key_getter, args);
+    }
 
-        if (const size_t reserved = slots.reserveOnFirstInsert(map, slot))
-            ProfileEvents::increment(ProfileEvents::HashJoinPreallocatedElementsInHashTables, reserved);
-
-        /// The slots of a block are inserted one after another, so they can share `args`.
-        BuildResult slot_result;
-        if (selector.isContinuousRange())
-        {
-            const auto range = selector.getRange();
-            args.rows = {.first = range.first, .size = range.second - range.first};
-            slot_result = JoinBuild::insertKeys<Maps, /*row_list=*/false>(map, key_getter, args);
-        }
-        else
-        {
-            const auto & indexes = selector.getIndexes().getData();
-            args.rows = {.rows = indexes.data(), .size = indexes.size()};
-            slot_result = JoinBuild::insertKeys<Maps, /*row_list=*/true>(map, key_getter, args);
-        }
-
-        result.is_inserted |= slot_result.is_inserted;
-        result.all_values_unique &= slot_result.all_values_unique;
-    };
-
-    slots.insert(per_slot, insert_slot);
-
-    /// `PrefetchingEmplace` takes a key getter that is not trivially copyable by reference, so these counts cover all slots.
     if constexpr (requires { key_getter.hashed_keys; })
     {
         ProfileEvents::increment(ProfileEvents::JoinPackedStringKeysInline, key_getter.emplaced_keys - key_getter.hashed_keys);
         ProfileEvents::increment(ProfileEvents::JoinPackedStringKeysHashed, key_getter.hashed_keys);
     }
-    if constexpr (SetJoinMaps<Maps>)
-        result.is_inserted &= settings.must_keep_right_blocks;
     return result;
 }
 

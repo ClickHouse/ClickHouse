@@ -195,15 +195,9 @@ struct LowCardinalityKeyGetterForJoin
 /// - `void buildKeys(size_t begin, size_t end, UInt128 * keys, const UInt8 * skip)`, which sets `keys[i - begin]` to the
 ///   key of row `i` for the rows [begin, end). `skip` is the skip bytes of the block: the keys of the rows `i` with
 ///   `skip[i] != 0` may be left unset.
-/// `getKeyHolder` builds the key of a row, or reads keys built ahead:
-/// - after `buildAllKeys` or `usePrebuiltKeys`, the keys of the rows that the slot scatter of a parallel build routed.
-///   The scatter calls `buildAllKeys`, and the slot inserts pass the keys it built to `usePrebuiltKeys`;
-/// - after `prepareRange`, the keys of a continuous range of rows, built 256 rows at a time when a read goes past the
-///   built ones. Each insert of the build and each key search of the probe prepares its rows before it creates its
-///   prefetcher, so each key is built once for both the prefetch and the lookup: a range with `prepareRange`, a row list
-///   with `prepareAscendingRows`. A search that is likely to stop early at `max_joined_block_rows` starts with chunks of
-///   8 rows that double up to 256, so that it pays only for the chunks it reached. `prepareAscendingRows` builds the keys
-///   of all the listed rows at once.
+/// `getKeyHolder` builds the key of a row, or reads keys built ahead: after `prepareRange`, the keys of a continuous
+/// range of rows, built chunk by chunk when a read goes past the built ones; after `prepareAscendingRows`, the keys of a
+/// sorted row list, built at once.
 /// The caller must not read the key of a row that the skip bytes mark, not even to prefetch it.
 template <typename Derived>
 struct PreparedJoinKeys
@@ -256,34 +250,6 @@ struct PreparedJoinKeys
         for (const auto row : rows)
             unlisted_skip[row] = skip[row];
         return unlisted_skip.data();
-    }
-
-    /// Builds the key of every row that `selector` lists into `keys[row]`, and reads the keys from there. The other rows
-    /// of the block get no key.
-    void buildAllKeys(const ScatteredBlock::Selector & selector, PaddedPODArray<UInt128> & keys)
-    {
-        keys.resize(num_rows);
-        /// The scatter routes every listed row by its key, including the rows that the slot inserts skip.
-        const UInt8 * skip = skipOrAllSelected(nullptr);
-        size_t begin = 0;
-        size_t end = num_rows;
-        if (selector.isContinuousRange())
-            std::tie(begin, end) = selector.getRange();
-        else
-            skip = skipUnlisted(selector.getIndexes().getData(), 0, num_rows, skip);
-        derived().buildKeys(begin, end, keys.data() + begin, skip);
-        ready_begin = 0;
-        ready_keys = {keys.data(), keys.size()};
-    }
-
-    /// `keys[row]` is the key of each row that `buildAllKeys` listed. The key of `check_row`, a listed row, is built again
-    /// to check that they are the keys of this column.
-    void usePrebuiltKeys(std::span<const UInt128> keys, size_t check_row)
-    {
-        if (check_row >= keys.size() || keys[check_row] != derived().buildKey(check_row))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The join key built for row {} is not the key of that row", check_row);
-        ready_begin = 0;
-        ready_keys = keys;
     }
 
     /// Drops the keys prepared before. Unless `rows` is a non-empty ascending list, each key is built where it is read.
@@ -366,7 +332,7 @@ private:
 template <typename KeyGetter>
 concept PreparedKeyGetter = std::derived_from<KeyGetter, PreparedJoinKeys<KeyGetter>>;
 
-/// The key of a row in the `hashed` and `two_level_hashed` maps: `ColumnsHashing::hash128` of its key columns. The build
+/// The key of a row in the `hashed` maps: `ColumnsHashing::hash128` of its key columns. The build
 /// and the probe of one map can see different column types for one key, for example `Tuple(LowCardinality(String))` and
 /// `Tuple(String)`, so every way of building a key must give exactly `hash128`.
 class HashedJoinKey
@@ -428,7 +394,7 @@ private:
     PaddedPODArray<UInt8> buffer;
 };
 
-/// Key getter of `hashed` and `two_level_hashed`. It builds the `HashedJoinKey` of a row, or reads keys built ahead, see
+/// Key getter of `hashed`. It builds the `HashedJoinKey` of a row, or reads keys built ahead, see
 /// `PreparedJoinKeys`.
 template <typename Value, typename Mapped>
 struct HashMethodHashedJoinKey : public ColumnsHashing::columns_hashing_impl::HashMethodBase<
@@ -456,7 +422,7 @@ struct HashMethodHashedJoinKey : public ColumnsHashing::columns_hashing_impl::Ha
     void buildKeys(size_t begin, size_t end, UInt128 * keys, const UInt8 * skip) { key.buildRange(begin, end, keys, skip); }
 };
 
-/// The 16-byte key of a single `String` join key in the `key_packed_string` and `two_level_key_packed_string` maps.
+/// The 16-byte key of a single `String` join key in the `key_packed_string` maps.
 ///
 /// - Up to 15 bytes: the `UnhashedPackedStringRef` of the string. It is exact: byte 15 holds the length, and the bytes
 ///   past the end are zero. The empty string is the zero key.
@@ -490,7 +456,7 @@ struct PackedStringJoinKey
         const char * chars, const IColumn::Offset * offsets, size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip);
 };
 
-/// Key getter of `key_packed_string` and `two_level_key_packed_string`. It builds the `PackedStringJoinKey` of a row,
+/// Key getter of `key_packed_string`. It builds the `PackedStringJoinKey` of a row,
 /// or reads keys built ahead, see `PreparedJoinKeys`.
 template <typename Value, typename Mapped>
 struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_impl::HashMethodBase<
@@ -601,54 +567,6 @@ template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin:
 {
     using Type = LowCardinalityKeyGetterForJoin<
         ColumnsHashing::HashMethodFixedString<Value, Mapped, true, false, use_offset>, Mapped>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_key32, Value, Mapped>
-{
-    using Type = ColumnsHashing::HashMethodOneNumber<Value, Mapped, UInt32, false, use_offset>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_key64, Value, Mapped>
-{
-    using Type = ColumnsHashing::HashMethodOneNumber<Value, Mapped, UInt64, false, use_offset>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_key_string, Value, Mapped>
-{
-    using Type = ColumnsHashing::HashMethodString<Value, Mapped, true, false, use_offset>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_key_fixed_string, Value, Mapped>
-{
-    using Type = ColumnsHashing::HashMethodFixedString<Value, Mapped, true, false, use_offset>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_keys32, Value, Mapped>
-{
-    using Type = ColumnsHashing::HashMethodKeysFixed<Value, UInt32, Mapped, false, false, false, use_offset>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_keys64, Value, Mapped>
-{
-    using Type = ColumnsHashing::HashMethodKeysFixed<Value, UInt64, Mapped, false, false, false, use_offset>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_keys128, Value, Mapped>
-{
-    using Type = ColumnsHashing::HashMethodKeysFixed<Value, UInt128, Mapped, false, false, false, use_offset>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_keys256, Value, Mapped>
-{
-    using Type = ColumnsHashing::HashMethodKeysFixed<Value, UInt256, Mapped, false, false, false, use_offset>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_hashed, Value, Mapped>
-{
-    using Type = HashMethodHashedJoinKey<Value, Mapped>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_key8, Value, Mapped>
-{
-    using Type = ColumnsHashing::HashMethodOneNumber<Value, Mapped, UInt8, false, use_offset>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_key16, Value, Mapped>
-{
-    using Type = ColumnsHashing::HashMethodOneNumber<Value, Mapped, UInt16, false, use_offset>;
-};
-template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::two_level_key_packed_string, Value, Mapped>
-{
-    using Type = HashMethodPackedStringJoinKey<Value, Mapped>;
 };
 template <typename Value, typename Mapped> struct KeyGetterForTypeImpl<HashJoin::Type::key_packed_string, Value, Mapped>
 {

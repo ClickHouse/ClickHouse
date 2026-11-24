@@ -1,0 +1,12 @@
+left any	25	1	1	1
+inner all	25	1	1	1
+right all	25	1	1	1
+inner any	25	1	1	1
+left semi	25	1	1	1
+left anti	25	1	1	1
+right anti	25	1	1	1
+2 streams	35	[2]	[50000]
+32 streams	35	[32]	[50000]
+8 streams	35	[8]	[50000]
+one stream	35	[0]	[50000]
+serial	35	[0]	[50000]

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <bit>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -17,6 +16,8 @@
 
 #include <Columns/ColumnNullable.h>
 #include <Core/Block_fwd.h>
+#include <Interpreters/HashJoin/HashJoinBuild.h>
+#include <Interpreters/HashJoin/JoinPartitionView.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <QueryPipeline/SizeLimits.h>
@@ -27,8 +28,8 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/HashTableTraits.h>
-#include <Common/HashTable/PartitionedFixedHashTable.h>
-#include <Common/HashTable/TwoLevelHashMap.h>
+#include <Common/HashTable/TwoLevelHashTable.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/sanitizer_defs.h>
 
 namespace DB
@@ -71,28 +72,26 @@ enum class JoinMapsKind : uint8_t
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
 class HashJoinMethods;
 
-/// Zero bits is one bucket, where routing folds away and the map behaves as single-level.
-constexpr size_t BITS_FOR_BUCKET_SERIAL = 0;
-
-constexpr size_t NUM_HASH_TABLE_BUCKETS = 1ull << DEFAULT_BITS_FOR_BUCKET;
-
-/// How a `HashJoin` is built: with two-level maps (the parallel layout) or one-bucket maps (the serial layout),
-/// how many build streams may fill it, and how many slots split the buckets of its maps.
+/// How a `HashJoin` is built.
 struct HashJoinBuildLayout
 {
-    bool two_level;
-    size_t num_build_streams;
-    size_t num_slots;
+    /// The planned layout: `false` is the serial layout (one partition), `true` the parallel layout (several partitions,
+    /// chosen when the build runs).
+    bool parallel = false;
+    /// The build streams that may fill the join.
+    size_t num_build_streams = 1;
+    /// A `Join` engine table: every block goes into the map when it arrives, and the table is never frozen.
+    bool insert_on_arrival = false;
 
-    /// One-bucket maps behind one slot, whatever the number of build streams.
-    static HashJoinBuildLayout oneBucket(size_t num_build_streams) { return {false, std::max<size_t>(1, num_build_streams), 1}; }
-
-    /// Two-level maps with one slot per build stream, rounded up to a power of two and capped at the bucket count.
-    static HashJoinBuildLayout twoLevel(size_t num_build_streams)
+    static HashJoinBuildLayout serialLayout(size_t num_build_streams)
     {
-        const size_t streams = std::max<size_t>(1, num_build_streams);
-        return {true, streams, std::min<size_t>(std::bit_ceil(streams), NUM_HASH_TABLE_BUCKETS)};
+        return {.parallel = false, .num_build_streams = std::max<size_t>(1, num_build_streams), .insert_on_arrival = false};
     }
+    static HashJoinBuildLayout parallelLayout(size_t num_build_streams)
+    {
+        return {.parallel = true, .num_build_streams = std::max<size_t>(1, num_build_streams), .insert_on_arrival = false};
+    }
+    static HashJoinBuildLayout joinEngine() { return {.parallel = false, .num_build_streams = 1, .insert_on_arrival = true}; }
 };
 
 struct BuildResult
@@ -137,13 +136,10 @@ struct BuildResult
   *
   * 1. Build hash table in memory from "right" table.
   * This hash table is in form of keys -> row in case of ANY or keys -> [rows...] in case of ALL.
-  * This is done in insertFromBlock method.
   *
-  * With the parallel layout, several threads can build the hash table at once. A bucket is a part of the key space
-  * that is always filled under the same lock. It is a sub-table of a `TwoLevelHashTable`, or a set of cache lines
-  * of the flat `PartitionedFixedHashTable`. The parallel layout has `NUM_HASH_TABLE_BUCKETS` buckets, and the
-  * serial layout has one. A slot is a group of buckets with one lock (see `BuildSlots`). The serial
-  * layout has one slot, and the parallel layout one per build stream, rounded up to a power of two and capped at the bucket count.
+  * With the parallel layout, the hash table of a disjunct is split into partitions by the hash of the key, and each
+  * partition is an ordinary hash table that one thread fills (see `JoinPartitionedView`). The serial layout has one
+  * partition.
   *
   * 2. Process "left" table and join corresponding rows from "right" table by lookups in the map.
   * This is done in joinBlock methods.
@@ -235,7 +231,7 @@ public:
         SharedHeader,
         SharedHeader right_sample_block_) const override
     {
-        return cloneWith(table_join_, right_sample_block_, HashJoinBuildLayout::oneBucket(1));
+        return cloneWith(table_join_, right_sample_block_, HashJoinBuildLayout::serialLayout(1));
     }
 
     /** Add block of data from right hand of JOIN to the map.
@@ -260,9 +256,7 @@ public:
 
     bool isFilled() const override { return from_storage_join; }
 
-    /// A concurrent fill needs several slots. The planner fills a join with one slot, in either layout, from one
-    /// stream, so its output row order stays reproducible.
-    bool supportParallelJoin() const override { return build_layout.num_slots > 1; }
+    bool supportParallelJoin() const override { return build_layout.parallel && build_layout.num_build_streams > 1; }
     size_t getMaxBuildThreads() const override { return build_layout.num_build_streams; }
 
     bool supportParallelNonJoinedBlocksProcessing() const override;
@@ -301,7 +295,30 @@ public:
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
 
-    /// Number of unique keys in all built JOIN maps.
+    /// Finalizes a waiting build for probing. Called once; not used for `Join` engine tables.
+    void finishBuild();
+    /// Reranges the right table, converts it to a fixed hash map and publishes the shared runtime filters, each when it
+    /// applies. Call after `finishBuild`.
+    void runPostBuildOptimizations();
+    bool isBuildFinished() const { return build_phase_finished; }
+
+    /// Allocated bytes plus the projected tables and arenas while waiting; equal to `getTotalByteCount` once built.
+    size_t getProjectedByteCount() const;
+    /// Peak scatter-copy bytes of one partitioned build round (at most `roundCopyCap`); 0 without partitions or once built.
+    size_t getProjectedCopyBytes() const;
+
+    /// Sets limits that end the wait early without running `HashJoin`'s own limit checks (used by `JoinSwitcher` and `GraceHashJoin`).
+    void setWaitLimits(const SizeLimits & limits);
+    /// Ends a single-stream wait once the upper-bound byte estimate reaches `bytes` (0 = no bound).
+    void setWaitMemoryBound(size_t bytes);
+    /// Starts key sketching from the first block (used by `GraceHashJoin` buckets).
+    void estimateKeysFromFirstBlock() { sketch_from_first_block = true; }
+
+    /// True when the waiting build fits `budget` at once or in rounds (recording `grouped_budget` when in rounds).
+    bool evaluateBuildFit(size_t budget);
+    bool builtEarly() const;
+
+    /// Number of unique keys in all built JOIN maps, plus the estimated new keys of the rows that still wait.
     size_t getTotalRowCount() const final;
     /// Sum size in bytes of all buffers, used for JOIN maps and for all memory pools.
     size_t getTotalByteCount() const final;
@@ -338,17 +355,6 @@ public:
         M(hashed)                      \
         M(low_cardinality_key_string)       \
         M(low_cardinality_key_fixed_string) \
-        M(two_level_key8)              \
-        M(two_level_key16)             \
-        M(two_level_key32)             \
-        M(two_level_key64)             \
-        M(two_level_key_string)        \
-        M(two_level_key_fixed_string)  \
-        M(two_level_keys32)            \
-        M(two_level_keys64)            \
-        M(two_level_keys128)           \
-        M(two_level_keys256)           \
-        M(two_level_hashed)            \
         M(range8_key32)                \
         M(range16_key32)               \
         M(range17_key32)               \
@@ -357,7 +363,6 @@ public:
         M(range16_key64)               \
         M(range17_key64)               \
         M(range18_key64)               \
-        M(two_level_key_packed_string) \
         M(key_packed_string)
 
     /// Used for reading from StorageJoin and applying joinGet function. The single-LowCardinality-key
@@ -366,8 +371,6 @@ public:
     /// The keysN maps hold the key columns packed into one fixed-width blob, so each key column is
     /// recovered from its own byte range. `hashed` is absent: its map key is a hash of the values.
     /// The packed `String` maps are absent too, because a key of 16 bytes or more is stored as its hash.
-    /// Only the serial types are listed: a `JoinSource` reads a `StorageJoin` map, and `StorageJoin`
-    /// always builds with the serial layout.
     #define APPLY_FOR_JOIN_VARIANTS_LIMITED(M) \
         M(key8)                                \
         M(key16)                               \
@@ -414,59 +417,99 @@ public:
       * Such a join instantiates the maps with `VoidMapped`, which selects the set counterpart of every
       * table below, so a cell holds the key alone.
       */
-    /// A one-bucket map keeps the single-level grower. At each rehash, `TwoLevelHashTableGrower` doubles a large bucket and the
-    /// single-level grower quadruples it. Doubling suits the small buckets of a two-level map, but one bucket would rehash more often.
     template <typename Key, typename Mapped, typename Hash>
     using JoinHashMap = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
-        TwoLevelHashSet<Key, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator, BITS_FOR_BUCKET_SERIAL>,
-        TwoLevelHashMap<Key, Mapped, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator, HashMapTable, BITS_FOR_BUCKET_SERIAL>>;
+        HashSetTable<Key, HashTableCell<Key, Hash>, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator>,
+        HashMapTable<Key, HashMapCell<Key, Mapped, Hash>, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator>>;
 
     template <typename Key, typename Mapped, typename Hash = DefaultHash<Key>>
     using JoinHashMapWithSavedHash = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
-        TwoLevelHashSetWithSavedHash<Key, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator, BITS_FOR_BUCKET_SERIAL>,
-        TwoLevelHashMapWithSavedHash<
-            Key,
-            Mapped,
-            Hash,
-            HashTableGrowerWithPrecalculation<>,
-            HashTableAllocator,
-            HashMapTable,
-            BITS_FOR_BUCKET_SERIAL>>;
+        HashSetTable<Key, HashSetCellWithSavedHash<Key, Hash>, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator>,
+        HashMapTable<Key, HashMapCellWithSavedHash<Key, Mapped, Hash>, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator>>;
 
-    /// A bucket starts with 2 cells and gets its initial size at the first insert of its slot, see `BuildSlots::reserveOnFirstInsert`.
-    using JoinTwoLevelHashTableGrower = TwoLevelHashTableGrower<1>;
+    /// The build sizes partitions together, so a map never grows on its own: `JoinPartitionedView` grows them once their keys
+    /// reach `partitionGrowthThreshold`.
+    struct JoinPartitionGrower : TwoLevelHashTableGrower<1>
+    {
+        using Base = TwoLevelHashTableGrower<1>;
+
+        void setExactCapacity(size_t cells, bool robin_hood)
+        {
+            setRobinHoodAllowed(robin_hood);
+            if (robin_hood)
+                Base::set(cells / 2 + 1);
+            else
+                Base::setBufSize(cells);
+            chassert(bufSize() == cells && isRobinHood() == robin_hood);
+        }
+
+        void setBufSize(size_t cells) { setExactCapacity(cells, isRobinHood()); }
+        void increaseSize() { setBufSize(bufSize() * 2); }
+        [[nodiscard]] bool overflow(size_t keys) const { return keys > bufSize(); }
+    };
+
+    /// The owner of a partition creates its map right before inserting into it. `HashTableAllocator` pre-faults only from
+    /// 16 MiB, so on fresh memory `calloc` leaves the pages of a smaller map to be faulted in the random order of the
+    /// inserts, by all owners at once. Zeroing the buffer here faults them in order, on the owner.
+    class JoinPartitionAllocator
+    {
+    public:
+        void * alloc(size_t size, size_t alignment = 0)
+        {
+            void * buf = heap.alloc(size, alignment);
+            memset(buf, 0, size);
+            return buf;
+        }
+
+        void free(void * buf, size_t size, size_t alignment = 0) { heap.free(buf, size, alignment); }
+
+        void * realloc(void * buf, size_t old_size, size_t new_size, size_t alignment = 0)
+        {
+            void * new_buf = heap.realloc(buf, old_size, new_size, alignment);
+            if (new_size > old_size)
+                memset(static_cast<char *>(new_buf) + old_size, 0, new_size - old_size);
+            return new_buf;
+        }
+
+    private:
+        Allocator<false, false> heap;
+    };
 
     template <typename Key, typename Mapped, typename Hash>
-    using JoinTwoLevelHashMap = std::conditional_t<
+    using JoinPartitionHashMap = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
-        TwoLevelHashSet<Key, Hash, JoinTwoLevelHashTableGrower>,
-        TwoLevelHashMap<Key, Mapped, Hash, JoinTwoLevelHashTableGrower>>;
+        HashSetTable<Key, HashTableCell<Key, Hash>, Hash, JoinPartitionGrower, JoinPartitionAllocator>,
+        HashMapTable<Key, HashMapCell<Key, Mapped, Hash>, Hash, JoinPartitionGrower, JoinPartitionAllocator>>;
 
-    template <typename Key, typename Mapped>
-    using JoinTwoLevelHashMapWithSavedHash = std::conditional_t<
+    template <typename Key, typename Mapped, typename Hash = DefaultHash<Key>>
+    using JoinPartitionHashMapWithSavedHash = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
-        TwoLevelHashSetWithSavedHash<Key, DefaultHash<Key>, JoinTwoLevelHashTableGrower>,
-        TwoLevelHashMapWithSavedHash<Key, Mapped, DefaultHash<Key>, JoinTwoLevelHashTableGrower>>;
+        HashSetTable<Key, HashSetCellWithSavedHash<Key, Hash>, Hash, JoinPartitionGrower, JoinPartitionAllocator>,
+        HashMapTable<Key, HashMapCellWithSavedHash<Key, Mapped, Hash>, Hash, JoinPartitionGrower, JoinPartitionAllocator>>;
 
-    template <typename Key, typename Mapped>
-    using JoinFixedHashMap = std::conditional_t<
-        std::is_same_v<Mapped, VoidMapped>,
-        PartitionedFixedHashSet<Key, sizeof(Key) * 8, BITS_FOR_BUCKET_SERIAL>,
-        PartitionedFixedHashMap<Key, Mapped, sizeof(Key) * 8, BITS_FOR_BUCKET_SERIAL>>;
+    template <typename Key, typename Mapped, typename Hash>
+    using JoinHashMapForms
+        = JoinMapForms<JoinSingleView<JoinHashMap<Key, Mapped, Hash>>, JoinPartitionedView<JoinPartitionHashMap<Key, Mapped, Hash>>>;
+
+    template <typename Key, typename Mapped, typename Hash = DefaultHash<Key>>
+    using JoinHashMapWithSavedHashForms = JoinMapForms<
+        JoinSingleView<JoinHashMapWithSavedHash<Key, Mapped, Hash>>,
+        JoinPartitionedView<JoinPartitionHashMapWithSavedHash<Key, Mapped, Hash>>>;
 
     template <typename Key, typename Mapped, size_t size_bits>
     using JoinFixedHashMapWithSizeBits = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
-        PartitionedFixedHashSet<Key, size_bits, BITS_FOR_BUCKET_SERIAL>,
-        PartitionedFixedHashMap<Key, Mapped, size_bits, BITS_FOR_BUCKET_SERIAL>>;
+        FixedHashSetWithSizeBitsAndCalculatedSize<Key, size_bits>,
+        FixedHashMapWithSizeBitsAndCalculatedSize<Key, Mapped, size_bits>>;
 
     template <typename Key, typename Mapped>
-    using JoinTwoLevelFixedHashMap = std::conditional_t<
-        std::is_same_v<Mapped, VoidMapped>,
-        PartitionedFixedHashSet<Key, sizeof(Key) * 8, DEFAULT_BITS_FOR_BUCKET>,
-        PartitionedFixedHashMap<Key, Mapped, sizeof(Key) * 8, DEFAULT_BITS_FOR_BUCKET>>;
+    using JoinFixedHashMap = JoinFixedHashMapWithSizeBits<Key, Mapped, sizeof(Key) * 8>;
+
+    template <typename Key, typename Mapped>
+    using JoinFixedHashMapForms
+        = JoinMapForms<JoinFixedHashMap<Key, Mapped>, JoinPartitionedView<JoinPartitionHashMap<Key, Mapped, HashCRC32<Key>>>>;
 
     template <typename Mapped>
     struct MapsTemplate
@@ -474,30 +517,20 @@ public:
         /// NOLINTBEGIN(bugprone-macro-parentheses)
         using MappedType = Mapped;
         static constexpr bool has_mapped = !std::is_same_v<Mapped, VoidMapped>;
-        std::shared_ptr<JoinFixedHashMap<UInt8, Mapped>>                          key8;
-        std::shared_ptr<JoinFixedHashMap<UInt16, Mapped>>                         key16;
-        std::shared_ptr<JoinTwoLevelFixedHashMap<UInt8, Mapped>>                  two_level_key8;
-        std::shared_ptr<JoinTwoLevelFixedHashMap<UInt16, Mapped>>                 two_level_key16;
-        std::shared_ptr<JoinHashMap<UInt32, Mapped, HashCRC32<UInt32>>>           key32;
-        std::shared_ptr<JoinHashMap<UInt64, Mapped, HashCRC32<UInt64>>>           key64;
-        std::shared_ptr<JoinHashMapWithSavedHash<std::string_view, Mapped>>              key_string;
-        std::shared_ptr<JoinHashMapWithSavedHash<std::string_view, Mapped>>              key_fixed_string;
-        std::shared_ptr<JoinHashMap<UInt32, Mapped, HashCRC32<UInt32>>>           keys32;
-        std::shared_ptr<JoinHashMap<UInt64, Mapped, HashCRC32<UInt64>>>           keys64;
-        std::shared_ptr<JoinHashMap<UInt128, Mapped, UInt128HashCRC32>>           keys128;
-        std::shared_ptr<JoinHashMap<UInt256, Mapped, UInt256HashCRC32>>           keys256;
-        std::shared_ptr<JoinHashMap<UInt128, Mapped, UInt128TrivialHash>>         hashed;
-        std::shared_ptr<JoinHashMapWithSavedHash<std::string_view, Mapped>>      low_cardinality_key_string;
-        std::shared_ptr<JoinHashMapWithSavedHash<std::string_view, Mapped>>      low_cardinality_key_fixed_string;
-        std::shared_ptr<JoinTwoLevelHashMap<UInt32, Mapped, HashCRC32<UInt32>>>   two_level_key32;
-        std::shared_ptr<JoinTwoLevelHashMap<UInt64, Mapped, HashCRC32<UInt64>>>   two_level_key64;
-        std::shared_ptr<JoinTwoLevelHashMapWithSavedHash<std::string_view, Mapped>>      two_level_key_string;
-        std::shared_ptr<JoinTwoLevelHashMapWithSavedHash<std::string_view, Mapped>>      two_level_key_fixed_string;
-        std::shared_ptr<JoinTwoLevelHashMap<UInt32, Mapped, HashCRC32<UInt32>>>   two_level_keys32;
-        std::shared_ptr<JoinTwoLevelHashMap<UInt64, Mapped, HashCRC32<UInt64>>>   two_level_keys64;
-        std::shared_ptr<JoinTwoLevelHashMap<UInt128, Mapped, UInt128HashCRC32>>   two_level_keys128;
-        std::shared_ptr<JoinTwoLevelHashMap<UInt256, Mapped, UInt256HashCRC32>>   two_level_keys256;
-        std::shared_ptr<JoinTwoLevelHashMap<UInt128, Mapped, UInt128TrivialHash>> two_level_hashed;
+        std::shared_ptr<JoinFixedHashMapForms<UInt8, Mapped>>                     key8;
+        std::shared_ptr<JoinFixedHashMapForms<UInt16, Mapped>>                    key16;
+        std::shared_ptr<JoinHashMapForms<UInt32, Mapped, HashCRC32<UInt32>>>      key32;
+        std::shared_ptr<JoinHashMapForms<UInt64, Mapped, HashCRC32<UInt64>>>      key64;
+        std::shared_ptr<JoinHashMapWithSavedHashForms<std::string_view, Mapped>>  key_string;
+        std::shared_ptr<JoinHashMapWithSavedHashForms<std::string_view, Mapped>>  key_fixed_string;
+        std::shared_ptr<JoinHashMapForms<UInt32, Mapped, HashCRC32<UInt32>>>      keys32;
+        std::shared_ptr<JoinHashMapForms<UInt64, Mapped, HashCRC32<UInt64>>>      keys64;
+        std::shared_ptr<JoinHashMapForms<UInt128, Mapped, UInt128HashCRC32>>      keys128;
+        std::shared_ptr<JoinHashMapForms<UInt256, Mapped, UInt256HashCRC32>>      keys256;
+        std::shared_ptr<JoinHashMapForms<UInt128, Mapped, UInt128TrivialHash>>    hashed;
+        /// `LowCardinality` maps exist only in the serial layout, so they have one form.
+        std::shared_ptr<JoinSingleView<JoinHashMapWithSavedHash<std::string_view, Mapped>>> low_cardinality_key_string;
+        std::shared_ptr<JoinSingleView<JoinHashMapWithSavedHash<std::string_view, Mapped>>> low_cardinality_key_fixed_string;
         std::shared_ptr<JoinFixedHashMapWithSizeBits<UInt32, Mapped, 8>>          range8_key32;
         std::shared_ptr<JoinFixedHashMapWithSizeBits<UInt32, Mapped, 16>>         range16_key32;
         std::shared_ptr<JoinFixedHashMapWithSizeBits<UInt32, Mapped, 17>>         range17_key32;
@@ -507,17 +540,11 @@ public:
         std::shared_ptr<JoinFixedHashMapWithSizeBits<UInt64, Mapped, 17>>         range17_key64;
         std::shared_ptr<JoinFixedHashMapWithSizeBits<UInt64, Mapped, 18>>         range18_key64;
         /// A single `String` key as a `PackedStringJoinKey`, see `enable_packed_string_keys_in_hash_join`.
-        std::shared_ptr<JoinTwoLevelHashMap<UInt128, Mapped, UInt128HashCRC32>>   two_level_key_packed_string;
-        std::shared_ptr<JoinHashMap<UInt128, Mapped, UInt128HashCRC32>>           key_packed_string;
+        std::shared_ptr<JoinHashMapForms<UInt128, Mapped, UInt128HashCRC32>>      key_packed_string;
 
-        void create(Type which, bool robin_hood_allowed)
+        void create(Type which)
         {
-            visit(which, [robin_hood_allowed]<typename Table>(std::shared_ptr<Table> & map)
-            {
-                map = std::make_shared<Table>();
-                if constexpr (requires { map->setRobinHoodAllowed(robin_hood_allowed); })
-                    map->setRobinHoodAllowed(robin_hood_allowed);
-            });
+            visit(which, []<typename Table>(std::shared_ptr<Table> & map) { map = std::make_shared<Table>(); });
         }
 
         /// Calls `f` with the map of type `which`, a `std::shared_ptr` that is null until `create`.
@@ -605,8 +632,7 @@ public:
         Initialized,
     };
 
-    /// The lists of one build stream: only its inserts change them, and they are moved only after the inserts stop,
-    /// so they need no mutex. `onBuildPhaseFinish` splices them into the lists of the first build stream.
+    /// Per-stream block and nullmap lists, mutated without a lock during build and spliced into stream 0 afterwards.
     struct BuildStreamData
     {
         StoredBlocksList columns;
@@ -617,6 +643,8 @@ public:
     struct RightTableData
     {
         explicit RightTableData(const HashJoinBuildLayout & layout);
+        /// The wait and the rounds of the build; null for a `Join` engine table.
+        std::unique_ptr<HashJoinBuildState> build_state;
 
         /// Frees a large table on a thread pool, see the definition.
         ~RightTableData();
@@ -643,13 +671,15 @@ public:
         std::atomic<size_t> nullmaps_allocated_size = 0;
         /// Number of rows of right table to join
         std::atomic<size_t> rows_to_join = 0;
-        /// A running total: summing the buckets would read what other build threads are mutating.
-        /// `bucket_bytes` accumulates deltas, so a post-build step that swaps maps must recompute it.
+        /// Hash table and arena bytes, updated by deltas during build and recomputed when maps are swapped.
         std::atomic<size_t> bucket_bytes = 0;
 
-        /// `allocated_size + nullmaps_allocated_size + bucket_bytes` in one atomic: summing the three while build threads
-        /// update them can under-count `max_bytes_in_join`. Size-limit checks and `peak_build_bytes` read only this.
+        /// `allocated_size + nullmaps_allocated_size + bucket_bytes` plus waiting-record bytes in one atomic, so concurrent
+        /// updates cannot under-count.
         std::atomic<size_t> total_bytes = 0;
+
+        void addTotalBytes(size_t n) { total_bytes.fetch_add(n, std::memory_order_relaxed); }
+        void subTotalBytes(size_t n) { total_bytes.fetch_sub(n, std::memory_order_relaxed); }
 
         /// Add `total_bytes` first so a concurrent size-limit check cannot under-count.
         void addBytes(std::atomic<size_t> & part, size_t n)
@@ -827,7 +857,7 @@ private:
     bool shared_runtime_filters_publish_attempted = false;
 
     const HashJoinStatsCollectingParams stats_collecting_params;
-    bool build_phase_finished = false;
+    std::atomic<bool> build_phase_finished = false;
     bool probe_phase_finished = false;
 
     /// Rows emitted from hash-table matches across all probe threads (excludes default/miss rows).
@@ -884,7 +914,7 @@ private:
     bool right_blocks_may_be_taken = false;
     bool canRemoveColumnsFromLeftBlock() const;
 
-    void shrinkBuildStreamBlocks(BuildStreamData & build_stream);
+    void shrinkBuildStreamBlocks(size_t stream);
 
     void validateAdditionalFilterExpression(std::shared_ptr<ExpressionActions> additional_filter_expression);
     bool needUsedFlagsForPerRightTableRow(std::shared_ptr<TableJoin> table_join_) const;
@@ -913,5 +943,55 @@ private:
     bool recordsRowRefsForStats() const;
 
     void doDebugAsserts() const;
+
+    void decideBuildKind(const JoinBuildContext & context);
+    void throwIfBuildFailed() const;
+    void markBuildFailed() noexcept;
+    void checkBuildCancelled() const;
+    bool isWaiting() const;
+    /// Returns true if any map entry or holder references the stored block.
+    bool insertRecord(WaitingBlockRecord & record, size_t stream);
+    void dropStoredBlock(WaitingBlockRecord & record, size_t stream);
+    void releaseRecord(WaitingBlockList & list, WaitingBlockList::iterator it);
+    JoinWaitEnd afterBlockWaits(size_t stream);
+    void maybeRefreshEstimate();
+    void mergeEverySketch();
+    /// Ends the wait of a join that drops blocks once its keys stop arriving. It checks only when enough `rows` wait, and
+    /// measures its windows in `sketched_rows`, the rows whose keys the merged sketches hold.
+    void liveTest(size_t rows, size_t sketched_rows);
+    /// Whether anything reads the key estimate while the build waits: limits, a wrapper, a key estimate from the first block
+    /// or the live test.
+    bool sketchHasReader() const;
+    /// The verdict this run stores in the statistics cache.
+    bool repeatsDominate() const;
+    void startSketch(size_t stream);
+    JoinWaitEnd checkWaitBounds() const;
+    bool buildWaitingBlocks(JoinWaitEnd reason);
+    bool replayOneStream();
+    bool runPartitionedRound(JoinWaitEnd reason);
+    bool checkSizeLimitsAfterBuild(size_t bytes);
+    size_t estimatedKeysOfClause(size_t clause_idx, const char ** source = nullptr, double key_scale = 1.0) const;
+    size_t estimatedKeys() const;
+    /// Projected table and arena growth for waiting rows; `include_built` counts already-built tables from scratch.
+    size_t projectedTableBytes(bool every_row_new, bool include_built = false, double key_scale = 1.0, bool use_final_routes = false) const;
+    size_t waitByteBound() const;
+    size_t roundCopyCap() const;
+    size_t scatterCopyBytes(size_t rows, size_t string_key_bytes) const;
+    void discardWaitingBlock(WaitingBlockList::iterator it, size_t stream);
+    void logBuild(
+        size_t clause_idx, JoinWaitEnd reason, const JoinPartitionPlan * plan, size_t estimate, const char * estimate_source) const;
+
+    std::once_flag build_kind_once;
+    bool join_checks_limits = true;
+    bool wait_limits_from_wrapper = false;
+    bool sketch_from_first_block = false;
+    /// Budget recorded by `evaluateBuildFit` when building in rounds; 0 = none.
+    size_t grouped_budget = 0;
+    /// Per-table key reserve hint, capped at the spill budget.
+    size_t reserve_hint = 0;
+    /// Initial buffer bytes per table from the constructor, so projections count only growth.
+    VectorWithMemoryTracking<size_t> initial_table_bytes;
+    std::atomic<size_t> one_stream_inserts = 0;
+    std::atomic<const std::atomic<bool> *> build_cancellation_flag = nullptr;
 };
 }

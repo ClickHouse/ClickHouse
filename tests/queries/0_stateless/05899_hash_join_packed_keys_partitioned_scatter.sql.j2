@@ -1,0 +1,97 @@
+-- Tags: long
+-- The hash join packs several fixed-size key columns into one key. Joins on such keys must return the same rows with
+-- the parallel layout as with the serial one. With `max_threads = 64` the parallel layout has at least 64 partitions,
+-- so several threads allocate the pieces of the partitions before the rows are scattered to them.
+
+SET join_algorithm = 'hash', join_use_nulls = 0, join_any_take_last_row = 0, enable_join_fixed_hash_table_conversion = 0;
+SET max_threads = 64, max_threads_min_free_memory_per_thread = 0, max_block_size = 65536;
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0, parallel_hash_join_threshold = 0;
+SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0, max_rows_in_join = 0, max_bytes_in_join = 0;
+SET collect_hash_table_stats_during_joins = 0, query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0;
+SET query_plan_convert_join_to_in = 0;
+
+-- Each set of key columns that a join compares identifies the key id `k`, but no single column does.
+{% set key_columns = 'toUInt32(0xF0000000 + k % 1024) AS a32, toUInt32(0x0F000000 + intDiv(k, 1024)) AS b32, '
+    ~ '0xF000000000000000 + k % 1024 AS a64, 0x0F00000000000000 + intDiv(k, 1024) AS b64, '
+    ~ '0xF000000000000000 + k % 64 AS c1, 0x0F00000000000000 + intDiv(k, 64) % 64 AS c2, '
+    ~ '0x00F0000000000000 + intDiv(k, 4096) % 64 AS c3, 0x000F000000000000 + intDiv(k, 262144) AS c4, '
+    ~ 'toFixedString(substring(hex(toUInt16(k % 4096)), 2, 3), 3) AS fs, toUInt32(intDiv(k, 4096)) AS d32, '
+    ~ 'if(k % 7 = 0, NULL, a32) AS na' -%}
+
+-- Each key of `r` is on two rows that differ only in `t`. `l` has each key once: every third key of `r`, then keys that
+-- `r` does not have. An `ASOF` join matches the second row of a key when `n % 3 = 0`, the first when `n % 3 = 1`, and
+-- neither otherwise.
+CREATE VIEW r AS
+SELECT {{ key_columns }}, k * 7 + 3 AS v, t
+FROM (SELECT number % 262144 AS k, number + 100 AS t FROM numbers(524288));
+
+CREATE VIEW l AS
+SELECT n, {{ key_columns }}, multiIf(n % 3 = 0, k + 262249, n % 3 = 1, k + 110, k + 50) AS t
+FROM (SELECT number AS n, number * 3 AS k FROM numbers(131072));
+
+CREATE TABLE results (name String, ord UInt32, rows UInt64, checksum UInt64) ENGINE = Memory;
+
+-- `RK` stands for the right key columns. `INNER ANY`, `LEFT ANY` and `LEFT SEMI` joins may return either right row of a
+-- key, so their checksums leave out `r.t`.
+{% set kinds = [
+    ('inner all', 'INNER ALL JOIN', 'l.n, RK, r.v, r.t'),
+    ('left all', 'LEFT ALL JOIN', 'l.n, RK, r.v, r.t'),
+    ('right all', 'RIGHT ALL JOIN', 'l.n, RK, r.v, r.t'),
+    ('full all', 'FULL ALL JOIN', 'l.n, RK, r.v, r.t'),
+    ('inner any', 'INNER ANY JOIN', 'l.n, RK, r.v'),
+    ('left any', 'LEFT ANY JOIN', 'l.n, RK, r.v'),
+    ('right any', 'RIGHT ANY JOIN', 'l.n, RK, r.v, r.t'),
+    ('left semi', 'LEFT SEMI JOIN', 'l.n, RK, r.v'),
+    ('right semi', 'RIGHT SEMI JOIN', 'l.n, RK, r.v, r.t'),
+    ('left anti', 'LEFT ANTI JOIN', 'l.n'),
+    ('right anti', 'RIGHT ANTI JOIN', 'RK, r.v, r.t'),
+] -%}
+{% set asof_kinds = [
+    ('asof inner', 'ASOF INNER JOIN', 'l.n, RK, r.v, r.t'),
+    ('asof left', 'ASOF LEFT JOIN', 'l.n, RK, r.v, r.t'),
+] -%}
+{% set keys = [
+    ('2 x UInt32', 'l.a32 = r.a32 AND l.b32 = r.b32', 'r.a32, r.b32', kinds),
+    ('2 x UInt64', 'l.a64 = r.a64 AND l.b64 = r.b64', 'r.a64, r.b64', kinds),
+    ('4 x UInt64', 'l.c1 = r.c1 AND l.c2 = r.c2 AND l.c3 = r.c3 AND l.c4 = r.c4', 'r.c1, r.c2, r.c3, r.c4', kinds),
+    ('FixedString(3) and UInt32', 'l.fs = r.fs AND l.d32 = r.d32', 'r.fs, r.d32', kinds),
+    ('Nullable(UInt32) and UInt32', 'l.na = r.na AND l.b32 = r.b32', 'coalesce(r.na, 0xFFFFFFFF), r.b32', kinds[:4] + kinds[9:]),
+    ('2 x UInt64', 'l.a64 = r.a64 AND l.b64 = r.b64 AND l.t >= r.t', 'r.a64, r.b64', asof_kinds),
+] -%}
+{% set ns = namespace(ord = 0) -%}
+{% for key_name, on, rk, key_kinds in keys -%}
+{% for kind_name, join, columns in key_kinds -%}
+{% set ns.ord = ns.ord + 1 -%}
+{% for layout in ['serial', 'parallel'] -%}
+INSERT INTO results SELECT '{{ key_name }}, {{ kind_name }}', {{ ns.ord }}, count(), sum(cityHash64({{ columns | replace('RK', rk) }}))
+FROM l {{ join }} r ON {{ on }}
+SETTINGS hash_join_layout = '{{ layout }}', log_comment = '{{ layout }}: {{ key_name }}, {{ kind_name }}';
+{% endfor -%}
+{% endfor -%}
+{% endfor %}
+SYSTEM FLUSH LOGS query_log;
+
+-- Each case must return rows, the same with both layouts. Only the parallel layout splits the hash table into
+-- partitions, at least 32 of them: the fewest at which several threads allocate the pieces.
+SELECT res.name, res.same_rows, res.returned_rows, logs.parallel_partitions >= 32, logs.serial_partitions = 0
+FROM
+(
+    SELECT name, min(ord) AS case_ord, count() = 2 AND uniqExact(rows, checksum) = 1 AS same_rows, min(rows) > 0 AS returned_rows
+    FROM results
+    GROUP BY name
+) AS res
+INNER JOIN
+(
+    SELECT substring(log_comment, position(log_comment, ': ') + 2) AS name,
+        maxIf(ProfileEvents['HashJoinBuildPartitions'], startsWith(log_comment, 'parallel: ')) AS parallel_partitions,
+        maxIf(ProfileEvents['HashJoinBuildPartitions'], startsWith(log_comment, 'serial: ')) AS serial_partitions
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND event_date >= yesterday()
+        AND (startsWith(log_comment, 'serial: ') OR startsWith(log_comment, 'parallel: '))
+    GROUP BY name
+) AS logs ON res.name = logs.name
+ORDER BY res.case_ord;
+
+DROP TABLE results;
+DROP VIEW l;
+DROP VIEW r;

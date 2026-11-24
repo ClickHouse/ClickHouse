@@ -6,13 +6,14 @@
 -- and packed `String` keys, with `NULL` keys, with the used flags of `INNER ANY`, and past the end of the cells of a
 -- part. The 100 present keys below are in part 42 with their home cell in the last 32 of its 65536 cells (their
 -- `intHashCRC32` has the high byte 42 and the low 16 bits 65504 or more), and so are the 100 absent keys.
--- Each join runs once, with `on`, and its result must match the one computed without a join.
+-- Each join runs once, with `on`, and its result must match the one computed without a join. With one build stream,
+-- the parallel layout splits the table into 256 parts by the same high byte, whatever the size of the caches.
 
 SET enable_join_fixed_hash_table_conversion = 0;
 SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
 SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;
 SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
-SET hash_join_layout = 'parallel', enable_robin_hood_hash_for_joins = 1, enable_amac_in_hash_join = 'on';
+SET hash_join_layout = 'parallel', enable_robin_hood_hash_for_joins = 1, enable_amac_in_hash_join = 'on', max_threads = 1;
 
 {% set present_keys = """[
     1000000431722, 1000001015298, 1000001540461, 1000002086410, 1000002615653, 1000003064077, 1000003587682, 1000004123238,

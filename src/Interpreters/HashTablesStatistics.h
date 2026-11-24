@@ -114,13 +114,20 @@ struct HashJoinEntry
 
     [[nodiscard]] bool shouldBeUpdated(const HashJoinEntry & new_entry) const
     {
-        return new_entry.ht_size < ht_size / MAX_OVERESTIMATION_FACTOR || ht_size < new_entry.ht_size;
+        return new_entry.ht_size < ht_size / MAX_OVERESTIMATION_FACTOR || ht_size < new_entry.ht_size
+            || new_entry.repeats_dominate != repeats_dominate;
     }
 
-    [[nodiscard]] std::string dump() const { return fmt::format("ht_size={}", ht_size); }
+    [[nodiscard]] std::string dump() const
+    {
+        return fmt::format("ht_size={}, repeats_dominate={}", ht_size, repeats_dominate);
+    }
 
-    size_t ht_size; // the size of the shared hash table
-    size_t source_rows; // the number of rows in the source table
+    size_t ht_size = 0; // the size of the shared hash table
+    size_t source_rows = 0; // the number of rows in the source table
+    /// Whether the last run that could drop blocks read enough rows, and many times more rows than any of its tables has keys
+    /// (see `HashJoin::repeatsDominate`). The next such run then ends its wait at the first block.
+    bool repeats_dominate = false;
 };
 
 struct HashJoinMatchEntry

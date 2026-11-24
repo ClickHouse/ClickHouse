@@ -9,12 +9,10 @@
 #include <Processors/Port.h>
 #include <Processors/ISpillable.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
-#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 
 namespace ProfileEvents
 {
-    extern const Event JoinBuildPostProcessingMicroseconds;
     extern const Event JoinBuildTableRowCount;
     extern const Event JoinProbeTableRowCount;
     extern const Event JoinResultRowCount;
@@ -343,7 +341,7 @@ FillingRightJoinSideTransform::FillingRightJoinSideTransform(
     : IProcessor({input_header}, {Block()})
     , join(std::move(join_))
     , finish_counter(std::move(finish_counter_))
-    , build_context(build_context_)
+    , build_context(build_context_.withCancellationFlag(getCancellationFlag()))
 {
 }
 
@@ -476,7 +474,6 @@ void FillingRightJoinSideTransform::work()
 {
     if (post_build_phase)
     {
-        ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::JoinBuildPostProcessingMicroseconds);
         join->runPostBuildPhase();
         return;
     }

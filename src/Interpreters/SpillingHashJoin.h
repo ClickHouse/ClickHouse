@@ -78,7 +78,7 @@ public:
     StepAnalysisReport getAnalysisReport() const override;
 
     ISpillable * getSpillable() override { return &spillable; }
-    /// While collecting: the whole right side, spilled by switching to the external join.
+    /// While collecting, and until the in-memory build ends: the right side so far, spilled by switching to the external join.
     /// After the switch to GraceHashJoin: the grace join and the blocks of unconverted build streams.
     /// Nothing after the switch to MergeJoin, or once the build ended in memory.
     ProcessorMemoryStats getMemoryStats() const;
@@ -113,14 +113,7 @@ public:
     void onBuildPhaseFinish() override;
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
 
-    /// Forwarded to the join actually chosen in `onBuildPhaseFinish`, so that an in-memory
-    /// `HashJoin` still gets its post-build optimizations (right-table reranging, conversion to a
-    /// fixed hash map, publishing the shared runtime filter).
-    /// After a spill to `MergeJoin`, forwarding runs its post-build phase, which merges the right
-    /// blocks. After a spill to `GraceHashJoin`, which does not override these methods,
-    /// `GraceHashJoin` itself runs the post-build phase only when the right table ended up in a
-    /// single bucket. Multi-bucket spills skip it, because a hash table holding one bucket cannot
-    /// produce a runtime filter valid for the whole right table.
+    /// Forwarded to `chosen_join`.
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
 
@@ -134,7 +127,7 @@ private:
         COLLECTING, // Right-side blocks are being collected in HashJoin, no spilling yet.
         GRACE_HASH_JOIN, // Spilled to disk and switched to GraceHashJoin, but the blocks of some build streams may still be unconverted.
         MERGE_JOIN, // Spilled to disk and switched to MergeJoin (pinned to the left order), but the blocks of some build streams may still be unconverted.
-        IN_MEMORY_JOIN, // All blocks fit in memory, using HashJoin directly without switching.
+        IN_MEMORY_JOIN, // All blocks fit in memory, using HashJoin directly. `spill` can still switch it until the build runs.
         FAILED // A switch requested by `spill` threw after freeing the maps, so no join can take more blocks.
     };
 
@@ -142,8 +135,13 @@ private:
     /// otherwise) and starts converting the HashJoin build streams into it. `spill_immediately` is for the
     /// memory-pressure path: a new GraceHashJoin then repartitions as it takes the data over,
     /// instead of holding all of it in bucket 0 until the next spill request (MergeJoin always
-    /// puts the drained blocks on disk right away).
-    void switchToExternalJoin(JoinBuildContext context, bool spill_immediately = false);
+    /// puts the drained blocks on disk right away). A new `GraceHashJoin` starts with at least
+    /// `num_buckets_hint` buckets, or `max_num_buckets` if that is smaller. Without `spill_immediately`,
+    /// `conversion_workers` threads convert the build streams.
+    void switchToExternalJoin(
+        JoinBuildContext context, bool spill_immediately = false, size_t num_buckets_hint = 0, size_t conversion_workers = 1);
+    bool overBudgetBeforeBlock() const;
+    bool isLastTurnBeforeBuild() const;
     /// Every insert into the external join funnels through here: MergeJoin inserts are
     /// serialized by `merge_join_insert_mutex` (single-threaded build), GraceHashJoin inserts
     /// stay concurrent.

@@ -803,7 +803,7 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
         const auto use_layout = [&]<MatchLayout layout>()
         {
             constexpr bool prefetch_used_flags = Handling::used_flag_action != UsedFlagAction::None;
-            functions.add_matches = tables.front()->bucketsAreRobinHood()
+            functions.add_matches = tables.front()->partitionsAreRobinHood()
                 ? selectFindKeysAndAddMatches<Handling, layout, AmacLookup<true, prefetch_used_flags>>(key_type, fast_path)
                 : selectFindKeysAndAddMatches<Handling, layout, AmacLookup<false, prefetch_used_flags>>(key_type, fast_path);
         };
