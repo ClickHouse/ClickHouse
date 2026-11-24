@@ -1,10 +1,8 @@
 #pragma once
 
 #include <type_traits>
-#include <vector>
 #include <base/defines.h>
 #include <Common/HashTable/HashTable.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 /** Two-level hash table.
@@ -16,12 +14,6 @@
   * - if you need to merge two hash tables together, then you can easily parallelize it by buckets;
   * - delay during resizes is amortized, since the small hash tables will be resized separately;
   * - in theory, resizes are cache-local in a larger range of sizes.
-  *
-  * With `BITS_FOR_BUCKET = 0` there is a single bucket: routing folds to a constant.
-  * Lookups and inserts compile down to what the single-level table does.
-  *
-  * Buckets share no state.
-  * Threads may fill different buckets at the same time when every bucket is written under its own lock.
   */
 
 /// The buckets grow by 4 times while they are small, and switch to the Robin Hood mode when they become large,
@@ -99,38 +91,6 @@ public:
     using ConstLookupResult = typename Impl::ConstLookupResult;
 
     Impl impls[NUM_BUCKETS];
-
-    /// Whether the buckets may switch to the Robin Hood mode when they become large. Call it before inserting.
-    void setRobinHoodAllowed(bool allowed) requires GrowerWithRobinHood<Grower>
-    {
-        for (auto & impl : impls)
-            impl.grower.setRobinHoodAllowed(allowed);
-    }
-
-    /// `bucket_cells_prefix[b]` is the number of cells in the buckets before `b`. See `computeBucketPrefix`.
-    std::vector<size_t> bucket_cells_prefix;
-
-    /// The cells of one bucket, for a lookup that walks the cells itself (`Interpreters/HashJoin/AmacLookup.h`).
-    /// 32 bytes and aligned to 32, so that an entry is in one cache line.
-    struct alignas(32) BucketCells
-    {
-        const Cell * cells;
-        const Cell * cells_end;
-        size_t mask;   /// the home cell of a key is the cell `hash & mask`
-        size_t prefix; /// `bucket_cells_prefix` of the bucket
-    };
-
-    enum class RobinHoodBuckets : uint8_t
-    {
-        None,
-        All,
-        Mixed,
-    };
-
-    /// Set by `computeBucketPrefix`. Valid until the next insert, which may move the cells of a bucket.
-    DB::VectorWithMemoryTracking<BucketCells> bucket_cells;
-    RobinHoodBuckets robin_hood_buckets = RobinHoodBuckets::None;
-
 
     TwoLevelHashTable() = default;
 
@@ -260,23 +220,6 @@ public:
 
     [[nodiscard]] const_iterator end() const         { return { this, MAX_BUCKET, impls[MAX_BUCKET].end() }; }
     iterator end()                     { return { this, MAX_BUCKET, impls[MAX_BUCKET].end() }; }
-
-    [[nodiscard]] const_iterator iteratorAt(size_t bucket) const
-    {
-        if (bucket >= NUM_BUCKETS)
-            return end();
-        auto impl_it = beginOfNextNonEmptyBucket(bucket);
-        return { this, bucket, impl_it };
-    }
-
-    iterator iteratorAt(size_t bucket)
-    {
-        if (bucket >= NUM_BUCKETS)
-            return end();
-        auto impl_it = beginOfNextNonEmptyBucket(bucket);
-        return { this, bucket, impl_it };
-    }
-
 
     /// Insert a value. In the case of any more complex values, it is better to use the `emplace` function.
     std::pair<LookupResult, bool> ALWAYS_INLINE insert(const value_type & x)
@@ -461,43 +404,16 @@ public:
         return res;
     }
 
-    /// Fills `bucket_cells_prefix`, the prefix sums that `offsetInternal` uses to number cells across all buckets,
-    /// and `bucket_cells` and `robin_hood_buckets`.
-    /// Call it after the last insert and before reading offsets, never while another thread reads them.
-    void computeBucketPrefix()
-    {
-        bucket_cells_prefix.assign(NUM_BUCKETS, 0);
-        bucket_cells.resize(NUM_BUCKETS);
-        size_t run = 0;
-        size_t num_robin_hood_buckets = 0;
-        for (UInt32 i = 0; i < NUM_BUCKETS; ++i)
-        {
-            const size_t cells = impls[i].getBufferSizeInCells();
-            bucket_cells_prefix[i] = run;
-            bucket_cells[i] = {.cells = impls[i].buf, .cells_end = impls[i].buf + cells, .mask = cells - 1, .prefix = run};
-            num_robin_hood_buckets += impls[i].isRobinHood();
-            run += cells;
-        }
-        if (num_robin_hood_buckets == 0)
-            robin_hood_buckets = RobinHoodBuckets::None;
-        else if (num_robin_hood_buckets == NUM_BUCKETS)
-            robin_hood_buckets = RobinHoodBuckets::All;
-        else
-            robin_hood_buckets = RobinHoodBuckets::Mixed;
-    }
-
     /// Number of the cell over all buckets. The zero cell gets 0. Any other cell gets its position in the
     /// concatenated bucket buffers plus one. So the number fits an array of `getBufferSizeInCells() + 1`.
     size_t offsetInternal(ConstLookupResult ptr) const
     {
-        if constexpr (NUM_BUCKETS == 1)
-            return impls[0].offsetInternal(ptr);
-
         const size_t buck = getBucketFromHash(ptr->getHash(*this));
         if (ptr->isZero(impls[buck]))
             return 0;
-
-        chassert(!bucket_cells_prefix.empty(), "computeBucketPrefix must run before an offset is read");
-        return bucket_cells_prefix[buck] + (ptr - impls[buck].buf) + 1;
+        size_t res = 0;
+        for (UInt32 i = 0; i < buck; ++i)
+            res += impls[i].getBufferSizeInCells();
+        return res + (ptr - impls[buck].buf) + 1;
     }
 };
