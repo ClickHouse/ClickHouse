@@ -14,12 +14,14 @@
 #include <IO/WriteBuffer.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 namespace DB
 {
@@ -321,6 +323,32 @@ NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 maxOfGroups(UInt64 lhs, UInt64 rhs, UInt64 
     return max_even | max_odd << width;
 }
 
+template <size_t bucket_count>
+class LiveRegisters
+{
+public:
+    [[nodiscard]] UInt8 ALWAYS_INLINE get(size_t bucket) const
+    {
+        return std::atomic_ref<UInt8>(ranks[bucket]).load(std::memory_order_relaxed);
+    }
+
+    void ALWAYS_INLINE set(size_t bucket, UInt8 rank)
+    {
+        std::atomic_ref<UInt8>(ranks[bucket]).store(rank, std::memory_order_relaxed);
+    }
+
+    std::atomic<bool> changed = false;
+
+private:
+    /// Mutable because `std::atomic_ref` takes a non-const reference, also for a load.
+    mutable UInt8 ranks[bucket_count] = {};
+};
+
+struct NoIncrementalState
+{
+    explicit constexpr NoIncrementalState(size_t) {}
+};
+
 }
 
 
@@ -331,6 +359,13 @@ enum class HyperLogLogMode : uint8_t
     LinearCounting, /// LinearCounting error correction.
     BiasCorrected,  /// HyperLogLog++ error correction.
     FullFeatured    /// LinearCounting or HyperLogLog++ error correction (depending).
+};
+
+/// Sets how HyperLogLog keeps its registers.
+enum class HyperLogLogStorage : uint8_t
+{
+    Packed, /// `rank_width`-bit packed registers with incremental denominator and zero count.
+    Live,   /// One-byte atomic registers for one writer and concurrent `size` / `mergeLive` readers (32-bit hashes only).
 };
 
 /// Estimation of number of unique values using HyperLogLog algorithm.
@@ -350,10 +385,13 @@ template <
     typename DenominatorType = double,
     typename BiasEstimator = TrivialBiasEstimator,
     HyperLogLogMode mode = HyperLogLogMode::FullFeatured,
-    DenominatorMode denominator_mode = DenominatorMode::StableIfBig>
+    DenominatorMode denominator_mode = DenominatorMode::StableIfBig,
+    HyperLogLogStorage storage = HyperLogLogStorage::Packed>
 class HyperLogLogCounter : private Hash
 {
 private:
+    static constexpr bool live = storage == HyperLogLogStorage::Live;
+
     /// Number of buckets.
     static constexpr size_t bucket_count = 1ULL << precision;
 
@@ -362,8 +400,11 @@ private:
     static constexpr size_t register_values = 1ULL << rank_width;
     static constexpr UInt64 register_mask = register_values - 1;
 
-    using Value = UInt64;
-    using RankStore = DB::CompactArray<HashValueType, rank_width, bucket_count>;
+    using Value = std::conditional_t<live, Key, UInt64>;
+    using RankStore = std::conditional_t<
+        live,
+        details::LiveRegisters<bucket_count>,
+        DB::CompactArray<HashValueType, rank_width, bucket_count>>;
 
 public:
     using value_type = Value;
@@ -379,10 +420,13 @@ public:
         UInt8 rank = calculateRank(tail);
 
         /// Update maximum rank for current bucket.
-        update(bucket, rank);
+        if constexpr (live)
+            updateLive(bucket, rank);
+        else
+            update(bucket, rank);
     }
 
-    void ALWAYS_INLINE prefetch(Value value) const
+    void ALWAYS_INLINE prefetch(Value value) const requires (!live)
     {
         const auto bucket = extractBitSequence(getHash(value), 0, precision);
         __builtin_prefetch(rank_store.getSerializableState().data() + static_cast<size_t>(bucket) * rank_width / 8);
@@ -402,9 +446,17 @@ public:
         /// Harmonic mean for all buckets of 2^rank values is: bucket_count / ∑ 2^-rank_i,
         /// where ∑ 2^-rank_i - is denominator.
 
-        double raw_estimate = alpha_m * bucket_count * bucket_count / denominator.get();
-
-        double final_estimate = fixRawEstimate(raw_estimate);
+        double final_estimate = 0;
+        if constexpr (live)
+        {
+            const auto [live_denominator, live_zeros] = sumLiveRegisters();
+            final_estimate = fixRawEstimate(alpha_m * bucket_count * bucket_count / live_denominator, live_zeros);
+        }
+        else
+        {
+            double raw_estimate = alpha_m * bucket_count * bucket_count / denominator.get();
+            final_estimate = fixRawEstimate(raw_estimate, zeros);
+        }
 
         if (final_estimate < 0)
             throw DB::Exception(DB::ErrorCodes::INCORRECT_DATA, "Corrupted HyperLogLog state: the estimate {} is negative", final_estimate);
@@ -414,7 +466,7 @@ public:
         return static_cast<UInt64>(final_estimate + 0.5); /// NOLINT
     }
 
-    void merge(const HyperLogLogCounter & rhs)
+    void merge(const HyperLogLogCounter & rhs) requires (!live)
     {
         if constexpr (details::isBigRankStore(precision) && denominator_mode == DenominatorMode::StableIfBig)
             mergeGroups(rhs);
@@ -426,7 +478,31 @@ public:
         }
     }
 
-    void read(DB::ReadBuffer & in)
+    /// Another thread may insert into `rhs` during the call; `*this` must have no other writer.
+    void mergeLive(const HyperLogLogCounter & rhs) requires live
+    {
+        bool raised = false;
+        for (size_t bucket = 0; bucket < bucket_count; ++bucket)
+        {
+            const UInt8 rank = rhs.rank_store.get(bucket);
+            if (rank > rank_store.get(bucket))
+            {
+                rank_store.set(bucket, rank);
+                raised = true;
+            }
+        }
+        if (raised)
+            rank_store.changed.store(true, std::memory_order_release);
+    }
+
+    /// Returns whether a register rose since the previous call. The acquire makes the risen registers visible to a
+    /// following `mergeLive` that reads this counter.
+    bool consumeChange() requires live
+    {
+        return rank_store.changed.exchange(false, std::memory_order_acquire);
+    }
+
+    void read(DB::ReadBuffer & in) requires (!live)
     {
         auto rank_state = rank_store.getSerializableState();
         in.readStrict(reinterpret_cast<char *>(rank_state.data()), rank_state.size());
@@ -464,12 +540,12 @@ public:
         }
     }
 
-    static void skip(DB::ReadBuffer & in)
+    static void skip(DB::ReadBuffer & in) requires (!live)
     {
         in.ignore(RankStore::serializedSize() + sizeof(DenominatorCalculatorType) + sizeof(ZerosCounterType));
     }
 
-    void write(DB::WriteBuffer & out) const
+    void write(DB::WriteBuffer & out) const requires (!live)
     {
         auto rank_state = rank_store.getSerializableState();
         out.write(reinterpret_cast<const char *>(rank_state.data()), rank_state.size());
@@ -499,7 +575,7 @@ public:
     }
 
     /// Read and write in text mode is suboptimal (but compatible with OLAPServer and Metrage).
-    void readText(DB::ReadBuffer & in)
+    void readText(DB::ReadBuffer & in) requires (!live)
     {
         rank_store.readText(in);
 
@@ -514,7 +590,7 @@ public:
         }
     }
 
-    static void skipText(DB::ReadBuffer & in)
+    static void skipText(DB::ReadBuffer & in) requires (!live)
     {
         UInt8 dummy = 0;
         for (size_t i = 0; i < RankStore::size(); ++i)
@@ -525,7 +601,7 @@ public:
         }
     }
 
-    void writeText(DB::WriteBuffer & out) const
+    void writeText(DB::WriteBuffer & out) const requires (!live)
     {
         rank_store.writeText(out);
     }
@@ -580,6 +656,30 @@ private:
             denominator.update(cur_rank, rank);
             rank_store.set(bucket, rank);
         }
+    }
+
+    /// The registers have one writer, so the load and the store cannot lose a rise.
+    void ALWAYS_INLINE updateLive(HashValueType bucket, UInt8 rank)
+    {
+        if (rank > rank_store.get(bucket))
+        {
+            rank_store.set(bucket, rank);
+            rank_store.changed.store(true, std::memory_order_release);
+        }
+    }
+
+    /// For 32-bit hashes `precision + max_rank == 33`, so `sum <= 2^33` is exact in `double`.
+    [[nodiscard]] std::pair<double, size_t> sumLiveRegisters() const
+    {
+        UInt64 sum = 0;
+        size_t zero_count = 0;
+        for (size_t bucket = 0; bucket < bucket_count; ++bucket)
+        {
+            const UInt8 rank = rank_store.get(bucket);
+            sum += 1ULL << (max_rank - rank);
+            zero_count += rank == 0;
+        }
+        return {static_cast<double>(sum) * (1.0 / static_cast<double>(1ULL << max_rank)), zero_count};
     }
 
     /// 8 registers take exactly `rank_width` bytes, a block of 8 such groups holds 64 registers.
@@ -702,12 +802,12 @@ private:
         }
     }
 
-    [[nodiscard]] double fixRawEstimate(double raw_estimate) const
+    [[nodiscard]] double fixRawEstimate(double raw_estimate, size_t zero_count) const
     {
         if ((mode == HyperLogLogMode::Raw) || ((mode == HyperLogLogMode::BiasCorrected) && BiasEstimator::isTrivial()))
             return raw_estimate;
         if (mode == HyperLogLogMode::LinearCounting)
-            return applyLinearCorrection(raw_estimate);
+            return applyLinearCorrection(raw_estimate, zero_count);
         if ((mode == HyperLogLogMode::BiasCorrected) && !BiasEstimator::isTrivial())
             return applyBiasCorrection(raw_estimate);
         if (mode == HyperLogLogMode::FullFeatured)
@@ -719,14 +819,14 @@ private:
             if (raw_estimate > (pow2_32 / 30.0))
                 fixed_estimate = raw_estimate;
             else
-                fixed_estimate = applyCorrection(raw_estimate);
+                fixed_estimate = applyCorrection(raw_estimate, zero_count);
 
             return fixed_estimate;
         }
         throw Poco::Exception("Internal error", DB::ErrorCodes::LOGICAL_ERROR);
     }
 
-    [[nodiscard]] double applyCorrection(double raw_estimate) const
+    [[nodiscard]] double applyCorrection(double raw_estimate, size_t zero_count) const
     {
         double fixed_estimate = 0;
 
@@ -735,7 +835,7 @@ private:
             if (raw_estimate <= (2.5 * bucket_count))
             {
                 /// Correction in case of small estimate.
-                fixed_estimate = applyLinearCorrection(raw_estimate);
+                fixed_estimate = applyLinearCorrection(raw_estimate, zero_count);
             }
             else
                 fixed_estimate = raw_estimate;
@@ -743,7 +843,7 @@ private:
         else
         {
             fixed_estimate = applyBiasCorrection(raw_estimate);
-            double linear_estimate = applyLinearCorrection(fixed_estimate);
+            double linear_estimate = applyLinearCorrection(fixed_estimate, zero_count);
 
             if (linear_estimate < BiasEstimator::getThreshold())
                 fixed_estimate = linear_estimate;
@@ -770,12 +870,12 @@ private:
     /// Calculation of unique values using LinearCounting algorithm.
     /// Source: "A Linear-time Probabilistic Counting Algorithm for Database Applications"
     /// (Whang et al., ACM Trans. Database Syst., pp. 208-229, 1990).
-    [[nodiscard]] double applyLinearCorrection(double raw_estimate) const
+    [[nodiscard]] double applyLinearCorrection(double raw_estimate, size_t zero_count) const
     {
         double fixed_estimate = 0;
 
-        if (zeros != 0)
-            fixed_estimate = bucket_count * (getLogLUT().getLog(bucket_count) - getLogLUT().getLog(zeros));
+        if (zero_count != 0)
+            fixed_estimate = bucket_count * (getLogLUT().getLog(bucket_count) - getLogLUT().getLog(zero_count));
         else
             fixed_estimate = raw_estimate;
 
@@ -788,12 +888,15 @@ private:
     RankStore rank_store;
 
     /// Expression's denominator for HyperLogLog algorithm.
-    using DenominatorCalculatorType = details::Denominator<precision, max_rank, HashValueType, DenominatorType, denominator_mode>;
+    using DenominatorCalculatorType = std::conditional_t<
+        live,
+        details::NoIncrementalState,
+        details::Denominator<precision, max_rank, HashValueType, DenominatorType, denominator_mode>>;
     DenominatorCalculatorType denominator{bucket_count};
 
     /// Number of zeros in rank storage.
-    using ZerosCounterType = typename details::MinCounterType<bucket_count>::Type;
-    ZerosCounterType zeros = bucket_count;
+    using ZerosCounterType = std::conditional_t<live, details::NoIncrementalState, typename details::MinCounterType<bucket_count>::Type>;
+    ZerosCounterType zeros{bucket_count};
 
     /// Built on first use rather than by a static initializer per instantiation.
     static const details::LogLUT<precision> & getLogLUT()
@@ -804,6 +907,7 @@ private:
 
     /// Checks.
     static_assert(precision < (sizeof(HashValueType) * 8), "Invalid parameter value");
+    static_assert(!live || std::is_same_v<HashValueType, UInt32>, "The live mode sums its registers in 64 bits");
 };
 
 
@@ -819,3 +923,15 @@ using HLL12 = HyperLogLogCounter<
     HyperLogLogMode::FullFeatured,
     DenominatorMode::Compact
 >;
+
+/// Distinct-count sketch over 32-bit hashes for one writer and concurrent readers.
+using LiveHyperLogLogCounter = HyperLogLogCounter<
+    12,
+    UInt32,
+    FMix32Hash,
+    UInt32,
+    double,
+    TrivialBiasEstimator,
+    HyperLogLogMode::FullFeatured,
+    DenominatorMode::StableIfBig,
+    HyperLogLogStorage::Live>;
