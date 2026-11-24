@@ -7,6 +7,10 @@ ACCESS_DENIED
 OK
 [1,3]
 [2]
+-- the replicated queries have the ID of the partition, and the refused ones are not replicated
+1	0
+-- ATTACH PARTITION FROM a table with another partition key: the value is a partition of the source table
+['a']
 -- an ALTER of the structure
 OK
 p

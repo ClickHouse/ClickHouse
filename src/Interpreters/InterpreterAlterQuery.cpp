@@ -801,6 +801,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
         checkAddedConstraintPermissions(alter, table_id.database_name, getContext());
+        /// The other replicas would evaluate a partition value without the user, so it is replicated as the ID of the partition.
+        replacePartitionValuesWithIDs(*query_ptr, table, getContext());
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         /// The access check above covers the statement, but not what its execution resolves and evaluates after the entries

@@ -4,6 +4,7 @@
 #include <QueryPipeline/BlockIO.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
+#include <Storages/IStorage_fwd.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 
 #include <functional>
@@ -23,6 +24,17 @@ using ClusterPtr = std::shared_ptr<Cluster>;
 
 /// Returns true if provided ALTER type can be executed ON CLUSTER
 bool isSupportedAlterTypeForOnClusterDDLQuery(int type);
+
+/// A partition value is evaluated where the partition command is executed. A host that does not execute a query with
+/// `ON CLUSTER` as the initiating user would evaluate it with full access, e.g. a scalar subquery reading a table the user
+/// cannot read, so only a value that needs no privilege to evaluate is allowed then. Throws for another one.
+void rejectPartitionValuesWithoutInitiatorUser(const IAST & ast);
+
+/// The other replicas of a `Replicated` database execute a query without the user, so they would evaluate a partition value
+/// that is not a literal with full access, e.g. a scalar subquery reading a table the user cannot read, and each of them
+/// might choose another partition. So such a value is evaluated before the query is replicated, as the user, and replaced
+/// with the ID of the partition in `table`. A table without partition IDs allows only a literal. Throws for another value.
+void replacePartitionValuesWithIDs(IAST & ast, const StoragePtr & table, const ContextPtr & context);
 
 struct DDLQueryOnClusterParams
 {
