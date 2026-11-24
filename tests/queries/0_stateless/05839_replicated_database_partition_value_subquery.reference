@@ -1,0 +1,17 @@
+-- without SELECT on the table of the subquery
+ACCESS_DENIED
+ACCESS_DENIED
+[1,2,3]
+[]
+-- with SELECT on the table of the subquery
+OK
+[1,3]
+[2]
+-- an ALTER of the structure
+OK
+p
+v
+c
+-- an ALTER that reads a table when it is executed, here in its TTL, is executed as the user on this replica
+ACCESS_DENIED
+0
