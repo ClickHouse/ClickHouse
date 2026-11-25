@@ -106,11 +106,11 @@ SELECT tags, value FROM prometheusQuery(ts, 'sum(histogram_count(two))', 100);
 SELECT tags, value FROM prometheusQuery(ts, 'sum(histogram_sum(two))', 100);
 SELECT tags, value FROM prometheusQuery(ts, 'histogram_sum(two) / histogram_count(two)', 100);
 
-SELECT '-- only an instant selector comes with the histograms of its series: over a table storing them any other argument is rejected';
+SELECT '-- only an instant selector and a range function over a range selector come with the histograms of their series: over a table storing them any other argument is rejected';
 SELECT value FROM prometheusQuery(ts, 'histogram_count(abs(m))', 115); -- { serverError NOT_IMPLEMENTED }
 SELECT value FROM prometheusQuery(ts, 'histogram_count(sum(m))', 115); -- { serverError NOT_IMPLEMENTED }
-SELECT value FROM prometheusQuery(ts, 'histogram_sum(last_over_time(m[1m]))', 115); -- { serverError NOT_IMPLEMENTED }
-SELECT value FROM prometheusQuery(ts, 'histogram_avg(rate(m[1m]))', 115); -- { serverError NOT_IMPLEMENTED }
+SELECT value FROM prometheusQuery(ts, 'histogram_sum(last_over_time(m[1m:10s]))', 115); -- { serverError NOT_IMPLEMENTED }
+SELECT value FROM prometheusQuery(ts, 'histogram_avg(sum(rate(m[1m])))', 115); -- { serverError NOT_IMPLEMENTED }
 SELECT value FROM prometheusQuery(ts, 'histogram_count(histogram_count(m))', 115); -- { serverError NOT_IMPLEMENTED }
 
 SELECT '-- a wrong number of arguments: the selector with a fixed `@` is repeated with its histograms before the arguments are checked';
@@ -119,6 +119,9 @@ SELECT value FROM prometheusQuery(ts, 'histogram_count(m @ 115, m)', 1000); -- {
 SELECT '-- a table storing no histograms: nothing';
 SELECT value FROM prometheusQuery(ts_v11, 'histogram_count(m)', 115);
 SELECT value FROM prometheusQuery(ts_v11, 'histogram_count(abs(m))', 115);
+
+SELECT '-- last_over_time over a range selector keeps the newest sample of either kind, the histogram at 110';
+SELECT value FROM prometheusQuery(ts, 'histogram_count(last_over_time(m[1m]))', 115);
 
 SELECT '-- range queries';
 SELECT tags, samples FROM prometheusQueryRange(ts, 'histogram_count(m)', 100, 130, 10);

@@ -16,6 +16,7 @@
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeSeriesHistogramGridWriter.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesHistogramRecords.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesHistogramSource.h>
 #include <Core/TimeSeries/PrometheusStaleMarker.h>
 #include <Core/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
@@ -30,35 +31,6 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
 }
-
-/// Histograms decoded from their records into payload columns, one row per histogram: `TimeSeriesDuplicateTimestampRule` compares
-/// samples in columns.
-class AggregateFunctionTimeseriesDecodedHistograms
-{
-public:
-    AggregateFunctionTimeseriesDecodedHistograms()
-        : columns(TimeSeriesHistogramPayloadColumnsMutableView::createPayloadColumns())
-        , mutable_view(columns)
-        , view(mutable_view)
-    {
-    }
-
-    /// Decodes `record` and returns the row of its histogram in `getView`.
-    size_t append(const TimeSeriesHistogramRecord & record)
-    {
-        const size_t row = view.size();
-        record.insertInto(mutable_view);
-        return row;
-    }
-
-    [[nodiscard]] const TimeSeriesHistogramPayloadColumnsView & getView() const { return view; }
-
-private:
-    const TimeSeriesHistogramPayloadColumnsMutableView::Columns columns;
-    const TimeSeriesHistogramPayloadColumnsMutableView mutable_view;
-    const TimeSeriesHistogramPayloadColumnsView view;
-};
-
 
 /// The histogram grid bucket of `timeSeriesLastToGrid` (see `AggregateFunctionTimeseriesBase::GridBucketHistograms`): the newest
 /// histogram sample of the grid bucket, the only one of it that can be the newest of a window, as its record. Of several samples

@@ -435,7 +435,7 @@ private:
         {
             const size_t begin = tuple_to.size();
             tuple_to.insertRangeFrom(*it->source, it->offset, it->size);
-            view.setCounterResetHintAt(begin, TimeSeriesHistogramCounterResetRule::detectReset(payload, begin - 1, begin));
+            view.setCounterResetHintAt(begin, TimeSeriesHistogramCounterResetRule::detectResetForStorage(payload, begin - 1, begin));
         }
     }
 

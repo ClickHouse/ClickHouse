@@ -29,32 +29,38 @@ namespace
             make_intrusive<ASTLiteral>(PROMETHEUS_STALE_MARKER_BITS));
     }
 
-    /// Whether the selector `node` reads the native histogram samples of its series next to the float samples
-    /// (StoreMethod::SAMPLES_WITH_HISTOGRAMS, then StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS). It does when the table stores histograms
-    /// and every consumer on the path from it to the root handles them, so that the histograms are read only where they are evaluated
-    /// and any other query keeps the plan of a float-only table. The consumers handling histograms are the instant selector itself (its
-    /// implicit `last_over_time`, see `fromSelector`), the functions over histograms (see `isNativeHistogramFunction`), which produce
-    /// a float grid so that above them anything goes, and the root of the query, which returns the histogram samples of an instant or
-    /// a range selector in the result (see finalizeSQL.cpp). An `offset` or `@` modifier belongs to the selector. The other functions
-    /// evaluate the float samples only.
-    bool selectorRequestsHistograms(const Node * node, const ConverterContext & context)
+    /// Whether the consumers of `node` up to the root handle native histogram samples: the root returns them in the result (see
+    /// finalizeSQL.cpp), a function over histograms (see `isNativeHistogramFunction`) produces a float grid, so that above it anything
+    /// goes, and a range function with the histogram form (see `isFunctionOverRangeWithHistograms`) passes the histograms it computes
+    /// on to its own consumers. An `offset` or `@` modifier belongs to the expression it modifies.
+    bool consumersHandleHistograms(const Node * node)
     {
-        const bool is_instant_selector = (node->node_type == NodeType::InstantSelector);
-        if (!context.table_has_histograms || !(is_instant_selector || (node->node_type == NodeType::RangeSelector)))
-            return false;
+        const Node * expression = node;
+        while (expression->parent && (expression->parent->node_type == NodeType::Offset))
+            expression = expression->parent;
 
-        const Node * selector = node;
-        while (selector->parent && (selector->parent->node_type == NodeType::Offset))
-            selector = selector->parent;
-
-        const Node * consumer = selector->parent;
+        const Node * consumer = expression->parent;
         if (!consumer)
             return true;
-        /// A range selector is consumed by the range functions, which evaluate the float samples only.
-        if (!is_instant_selector || (consumer->node_type != NodeType::Function))
+        if (consumer->node_type != NodeType::Function)
             return false;
 
-        return isNativeHistogramFunction(static_cast<const PrometheusQueryTree::Function *>(consumer)->function_name);
+        const std::string_view function_name = static_cast<const PrometheusQueryTree::Function *>(consumer)->function_name;
+        if (isNativeHistogramFunction(function_name))
+            return true;
+        return isFunctionOverRangeWithHistograms(function_name) && consumersHandleHistograms(consumer);
+    }
+
+    /// Whether the selector `node` reads the native histogram samples of its series next to the float samples
+    /// (StoreMethod::SAMPLES_WITH_HISTOGRAMS, then StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS for an instant selector). It does when the
+    /// table stores histograms and every consumer on the path from it to the root handles them (see `consumersHandleHistograms`), so that
+    /// the histograms are read only where they are evaluated and any other query keeps the plan of a float-only table. The consumer of an
+    /// instant selector is its implicit `last_over_time` (see `fromSelector`) and the consumers of that. The other functions evaluate
+    /// the float samples only.
+    bool selectorRequestsHistograms(const Node * node, const ConverterContext & context)
+    {
+        const bool is_selector = (node->node_type == NodeType::InstantSelector) || (node->node_type == NodeType::RangeSelector);
+        return context.table_has_histograms && is_selector && consumersHandleHistograms(node);
     }
 
     SQLQueryPiece fromRangeSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node,
@@ -374,7 +380,8 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
 
 SQLQueryPiece fromSelector(const PrometheusQueryTree::RangeSelector * range_selector_node, ConverterContext & context)
 {
-    /// The histograms are requested only when the range selector is the whole query (see selectorRequestsHistograms).
+    /// The histograms are requested when the range selector is the whole query or the argument of a range function evaluating them
+    /// (see selectorRequestsHistograms).
     return fromRangeSelector(
         range_selector_node->getInstantSelector(), range_selector_node, /* filter_stale_markers = */ true, context);
 }

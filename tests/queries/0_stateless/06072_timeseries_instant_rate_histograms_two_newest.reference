@@ -1,0 +1,24 @@
+-- irate and idelta at 130, 140, 150: (count, sum) of the result
+1	[(1,2),(1,2),(1,2)]	[(4,8),(2,4),(2,4)]
+2	[(1,2),(1,2),(1,2)]	[(4,8),(2,4),(2,4)]
+3	[(1,2),(1,2),(1,2)]	[(4,8),(2,4),(2,4)]
+4	[(0.5,1),(1,2),(1,2)]	[(2,4),(2,4),(2,4)]
+5	[(1,2),(1,2),(1,2)]	[(4,8),(2,4),(2,4)]
+6	[(NULL,NULL),(6.5,13),(6.5,13)]	[(NULL,NULL),(13,26),(13,26)]
+7	[(NULL,NULL),(6.5,13),(6.5,13)]	[(NULL,NULL),(13,26),(13,26)]
+8	[(NULL,NULL),(1,2),(1,2)]	[(NULL,NULL),(2,4),(2,4)]
+9	[(NULL,NULL),(50,100),(50,100)]	[(NULL,NULL),(-37,-74),(-37,-74)]
+-- the same through the states of the rows, written to a table and merged
+1	[(1,2),(1,2),(1,2)]	[(4,8),(2,4),(2,4)]
+2	[(1,2),(1,2),(1,2)]	[(4,8),(2,4),(2,4)]
+3	[(1,2),(1,2),(1,2)]	[(4,8),(2,4),(2,4)]
+4	[(0.5,1),(1,2),(1,2)]	[(2,4),(2,4),(2,4)]
+5	[(1,2),(1,2),(1,2)]	[(4,8),(2,4),(2,4)]
+6	[(NULL,NULL),(6.5,13),(6.5,13)]	[(NULL,NULL),(13,26),(13,26)]
+7	[(NULL,NULL),(6.5,13),(6.5,13)]	[(NULL,NULL),(13,26),(13,26)]
+8	[(NULL,NULL),(1,2),(1,2)]	[(NULL,NULL),(2,4),(2,4)]
+9	[(NULL,NULL),(50,100),(50,100)]	[(NULL,NULL),(-37,-74),(-37,-74)]
+-- a grid bucket keeps two samples: the state of the ten samples of 1 is as long as the state of the five that stay
+1
+-- the samples that stay do not depend on the order of the rows: the states of 6 and 7 are the same
+1

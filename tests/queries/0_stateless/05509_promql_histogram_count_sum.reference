@@ -22,9 +22,11 @@
 {}	30
 {'job':'a'}	10
 {'job':'b'}	10
--- only an instant selector comes with the histograms of its series: over a table storing them any other argument is rejected
+-- only an instant selector and a range function over a range selector come with the histograms of their series: over a table storing them any other argument is rejected
 -- a wrong number of arguments: the selector with a fixed `@` is repeated with its histograms before the arguments are checked
 -- a table storing no histograms: nothing
+-- last_over_time over a range selector keeps the newest sample of either kind, the histogram at 110
+3
 -- range queries
 {'job':'api'}	[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:10.000',4)]
 {'job':'api'}	[('1970-01-01 00:01:40.000',3),('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',3),('1970-01-01 00:02:10.000',3)]

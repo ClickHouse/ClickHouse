@@ -16,7 +16,7 @@ namespace TimeSeriesHistogramCounterResetRule
 
     /// The hint of sample `current` of `view` given that sample `previous` is its predecessor in the series, or `NO_PREVIOUS`: the
     /// gauge marker if the sample has one, otherwise the hint detected from the data, unknown without a predecessor.
-    TimeSeriesHistogramCounterResetHint detectReset(
+    TimeSeriesHistogramCounterResetHint detectResetForStorage(
         const TimeSeriesHistogramPayloadColumnsView & view,
         size_t previous,
         size_t current);

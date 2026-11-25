@@ -239,7 +239,7 @@ private:
                 if ((j > begin) && !filter[j - 1])
                 {
                     const size_t previous = (res_row == res_begin) ? TimeSeriesHistogramCounterResetRule::NO_PREVIOUS : (res_row - 1);
-                    columns.setCounterResetHintAt(res_row, TimeSeriesHistogramCounterResetRule::detectReset(payload, previous, res_row));
+                    columns.setCounterResetHintAt(res_row, TimeSeriesHistogramCounterResetRule::detectResetForStorage(payload, previous, res_row));
                 }
                 ++res_row;
             }

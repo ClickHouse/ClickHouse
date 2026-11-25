@@ -37,46 +37,7 @@ namespace
     /// How many bytes of a serialized record `deserialize` allocates before reading them. A bigger record grows while it is read.
     constexpr size_t MAX_BYTES_TO_RESERVE = 4096;
 
-    /// Where the arrays of a record are, in bytes from its beginning. The arrays of 8-byte elements come first, so each array is
-    /// aligned for its elements.
-    struct ArrayOffsets
-    {
-        UInt64 positive_counts;
-        UInt64 negative_counts;
-        UInt64 custom_values;
-        UInt64 positive_indexes;
-        UInt64 negative_indexes;
-
-        /// The end of the arrays. Zero bytes follow up to `size`.
-        UInt64 end;
-
-        /// The number of bytes of the record, a multiple of 8.
-        UInt64 size;
-    };
-
-    /// The numbers of elements of a record are 32-bit, so the offsets fit 64 bits whatever they are.
-    constexpr ArrayOffsets arrayOffsets(UInt64 num_positive, UInt64 num_negative, UInt64 num_custom_values)
-    {
-        const UInt64 positive_counts = sizeof(Record);
-        const UInt64 negative_counts = positive_counts + sizeof(UInt64) * num_positive;
-        const UInt64 custom_values = negative_counts + sizeof(UInt64) * num_negative;
-        const UInt64 positive_indexes = custom_values + sizeof(Float64) * num_custom_values;
-        const UInt64 negative_indexes = positive_indexes + sizeof(Int32) * num_positive;
-        const UInt64 end = negative_indexes + sizeof(Int32) * num_negative;
-        return {
-            .positive_counts = positive_counts,
-            .negative_counts = negative_counts,
-            .custom_values = custom_values,
-            .positive_indexes = positive_indexes,
-            .negative_indexes = negative_indexes,
-            .end = end,
-            .size = (end + (alignof(Record) - 1)) & ~(alignof(Record) - 1)};
-    }
-
-    ArrayOffsets arrayOffsets(const Record & record)
-    {
-        return arrayOffsets(record.num_positive, record.num_negative, record.num_custom_values);
-    }
+    using ArrayOffsets = Record::ArrayOffsets;
 
     /// The flavour of a sample and the numbers of the elements of that flavour.
     struct Shape
@@ -113,7 +74,16 @@ namespace
         Float64 * const float_counts = reinterpret_cast<Float64 *>(counts);
         for (size_t i = 0; i != buckets.counts.size(); ++i)
             float_counts[i] = static_cast<Float64>(buckets.counts[i]);
-        memcpy(indexes, buckets.indexes.data(), buckets.indexes.size_bytes());
+        if (!buckets.indexes.empty())
+            memcpy(indexes, buckets.indexes.data(), buckets.indexes.size_bytes());
+    }
+
+    template <typename Element>
+    void copyElements(std::span<const Element> elements, char * to)
+    {
+        /// An empty span can have no address, which `memcpy` doesn't accept.
+        if (!elements.empty())
+            memcpy(to, elements.data(), elements.size_bytes());
     }
 
     /// Appends the buckets of one side of a histogram as one row of `column`, an array of `Tuple(index Int32, count Float64)`.
@@ -145,7 +115,7 @@ namespace
     /// The header of `record` must be in the byte order of the host: it tells where the arrays are.
     void swapBytesOfArraysOnBigEndian(Record & record)
     {
-        const ArrayOffsets offsets = arrayOffsets(record);
+        const ArrayOffsets offsets = record.arrayOffsets();
         char * const bytes = reinterpret_cast<char *>(&record);
         UInt64 * const counts_and_values_end = reinterpret_cast<UInt64 *>(bytes + offsets.positive_indexes);
         for (UInt64 * element = reinterpret_cast<UInt64 *>(bytes + offsets.positive_counts); element != counts_and_values_end; ++element)
@@ -178,7 +148,7 @@ TimeSeriesHistogramRecord & TimeSeriesHistogramRecord::write(char * to, Int64 ti
     record.counter_reset_hint = static_cast<UInt8>(samples.counter_reset_hint.getData()[row]);
     record.padding = 0;
 
-    const ArrayOffsets offsets = arrayOffsets(record);
+    const ArrayOffsets offsets = record.arrayOffsets();
     if (shape.is_float)
     {
         record.count = samples.count_float.getData()[row];
@@ -194,8 +164,7 @@ TimeSeriesHistogramRecord & TimeSeriesHistogramRecord::write(char * to, Int64 ti
         writeBuckets(View::intPairsAt(samples.negative_int, row), to + offsets.negative_counts, to + offsets.negative_indexes);
     }
 
-    const std::span<const Float64> custom_values = View::floatsAt(samples.custom_values, row);
-    memcpy(to + offsets.custom_values, custom_values.data(), custom_values.size_bytes());
+    copyElements(View::floatsAt(samples.custom_values, row), to + offsets.custom_values);
 
     /// Two records of one histogram have the same bytes after the timestamp only if the bytes between the arrays and the end are set.
     memset(to + offsets.end, 0, offsets.size - offsets.end);
@@ -203,9 +172,28 @@ TimeSeriesHistogramRecord & TimeSeriesHistogramRecord::write(char * to, Int64 ti
     return record;
 }
 
-size_t TimeSeriesHistogramRecord::sizeInBytes() const
+TimeSeriesHistogramRecord & TimeSeriesHistogramRecord::writeWithUnsetBuckets(
+    char * to, const Record & header, size_t num_positive_, size_t num_negative_, std::span<const Float64> custom_values)
 {
-    return arrayOffsets(*this).size;
+    Record & record = at(to);
+
+    record.timestamp = header.timestamp;
+    record.sum = header.sum;
+    record.zero_threshold = header.zero_threshold;
+    record.count = header.count;
+    record.zero_count = header.zero_count;
+    record.num_positive = checkedNumElements(num_positive_);
+    record.num_negative = checkedNumElements(num_negative_);
+    record.num_custom_values = checkedNumElements(custom_values.size());
+    record.schema = header.schema;
+    record.counter_reset_hint = header.counter_reset_hint;
+    record.padding = 0;
+
+    const ArrayOffsets offsets = record.arrayOffsets();
+    copyElements(custom_values, to + offsets.custom_values);
+    memset(to + offsets.end, 0, offsets.size - offsets.end);
+
+    return record;
 }
 
 std::string_view TimeSeriesHistogramRecord::payload() const
@@ -216,14 +204,6 @@ std::string_view TimeSeriesHistogramRecord::payload() const
 
 void TimeSeriesHistogramRecord::insertInto(const MutableView & to) const
 {
-    const ArrayOffsets offsets = arrayOffsets(*this);
-    const char * const bytes = reinterpret_cast<const char *>(this);
-    const std::span<const Int32> positive_indexes{reinterpret_cast<const Int32 *>(bytes + offsets.positive_indexes), num_positive};
-    const std::span<const Int32> negative_indexes{reinterpret_cast<const Int32 *>(bytes + offsets.negative_indexes), num_negative};
-
-    const std::span<const Float64> positive_counts{reinterpret_cast<const Float64 *>(bytes + offsets.positive_counts), num_positive};
-    const std::span<const Float64> negative_counts{reinterpret_cast<const Float64 *>(bytes + offsets.negative_counts), num_negative};
-
     to.is_float.insertValue(true);
     to.counter_reset_hint.insertValue(static_cast<Int8>(counter_reset_hint));
     to.schema.insertValue(schema);
@@ -235,13 +215,35 @@ void TimeSeriesHistogramRecord::insertInto(const MutableView & to) const
     to.zero_count_float.insertValue(zero_count);
     to.positive_int.insertDefault();
     to.negative_int.insertDefault();
-    insertBuckets(to.positive_float, positive_indexes, positive_counts);
-    insertBuckets(to.negative_float, negative_indexes, negative_counts);
+    insertBuckets(to.positive_float, positiveIndexes(), positiveCounts());
+    insertBuckets(to.negative_float, negativeIndexes(), negativeCounts());
 
-    const std::span<const Float64> values{reinterpret_cast<const Float64 *>(bytes + offsets.custom_values), num_custom_values};
+    const std::span<const Float64> values = customValues();
     auto & custom_values_data = assert_cast<ColumnFloat64 &>(to.custom_values.getData()).getData();
     custom_values_data.insert(values.begin(), values.end());
     to.custom_values.getOffsets().push_back(custom_values_data.size());
+}
+
+void TimeSeriesHistogramRecord::shrinkBuckets(size_t new_num_positive, size_t new_num_negative)
+{
+    chassert((new_num_positive <= num_positive) && (new_num_negative <= num_negative));
+    if ((new_num_positive == num_positive) && (new_num_negative == num_negative))
+        return;
+
+    const ArrayOffsets old_offsets = arrayOffsets();
+    const ArrayOffsets new_offsets = arrayOffsets(new_num_positive, new_num_negative, num_custom_values);
+    char * const bytes = reinterpret_cast<char *>(this);
+
+    /// Every array moves towards the beginning and ends there before the old place of the next array, so the arrays are moved in
+    /// their order. The counts of the positive buckets stay where they are.
+    memmove(bytes + new_offsets.negative_counts, bytes + old_offsets.negative_counts, sizeof(Float64) * new_num_negative);
+    memmove(bytes + new_offsets.custom_values, bytes + old_offsets.custom_values, sizeof(Float64) * num_custom_values);
+    memmove(bytes + new_offsets.positive_indexes, bytes + old_offsets.positive_indexes, sizeof(Int32) * new_num_positive);
+    memmove(bytes + new_offsets.negative_indexes, bytes + old_offsets.negative_indexes, sizeof(Int32) * new_num_negative);
+
+    num_positive = static_cast<UInt32>(new_num_positive);
+    num_negative = static_cast<UInt32>(new_num_negative);
+    memset(bytes + new_offsets.end, 0, new_offsets.size - new_offsets.end);
 }
 
 void TimeSeriesHistogramRecord::serialize(WriteBuffer & out) const
@@ -266,6 +268,15 @@ void TimeSeriesHistogramRecord::serialize(WriteBuffer & out) const
 
 void TimeSeriesHistogramRecord::deserialize(PODArray<char> & to, ReadBuffer & in)
 {
+    to.clear();
+    deserializeAndAppend(to, in);
+}
+
+void TimeSeriesHistogramRecord::deserializeAndAppend(PODArray<char> & to, ReadBuffer & in)
+{
+    /// Every record is a multiple of 8 bytes, so the next one is aligned.
+    const size_t begin = to.size();
+
     size_t size = 0;
     readVarUInt(size, in);
     if (size < sizeof(Record))
@@ -273,21 +284,21 @@ void TimeSeriesHistogramRecord::deserialize(PODArray<char> & to, ReadBuffer & in
 
     /// The size is read from the state and can't be trusted, so a big record grows while it is read: a corrupted size fails with an
     /// end-of-buffer error instead of allocating the claimed number of bytes.
-    to.clear();
-    to.reserve_exact(std::min(size, MAX_BYTES_TO_RESERVE));
-    while (to.size() < size)
+    if (begin == 0)
+        to.reserve_exact(std::min(size, MAX_BYTES_TO_RESERVE));
+    while (to.size() - begin < size)
     {
-        const size_t old_size = to.size();
-        const size_t chunk_size = std::min(size - old_size, std::max(old_size, MAX_BYTES_TO_RESERVE));
-        to.resize(old_size + chunk_size);
-        in.readStrict(to.data() + old_size, chunk_size);
+        const size_t read_size = to.size() - begin;
+        const size_t chunk_size = std::min(size - read_size, std::max(read_size, MAX_BYTES_TO_RESERVE));
+        to.resize(to.size() + chunk_size);
+        in.readStrict(to.data() + begin + read_size, chunk_size);
     }
 
-    Record & record = at(to.data());
+    Record & record = at(to.data() + begin);
     swapBytesOfHeaderOnBigEndian(record);
 
     /// The arrays are read where the numbers of elements say they are, so these must describe exactly the bytes that were read.
-    const UInt64 size_of_record = arrayOffsets(record).size;
+    const UInt64 size_of_record = record.sizeInBytes();
     if (size_of_record != size)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "Cannot deserialize data: {} bytes of a histogram whose arrays make it {} bytes", size, size_of_record);

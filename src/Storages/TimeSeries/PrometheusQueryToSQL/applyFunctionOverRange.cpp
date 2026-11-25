@@ -48,30 +48,40 @@ namespace
              {
                  "timeSeriesRateToGrid",
                  /* drop_metric_name = */ true,
+                 /* needs_cast_to_float64 = */ false,
+                 /* supports_histograms = */ true,
              }},
 
             {"increase",
              {
                  "timeSeriesIncreaseToGrid",
                  /* drop_metric_name = */ true,
+                 /* needs_cast_to_float64 = */ false,
+                 /* supports_histograms = */ true,
              }},
 
             {"irate",
              {
                  "timeSeriesInstantRateToGrid",
                  /* drop_metric_name = */ true,
+                 /* needs_cast_to_float64 = */ false,
+                 /* supports_histograms = */ true,
              }},
 
             {"delta",
              {
                  "timeSeriesDeltaToGrid",
                  /* drop_metric_name = */ true,
+                 /* needs_cast_to_float64 = */ false,
+                 /* supports_histograms = */ true,
              }},
 
             {"idelta",
              {
                  "timeSeriesInstantDeltaToGrid",
                  /* drop_metric_name = */ true,
+                 /* needs_cast_to_float64 = */ false,
+                 /* supports_histograms = */ true,
              }},
 
             {"first_over_time",
@@ -206,7 +216,7 @@ namespace
     /// A range function over a range vector reading the histogram samples too (StoreMethod::SAMPLES_WITH_HISTOGRAMS, see
     /// selectorRequestsHistograms): the aggregate function's form `(samples, histograms)` returns the float grid and the histogram
     /// grid in one tuple, which the second step unpacks into the columns of StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS. Only functions
-    /// with `ImplInfo::supports_histograms` have that form; today `last_over_time` of an instant selector, `rate` and the others follow.
+    /// with `ImplInfo::supports_histograms` have that form.
     SQLQueryPiece applyFunctionOverRangeWithHistograms(
         const Node * node,
         std::string_view function_name,
@@ -223,9 +233,6 @@ namespace
                             function_name, getPromQLText(argument, context));
         }
 
-        /// A range selector requests histograms only as the whole query (see selectorRequestsHistograms), never under a range function,
-        /// so no fixed `@` can arrive here; its handling comes with `rate`.
-        chassert(!getFixedAtModifier(argument));
         const auto aggregation_range = getRangeAggregationRange(argument, node_range, context);
 
         /// Step 1:
@@ -295,8 +302,7 @@ namespace
         res.end_time = node_range.end_time;
         res.step = node_range.step;
 
-        /// The same metric-name policy as for the float grid; `last_over_time` keeps the name, so dropMetricName doesn't see this
-        /// store method yet (it throws a logical error for it until a function dropping the name supports histograms).
+        /// The same metric-name policy as for the float grid.
         if (drop_metric_name.value_or(impl_info.drop_metric_name))
             res = dropMetricName(std::move(res), context);
         return res;
@@ -307,6 +313,13 @@ namespace
 bool isFunctionOverRange(std::string_view function_name)
 {
     return getImplInfo(function_name) != nullptr;
+}
+
+
+bool isFunctionOverRangeWithHistograms(std::string_view function_name)
+{
+    const auto * impl_info = getImplInfo(function_name);
+    return impl_info && impl_info->supports_histograms;
 }
 
 

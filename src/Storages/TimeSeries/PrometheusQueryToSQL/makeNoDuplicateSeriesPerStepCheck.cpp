@@ -43,6 +43,34 @@ ASTPtr makeNoDuplicateSeriesPerStepValues(ASTPtr values)
     return makeASTFunction("anyForEach", std::move(values));
 }
 
+ASTPtr makeNoDuplicateSeriesPerStepCheckWithHistograms(ASTPtr values, ASTPtr histograms, size_t num_steps, ASTPtr group)
+{
+    /// An array of a kind no series has a sample of is empty (see StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS), so are its counts.
+    const auto counts = [num_steps](ASTPtr grid)
+    {
+        return makeASTFunction(
+            "arrayResize", makeASTFunction("countForEach", std::move(grid)), make_intrusive<ASTLiteral>(UInt64{num_steps}));
+    };
+
+    ASTPtr value_counts = counts(std::move(values));
+    ASTPtr histogram_counts = counts(std::move(histograms));
+
+    /// arrayExists((f, h) -> f + h > 1, value_counts, histogram_counts)
+    ASTPtr has_duplicates = makeASTFunction(
+        "arrayExists",
+        makeASTFunction(
+            "lambda",
+            makeASTFunction("tuple", make_intrusive<ASTIdentifier>("f"), make_intrusive<ASTIdentifier>("h")),
+            makeASTFunction(
+                "greater",
+                makeASTFunction("plus", make_intrusive<ASTIdentifier>("f"), make_intrusive<ASTIdentifier>("h")),
+                make_intrusive<ASTLiteral>(1u))),
+        std::move(value_counts),
+        std::move(histogram_counts));
+
+    return makeThrowDuplicateSeriesIf(std::move(has_duplicates), std::move(group));
+}
+
 ASTPtr makeNoDuplicateSeriesPerStepCheckMatchingCounts(ASTPtr left_side_value_counts, ASTPtr right_side_value_counts, ASTPtr group)
 {
     /// arrayExists((l, r) -> greatest(l, r) >= 2 AND least(l, r) >= 1, left_side_value_counts, right_side_value_counts)

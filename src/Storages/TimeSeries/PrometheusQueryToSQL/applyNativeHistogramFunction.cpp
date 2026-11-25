@@ -7,6 +7,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/tryGetInstantSelector.h>
@@ -62,6 +63,24 @@ namespace
             "if", element(Element::IsFloat), element(Element::CountFloat), makeASTFunction("toFloat64", element(Element::CountInt)));
     }
 
+    /// Whether `node` is a range function with the histogram form applied to a range selector, optionally with `offset` and `@`
+    /// modifiers, e.g. `rate(m[5m])`.
+    bool isRangeFunctionWithHistogramsOverSelector(const Node * node)
+    {
+        if (node->node_type != NodeType::Function)
+            return false;
+
+        const auto & function = static_cast<const PrometheusQueryTree::Function &>(*node);
+        if (!isFunctionOverRangeWithHistograms(function.function_name) || (function.getArguments().size() != 1))
+            return false;
+
+        const Node * argument = function.getArguments().front();
+        if (argument->node_type == NodeType::Offset)
+            argument = static_cast<const PrometheusQueryTree::Offset *>(argument)->getExpression();
+
+        return argument->node_type == NodeType::RangeSelector;
+    }
+
     /// The values of the function per grid point, computed from the column `histograms`: NULL at a grid point without a histogram,
     /// where every element of the histogram is NULL.
     ASTPtr makeValues(HistogramStat stat)
@@ -112,11 +131,13 @@ SQLQueryPiece applyNativeHistogramFunction(
     checkArgumentType(function_node, arguments, 0, ResultType::INSTANT_VECTOR, context);
     auto & argument = arguments[0];
 
-    /// Only an instant selector comes with the histograms of its series (see selectorRequestsHistograms). Any other expression over
-    /// a table storing histograms has lost the ones Prometheus evaluates it to, so the function would wrongly give nothing.
-    if (context.table_has_histograms && !tryGetInstantSelector(argument.node))
+    /// Only an instant selector and a range function with the histogram form over a range selector come with the histograms of
+    /// their series (see selectorRequestsHistograms). Any other expression over a table storing histograms has lost the ones
+    /// Prometheus evaluates it to, so the function would wrongly give nothing.
+    if (context.table_has_histograms && !tryGetInstantSelector(argument.node) && !isRangeFunctionWithHistogramsOverSelector(argument.node))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "{} is implemented only for an instant vector selector, got {}",
+            "{} is implemented only for an instant vector selector and for a function over a range vector selector evaluating "
+            "native histograms, got {}",
             function_node->getTypeAndName(), argument.node->getTypeAndName());
 
     switch (argument.store_method)

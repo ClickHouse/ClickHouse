@@ -2,6 +2,8 @@
 
 #include <Parsers/IAST_fwd.h>
 
+#include <cstddef>
+
 
 namespace DB::PrometheusQueryToSQL
 {
@@ -16,10 +18,17 @@ namespace DB::PrometheusQueryToSQL
 /// `values` must refer to the source column, not to the alias of the merged values.
 ASTPtr makeNoDuplicateSeriesPerStepCheck(ASTPtr values, ASTPtr group);
 
-/// Returns `anyForEach(values)` which merges the values of the series with the same group step by step.
-/// It must be used together with the condition from `makeNoDuplicateSeriesPerStepCheck` which guarantees
-/// that at most one of those series has a value at each step.
+/// Returns `anyForEach(values)` which merges the values of the series with the same group step by step; `values` can be the histograms
+/// of a grid with histograms too (see StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS).
+/// It must be used together with the condition from `makeNoDuplicateSeriesPerStepCheck` or `makeNoDuplicateSeriesPerStepCheckWithHistograms`
+/// which guarantees that at most one of those series has a value at each step.
 ASTPtr makeNoDuplicateSeriesPerStepValues(ASTPtr values);
+
+/// The condition of `makeNoDuplicateSeriesPerStepCheck` for a grid with histograms (see StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS),
+/// where a sample of either kind at a step counts: `timeSeriesThrowDuplicateSeriesIf(arrayExists((f, h) -> f + h > 1,
+/// arrayResize(countForEach(values), num_steps), arrayResize(countForEach(histograms), num_steps)), group) = 0`.
+/// `values` and `histograms` must refer to the source columns.
+ASTPtr makeNoDuplicateSeriesPerStepCheckWithHistograms(ASTPtr values, ASTPtr histograms, size_t num_steps, ASTPtr group);
 
 /// Returns the condition `timeSeriesThrowDuplicateSeriesIf(arrayExists((l, r) -> greatest(l, r) >= 2 AND least(l, r) >= 1,
 /// left_side_value_counts, right_side_value_counts), group) = 0`.

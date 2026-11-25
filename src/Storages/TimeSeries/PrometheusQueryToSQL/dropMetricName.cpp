@@ -3,6 +3,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/makeNoDuplicateSeriesPerStepCheck.h>
@@ -25,6 +26,7 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
     switch (query_piece.store_method)
     {
         case StoreMethod::VECTOR_GRID:
+        case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
         {
             /// When we remove the metric name `__name__` it's possible that we get the same set of tags (i.e. the same `group`)
             /// on time series which were different before we removed the metric name.
@@ -46,16 +48,19 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
             ///
             /// If `query_piece.metric_name_count` is `ONE`, all series share the same `__name__` tag, so each `new_group`
             /// comes from one series and step 1 is a projection without GROUP BY and HAVING.
+            const bool with_histograms = (query_piece.store_method == StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS);
 
             /// Step 1:
             /// SELECT timeSeriesRemoveTag(group, '__name__') AS new_group,
             ///        anyForEach(values) AS values
+            ///        [, anyForEach(histograms) AS histograms]
             /// FROM <vector_grid>
             /// GROUP BY new_group
-            /// HAVING timeSeriesThrowDuplicateSeriesIf(arrayExists(c -> c > 1, countForEach(<vector_grid>.values)), new_group) = 0
+            /// HAVING timeSeriesThrowDuplicateSeriesIf(<two series have a sample at a step>, new_group) = 0
+            /// A series of a grid with histograms has a sample of at most one kind at a step, and either kind counts.
             ///
             /// or, if `query_piece.metric_name_count` is `ONE`:
-            /// SELECT timeSeriesRemoveTag(group, '__name__') AS new_group, values
+            /// SELECT timeSeriesRemoveTag(group, '__name__') AS new_group, values[, histograms]
             /// FROM <vector_grid>
             ASTPtr metric_name_removing_query;
             {
@@ -66,33 +71,44 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
                     "timeSeriesRemoveTag", make_intrusive<ASTIdentifier>(ColumnNames::Group), make_intrusive<ASTLiteral>(kMetricName)));
                 builder.select_list.back()->setAlias(ColumnNames::NewGroup);
 
-                if (need_duplicate_check)
-                {
-                    builder.select_list.push_back(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
-                    builder.select_list.back()->setAlias(ColumnNames::Values);
-                }
-                else
-                {
-                    builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
-                }
-
                 context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(query_piece.select_query), SQLSubqueryType::TABLE});
                 builder.from_table = context.subqueries.back().name;
 
                 if (need_duplicate_check)
                 {
+                    builder.select_list.push_back(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
+                    builder.select_list.back()->setAlias(ColumnNames::Values);
+
+                    if (with_histograms)
+                    {
+                        builder.select_list.push_back(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Histograms)));
+                        builder.select_list.back()->setAlias(ColumnNames::Histograms);
+                    }
+
                     builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
 
-                    builder.having = makeNoDuplicateSeriesPerStepCheck(
-                        make_intrusive<ASTIdentifier>(Strings{builder.from_table, ColumnNames::Values}),
-                        make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
+                    ASTPtr source_values = make_intrusive<ASTIdentifier>(Strings{builder.from_table, ColumnNames::Values});
+                    if (with_histograms)
+                        builder.having = makeNoDuplicateSeriesPerStepCheckWithHistograms(
+                            std::move(source_values),
+                            make_intrusive<ASTIdentifier>(Strings{builder.from_table, ColumnNames::Histograms}),
+                            stepsInTimeSeriesRange(query_piece.start_time, query_piece.end_time, query_piece.step),
+                            make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
+                    else
+                        builder.having = makeNoDuplicateSeriesPerStepCheck(std::move(source_values), make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
+                }
+                else
+                {
+                    builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
+                    if (with_histograms)
+                        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Histograms));
                 }
 
                 metric_name_removing_query = builder.getSelectQuery();
             }
 
             /// Step 2:
-            /// SELECT new_group AS group, values
+            /// SELECT new_group AS group, values[, histograms]
             /// FROM step1
             ASTPtr column_renaming_query;
             {
@@ -102,6 +118,8 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
                 builder.select_list.back()->setAlias(ColumnNames::Group);
 
                 builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
+                if (with_histograms)
+                    builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Histograms));
 
                 context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(metric_name_removing_query), SQLSubqueryType::TABLE});
                 builder.from_table = context.subqueries.back().name;
@@ -132,11 +150,8 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
         case StoreMethod::SAMPLES:
         case StoreMethod::SAMPLES_WITH_HISTOGRAMS:
         case StoreMethod::TIMESTAMP_AND_VALUE:
-        case StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS:
         {
-            /// dropMetricName() must not be called with the store methods of the raw samples. A grid with histograms isn't expected
-            /// either: the converter routes it only into the functions over histograms (see selectorRequestsHistograms),
-            /// which drop the metric name from the float grid they produce.
+            /// dropMetricName() must not be called with the store methods of the raw samples.
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                             "Cannot drop the metric name from the result of expression {} because of its store method {}",
                             getPromQLText(query_piece, context), query_piece.store_method);

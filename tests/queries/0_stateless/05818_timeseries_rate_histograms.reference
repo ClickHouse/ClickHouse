@@ -1,0 +1,72 @@
+-- the result types: the tuple of both grids with `histograms`, the float grid without
+Tuple(`values` Array(Nullable(Float64)), histograms Array(Nullable(Tuple(is_float Bool, counter_reset_hint Enum8(\'unknown\' = 0, \'reset\' = 1, \'not_reset\' = 2, \'gauge\' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))))
+Array(Nullable(Float64))
+Tuple(`values` Array(Nullable(Float64)), histograms Array(Nullable(Tuple(is_float Bool, counter_reset_hint Enum8(\'unknown\' = 0, \'reset\' = 1, \'not_reset\' = 2, \'gauge\' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))))
+-- increase
+1	[]	[(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+2	[]	[(true,'gauge',0,0,27,0,0,13.5,0,[],[],[(0,4.5),(1,9)],[],[])]
+3	[]	[(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+4	[]	[(true,'gauge',0,0,12,0,0,6,0,[],[],[(0,3),(1,3)],[],[])]
+5	[]	[(true,'gauge',0,0,12,0,0,6,0,[],[],[(0,3),(1,3)],[],[])]
+6	[]	[(true,'gauge',0,0,6,0,0,3,0,[],[],[(1,3)],[],[])]
+7	[]	[(true,'gauge',0,1,9,0,0,4.5,3,[],[],[(1,1.5)],[],[])]
+8	[]	[(true,'gauge',-53,0,9,0,0,9,0,[],[],[(0,3),(1,3),(2,3)],[],[1,2])]
+9	[]	[(true,'gauge',-53,0,9,0,0,9,0,[],[],[(0,3),(1,6)],[],[1])]
+10	[]	[(true,'gauge',-53,0,18,0,0,18,0,[],[],[(0,18)],[],[1])]
+11	[]	[]
+12	[]	[]
+13	[15]	[]
+14	[]	[(true,'gauge',0,0,6,0,0,3,0,[],[],[(0,1.5),(1,1.5)],[],[])]
+15	[]	[(true,'gauge',0,0,6,0,0,3,0,[],[],[(0,1.5),(1,1.5)],[],[])]
+16	[]	[]
+17	[]	[]
+18	[]	[(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+19	[]	[(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+-- delta: no counter resets, the lower schema of the first and the last sample
+1	[]	[(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+3	[]	[(true,'gauge',0,0,-15,0,0,-7.5,0,[],[],[(0,-3),(1,-4.5)],[],[])]
+6	[]	[(true,'gauge',0,0,6,0,0,3,0,[],[],[(1,3)],[],[])]
+10	[]	[]
+-- rate: increase per second of the window; (counter_reset_hint, count, sum, positive buckets) rounded
+1	[]	[('gauge',0.5,1,[(0,0.2),(1,0.3)])]
+8	[]	[('gauge',0.3,0.3,[(0,0.1),(1,0.1),(2,0.1)])]
+13	[0.5]	[]
+-- irate: the newest two samples per second, the newer one alone after a counter reset
+1	[]	[('gauge',0.5,1,[(0,0.2),(1,0.3)])]
+3	[]	[('gauge',0.5,1,[(0,0.2),(1,0.3)])]
+10	[]	[('gauge',0.6,0.6,[(0,0.6)])]
+13	[0.5]	[]
+14	[]	[('gauge',0.2,0.4,[(0,0.1),(1,0.1)])]
+15	[]	[('gauge',0.2,0.4,[(0,0.1),(1,0.1)])]
+16	[]	[]
+17	[]	[('gauge',0.5,1,[(0,0.2),(1,0.3)])]
+-- idelta: the difference of the newest two samples
+1	[]	[(true,'gauge',0,0,10,0,0,5,0,[],[],[(0,2),(1,3)],[],[])]
+3	[]	[(true,'gauge',0,0,-20,0,0,-10,0,[],[],[(0,-4),(1,-6)],[],[])]
+10	[]	[]
+-- a grid: windows with fewer than two samples give nothing, the others extrapolate by their own samples
+[]	[(NULL,NULL,[]),(7.5,15,[(0,3),(1,4.5)]),(15,30,[(0,6),(1,9)]),(15,30,[(0,6),(1,9)]),(NULL,NULL,[])]
+-- the states are serialized between the shards: every sample comes twice and is deduplicated
+1	[]	[(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+2	[]	[(true,'gauge',0,0,27,0,0,13.5,0,[],[],[(0,4.5),(1,9)],[],[])]
+3	[]	[(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+6	[]	[(true,'gauge',0,0,6,0,0,3,0,[],[],[(1,3)],[],[])]
+7	[]	[(true,'gauge',0,1,9,0,0,4.5,3,[],[],[(1,1.5)],[],[])]
+8	[]	[(true,'gauge',-53,0,9,0,0,9,0,[],[],[(0,3),(1,3),(2,3)],[],[1,2])]
+9	[]	[(true,'gauge',-53,0,9,0,0,9,0,[],[],[(0,3),(1,6)],[],[1])]
+19	[]	[(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+1	[]	[(true,'gauge',0,0,10,0,0,5,0,[],[],[(0,2),(1,3)],[],[])]
+3	[]	[(true,'gauge',0,0,-20,0,0,-10,0,[],[],[(0,-4),(1,-6)],[],[])]
+-- the layout of the buckets: increase
+1	[]	[(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+2	[]	[(true,'gauge',0,0,33,0,0,16.5,0,[],[],[(0,6),(1,9),(2,1.5)],[],[])]
+3	[]	[(true,'gauge',0,0,21,0,0,10.5,0,[],[],[(1,10.5)],[],[])]
+4	[]	[(true,'gauge',0,0,12,0,0,6,0,[],[],[(1,6)],[],[])]
+6	[]	[(true,'gauge',0,1,30,0,0,10.5,1.5,[],[],[(0,7.5),(1,4.5)],[],[])]
+7	[]	[(true,'gauge',0,0,27,0,0,13.5,0,[],[],[(0,4.5),(1,9)],[],[])]
+8	[]	[(true,'gauge',0,0,42,0,0,21,0,[],[],[(0,7.5),(1,9),(2,4.5)],[],[])]
+9	[]	[(true,'gauge',0,1,75,0,0,30,13.5,[],[],[(1,16.5)],[],[])]
+-- the layout of the buckets: idelta
+1	[]	[(true,'gauge',0,0,20,0,0,10,0,[],[],[(0,4),(1,6)],[],[])]
+5	[]	[(true,'gauge',0,0,2,0,0,9007199254740991,0,[],[],[(0,9007199254740991)],[],[])]
+-- the argument types are checked: the timestamps of both arrays must have the same type

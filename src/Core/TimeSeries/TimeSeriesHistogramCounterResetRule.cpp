@@ -84,7 +84,7 @@ Hint detectResetFromData(const View & columns, size_t previous, size_t current)
 namespace TimeSeriesHistogramCounterResetRule
 {
 
-TimeSeriesHistogramCounterResetHint detectReset(const View & view, size_t previous, size_t current)
+TimeSeriesHistogramCounterResetHint detectResetForStorage(const View & view, size_t previous, size_t current)
 {
     /// A stale marker carries only `sum`, so its counts can't be compared with the predecessor's.
     if (isPrometheusStaleMarker(view.sum.getData()[current]))

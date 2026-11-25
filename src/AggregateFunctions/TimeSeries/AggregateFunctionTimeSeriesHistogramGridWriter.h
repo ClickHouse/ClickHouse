@@ -26,17 +26,18 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-/// The result of a grid point that is the float value of a sample or a histogram. The histogram must live until the result is
-/// stored.
-template <typename ValueType>
-using AggregateFunctionTimeSeriesFloatOrHistogramResult = std::variant<ValueType, const TimeSeriesHistogramRecord *>;
+/// The result of a grid point that is a float value or a histogram. `Histogram` is what the function has at a grid point: the
+/// record of a sample or of a histogram it computes (TimeSeriesHistogramRecord); its `insertInto` appends it to payload columns.
+/// The histogram must live until the result is stored.
+template <typename ValueType, typename Histogram = TimeSeriesHistogramRecord>
+using AggregateFunctionTimeSeriesFloatOrHistogramResult = std::variant<ValueType, const Histogram *>;
 
 /// Whether a grid point of a function with the result `ResultType` can hold a histogram.
 template <typename ResultType>
 inline constexpr bool returnsTimeSeriesHistograms = false;
 
-template <typename ValueType>
-inline constexpr bool returnsTimeSeriesHistograms<AggregateFunctionTimeSeriesFloatOrHistogramResult<ValueType>> = true;
+template <typename ValueType, typename Histogram>
+inline constexpr bool returnsTimeSeriesHistograms<AggregateFunctionTimeSeriesFloatOrHistogramResult<ValueType, Histogram>> = true;
 
 
 /// Writes the array `histograms` of the result of a `timeSeries*ToGrid` function returning histograms, one row per aggregation
@@ -78,7 +79,8 @@ public:
 
     /// Stores `histogram` at grid point `grid_index` of the current row or absence of the histogram if null.
     /// Inlined: it is called per grid point, also for the rows without histograms.
-    ALWAYS_INLINE void store(size_t grid_index, const TimeSeriesHistogramRecord * histogram)
+    template <typename Histogram>
+    ALWAYS_INLINE void store(size_t grid_index, const Histogram * histogram)
     {
         if (!histogram)
         {
@@ -149,7 +151,6 @@ class AggregateFunctionTimeSeriesFloatValuesWriter : public AggregateFunctionTim
 {
 public:
     using Base = AggregateFunctionTimeSeriesResultWriter<ValueType>;
-    using FloatOrHistogramResult = AggregateFunctionTimeSeriesFloatOrHistogramResult<ValueType>;
 
     using Base::Base;
     using Base::store;
@@ -157,7 +158,9 @@ public:
     /// Stores the result for the grid point `grid_index` of the current row; the result must not be a histogram.
     /// Inlined and without a call on the way of a float value: a call in the loop over the grid points makes the compiler
     /// reload the members of the writer per grid point.
-    ALWAYS_INLINE void store(size_t grid_index, const std::optional<FloatOrHistogramResult> & result)
+    template <typename Histogram>
+    ALWAYS_INLINE void store(
+        size_t grid_index, const std::optional<AggregateFunctionTimeSeriesFloatOrHistogramResult<ValueType, Histogram>> & result)
     {
         /// No pointer into `result` is kept: with one the compiler leaves the result on the stack and reloads it per grid point.
         const bool is_value = result && std::holds_alternative<ValueType>(*result);
@@ -180,11 +183,11 @@ private:
 /// `(samples, histograms)`, with the array `histograms` of `AggregateFunctionTimeSeriesHistogramGridWriter`. An array of a row
 /// is empty if the row has nothing of its kind. A float form of the function has no histograms, and its column is the array of
 /// the float values, written by `FloatFormWriter`.
-template <typename ValueType>
-class AggregateFunctionTimeSeriesResultWriter<AggregateFunctionTimeSeriesFloatOrHistogramResult<ValueType>>
+template <typename ValueType, typename Histogram>
+class AggregateFunctionTimeSeriesResultWriter<AggregateFunctionTimeSeriesFloatOrHistogramResult<ValueType, Histogram>>
 {
 public:
-    using ResultType = AggregateFunctionTimeSeriesFloatOrHistogramResult<ValueType>;
+    using ResultType = AggregateFunctionTimeSeriesFloatOrHistogramResult<ValueType, Histogram>;
     using FloatFormWriter = AggregateFunctionTimeSeriesFloatValuesWriter<ValueType>;
 
     static DataTypePtr createResultType()
@@ -246,8 +249,7 @@ public:
             values.store(grid_index, is_value ? std::optional{*std::get_if<ValueType>(&*result)} : std::nullopt);
         }
 
-        const TimeSeriesHistogramRecord * const histogram
-            = (result && !is_value) ? *std::get_if<const TimeSeriesHistogramRecord *>(&*result) : nullptr;
+        const Histogram * const histogram = (result && !is_value) ? *std::get_if<const Histogram *>(&*result) : nullptr;
 
         chassert(!result || is_value || histogram);
         histograms.store(grid_index, histogram);

@@ -1,0 +1,29 @@
+-- increase: a float histogram with the gauge hint, the metric name dropped
+{'job':'api'}	1970-01-01 00:02:20.000	\N	(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])
+-- the histogram before a counter reset is added back
+{'job':'api'}	1970-01-01 00:02:20.000	\N	(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])
+-- a range selector drops stale markers: the histogram after one is compared with the one before it
+{'job':'api'}	1970-01-01 00:02:20.000	\N	(true,'gauge',0,0,15,0,0,7.5,0,[],[],[(0,3),(1,4.5)],[],[])
+{'job':'api'}	1970-01-01 00:02:20.000	\N	(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])
+-- rate, irate: (count, sum, positive buckets) rounded
+{'job':'api'}	\N	(0.5,1,[(0,0.2),(1,0.3)])
+{'job':'api'}	\N	(0.5,1,[(0,0.2),(1,0.3)])
+-- delta and idelta
+{'job':'api'}	1970-01-01 00:02:20.000	\N	(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])
+{'job':'api'}	1970-01-01 00:02:20.000	\N	(true,'gauge',0,0,-20,0,0,-10,0,[],[],[(0,-4),(1,-6)],[],[])
+-- the functions over histograms take the result
+{'job':'api'}	1970-01-01 00:02:20.000	0.5	\N
+{'job':'api'}	1970-01-01 00:02:20.000	30	\N
+-- a range query: the windows with fewer than two samples give nothing
+{'job':'api'}	[]	[('1970-01-01 00:02:10.000',true,'gauge',0,0,15,0,0,7.5,0,[],[],[(0,3),(1,4.5)],[],[]),('1970-01-01 00:02:20.000',true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[]),('1970-01-01 00:02:30.000',true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+-- offset and @ modifiers
+{'job':'api'}	1970-01-01 00:02:30.000	\N	(true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])
+{'job':'api'}	[]	[('1970-01-01 00:02:00.000',true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[]),('1970-01-01 00:02:10.000',true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[]),('1970-01-01 00:02:20.000',true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+-- a window with float and histogram samples gives nothing, a float series keeps its float result
+{'job':'api'}	1970-01-01 00:02:20.000	15	\N
+-- last_over_time over a range selector returns the newest sample as stored, the metric name kept
+{'__name__':'h','job':'api'}	1970-01-01 00:02:20.000	\N	(true,'not_reset',0,0,40,0,0,20,0,[],[],[(0,8),(1,12)],[],[])
+-- the series of h and h2 have the same tags without the metric name and results at other steps: they are merged
+{'job':'api'}	[]	[('1970-01-01 00:02:20.000',true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[]),('1970-01-01 00:03:40.000',true,'gauge',0,0,30,0,0,15,0,[],[],[(0,6),(1,9)],[],[])]
+-- the series of h and h3 have results at the same step
+-- a function above rate evaluating floats only

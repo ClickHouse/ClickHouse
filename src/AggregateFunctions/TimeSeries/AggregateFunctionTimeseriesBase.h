@@ -125,8 +125,8 @@ public:
     using TimestampColumnType = ColumnVectorOrDecimal<TimestampType>;
     using ValueColumnType = ColumnVectorOrDecimal<ValueType>;
 
-    /// The result for one grid point: a number, `TimestampType` (ts_of_min, ts_of_max), a `std::pair` of numbers, or the float
-    /// value or the histogram of a sample (`AggregateFunctionTimeSeriesFloatOrHistogramResult`).
+    /// The result for one grid point: a number, `TimestampType` (ts_of_min, ts_of_max), a `std::pair` of numbers, or a float
+    /// value or a histogram (`AggregateFunctionTimeSeriesFloatOrHistogramResult`).
     using ResultType = typename Traits::ResultType;
 
     using Bucket = typename Traits::Bucket;
@@ -162,7 +162,6 @@ public:
 
     using GridBucketsSamples = std::conditional_t<raw_samples, Samples, TimeSeriesBucketsMap<Bucket>>;
 
-    static_assert(!(raw_samples && takes_histograms), "Combining raw samples with histogram samples is not implemented.");
     using State = AggregateFunctionTimeseriesState<GridBucketsSamples, std::conditional_t<takes_histograms, GridBucketsHistograms, void>>;
 
     /// Types of timestamps and intervals with the scale of the grid: grid points, bucket bounds, windows, cut-offs
@@ -611,9 +610,9 @@ protected:
         }
         else
         {
-            /// A float grid bucket holds a sample of some window (see `classifySample`), so the row has a float value and
-            /// is written in full. Float-only series are the common case, and their loop over the grid points is much
-            /// shorter without the histograms on its way.
+            /// Float-only series are the common case, and their loop over the grid points is much shorter without the
+            /// histograms on its way, so the array `values` of the row is written in full, also where no grid point has a
+            /// value, e.g. a window of `rate` with one sample.
             derived().doInsertResultInto(place, writer.addRowWithoutHistograms());
         }
     }
@@ -755,16 +754,16 @@ protected:
             store_result_and_move_to_next_grid_point();
     }
 
-    /// The grid points of one state having grid buckets of both kinds. The aggregator gets the grid buckets in the order of their
+    /// The grid points of one state having samples of both kinds. The aggregator gets the grid buckets in the order of their
     /// indices, the two kinds of one grid bucket in one call.
     template <typename Writer>
-    void insertResultFromGridBucketsOfBothKinds(const GridBucketsSamples & buckets, const GridBucketsHistograms & histograms,
+    void insertResultFromGridBucketsOfBothKinds(GridBucketsSamples & samples, const GridBucketsHistograms & histograms,
         ConstAggregateDataPtr place, Writer & writer) const
     {
-        auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(buckets.size() + histograms.size()));
-
-        const auto ordered_buckets = getGridBucketsOrderedByIndex(buckets);
+        const auto ordered_buckets = getGridBucketsOrderedByIndex(samples);
         const auto ordered_histograms = getGridBucketsOrderedByIndex(histograms);
+
+        auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(ordered_buckets.size() + ordered_histograms.size()));
 
         size_t pos = 0;
         size_t histograms_pos = 0;
@@ -784,11 +783,11 @@ protected:
 
                 const GridScaleTimestampType bucket_end = bucketEnd(next_index);
                 if (bucket_index == histograms_index)
-                    aggregator.add(*ordered_buckets[pos++].second, *ordered_histograms[histograms_pos++].second, bucket_end);
+                    aggregator.add(getGridBucket(ordered_buckets[pos++]), getGridBucket(ordered_histograms[histograms_pos++]), bucket_end);
                 else if (bucket_index < histograms_index)
-                    aggregator.add(*ordered_buckets[pos++].second, bucket_end);
+                    aggregator.add(getGridBucket(ordered_buckets[pos++]), bucket_end);
                 else
-                    aggregator.add(*ordered_histograms[histograms_pos++].second, bucket_end);
+                    aggregator.add(getGridBucket(ordered_histograms[histograms_pos++]), bucket_end);
             }
             writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
         }
@@ -806,6 +805,31 @@ protected:
             [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
         return ordered_buckets;
     }
+
+    /// The same for the raw samples of a state: its populated grid buckets are ranges of the sorted samples, valid until the next
+    /// change of `samples`.
+    auto getGridBucketsOrderedByIndex(Samples & samples) const requires raw_samples
+    {
+        VectorWithMemoryTracking<std::pair<size_t, Bucket>> ordered_buckets;
+
+        /// The samples come in runs, as in `insertResultFromGridBuckets`: the samples of one grid bucket, or one range of
+        /// rejected timestamps.
+        typename Samples::BucketSplitter splitter{samples.getSortedChunks()};
+        while (!splitter.isFinished())
+        {
+            const SampleClass sample_class = classifySample(splitter.getNextTimestamp());
+            const Bucket bucket = splitter.nextBucket(static_cast<Int64>(sample_class.time_range.end_time));
+            if (sample_class.bucket_index != NO_BUCKET)
+                ordered_buckets.emplace_back(sample_class.bucket_index, bucket);
+        }
+        return ordered_buckets;
+    }
+
+    /// The grid bucket of an entry of an ordered list: a list made of a map points to the grid buckets, a list made of raw
+    /// samples holds them.
+    template <typename GridBucket>
+    static const GridBucket & getGridBucket(const std::pair<size_t, const GridBucket *> & entry) { return *entry.second; }
+    static const Bucket & getGridBucket(const std::pair<size_t, Bucket> & entry) { return entry.second; }
 
     /// Closed range `[start_time, end_time]` of timestamps with the scale of the input columns.
     struct BucketTimeRange
@@ -884,8 +908,10 @@ protected:
     }
 
     /// The result of the sliding `aggregator` at grid point `grid_index`; a derived class passes its extra state to the aggregator here.
+    /// The aggregator isn't `const`: a histogram can be computed in place in it, where the result points until the next grid point.
+    /// Inlined: it only forwards, so `getResult` of the aggregator decides whether its code gets into the loop over the grid points.
     template <typename Aggregator>
-    std::optional<ResultType> getGridPointResult(const Aggregator & aggregator, ConstAggregateDataPtr /*place*/, size_t grid_index) const
+    ALWAYS_INLINE std::optional<ResultType> getGridPointResult(Aggregator & aggregator, ConstAggregateDataPtr /*place*/, size_t grid_index) const
     {
         return aggregator.getResult(getGridPoint(grid_index));
     }
