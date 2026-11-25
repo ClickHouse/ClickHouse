@@ -125,9 +125,11 @@ bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UI
 void RemoteTaskTracker::cancel()
 {
     VectorWithMemoryTracking<RunningTaskInfo> tasks_to_cancel;
+    VectorWithMemoryTracking<RunningTaskInfo> tasks_to_forget;
     {
         std::lock_guard g(lock);
         cancel_started = true;
+        tasks_to_forget.swap(ended_tasks);
         for (auto & [stage_name, started_tasks] : stage_tasks)
         {
             for (auto & [task_name, task_info] : started_tasks)
@@ -170,6 +172,9 @@ void RemoteTaskTracker::cancel()
                 "the worker drops it when it ends", task.task_id, task.endpoint_uri);
         tryForgetTask(task);
     }
+
+    for (const auto & task : tasks_to_forget)
+        tryForgetTask(task);
 }
 
 void RemoteTaskTracker::recordTaskFailureOnce(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status)
@@ -272,13 +277,7 @@ void RemoteTaskTracker::checkStatusFunc(const String & stage_name, const Running
     {
         /// Add the task back to the end of the queue
         addTaskToCheckQueue(stage_name, task.task_id);
-        return;
     }
-
-    /// Release worker-side bookkeeping for it (TaskState/progress/future). Best-effort. Only
-    /// after recording the failure: a forgotten task answers the teardown's poll with
-    /// "Unknown task", which carries none.
-    tryForgetTask(task);
 }
 
 bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, DistributedQueryTaskStatus update)
@@ -305,6 +304,15 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
 
     if (!isTerminalTaskStatus(update.status))
         return false;
+
+    /// Forgotten when the query ends, so the query keeps its slot on the worker between its persisted waves. Kept before the
+    /// stage's waiter wakes, so a teardown that follows finds it.
+    {
+        std::lock_guard g(lock);
+        ended_tasks.push_back(task);
+        if (!finished)
+            stage_tasks[registered.stage_name].erase(task.task_id);
+    }
 
     if (finished)
         setTaskFinished(registered.stage_name, task.task_id);
