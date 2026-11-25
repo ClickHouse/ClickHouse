@@ -7,12 +7,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
-#include <Functions/Regexps.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/castColumn.h>
-#include <Common/StringUtils.h>
-#include <Common/assert_cast.h>
-#include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <limits>
 

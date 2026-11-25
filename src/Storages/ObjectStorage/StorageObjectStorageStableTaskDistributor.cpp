@@ -1,7 +1,8 @@
 #include <Storages/ObjectStorage/StorageObjectStorageStableTaskDistributor.h>
 #include <Interpreters/ProcessList.h>
+
+#include <Common/logger_useful.h>
 #include <Common/SipHash.h>
-#include <consistent_hashing.h>
 #include <optional>
 
 namespace DB

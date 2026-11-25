@@ -1,4 +1,8 @@
 #include <Databases/DataLake/HiveCatalog.h>
+#    include <thrift/transport/TTransportUtils.h>
+#    include <thrift/transport/TSocket.h>
+
+
 #include <algorithm>
 #include <cctype>
 #if USE_AVRO && USE_HIVE
@@ -7,12 +11,11 @@
 #include <Core/Names.h>
 #include <Databases/DataLake/ICatalog.h>
 
-#include <IO/S3/Client.h>
-#include <IO/S3/Credentials.h>
-#include <IO/S3Settings.h>
+#include <Poco/Logger.h>
+#include <Common/logger_useful.h>
+
+
 #include <Interpreters/Context.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
-#include <Common/ProxyConfigurationResolverProvider.h>
 #include <Common/RemoteHostFilter.h>
 #include <Databases/DataLake/Common.h>
 #include <Common/FailPoint.h>

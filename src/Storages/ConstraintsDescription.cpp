@@ -24,8 +24,6 @@
 #include <Analyzer/Passes/CNF.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 
-#include <Interpreters/Context.h>
-
 namespace DB
 {
 namespace ErrorCodes

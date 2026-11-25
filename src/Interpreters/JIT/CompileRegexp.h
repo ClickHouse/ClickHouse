@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Interpreters/JIT/callJITFunction.h>
-
 #include <cstdint>
 #include <memory>
 #include <string>

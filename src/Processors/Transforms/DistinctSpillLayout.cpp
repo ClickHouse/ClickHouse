@@ -9,7 +9,6 @@
 #include <Core/Block.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/Transforms/DistinctSetFilter.h>
-#include <Common/ColumnsHashing.h>
 
 namespace DB
 {

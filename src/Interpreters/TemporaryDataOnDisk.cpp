@@ -1,32 +1,31 @@
 #include <base/arithmeticOverflow.h>
 #include <algorithm>
+#include <fmt/ranges.h>
+#include <IO/WriteHelpers.h>
+
+
+#include <Interpreters/Context_fwd.h>
+#include <Common/logger_useful.h>
 #include <filesystem>
 #include <memory>
-#include <DataTypes/DataTypeArray.h>
+#include <Columns/IColumn.h>
 #include <mutex>
 
-#include <IO/EmptyReadBuffer.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
 
-#include <Core/Defines.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/UUID.h>
 
-#include <Disks/DiskLocal.h>
 #include <Disks/IDisk.h>
-#include <Disks/IO/WriteBufferFromTemporaryFile.h>
-#include <Disks/SingleDiskVolume.h>
 
 #include <Formats/NativeWriter.h>
 
-#include <IO/ConnectionTimeouts.h>
 #include <IO/ReadBufferFromEmptyFile.h>
 #include <IO/ReadBufferFromFile.h>
-#include <IO/WriteBufferFromFile.h>
 
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/WriteBufferToFileSegment.h>
@@ -34,7 +33,6 @@
 
 #include <Common/Exception.h>
 #include <Common/NaNUtils.h>
-#include <Common/filesystemHelpers.h>
 #include <Common/formatReadable.h>
 #include <Common/CurrentThread.h>
 

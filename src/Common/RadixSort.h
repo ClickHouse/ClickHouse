@@ -1,10 +1,9 @@
 #pragma once
 
 #if !defined(OS_DARWIN) && !defined(OS_FREEBSD)
-#include <malloc.h>
+#include <malloc.h> // IWYU pragma: keep
 #endif
 #include <algorithm>
-#include <cmath>
 #include <cstdlib>
 #include <cstdint>
 #include <type_traits>

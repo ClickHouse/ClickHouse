@@ -10,7 +10,6 @@
 #include <mutex>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Poco/Util/AbstractConfiguration.h>
 #include <Storages/StoragePostgreSQL.h>
 
 

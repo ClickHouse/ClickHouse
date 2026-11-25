@@ -2,7 +2,6 @@
 
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
-#include <Core/Types_fwd.h>
 #include <Interpreters/InsertDeduplication.h>
 #include <filesystem>
 

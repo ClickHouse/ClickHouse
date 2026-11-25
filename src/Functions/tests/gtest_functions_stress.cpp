@@ -1,4 +1,8 @@
 #include <gtest/gtest.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+
+
 #include <Formats/FormatSettings.h>
 
 #include <Poco/ConsoleChannel.h>
@@ -33,7 +37,6 @@
 #include <Common/ThreadStatus.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
 #include <Functions/FunctionFactory.h>

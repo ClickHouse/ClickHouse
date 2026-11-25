@@ -1,5 +1,6 @@
 
 #include <Processors/ChunkBuffer.h>
+#include <Common/typeid_cast.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>

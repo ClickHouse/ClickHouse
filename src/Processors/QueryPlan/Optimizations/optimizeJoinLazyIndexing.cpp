@@ -1,4 +1,7 @@
-#include <Interpreters/HashJoin/HashJoin.h>
+#include <Common/typeid_cast.h>
+
+
+#include <Interpreters/IJoin.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStep.h>

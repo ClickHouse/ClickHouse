@@ -7,8 +7,6 @@
 #include <Common/scope_guard_safe.h>
 #include <Interpreters/SetVariants.h>
 
-#include <limits>
-
 using namespace DB;
 
 /// init() must be exception-safe: if the variant allocation throws (e.g. under a memory

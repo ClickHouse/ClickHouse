@@ -1,11 +1,15 @@
 #include <numeric>
+
+#    include <Interpreters/JIT/callJITFunction.h>
+
+
+#include <Common/CurrentMemoryTracker.h>
 #include <optional>
 #include <unordered_map>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <IO/NullWriteBuffer.h>
-#include <Poco/Util/Application.h>
 
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 
@@ -18,14 +22,9 @@
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
-#include <Common/memcpySmall.h>
 #include <bit>
-#include <unordered_set>
-#include <base/memcmpSmall.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionInfo.h>
@@ -47,7 +46,6 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
-#include <Common/FieldAccurateComparison.h>
 #include <Common/ColumnsHashing/LookAheadKeys.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/Prefetching.h>
@@ -60,13 +58,11 @@
 #include <Common/assert_cast.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
-#include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/typeid_cast.h>
 
 #include <base/types.h>
-#include <base/wide_integer_to_string.h>
 #include <fmt/ranges.h>
 
 

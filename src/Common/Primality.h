@@ -6,12 +6,10 @@
 #include <numeric>
 
 #include <base/defines.h>
-#include <base/extended_types.h>
 #include <base/types.h>
 #include <Common/Concepts.h>
 #include <Common/HashTable/Hash.h>
 
-#include <boost/multiprecision/cpp_int.hpp>
 #include <boost/multiprecision/integer.hpp>
 #include <boost/multiprecision/miller_rabin.hpp>
 

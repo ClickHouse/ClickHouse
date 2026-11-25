@@ -2,6 +2,9 @@
 #include <array>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+
+
+#include <Processors/QueryPlan/RuntimeFilterGeometry.h>
 #include <bit>
 #include <limits>
 #include <mutex>

@@ -12,15 +12,12 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
-#include <Processors/LimitTransform.h>
 #include <Processors/Sources/NullSource.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/System/StorageSystemNumbers.h>
 #include <base/types.h>
-#include <fmt/format.h>
 #include <Common/iota.h>
-#include <Common/typeid_cast.h>
 #include <Core/Types.h>
 #include <base/arithmeticOverflow.h>
 

@@ -15,8 +15,6 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
-#include <queue>
-#include <vector>
 
 
 namespace DB

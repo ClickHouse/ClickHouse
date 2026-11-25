@@ -1,7 +1,5 @@
 #pragma once
 
-#include <string_view>
-
 #include <Common/Scheduler/CostUnit.h>
 
 namespace DB

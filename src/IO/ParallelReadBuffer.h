@@ -1,11 +1,16 @@
 #pragma once
 
 #include <Common/DequeWithMemoryTracking.h>
-#include <IO/BufferWithOwnMemory.h>
-#include <IO/ReadBuffer.h>
 #include <IO/SeekableReadBuffer.h>
 #include <Common/threadPoolCallbackRunner.h>
-#include <Common/ArenaWithFreeLists.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
+
 
 namespace DB
 {

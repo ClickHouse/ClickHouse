@@ -2,7 +2,6 @@
 
 #include <Storages/MergeTree/ReplicatedMergeTreeQueue.h>
 #include <Storages/TableZnodeInfo.h>
-#include <Core/Types.h>
 
 namespace DB
 {

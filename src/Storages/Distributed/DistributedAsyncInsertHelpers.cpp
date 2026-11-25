@@ -1,4 +1,7 @@
 #include <Storages/Distributed/DistributedAsyncInsertHelpers.h>
+
+
+#include <Interpreters/Context_fwd.h>
 #include <Storages/Distributed/DistributedAsyncInsertHeader.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>

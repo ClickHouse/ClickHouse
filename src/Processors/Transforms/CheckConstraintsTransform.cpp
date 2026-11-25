@@ -13,7 +13,6 @@
 #include <Storages/ConstraintsDescription.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ExpressionActions.h>
 
 
 namespace DB

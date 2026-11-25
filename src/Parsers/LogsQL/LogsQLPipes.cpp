@@ -2,6 +2,7 @@
 /// and the assembly of the resulting ASTSelectQuery.
 
 #include <Parsers/LogsQL/LogsQLParser.h>
+#include <Parsers/LogsQL/LogsQLUtils.h>
 
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
@@ -25,7 +26,6 @@
 
 #include <cctype>
 #include <charconv>
-#include <cmath>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>

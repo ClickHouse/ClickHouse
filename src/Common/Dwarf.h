@@ -28,7 +28,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
-#include <vector>
+#include <vector> // IWYU pragma: keep
 
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/sanitizer_defs.h>

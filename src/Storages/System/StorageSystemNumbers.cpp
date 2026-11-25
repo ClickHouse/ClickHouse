@@ -1,13 +1,10 @@
 #include <Storages/System/StorageSystemNumbers.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
-#include <mutex>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/InterpreterSelectQuery.h>
-#include <Processors/LimitTransform.h>
-#include <Processors/Port.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromSystemNumbersStep.h>
 #include <Storages/SelectQueryInfo.h>

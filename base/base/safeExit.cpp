@@ -4,7 +4,6 @@
 #include <cstdlib>
 #include <unistd.h>
 #include <base/safeExit.h>
-#include <base/defines.h> /// for THREAD_SANITIZER
 
 #if defined(ADDRESS_SANITIZER)
 #    include <sanitizer/lsan_interface.h>

@@ -1,4 +1,5 @@
 #include <Processors/Transforms/Window/Peers.h>
+#include <Processors/Transforms/Window/Partition.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Columns/findEqualRangeEndAssumeSorted.h>

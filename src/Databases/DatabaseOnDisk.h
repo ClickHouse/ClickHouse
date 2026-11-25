@@ -5,9 +5,7 @@
 #include <Databases/DatabasesCommon.h>
 #include <Disks/IDisk.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Storages/IStorage.h>
 #include <Common/escapeForFileName.h>
-#include <Common/quoteString.h>
 
 
 namespace DB

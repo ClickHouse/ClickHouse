@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <Common/ProcessorMemoryStats.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>

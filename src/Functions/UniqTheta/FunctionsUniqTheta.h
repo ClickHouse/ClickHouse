@@ -7,12 +7,9 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnVector.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
-#include <Interpreters/castColumn.h>
-#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
 #include <AggregateFunctions/AggregateFunctionUniq.h>

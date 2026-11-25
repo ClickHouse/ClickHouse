@@ -1,6 +1,5 @@
 #pragma once
 
-#include <DataTypes/Serializations/SerializationNamed.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 
 #include <Core/Field.h>

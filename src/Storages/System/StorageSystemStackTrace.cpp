@@ -1,3 +1,5 @@
+
+#include <Common/StackTraceServiceSignal.h>
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
 #include <poll.h>
@@ -33,6 +35,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
+#include <Processors/ISource.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/Pipe.h>

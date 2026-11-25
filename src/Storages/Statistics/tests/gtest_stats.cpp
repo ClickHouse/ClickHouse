@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
+#include <Storages/Statistics/RelationProfile.h>
 
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
@@ -37,7 +37,7 @@
 #include <Storages/Statistics/StatisticsMinMax.h>
 #include <Storages/StatisticsDescription.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/Statistics/StatisticsTDigest.h>
+#include <AggregateFunctions/QuantileTDigest.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ExpressionListParsers.h>

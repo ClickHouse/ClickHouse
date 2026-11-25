@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Common/ZooKeeper/IKeeper.h>
-#include <Core/UUID.h>
+#include <Core/Types_fwd.h>
 #include <set>
 
 namespace DB

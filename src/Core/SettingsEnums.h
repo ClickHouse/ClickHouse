@@ -1,6 +1,10 @@
 #pragma once
 
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Core/Defines.h> // IWYU pragma: keep
+#include <Common/Exception.h> // IWYU pragma: keep (used by the macro `IMPLEMENT_SETTING_ENUM_IMPL`)
+#include <Common/UnorderedMapWithMemoryTracking.h> // IWYU pragma: keep (used by the macro `IMPLEMENT_SETTING_ENUM_IMPL`)
+#include <boost/range/adaptor/map.hpp> // IWYU pragma: keep (used by the macro `IMPLEMENT_SETTING_ENUM_IMPL`)
 #include <Common/AsynchronousMetricsKeyValuesMode.h>
 #include <Common/FilesystemIsolation.h>
 #include <Common/SeccompFilter.h>
@@ -16,9 +20,6 @@
 #include <Core/SettingsFields.h>
 #include <Core/ShortCircuitFunctionEvaluation.h>
 #include <Core/StreamingHandleErrorMode.h>
-#include <Core/Defines.h>
-#include <Core/Names.h>
-#include <base/unit.h>
 #include <Formats/FormatSettingsEnums.h>
 #include <IO/DistributedCacheLogMode.h>
 #include <IO/DistributedCachePoolBehaviourOnLimit.h>
@@ -27,7 +28,6 @@
 #include <Parsers/IdentifierQuotingStyle.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Common/ShellCommandSettings.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB

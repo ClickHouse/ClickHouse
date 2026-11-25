@@ -1,4 +1,5 @@
 #include <Functions/pointInPolygon.h>
+#include <boost/geometry.hpp>
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/PolygonUtils.h>

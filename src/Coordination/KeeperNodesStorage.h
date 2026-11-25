@@ -1,10 +1,7 @@
 #pragma once
 
 #include <Coordination/KeeperCommon.h>
-#include <Coordination/KeeperDelta.h>
 #include <Common/SharedMutex.h>
-
-#include <base/defines.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +10,14 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+namespace DB
+{
+
+struct KeeperDelta;
+
+}
+
 
 namespace DB
 {

@@ -1,6 +1,5 @@
 #pragma once
 #include "config.h"
-#include <Core/Types.h>
 #include <Common/ObjectStorageKeyGenerator.h>
 
 #if USE_AWS_S3

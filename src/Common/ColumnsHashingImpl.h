@@ -6,7 +6,6 @@
 #include <Common/assert_cast.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Interpreters/KeysNullMap.h>
-#include <Common/HashTable/Prefetching.h>
 
 #include <cstring>
 #include <limits>

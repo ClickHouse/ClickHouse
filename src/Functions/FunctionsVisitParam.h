@@ -1,11 +1,10 @@
 #pragma once
 
-#include <DataTypes/DataTypeFixedString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnString.h>
 #include <Common/Volnitsky.h>
-#include <Functions/IFunction.h>
-#include <Functions/FunctionHelpers.h>
+#include <Core/ColumnNumbers.h>
+
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 

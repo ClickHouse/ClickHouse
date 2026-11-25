@@ -1,5 +1,4 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataStorageTransactionState.h>
-#include <base/defines.h>
 
 namespace DB
 {

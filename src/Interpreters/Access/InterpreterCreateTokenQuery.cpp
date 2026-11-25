@@ -1,4 +1,5 @@
 #include "config.h"
+#include <QueryPipeline/BlockIO.h>
 
 #include <Interpreters/Access/InterpreterCreateTokenQuery.h>
 
@@ -33,7 +34,6 @@
 #include <algorithm>
 
 #if USE_SSL
-#    include <openssl/err.h>
 #    include <openssl/rand.h>
 #    include <Common/OpenSSLHelpers.h>
 #endif

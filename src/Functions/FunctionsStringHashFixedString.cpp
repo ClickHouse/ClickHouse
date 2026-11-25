@@ -18,7 +18,6 @@
 #    include <openssl/ripemd.h>
 #    include <openssl/sha.h>
 #    include <openssl/md4.h>
-#    include <openssl/md5.h>
 #    include <Common/OpenSSLHelpers.h>
 #    include <Common/Crypto/OpenSSLInitializer.h>
 #endif

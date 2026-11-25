@@ -3,14 +3,9 @@
 
 #include <Poco/Util/Application.h>
 #include <Client/ClientBase.h>
-#include <Client/Suggest.h>
 #include <Common/NamePrompter.h>
-#include <Poco/ConsoleChannel.h>
-#include <Poco/SimpleFileChannel.h>
 #include <Poco/SplitterChannel.h>
 #include <Poco/Thread.h>
-
-#include <boost/program_options.hpp>
 
 #include <vector>
 

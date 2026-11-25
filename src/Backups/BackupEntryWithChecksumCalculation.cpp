@@ -1,4 +1,5 @@
 #include <Backups/BackupEntryWithChecksumCalculation.h>
+#include <IO/ReadSettings.h>
 #include <IO/HashingReadBuffer.h>
 #include <Common/ProfileEvents.h>
 

@@ -1,9 +1,16 @@
 #pragma once
 
 #include <Core/Block.h>
-#include <IO/ConnectionTimeouts.h>
 
 #include <memory>
+
+namespace DB
+{
+
+struct ConnectionTimeouts;
+
+}
+
 
 namespace DB
 {

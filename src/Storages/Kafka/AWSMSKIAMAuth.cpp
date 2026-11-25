@@ -9,9 +9,7 @@
 #include <Common/logger_useful.h>
 #include <Common/re2.h>
 #include <Common/RemoteHostFilter.h>
-#include <Core/SettingsFields.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Poco/URI.h>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -21,13 +19,9 @@
 #include <IO/S3/Client.h>
 #include <IO/S3/AwsFormat.h>
 #include <IO/S3/Credentials.h>
-#include <IO/ReadBufferFromString.h>
-#include <IO/ReadHelpers.h>
-#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <aws/core/auth/AWSCredentialsProvider.h>
 #include <aws/core/auth/signer/AWSAuthV4Signer.h>
-#include <aws/core/http/HttpRequest.h>
 #include <aws/core/http/URI.h>
 #include <aws/core/utils/memory/stl/AWSStreamFwd.h>
 #include <algorithm>

@@ -5,7 +5,6 @@
 #include <Access/User.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/RestorerFromBackup.h>
-#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -27,11 +26,9 @@
 #include <Interpreters/Set.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Stringifier.h>
-#include <Poco/JSONString.h>
 
 #include <base/types.h>
 #include <base/range.h>

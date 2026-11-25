@@ -2,7 +2,6 @@
 
 #include <Access/Common/AccessType.h>
 #include <Core/UUID.h>
-#include <Common/threadPoolCallbackRunner.h>
 #include <Formats/FormatSettings.h>
 
 namespace DB

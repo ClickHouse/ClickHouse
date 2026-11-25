@@ -2,15 +2,17 @@
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
-#include <Client/Connection.h>
-#include <base/defines.h>
+#include <Client/Connection.h> // IWYU pragma: keep
+#include <base/defines.h> // IWYU pragma: keep
+#include <boost/core/noncopyable.hpp>
+
 #include <Poco/Net/StreamSocket.h>
 #include <Server/DistributedQuery/FutureConnection.h>
 
 #include <boost/container_hash/hash.hpp>
 
 #include <deque>
-#include <future>
+#include <future> // IWYU pragma: keep
 #include <memory>
 #include <unordered_set>
 #include <utility>

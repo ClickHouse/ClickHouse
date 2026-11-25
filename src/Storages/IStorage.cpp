@@ -1,9 +1,10 @@
 #include <Storages/IStorage.h>
 #include <Common/AsyncTaskExecutor.h>
+#include <Storages/CheckResults.h>
+#include <Core/Block.h>
 
 #include <Disks/IStoragePolicy.h>
 #include <Common/CurrentThread.h>
-#include <Common/StringUtils.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
 #include <IO/Operators.h>
@@ -13,7 +14,6 @@
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
-#include <Parsers/ASTCreateQuery.h>
 #include <QueryPipeline/Pipe.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/QueryPlan.h>

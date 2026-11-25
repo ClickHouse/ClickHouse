@@ -1,5 +1,6 @@
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Analyzer/Utils.h>
+#include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/BoolMask.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -20,7 +21,6 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/Utils.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/castColumn.h>
@@ -60,7 +60,6 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/Set.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTSelectQuery.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <base/itoa.h>
@@ -76,7 +75,6 @@
 #include <Common/Geometry/Envelope.h>
 #include <Common/Geometry/Measures.h>
 #include <Common/Geometry/Validity.h>
-#include <boost/smart_ptr/make_shared_object.hpp>
 
 
 namespace DB

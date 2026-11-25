@@ -6,14 +6,11 @@
 
 #include <Server/ArrowFlight/PollSession.h>
 
-#include <Common/logger_useful.h>
-#include <Common/quoteString.h>
-
 #include <Server/ArrowFlight/FlightStatus.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCMessages.h>
 #include <arrow/flight/Flight.pb.h>
 
-#include <boost/multi_index_container.hpp>
+#include <boost/multi_index_container.hpp> // IWYU pragma: keep
 #include <boost/multi_index/hashed_index.hpp>
 #include <boost/multi_index/member.hpp>
 #include <boost/multi_index/ordered_index.hpp>

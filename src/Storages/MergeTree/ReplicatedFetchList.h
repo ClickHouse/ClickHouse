@@ -1,6 +1,6 @@
 #pragma once
 #include <Common/CurrentMetrics.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <Storages/MergeTree/BackgroundProcessList.h>
 #include <Common/Stopwatch.h>
 #include <Poco/URI.h>

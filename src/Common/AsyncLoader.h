@@ -9,12 +9,11 @@
 #include <vector>
 #include <unordered_set>
 #include <unordered_map>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <base/types.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Priority.h>
 #include <Common/Stopwatch.h>
-#include <Common/setThreadName.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/Logger.h>
 #include <Common/AsyncLoader_fwd.h>

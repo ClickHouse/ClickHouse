@@ -1,12 +1,10 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <tuple>
 #include <utility>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionSpaceFillingCurve.h>
 #include <Functions/IFunction.h>
 
@@ -19,7 +17,6 @@
 #if defined(__clang__)
 #pragma clang attribute push([[gnu::always_inline]], apply_to = function)
 #endif
-#include <morton-nd/mortonND_LUT.h>
 #if defined(__BMI2__)
 #include <morton-nd/mortonND_BMI2.h>
 #endif

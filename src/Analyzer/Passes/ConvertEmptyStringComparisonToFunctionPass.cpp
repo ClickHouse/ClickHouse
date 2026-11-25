@@ -1,17 +1,12 @@
 #include <Analyzer/Passes/ConvertEmptyStringComparisonToFunctionPass.h>
 
-#include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/Utils.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <Functions/FunctionFactory.h>
-#include <Parsers/ASTLiteral.h>
-#include <Common/FieldVisitors.h>
 
 namespace DB
 {

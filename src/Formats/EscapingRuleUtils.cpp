@@ -11,7 +11,6 @@
 #include <Common/isValidUTF8.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/parseDateTimeBestEffort.h>
 
 #include <type_traits>

@@ -1,8 +1,9 @@
 #pragma once
 
 #include <memory>
+#include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <DataTypes/IDataType.h>
+#include <DataTypes/IDataType.h> // IWYU pragma: keep
 #include <AggregateFunctions/IAggregateFunction.h>
 
 

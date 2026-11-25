@@ -1,4 +1,5 @@
 #include <Storages/TableZnodeInfo.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 
 #include <Common/Macros.h>
 #include <Common/quoteString.h>

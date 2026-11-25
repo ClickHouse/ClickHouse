@@ -22,7 +22,6 @@
 #include <Core/Types.h>
 #include <base/IPv4andIPv6.h>
 
-#include <Common/NaNUtils.h>
 #include <Common/Concepts.h>
 
 #include <IO/IsTriviallySerializable.h>
@@ -31,10 +30,6 @@
 #include <IO/VarInt.h>
 #include <IO/DoubleConverter.h>
 #include <IO/WriteBufferFromString.h>
-
-#include <Core/Defines.h>
-#include <Core/Names.h>
-#include <base/unit.h>
 
 namespace DB
 {

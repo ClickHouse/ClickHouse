@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/defines.h>
+#include <IO/Operators.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Core/UUID.h>

@@ -1,4 +1,4 @@
-#include <Common/typeid_cast.h>
+
 #include <Interpreters/JoinSwitcher.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/MergeJoin.h>

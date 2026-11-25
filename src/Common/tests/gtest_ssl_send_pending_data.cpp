@@ -23,7 +23,6 @@
 #include <cerrno>
 #include <exception>
 #include <thread>
-#include <typeinfo>
 
 
 namespace

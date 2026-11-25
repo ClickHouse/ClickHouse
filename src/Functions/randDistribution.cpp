@@ -8,7 +8,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Common/FieldVisitorConvertToNumber.h>
-#include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>

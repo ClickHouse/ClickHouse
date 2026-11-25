@@ -27,7 +27,7 @@
 #    include <Common/Arena.h>
 #    include <Common/ArenaUtils.h>
 #    include <Common/ArenaWithFreeLists.h>
-#    include <Common/CurrentMetrics.h>
+#    include <Common/CurrentMetrics.h> // IWYU pragma: keep
 #    include <Common/HashTable/HashMap.h>
 #    include <Common/randomSeed.h>
 

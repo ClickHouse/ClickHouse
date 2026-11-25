@@ -3,7 +3,6 @@
 #include <Functions/geometry.h>
 
 #include <Common/Geometry/Measures.h>
-
 namespace DB
 {
 

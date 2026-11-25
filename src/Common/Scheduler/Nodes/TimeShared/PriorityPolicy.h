@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Scheduler/ITimeSharedNode.h>
+#include <Common/Scheduler/ResourceRequest.h>
 #include <Common/Scheduler/Debug.h>
 #include <Common/Exception.h>
 

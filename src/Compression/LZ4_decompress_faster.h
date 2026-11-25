@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cmath>
 #include <random>
 #include <pcg_random.hpp>
 

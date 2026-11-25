@@ -1,4 +1,8 @@
 #include <array>
+#include <Common/assert_cast.h>
+#include <IO/ReadSettings.h>
+
+#include <IO/ConnectionTimeouts.h>
 #include <memory>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 
@@ -10,11 +14,9 @@
 #include <Storages/StorageURL.h>
 #include <Interpreters/Context.h>
 
-#include <IO/S3/getObjectInfo.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Formats/FormatFactory.h>
 
-#include <Common/ProxyConfigurationResolverProvider.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/diskSettings.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
@@ -27,7 +29,6 @@
 #include <boost/algorithm/string.hpp>
 #include <filesystem>
 #include <Poco/String.h>
-#include <Poco/Util/AbstractConfiguration.h>
 #include <Storages/IPartitionStrategy.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <IO/S3/URI.h>

@@ -3,8 +3,15 @@
 #include <Core/Block.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
-#include <QueryPipeline/QueryPipeline.h>
 #include <Common/Exception.h>
+
+namespace DB
+{
+
+class QueryPipeline;
+
+}
+
 
 namespace DB
 {

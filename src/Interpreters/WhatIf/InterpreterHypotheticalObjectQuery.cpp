@@ -1,4 +1,7 @@
 #include <Interpreters/WhatIf/InterpreterHypotheticalObjectQuery.h>
+#include <QueryPipeline/BlockIO.h>
+
+#include <Interpreters/RequiredSourceColumnsData.h>
 
 #include <Access/Common/AccessFlags.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>

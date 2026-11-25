@@ -1,11 +1,8 @@
 #include <Columns/ColumnsDateTime.h>
-#include <DataTypes/DataTypeUUID.h>
-#include <DataTypes/DataTypeDateTime.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsRandom.h>
 #include <Functions/UUIDv7Utils.h>
-#include <Common/TargetSpecific.h>
 
 namespace DB
 {

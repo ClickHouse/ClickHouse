@@ -4,7 +4,6 @@
 #include <Columns/IColumn.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/ReadSchemaUtils.h>

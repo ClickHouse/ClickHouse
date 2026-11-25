@@ -1,15 +1,18 @@
 #pragma once
 
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
-#include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
-
-#include <Core/Streaming/Settings.h>
-
-#include <Processors/Chunk.h>
 
 #include <chrono>
 #include <map>
 #include <set>
+
+namespace DB
+{
+
+struct StreamSettings;
+
+}
+
 
 namespace DB
 {

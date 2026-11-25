@@ -4,7 +4,6 @@
 
 #if USE_MONGODB
 #include <Common/Logger.h>
-#include <Common/RemoteHostFilter.h>
 
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/ColumnNode.h>
@@ -21,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <unordered_set>
+#include <mongocxx/client.hpp> // IWYU pragma: keep
 
 namespace DB
 {

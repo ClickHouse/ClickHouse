@@ -1,4 +1,6 @@
 #include <Processors/Transforms/Window/Frame.h>
+#include <Processors/Transforms/Window/WindowTransformParams.h>
+#include <Processors/Transforms/Window/Partition.h>
 
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Common/VectorWithMemoryTracking.h>

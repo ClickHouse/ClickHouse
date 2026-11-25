@@ -2,7 +2,6 @@
 
 #include <Backups/BackupEntryWithChecksumCalculation.h>
 #include <base/defines.h>
-#include <mutex>
 
 
 namespace DB

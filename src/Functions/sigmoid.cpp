@@ -1,4 +1,6 @@
 #include <Functions/FunctionMathUnary.h>
+#    include <fastops/fastops.h>
+
 #include <Functions/FunctionFactory.h>
 
 namespace DB

@@ -1,4 +1,5 @@
 #include <mutex>
+#include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionConstantBase.h>

@@ -1,11 +1,16 @@
 #pragma once
 
-#include <unordered_set>
-#include <Core/Types.h>
 #include <Interpreters/SecretArgumentsSpec.h>
-#include <Core/Field.h>
 #include <Common/HiddenSecret.h>
 #include <optional>
+
+namespace DB
+{
+
+class Field;
+
+}
+
 
 namespace DataLake
 {

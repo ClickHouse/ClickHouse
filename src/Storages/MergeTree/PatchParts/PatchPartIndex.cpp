@@ -9,7 +9,6 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <Common/SipHash.h>
 
 namespace DB
 {

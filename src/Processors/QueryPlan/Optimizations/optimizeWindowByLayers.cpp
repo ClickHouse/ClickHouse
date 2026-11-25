@@ -11,8 +11,6 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/KeyDescription.h>
-#include <Storages/StorageInMemoryMetadata.h>
-#include <Common/logger_useful.h>
 
 namespace DB::QueryPlanOptimizations
 {

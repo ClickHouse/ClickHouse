@@ -1,4 +1,5 @@
 #include <Functions/array/length.h>
+#include <Functions/FunctionFactory.h>
 
 namespace DB
 {

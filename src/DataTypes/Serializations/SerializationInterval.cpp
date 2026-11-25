@@ -1,7 +1,7 @@
 #include <Common/SipHash.h>
 #include <DataTypes/Serializations/SerializationInterval.h>
 
-#include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnVector.h>
 #include <Common/Exception.h>
 #include <IO/WriteBuffer.h>
 #include <base/arithmeticOverflow.h>

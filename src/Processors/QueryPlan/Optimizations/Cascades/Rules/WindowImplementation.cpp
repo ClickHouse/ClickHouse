@@ -1,4 +1,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
+#include <Core/Block.h>
+
+
 #include <Processors/QueryPlan/Optimizations/Cascades/RuleUtils.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Group.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>

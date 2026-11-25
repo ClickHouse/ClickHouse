@@ -1,10 +1,11 @@
 #pragma once
 
 #include <Common/CurrentThread.h>
+#include <Core/Block.h>
+#include <QueryPipeline/SizeLimits.h>
 #include <Common/RWLock.h>
 #include <Storages/StorageSet.h>
 #include <Storages/TableLockHolder.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Interpreters/JoinUtils.h>
 #include <QueryPipeline/SizeLimits.h>
 

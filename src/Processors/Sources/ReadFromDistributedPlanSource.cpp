@@ -1,7 +1,5 @@
 #include <Processors/Sources/ReadFromDistributedPlanSource.h>
-#include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
-#include <Interpreters/Context.h>
 #include <Processors/Chunk.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
@@ -9,6 +7,7 @@
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 #include <Common/Epoll.h>
+#include <sys/epoll.h>
 #endif
 
 namespace DB

@@ -1,8 +1,6 @@
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -10,7 +8,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/Kusto/KQLPlan.h>
-#include <Interpreters/Context.h>
 #include <Common/assert_cast.h>
 
 

@@ -1,4 +1,6 @@
 #include <filesystem>
+#include <IO/ReadSettings.h>
+
 #include <Disks/IDisk.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Disks/WriteMode.h>
@@ -8,7 +10,6 @@
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteHelpers.h>
 #include <Storages/MergeTree/MergeTreeDeduplicationLog.h>
-#include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 

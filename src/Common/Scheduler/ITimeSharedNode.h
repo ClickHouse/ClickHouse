@@ -2,7 +2,6 @@
 
 #include <Common/Scheduler/ISchedulerNode.h>
 #include <Common/Scheduler/EventQueue.h>
-#include <Common/Scheduler/ResourceRequest.h>
 
 #include <Common/EventRateMeter.h>
 #include <Common/Stopwatch.h>
@@ -10,6 +9,14 @@
 #include <algorithm>
 #include <atomic>
 #include <type_traits>
+
+
+namespace DB
+{
+
+class ResourceRequest;
+
+}
 
 
 namespace DB

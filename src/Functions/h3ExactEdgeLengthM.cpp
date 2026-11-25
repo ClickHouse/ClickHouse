@@ -1,4 +1,5 @@
 #include <Functions/h3Common.h>
+#include <h3api.h>
 
 #if USE_H3
 
@@ -7,8 +8,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <IO/WriteHelpers.h>
-#include <Common/typeid_cast.h>
-#include <base/range.h>
 
 
 namespace DB

@@ -2,9 +2,16 @@
 
 #include <Interpreters/Context_fwd.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
-#include <QueryPipeline/Pipe.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/SelectQueryInfo.h>
+
+namespace DB
+{
+
+class Pipe;
+
+}
+
 
 namespace DB
 {

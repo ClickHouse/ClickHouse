@@ -5,7 +5,8 @@
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/ObjectStorage/Common.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Common/NamedCollections/NamedCollections.h>
+#include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 
 namespace DB
 {

@@ -1,7 +1,8 @@
 #pragma once
 
 #include <Common/typeid_cast.h>
-#include <Core/Field.h>
+#include <base/Decimal.h>
+#include <Core/Types.h>
 #include <Parsers/Prometheus/PrometheusQueryResultType.h>
 #include <fmt/format.h>
 

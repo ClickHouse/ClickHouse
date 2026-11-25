@@ -1,5 +1,7 @@
 #include <Analyzer/FunctionNode.h>
-#include <Columns/ColumnsNumber.h>
+#include <Generic.hh>
+
+
 #include <Columns/IColumn.h>
 #include <Columns/IColumn_fwd.h>
 #include <Core/Block.h>
@@ -7,26 +9,20 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <Core/NamesAndTypes.h>
-#include <Core/Range.h>
 #include <Core/Settings.h>
 #include <Core/TypeId.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
-#include <Databases/DataLake/Common.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeRefreshCursorStore.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Formats/FormatFactory.h>
-#include <Functions/CastOverloadResolver.h>
-#include <Functions/DateTimeTransforms.h>
 #include <Functions/FunctionDateOrDateTimeToSomething.h>
-#include <Functions/FunctionFactory.h>
 #include <Functions/identity.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
@@ -36,35 +32,27 @@
 #include <Processors/Formats/Impl/AvroRowOutputFormat.h>
 #include <Processors/Transforms/SortingTransform.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
-#include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/AvroSchema.h>
 #include <Processors/Formats/Impl/ORC/Writer.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
-#include <Storages/ObjectStorage/Utils.h>
 #include <base/Decimal.h>
 #include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 #include <base/sleep.h>
 #include <base/types.h>
-#include <boost/algorithm/string/case_conv.hpp>
-#include <sys/stat.h>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/FieldVisitorConvertToNumber.h>
-#include <Common/PODArray_fwd.h>
 #include <Common/isValidUTF8.h>
-#include <Common/quoteString.h>
-#include <Common/randomSeed.h>
 #include <Common/thread_local_rng.h>
 #include <cmath>
 #include <cstdint>
@@ -77,18 +65,12 @@
 
 #include <Compiler.hh>
 #include <DataFile.hh>
-#include <Encoder.hh>
-#include <Generic.hh>
 #include <GenericDatum.hh>
-#include <Schema.hh>
-#include <Specific.hh>
-#include <Stream.hh>
 #include <Types.hh>
 #include <ValidSchema.hh>
 
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
-#include <Poco/String.h>
 
 namespace DB
 {

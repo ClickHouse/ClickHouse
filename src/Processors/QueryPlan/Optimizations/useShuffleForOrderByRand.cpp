@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Common/typeid_cast.h>
 
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>

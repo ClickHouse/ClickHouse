@@ -3,7 +3,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
-#include <Common/quoteString.h>
 #include <IO/Operators.h>
 
 

@@ -1,5 +1,4 @@
 #include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>

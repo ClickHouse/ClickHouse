@@ -3,7 +3,7 @@
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
-#include <Processors/QueryPlan/LogicalExchangeStep.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/Transforms/CopyTransform.h>
 #include <Processors/Transforms/SquashingTransform.h>
 #include <Processors/ISink.h>

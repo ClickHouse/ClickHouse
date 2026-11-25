@@ -1,4 +1,12 @@
 #include <algorithm>
+#include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
+#include <IO/ReadSettings.h>
+#include <Core/Types.h>
+#include <Common/Scheduler/ResourceLink.h>
+#include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
+#include <Common/Scheduler/WorkloadSettings.h>
+
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <atomic>
 #include <future>
 #include <map>
@@ -52,7 +60,6 @@
 #include <Databases/DatabaseReplicatedSettings.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context_fwd.h>
-#include <Server/ServerType.h>
 #include <Storages/FileLog/DirectoryWatchReactor.h>
 #include <Storages/MarkCache.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyIndexCache.h>
@@ -108,7 +115,6 @@
 #include <Access/resolveSetting.h>
 #include <Access/ContextAccess.h>
 #include <Access/EnabledRolesInfo.h>
-#include <Access/EnabledRowPolicies.h>
 #include <Access/QuotaUsage.h>
 #include <Access/User.h>
 #include <Access/UsersConfigAccessStorage.h>
@@ -186,7 +192,14 @@
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <Server/StatelessWorker/StatelessWorkersProviderRegistry.h>
-#include <Server/StatelessWorker/StatelessWorkerAllocation.h>
+
+namespace DB
+{
+
+class ServerType;
+
+}
+
 
 namespace fs = std::filesystem;
 

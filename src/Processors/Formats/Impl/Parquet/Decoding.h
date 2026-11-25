@@ -3,8 +3,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/PODArray.h>
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
-#include <Processors/Formats/Impl/Parquet/ReadCommon.h>
-#include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
+#include <Formats/FormatSettings.h>
+#include <Processors/Formats/Impl/Parquet/ThriftUtil.h> // IWYU pragma: keep
 
 namespace DB::ErrorCodes
 {

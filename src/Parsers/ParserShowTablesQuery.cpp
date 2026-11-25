@@ -1,4 +1,4 @@
-#include <Parsers/ASTIdentifier_fwd.h>
+
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTShowTablesQuery.h>
 
@@ -7,8 +7,6 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
-
-#include <Common/typeid_cast.h>
 
 
 namespace DB

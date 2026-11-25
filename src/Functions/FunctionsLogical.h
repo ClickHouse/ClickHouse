@@ -1,7 +1,6 @@
 #pragma once
 
 #include <base/types.h>
-#include <Core/Defines.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/IFunction.h>

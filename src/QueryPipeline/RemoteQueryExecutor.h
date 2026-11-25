@@ -1,16 +1,15 @@
 #pragma once
 
 #include <Client/ConnectionPool.h>
+#include <Core/QueryProcessingStage.h>
 #include <Client/IConnections.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/UniqueLock.h>
 #include <Core/SettingsEnums.h>
-#include <Core/UUID.h>
 #include <Interpreters/ClientInfo.h>
 #include <Storages/IStorage_fwd.h>
 #include <Interpreters/StorageID.h>
-#include <sys/types.h>
 #include <atomic>
 
 

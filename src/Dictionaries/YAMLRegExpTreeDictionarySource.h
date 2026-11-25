@@ -1,14 +1,12 @@
 #pragma once
 
 #include <Common/Exception.h>
+#include <QueryPipeline/BlockIO.h>
 
 #include "config.h"
 
-#include <Core/Block.h>
 #include <Interpreters/Context_fwd.h>
-#include <QueryPipeline/QueryPipeline.h>
 
-#include <Poco/Logger.h>
 #include <Poco/Timestamp.h>
 
 #include <Dictionaries/IDictionarySource.h>

@@ -2,7 +2,6 @@
 
 #include <Common/Exception.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Parsers/ASTFromJSON.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTToJSON.h>

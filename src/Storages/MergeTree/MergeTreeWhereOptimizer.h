@@ -8,11 +8,8 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 
-#include <boost/noncopyable.hpp>
-
 #include <memory>
 #include <set>
-#include <unordered_map>
 
 
 namespace Poco { class Logger; }

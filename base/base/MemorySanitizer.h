@@ -1,7 +1,5 @@
 #pragma once
 
-#include <base/defines.h>
-
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wreserved-id-macro"
 

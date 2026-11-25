@@ -1,4 +1,5 @@
 #include <Functions/h3Common.h>
+#include <h3api.h>
 
 #if USE_H3
 
@@ -7,8 +8,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 
 namespace DB

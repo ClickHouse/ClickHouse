@@ -3,6 +3,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/SipHash.h>
 #include <Common/safe_cast.h>
 
@@ -37,14 +38,12 @@
 #include <Processors/QueryPlan/PartsSplitter.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
-#include <Storages/SelectQueryInfo.h>
 #include <Processors/Transforms/JoiningTransform.h>
 
 #include <algorithm>
 #include <memory>
 #include <optional>
 #include <ranges>
-#include <stack>
 #include <string>
 #include <string_view>
 #include <unordered_map>

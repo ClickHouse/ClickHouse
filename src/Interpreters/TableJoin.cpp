@@ -1,8 +1,11 @@
 #include <Interpreters/TableJoin.h>
 
+#include <DataTypes/getLeastSupertype.h>
+#include <IO/WriteHelpers.h>
+
+
 #include <Common/Exception.h>
 #include <base/types.h>
-#include <Common/StringUtils.h>
 #include <Interpreters/ActionsDAG.h>
 
 #include <Core/Block.h>
@@ -11,15 +14,10 @@
 #include <Core/Settings.h>
 #include <Common/logger_useful.h>
 
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/tuple.h>
 
-#include <Dictionaries/DictionaryStructure.h>
-
-#include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 
@@ -29,7 +27,6 @@
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Storages/IStorage.h>
-#include <Storages/StorageDictionary.h>
 #include <Storages/StorageJoin.h>
 
 #include <algorithm>
@@ -37,8 +34,6 @@
 #include <type_traits>
 #include <vector>
 #include <ranges>
-
-#include <DataTypes/DataTypeLowCardinality.h>
 
 namespace CurrentMetrics
 {

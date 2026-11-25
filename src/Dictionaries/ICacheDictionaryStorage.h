@@ -2,8 +2,6 @@
 
 #include <Columns/IColumn_fwd.h>
 #include <Dictionaries/DictionaryHelpers.h>
-#include <Common/HashTable/HashMap.h>
-#include <Common/PODArray.h>
 
 namespace DB
 {

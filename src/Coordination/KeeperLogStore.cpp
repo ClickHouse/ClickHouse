@@ -3,8 +3,6 @@
 #include <Common/FailPoint.h>
 #include <Common/ProfiledLocks.h>
 #include <Common/Stopwatch.h>
-#include <IO/CompressionMethod.h>
-#include <Disks/DiskLocal.h>
 #include <base/scope_guard.h>
 #include <Common/logger_useful.h>
 

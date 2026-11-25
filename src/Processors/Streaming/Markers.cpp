@@ -1,4 +1,5 @@
 #include <Processors/Streaming/Markers.h>
+#include <Core/Block.h>
 
 namespace DB
 {

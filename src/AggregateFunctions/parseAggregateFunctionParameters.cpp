@@ -1,4 +1,5 @@
 #include <AggregateFunctions/parseAggregateFunctionParameters.h>
+#include <Core/Defines.h>
 
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionListParsers.h>

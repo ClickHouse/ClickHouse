@@ -10,7 +10,6 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
@@ -18,7 +17,6 @@
 #include <Storages/StorageAlias.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/NetException.h>
-#include <Common/quoteString.h>
 
 
 namespace DB

@@ -3,7 +3,6 @@
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
-#include <Core/ColumnNumbers.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <Core/IResolvedFunction.h>
@@ -20,7 +19,6 @@
 
 #include <cstddef>
 #include <memory>
-#include <vector>
 #include <type_traits>
 
 namespace llvm

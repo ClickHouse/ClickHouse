@@ -4,7 +4,6 @@
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
-#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/SelectQueryInfo.h>
 
 #include <Interpreters/Context.h>

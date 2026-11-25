@@ -2,7 +2,6 @@
 #include <vector>
 #include <memory>
 #include <mutex>
-#include <boost/core/noncopyable.hpp>
 #include <gtest/gtest.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
@@ -16,7 +15,6 @@
 #include <Poco/PatternFormatter.h>
 #include <Common/tests/gtest_global_context.h>
 
-#include <Compression/CompressedWriteBuffer.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
 #include <Core/Names.h>
@@ -24,7 +22,6 @@
 #include <Core/UUID.h>
 #include <Disks/IStoragePolicy.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
 #include <Disks/registerDisks.h>
 #include <Formats/NativeWriter.h>
 #include <IO/ReadBufferFromFile.h>
@@ -52,26 +49,20 @@
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <base/defines.h>
 
-#include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Sources/SourceFromChunks.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
-#include <Processors/QueryPlan/ShuffleExchangeStep.h>
-#include <Processors/QueryPlan/GatherExchangeStep.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Server/StatelessWorker/StatelessWorkerTaskSerialization.h>
 #include <Common/Exception.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
-#include <Processors/QueryPlan/IParameterLookup.h>
 
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 
 #include <QueryPipeline/QueryPipeline.h>
 
 #include <Common/Config/ConfigProcessor.h>
-#include <Common/Config/ConfigHelper.h>
 #include <Core/ServerUUID.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>

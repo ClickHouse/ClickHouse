@@ -2,6 +2,7 @@
 /// the join/window pipes, and the pattern_match filters.
 
 #include <Parsers/LogsQL/LogsQLParser.h>
+#include <Parsers/LogsQL/LogsQLUtils.h>
 
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsTransformers.h>
@@ -12,7 +13,6 @@
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTWindowDefinition.h>
 
-#include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/re2.h>
 #include <Poco/String.h>

@@ -1,6 +1,6 @@
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
-#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Processors/TopKThresholdTracker.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>

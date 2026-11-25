@@ -1,9 +1,9 @@
 #include <Interpreters/JoinedTables.h>
+#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Core/Settings.h>
-#include <Core/SettingsEnums.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>

@@ -1,5 +1,4 @@
 #include <unistd.h>
-#include <fcntl.h>
 
 #include <new>
 #include <iostream>
@@ -7,20 +6,14 @@
 #include <string_view>
 #include <utility> /// pair
 
-#include <fmt/format.h>
-
 #include "config.h"
 #include "config_tools.h"
 
-#include <Common/EnvironmentChecks.h>
 #include <Common/Exception.h>
 
 #include <Common/StringUtils.h>
-#include <Common/getHashOfLoadedBinary.h>
-#include <Common/IO.h>
 #include <Common/Crypto/OpenSSLInitializer.h>
 
-#include <base/coverage.h>
 #include <base/phdr_cache.h>
 #include <base/scope_guard.h>
 

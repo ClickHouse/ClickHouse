@@ -1,4 +1,5 @@
 #include <Disks/DiskFromAST.h>
+#include <Poco/Util/XMLConfiguration.h>
 #include <Disks/getDiskConfigurationFromAST.h>
 #include <Disks/DiskSelector.h>
 #include <Disks/IStoragePolicy.h>
@@ -17,7 +18,6 @@
 #include <Interpreters/Context.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/IAST.h>
-#include <Common/NamedCollections/NamedCollectionConfiguration.h>
 #include <Common/ZooKeeper/ZooKeeperNodeCache.h>
 
 #include "config.h"

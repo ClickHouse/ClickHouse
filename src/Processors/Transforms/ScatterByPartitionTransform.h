@@ -2,7 +2,6 @@
 #include <Columns/IColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/ColumnNumbers.h>
-#include <DataTypes/IDataType.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
 #include <Common/PODArray.h>

@@ -4,7 +4,6 @@
 #include <Access/resolveEffectiveSettings.h>
 #include <Access/AccessControl.h>
 #include <boost/container/flat_set.hpp>
-#include <base/FnTraits.h>
 #include <Common/Logger.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>

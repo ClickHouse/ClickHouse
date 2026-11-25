@@ -1,4 +1,5 @@
 #include <Interpreters/InterpreterCheckQuery.h>
+#include <Storages/CheckResults.h>
 #include <Interpreters/InterpreterFactory.h>
 
 #include <memory>
@@ -12,7 +13,6 @@
 
 #include <Common/FailPoint.h>
 #include <Common/thread_local_rng.h>
-#include <Common/typeid_cast.h>
 #include <Common/logger_useful.h>
 
 #include <Core/Settings.h>
@@ -31,7 +31,7 @@
 #include <Processors/IAccumulatingTransform.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/ResizeProcessor.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
+#include <Processors/ISource.h>
 
 #include <QueryPipeline/Pipe.h>
 

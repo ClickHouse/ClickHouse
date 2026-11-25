@@ -1,9 +1,10 @@
 #include <Storages/MergeTree/ReplicatedMergeTreePartHeader.h>
+#include <IO/Operators.h>
+
 #include <Core/NamesAndTypes.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadBufferFromString.h>
 #include <Common/SipHash.h>
-#include <Common/StringUtils.h>
 
 namespace DB
 {

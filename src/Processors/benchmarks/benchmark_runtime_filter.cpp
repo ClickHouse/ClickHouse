@@ -1,4 +1,5 @@
 #include <Columns/ColumnNullable.h>
+#include <Processors/QueryPlan/RuntimeFilterBuildOptions.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
@@ -11,7 +12,6 @@
 #include <Processors/QueryPlan/RuntimeFilterGeometry.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Processors/Transforms/BuildRuntimeFilterTransform.h>
-#include <base/defines.h>
 #include <base/types.h>
 
 #include <benchmark/benchmark.h>

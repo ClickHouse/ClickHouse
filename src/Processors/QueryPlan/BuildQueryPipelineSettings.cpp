@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/getEffectiveMaxThreads.h>

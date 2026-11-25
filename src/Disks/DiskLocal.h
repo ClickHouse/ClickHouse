@@ -2,9 +2,6 @@
 
 #include <Disks/DiskLocalCheckThread.h>
 #include <Disks/IDisk.h>
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBufferFromFileBase.h>
-#include <IO/WriteBufferFromFile.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 

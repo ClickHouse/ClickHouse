@@ -6,7 +6,6 @@
 #include <Coordination/KeeperDispatcher.h>
 #include <Coordination/KeeperNodesStorage.h>
 #include <Coordination/KeeperStateMachine.h>
-#include <Coordination/KeeperStorage.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>

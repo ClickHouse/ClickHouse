@@ -1,9 +1,10 @@
 #include <Common/MemoryWorker.h>
 
+#include <Common/MemoryTrackerBlockerInThread.h>
+
+
 #include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadBufferFromMemory.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <base/cgroupsv2.h>
 #include <base/getMemoryAmount.h>

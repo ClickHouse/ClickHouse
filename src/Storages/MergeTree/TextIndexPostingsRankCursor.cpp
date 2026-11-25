@@ -1,8 +1,7 @@
 #include <Storages/MergeTree/TextIndexPostingsRankCursor.h>
+#include <Storages/MergeTree/MergeTreeIndexText.h>
 
 #include <Storages/MergeTree/PostingListBlockCodec.h>
-
-#include <limits>
 
 namespace DB
 {

@@ -1,4 +1,7 @@
 #include <Common/HTTPConnectionPool.h>
+
+
+#include <IO/ConnectionTimeouts.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Common/HostResolvePool.h>
 
@@ -7,7 +10,6 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
-#include <Common/ErrorCodes.h>
 #include <Common/FailPoint.h>
 #include <Common/ProxyConfiguration.h>
 #include <Common/CurrentThread.h>
@@ -22,7 +24,6 @@
 
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
-#include <Poco/Net/HTTPResponse.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/RegularExpression.h>
 #include <Poco/Timespan.h>
@@ -31,7 +32,6 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <netinet/in.h>
-#include <arpa/inet.h>
 
 #include <queue>
 #include <unordered_set>

@@ -42,8 +42,8 @@ enum EpollFlags : uint32_t
 #include <mutex>
 #include <unordered_set>
 #endif
-#include <boost/noncopyable.hpp>
-#include <Poco/Logger.h>
+#include <boost/noncopyable.hpp> // IWYU pragma: keep
+#include <Poco/Logger.h> // IWYU pragma: keep
 
 namespace DB
 {

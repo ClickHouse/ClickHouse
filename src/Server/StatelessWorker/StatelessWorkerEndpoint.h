@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Interpreters/InterserverIOHandler.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 namespace DB
 {

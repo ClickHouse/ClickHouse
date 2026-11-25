@@ -1,6 +1,4 @@
 #include <DataTypes/Serializations/SerializationObjectHelpers.h>
-#include <DataTypes/DataTypeObject.h>
-#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnObject.h>
 #include <Common/SipHash.h>

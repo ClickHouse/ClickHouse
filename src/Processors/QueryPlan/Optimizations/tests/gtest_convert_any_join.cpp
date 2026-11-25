@@ -4,7 +4,6 @@
 #include <Common/tests/gtest_global_register.h>
 
 #include <Columns/ColumnSet.h>
-#include <Columns/ColumnVector.h>
 #include <Columns/ColumnConst.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeSet.h>

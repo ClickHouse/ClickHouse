@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemRemoteDataPaths.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>

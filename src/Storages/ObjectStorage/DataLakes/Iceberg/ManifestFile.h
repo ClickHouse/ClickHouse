@@ -6,7 +6,6 @@
 
 #include <Common/Logger.h>
 #include <Core/Field.h>
-#include <Core/Range.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 
 #include <cstdint>
@@ -16,7 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 namespace DB
 {

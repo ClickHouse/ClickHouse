@@ -5,7 +5,6 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/ClientInfo.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
 #include <Core/Block.h>
 #include <Common/Exception.h>
 #include <Common/OpenTelemetryTraceContext.h>
@@ -20,7 +19,6 @@
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
 #include <Columns/IColumn.h>
-#include <exception>
 #include <mutex>
 
 namespace CurrentMetrics

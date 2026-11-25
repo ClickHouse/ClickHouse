@@ -2,9 +2,7 @@
 #include <Interpreters/Context.h>
 #include <base/sleep.h>
 #include <Common/Exception.h>
-#include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/scope_guard_safe.h>

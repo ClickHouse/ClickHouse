@@ -4,7 +4,6 @@
 #include <Processors/Merges/Algorithms/MergedData.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

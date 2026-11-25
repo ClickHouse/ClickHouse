@@ -1,4 +1,5 @@
 #include <Parsers/ParserDataType.h>
+#include <Poco/String.h>
 
 #include <string_view>
 #include <unordered_set>

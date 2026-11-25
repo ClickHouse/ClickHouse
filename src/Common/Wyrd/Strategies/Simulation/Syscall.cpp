@@ -1,8 +1,6 @@
 #include <Common/Wyrd/Strategies/Simulation/Syscall.h>
 #include <Common/Wyrd/Strategies/Simulation/Simulation.h>
 
-#include <stdexcept>
-
 namespace DB::Wyrd::SimulationMode
 {
 

@@ -1,20 +1,15 @@
 #pragma once
 
 #include <Coordination/Storage/BlockPtr.h>
-#include <Common/HashTable/Hash.h>
+struct UInt128TrivialHash;
 #include <Common/HashTable/HashMap.h>
-#include <base/defines.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstdint>
 #include <cstring>
-#include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 
 namespace DB
 {

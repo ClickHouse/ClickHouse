@@ -13,7 +13,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <Common/TargetSpecific.h>
-#include <base/extended_types.h>
 #include <base/sanitizer_defs.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>

@@ -1,14 +1,21 @@
 #pragma once
 
-#include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Logger.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
 #include <base/types.h>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <vector>
+
+namespace DB
+{
+
+struct ExpressionStatistics;
+
+}
+
 
 namespace DB
 {

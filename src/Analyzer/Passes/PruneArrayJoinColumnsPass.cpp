@@ -1,4 +1,5 @@
 #include <Analyzer/Passes/PruneArrayJoinColumnsPass.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>

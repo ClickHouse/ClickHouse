@@ -1,11 +1,12 @@
 #pragma once
 
 #include <string_view>
-#include <Core/Types.h>
 #include "config.h"
 
 #if USE_REPLXX
-#   include <Client/ReplxxLineReader.h>
+#include <base/types.h>
+#include <vector>
+#include <replxx.hxx>
 #endif
 
 

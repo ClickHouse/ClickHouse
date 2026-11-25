@@ -6,7 +6,6 @@
 #include <Common/FieldVisitorDump.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
-#include <IO/WriteBufferFromString.h>
 #include <ranges>
 #include <fmt/ranges.h>
 

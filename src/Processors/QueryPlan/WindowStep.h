@@ -1,5 +1,7 @@
 #pragma once
 #include <Common/VectorWithMemoryTracking.h>
+
+#include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 

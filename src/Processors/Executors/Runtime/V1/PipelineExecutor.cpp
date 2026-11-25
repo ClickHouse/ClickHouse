@@ -1,6 +1,8 @@
 #include <memory>
+#include <base/defines.h>
+
+
 #include <IO/WriteBufferFromString.h>
-#include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/ISlotControl.h>
 #include <Common/ThreadPool.h>
@@ -19,11 +21,9 @@
 #include <Processors/Executors/Runtime/V1/ExecutingGraph.h>
 #include <QueryPipeline/printPipeline.h>
 #include <QueryPipeline/ReadProgressCallback.h>
-#include <Processors/ISource.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/allocateCPUSlots.h>
-#include <Common/scope_guard_safe.h>
 #include <Common/Exception.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Core/Settings.h>

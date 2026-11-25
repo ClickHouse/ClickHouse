@@ -1,8 +1,8 @@
 #pragma once
 
 #include <limits>
+#include <optional>
 #include <memory>
-#include <base/types.h>
 #include <IO/ReadBuffer.h>
 
 

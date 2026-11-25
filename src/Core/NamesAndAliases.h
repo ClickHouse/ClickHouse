@@ -1,14 +1,7 @@
 #pragma once
 
-#include <map>
-#include <list>
-#include <optional>
-#include <string>
-#include <set>
-#include <initializer_list>
 
-#include <DataTypes/IDataType.h>
-#include <Core/Names.h>
+#include <DataTypes/IDataType_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB

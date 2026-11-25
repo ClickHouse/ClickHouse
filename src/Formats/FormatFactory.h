@@ -12,8 +12,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <boost/noncopyable.hpp>
-
 #include <functional>
 #include <memory>
 

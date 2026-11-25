@@ -1,14 +1,11 @@
 #include <Loggers/OwnJSONPatternFormatter.h>
+#include <Loggers/ExtendedLogMessage.h>
 #include <Formats/FormatSettings.h>
 
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <Interpreters/InternalTextLogsQueue.h>
-#include <base/terminalColors.h>
-#include <Common/CurrentThread.h>
-#include <Common/HashTable/Hash.h>
 #include <Common/DateLUT.h>
-#include <Common/DateLUTImpl.h>
+class DateLUTImpl;
 
 
 OwnJSONPatternFormatter::OwnJSONPatternFormatter(Poco::Util::AbstractConfiguration & config, const std::string & config_prefix)

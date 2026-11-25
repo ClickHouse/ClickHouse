@@ -1,11 +1,18 @@
 #pragma once
 
-#include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/SelectQueryInfo.h>
 
 #include <Core/Streaming/Settings.h>
 
 #include <optional>
+
+namespace DB
+{
+
+class MergeTreeData;
+
+}
+
 
 namespace DB
 {

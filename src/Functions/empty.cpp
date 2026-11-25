@@ -1,4 +1,5 @@
-#include <DataTypes/DataTypeString.h>
+
+#include <Common/SipHash.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStringOrArrayToT.h>
 #include <Functions/IFunctionAdaptors.h>

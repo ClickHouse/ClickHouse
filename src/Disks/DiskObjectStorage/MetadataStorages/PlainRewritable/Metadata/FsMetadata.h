@@ -3,7 +3,6 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/FsSnapshot.h>
 
 #include <Common/CurrentMetrics.h>
-#include <Common/MultiVersion.h>
 
 #include <base/defines.h>
 

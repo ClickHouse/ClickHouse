@@ -4,7 +4,6 @@
 #include <IO/ReadSettings.h>
 #include <Interpreters/FileCache/FileCache.h>
 
-#include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/CacheBase.h>
 #include <IO/ReadBufferFromFileBase.h>

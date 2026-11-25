@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <vector>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 namespace DB
 {

@@ -2,16 +2,19 @@
 
 #include <Interpreters/FileCache/FileCacheKey.h>
 #include <Interpreters/FileCache/FileCache_fwd.h>
-#include <IO/SeekableReadBuffer.h>
-#include <IO/WriteBufferFromFile.h>
 #include <IO/ReadSettings.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/IReadBufferMetadataProvider.h>
-#include <Interpreters/FilesystemCacheLog.h>
 #include <Interpreters/FileCache/FileSegment.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
-#include <IO/SwapHelper.h>
 #include <mutex>
+
+namespace DB
+{
+
+class FilesystemCacheLog;
+
+}
 
 
 namespace CurrentMetrics

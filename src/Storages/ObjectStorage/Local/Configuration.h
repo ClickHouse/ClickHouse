@@ -1,12 +1,7 @@
 #pragma once
 
-#include <memory>
-#include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
-
 #include <Storages/ObjectStorage/Common.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
-
-#include <filesystem>
+#include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 
 
 namespace DB

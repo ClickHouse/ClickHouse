@@ -1,10 +1,17 @@
 #pragma once
 
 #include <memory>
-#include <Dictionaries/Embedded/RegionsHierarchies.h>
-#include <Dictionaries/Embedded/RegionsNames.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
+
+namespace DB
+{
+
+class RegionsHierarchies;
+class RegionsNames;
+
+}
+
 
 namespace DB
 {

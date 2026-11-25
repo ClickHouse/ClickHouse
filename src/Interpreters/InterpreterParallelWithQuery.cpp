@@ -1,5 +1,8 @@
 #include <Interpreters/InterpreterParallelWithQuery.h>
 
+
+#include <Parsers/ASTParallelWithQuery.h>
+
 #include <Core/Settings.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>

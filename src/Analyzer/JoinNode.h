@@ -2,15 +2,7 @@
 
 #include <Core/Joins.h>
 
-#include <Storages/IStorage_fwd.h>
-#include <Storages/TableLockHolder.h>
-#include <Storages/StorageSnapshot.h>
-
-#include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
-
 #include <Analyzer/IQueryTreeNode.h>
-#include <Common/assert_cast.h>
 
 namespace DB
 {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <Poco/AutoPtr.h>
 
 #if USE_NURAFT
 
@@ -10,9 +11,6 @@
 #include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperContext.h>
 #include <Coordination/KeeperStorage.h>
-#include <Coordination/KeeperStorageImpl.h>
-#include <Coordination/KeeperMemNodesStorage.h>
-#include <Coordination/KeeperStorage_fwd.h>
 #include <Coordination/KeeperCommon.h>
 
 #include <Common/ZooKeeper/ZooKeeperCommon.h>

@@ -1,7 +1,9 @@
 #include <Access/SettingsAuthResponseParser.h>
 
 #include <Access/resolveSetting.h>
-#include <IO/HTTPCommon.h>
+#include <Common/logger_useful.h>
+#include <Poco/Net/HTTPResponse.h>
+
 #include <IO/ReadHelpers.h>
 
 #include <Poco/JSON/Object.h>

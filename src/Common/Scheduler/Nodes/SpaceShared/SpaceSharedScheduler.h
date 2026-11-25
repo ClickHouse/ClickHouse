@@ -1,9 +1,10 @@
 #pragma once
 
 #include <base/defines.h>
+#include <Common/Scheduler/EventQueue.h>
+
 
 #include <Common/LockMemoryExceptionInThread.h>
-#include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
 #include <Common/setThreadName.h>
 #include <Common/Scheduler/ISpaceSharedNode.h>

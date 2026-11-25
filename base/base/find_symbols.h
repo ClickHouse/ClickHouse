@@ -1,8 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <string>
-#include <array>
 #include <string_view>
 
 #if defined(__SSE2__)

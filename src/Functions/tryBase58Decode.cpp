@@ -1,4 +1,6 @@
 #include <Functions/FunctionBase58Conversion.h>
+#include <Functions/FunctionBaseXXConversion.h>
+
 #include <Functions/FunctionFactory.h>
 
 namespace DB

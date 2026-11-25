@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <Parsers/ASTAlterNamedCollectionQuery.h>
 #include <Core/Settings.h>
 #include <IO/FileEncryptionCommon.h>
 #include <IO/FileEncryptionKeys.h>
@@ -12,10 +13,9 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <base/defines.h>
-#include <base/sort.h>
 
 #include <mutex>
-#include <Common/NamedCollections/NamedCollectionConfiguration.h>
+#include <Poco/Util/AbstractConfiguration.h>
 #include <Common/NamedCollections/NamedCollectionsMetadataStorage.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/KeeperException.h>

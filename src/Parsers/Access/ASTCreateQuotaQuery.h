@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <Core/Types.h>
 #include <optional>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>

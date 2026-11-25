@@ -25,7 +25,6 @@
 
 #if USE_SSL
 #    include <openssl/rand.h>
-#    include <openssl/err.h>
 #    include <Common/Crypto/Bcrypt.h>
 #    include <Common/Crypto/X509Certificate.h>
 #endif

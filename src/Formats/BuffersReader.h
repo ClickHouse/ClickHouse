@@ -3,8 +3,6 @@
 #include <Core/Block.h>
 #include <Formats/FormatSettings.h>
 
-#include <optional>
-
 namespace DB
 {
 

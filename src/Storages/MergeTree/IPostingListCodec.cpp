@@ -1,6 +1,5 @@
 #include <Storages/MergeTree/IPostingListCodec.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPostingListCodec.h>
-#include <IO/Operators.h>
 
 namespace DB
 {

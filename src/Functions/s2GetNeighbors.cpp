@@ -1,16 +1,13 @@
 #include "config.h"
+#include <s2/s2cell_id.h>
 
 #if USE_S2_GEOMETRY
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeArray.h>
-#include <Functions/FunctionFactory.h>
-#include <Common/typeid_cast.h>
-#include <base/range.h>
+#include <DataTypes/IDataType.h>
 
-#include <Functions/s2_fwd.h>
+#include <Functions/FunctionFactory.h>
 
 namespace DB
 {

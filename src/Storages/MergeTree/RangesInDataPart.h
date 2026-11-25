@@ -1,8 +1,5 @@
 #pragma once
 
-#include <IO/WriteBuffer.h>
-#include <IO/ReadBuffer.h>
-#include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/MergeTree/VectorSearchUtils.h>
@@ -10,6 +7,15 @@
 #include <deque>
 #include <memory>
 #include <unordered_map>
+
+namespace DB
+{
+
+class WriteBuffer;
+class ReadBuffer;
+
+}
+
 
 namespace DB
 {

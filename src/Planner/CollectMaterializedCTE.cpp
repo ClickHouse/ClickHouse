@@ -1,4 +1,5 @@
 #include <Planner/CollectMaterializedCTE.h>
+#include <Interpreters/SelectQueryOptions.h>
 
 #include <Analyzer/TableNode.h>
 #include <Analyzer/traverseQueryTree.h>

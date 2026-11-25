@@ -1,5 +1,4 @@
 #include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
-#include <Storages/MergeTree/BackgroundJobsAssignee.h>
 
 #include <algorithm>
 #include <chrono>

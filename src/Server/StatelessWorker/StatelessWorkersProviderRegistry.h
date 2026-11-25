@@ -2,11 +2,10 @@
 
 #include <map>
 #include <mutex>
-#include <utility>
 #include <vector>
 #include <boost/core/noncopyable.hpp>
 #include <base/types.h>
-#include <Common/logger_useful.h>
+#include <Common/Logger.h>
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
 
 namespace Poco

@@ -1,4 +1,7 @@
 #include <Common/Crypto/KeyPair.h>
+#include <Common/Exception.h>
+#    include <Common/OpenSSLHelpers.h>
+#    include <openssl/pem.h>
 
 #if USE_SSL
 

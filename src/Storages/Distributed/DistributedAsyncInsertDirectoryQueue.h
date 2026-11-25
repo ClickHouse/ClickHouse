@@ -2,7 +2,7 @@
 
 #include <mutex>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
-#include <IO/ReadBufferFromFile.h>
+#include <Common/CurrentMetrics.h>
 #include <Interpreters/Cluster.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/SettingsChanges.h>

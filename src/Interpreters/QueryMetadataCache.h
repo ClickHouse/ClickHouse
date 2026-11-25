@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mutex>
+#include <unordered_map>
 #include <Storages/IStorage_fwd.h>
 
 namespace DB

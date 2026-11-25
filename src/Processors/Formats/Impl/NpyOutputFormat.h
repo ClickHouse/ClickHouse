@@ -2,8 +2,15 @@
 
 #include <Processors/Formats/IRowOutputFormat.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Formats/NumpyDataTypes.h>
 #include <Columns/IColumn_fwd.h>
+
+
+namespace DB
+{
+
+class NumpyDataType;
+
+}
 
 
 namespace DB

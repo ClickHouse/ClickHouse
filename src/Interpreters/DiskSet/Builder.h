@@ -1,9 +1,16 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
-#include <QueryPipeline/SizeLimits.h>
 
 #include <memory>
+
+namespace DB
+{
+
+struct SizeLimits;
+
+}
+
 
 namespace DB
 {

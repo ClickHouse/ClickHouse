@@ -1,9 +1,15 @@
 #pragma once
 
-#include <ai/ai.h>
+#include <ai/ai.h> // IWYU pragma: keep
 #include <Poco/Util/AbstractConfiguration.h>
 
-#include <Client/AI/AIConfiguration.h>
+namespace DB
+{
+
+struct AIConfiguration;
+
+}
+
 
 namespace DB
 {

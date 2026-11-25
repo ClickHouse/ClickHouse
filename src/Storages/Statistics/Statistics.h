@@ -1,12 +1,20 @@
 #pragma once
 
 #include <Core/Range.h>
-#include <IO/ReadBuffer.h>
-#include <IO/WriteBuffer.h>
+#include <DataTypes/IDataType.h>
 #include <Storages/StatisticsDescription.h>
 #include <boost/core/noncopyable.hpp>
 
 #include <optional>
+
+namespace DB
+{
+
+class ReadBuffer;
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

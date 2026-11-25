@@ -1,4 +1,9 @@
 #include <ICommand.h>
+
+#include <string>
+
+
+#include <DisksApp.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 

@@ -5,6 +5,7 @@
 #if USE_NLP
 
 #include <base/types.h>
+#include <Poco/Util/Application.h> // IWYU pragma: keep
 
 #include <memory>
 #include <mutex>

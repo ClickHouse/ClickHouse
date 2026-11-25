@@ -28,8 +28,9 @@
 #include <Common/typeid_cast.h>
 #include <Poco/String.h>
 
-#include <IO/WriteBufferFromString.h>
-#include <IO/Operators.h>
+
+#include <Common/DateLUTImpl.h>
+#include <Core/DecimalFunctions.h>
 
 #include <optional>
 

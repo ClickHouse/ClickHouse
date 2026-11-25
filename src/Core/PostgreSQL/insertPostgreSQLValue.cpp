@@ -2,7 +2,6 @@
 
 #if USE_LIBPQXX
 #include <Common/VectorWithMemoryTracking.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnArray.h>

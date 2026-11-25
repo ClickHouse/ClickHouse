@@ -3,7 +3,6 @@
 #include <IO/ReadBuffer.h>
 #include <IO/WithFileName.h>
 #include <Common/Exception.h>
-#include <IO/VarInt.h>
 #include <Interpreters/Context_fwd.h>
 
 namespace DB

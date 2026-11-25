@@ -23,10 +23,8 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
-#include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/ColumnsDescription.h>
-#include <Common/Exception.h>
 #include <Common/checkStackSize.h>
 
 namespace DB

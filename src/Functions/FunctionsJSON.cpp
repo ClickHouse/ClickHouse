@@ -1,4 +1,5 @@
 #include <type_traits>
+#include <Common/SipHash.h>
 
 #include <base/range.h>
 #include <base/sanitizer_defs.h>
@@ -31,7 +32,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
 
 #include <Functions/IFunction.h>

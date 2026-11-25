@@ -1,9 +1,17 @@
 #pragma once
 
-#include <Core/NamesAndTypes.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <DataTypes/Serializations/ISerialization.h>
+
+namespace DB
+{
+
+struct NameAndTypePair;
+class NamesAndTypesList;
+
+}
+
 
 namespace DB
 {

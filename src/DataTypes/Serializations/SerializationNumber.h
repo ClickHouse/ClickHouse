@@ -3,7 +3,6 @@
 #include <Core/Types.h>
 #include <Common/PODArray_fwd.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
-#include <base/TypeName.h>
 
 namespace DB
 {

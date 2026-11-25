@@ -4,9 +4,7 @@
 
 #if USE_ICU
 #    include <unicode/locid.h>
-#    include <unicode/ucnv.h>
 #    include <unicode/ucol.h>
-#    include <unicode/unistr.h>
 #else
 #    pragma clang diagnostic ignored "-Wunused-private-field"
 #    pragma clang diagnostic ignored "-Wmissing-noreturn"

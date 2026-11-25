@@ -1,4 +1,4 @@
-#include <Core/Settings.h>
+
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>

@@ -1,4 +1,6 @@
 #include <Storages/MergeTree/Compaction/MergeSelectors/TTLMergeSelector.h>
+#include <algorithm>
+#include <base/defines.h>
 
 #include <base/arithmeticOverflow.h>
 

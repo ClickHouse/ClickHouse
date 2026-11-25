@@ -1,10 +1,17 @@
 #include <memory>
+#include <IO/ReadSettings.h>
 #include <Backups/BackupEntryFromAppendOnlyFile.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Disks/IDisk.h>
 #include <IO/LimitSeekableReadBuffer.h>
 #include <IO/ReadBufferFromFileBase.h>
-#include <IO/SeekableReadBuffer.h>
+
+namespace DB
+{
+
+class SeekableReadBuffer;
+
+}
 
 
 namespace DB

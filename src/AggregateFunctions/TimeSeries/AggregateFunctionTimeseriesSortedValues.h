@@ -8,7 +8,6 @@
 #include <Common/NaNUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/sort.h>
-#include <base/types.h>
 
 
 namespace DB

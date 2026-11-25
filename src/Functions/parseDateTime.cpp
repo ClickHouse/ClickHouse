@@ -15,7 +15,6 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/StringHelpers.h>
-#include <Functions/castTypeToEither.h>
 #include <Functions/numLiteralChars.h>
 
 #include <Interpreters/Context.h>

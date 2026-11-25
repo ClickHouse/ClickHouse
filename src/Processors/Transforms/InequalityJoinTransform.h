@@ -14,7 +14,6 @@
 #include <Processors/Merges/Algorithms/IMergingAlgorithm.h>
 #include <Processors/Merges/IMergingTransform.h>
 #include <QueryPipeline/SizeLimits.h>
-#include <Common/PODArray.h>
 
 namespace DB
 {

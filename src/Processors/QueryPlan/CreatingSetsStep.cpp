@@ -5,7 +5,6 @@
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Processors/Transforms/CreatingSetsTransform.h>
 #include <Processors/Transforms/DistinctTransform.h>
 #include <IO/Operators.h>
 #include <Common/JSONBuilder.h>

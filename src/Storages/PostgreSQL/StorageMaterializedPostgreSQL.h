@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <Storages/IStorage.h>
 
 #if USE_LIBPQXX
 #include <Storages/PostgreSQL/PostgreSQLReplicationHandler.h>
@@ -8,7 +9,6 @@
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
-#include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <memory>

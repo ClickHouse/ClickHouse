@@ -1,7 +1,8 @@
 #pragma once
 
 #include <string>
-#include <Common/StackTrace.h>
+#include <Common/FramePointers.h>
+#include <memory>
 
 
 namespace Poco

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/IParserBase.h>
 
 

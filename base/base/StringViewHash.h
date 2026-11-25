@@ -2,11 +2,9 @@
 
 #include <cassert>
 
-#include <string>
 #include <vector>
 
 #include <base/defines.h>
-#include <base/simd.h>
 #include <base/types.h>
 #include <base/unaligned.h>
 

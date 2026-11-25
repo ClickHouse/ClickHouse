@@ -1,9 +1,9 @@
 #pragma once
 
 #include "config.h"
+#    include <IO/Archives/ArchiveUtils.h>
 
 #if USE_LIBARCHIVE
-#    include <IO/Archives/ArchiveUtils.h>
 #    include <IO/Archives/IArchiveWriter.h>
 #    include <IO/WriteBufferFromFileBase.h>
 #    include <base/defines.h>

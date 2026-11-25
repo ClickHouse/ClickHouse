@@ -1,6 +1,6 @@
 #pragma once
 #include <Common/SharedMutex.h>
-#include <DataTypes/DataTypeUUID.h>
+#include <base/UUID.h>
 
 #include <mutex>
 

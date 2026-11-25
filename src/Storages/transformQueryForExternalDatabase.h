@@ -1,12 +1,19 @@
 #pragma once
 
 #include <base/types.h>
-#include <Core/NamesAndTypes.h>
-#include <Interpreters/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/IdentifierQuotingStyle.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Interpreters/Context_fwd.h>
+
+
+namespace DB
+{
+
+class NamesAndTypesList;
+struct StorageID;
+
+}
 
 
 namespace DB

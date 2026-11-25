@@ -1,7 +1,7 @@
 #pragma once
 
-#include <Core/Types.h>
-#include <DataTypes/IDataType.h>
+
+#include <DataTypes/IDataType_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 

@@ -1,6 +1,7 @@
 #pragma once
 
-#include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterDefs.h>
+#include <cstddef>
+#include <base/Decimal.h>
 
 
 namespace DB::PrometheusQueryToSQL

@@ -1,5 +1,7 @@
 #include <Interpreters/AsynchronousInsertLog.h>
 
+#include <Storages/ColumnsDescription.h>
+
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
 #include <Common/DateLUTImpl.h>

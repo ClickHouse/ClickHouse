@@ -1,11 +1,8 @@
 #include <stdexcept>
-#include <fstream>
 #include <base/getAvailableMemoryAmount.h>
 #include <base/getPageSize.h>
 
 #include <unistd.h>
-#include <sys/types.h>
-#include <sys/param.h>
 #if defined(BSD)
 #include <sys/sysctl.h>
 #include <sys/vmmeter.h>

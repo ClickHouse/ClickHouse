@@ -1,22 +1,24 @@
 #include <Interpreters/ProcessorsProfileLog.h>
 
+
+#include <Interpreters/Context_fwd.h>
+#include <Storages/ColumnsDescription.h>
+#include <Processors/ProcessorsProfileLogInfo.h>
+
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
-#include <Processors/Port.h>
 #include <Processors/IProcessor.h>
 #include <QueryPipeline/printPipeline.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
-#include <Common/ClickHouseRevision.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/logger_useful.h>
 

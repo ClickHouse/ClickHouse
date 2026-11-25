@@ -7,7 +7,6 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ISlotControl.h>
 
-#include <queue>
 #include <memory>
 #include <mutex>
 

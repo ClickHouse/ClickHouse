@@ -1,4 +1,4 @@
-#include <optional>
+
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
@@ -10,7 +10,6 @@
 #include <TableFunctions/ITableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FieldVisitorToString.h>
-#include <Common/typeid_cast.h>
 #include <base/types.h>
 #include <TableFunctions/registerTableFunctions.h>
 

@@ -1,4 +1,5 @@
 #include <Storages/prepareReadingFromFormat.h>
+#include <Interpreters/RequiredSourceColumnsData.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Processors/QueryPlan/Serialization.h>
@@ -925,7 +926,7 @@ std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromF
     };
     auto default_expression_inputs = [&](const String & name)
     {
-        RequiredSourceColumnsVisitor::Data columns_context;
+        RequiredSourceColumnsMatcher::Data columns_context;
         auto expression = column_defaults.at(name).expression->clone();
         RequiredSourceColumnsVisitor(columns_context).visit(expression);
         return columns_context.requiredColumns();

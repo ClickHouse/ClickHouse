@@ -3,7 +3,6 @@
 #include <functional>
 #include <optional>
 #include <Client/AI/AIAgentTransport.h>
-#include <ai/tools.h>
 
 namespace DB
 {

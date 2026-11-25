@@ -3,7 +3,14 @@
 #include <Core/BaseSettingsFwdMacros.h>
 #include <Core/SettingsEnums.h>
 #include <Core/SettingsFields.h>
-#include <IO/WriteBufferFromString.h>
+
+namespace DB
+{
+
+class WriteBufferFromOwnString;
+
+}
+
 
 namespace Poco
 {

@@ -4,7 +4,14 @@
 #include <Core/SettingsFields.h>
 #include <Core/SettingsEnums.h>
 #include <Interpreters/FileCache/FileCache_fwd.h>
-#include <Storages/ColumnsDescription.h>
+
+namespace DB
+{
+
+class ColumnsDescription;
+
+}
+
 
 namespace Poco { namespace Util { class AbstractConfiguration; } } // NOLINT(cppcoreguidelines-virtual-class-destructor)
 

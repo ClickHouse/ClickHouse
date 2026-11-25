@@ -1,4 +1,7 @@
 #include <Formats/FormatFilterInfo.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Common/Exception.h>
 #include <Core/Settings.h>
 #include <Storages/MergeTree/KeyCondition.h>
@@ -12,15 +15,11 @@
 
 #include <ranges>
 
-#include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Columns/IColumn.h>
-#include <Core/TypeId.h>
 #include <Common/assert_cast.h>
 
 #include <Interpreters/Context.h>

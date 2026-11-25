@@ -8,11 +8,9 @@
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/RowRefs.h>
 
-#include <Poco/Logger.h>
 #include <Common/logger_useful.h>
 
 #include <span>
-#include <boost/noncopyable.hpp>
 #include <fmt/ranges.h>
 
 namespace DB

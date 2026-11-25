@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Common/Exception.h>
-
 #include <functional>
 #include <optional>
 #include <string_view>

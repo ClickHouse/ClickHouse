@@ -22,7 +22,6 @@
 #include <Parsers/ParserDataType.h>
 #include <Parsers/LiteralTokenInfo.h>
 #include <Parsers/CommonParsers.h>
-#include <Parsers/DumpASTNode.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTCollation.h>
 #include <Parsers/ASTColumnsTransformers.h>

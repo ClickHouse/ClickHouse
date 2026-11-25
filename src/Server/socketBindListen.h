@@ -2,7 +2,8 @@
 
 #include <string>
 
-#include <Common/logger_useful.h>
+#include <base/types.h>
+#include <Common/Logger.h>
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
 

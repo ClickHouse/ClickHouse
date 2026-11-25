@@ -2,11 +2,9 @@
 
 #include <Analyzer/IQueryTreeNode.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Analyzer/TableExpressionModifiers.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <QueryPipeline/StreamLocalLimits.h>
 
 #include <memory>

@@ -1,14 +1,12 @@
 #pragma once
 
-#include <Interpreters/InterserverCredentials.h>
+
+#include <Server/HTTP/HTTPServerRequest.h>
 #include <Server/HTTP/HTTPRequestHandler.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/OpenTelemetryTraceContext.h>
 
-#include <Poco/Logger.h>
-
 #include <memory>
-#include <string>
 
 
 namespace CurrentMetrics

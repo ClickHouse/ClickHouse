@@ -2,7 +2,6 @@
 
 #include <Storages/MergeTree/ActiveDataPartSet.h>
 #include <Storages/MergeTree/OverlappingPartCovering.h>
-#include <Common/Exception.h>
 
 using namespace DB;
 

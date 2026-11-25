@@ -1,7 +1,7 @@
 #pragma once
 
+#include <Parsers/ASTIdentifier.h>
 #include <Core/Joins.h>
-#include <Core/Names.h>
 #include <Interpreters/Aliases.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/InDepthNodeVisitor.h>

@@ -2,7 +2,6 @@
 #include <Common/Wyrd/Strategies/Simulation/SimulatedThread.h>
 #include <Common/Wyrd/Strategies/Random.h>
 #include <Common/Exception.h>
-#include <base/defines.h>
 
 #if defined(ADDRESS_SANITIZER)
 #    include <sanitizer/lsan_interface.h>

@@ -1,4 +1,5 @@
 #include <Columns/IColumn.h>
+#include <Loggers/ExtendedLogMessage.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <Interpreters/TextLog.h>
 #include <Loggers/OwnFormattingChannel.h>

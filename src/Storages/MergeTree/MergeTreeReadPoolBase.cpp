@@ -3,7 +3,6 @@
 #include <Common/SipHash.h>
 #include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
-#include <Core/UUID.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Storages/MergeTree/ColumnsCache.h>

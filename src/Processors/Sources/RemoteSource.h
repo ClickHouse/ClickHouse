@@ -3,11 +3,16 @@
 #include <Processors/ISimpleTransform.h>
 #include <Processors/ISource.h>
 #include <Processors/RowsBeforeStepCounter.h>
-#include <QueryPipeline/Pipe.h>
-
-#include <Core/UUID.h>
 
 #include <Common/EventFD.h>
+
+namespace DB
+{
+
+class Pipe;
+
+}
+
 
 namespace DB
 {

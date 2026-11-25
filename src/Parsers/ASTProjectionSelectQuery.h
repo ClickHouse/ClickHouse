@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Names.h>
 #include <Parsers/IAST.h>
 
 namespace Poco::JSON { class Object; }

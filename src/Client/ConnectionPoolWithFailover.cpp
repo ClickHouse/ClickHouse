@@ -1,14 +1,9 @@
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Client/ConnectionEstablisher.h>
 
-#include <Poco/Net/NetException.h>
-#include <Poco/Net/DNS.h>
-
 #include <Common/BitHelpers.h>
-#include <Common/quoteString.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/isLocalAddress.h>
-#include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
 
 #include <IO/ConnectionTimeouts.h>

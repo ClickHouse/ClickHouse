@@ -1,4 +1,5 @@
 #include <Functions/h3Common.h>
+#include <h3api.h>
 
 #if USE_H3
 

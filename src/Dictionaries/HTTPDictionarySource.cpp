@@ -1,4 +1,7 @@
 #include <Dictionaries/HTTPDictionarySource.h>
+
+
+#include <QueryPipeline/BlockIO.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
 #include <Common/HTTPHeaderFilter.h>

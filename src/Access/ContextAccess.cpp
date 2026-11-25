@@ -1,4 +1,9 @@
 #include <Access/ContextAccess.h>
+
+#include <Core/Types.h>
+#include <string>
+
+
 #include <Access/AccessControl.h>
 #include <Access/EnabledRoles.h>
 #include <Access/EnabledRowPolicies.h>
@@ -18,10 +23,8 @@
 #include <Common/re2.h>
 #include <Core/Settings.h>
 #include <IO/WriteHelpers.h>
-#include <Poco/Logger.h>
 #include <Common/logger_useful.h>
 #include <boost/algorithm/string/join.hpp>
-#include <boost/range/algorithm/set_algorithm.hpp>
 #include <unordered_set>
 
 

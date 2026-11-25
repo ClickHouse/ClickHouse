@@ -13,7 +13,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/RegexpJIT/RegexpProgram.h>
 #include <Common/SipHash.h>
-#include <Common/logger_useful.h>
 #include <base/types.h>
 
 #include <Interpreters/JIT/CHJIT.h>
@@ -27,6 +26,7 @@
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
+#include <Common/Logger.h>
 
 namespace ProfileEvents
 {

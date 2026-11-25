@@ -4,7 +4,7 @@
 
 #if USE_AVRO && USE_SSL && USE_AWS_S3
 
-#include <Core/Types.h>
+#include <base/types.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <Poco/URI.h>
 

@@ -1,4 +1,5 @@
 #include <Databases/IDatabase.h>
+#include <Interpreters/QueryFlags.h>
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -6,8 +7,8 @@
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterDropQuery.h>
-#include <Interpreters/ExternalDictionariesLoader.h>
-#include <Interpreters/QueryLog.h>
+
+#include <Interpreters/QueryLogElement.h>
 #include <IO/SharedThreadPools.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Parsers/ASTDropQuery.h>
@@ -18,7 +19,6 @@
 #include <Storages/StorageTableProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
-#include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Common/thread_local_rng.h>
@@ -35,7 +35,6 @@
 #include "config.h"
 
 #if USE_LIBPQXX
-#   include <Databases/PostgreSQL/DatabaseMaterializedPostgreSQL.h>
 #endif
 
 namespace DB

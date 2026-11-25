@@ -1,6 +1,5 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
 #include <Core/Block.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>

@@ -1,9 +1,15 @@
 #pragma once
 
 #include <Interpreters/SystemLog.h>
-#include <Core/NamesAndTypes.h>
+#include <Columns/IColumn_fwd.h>
 #include <Core/NamesAndAliases.h>
-#include <Storages/ColumnsDescription.h>
+
+namespace DB
+{
+
+class ColumnsDescription;
+
+}
 
 
 namespace DB

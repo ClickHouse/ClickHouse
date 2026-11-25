@@ -4,8 +4,6 @@
 #include <Interpreters/Context_fwd.h>
 #include <Processors/Chunk.h>
 #include <Processors/Sinks/SinkToStorage.h>
-#include <rocksdb/db.h>
-#include <rocksdb/status.h>
 
 
 namespace DB

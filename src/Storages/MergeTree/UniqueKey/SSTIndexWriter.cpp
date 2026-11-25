@@ -1,5 +1,8 @@
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
 
+
+#include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
+
 #include <Columns/IColumn.h>
 #include <Core/SortDescription.h>
 #include <DataTypes/IDataType.h>

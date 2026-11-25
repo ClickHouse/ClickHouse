@@ -1,5 +1,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TTL/TTLAggregationAlgorithm.h>
+#include <Storages/MergeTree/MergeTreeData.h>
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>

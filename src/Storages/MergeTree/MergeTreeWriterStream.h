@@ -1,9 +1,16 @@
 #pragma once
-#include <Formats/MarkInCompressedFile.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Storages/MergeTree/StreamBaseManifest.h>
+
+namespace DB
+{
+
+struct MarkInCompressedFile;
+
+}
+
 
 namespace DB
 {

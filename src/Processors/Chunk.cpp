@@ -4,7 +4,6 @@
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnReplicated.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 
 namespace DB
 {

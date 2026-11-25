@@ -4,7 +4,7 @@
 
 #if USE_SSH && defined(OS_LINUX)
 
-#include <cstdint>
+#include <cstdint> // IWYU pragma: keep
 #include <memory>
 #include <string>
 #include <base/types.h>

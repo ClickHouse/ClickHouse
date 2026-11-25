@@ -1,4 +1,5 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/Memory/InMemoryDirectoryTree.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
 
 #include <Common/Exception.h>
 

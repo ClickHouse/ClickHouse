@@ -3,10 +3,8 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
-#include <utility>
 #include <IO/AsynchronousReader.h>
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadSettings.h>
+#include <IO/ReadBufferFromFileBase.h>
 #include <IO/IReadBufferMetadataProvider.h>
 #include <Interpreters/FilesystemReadPrefetchesLog.h>
 

@@ -1,4 +1,5 @@
 #include <Processors/Formats/Impl/JSONCompactRowInputFormat.h>
+#include <IO/ReadHelpers.h>
 
 #include <Formats/JSONUtils.h>
 #include <Formats/FormatFactory.h>

@@ -1,7 +1,14 @@
 #pragma once
 
-#include <Access/SettingsConstraints.h>
 #include <Columns/IColumn_fwd.h>
+
+namespace DB
+{
+
+class SettingsConstraints;
+
+}
+
 
 namespace DB
 {

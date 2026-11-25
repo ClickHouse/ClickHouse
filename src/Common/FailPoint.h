@@ -1,9 +1,10 @@
 #pragma once
 
-#include <Core/Types.h>
+#include <base/types.h>
+#include <vector>
 
 /// `fiu.h` includes `<stdatomic.h>` inside `extern "C"`, which compiles only if `<atomic>` comes first.
-#include <atomic>
+#include <atomic> // IWYU pragma: keep
 #include <mutex>
 
 #include "config.h"
@@ -13,8 +14,8 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdocumentation"
 #pragma clang diagnostic ignored "-Wreserved-macro-identifier"
-#  include <fiu.h>
-#  include <fiu-control.h>
+#  include <fiu.h> // IWYU pragma: export
+#  include <fiu-control.h> // IWYU pragma: export
 #pragma clang diagnostic pop
 
 #else // USE_LIBFIU

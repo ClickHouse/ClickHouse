@@ -1,4 +1,5 @@
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/evaluateConstantExpression.h>

@@ -3,12 +3,9 @@
 #include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Interpreters/InterserverIOHandler.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/IStorage_fwd.h>
-#include <IO/HashingWriteBuffer.h>
 #include <IO/copyData.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Common/SecretString.h>
-#include <Common/Throttler.h>
 #include <Common/ActionBlocker.h>
 #include <IO/ReadBuffer.h>
 

@@ -1,4 +1,10 @@
 #include <Columns/IColumn.h>
+#include <string>
+
+
+#include <Storages/FileLog/StorageFileLog.h>
+
+#include <IO/EmptyReadBuffer.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Formats/ParseError.h>

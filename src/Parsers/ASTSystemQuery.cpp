@@ -1,4 +1,5 @@
 #include <Parsers/ASTIdentifier.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>

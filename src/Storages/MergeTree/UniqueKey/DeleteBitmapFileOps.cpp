@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
+#include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 
 #include <Disks/IDisk.h>
 #include <Storages/MergeTree/IDataPartStorage.h>

@@ -1,7 +1,5 @@
 #pragma once
-#include <Core/UUID.h>
 #include <Interpreters/FileCache/FileSegmentKeyType.h>
-#include <sys/types.h>
 
 #include <functional>
 #include <optional>

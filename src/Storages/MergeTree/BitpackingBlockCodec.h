@@ -7,7 +7,7 @@
 #if USE_SIMDCOMP
 extern "C"
 {
-#include <simdcomp.h>
+#include <simdcomp.h> // IWYU pragma: keep
 }
 #endif
 

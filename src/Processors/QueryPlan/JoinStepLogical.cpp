@@ -4,6 +4,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <DataTypes/IDataType.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
@@ -14,7 +15,6 @@
 #include <Common/JSONBuilder.h>
 #include <Common/safe_cast.h>
 #include <Common/typeid_cast.h>
-#include <Processors/QueryPlan/ExpressionStep.h>
 #include <Core/ColumnWithTypeAndName.h>
 
 #include <Core/Joins.h>
@@ -28,17 +28,11 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
-#include <DataTypes/DataTypeTuple.h>
 
 #include <Functions/FunctionFactory.h>
-#include <Functions/ComparisonNames.h>
 #include <Functions/FunctionsComparison.h>
-#include <Functions/FunctionsLogical.h>
-#include <Functions/IFunctionAdaptors.h>
 #include <Functions/if.h>
 #include <Functions/indexHint.h>
-#include <Functions/isNotDistinctFrom.h>
-#include <Functions/IsOperation.h>
 #include <Functions/tuple.h>
 
 #include <Interpreters/ActionsDAG.h>
@@ -65,9 +59,7 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
-#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/Transforms/JoiningTransform.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -82,11 +74,18 @@
 #include <memory>
 #include <optional>
 #include <ranges>
-#include <stack>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <Common/StackWithMemoryTracking.h>
+
+namespace DB
+{
+
+struct QueryPlanSerializationSettings;
+
+}
+
 
 namespace
 {

@@ -1,4 +1,6 @@
 #include "config.h"
+#include <Columns/ColumnConst.h>
+
 
 #if USE_MONGODB
 #include <Processors/Sources/MongoDBSource.h>

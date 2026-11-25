@@ -13,7 +13,6 @@
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/Macros.h>
-#include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 
 

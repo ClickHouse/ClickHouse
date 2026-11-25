@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/SharedLockGuard.h>
 #include "config.h"
 
 #if USE_AVRO
@@ -14,7 +13,6 @@
 #include <DataTypes/IDataType.h>
 
 #include <atomic>
-#include <functional>
 #include <mutex>
 #include <unordered_map>
 

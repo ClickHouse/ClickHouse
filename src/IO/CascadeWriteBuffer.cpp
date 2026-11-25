@@ -1,5 +1,4 @@
 #include <IO/CascadeWriteBuffer.h>
-#include <IO/MemoryReadWriteBuffer.h>
 #include <Common/Exception.h>
 
 namespace DB

@@ -1,4 +1,5 @@
 #include <memory>
+#include <Interpreters/QueryFlags.h>
 #include <Databases/IDatabase.h>
 #include <Databases/RenderedCreateQuery.h>
 #include <Interpreters/Context.h>
@@ -8,7 +9,6 @@
 #include <Storages/IStorage.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
-#include <Common/NamePrompter.h>
 #include <Common/quoteString.h>
 #include <Common/AsyncLoader.h>
 

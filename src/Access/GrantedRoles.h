@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Core/UUID.h>
+#include <Core/Types_fwd.h>
 #include <boost/container/flat_set.hpp>
 #include <vector>
 #include <unordered_map>

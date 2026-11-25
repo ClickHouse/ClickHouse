@@ -1,5 +1,9 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_BUZZHOUSE
+
 #include <base/types.h>
 
 /// Protobuf generated files give lots of warnings, disable them
@@ -26,3 +30,5 @@ void SQLExprToString(String & ret, const Expr &);
 void SQLQueryToString(String & ret, const SQLQuery &);
 
 }
+
+#endif

@@ -2,10 +2,12 @@
 
 #include <Core/Names.h>
 #include <Core/SettingsEnums.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
-#include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/ObjectStorage/StorageObjectStorage.h> // IWYU pragma: keep
+
+
+#include <Storages/ColumnsDescription.h>
+
 #include <base/types.h>
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 
 namespace DB

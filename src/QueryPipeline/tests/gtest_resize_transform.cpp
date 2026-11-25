@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <base/defines.h>
 #include <Core/Block.h>
 #include <Columns/ColumnVector.h>
 #include <Processors/Sources/BlocksListSource.h>

@@ -12,7 +12,6 @@
 #include <Common/ProxyConfigurationResolverProvider.h>
 #include <Common/RemoteProxyConfigurationResolver.h>
 #include <Common/proxyConfigurationToPocoProxyConfig.h>
-#include <Common/Throttler.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Silk/tests/gtest_silk_scheduler.h>
 #include <Common/tests/gtest_global_context.h>
@@ -22,7 +21,6 @@
 
 #include <Poco/URI.h>
 #include <Poco/Net/IPAddress.h>
-#include <Poco/Net/MessageHeader.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/Net/HTTPServerRequest.h>
 #include <Poco/Net/HTTPServerResponse.h>

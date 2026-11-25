@@ -9,11 +9,9 @@
 #include <QueryPipeline/SizeLimits.h>
 
 #include <atomic>
-#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <vector>
 
 namespace DB
 {

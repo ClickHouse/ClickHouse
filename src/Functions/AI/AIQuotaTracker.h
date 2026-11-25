@@ -1,7 +1,8 @@
 #pragma once
 
-#include <Core/Types.h>
-#include <Common/Exception.h>
+#include <base/types.h>
+#include <base/defines.h>
+
 
 #include <atomic>
 #include <memory>

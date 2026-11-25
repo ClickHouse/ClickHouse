@@ -8,7 +8,6 @@
 #include <IO/ReadSettings.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <Disks/DiskLocal.h>
 
 using namespace DB;
 

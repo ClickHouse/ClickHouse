@@ -1,4 +1,5 @@
 #include <Functions/h3Common.h>
+#include <h3api.h>
 
 #include <Common/Exception.h>
 #include <Core/Settings.h>

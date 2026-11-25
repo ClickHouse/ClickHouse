@@ -1,7 +1,5 @@
 #pragma once
 
-#include <IO/WriteBuffer.h>
-#include <IO/BufferWithOwnMemory.h>
 #include <IO/CompressionMethod.h>
 #include <IO/WriteBufferDecorator.h>
 #include <IO/Deflate/Compressor.h>

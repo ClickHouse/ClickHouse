@@ -1,15 +1,12 @@
 #pragma once
 #include <future>
 #include <Common/SharedMutex.h>
-#include <Common/ThreadPool_fwd.h>
 #include <Common/HashTable/Hash.h>
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
-#include <IO/SharedThreadPools.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/PatchParts/RangesInPatchParts.h>
 #include <absl/container/btree_map.h>
-#include <absl/container/flat_hash_map.h>
 #include <absl/container/node_hash_map.h>
 
 namespace DB

@@ -1,4 +1,5 @@
 #include <Poco/Util/AbstractConfiguration.h>
+#include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
 #include <Databases/removeWhereConditionPlaceholder.h>
@@ -23,7 +24,6 @@
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
-#include <Poco/String.h>
 
 
 namespace DB

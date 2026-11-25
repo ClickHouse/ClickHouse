@@ -1,8 +1,8 @@
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTCreateResourceQuery.h>
-#include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTIdentifier.h>
+
+#include <Parsers/ASTIdentifier_fwd.h>
 
 namespace DB
 {

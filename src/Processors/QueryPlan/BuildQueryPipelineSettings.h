@@ -1,10 +1,17 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <IO/Progress.h>
 #include <Interpreters/ExpressionActionsSettings.h>
 
 #include <cstddef>
+
+
+namespace DB
+{
+
+class Block;
+
+}
 
 
 namespace DB

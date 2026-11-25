@@ -1,5 +1,4 @@
 #include <Common/SipHash.h>
-#include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationReplicated.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/IColumn.h>
@@ -9,6 +8,14 @@
 #include <Core/Defines.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+
+namespace DB
+{
+
+struct FormatSettings;
+
+}
+
 
 namespace DB
 {

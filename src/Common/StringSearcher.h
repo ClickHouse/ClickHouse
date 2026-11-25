@@ -7,9 +7,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <memory>
 
-#include <Common/TargetSpecific.h>
+
+#include <base/defines.h>
 
 
 #ifdef __AVX2__
@@ -20,7 +20,7 @@
 #    include <arm_neon.h>
 #endif
 
-#include <stringzilla/stringzilla.h>
+#include <stringzilla/stringzilla.h> // IWYU pragma: keep
 
 namespace DB
 {

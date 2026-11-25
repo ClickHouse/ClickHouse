@@ -4,7 +4,6 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
@@ -15,7 +14,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnQBit.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnObject.h>
 #include <Common/assert_cast.h>
 
 #include <memory>

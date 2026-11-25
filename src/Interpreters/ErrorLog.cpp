@@ -4,12 +4,10 @@
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 #include <Common/SymbolsHelper.h>
-#include <Common/logger_useful.h>
 #include <Common/StackTrace.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -20,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <vector>
+#include <Common/Logger.h>
 
 namespace DB
 {

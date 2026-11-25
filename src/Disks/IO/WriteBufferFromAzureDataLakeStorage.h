@@ -7,10 +7,9 @@
 #include <memory>
 
 #include <IO/WriteBufferFromFileBase.h>
-#include <IO/WriteBuffer.h>
 #include <IO/WriteSettings.h>
 #include <Common/BlobStorageLogWriter.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 
 #include <azure/storage/files/datalake/datalake_file_client.hpp>

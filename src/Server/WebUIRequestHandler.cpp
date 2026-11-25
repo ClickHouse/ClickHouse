@@ -4,17 +4,13 @@
 
 #include <Common/re2.h>
 #include <Common/StringUtils.h>
-#include <Core/ServerSettings.h>
 #include <IO/HTTPCommon.h>
 #include <IO/Operators.h>
-#include <Interpreters/Context.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 #include <ClickStackResources.generated.h>
 #include <SQLConsoleResources.generated.h>
 
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/URI.h>
-#include <Poco/Util/LayeredConfiguration.h>
 
 
 /// Embedded HTML pages

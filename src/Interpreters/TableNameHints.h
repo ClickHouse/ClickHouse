@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/NamePrompter.h>
 

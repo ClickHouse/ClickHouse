@@ -1,16 +1,24 @@
 #pragma once
 
-#include <Core/Types.h>
+
+#include <Core/Block.h>
 #include <Databases/LoadingStrictnessLevel.h>
-#include <Interpreters/AggregateDescription.h>
 #include <Parsers/IAST_fwd.h>
-#include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/ProjectionIndex/IProjectionIndex.h>
-#include <Storages/VirtualColumnsDescription.h>
+#include <Common/SettingsChanges.h>
+#include <Common/NamePrompter.h>
 #include <Common/PODArray_fwd.h>
 
 #include <memory>
 #include <vector>
+
+namespace DB
+{
+
+class ColumnsDescription;
+
+}
+
 
 namespace DB
 {

@@ -1,8 +1,16 @@
 #pragma once
-#include <Core/Types.h>
-#include <Core/Field.h>
+#include <functional>
+#include <base/types.h>
 #include <Common/HiddenSecret.h>
 #include <optional>
+
+namespace DB
+{
+
+class Field;
+
+}
+
 
 namespace S3Queue
 {

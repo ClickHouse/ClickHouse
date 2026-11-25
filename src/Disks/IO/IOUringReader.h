@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <Common/Stopwatch.h> // IWYU pragma: keep
 
 #if USE_LIBURING
 

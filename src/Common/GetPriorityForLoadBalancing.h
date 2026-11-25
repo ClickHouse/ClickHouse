@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/Priority.h>
+struct Priority;
 #include <Core/LoadBalancing.h>
 
 #include <atomic>

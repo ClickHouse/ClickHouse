@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/QueryProcessingStage.h>
 #include <Interpreters/IInterpreter.h>
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/IInterpreterUnionOrSelectQuery.h>

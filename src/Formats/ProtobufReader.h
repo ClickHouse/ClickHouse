@@ -4,7 +4,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #if USE_PROTOBUF
-#   include <Common/PODArray.h>
+#include <Common/PODArray_fwd.h>
 #   include <IO/ReadBuffer.h>
 
 #   include <vector>

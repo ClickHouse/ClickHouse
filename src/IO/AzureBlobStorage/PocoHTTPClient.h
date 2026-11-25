@@ -5,7 +5,6 @@
 #if USE_AZURE_BLOB_STORAGE
 
 #include <Common/RemoteHostFilter.h>
-#include <Common/ProxyConfiguration.h>
 #include <Common/HistogramMetrics.h>
 #include <IO/ConnectionTimeouts.h>
 #include <IO/HTTPCommon.h>
@@ -15,10 +14,6 @@
 #include <azure/core/http/http.hpp>
 #include <azure/core/http/transport.hpp>
 #include <azure/core/context.hpp>
-
-#include <Poco/Net/HTTPRequest.h>
-#include <Poco/Net/HTTPResponse.h>
-#include <Poco/URI.h>
 
 #include <memory>
 

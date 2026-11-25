@@ -24,7 +24,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/Transforms/DistinctSetFilter.h>
 #include <Common/assert_cast.h>
-#include <Common/ColumnsHashing.h>
 #include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ThreadStatus.h>

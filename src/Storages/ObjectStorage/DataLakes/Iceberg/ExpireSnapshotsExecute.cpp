@@ -1,11 +1,13 @@
 #include "config.h"
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+
+
 #if USE_AVRO
 
 #include <limits>
 #include <set>
 #include <unordered_set>
 
-#include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -30,7 +32,6 @@
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
-#include <Poco/JSON/Stringifier.h>
 
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>

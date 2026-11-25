@@ -1,4 +1,10 @@
 #include <Storages/MergeTree/MergeTreeCommittingBlock.h>
+
+#include <IO/ReadHelpers.h>
+
+
+#include <IO/Operators.h>
+
 #include <Storages/StorageMergeTree.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>

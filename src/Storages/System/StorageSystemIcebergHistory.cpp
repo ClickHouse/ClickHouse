@@ -1,30 +1,25 @@
-#include <mutex>
+
 #include <Access/ContextAccess.h>
+#include <Databases/IDatabase.h>
+
+
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
+#include <string>
 #include <Columns/ColumnString.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeDate.h>
-#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterSelectQuery.h>
-#include <Processors/LimitTransform.h>
-#include <Processors/Port.h>
-#include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/ReadFromSystemNumbersStep.h>
-#include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotSummary.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
-#include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/System/StorageSystemIcebergHistory.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
@@ -32,7 +27,6 @@
 #include <Storages/VirtualColumnUtils.h>
 
 #if USE_AVRO
-#include <base/EnumReflection.h>
 #endif
 
 /// Iceberg specs mention that the timestamps are stored in ms: https://iceberg.apache.org/spec/#table-metadata-fields

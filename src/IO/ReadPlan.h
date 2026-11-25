@@ -3,7 +3,6 @@
 #include <IO/ICacheProvider.h>
 #include <IO/ChainedBuffers.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <base/types.h>
 
 #include <optional>
 #include <variant>

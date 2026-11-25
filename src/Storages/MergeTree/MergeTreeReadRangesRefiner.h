@@ -1,8 +1,14 @@
 #pragma once
 
-#include <Storages/MergeTree/MarkRange.h>
-
 #include <memory>
+
+namespace DB
+{
+
+struct MarkRanges;
+
+}
+
 
 namespace DB
 {

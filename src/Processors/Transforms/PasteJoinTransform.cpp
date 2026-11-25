@@ -1,18 +1,11 @@
 #include <cstddef>
-#include <limits>
 #include <memory>
-#include <type_traits>
 
-#include <base/defines.h>
 #include <base/types.h>
 
-#include <Common/logger_useful.h>
-#include <Columns/ColumnNullable.h>
-#include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/TableJoin.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Processors/Port.h>
 #include <Processors/Transforms/PasteJoinTransform.h>
 

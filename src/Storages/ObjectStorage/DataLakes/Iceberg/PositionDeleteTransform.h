@@ -1,14 +1,22 @@
 #pragma once
-#include <Processors/Formats/IInputFormat.h>
+#include <Columns/IColumn.h>
 #include <Poco/JSON/Array.h>
 #include "config.h"
 
 #if USE_AVRO
 
-#include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
+#include <AggregateFunctions/AggregateFunctionGroupBitmapData.h> // IWYU pragma: keep
 #include <Processors/ISimpleTransform.h>
 #include <roaring/roaring64map.hh>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDataObjectInfo.h>
+
+namespace DB
+{
+
+class IInputFormat;
+
+}
+
 
 namespace DB::Iceberg
 {

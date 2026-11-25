@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Parsers/Prometheus/TimeSeriesVersion.h>
+#include <base/types.h>
 
 
 namespace DB

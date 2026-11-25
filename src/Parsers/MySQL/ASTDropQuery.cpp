@@ -1,6 +1,5 @@
 #include <Parsers/MySQL/ASTDropQuery.h>
 
-#include <Parsers/ASTIdentifier.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>

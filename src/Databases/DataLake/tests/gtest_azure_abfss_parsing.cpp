@@ -2,7 +2,6 @@
 #include <gtest/gtest.h>
 #include <Common/Exception.h>
 #include <Core/SettingsEnums.h>
-#include <base/types.h>
 
 namespace DB::ErrorCodes
 {

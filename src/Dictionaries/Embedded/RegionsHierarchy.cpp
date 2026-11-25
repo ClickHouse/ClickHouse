@@ -1,8 +1,9 @@
 #include <Dictionaries/Embedded/RegionsHierarchy.h>
 
+
+#include <Dictionaries/Embedded/GeodataProviders/Entries.h>
+
 #include <IO/WriteHelpers.h>
-#include <Poco/Exception.h>
-#include <Poco/Util/Application.h>
 #include <Common/logger_useful.h>
 #include <Dictionaries/Embedded/GeodataProviders/IHierarchiesProvider.h>
 

@@ -4,7 +4,6 @@
 #include <Coordination/KeeperDispatcher.h>
 #include <Coordination/KeeperStorage.h>
 #include <Server/KeeperTCPHandler.h>
-#include <Common/ZooKeeper/IKeeper.h>
 #include <Common/logger_useful.h>
 #include <Poco/Environment.h>
 #include <Poco/Path.h>

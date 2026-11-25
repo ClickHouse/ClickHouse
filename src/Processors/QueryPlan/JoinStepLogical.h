@@ -4,23 +4,27 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Interpreters/TemporaryDataOnDisk.h>
 #include <optional>
 #include <string_view>
 #include <utility>
 #include <Interpreters/JoinOperator.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 
-#include <span>
 #include <Processors/QueryPlan/ISourceStep.h>
-#include <Processors/QueryPlan/ITransformingStep.h>
-#include <Processors/QueryPlan/JoinStep.h>
-#include <Processors/QueryPlan/JoinEstimation.h>
 #include <Processors/QueryPlan/RelationEstimateInfo.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Core/Joins.h>
 #include <Interpreters/JoinExpressionActions.h>
+
+namespace DB
+{
+
+struct JoinEstimation;
+
+}
+
 
 namespace DB
 {

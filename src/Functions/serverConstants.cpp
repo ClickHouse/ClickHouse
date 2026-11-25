@@ -1,4 +1,6 @@
 #include <Functions/FunctionConstantBase.h>
+#include <Functions/FunctionFactory.h>
+#include <Columns/ColumnConst.h>
 #include <base/getFQDNOrHostName.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <DataTypes/DataTypesNumber.h>

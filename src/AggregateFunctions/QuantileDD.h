@@ -1,11 +1,15 @@
 #pragma once
 
 #include <base/types.h>
-#include <base/sort.h>
 #include <AggregateFunctions/DDSketch.h>
 
-#include <IO/ReadBuffer.h>
-#include <IO/WriteBuffer.h>
+namespace DB
+{
+
+class ReadBuffer;
+class WriteBuffer;
+
+}
 
 
 namespace DB

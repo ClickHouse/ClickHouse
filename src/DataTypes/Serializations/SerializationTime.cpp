@@ -3,7 +3,6 @@
 #include <Columns/ColumnVector.h>
 #include <DataTypes/DataTypeTime.h>
 #include <Formats/FormatSettings.h>
-#include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>

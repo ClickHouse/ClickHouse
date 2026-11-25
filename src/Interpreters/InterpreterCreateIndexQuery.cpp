@@ -1,4 +1,5 @@
 #include <Interpreters/InterpreterCreateIndexQuery.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Interpreters/InterpreterAlterQuery.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/Context.h>

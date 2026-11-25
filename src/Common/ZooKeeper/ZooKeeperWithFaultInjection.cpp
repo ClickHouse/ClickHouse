@@ -1,4 +1,6 @@
 #include <base/defines.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
 
 namespace DB

@@ -28,23 +28,18 @@
 #include <Processors/Sources/NullSource.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
-#include <Analyzer/JoinNode.h>
-#include <Analyzer/QueryNode.h>
 
 #include <Columns/ColumnAggregateFunction.h>
 #include <Common/FailPoint.h>
 #include <Common/FieldVisitorSum.h>
 #include <Common/logger_useful.h>
-#include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Statistics/Statistics.h>
-#include <Storages/StorageDummy.h>
 #include <Storages/VirtualColumnUtils.h>
-#include <Planner/PlannerExpressionAnalysis.h>
 #include <Planner/PlannerProjection.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>

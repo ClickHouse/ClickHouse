@@ -10,7 +10,6 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <mysqlxx/Exception.h>
 #include <mysqlxx/Query.h>
 #include <mysqlxx/SSLParams.h>
 #include <mysqlxx/Types.h>

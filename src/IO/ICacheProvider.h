@@ -1,14 +1,19 @@
 #pragma once
 
 #include <IO/ChainedBuffers.h>
-#include <algorithm>
-#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <base/types.h>
 
 #include <functional>
 #include <memory>
-#include <optional>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB
+{
+
+struct StoredObject;
+
+}
+
 
 namespace DB
 {

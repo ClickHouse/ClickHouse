@@ -1,8 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <base/types.h>
-#include <memory>
 #include <cstdint>
 
 namespace DB

@@ -1,4 +1,5 @@
 #include <Common/formatIPv6.h>
+#include <base/MemorySanitizer.h>
 
 #include <base/range.h>
 #include <array>

@@ -2,8 +2,6 @@
 #include <Common/Scheduler/IWorkloadNode.h>
 #include <Common/Scheduler/EventQueue.h>
 #include <Common/Scheduler/CostUnit.h>
-#include <Common/EventRateMeter.h>
-#include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 
 namespace DB

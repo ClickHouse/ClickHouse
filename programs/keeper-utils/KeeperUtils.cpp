@@ -1,4 +1,8 @@
 #include <iostream>
+
+
+#include <IO/WriteBufferFromFile.h>
+#include <Core/Block.h>
 #include <unordered_map>
 #include <Columns/IColumn.h>
 #include <Coordination/Changelog.h>
@@ -7,7 +11,6 @@
 #include <Coordination/KeeperLogStore.h>
 #include <Coordination/KeeperStateMachine.h>
 #include <Coordination/KeeperStorage.h>
-#include <Coordination/KeeperStorage_fwd.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -19,14 +22,11 @@
 #include <Formats/formatBlock.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Context_fwd.h>
-#include <Processors/Chunk.h>
 #include <boost/program_options.hpp>
-#include <libnuraft/nuraft.hxx>
 #include <Poco/ConsoleChannel.h>
 #include <Poco/Logger.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/ZooKeeper/ZooKeeperIO.h>
 #include <Common/logger_useful.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/registerFormats.h>

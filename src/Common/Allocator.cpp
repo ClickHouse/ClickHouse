@@ -1,19 +1,12 @@
 #include <Common/AllocationInterceptors.h>
+#include <Common/AllocationTrace.h>
 #include <Common/Allocator.h>
-#include <Common/BitHelpers.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
-#include <Common/VersionNumber.h>
 #include <Common/formatReadable.h>
-#include <Common/logger_useful.h>
 
-#include <base/errnoToString.h>
 #include <base/getPageSize.h>
-
-#include <Poco/Environment.h>
-#include <Poco/Logger.h>
-#include <sys/mman.h> /// MADV_POPULATE_WRITE
 
 
 namespace DB

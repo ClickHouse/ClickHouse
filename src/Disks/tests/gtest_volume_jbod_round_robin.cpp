@@ -1,4 +1,5 @@
 #include <Disks/VolumeJBOD.h>
+#include <Disks/DiskLocal.h>
 #include <Disks/tests/gtest_disk.h>
 
 #include <gtest/gtest.h>

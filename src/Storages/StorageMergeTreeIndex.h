@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QueryPipeline/Pipe.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 

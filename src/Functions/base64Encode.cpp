@@ -1,4 +1,6 @@
 #include <Functions/FunctionBase64Conversion.h>
+#    include <Functions/FunctionBaseXXConversion.h>
+
 
 #if USE_SIMDUTF
 #include <Functions/FunctionFactory.h>

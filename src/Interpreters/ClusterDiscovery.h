@@ -1,13 +1,9 @@
 #pragma once
 
-#include <Common/ConcurrentBoundedQueue.h>
 #include <Common/ThreadPool.h>
-#include <Common/ZooKeeper/Common.h>
+#include <Interpreters/Context_fwd.h>
+#include <Common/ZooKeeper/ZooKeeper.h>
 #include <Interpreters/Cluster.h>
-
-#include <Poco/Logger.h>
-
-#include <base/defines.h>
 
 #include <unordered_map>
 

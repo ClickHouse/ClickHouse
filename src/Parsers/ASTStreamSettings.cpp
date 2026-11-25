@@ -2,7 +2,6 @@
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 
-#include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 
 #include <Core/Streaming/CursorTree.h>

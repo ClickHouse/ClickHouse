@@ -2,7 +2,6 @@
 
 #include <string_view>
 
-#include <IO/S3/Credentials.h>
 #include <Server/CloudPlacementInfo.h>
 #include <base/find_symbols.h>
 #include <base/getFQDNOrHostName.h>

@@ -6,7 +6,6 @@
 #include <Formats/BSONTypes.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
-#include <Common/HashTable/HashMap.h>
 
 
 namespace DB

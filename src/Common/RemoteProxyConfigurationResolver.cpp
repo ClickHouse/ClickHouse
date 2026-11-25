@@ -1,7 +1,9 @@
 #include <Common/RemoteProxyConfigurationResolver.h>
 
+
+#include <IO/ConnectionTimeouts.h>
+
 #include <string_view>
-#include <utility>
 #include <IO/HTTPCommon.h>
 #include <IO/ReadHelpers.h>
 #include <Poco/Net/HTTPRequest.h>

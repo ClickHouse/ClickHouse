@@ -1,15 +1,14 @@
 #include <Core/Defines.h>
-#include <Common/AllocatorWithMemoryTracking.h>
+#include <IO/ReadHelpers.h>
+
 #include <Common/Hex.h>
 #include <Common/PODArray.h>
 #include <Common/StringUtils.h>
-#include <Common/memcpySmall.h>
 #include <Common/checkStackSize.h>
 #include <Formats/FormatSettings.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/PeekableReadBuffer.h>
-#include <IO/readFloatText.h>
 #include <IO/readDecimalText.h>
 #include <IO/Operators.h>
 #include <cstdint>
@@ -17,8 +16,6 @@
 #include <bit>
 #include <utility>
 #include <boost/algorithm/string/replace.hpp>
-
-#include <base/simd.h>
 
 #ifdef __SSE2__
     #include <emmintrin.h>

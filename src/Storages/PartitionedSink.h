@@ -1,11 +1,11 @@
 #pragma once
 
 #include <Columns/IColumn.h>
+#include <Common/PODArray.h> // IWYU pragma: keep
 #include <Common/HashTable/HashMap.h>
 #include <Common/Arena.h>
 #include <absl/container/flat_hash_map.h>
 #include <Processors/Sinks/SinkToStorage.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IPartitionStrategy.h>
 

@@ -1,5 +1,4 @@
 #include <gtest/gtest.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Block.h>
 #include <Core/ProtocolDefines.h>

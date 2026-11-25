@@ -1,6 +1,12 @@
 #include <Server/MySQLHandler.h>
 #include <Server/MySQLHandlerFactory.h>
 
+
+#include <Server/IServer.h>
+#include <IO/ReadBuffer.h>
+#include <IO/MySQLPacketPayloadReadBuffer.h>
+#include <Core/MySQL/PacketEndpoint.h>
+
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -54,7 +60,6 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/QueryScope.h>
 #include <Common/NetException.h>
-#include <Common/OpenSSLHelpers.h>
 #include <Common/SettingSource.h>
 #include <Common/SettingsChanges.h>
 #include <Common/StringUtils.h>

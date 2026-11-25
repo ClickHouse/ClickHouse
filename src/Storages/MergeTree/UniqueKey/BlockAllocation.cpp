@@ -1,5 +1,9 @@
 #include <Storages/MergeTree/UniqueKey/BlockAllocation.h>
 
+
+#include <Storages/MergeTree/MergeTreeCommittingBlock.h>
+#include <Interpreters/InsertDeduplication.h>
+
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeDeduplicationLog.h>
 #include <Common/Exception.h>

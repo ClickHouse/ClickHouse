@@ -1,15 +1,20 @@
 #pragma once
 
-#include <deque>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <list>
-#include <Columns/IColumn.h>
-#include <Core/SortDescription.h>
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Processors/IAccumulatingTransform.h>
 #include <Processors/IInflatingTransform.h>
+
+
+namespace DB
+{
+
+class SortDescription;
+
+}
 
 
 namespace DB

@@ -5,7 +5,14 @@
 #include <unordered_map>
 
 #include <base/types.h>
-#include <Interpreters/ActionsDAG.h>
+
+namespace DB
+{
+
+class ActionsDAG;
+
+}
+
 
 namespace DB
 {

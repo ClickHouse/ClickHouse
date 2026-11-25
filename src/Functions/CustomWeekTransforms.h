@@ -1,15 +1,12 @@
 #pragma once
 
 #include <Columns/ColumnString.h>
-#include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
-#include <Common/DateLUTImpl.h>
+class DateLUTImpl;
 #include <Common/Exception.h>
-#include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/FunctionHelpers.h>
-#include <Functions/IFunction.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/parseDateTimeBestEffort.h>

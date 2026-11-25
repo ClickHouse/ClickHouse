@@ -6,7 +6,6 @@
 #include <base/types.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
-#include <Poco/JSON/Parser.h>
 
 namespace DB
 {

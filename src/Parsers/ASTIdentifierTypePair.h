@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/IAST.h>
-#include <Parsers/ASTIdentifier_fwd.h>
 
 namespace Poco::JSON { class Object; }
 

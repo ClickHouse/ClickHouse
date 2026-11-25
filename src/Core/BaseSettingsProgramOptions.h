@@ -2,7 +2,7 @@
 
 #include <Core/Types_fwd.h>
 
-#include <boost/program_options.hpp>
+#include <boost/program_options.hpp> // IWYU pragma: keep
 
 namespace DB
 {

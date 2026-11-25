@@ -1,10 +1,8 @@
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
-#include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
-#include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Storages/System/StorageSystemAggregateFunctionCombinators.h>
 

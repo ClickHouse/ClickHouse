@@ -7,7 +7,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <Common/SipHash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 

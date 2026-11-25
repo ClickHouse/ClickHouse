@@ -1,9 +1,6 @@
 #include <DataTypes/DataTypeCustomGeo.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeVariant.h>
 
 namespace DB

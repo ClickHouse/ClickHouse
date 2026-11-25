@@ -1,18 +1,16 @@
 #include <Storages/TimeSeries/TimeSeriesSink.h>
+#include <Core/SettingFieldASTFunction.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnMap.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/DateLUTImpl.h>
-#include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -33,12 +31,10 @@
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/detectTimeSeriesHistogramResets.h>
-#include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 #include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/validateTimeSeriesHistograms.h>
-#include <base/EnumReflection.h>
 #include <base/sort.h>
 
 #include <algorithm>
@@ -49,6 +45,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+#include <Common/Logger.h>
 
 
 namespace DB

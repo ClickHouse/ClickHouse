@@ -2,8 +2,7 @@
 
 #include <Common/StringUtils.h>
 #include <Common/formatIPv6.h>
-#include <Functions/URL/protocol.h>
-#include <base/find_symbols.h>
+#include <Functions/StringHelpers.h>
 
 #include <cstring>
 

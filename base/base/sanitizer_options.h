@@ -6,8 +6,6 @@
 /// name, so they must be defined with external "C" linkage exactly once per binary. Include this
 /// header in a single translation unit of each executable (typically the one defining `main`).
 
-#include <base/sanitizer_defs.h>
-
 #if defined(SANITIZER) || defined(CFI_DIAGNOSTICS)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wreserved-identifier"

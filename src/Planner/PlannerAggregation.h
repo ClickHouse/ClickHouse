@@ -1,12 +1,18 @@
 #pragma once
 
-#include <Analyzer/IQueryTreeNode.h>
-#include <Analyzer/FunctionNode.h>
-
-#include <Planner/PlannerContext.h>
 #include <Planner/PlannerActionsVisitor.h>
+#include <Interpreters/Aggregator.h>
 
-#include <Processors/QueryPlan/AggregatingStep.h>
+#include <Interpreters/AggregateDescription.h>
+#include <Analyzer/IQueryTreeNode.h>
+
+namespace DB
+{
+
+class PlannerContext;
+
+}
+
 
 namespace DB
 {

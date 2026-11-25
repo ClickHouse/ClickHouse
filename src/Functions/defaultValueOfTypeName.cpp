@@ -2,7 +2,6 @@
 #include <DataTypes/IDataType.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
-#include <Core/Field.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 

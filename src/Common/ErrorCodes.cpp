@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <array>
-#include <ranges>
 #include <utility>
 #include <Common/ErrorCodes.h>
 #include <Common/ErrorCodesList.h>

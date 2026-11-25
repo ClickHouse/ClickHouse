@@ -5,10 +5,8 @@
 #include <Common/CurrentMetrics.h>
 #include <base/defines.h>
 #include <fmt/format.h>
-#include <boost/noncopyable.hpp>
 #include <atomic>
 #include <chrono>
-#include <mutex>
 #include <optional>
 #include <utility>
 #include <vector>

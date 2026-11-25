@@ -1,9 +1,5 @@
 #pragma once
-#include <type_traits>
-#include <IO/ReadHelpers.h>
-#include <Core/Defines.h>
-#include <base/shift10.h>
-#include <Common/StringUtils.h>
+#include <IO/ReadBuffer.h>
 
 /** Methods for reading floating point numbers from text with decimal representation.
   * There are "precise", "imprecise" and "simple" implementations.

@@ -1,4 +1,4 @@
-#include <Core/CompareHelper.h>
+
 #include <Storages/MergeTree/PatchParts/applyPatches.h>
 #include <Storages/MergeTree/PatchParts/applyPatchesLegacy.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
@@ -17,7 +17,6 @@
 #include <base/scope_guard.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/SipHash.h>
-#include <Common/logger_useful.h>
 #include <Core/Names.h>
 #include <absl/container/flat_hash_map.h>
 #include <base/types.h>

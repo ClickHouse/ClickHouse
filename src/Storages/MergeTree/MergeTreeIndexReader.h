@@ -4,7 +4,6 @@
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
-#include <Formats/MarkInCompressedFile.h>
 
 
 namespace DB

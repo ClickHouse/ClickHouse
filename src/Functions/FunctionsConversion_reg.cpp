@@ -1,4 +1,5 @@
 #include <Functions/FunctionsConversion.h>
+#include <Functions/FunctionFactory.h>
 
 namespace DB
 {

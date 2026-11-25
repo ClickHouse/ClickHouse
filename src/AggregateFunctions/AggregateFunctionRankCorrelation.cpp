@@ -3,10 +3,6 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/StatCommon.h>
 #include <Columns/ColumnVector.h>
-#include <Columns/ColumnTuple.h>
-#include <Common/assert_cast.h>
-#include <Common/PODArray_fwd.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 
 

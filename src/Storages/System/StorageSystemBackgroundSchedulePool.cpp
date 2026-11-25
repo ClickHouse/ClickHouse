@@ -5,8 +5,6 @@
 #include <DataTypes/DataTypeUUID.h>
 #include <Interpreters/Context.h>
 #include <Core/BackgroundSchedulePool.h>
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnsNumber.h>
 
 namespace DB
 {

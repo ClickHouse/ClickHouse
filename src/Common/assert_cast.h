@@ -1,13 +1,12 @@
 #pragma once
 
-#include <base/defines.h>
 #include <exception>
 #include <typeinfo>
 
 #ifdef DEBUG_OR_SANITIZER_BUILD
 #include <type_traits>
-#include <typeindex>
-#include <string>
+#include <typeindex> // IWYU pragma: keep
+#include <string> // IWYU pragma: keep
 #endif
 
 

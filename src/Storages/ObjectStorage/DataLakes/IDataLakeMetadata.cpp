@@ -1,5 +1,7 @@
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSource.h>
+#include <IO/Progress.h>
+
+#include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/ObjectStorage/Utils.h>
 
 namespace DB

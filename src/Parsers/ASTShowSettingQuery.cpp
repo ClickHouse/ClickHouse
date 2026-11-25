@@ -1,6 +1,5 @@
 #include <Parsers/ASTShowSettingQuery.h>
 
-#include <iomanip>
 #include <IO/Operators.h>
 #include <Common/quoteString.h>
 

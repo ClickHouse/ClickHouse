@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <Storages/IStorage_fwd.h>
 
 #include <Interpreters/StorageID.h>
 #include <Common/SystemLogBase.h>
@@ -11,7 +12,7 @@
 #include <Parsers/CommonParsers.h>
 
 #include <Interpreters/SystemLogFlushPolicy.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 #define LIST_OF_ALL_SYSTEM_LOGS(M) \
     M(QueryLog,              query_log,            DB::SYSTEM_LOG_DOCUMENTATION_QUERY_LOG) \

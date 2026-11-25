@@ -4,14 +4,20 @@
 #include <Analyzer/ListNode.h>
 #include <Analyzer/Utils.h>
 #include <IO/Operators.h>
-#include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
-#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Common/assert_cast.h>
 #include <Common/SipHash.h>
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

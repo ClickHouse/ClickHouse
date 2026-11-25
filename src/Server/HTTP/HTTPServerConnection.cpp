@@ -1,4 +1,5 @@
 #include <Server/HTTP/deferHTTP100Continue.h>
+#include <Server/HTTP/HTTPServerRequest.h>
 #include <Server/HTTP/HTTPServerConnection.h>
 #include <Server/ConnectionRegistry.h>
 #include <Server/TCPServer.h>

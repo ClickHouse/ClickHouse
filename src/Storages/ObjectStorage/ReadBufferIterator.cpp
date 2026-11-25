@@ -1,6 +1,5 @@
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
-#include <IO/ReadBufferFromFileBase.h>
 #include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/ReadBufferIterator.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>

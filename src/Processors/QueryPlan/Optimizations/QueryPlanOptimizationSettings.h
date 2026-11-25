@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Core/Joins.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Core/SettingsEnums.h>
 #include <Common/Logger_fwd.h>
 #include <Interpreters/Context_fwd.h>

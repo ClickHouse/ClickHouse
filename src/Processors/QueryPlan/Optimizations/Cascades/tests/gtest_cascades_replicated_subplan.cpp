@@ -1,13 +1,13 @@
 #include <gtest/gtest.h>
+#include <Core/ColumnsWithTypeAndName.h>
+#include <Core/Block.h>
 
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
-#include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

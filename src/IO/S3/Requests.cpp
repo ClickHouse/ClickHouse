@@ -8,7 +8,6 @@
 #if USE_AWS_S3
 
 #include <Common/Exception.h>
-#include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Crypto/OpenSSLInitializer.h>
 #include <IO/S3RequestSettings.h>
@@ -16,7 +15,6 @@
 #include <aws/core/utils/xml/XmlSerializer.h>
 
 #include <string_view>
-#include <fmt/format.h>
 
 namespace DB
 {

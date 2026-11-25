@@ -1,14 +1,11 @@
-#include <Columns/ColumnString.h>
+
 #include <DataTypes/DataTypeCustomGeo.h>
-#include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <IO/ReadBufferFromString.h>
 
-#include <Columns/ColumnFixedString.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeFixedString.h>
 #include <Common/Exception.h>
 #include <Common/WKB.h>
 #include <Functions/geometryConverters.h>

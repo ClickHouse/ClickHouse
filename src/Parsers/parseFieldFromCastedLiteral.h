@@ -1,9 +1,13 @@
 #pragma once
 
-#include <Core/Field.h>
 #include <Parsers/IAST_fwd.h>
 
-#include <string_view>
+namespace DB
+{
+
+class Field;
+
+}
 
 
 namespace DB

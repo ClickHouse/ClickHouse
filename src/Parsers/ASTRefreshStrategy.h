@@ -1,8 +1,15 @@
 #pragma once
 
-#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTTimeInterval.h>
+
+namespace DB
+{
+
+class ASTSetQuery;
+class ASTTimeInterval;
+
+}
+
 
 namespace Poco::JSON { class Object; }
 

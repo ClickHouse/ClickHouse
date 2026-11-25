@@ -3,7 +3,6 @@
 #include <DataTypes/IDataType.h>
 #include <Formats/BuffersReader.h>
 #include <Formats/NativeReader.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
 

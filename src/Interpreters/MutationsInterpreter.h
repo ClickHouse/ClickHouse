@@ -1,11 +1,9 @@
 #pragma once
 
-#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MutationCommands.h>
-#include <Storages/MergeTree/AlterConversions.h>
 #include <IO/Progress.h>
 
 

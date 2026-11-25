@@ -1,4 +1,8 @@
 #include <Common/ZooKeeper/KeeperSpans.h>
+
+#include <Interpreters/OpenTelemetrySpanLog.h>
+#include <Common/thread_local_rng.h>
+#include <Interpreters/Context_fwd.h>
 #include <Coordination/KeeperDispatcher.h>
 #include <Interpreters/Context.h>
 

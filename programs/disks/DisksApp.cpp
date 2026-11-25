@@ -1,10 +1,12 @@
 #include <DisksApp.h>
+
+
+#include <Poco/ConsoleChannel.h>
 #include <Client/ClientBase.h>
 #include <Client/ReplxxLineReader.h>
 #include <Common/Exception.h>
 #include <Common/SignalHandlers.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/filesystemHelpers.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/getConfigPath.h>
 #include <Common/Macros.h>
@@ -21,13 +23,10 @@
 #include <Disks/registerDisks.h>
 
 #include <Formats/registerFormats.h>
-#include <boost/program_options/positional_options.hpp>
-#include <Common/TerminalSize.h>
 
 #include <Common/logger_useful.h>
 #include <Loggers/OwnFormattingChannel.h>
 #include <Loggers/OwnPatternFormatter.h>
-#include "config.h"
 
 #include <Utils.h>
 #include <Server/CloudPlacementInfo.h>

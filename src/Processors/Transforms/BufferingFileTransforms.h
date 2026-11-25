@@ -3,7 +3,6 @@
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/ISink.h>
 #include <Processors/ISource.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

@@ -1,8 +1,6 @@
 #pragma once
 
-#include <Interpreters/Context_fwd.h>
 #include <vector>
-#include <Processors/Chunk.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 
 namespace DB

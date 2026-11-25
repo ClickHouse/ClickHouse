@@ -1,4 +1,5 @@
 #include "config.h"
+#include <Backups/resolveDefaultedSettings.h>
 
 #include <Backups/BackupInfo.h>
 #include <Backups/BackupSettings.h>

@@ -2,7 +2,6 @@
 
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <IO/ReadHelpers.h>
-#include <base/defines.h>
 
 #include <filesystem>
 

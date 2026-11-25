@@ -6,12 +6,8 @@
 #include <DataTypes/DataTypeString.h>
 #include <Parsers/FunctionParameterValuesVisitor.h>
 #include <Columns/IColumn.h>
-#include <Common/typeid_cast.h>
 #include <Analyzer/Utils.h>
-#include <Analyzer/Passes/QueryAnalysisPass.h>
-#include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/TableFunctionNode.h>
-#include <Analyzer/TableNode.h>
 #include <Core/Settings.h>
 #include <Storages/StorageView.h>
 #include <Storages/SubcolumnCodecs.h>
@@ -22,7 +18,6 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterDescribeQuery.h>
-#include <Interpreters/IdentifierSemantic.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Parsers/ASTIdentifier.h>

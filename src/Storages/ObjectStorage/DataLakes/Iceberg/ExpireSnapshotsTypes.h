@@ -7,7 +7,7 @@
 #include <optional>
 #include <vector>
 
-#include <Core/Types.h>
+#include <base/types.h>
 
 namespace DB::Iceberg
 {

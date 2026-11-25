@@ -5,10 +5,6 @@
 #include <Columns/IColumn_fwd.h>
 #include <DataTypes/IDataType_fwd.h>
 
-#include <Poco/Dynamic/Var.h>
-#include <Poco/JSON/Array.h>
-#include <Poco/JSON/Object.h>
-#include <Poco/JSON/Parser.h>
 #include <base/types.h>
 
 namespace DB

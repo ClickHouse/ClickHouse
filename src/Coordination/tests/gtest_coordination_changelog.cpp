@@ -1,11 +1,11 @@
 #include "config.h"
+#include <IO/WriteBufferFromFile.h>
 
 #if USE_NURAFT
 #include <Coordination/tests/gtest_coordination_common.h>
 
 #include <Coordination/KeeperLogStore.h>
 #include <Disks/DiskEncrypted.h>
-#include <base/defines.h>
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTracker.h>
 #include <Common/Stopwatch.h>

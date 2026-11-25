@@ -1,9 +1,16 @@
 #pragma once
 
 #include <IO/CompressedReadBufferWrapper.h>
-#include <IO/ReadBuffer.h>
 
 #include <lzma.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
+
 
 namespace DB
 {

@@ -3,7 +3,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
-#include <vector>
 #include <Core/Joins.h>
 #include <Processors/QueryPlan/JoinEstimation.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepStatsAnalyzer.h>

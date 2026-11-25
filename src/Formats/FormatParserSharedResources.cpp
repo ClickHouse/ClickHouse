@@ -1,8 +1,6 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <Common/Exception.h>
 #include <Core/Settings.h>
-#include <Storages/MergeTree/KeyCondition.h>
-#include <Interpreters/ExpressionActions.h>
 
 namespace DB
 {

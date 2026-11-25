@@ -1,11 +1,18 @@
 #pragma once
 #include <Interpreters/DDLWorker.h>
-#include <Interpreters/QueryFlags.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Core/QualifiedTableName.h>
 #include <Poco/Event.h>
 
 #include <unordered_set>
+
+namespace DB
+{
+
+struct QueryFlags;
+struct QualifiedTableName;
+
+}
+
 
 namespace DB
 {

@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <string>
-#include <vector>
 #include <Common/Volnitsky.h>
 
 namespace DB

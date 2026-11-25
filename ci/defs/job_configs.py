@@ -161,6 +161,8 @@ build_digest_config = Job.CacheDigestConfig(
         "./base",
         "./programs",
         "./ci/jobs/build_clickhouse.py",
+        # The check for unused includes in headers, a step of the tidy build.
+        "./ci/jobs/scripts/clang_tidy_unused_includes_in_headers.py",
         "./ci/jobs/scripts/relocation_headroom.py",
         "./ci/jobs/scripts/qemu_smoke.py",
         "./ci/jobs/scripts/job_hooks/build_profile_hook.py",

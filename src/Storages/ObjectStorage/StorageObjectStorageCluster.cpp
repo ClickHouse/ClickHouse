@@ -1,4 +1,8 @@
 #include <Storages/ObjectStorage/StorageObjectStorageCluster.h>
+#include <Interpreters/Cluster.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+
+#include <Parsers/ASTFunction.h>
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
@@ -8,7 +12,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Databases/DatabasesCommon.h>
-#include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -21,7 +24,6 @@
 #include <Formats/FormatFactory.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
-#include <Storages/IPartitionStrategy.h>
 
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/HivePartitioningUtils.h>

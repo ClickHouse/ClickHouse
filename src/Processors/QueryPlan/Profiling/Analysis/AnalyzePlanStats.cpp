@@ -1,5 +1,9 @@
 #include <iterator>
 #include <ranges>
+#include <IO/Operators.h>
+#include <Processors/IProcessor.h>
+#include <QueryPipeline/QueryPipeline.h>
+
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
@@ -8,16 +12,11 @@
 #include <Processors/ISpillable.h>
 #include <Processors/QueryPlan/Profiling/Analysis/AnalyzePlanStats.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
-#include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/Profiling/Analysis/JoinBranchCosts.h>
-#include <Processors/QueryPlan/Profiling/Analysis/JoinStatsAnalyzer.h>
-#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepStatsAnalyzer.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
-#include <Common/typeid_cast.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
 #include <base/defines.h>

@@ -14,17 +14,13 @@
 #include <Dictionaries/HashedDictionaryParallelLoader.h>
 
 #include <Core/Block_fwd.h>
-#include <Core/Defines.h>
 
 #include <Common/ArenaUtils.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
-#include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
-
-#include <DataTypes/DataTypesDecimal.h>
 
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>

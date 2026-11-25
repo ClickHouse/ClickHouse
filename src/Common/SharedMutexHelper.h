@@ -1,6 +1,5 @@
 #pragma once
 
-#include <base/types.h>
 #include <base/defines.h>
 #include <Common/SharedMutex.h>
 

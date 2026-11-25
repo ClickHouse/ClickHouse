@@ -1,7 +1,14 @@
 #pragma once
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
 #include <Storages/MergeTree/ActiveDataPartSet.h>
-#include <Core/Block.h>
+
+namespace DB
+{
+
+class Block;
+
+}
+
 
 namespace DB
 {

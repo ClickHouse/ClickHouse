@@ -1,7 +1,13 @@
 #pragma once
 #include <base/types.h>
-#include <IO/ReadBuffer.h>
-#include <IO/WriteBuffer.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+class WriteBuffer;
+
+}
 
 
 namespace DB

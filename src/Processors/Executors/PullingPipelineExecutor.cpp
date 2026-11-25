@@ -2,7 +2,6 @@
 #include <Processors/Executors/Runtime/createExecutor.h>
 #include <Processors/Formats/PullingOutputFormat.h>
 #include <Processors/Transforms/AggregatingTransform.h>
-#include <Processors/Sources/NullSource.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <Interpreters/ProcessList.h>

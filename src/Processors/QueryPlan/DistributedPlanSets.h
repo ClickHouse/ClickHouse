@@ -1,13 +1,12 @@
 #pragma once
 
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/Context_fwd.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Common/LoggingFormatStringHelpers.h>
 
 #include <memory>
 #include <optional>
-#include <vector>
 
 namespace DB
 {

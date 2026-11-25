@@ -1,7 +1,14 @@
 #pragma once
 
 #include <DataTypes/IDataType.h>
-#include <Columns/ColumnDynamic.h>
+
+namespace DB
+{
+
+class ColumnDynamic;
+
+}
+
 
 namespace DB
 {

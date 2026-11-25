@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Columns/ColumnNullable.h>
+#include <base/demangle.h>
 #include <Columns/ColumnReplicated.h>
-#include <Core/Defines.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>

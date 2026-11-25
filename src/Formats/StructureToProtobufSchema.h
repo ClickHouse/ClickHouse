@@ -1,7 +1,14 @@
 #pragma once
 
-#include <IO/WriteBuffer.h>
 #include <Core/NamesAndTypes.h>
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

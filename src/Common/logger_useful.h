@@ -2,18 +2,17 @@
 
 /// Macros for convenient usage of Poco logger.
 #include <unistd.h>
-#include <fmt/args.h>
-#include <fmt/format.h>
+#include <fmt/args.h> // IWYU pragma: keep
+#include <Common/MemoryTrackerBlockerInThread.h> // IWYU pragma: keep (used by the macro `LOG_IMPL`)
+#include <Common/ProfileEventsLogger.h> // IWYU pragma: keep (used by the macro `LOG_IMPL`)
+#include <Common/CurrentThreadHelpers.h> // IWYU pragma: keep (used by the macro `LOG_IMPL`)
+#include <Common/Stopwatch.h> // IWYU pragma: keep (used by the macro `LOG_IMPL`)
+
+
 #include <Poco/Logger.h>
-#include <Poco/Message.h>
 #include <Common/AtomicLogger.h>
-#include <Common/CurrentThreadHelpers.h>
 #include <Common/Logger.h>
-#include <Common/LoggingFormatStringHelpers.h>
 #include <Common/LoggingHelpers.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
-#include <Common/ProfileEventsLogger.h>
-#include <Common/Stopwatch.h>
 
 
 #define LogToStr(x, y) LogToStrImpl(x, y)

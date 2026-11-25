@@ -1,7 +1,6 @@
 #include <TableFunctions/TableFunctionTraceView.h>
 
 #include <Columns/ColumnBLOB.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>

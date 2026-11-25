@@ -1,9 +1,9 @@
 #include <Common/Silk/StreamSocketFactory.h>
+#include <Common/Exception.h>
 
 #if USE_SILK
 
 #include <Common/Silk/FiberStreamSocketImpl.h>
-#include <Common/Exception.h>
 
 #if USE_SSL
 #include <Common/Silk/SecureFiberStreamSocketImpl.h>

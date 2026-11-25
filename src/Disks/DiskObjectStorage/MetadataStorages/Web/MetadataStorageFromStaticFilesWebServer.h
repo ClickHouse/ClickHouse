@@ -2,9 +2,15 @@
 
 #include <Disks/IDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/MetadataStorageTransactionState.h>
 #include <Common/SharedMutex.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/Web/WebObjectStorage.h>
+
+namespace DB
+{
+
+class WebObjectStorage;
+
+}
+
 
 namespace DB
 {

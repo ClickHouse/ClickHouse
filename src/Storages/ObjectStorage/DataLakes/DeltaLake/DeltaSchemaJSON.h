@@ -1,6 +1,6 @@
 #pragma once
 
-#include <DataTypes/IDataType.h>
+#include <DataTypes/IDataType_fwd.h>
 #include <Poco/JSON/Object.h>
 
 namespace DB

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Names.h>
 #include <IO/ReadBuffer.h>
 #include <Storages/NATS/NATSConnection.h>
 #include <Common/DequeWithMemoryTracking.h>
@@ -9,7 +8,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <memory>
 #include <mutex>
 #include <optional>
 

@@ -2,7 +2,6 @@
 
 #include <Core/NamesAndTypes.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Formats/BSONTypes.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/Formats/IRowOutputFormat.h>
 

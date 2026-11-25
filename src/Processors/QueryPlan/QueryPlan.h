@@ -13,17 +13,20 @@
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/RuntimeFilterGeometry.h>
-#include <Parsers/IAST_fwd.h>
 #include <Common/ListWithMemoryTracking.h>
 
 #include <functional>
-#include <list>
 #include <memory>
 #include <optional>
-#include <unordered_map>
 #include <vector>
 
-#include <IO/WriteBufferFromString.h>
+namespace DB
+{
+
+class WriteBufferFromOwnString;
+
+}
+
 
 namespace DB
 {

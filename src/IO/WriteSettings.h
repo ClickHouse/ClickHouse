@@ -2,7 +2,6 @@
 
 #include <Common/IThrottler.h>
 #include <Common/Scheduler/ResourceLink.h>
-#include <Core/Types.h>
 #if ENABLE_DISTRIBUTED_CACHE
 #include <IO/DistributedCacheSettings.h>
 #endif

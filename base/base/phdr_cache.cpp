@@ -2,7 +2,6 @@
 
 /// This code was based on the code by Fedor Korotkiy https://www.linkedin.com/in/fedor-korotkiy-659a1838/
 
-#include <base/defines.h>
 #include <base/phdr_cache.h>
 
 #if defined(OS_LINUX) && !defined(THREAD_SANITIZER) && !defined(USE_MUSL)

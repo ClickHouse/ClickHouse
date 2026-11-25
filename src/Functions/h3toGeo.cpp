@@ -1,17 +1,14 @@
 #include <Functions/h3Common.h>
+#include <h3api.h>
 
 #if USE_H3
 
-#include <array>
-#include <cmath>
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/IDataType.h>
+
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
-#include <Common/typeid_cast.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 

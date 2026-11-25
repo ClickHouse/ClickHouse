@@ -1,9 +1,5 @@
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/TestKeeper.h>
-#include <Common/ZooKeeper/Types.h>
-#include <Common/ZooKeeper/ZooKeeper.h>
-#include <IO/ReadBufferFromString.h>
-#include <IO/WriteBufferFromString.h>
 
 #include <gtest/gtest.h>
 

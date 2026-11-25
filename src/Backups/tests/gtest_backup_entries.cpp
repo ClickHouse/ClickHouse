@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+
+#include <string>
+
 #include <Common/tests/gtest_global_context.h>
 #include <Backups/BackupEntryFromAppendOnlyFile.h>
 #include <Backups/BackupEntryFromImmutableFile.h>

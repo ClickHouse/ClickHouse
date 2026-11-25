@@ -1,14 +1,16 @@
+#include <DataTypes/DataTypeNullable.h>
 #include <Formats/ColumnNameMaps.h>
-#include <Columns/ColumnConst.h>
+#include <vector>
 #include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnConst.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+#include <Interpreters/MutationsInterpreter.h>
+
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Settings.h>
-#include <Core/UUID.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DataLake/Common.h>
@@ -39,7 +41,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -52,7 +53,6 @@
 #include <Common/quoteString.h>
 #include <base/scope_guard.h>
 #include <deque>
-#include <limits>
 #include <map>
 #include <unordered_set>
 

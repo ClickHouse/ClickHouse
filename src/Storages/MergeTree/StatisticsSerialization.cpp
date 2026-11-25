@@ -1,6 +1,5 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
-#include <IO/WriteBuffer.h>
 #include <IO/PackedFilesWriter.h>
 #include <IO/HashingWriteBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>

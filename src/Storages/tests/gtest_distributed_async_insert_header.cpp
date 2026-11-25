@@ -13,12 +13,12 @@
 #include <Storages/Distributed/Defines.h>
 #include <Storages/Distributed/DistributedAsyncInsertHeader.h>
 #include <Common/config_version.h>
-#include <Common/logger_useful.h>
 
 #include <city.h>
 
 #include <filesystem>
 #include <unistd.h>
+#include <Common/Logger.h>
 
 using namespace DB;
 

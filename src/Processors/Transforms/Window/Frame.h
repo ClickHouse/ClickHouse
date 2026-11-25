@@ -1,8 +1,15 @@
 #pragma once
 
-#include <Processors/Transforms/Window/Partition.h>
 #include <Processors/Transforms/Window/SlidingBlocks.h>
-#include <Processors/Transforms/Window/WindowTransformParams.h>
+
+namespace DB
+{
+
+struct PartitionBounds;
+struct WindowTransformParams;
+
+}
+
 
 namespace DB
 {

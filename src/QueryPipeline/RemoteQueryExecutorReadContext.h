@@ -3,12 +3,14 @@
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
 #include <atomic>
-#include <Common/StackfulCoroutine.h>
+#include <Common/StackfulCoroutine.h> // IWYU pragma: keep
 #include <Common/TimerDescriptor.h>
 #include <Common/Epoll.h>
 #include <Common/AsyncTaskExecutor.h>
-#include <Client/Connection.h>
-#include <Client/IConnections.h>
+#include <Client/Connection.h> // IWYU pragma: keep
+#include <Client/IConnections.h> // IWYU pragma: keep
+#include <Client/IServerConnection.h>
+
 #include <Poco/Timespan.h>
 
 namespace Poco::Net

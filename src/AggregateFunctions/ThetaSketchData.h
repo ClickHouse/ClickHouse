@@ -1,10 +1,11 @@
 #pragma once
 
+#include <IO/WriteHelpers.h>
 #include "config.h"
 
 #if USE_DATASKETCHES
 
-#include <boost/noncopyable.hpp>
+#include <boost/noncopyable.hpp> // IWYU pragma: keep
 #include <memory>
 #include <theta_sketch.hpp>
 #include <theta_union.hpp>

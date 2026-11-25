@@ -3,10 +3,8 @@
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
-#include <Common/typeid_cast.h>
 
 namespace DB
 {

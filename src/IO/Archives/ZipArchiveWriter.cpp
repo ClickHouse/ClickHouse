@@ -7,10 +7,6 @@
 #include <IO/WriteBufferFromFileBase.h>
 #include <base/errnoToString.h>
 
-#include <Poco/Logger.h>
-
-#include <boost/algorithm/string/predicate.hpp>
-
 #include <zip.h>
 #include <mz.h>
 

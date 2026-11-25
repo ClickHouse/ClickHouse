@@ -1,5 +1,4 @@
 #include <Columns/IColumn.h>
-#include <Formats/FormatSettings.h>
 #include <Columns/getLeastSuperColumn.h>
 #include <Common/NaNUtils.h>
 #include <IO/ReadHelpers.h>
@@ -13,7 +12,6 @@
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <base/defines.h>
 
 namespace DB
 {

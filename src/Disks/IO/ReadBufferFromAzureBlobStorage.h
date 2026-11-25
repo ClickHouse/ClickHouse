@@ -8,10 +8,9 @@
 
 #include <Common/MultiVersion.h>
 #include <IO/BufferWithOwnMemory.h>
-#include <IO/HTTPCommon.h>
+#include <Common/AtomicLogger.h> // IWYU pragma: keep
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadSettings.h>
-#include <IO/WithFileName.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 
 namespace DB

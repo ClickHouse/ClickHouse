@@ -8,7 +8,7 @@
 #include <Interpreters/StorageID.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
-#include <Common/logger_useful.h>
+#include <Common/AtomicLogger.h>
 #include <Common/quoteString.h>
 
 #include <Poco/Net/IPAddress.h>

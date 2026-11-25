@@ -1,7 +1,6 @@
 #pragma once
 
 #include "config.h"
-#include <list>
 
 #if USE_ORC
 
@@ -14,7 +13,6 @@
 #include <IO/ReadBufferFromString.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
-#include <boost/algorithm/string.hpp>
 #include <Processors/Formats/Impl/ORC/Reader.h>
 #include <Common/threadPoolCallbackRunner.h>
 

@@ -1,7 +1,6 @@
 #include <Functions/indexHint.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
-#include <DataTypes/DataTypesNumber.h>
 
 
 namespace DB

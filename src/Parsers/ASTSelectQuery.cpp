@@ -1,6 +1,6 @@
-#include <Common/typeid_cast.h>
+
 #include <Common/SipHash.h>
-#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTSelectQuery.h>

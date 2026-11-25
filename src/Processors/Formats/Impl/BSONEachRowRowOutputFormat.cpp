@@ -1,4 +1,5 @@
 #include <Processors/Formats/Impl/BSONEachRowRowOutputFormat.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <Formats/FormatFactory.h>
 #include <Formats/BSONTypes.h>

@@ -1,16 +1,14 @@
 #include "config.h"
+#include <s2/s2latlng_rect.h>
+#include <s2/s2cell_id.h>
 
 #if USE_S2_GEOMETRY
 
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnTuple.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeTuple.h>
-#include <Functions/FunctionFactory.h>
-#include <Common/typeid_cast.h>
-#include <base/range.h>
+#include <DataTypes/IDataType.h>
 
-#include <Functions/s2_fwd.h>
+#include <Functions/FunctionFactory.h>
 
 class S2CellId;
 

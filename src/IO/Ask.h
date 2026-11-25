@@ -2,8 +2,14 @@
 
 #include <string>
 
-#include <IO/ReadBuffer.h>
-#include <IO/WriteBuffer.h>
+namespace DB
+{
+
+class ReadBuffer;
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

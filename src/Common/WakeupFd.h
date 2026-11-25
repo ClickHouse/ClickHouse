@@ -2,8 +2,6 @@
 
 #include <Common/PipeFDs.h>
 
-#include <base/defines.h>
-
 #ifdef DEBUG_OR_SANITIZER_BUILD
 #include <base/types.h>
 #endif

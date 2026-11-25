@@ -3,7 +3,14 @@
 #include <Processors/Chunk.h>
 
 #include <Core/Field.h>
-#include <Core/Block.h>
+
+namespace DB
+{
+
+class Block;
+
+}
+
 
 namespace DB
 {

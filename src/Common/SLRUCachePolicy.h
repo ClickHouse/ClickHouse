@@ -1,5 +1,7 @@
 #pragma once
 
+#include <exception>
+#include <vector>
 #include <Common/ICachePolicy.h>
 #include <Common/CurrentMetrics.h>
 

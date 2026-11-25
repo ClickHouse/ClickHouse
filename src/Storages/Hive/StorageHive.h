@@ -4,9 +4,6 @@
 
 #if USE_HIVE
 
-#include <Poco/URI.h>
-#include <ThriftHiveMetastore.h>
-
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IStorage.h>
 #include <Storages/ObjectStorage/HDFS/HDFSCommon.h>

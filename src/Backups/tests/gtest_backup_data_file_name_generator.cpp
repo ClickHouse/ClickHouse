@@ -1,13 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <Backups/BackupFileInfo.h>
-#include <Backups/BackupSettings.h>
 #include <Backups/getBackupDataFileName.h>
 
 #include <Poco/AutoPtr.h>
-#include <Poco/Util/MapConfiguration.h>
-#include <Common/Exception.h>
-#include <Common/SipHash.h>
+#include <Common/Hex.h>
+
 
 using ConfigurationPtr = Poco::AutoPtr<Poco::Util::AbstractConfiguration>;
 using namespace DB;

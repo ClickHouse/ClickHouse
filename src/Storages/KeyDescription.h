@@ -2,12 +2,18 @@
 
 #include <Core/Block.h>
 #include <Core/Names.h>
-#include <DataTypes/IDataType.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
-#include <Storages/VirtualColumnsDescription.h>
 
 #include <optional>
+
+namespace DB
+{
+
+class VirtualColumnsDescription;
+
+}
+
 
 namespace DB
 {

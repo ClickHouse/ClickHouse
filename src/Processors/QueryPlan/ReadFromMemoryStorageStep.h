@@ -5,8 +5,15 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Transforms/LazyMaterializingTransform.h>
-#include <QueryPipeline/Pipe.h>
-#include <Storages/SelectQueryInfo.h>
+
+namespace DB
+{
+
+class Pipe;
+struct SelectQueryInfo;
+
+}
+
 
 namespace DB
 {

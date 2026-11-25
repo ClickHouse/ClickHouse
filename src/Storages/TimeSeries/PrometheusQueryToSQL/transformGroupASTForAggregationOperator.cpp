@@ -1,4 +1,5 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/transformGroupASTForAggregationOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterDefs.h>
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>

@@ -1,7 +1,14 @@
 #pragma once
 #include <memory>
-#include <Core/Block.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
+
+namespace DB
+{
+
+class Block;
+
+}
+
 
 namespace DB
 {

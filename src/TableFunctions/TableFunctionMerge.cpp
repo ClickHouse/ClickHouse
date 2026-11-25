@@ -1,9 +1,8 @@
-#include <Common/OptimizedRegularExpression.h>
-#include <Common/typeid_cast.h>
+
+
 #include <Core/Settings.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <Parsers/ASTFunction.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableFunctionNode.h>

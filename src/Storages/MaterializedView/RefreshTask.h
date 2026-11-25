@@ -1,6 +1,10 @@
 #pragma once
 
 #include <Storages/MaterializedView/RefreshSet.h>
+#include <Interpreters/Context_fwd.h>
+#include <Storages/IStorage_fwd.h>
+#include <Storages/TableLockHolder.h>
+
 #include <Storages/MaterializedView/RefreshSchedule.h>
 #include <Storages/MaterializedView/RefreshSettings.h>
 #include <Parsers/ASTRefreshStrategy.h>
@@ -11,7 +15,6 @@
 #include <IO/Progress.h>
 
 #include <map>
-#include <random>
 
 
 namespace zkutil

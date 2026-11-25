@@ -1,7 +1,6 @@
 #include <Parsers/Access/ParserExecuteAsQuery.h>
 
 #include <Parsers/Access/ASTExecuteAsQuery.h>
-#include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/Access/ParserUserNameWithHost.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/CommonParsers.h>

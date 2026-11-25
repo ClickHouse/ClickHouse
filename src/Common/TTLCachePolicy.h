@@ -1,5 +1,6 @@
 #pragma once
 
+#include <vector>
 #include <Common/ICachePolicy.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/MapWithMemoryTracking.h>

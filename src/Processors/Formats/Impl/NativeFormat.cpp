@@ -1,11 +1,12 @@
 #include <Formats/NativeReader.h>
+#include <Core/BlockMissingValues.h>
 #include <Formats/NativeWriter.h>
 
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
-#include <Processors/Transforms/AggregatingTransform.h>
+#include <IO/WithFileSize.h>
 
 
 namespace DB

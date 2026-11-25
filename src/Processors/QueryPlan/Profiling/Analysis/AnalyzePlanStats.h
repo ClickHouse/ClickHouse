@@ -5,22 +5,25 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <utility>
-#include <set>
 #include <string>
-#include <unordered_map>
-#include <vector>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/Profiling/Analysis/PlanAnalysisSnapshot.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepStatsAnalyzer.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepStatsModel.h>
 #include <Processors/QueryPlan/Profiling/Time/StepIntervalTimings.h>
-#include <QueryPipeline/QueryPipeline.h>
-#include <Processors/IProcessor.h>
-#include <IO/WriteBuffer.h>
-#include <IO/Operators.h>
 #include <Common/formatReadable.h>
 #include <base/types.h>
 #include <boost/container_hash/hash.hpp>
+
+
+namespace DB
+{
+
+class QueryPipeline;
+class IProcessor;
+class WriteBuffer;
+
+}
 
 
 namespace DB

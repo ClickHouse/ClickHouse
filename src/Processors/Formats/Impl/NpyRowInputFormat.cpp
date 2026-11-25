@@ -1,6 +1,5 @@
 #include <base/arithmeticOverflow.h>
 #include <algorithm>
-#include <cmath>
 #include <string>
 #include <Processors/Formats/Impl/NpyRowInputFormat.h>
 #include <DataTypes/DataTypeString.h>

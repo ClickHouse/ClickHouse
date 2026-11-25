@@ -1,9 +1,16 @@
 #pragma once
 #include <atomic>
-#include <Loggers/ExtendedLogMessage.h>
 #include <Loggers/OwnPatternFormatter.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Channel.h>
+
+
+namespace DB
+{
+
+class ExtendedLogMessage;
+
+}
 
 
 namespace DB

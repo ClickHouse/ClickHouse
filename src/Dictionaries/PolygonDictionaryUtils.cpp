@@ -2,11 +2,8 @@
 
 #include <Common/Geometry/Overlay.h>
 #include <Common/SetWithMemoryTracking.h>
-#include <Common/ThreadPool.h>
-#include <Common/logger_useful.h>
 
 #include <algorithm>
-#include <numeric>
 
 
 namespace DB

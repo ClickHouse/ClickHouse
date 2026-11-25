@@ -1,11 +1,18 @@
 #pragma once
 
-#include <IO/SeekableReadBuffer.h>
 #include <Common/PODArray.h>
 
 #include <memory>
 #include <string_view>
 #include <vector>
+
+namespace DB
+{
+
+class SeekableReadBuffer;
+
+}
+
 
 namespace DB
 {

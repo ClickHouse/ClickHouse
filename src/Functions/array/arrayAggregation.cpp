@@ -7,7 +7,6 @@
 
 #include <Core/callOnTypeIndex.h>
 
-#include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 

@@ -1,15 +1,11 @@
 #include <Parsers/LogsQL/LogsQLParser.h>
+#include <Parsers/LogsQL/LogsQLUtils.h>
 
-#include <Parsers/ASTAsterisk.h>
-#include <Parsers/ASTExpressionList.h>
+
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTOrderByElement.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 
 #include <Common/Exception.h>
 #include <Common/re2.h>

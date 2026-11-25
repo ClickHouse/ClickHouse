@@ -1,13 +1,7 @@
 #include <Interpreters/RowRefs.h>
 
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnTuple.h>
-#include <Columns/ColumnVariant.h>
-#include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
 #include <Core/Joins.h>
 #include <DataTypes/IDataType.h>

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <DataTypes/IDataType.h>
 #include <Storages/ColumnsDescription.h>
 
 #include <Poco/JSON/Object.h>

@@ -1,4 +1,7 @@
 #include <Interpreters/InsertDependenciesBuilder.h>
+
+#include <fmt/ranges.h>
+#include <Interpreters/Context_fwd.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/capInsertBlockSizeBytesToMemoryLimit.h>
 
@@ -59,7 +62,6 @@
 #include <QueryPipeline/Chain.h>
 #include <QueryPipeline/Pipe.h>
 
-#include <IO/Progress.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 

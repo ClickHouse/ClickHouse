@@ -2,8 +2,6 @@
 
 #include <Core/TypeId.h>
 #include <DataTypes/IDataType.h>
-#include <Formats/FormatSettings.h>
-#include <IO/ReadBuffer.h>
 #include <Common/JSONBuilder.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -15,6 +13,14 @@
 /// Include this last — see the reason inside
 #include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
 #include <roaring/containers/containers.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
+
 
 namespace DB
 {

@@ -12,13 +12,10 @@
 #include <Common/NonblockingBoundedQueue.h>
 #include <Common/SharedMutex.h>
 #include <Common/Stopwatch.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Coordination/KeeperContext.h>
 #include <Coordination/KeeperStorage.h>
-#include <Coordination/KeeperStorage_fwd.h>
 #include <Interpreters/Context.h>
 
-#include <Generator.h>
+class Generator;
 #include <NodesSetup.h>
 
 /// In-process benchmark for `KeeperStorage` alone (no network, no raft, no state machine).

@@ -1,6 +1,7 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Interpreters/SelectQueryOptions.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
@@ -11,10 +12,7 @@
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 
-#include <Columns/ColumnConst.h>
-
 #include <Core/Joins.h>
-#include <Core/QueryProcessingStage.h>
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
@@ -59,7 +57,6 @@
 #include <Processors/QueryPlan/UnionStep.h>
 
 #include <Storages/ColumnsDescription.h>
-#include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
 
 #include <algorithm>

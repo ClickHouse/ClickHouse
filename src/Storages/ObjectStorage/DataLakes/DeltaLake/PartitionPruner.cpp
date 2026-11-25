@@ -2,7 +2,6 @@
 
 #if USE_DELTA_KERNEL_RS
 #include <DataTypes/DataTypeNullable.h>
-#include <Common/logger_useful.h>
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context_fwd.h>

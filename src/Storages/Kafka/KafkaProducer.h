@@ -2,7 +2,7 @@
 
 #include <Columns/IColumn_fwd.h>
 #include <Storages/IMessageProducer.h>
-#include <cppkafka/cppkafka.h>
+#include <cppkafka/cppkafka.h> // IWYU pragma: keep
 
 #include <Common/CurrentMetrics.h>
 

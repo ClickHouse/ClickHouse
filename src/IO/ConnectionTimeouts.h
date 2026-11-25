@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Core/Defines.h>
-#include <Interpreters/Context_fwd.h>
 
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Timespan.h>

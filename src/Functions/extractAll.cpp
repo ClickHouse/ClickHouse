@@ -1,19 +1,12 @@
-#include <Columns/ColumnArray.h>
+
+#include <Interpreters/JIT/callJITFunction.h>
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnString.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionTokens.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/Regexps.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/JIT/CompileRegexp.h>
-#include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/assert_cast.h>
-#include <Common/typeid_cast.h>
 
 #include <limits>
 

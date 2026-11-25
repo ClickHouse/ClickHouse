@@ -3,10 +3,8 @@
 #if USE_HIVE
 
 #include <TableFunctions/ITableFunction.h>
-#include <Poco/Logger.h>
 #include <memory>
 #include <Common/Exception.h>
-#include <Common/ErrorCodes.h>
 #include <Core/Settings.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>

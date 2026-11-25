@@ -1,9 +1,9 @@
 #pragma once
 
+#include <Common/Exception.h>
 #include <base/memcmpSmall.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
-#include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>

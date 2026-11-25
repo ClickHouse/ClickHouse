@@ -8,17 +8,14 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFile.h>
 #include <Disks/LocalDirectorySyncGuard.h>
-#include <Interpreters/Access/InterpreterCreateUserQuery.h>
 #include <Interpreters/Access/InterpreterShowGrantsQuery.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 #include <Common/ThreadPool.h>
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
-#include <boost/range/adaptor/map.hpp>
 #include <base/range.h>
 #include <filesystem>
 #include <memory>

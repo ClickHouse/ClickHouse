@@ -1,10 +1,17 @@
 #pragma once
 
-#include <Parsers/Lexer.h>
 #include <base/types.h>
 
 #include <optional>
 #include <vector>
+
+namespace DB
+{
+
+struct Token;
+
+}
+
 
 namespace DB
 {

@@ -1,9 +1,7 @@
 #include <DataTypes/DataTypesNumber.h>
-#include <Functions/CustomWeekTransforms.h>
 #include <Functions/FunctionCustomWeekToSomething.h>
 #include <Functions/FunctionCustomWeekToDateOrDate32.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/IFunction.h>
 
 
 namespace DB

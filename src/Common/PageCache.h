@@ -4,7 +4,6 @@
 #include <Common/CacheLine.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/SipHash.h>
-#include <Common/thread_local_rng.h>
 
 /// "Userspace page cache"
 /// A cache for contents of remote files.

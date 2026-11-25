@@ -1,6 +1,6 @@
 #pragma once
 
-#include <DataTypes/IDataType.h>
+#include <DataTypes/IDataType_fwd.h>
 #include <Parsers/IAST_fwd.h>
 
 #include <base/types.h>

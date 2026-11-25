@@ -7,7 +7,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeMap.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProfileEventsExt.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Access/Common/AccessType.h>
 #include <Access/Common/AccessFlags.h>

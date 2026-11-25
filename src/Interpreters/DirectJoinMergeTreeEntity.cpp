@@ -1,4 +1,5 @@
 #include <Interpreters/DirectJoinMergeTreeEntity.h>
+#include <Processors/Chunk.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
@@ -13,22 +14,17 @@
 #include <Interpreters/Set.h>
 #include <Interpreters/PreparedSets.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
-#include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/IStorage.h>
-#include <Storages/SelectQueryInfo.h>
-#include <Storages/StorageSnapshot.h>
-#include <Common/logger_useful.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/ColumnsHashing.h>
 #include <Common/Arena.h>
-#include <Planner/Utils.h>
-#include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/ArenaAllocator.h>
 #include <Common/ProfileEvents.h>
 #include <Functions/CastOverloadResolver.h>
+#include <Common/Logger.h>
 
 
 namespace ProfileEvents

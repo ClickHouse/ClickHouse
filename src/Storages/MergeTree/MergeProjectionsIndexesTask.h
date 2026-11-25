@@ -1,5 +1,6 @@
 #pragma once
 #include <Storages/MergeTree/IExecutableTask.h>
+#include <Common/Priority.h>
 #include <Common/Exception.h>
 
 namespace DB

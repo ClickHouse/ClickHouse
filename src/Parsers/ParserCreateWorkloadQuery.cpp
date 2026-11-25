@@ -1,15 +1,12 @@
 #include <Parsers/ParserCreateWorkloadQuery.h>
 
 #include <Parsers/ASTCreateWorkloadQuery.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTIdentifier_fwd.h>
+
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
-#include <Parsers/ParserSetQuery.h>
-
-#include <Common/SettingsChanges.h>
 
 namespace DB
 {

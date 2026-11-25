@@ -2,7 +2,6 @@
 
 #include <Processors/QueryPlan/Profiling/Analysis/StepAnalyzer.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepStatsModel.h>
-#include <base/types.h>
 
 namespace DB
 {

@@ -1,4 +1,3 @@
-#include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/BigQuery/StorageBigQuery.h>
 #include <Storages/ColumnsDescription.h>

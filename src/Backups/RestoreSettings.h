@@ -3,10 +3,17 @@
 #include "config.h"
 
 #include <Backups/BackupInfo.h>
-#include <Backups/resolveDefaultedSettings.h>
 #include <Common/SettingsChanges.h>
 #include <map>
 #include <optional>
+
+
+namespace DB
+{
+
+struct CoreSettingsFromQuery;
+
+}
 
 
 namespace DB

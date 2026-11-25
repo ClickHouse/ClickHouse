@@ -1,8 +1,9 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/DiskS3Utils.h>
+#include <Poco/Util/AbstractConfiguration.h>
+#include <string>
 
 #if USE_AWS_S3
 #include <Common/Macros.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/DiskObjectStorageMetadata.h>
 #include <Interpreters/Context.h>
 #include <IO/S3/URI.h>
 

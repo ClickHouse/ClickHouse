@@ -1,5 +1,6 @@
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/ASTFormatting.h>
+#include <Parsers/IASTFormatState.h>
 
 #include <Common/SipHash.h>
 #include <Parsers/ASTExpressionList.h>

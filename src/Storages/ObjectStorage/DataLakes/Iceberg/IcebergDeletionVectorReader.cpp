@@ -2,7 +2,6 @@
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <IO/ReadBufferFromFileBase.h>
-#include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/Puffin/PuffinBlockInputFormat.h>
 #include <Storages/ObjectStorage/Utils.h>

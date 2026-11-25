@@ -4,7 +4,7 @@
 
 #include <Common/Priority.h>
 #include <Parsers/ASTCreateWorkloadQuery.h>
-#include <Parsers/ASTCreateResourceQuery.h>
+#include <Common/Scheduler/CostUnit.h>
 
 #include <limits>
 

@@ -1,14 +1,11 @@
 #pragma once
 
-#include <map>
 #include <shared_mutex>
 
-#include <Core/Defines.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Formats/IndexForNativeFormat.h>
 #include <Common/FileChecker.h>
-#include <Common/escapeForFileName.h>
 #include <Disks/IDisk.h>
 
 

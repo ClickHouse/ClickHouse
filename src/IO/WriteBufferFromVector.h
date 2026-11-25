@@ -1,7 +1,5 @@
 #pragma once
 
-#include <vector>
-
 #include <IO/AutoFinalizedWriteBuffer.h>
 #include <IO/WriteBuffer.h>
 

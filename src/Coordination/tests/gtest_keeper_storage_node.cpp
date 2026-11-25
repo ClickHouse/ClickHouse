@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <Common/GroupVarint.h>
 
 #include <Coordination/Storage/Node.h>
 #include <Common/Exception.h>

@@ -1,4 +1,8 @@
 #include <Databases/DatabasesCommon.h>
+
+
+#include <IO/WriteBufferFromFileBase.h>
+
 #include <Storages/StorageTableProxy.h>
 #include <Databases/DatabaseOnDisk.h>
 
@@ -23,18 +27,15 @@
 #include <Storages/KeyDescription.h>
 #include <Storages/TTLDescription.h>
 #include <Storages/Utils.h>
-#include <TableFunctions/TableFunctionFactory.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 #include <Common/Stopwatch.h>
 #include <Common/threadPoolCallbackRunner.h>
-#include <Common/typeid_cast.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/ReadHelpers.h>
 #include <base/sleep.h>

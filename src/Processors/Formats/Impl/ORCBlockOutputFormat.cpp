@@ -9,18 +9,8 @@
 #include <Common/assert_cast.h>
 #include <Formats/FormatFactory.h>
 
-#include <Columns/ColumnFixedString.h>
-#include <Columns/ColumnNullable.h>
-#include <Columns/ColumnVector.h>
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
-#include <Columns/ColumnMap.h>
-#include <Columns/ColumnsCommon.h>
 
-#include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeArray.h>
@@ -30,7 +20,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NestedUtils.h>
 
-#include <Processors/Formats/Impl/NativeORCBlockInputFormat.h>
 #include <Processors/Port.h>
 
 namespace DB

@@ -1,4 +1,5 @@
 #include <Disks/IDisk.h>
+#include <IO/ReadSettings.h>
 #include <IO/PackedFilesReader.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromFileView.h>

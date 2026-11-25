@@ -1,4 +1,7 @@
 #include <Interpreters/Cache/QueryConditionCache.h>
+
+
+#include <Storages/MergeTree/MarkRange.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>

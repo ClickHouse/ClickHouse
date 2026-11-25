@@ -16,7 +16,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/NullableUtils.h>
 #include <DataTypes/getMostSubtype.h>
 #include <DataTypes/transformTypesRecursively.h>
 
@@ -34,7 +33,6 @@
 
 #include <base/FnTraits.h>
 #include <algorithm>
-#include <ranges>
 #include <unordered_map>
 
 namespace DB

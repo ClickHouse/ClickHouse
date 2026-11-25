@@ -1,5 +1,5 @@
 #include <Processors/Transforms/RemovingReplicatedColumnsTransform.h>
-#include <Columns/ColumnSparse.h>
+#include <Columns/IColumn.h>
 
 
 namespace DB

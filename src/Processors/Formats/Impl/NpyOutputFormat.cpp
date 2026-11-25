@@ -1,4 +1,5 @@
 #include <Processors/Formats/Impl/NpyOutputFormat.h>
+#include <Formats/NumpyDataTypes.h>
 
 #include <Common/assert_cast.h>
 #include <Core/TypeId.h>

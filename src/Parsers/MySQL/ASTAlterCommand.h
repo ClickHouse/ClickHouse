@@ -1,9 +1,16 @@
 #pragma once
 
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/IAST.h>
 #include <Parsers/MySQL/ASTDeclareColumn.h>
 #include <Parsers/MySQL/ASTDeclareIndex.h>
+
+namespace DB
+{
+
+class ASTExpressionList;
+
+}
+
 
 namespace DB
 {

@@ -4,8 +4,6 @@
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
 #include <Disks/DiskObjectStorage/Replication/ObjectStorageRouter.h>
 
-#include <boost/noncopyable.hpp>
-
 namespace DB
 {
 

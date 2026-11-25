@@ -1,15 +1,16 @@
 #include <algorithm>
+
+
+#include <Interpreters/TablesStatus.h>
 #include <cstddef>
 #include <iterator>
 #include <memory>
 #include <optional>
 #include <Poco/Net/NetException.h>
-#include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/chooseNetworkCompressionCodec.h>
-#include <IO/LimitReadBuffer.h>
 #include <IO/ReadHelpers.h>
 #include <IO/SocketPeerClosed.h>
 #include <IO/WriteHelpers.h>
@@ -18,13 +19,12 @@
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
-#include <Client/ClientApplicationBase.h>
+#include <Client/ClientBase.h>
 #include <Client/Connection.h>
 #include <Formats/FormatSettings.h>
 #include <Client/ConnectionParameters.h>
 #include <Client/sanitizeUntrustedServerString.h>
 #include <Common/logger_useful.h>
-#include <Common/ClickHouseRevision.h>
 #include <Common/Exception.h>
 #include <Common/NetException.h>
 #include <Common/CurrentMetrics.h>
@@ -39,7 +39,6 @@
 #include <Core/ProtocolDefines.h>
 #include <Core/QueryProcessingStage.h>
 #include <Interpreters/ClientInfo.h>
-#include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
 #include <Interpreters/ProfileEventsExt.h>
 #include <QueryPipeline/Pipe.h>
@@ -52,7 +51,6 @@
 #include <Client/JWTProvider.h>
 
 #include <Common/config_version.h>
-#include <Core/Types.h>
 #include "config.h"
 
 #include <base/scope_guard.h>

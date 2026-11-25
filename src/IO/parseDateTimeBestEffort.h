@@ -2,7 +2,8 @@
 #include <stddef.h>
 #include <time.h>
 
-#include <Core/Types.h>
+#include <cstdint>
+#include <base/Decimal.h>
 
 class DateLUTImpl;
 

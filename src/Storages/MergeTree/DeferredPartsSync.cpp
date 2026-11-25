@@ -2,7 +2,6 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/ParallelSyncFiles.h>
-#include <Disks/StoragePolicy.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 

@@ -1,4 +1,7 @@
 #include "config.h"
+#include <Common/logger_useful.h>
+
+
 #if USE_YTSAURUS
 #include <Core/YTsaurus/YTsaurusClient.h>
 
@@ -10,13 +13,11 @@
 #include <Interpreters/Context.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Core/Settings.h>
-#include <Poco/Net/HTTPRequest.h>
 #include <Poco/JSON/Parser.h>
 #include <Storages/ColumnsDescription.h>
 #include <DataTypes/convertYTsaurusDataType.h>
 
 #include <Interpreters/Context_fwd.h>
-#include <QueryPipeline/Pipe.h>
 #include <Common/ProfileEvents.h>
 
 

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/SortDescription.h>
 
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>

@@ -1,7 +1,8 @@
 #include <Common/ClickHouseVersion.h>
 
 #include <IO/ReadBufferFromString.h>
-#include <IO/ReadHelpers.h>
+#include <Core/Types.h>
+#include <IO/readIntText.h>
 
 #include <boost/algorithm/string.hpp>
 

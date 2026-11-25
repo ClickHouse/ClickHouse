@@ -1,4 +1,5 @@
 #include <Parsers/Access/ASTCreateUserQuery.h>
+#include <Parsers/ASTDatabaseOrNone.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTSettingsProfileElement.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>

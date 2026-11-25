@@ -1,4 +1,7 @@
 #include <IO/LocalSourceReader.h>
+
+
+#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/IO/createReadBufferFromFileBase.h>
 #include <Common/logger_useful.h>
 

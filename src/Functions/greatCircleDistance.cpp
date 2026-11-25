@@ -1,5 +1,6 @@
 #include <DataTypes/DataTypesNumber.h>
-#include <Columns/ColumnsNumber.h>
+#include <Common/assert_cast.h>
+#include <Columns/ColumnVector.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Core/Settings.h>

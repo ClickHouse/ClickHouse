@@ -1,7 +1,6 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnVector.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NumberTraits.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>

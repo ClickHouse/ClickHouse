@@ -1,8 +1,15 @@
 #pragma once
 
-#include <DataTypes/IDataType.h>
-#include <Interpreters/StorageID.h>
+#include <DataTypes/IDataType_fwd.h>
 #include <Parsers/IAST_fwd.h>
+
+
+namespace DB
+{
+
+struct StorageID;
+
+}
 
 
 namespace DB

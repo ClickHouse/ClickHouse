@@ -2,9 +2,7 @@
 
 #include <optional>
 #include <base/types.h>
-#include <base/sanitizer_defs.h> /// THREAD_SANITIZER, used by QUERY_PROFILER_SUPPORTED below
 #include <signal.h>
-#include <time.h>
 
 #include <Common/Logger.h>
 

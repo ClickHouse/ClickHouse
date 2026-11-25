@@ -1,7 +1,7 @@
 #pragma once
 
-#include <Common/OpenTelemetryTraceContext.h>
 #include <Core/QueryProcessingStage.h>
+#include <IO/ReadBuffer.h>
 #include <Core/ResultColumnOrigin.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
@@ -13,6 +13,14 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+
+namespace DB::OpenTelemetry
+{
+
+struct SpanHolder;
+
+}
+
 
 namespace DB
 {

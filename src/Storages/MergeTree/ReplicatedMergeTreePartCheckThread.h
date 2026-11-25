@@ -4,9 +4,6 @@
 #include <list>
 #include <mutex>
 #include <atomic>
-#include <boost/noncopyable.hpp>
-#include <Poco/Event.h>
-#include <base/types.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Storages/CheckResults.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>

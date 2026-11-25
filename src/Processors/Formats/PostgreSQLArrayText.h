@@ -1,8 +1,15 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
-#include <DataTypes/IDataType.h>
-#include <Formats/FormatSettings.h>
+
+namespace DB
+{
+
+class IDataType;
+struct FormatSettings;
+
+}
+
 
 namespace DB
 {

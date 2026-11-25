@@ -1,7 +1,6 @@
 #pragma once
 
-#include <libnuraft/nuraft.hxx>
-#include <Core/Types.h>
+#include <libnuraft/nuraft.hxx> // IWYU pragma: keep
 #include <atomic>
 #include <map>
 #include <mutex>

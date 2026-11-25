@@ -1,13 +1,13 @@
 #pragma once
 
-#include <IO/S3Settings.h>
+#include <IO/S3RequestSettings.h>
+#include <Common/Logger.h>
 #include "config.h"
 
 #if USE_AWS_S3
 
 #include <memory>
 
-#include <IO/HTTPCommon.h>
 #include <IO/S3/ReadBufferFromGetObjectResult.h>
 #include <IO/ReadSettings.h>
 #include <IO/ReadBufferFromFileBase.h>

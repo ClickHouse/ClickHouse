@@ -1,4 +1,5 @@
 #include <Parsers/ASTUndropQuery.h>
+#include <Parsers/ExpressionElementParsers.h>
 
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ParserUndropQuery.h>

@@ -1,4 +1,7 @@
 #include <Analyzer/AggregationUtils.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
+
+#include <stack>
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ColumnTransformers.h>
@@ -16,7 +19,6 @@
 #include <Analyzer/Passes/IfConstantConditionPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
-#include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/RecursiveCTE.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
@@ -26,7 +28,6 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/traverseQueryTree.h>
 #include <Analyzer/ValidationUtils.h>
-#include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/WindowNode.h>
 
 #include <Analyzer/Resolve/CorrelatedColumnsCollector.h>
@@ -52,7 +53,6 @@
 
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
 
 #include <DataTypes/DataTypesNumber.h>
@@ -70,9 +70,6 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 
 #include <Functions/FunctionFactory.h>
-#include <Functions/IFunctionAdaptors.h>
-#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Formats/FormatFactory.h>
 #include <Columns/IColumn.h>
 #include <Interpreters/JoinUtils.h>
@@ -91,7 +88,6 @@
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
 #include <base/scope_guard.h>
-#include <base/Decimal_fwd.h>
 #include <base/types.h>
 #include <base/sanitizer_defs.h>
 

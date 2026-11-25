@@ -1,4 +1,5 @@
 #include <Storages/TimeSeries/makeASTSelectLatestSamples.h>
+#include <Interpreters/StorageID.h>
 
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/TimeSeries/PrometheusStaleMarker.h>

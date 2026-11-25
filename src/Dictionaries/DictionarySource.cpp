@@ -1,4 +1,8 @@
 #include <Core/NamesAndTypes.h>
+
+#include <Core/Types.h>
+
+
 #include <Dictionaries/DictionaryHelpers.h>
 #include <Dictionaries/DictionarySource.h>
 #include <Processors/ISource.h>

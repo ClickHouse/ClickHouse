@@ -1,10 +1,9 @@
 #pragma once
 
 #include <Functions/IFunction.h>
-#include <Functions/FunctionFactory.h>
+#include <Common/typeid_cast.h>
+
 #include <Functions/AI/IAIProvider.h>
-#include <Functions/AI/AIQuotaTracker.h>
-#include <Functions/AI/AIRequestExecutor.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/Context.h>
 #include <Core/Field.h>
@@ -14,6 +13,14 @@
 #include <optional>
 #include <string_view>
 #include <vector>
+
+namespace DB
+{
+
+struct AIRequestPolicy;
+
+}
+
 
 namespace DB
 {

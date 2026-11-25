@@ -1,7 +1,13 @@
 #pragma once
 
 #include <Parsers/IParser.h>
-#include <Common/IntervalKind.h>
+
+namespace DB
+{
+
+struct IntervalKind;
+
+}
 
 
 namespace DB

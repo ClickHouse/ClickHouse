@@ -1,8 +1,8 @@
 #pragma once
 
 #include <city.h>
+#include <base/IPv4andIPv6.h>
 #include <base/StringViewHash.h>
-#include <Core/Types.h>
 #include <base/sanitizer_defs.h>
 #include <Core/UUID.h>
 #include <base/PackedStringRef.h>

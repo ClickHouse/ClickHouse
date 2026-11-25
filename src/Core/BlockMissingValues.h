@@ -1,7 +1,6 @@
 #pragma once
 
-#include <vector>
-#include <boost/dynamic_bitset.hpp>
+#include <boost/dynamic_bitset.hpp> // IWYU pragma: keep
 #include <Processors/Chunk.h>
 #include <Common/PODArray_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>

@@ -2,7 +2,6 @@
 
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
-#include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/WhatIf/WhatIfResult.h>

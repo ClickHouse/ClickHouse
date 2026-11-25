@@ -1,4 +1,5 @@
 #include <Functions/AI/AIRequestExecutor.h>
+#include <Functions/AI/IAIProvider.h>
 
 #include <Functions/AI/AIQuotaTracker.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>

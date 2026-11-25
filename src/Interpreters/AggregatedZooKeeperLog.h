@@ -1,10 +1,8 @@
 #pragma once
 
 #include <filesystem>
-#include <memory>
 #include <Interpreters/PeriodicLog.h>
 #include <Common/ZooKeeper/ErrorCounter.h>
-#include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/StaticString.h>
 #include <Storages/ColumnsDescription.h>
 

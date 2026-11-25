@@ -1,8 +1,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
-#include <algorithm>
 #include <limits>
-#include <set>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/sortBlock.h>
 #include <Processors/ISimpleTransform.h>

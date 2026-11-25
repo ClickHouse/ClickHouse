@@ -1,4 +1,8 @@
 #include <Interpreters/FileCache/WriteBufferToFileSegment.h>
+#include <base/defines.h>
+
+
+#include <Interpreters/Context_fwd.h>
 #include <Interpreters/FileCache/FileSegment.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/Context.h>

@@ -1,7 +1,14 @@
 #pragma once
 
 #include <memory>
-#include <Dictionaries/Embedded/GeodataProviders/Entries.h>
+
+namespace DB
+{
+
+struct RegionNameEntry;
+
+}
+
 
 namespace DB
 {

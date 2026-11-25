@@ -1,4 +1,7 @@
-#include "config.h"
+
+
+#include <Server/StatelessWorker/StatelessWorkerProtocol.h>
+#include <Common/SipHash.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -30,7 +33,6 @@
 #include <Processors/QueryPlan/TemporaryFiles.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/ISimpleTransform.h>
@@ -56,7 +58,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/executeQuery.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -70,7 +71,6 @@
 #include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
 #include <base/defines.h>
-#include <base/getFQDNOrHostName.h>
 #include <Poco/Message.h>
 
 
