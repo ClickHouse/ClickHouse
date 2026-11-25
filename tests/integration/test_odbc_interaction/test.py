@@ -1105,10 +1105,13 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
         )
 
     try:
-        for query in ["SELECT x AS id, y SHUTDOWN FROM t1", "SELECT [''''] = 1 AS id, y AS value FROM t1"]:
+        for query, message in [
+            ("SELECT x AS id, y SHUTDOWN FROM t1", "must write the alias `SHUTDOWN` with AS"),
+            ("SELECT [''''] = 1 AS id, y AS value FROM t1", "cannot contain square brackets"),
+        ]:
             create(query)
             error = node1.query_and_get_error("SYSTEM RELOAD DICTIONARY odbc_dict_select")
-            assert "INCORRECT_QUERY" in error, error
+            assert "INCORRECT_QUERY" in error and message in error, error
 
         create("SELECT x AS id, y AS value FROM t1")
         node1.query("SYSTEM RELOAD DICTIONARY odbc_dict_select")

@@ -741,7 +741,8 @@ def test_named_collection(started_cluster):
 
 def test_mysql_lookup_keys_with_no_backslash_escapes(started_cluster):
     # ClickHouse writes the keys of a lookup with backslash escapes. With `NO_BACKSLASH_ESCAPES` on the MySQL server a backslash
-    # is a plain character, so a quote in a key would end its literal; the source turns the mode off for its session.
+    # is a plain character, so a quote in a key would end its literal; the connection turns the mode off for its session.
+    # A silent reconnect of the driver runs the same statement as its init command; that path is not exercised here.
     mysql_conn = create_mysql_conn(
         "root", mysql_pass, started_cluster.mysql8_ip, started_cluster.mysql8_port
     )
@@ -765,6 +766,15 @@ def test_mysql_lookup_keys_with_no_backslash_escapes(started_cluster):
         else "SET GLOBAL sql_mode = 'NO_BACKSLASH_ESCAPES'",
     )
     try:
+        # A new session gets the mode, so the lookups below run against it.
+        check_conn = create_mysql_conn(
+            "root", mysql_pass, started_cluster.mysql8_ip, started_cluster.mysql8_port
+        )
+        with check_conn.cursor() as cursor:
+            cursor.execute("SELECT @@SESSION.sql_mode")
+            assert "NO_BACKSLASH_ESCAPES" in cursor.fetchone()[0]
+        check_conn.close()
+
         node1.query(
             f"""
             CREATE DICTIONARY default.no_backslash_escapes_dict (k String, v String DEFAULT 'missing')

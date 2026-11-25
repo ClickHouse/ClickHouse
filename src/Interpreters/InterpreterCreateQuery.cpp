@@ -4094,8 +4094,9 @@ BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    /// The hosts create a dictionary with full access unless they run the query as this user, and their named collection can
-    /// store other keys than the one here, so they cannot check the overrides of its keys: they are authorized here.
+    /// The hosts create a dictionary with full access (also when the entry carries this user, if a host has
+    /// `distributed_ddl_use_initial_user_and_roles` off), and their named collection can store other keys than the one here,
+    /// so they cannot check the overrides of its keys: they are authorized here.
     params.access_to_check.append_range(getAccessToOverrideNamedCollectionOfDictionarySource(create));
     params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
     {
