@@ -169,7 +169,10 @@ bool RemoteTaskTracker::markSent(const VectorWithMemoryTracking<std::pair<String
     for (const auto & [stage_name, task_id] : stage_and_task_ids)
         if (auto stage_it = stage_tasks.find(stage_name); stage_it != stage_tasks.end())
             if (auto task_it = stage_it->second.find(task_id); task_it != stage_it->second.end())
+            {
                 task_it->second.sent = true;
+                sent_task_ids[task_it->second.endpoint_uri].push_back(task_id);
+            }
     return true;
 }
 
@@ -177,14 +180,16 @@ void RemoteTaskTracker::cancel()
 {
     ThreadPool teardown_pool(CurrentMetrics::TaskTrackerThreads, CurrentMetrics::TaskTrackerThreadsActive, CurrentMetrics::TaskTrackerThreadsScheduled,
         workers_count, /*max_free_threads=*/ 0, /*queue_size=*/ 0);
-    MapWithMemoryTracking<String, VectorWithMemoryTracking<RunningTaskInfo>> sent_tasks_by_worker;
+    UnorderedMapWithMemoryTracking<String, Strings> task_ids_by_worker;
+    MapWithMemoryTracking<String, VectorWithMemoryTracking<RunningTaskInfo>> unfinished_tasks_by_worker;
     {
         std::lock_guard g(lock);
         /// Copied before anything is cleared, so a failed allocation leaves the tasks tracked.
         for (const auto & [stage_name, started_tasks] : stage_tasks)
             for (const auto & [task_name, task_info] : started_tasks)
                 if (task_info.sent)
-                    sent_tasks_by_worker[task_info.endpoint_uri].push_back(task_info);
+                    unfinished_tasks_by_worker[task_info.endpoint_uri].push_back(task_info);
+        task_ids_by_worker.swap(sent_task_ids);
         cancel_started = true;
         for (auto & [_, started_tasks] : stage_tasks)
             started_tasks.clear();
@@ -192,14 +197,17 @@ void RemoteTaskTracker::cancel()
             worker.tasks.clear();
     }
 
-    for (auto & [endpoint_uri, tasks] : sent_tasks_by_worker)
+    for (auto & [endpoint_uri, task_ids] : task_ids_by_worker)
     {
         try
         {
-            teardown_pool.scheduleOrThrow([this, endpoint_uri, worker_tasks = std::move(tasks)] mutable
+            VectorWithMemoryTracking<RunningTaskInfo> unfinished;
+            if (auto it = unfinished_tasks_by_worker.find(endpoint_uri); it != unfinished_tasks_by_worker.end())
+                unfinished = std::move(it->second);
+            teardown_pool.scheduleOrThrow([this, endpoint_uri, worker_tasks = std::move(unfinished), worker_task_ids = std::move(task_ids)] mutable
             {
                 ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
-                tearDownWorker(endpoint_uri, std::move(worker_tasks));
+                tearDownWorker(endpoint_uri, std::move(worker_tasks), worker_task_ids);
             });
         }
         catch (...)
@@ -329,16 +337,8 @@ void RemoteTaskTracker::pollWorker(const String & endpoint_uri)
             ProfileEvents::increment(ProfileEvents::DistributedPlanTaskStatusRequests);
             auto statuses = getTaskStatuses(endpoint_uri, task_ids, /*wait_for_ms=*/ 300, context);
 
-            Strings ended_ids;
             for (size_t i = 0; i < tasks.size(); ++i)
-                if (applyTaskUpdate(tasks[i].info.task_id, std::move(statuses[i].status)))
-                    ended_ids.push_back(tasks[i].info.task_id);
-            if (ended_ids.empty())
-                continue;
-
-            /// Only after recording the failures: a forgotten task answers the teardown's poll with "Unknown task", which
-            /// carries none.
-            tryForgetTasks(endpoint_uri, ended_ids);
+                applyTaskUpdate(tasks[i].info.task_id, std::move(statuses[i].status));
         }
         catch (...)
         {
@@ -374,7 +374,7 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     if (!isTerminalTaskStatus(update.status))
         return false;
 
-    /// Stops polling it.
+    /// Stops polling it. It is forgotten when the query ends, so the query keeps its slot on the worker between waves.
     {
         std::lock_guard g(lock);
         std::erase_if(polled_workers[task.endpoint_uri].tasks, [&task](const PolledTask & polled) { return polled.info.task_id == task.task_id; });
@@ -394,35 +394,34 @@ void RemoteTaskTracker::stopPolling(const String & endpoint_uri)
     polled_workers[endpoint_uri].polling = false;
 }
 
-void RemoteTaskTracker::tearDownWorker(const String & endpoint_uri, VectorWithMemoryTracking<RunningTaskInfo> tasks) noexcept
+void RemoteTaskTracker::tearDownWorker(const String & endpoint_uri, VectorWithMemoryTracking<RunningTaskInfo> tasks, const Strings & task_ids) noexcept
 {
-    try
+    if (!tasks.empty())
     {
-        ProfileEvents::increment(ProfileEvents::DistributedPlanTaskCancelRequests);
-        cancelQueryTasks(endpoint_uri, unique_query_id, context);
-    }
-    catch (...)
-    {
-        tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("cancelQueryTasks on {}", endpoint_uri));
+        try
+        {
+            ProfileEvents::increment(ProfileEvents::DistributedPlanTaskCancelRequests);
+            cancelQueryTasks(endpoint_uri, unique_query_id, context);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("cancelQueryTasks on {}", endpoint_uri));
+        }
     }
 
-    Strings sent_ids;
     try
     {
-        for (const auto & task : tasks)
-            sent_ids.push_back(task.task_id);
-
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(TEARDOWN_WAIT_MS);
         while (!tasks.empty())
         {
             const auto left_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
             if (left_ms <= 0)
                 break;
-            Strings task_ids;
+            Strings unfinished_ids;
             for (const auto & task : tasks)
-                task_ids.push_back(task.task_id);
+                unfinished_ids.push_back(task.task_id);
             ProfileEvents::increment(ProfileEvents::DistributedPlanTaskStatusRequests);
-            auto statuses = getTaskStatuses(endpoint_uri, task_ids, static_cast<UInt32>(std::min<Int64>(left_ms, 300)), context, /*for_cleanup=*/ true);
+            auto statuses = getTaskStatuses(endpoint_uri, unfinished_ids, static_cast<UInt32>(std::min<Int64>(left_ms, 300)), context, /*for_cleanup=*/ true);
 
             VectorWithMemoryTracking<RunningTaskInfo> running;
             for (size_t i = 0; i < tasks.size(); ++i)
@@ -458,8 +457,8 @@ void RemoteTaskTracker::tearDownWorker(const String & endpoint_uri, VectorWithMe
     for (const auto & task : tasks)
         LOG_WARNING(logger, "Task {} on {} did not reach a terminal state after cancellation; the worker drops it when it ends",
             task.task_id, endpoint_uri);
-    if (!sent_ids.empty())
-        tryForgetTasks(endpoint_uri, sent_ids);
+    if (!task_ids.empty())
+        tryForgetTasks(endpoint_uri, task_ids);
 }
 
 void RemoteTaskTracker::tryForgetTasks(const String & endpoint_uri, const Strings & task_ids) noexcept

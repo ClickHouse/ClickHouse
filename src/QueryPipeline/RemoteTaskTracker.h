@@ -59,9 +59,10 @@ public:
     /// Marks the tasks of a batch as sent; false, and nothing marked, once `cancel` has started, so the batch is not sent.
     bool markSent(const VectorWithMemoryTracking<std::pair<String, String>> & stage_and_task_ids);
 
-    /// Tears down the tracked tasks on their workers, once: they leave `stage_tasks` here, and those never sent are dropped.
-    /// Each worker is torn down in parallel and without the lock, so that the pollers can exit. It can run on the killed
-    /// query's own thread, so its requests skip the query cancellation check.
+    /// Tears down the query's tasks on their workers when the query ends, once: the tracked tasks leave `stage_tasks`
+    /// here, those never sent are dropped, and every sent task is forgotten. Each worker is torn down in parallel and
+    /// without the lock, so that the pollers can exit. It can run on the killed query's own thread, so its requests skip
+    /// the query cancellation check.
     void cancel();
 
     /// Applies a status of the task: forwards its progress and logs, records its failure, stops polling an ended task, and
@@ -94,9 +95,10 @@ private:
 
     void stopPolling(const String & endpoint_uri);
 
-    /// Cancels the query on one worker, waits a bounded time for its sent tasks to end, since their last statuses carry their
-    /// failures and their last logs, and forgets them all: the worker drops a task that is still running when it ends.
-    void tearDownWorker(const String & endpoint_uri, VectorWithMemoryTracking<RunningTaskInfo> tasks) noexcept;
+    /// Cancels the query on one worker if it has unfinished `tasks`, waits a bounded time for them to end, since their last
+    /// statuses carry their failures and their last logs, and forgets every task sent there (`task_ids`): the worker drops a
+    /// task that is still running when it ends.
+    void tearDownWorker(const String & endpoint_uri, VectorWithMemoryTracking<RunningTaskInfo> tasks, const Strings & task_ids) noexcept;
 
     /// How long the teardown waits for the tasks of one worker to end, for their last statuses.
     static constexpr Int64 TEARDOWN_WAIT_MS = 3000;
@@ -159,6 +161,8 @@ private:
         bool polling = false;
     };
     UnorderedMapWithMemoryTracking<String, PolledWorker> polled_workers TSA_GUARDED_BY(lock);
+    /// The ids of the tasks sent to each worker; `cancel` forgets them.
+    UnorderedMapWithMemoryTracking<String, Strings> sent_task_ids TSA_GUARDED_BY(lock);
     UnorderedMapWithMemoryTracking<String, std::shared_future<void>> stage_results TSA_GUARDED_BY(lock);
     DistributedQueryCancellationPtr cancellation;
     StageWakeupPtr stage_wakeup;
