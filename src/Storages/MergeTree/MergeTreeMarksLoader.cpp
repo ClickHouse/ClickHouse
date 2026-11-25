@@ -1,12 +1,10 @@
 #include <Compression/CompressedReadBufferFromFile.h>
-#include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/OpenTelemetryTraceContext.h>

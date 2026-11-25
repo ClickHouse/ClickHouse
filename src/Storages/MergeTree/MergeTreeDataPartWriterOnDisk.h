@@ -2,18 +2,21 @@
 
 #include <Storages/MergeTree/IMergeTreeDataPartWriter.h>
 #include <Storages/MergeTree/MergeTreeWriterStream.h>
-#include <IO/PackedFilesWriter.h>
-#include <IO/WriteBufferFromFile.h>
-#include <IO/WriteBufferFromFileBase.h>
-#include <Compression/CompressedWriteBuffer.h>
 #include <IO/HashingWriteBuffer.h>
 #include <DataTypes/Serializations/ISerialization.h>
-#include <Parsers/ExpressionElementParsers.h>
-#include <Parsers/parseQuery.h>
-#include <Storages/MarkCache.h>
 #include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
 #include <Columns/IColumn_fwd.h>
 #include <Compression/ICompressionCodec.h>
+
+namespace DB
+{
+
+class PackedFilesWriter;
+class WriteBufferFromFileBase;
+class CompressedWriteBuffer;
+
+}
+
 
 namespace DB
 {

@@ -1,4 +1,5 @@
 #include <mutex>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Access/ZooKeeperReplicator.h>
 
 #include <Access/AccessEntityIO.h>

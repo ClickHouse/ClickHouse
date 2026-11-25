@@ -1,4 +1,5 @@
 #include <Common/SipHash.h>
+#include <Formats/SchemaInferenceUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <DataTypes/Serializations/SerializationDynamic.h>

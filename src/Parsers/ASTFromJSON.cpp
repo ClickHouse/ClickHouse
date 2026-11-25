@@ -75,8 +75,6 @@
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
-#include <Parsers/CommonParsers.h>
-#include <Parsers/Lexer.h>
 #include <Parsers/ParserSetQuery.h>
 
 #include <Common/Exception.h>
@@ -85,7 +83,6 @@
 #include <base/scope_guard.h>
 
 #include <Poco/Exception.h>
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/ParseHandler.h>
 #include <Poco/JSON/Parser.h>

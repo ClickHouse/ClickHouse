@@ -1,5 +1,9 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_BUZZHOUSE
+
 #include <Client/BuzzHouse/AST/SQLProtoStr.h>
 #include <Client/BuzzHouse/Generator/RandomGenerator.h>
 
@@ -709,3 +713,5 @@ String strAppendGeoValue(RandomGenerator & rg, const GeoTypes & gt);
 EnumType * getColumnEnumType(SQLType * tp);
 
 }
+
+#endif

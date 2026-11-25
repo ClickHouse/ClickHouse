@@ -6,7 +6,7 @@
 #include <Common/Logger_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IStorage_fwd.h>
-#include <prompb/remote.pb.h>
+#include <prompb/remote.pb.h> // IWYU pragma: keep
 
 
 namespace DB

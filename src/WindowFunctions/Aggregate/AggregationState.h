@@ -8,7 +8,6 @@
 
 #include <Common/AlignedBuffer.h>
 
-#include <base/defines.h>
 #include <base/types.h>
 
 #include <functional>

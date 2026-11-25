@@ -1,13 +1,12 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 
-#include <Storages/StorageFile.h>
+#include <Storages/IStorage.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 
 #include <Common/Exception.h>
 #include <Formats/FormatFactory.h>
-#include <Parsers/ASTFunction.h>
 #include <TableFunctions/ITableFunctionFileLike.h>
 
 namespace DB

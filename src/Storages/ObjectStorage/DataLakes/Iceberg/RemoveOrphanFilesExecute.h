@@ -1,6 +1,8 @@
 #pragma once
 
 #include "config.h"
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 
 #if USE_AVRO
 

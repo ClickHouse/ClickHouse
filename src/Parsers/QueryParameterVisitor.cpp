@@ -1,4 +1,5 @@
 #include <Parsers/QueryParameterVisitor.h>
+#include <Core/Defines.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/FieldFromAST.h>

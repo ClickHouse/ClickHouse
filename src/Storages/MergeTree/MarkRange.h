@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <Core/Types_fwd.h>
 #include <Common/DevectorWithMemoryTracking.h>
 #include <Processors/Chunk.h>
 #include <fmt/format.h>

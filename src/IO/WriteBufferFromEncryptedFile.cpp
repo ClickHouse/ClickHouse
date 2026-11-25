@@ -1,8 +1,6 @@
 #include <IO/WriteBufferFromEncryptedFile.h>
 #include <Common/logger_useful.h>
 
-#include <algorithm>
-
 #if USE_SSL
 
 namespace DB

@@ -4,7 +4,6 @@
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/StorageID.h>
 #include <Formats/FormatFilterInfo.h>
-#include <IO/Progress.h>
 #include <Common/Logger.h>
 #include <Common/Macros.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -13,6 +12,14 @@
 #include <limits>
 #include <mutex>
 #include <queue>
+
+namespace DB
+{
+
+struct FileProgress;
+
+}
+
 
 namespace DB
 {

@@ -1,7 +1,7 @@
 #include <Dictionaries/Embedded/GeodataProviders/HierarchyFormatReader.h>
+#include <Dictionaries/Embedded/GeodataProviders/Entries.h>
 
 #include <IO/ReadHelpers.h>
-#include <IO/WriteHelpers.h>
 
 namespace DB
 {

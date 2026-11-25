@@ -1,13 +1,13 @@
 #pragma once
 
 #include "config.h"
+#include <Common/Logger.h>
 #include <base/types.h>
 #include <IO/S3/getAvailabilityZone.h>
 
 #if USE_AWS_S3
 
 #    include <aws/core/auth/AWSCredentials.h>
-#    include <aws/core/http/HttpRequest.h>
 #    include <aws/core/endpoint/AWSEndpoint.h>
 #    include <aws/core/AmazonSerializableWebServiceRequest.h>
 #    include <aws/core/client/AWSErrorMarshaller.h>
@@ -18,7 +18,6 @@
 
 #    include <aws/core/client/ClientConfiguration.h>
 #    include <aws/core/internal/AWSHttpResourceClient.h>
-#    include <aws/core/config/AWSProfileConfigLoader.h>
 #    include <aws/core/auth/AWSCredentialsProviderChain.h>
 #    include <aws/core/auth/GeneralHTTPCredentialsProvider.h>
 #    include <aws/core/auth/bearer-token-provider/SSOBearerTokenProvider.h>

@@ -2,7 +2,7 @@
 #include <Core/ConstantValue.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <IO/parseDateTimeBestEffort.h>
-#include <IO/ReadHelpers.h>
+#include <IO/readIntText.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>

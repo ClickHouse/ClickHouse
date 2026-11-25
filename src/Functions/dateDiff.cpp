@@ -1,12 +1,10 @@
-#include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
+
+
 #include <DataTypes/DataTypesNumber.h>
-#include <Common/IntervalKind.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnDecimal.h>
-#include <Formats/FormatSettings.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
@@ -16,7 +14,6 @@
 
 #include <IO/WriteHelpers.h>
 
-#include <base/find_symbols.h>
 #include <base/sanitizer_defs.h>
 
 #include <tuple>

@@ -15,7 +15,6 @@
 #include <Interpreters/Context.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <IO/WriteHelpers.h>
-#include <Common/typeid_cast.h>
 #include <Common/parseRemoteDescription.h>
 #include <Common/parseAddress.h>
 #include <Common/RemoteHostFilter.h>

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <city.h>
-#include <Core/Defines.h>
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <Columns/ColumnTuple.h>

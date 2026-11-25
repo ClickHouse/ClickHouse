@@ -1,6 +1,6 @@
 #include <Columns/ColumnArray.h>
+#include <Storages/ColumnsDescription.h>
 #include <Columns/ColumnLowCardinality.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>

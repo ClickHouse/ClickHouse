@@ -1,8 +1,16 @@
 #pragma once
 
-#include <Processors/QueryPlan/Optimizations/Cascades/Cost.h>
 #include <base/types.h>
 #include <memory>
+
+namespace DB
+{
+
+struct Cost;
+struct CostInputs;
+
+}
+
 
 namespace DB
 {

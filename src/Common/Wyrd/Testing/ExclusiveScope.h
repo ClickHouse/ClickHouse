@@ -4,7 +4,7 @@
 
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
+#include <boost/noncopyable.hpp> // IWYU pragma: keep
 
 #include <string>
 

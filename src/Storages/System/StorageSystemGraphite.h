@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Storages/System/IStorageSystemOneBlock.h>
-#include <Storages/MergeTree/MergeTreeData.h>
+#include <Processors/Merges/Algorithms/Graphite.h>
 
 namespace DB
 {

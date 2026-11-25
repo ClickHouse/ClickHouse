@@ -1,7 +1,5 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
-
 #include <mysqlxx/Connection.h>
 
 

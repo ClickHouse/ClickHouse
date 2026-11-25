@@ -17,9 +17,6 @@
 #include <Functions/vectorQuantization.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -28,11 +25,9 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/StorageInMemoryMetadata.h>
 
 #include <limits>
 #include <ranges>
-#include <unordered_set>
 
 namespace DB::Setting
 {

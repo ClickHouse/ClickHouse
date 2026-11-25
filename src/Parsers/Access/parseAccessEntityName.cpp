@@ -3,8 +3,6 @@
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 
-#include <algorithm>
-
 
 namespace DB
 {

@@ -1,12 +1,8 @@
 #pragma once
 
-#include <Functions/FunctionFactory.h>
+#include <Functions/IFunction.h>
 #include <Functions/geometryConverters.h>
 #include <Common/VectorWithMemoryTracking.h>
-
-#include <base/EnumReflection.h>
-#include <boost/geometry.hpp>
-#include <boost/geometry/geometries/point_xy.hpp>
 
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnVariant.h>
@@ -15,7 +11,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Core/Field.h>
 #include <base/types.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <Functions/FunctionHelpers.h>
 
 #include <memory>

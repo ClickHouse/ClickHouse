@@ -4,7 +4,6 @@
 #include <Processors/Transforms/LazyMaterializingTransform.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
-#include <QueryPipeline/Pipe.h>
 #include <Storages/MergeTree/MergeTreeSelectAlgorithms.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeSource.h>

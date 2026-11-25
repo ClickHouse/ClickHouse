@@ -2,9 +2,9 @@
 
 #include <Core/ColumnNumbers.h>
 #include <Common/SipHash.h>
+class SipHash;
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/IResolvedFunction.h>
-#include <Core/Names.h>
 #include <Core/ValuesWithType.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <DataTypes/IDataType_fwd.h>

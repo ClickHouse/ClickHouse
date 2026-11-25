@@ -1,5 +1,8 @@
 #include <Processors/Transforms/AsyncInsertQueueTransform.h>
 
+
+#include <Interpreters/Context_fwd.h>
+
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>

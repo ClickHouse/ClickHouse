@@ -1,9 +1,16 @@
 #pragma once
 
-#include <Core/NamesAndTypes.h>
-#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Parsers/IAST_fwd.h>
+
+namespace DB
+{
+
+class NamesAndTypesList;
+class ActionsDAG;
+
+}
+
 
 namespace DB
 {

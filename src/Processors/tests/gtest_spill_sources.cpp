@@ -11,6 +11,7 @@
 #include <Disks/tests/gtest_disk.h>
 #include <Processors/Transforms/BufferingFileTransforms.h>
 #include <Processors/Transforms/SortingTransform.h>
+#include <Common/Logger.h>
 
 using namespace DB;
 

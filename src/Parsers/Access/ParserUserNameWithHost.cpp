@@ -1,4 +1,5 @@
 #include <Common/StringUtils.h>
+#include <Core/Defines.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>

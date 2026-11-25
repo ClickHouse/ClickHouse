@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Core/LogsLevel.h>
-#include <libnuraft/nuraft.hxx>
+#include <libnuraft/nuraft.hxx> // IWYU pragma: keep
 #include <Common/logger_useful.h>
 
 namespace DB

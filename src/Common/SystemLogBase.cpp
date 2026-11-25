@@ -37,6 +37,7 @@
 #include <Common/BlobStorageLogWriter.h>
 
 #include <Common/DimensionalMetrics.h>
+#include <base/demangle.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SelfContained.h>

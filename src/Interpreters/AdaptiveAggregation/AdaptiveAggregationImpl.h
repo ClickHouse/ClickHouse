@@ -13,9 +13,7 @@
 #include <Columns/IColumn.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/HyperLogLogCounter.h>
-#include <Common/PODArray.h>
 #include <Common/PartitionedRecordBuffer.h>
-#include <DataTypes/IDataType.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregation.h>
 #include <Interpreters/AdaptiveAggregation/AdaptivePartitionLayout.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptivePartitionTails.h>

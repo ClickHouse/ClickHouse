@@ -1,8 +1,15 @@
 #pragma once
 
 #include <Interpreters/InDepthNodeVisitor.h>
-#include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/Aliases.h>
+
+namespace DB
+{
+
+struct TableWithColumnNamesAndTypes;
+
+}
+
 
 namespace DB
 {

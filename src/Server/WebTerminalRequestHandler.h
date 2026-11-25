@@ -1,11 +1,18 @@
 #pragma once
 
 #include <Server/HTTP/HTTPRequestHandler.h>
-#include <Server/IServer.h>
 
 #include <base/types.h>
 
 #include <optional>
+
+
+namespace DB
+{
+
+class IServer;
+
+}
 
 
 namespace DB

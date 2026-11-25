@@ -4,7 +4,6 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
-#include <stack>
 #include <Common/StackWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 

@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Core/Block.h>
-
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/WebAssembly/WasmEngine.h>
@@ -9,9 +7,16 @@
 #include <Parsers/IAST_fwd.h>
 
 #include <Common/SharedMutex.h>
-#include <Common/StopToken.h>
+
+namespace DB
+{
+
+class Block;
+
+}
+
+class StopToken;
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB

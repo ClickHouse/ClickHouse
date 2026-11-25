@@ -1,4 +1,9 @@
 #include <IO/ReadWriteBufferFromHTTP.h>
+#include <Common/logger_useful.h>
+
+
+#include <Common/config_version.h>
+#include <base/sleep.h>
 
 #include <IO/HTTPCommon.h>
 #include <IO/WriteHelpers.h>

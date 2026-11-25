@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Columns/IColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
@@ -19,6 +18,14 @@
 #include <optional>
 #include <variant>
 #include <base/sanitizer_defs.h>
+
+namespace DB
+{
+
+class IColumn;
+
+}
+
 
 namespace DB
 {

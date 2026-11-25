@@ -1,4 +1,5 @@
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMoveDestinationAccess.h>
+#include <Access/Common/AccessRightsElement.h>
 
 #include "config.h"
 
@@ -7,8 +8,6 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 #include <IO/S3/URI.h>
 #include <IO/parseURI.h>
-
-#include <Poco/URI.h>
 
 #include <algorithm>
 #include <optional>

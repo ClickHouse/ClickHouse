@@ -3,14 +3,21 @@
 #include <optional>
 #include <string_view>
 #include <absl/container/flat_hash_set.h>
-#include <Columns/ColumnArray.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Columns/ColumnString.h>
 #include <Core/NamesAndTypes.h>
 #include <DataTypes/IDataType.h>
-#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Parsers/IAST_fwd.h>
+
+namespace DB
+{
+
+class ColumnArray;
+class ColumnString;
+class ActionsDAG;
+
+}
+
 
 namespace DB
 {

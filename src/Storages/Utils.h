@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/CurrentMetrics.h>
+#include <vector>
 #include <Storages/IStorage_fwd.h>
 
 

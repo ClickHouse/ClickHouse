@@ -3,7 +3,6 @@
 #include "config.h"
 
 #include <string>
-#include <vector>
 
 #if USE_AWS_S3
 

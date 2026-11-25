@@ -3,7 +3,7 @@
 #include <string_view>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
-#include <Common/SettingsChanges.h>
+#include <Core/Field.h>
 
 namespace DB
 {

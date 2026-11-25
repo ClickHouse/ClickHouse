@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Core/Defines.h>
-#include <Core/UUID.h>
 #include <IO/Progress.h>
 #include <Interpreters/CancellationCode.h>
 #include <Interpreters/ClientInfo.h>
@@ -11,8 +9,6 @@
 #include <Interpreters/QuerySlot.h>
 #include <QueryPipeline/BlockIO.h>
 #include <QueryPipeline/ExecutionSpeedLimits.h>
-#include <Storages/IStorage_fwd.h>
-#include <Poco/Condition.h>
 #include <Parsers/IAST.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/UniqueLock.h>
@@ -20,7 +16,6 @@
 #include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
-#include <Common/Throttler.h>
 #include <Common/OvercommitTracker.h>
 #include <base/defines.h>
 

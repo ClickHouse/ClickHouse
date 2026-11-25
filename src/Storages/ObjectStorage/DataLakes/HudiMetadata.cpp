@@ -1,4 +1,6 @@
 #include "config.h"
+#include <IO/ReadSettings.h>
+
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <IO/ReadHelpers.h>

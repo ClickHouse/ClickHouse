@@ -1,10 +1,19 @@
 #pragma once
 
-#include <Common/ZooKeeper/ZooKeeperImpl.h>
 #include <Poco/Util/AbstractConfiguration.h>
+#include <Common/randomSeed.h>
+#include <Common/ZooKeeper/ZooKeeperImpl.h>
 
 #include <Generator.h>
 #include <PathSet.h>
+
+namespace Coordination
+{
+
+class ZooKeeper;
+
+}
+
 
 /// Consumes `Create` requests produced by the setup tree walk. Implementations
 /// execute them against a Keeper connection (batched into multis) or an

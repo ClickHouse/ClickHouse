@@ -1,4 +1,5 @@
 #include <Access/GSSAcceptor.h>
+#   include <gssapi/gssapi_krb5.h>
 #include <Common/Exception.h>
 #include <base/scope_guard.h>
 

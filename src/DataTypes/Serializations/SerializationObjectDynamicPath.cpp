@@ -1,7 +1,6 @@
-#include <Columns/ColumnDynamic.h>
+
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/Serializations/SerializationObject.h>
 #include <DataTypes/Serializations/SerializationObjectDynamicPath.h>
 #include <DataTypes/Serializations/SerializationObjectSharedDataPath.h>

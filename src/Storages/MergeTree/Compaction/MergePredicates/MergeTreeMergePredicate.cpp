@@ -1,4 +1,8 @@
 #include <Interpreters/MergeTreeTransaction.h>
+
+#include <fmt/ranges.h>
+
+
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Storages/MergeTree/Compaction/MergePredicates/MergeTreeMergePredicate.h>
 #include <Storages/MergeTree/Compaction/PartProperties.h>

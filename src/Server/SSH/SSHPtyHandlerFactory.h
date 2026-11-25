@@ -5,8 +5,8 @@
 #if USE_SSH && defined(OS_LINUX)
 
 #include <fcntl.h>
-#include <optional>
-#include <unistd.h>
+#include <optional> // IWYU pragma: keep
+#include <unistd.h> // IWYU pragma: keep
 
 #include <Core/ServerSettings.h>
 #include <Server/SSH/SSHPtyHandler.h>

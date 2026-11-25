@@ -1,4 +1,5 @@
 #include <Functions/FunctionFactory.h>
+#include <base/find_symbols.h>
 #include <Functions/FunctionStringToString.h>
 #include <Functions/URL/domain.h>
 

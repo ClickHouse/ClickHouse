@@ -5,7 +5,7 @@
 #if USE_SIMDJSON
 #    include <base/types.h>
 #    include <base/defines.h>
-#    include <simdjson.h>
+#    include <simdjson.h> // IWYU pragma: keep
 #    include <Common/JSONParsers/ElementTypes.h>
 #    include <Common/PODArray_fwd.h>
 #    include <Common/PODArray.h>

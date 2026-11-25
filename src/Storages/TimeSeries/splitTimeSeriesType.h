@@ -1,6 +1,7 @@
 #pragma once
 
-#include <DataTypes/IDataType.h>
+#include <utility>
+#include <DataTypes/IDataType_fwd.h>
 
 
 namespace DB

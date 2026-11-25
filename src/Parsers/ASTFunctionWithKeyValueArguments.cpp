@@ -1,4 +1,5 @@
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
+#include <Parsers/IASTFormatState.h>
 
 #include <Parsers/ASTExpressionList.h>
 #include <Poco/String.h>

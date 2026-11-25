@@ -3,15 +3,10 @@
 
 #include <base/defines.h>
 
-#include <Poco/Logger.h>
-#include <Poco/RegularExpression.h>
-
-#include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
-#include <Common/ArenaUtils.h>
 #include <Common/Exception.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/OptimizedRegularExpression.h>
@@ -19,7 +14,6 @@
 #include <Common/logger_useful.h>
 
 #include <Functions/Regexps.h>
-#include <Functions/checkHyperscanRegexp.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Processors/Sources/BlocksListSource.h>
 
@@ -30,12 +24,10 @@
 #include <Dictionaries/DictionarySourceHelpers.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>
 #include <Dictionaries/RegExpTreeDictionary.h>
-#include <Dictionaries/YAMLRegExpTreeDictionarySource.h>
 
 #include "config.h"
 
 #if USE_VECTORSCAN
-#    include <hs.h>
 #    include <hs_compile.h>
 #endif
 

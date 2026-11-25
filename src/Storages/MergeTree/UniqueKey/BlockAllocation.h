@@ -1,13 +1,20 @@
 #pragma once
 
-#include <Interpreters/InsertDeduplication.h>
-#include <Storages/MergeTree/MergeTreeCommittingBlock.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Common/Logger.h>
 
 #include <memory>
 #include <string>
 #include <vector>
+
+namespace DB
+{
+
+struct DeduplicationHash;
+struct PlainCommittingBlockHolder;
+
+}
+
 
 namespace DB
 {

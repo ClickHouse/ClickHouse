@@ -1,11 +1,15 @@
 #pragma once
 
-#include <base/types.h>
-#include <Core/Block.h>
 #include <Core/Names.h>
 
 #include <memory>
-#include <vector>
+
+namespace DB
+{
+
+class Block;
+
+}
 
 
 namespace DB

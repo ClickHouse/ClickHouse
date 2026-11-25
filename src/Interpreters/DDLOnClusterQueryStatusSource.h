@@ -2,9 +2,7 @@
 
 #include <Core/SettingsEnums.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/DDLTask.h>
 #include <Interpreters/DistributedQueryStatusSource.h>
-#include <Common/ZooKeeper/ZooKeeperRetries.h>
 
 namespace DB
 {

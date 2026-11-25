@@ -1,10 +1,13 @@
 #pragma once
 
 #include <Core/Types.h>
+#include <Common/Macros.h>
 #include <Interpreters/Cluster.h>
 #include <Common/OpenTelemetryTracingContext.h>
 #include <Common/SettingsChanges.h>
-#include <Common/ZooKeeper/Types.h>
+#include <Interpreters/Context_fwd.h>
+
+#include <Common/ZooKeeper/IKeeper.h>
 #include <filesystem>
 #include <optional>
 #include <utility>

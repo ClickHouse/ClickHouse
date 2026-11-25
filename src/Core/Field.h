@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <base/Decimal.h>
 #include <vector>
 
 #include <base/AlignedUnion.h>

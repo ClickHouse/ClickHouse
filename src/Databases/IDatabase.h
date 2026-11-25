@@ -6,7 +6,6 @@
 #include <Disks/IDisk.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/DDLGuard.h>
-#include <Interpreters/QueryFlags.h>
 #include <Parsers/IAST_fwd.h>
 #include <QueryPipeline/BlockIO.h>
 #include <Storages/IStorage_fwd.h>
@@ -19,8 +18,15 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <vector>
+
+
+namespace DB
+{
+
+struct QueryFlags;
+
+}
 
 
 namespace DB

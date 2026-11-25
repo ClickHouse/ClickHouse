@@ -1,14 +1,19 @@
-#include <Common/ErrorCodes.h>
+
 #include <Core/ServerSettings.h>
 #include <Disks/IO/getThreadPoolReader.h>
-#include <IO/AsynchronousReader.h>
-#include <Poco/Util/AbstractConfiguration.h>
-#include <Poco/Util/Application.h>
 #include <IO/SynchronousReader.h>
 #include <Disks/IO/ThreadPoolRemoteFSReader.h>
 #include <Disks/IO/ThreadPoolReader.h>
 
 #include <Interpreters/Context.h>
+
+namespace DB
+{
+
+class IAsynchronousReader;
+
+}
+
 
 namespace DB
 {

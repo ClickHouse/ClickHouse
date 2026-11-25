@@ -1,4 +1,6 @@
 #include "config.h"
+#include <Common/logger_useful.h>
+
 
 #if USE_YTSAURUS
 #include <Processors/Sources/YTsaurusSource.h>

@@ -4,10 +4,8 @@
 #include <Coordination/KeeperSnapshotManagerS3.h>
 #include <Coordination/KeeperContext.h>
 #include <Common/SharedMutex.h>
-#include <Interpreters/OpenTelemetrySpanLog.h>
 
 #include <base/defines.h>
-#include <libnuraft/nuraft.hxx>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <functional>
 #include <limits>

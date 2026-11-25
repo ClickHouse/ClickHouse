@@ -1,9 +1,16 @@
 #include <algorithm>
+#include <Common/ZooKeeper/KeeperException.h>
+
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+
+
+#include <Core/Types.h>
+#include <Common/quoteString.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <chrono>
 #include <csignal>
 #include <filesystem>
-#include <limits>
 #include <utility>
 #include <unistd.h>
 #include <Access/AccessControl.h>
@@ -19,7 +26,6 @@
 #include <Databases/DatabaseReplicated.h>
 #include <Databases/enableAllExperimentalSettings.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Formats/FormatSchemaInfo.h>
 #include <Functions/UserDefined/ExternalUserDefinedExecutableFunctionsLoader.h>
 #include <Functions/pointInPolygon.h>
@@ -32,7 +38,6 @@
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/DeltaMetadataLog.h>
 #include <Interpreters/EmbeddedDictionaries.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -81,7 +86,6 @@
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/StorageURL.h>
 #include <base/coverage.h>
-#include <Common/CoverageCollection.h>
 #include <Common/ActionLock.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/JemallocJITArena.h>
@@ -99,7 +103,6 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
-#include <Common/saturatedDuration.h>
 #include <Common/typeid_cast.h>
 #include <Common/formatReadable.h>
 #include <Common/SystemAllocatedMemoryHolder.h>

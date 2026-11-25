@@ -1,12 +1,11 @@
 #include <Interpreters/ServerAsynchronousMetrics.h>
 
-#include <Interpreters/Aggregator.h>
+#include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/AsynchronousMetricLog.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 
 #include <Dictionaries/IDictionary.h>
@@ -19,9 +18,6 @@
 
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 
-#include <IO/UncompressedCache.h>
-#include <IO/MMappedFileCache.h>
-#include <Common/PageCache.h>
 #include <Common/quoteString.h>
 #include <Common/HTTPConnectionPool.h>
 #include <Common/HistogramMetrics.h>
@@ -38,7 +34,7 @@
 
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/StorageMergeTree.h>
+#include <Storages/MergeTree/MergeTreeMutationStatus.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #if CLICKHOUSE_CLOUD
 #include <Storages/StorageSharedMergeTree.h>

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <IO/IFileBasedSourceReader.h>
+#include <IO/ReadSettings.h>
 #include <Disks/IDisk.h>
 #include <Common/Logger.h>
 

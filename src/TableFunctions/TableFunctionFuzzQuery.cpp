@@ -1,7 +1,5 @@
 #include <TableFunctions/TableFunctionFuzzQuery.h>
 
-#include <DataTypes/DataTypeString.h>
-#include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 

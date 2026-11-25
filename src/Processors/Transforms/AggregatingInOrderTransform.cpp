@@ -1,7 +1,5 @@
 #include <Processors/Transforms/AggregatingInOrderTransform.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <Storages/SelectQueryInfo.h>
 #include <Core/SortCursor.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/replaceNegativeZeros.h>

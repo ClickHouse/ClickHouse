@@ -6,7 +6,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
-#include <Poco/Util/AbstractConfiguration.h>
 
 namespace DB
 {

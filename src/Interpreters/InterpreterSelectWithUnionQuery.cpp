@@ -1,4 +1,5 @@
 #include <Access/AccessControl.h>
+#include <QueryPipeline/BlockIO.h>
 
 #include <Columns/getLeastSuperColumn.h>
 #include <Core/Settings.h>
@@ -7,13 +8,10 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
-#include <Interpreters/QueryLog.h>
-#include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTLiteral.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
@@ -21,9 +19,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Common/typeid_cast.h>
 
-#include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
 #include <fmt/ranges.h>

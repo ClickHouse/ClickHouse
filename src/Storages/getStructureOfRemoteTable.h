@@ -2,7 +2,13 @@
 
 #include <Storages/ColumnsDescription.h>
 #include <Parsers/IAST_fwd.h>
-#include <Interpreters/Cluster.h>
+
+namespace DB
+{
+
+class Cluster;
+
+}
 
 
 namespace DB

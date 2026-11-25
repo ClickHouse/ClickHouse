@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mysqlxx/Types.h>
+#include <string>
 
 namespace mysqlxx
 {

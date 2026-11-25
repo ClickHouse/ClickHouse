@@ -1,4 +1,7 @@
 #include "config.h"
+#include <Interpreters/Context_fwd.h>
+
+#include <IO/WriteBufferFromFile.h>
 
 #if USE_NURAFT
 
@@ -35,7 +38,6 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
-#include <Common/scope_guard_safe.h>
 #include <Common/Stopwatch.h>
 
 #include <Poco/Util/XMLConfiguration.h>

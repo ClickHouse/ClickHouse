@@ -2,21 +2,17 @@
 #include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <Columns/ColumnString.h>
-#include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnVector.h>
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeFixedString.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 
 
-#include <Disks/DiskLocal.h>
 #include <Disks/IDisk.h>
-
-#include <IO/copyData.h>
 
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Interpreters/WasmModuleManager.h>

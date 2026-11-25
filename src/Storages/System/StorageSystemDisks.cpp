@@ -1,4 +1,6 @@
 #include <Storages/System/StorageSystemDisks.h>
+#include <Disks/IDisk.h>
+#include <Columns/ColumnsNumber.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypesNumber.h>
 

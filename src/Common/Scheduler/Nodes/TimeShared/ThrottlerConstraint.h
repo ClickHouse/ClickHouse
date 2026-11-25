@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Scheduler/ISchedulerConstraint.h>
+#include <Common/Scheduler/ResourceRequest.h>
 #include <Common/Scheduler/EventQueue.h>
 #include <Common/Scheduler/Debug.h>
 

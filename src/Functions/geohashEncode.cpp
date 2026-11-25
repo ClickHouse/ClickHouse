@@ -6,8 +6,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 
-#include <string>
-
 constexpr size_t GEOHASH_MAX_TEXT_LENGTH = 16;
 
 

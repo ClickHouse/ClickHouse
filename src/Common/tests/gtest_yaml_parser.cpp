@@ -4,7 +4,6 @@
 #include <Common/tests/gtest_helper_functions.h>
 #include <base/scope_guard.h>
 #include <Common/Config/YAMLParser.h>
-#include <Common/Config/ConfigHelper.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/DOM/Document.h>
 

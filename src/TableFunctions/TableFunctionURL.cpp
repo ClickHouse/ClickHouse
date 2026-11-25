@@ -1,10 +1,10 @@
 #include <TableFunctions/TableFunctionURL.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 
 #include <TableFunctions/registerTableFunctions.h>
-#include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
@@ -23,7 +23,6 @@
 #include <TableFunctions/TableFunctionFactory.h>
 
 #include <IO/WriteHelpers.h>
-#include <IO/WriteBufferFromVector.h>
 #include <IO/parseURI.h>
 #include <Storages/HivePartitioningUtils.h>
 

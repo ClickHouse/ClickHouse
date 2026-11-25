@@ -2,13 +2,11 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <DataTypes/TypeTree.h>
 
-#include <Functions/IFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
-#include <Storages/ColumnsDescription.h>
 #include <Storages/extractKeyExpressionList.h>
 #include <Common/quoteString.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -17,6 +15,14 @@
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
+
+
+namespace DB
+{
+
+class ColumnsDescription;
+
+}
 
 
 namespace DB

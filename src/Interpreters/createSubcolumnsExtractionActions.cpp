@@ -1,5 +1,4 @@
 #include <Interpreters/createSubcolumnsExtractionActions.h>
-#include <Columns/ColumnConst.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeString.h>

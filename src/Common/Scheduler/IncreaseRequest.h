@@ -2,8 +2,6 @@
 
 #include <Common/Scheduler/CostUnit.h>
 
-#include <base/types.h>
-
 namespace DB
 {
 

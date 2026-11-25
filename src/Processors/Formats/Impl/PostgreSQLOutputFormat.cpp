@@ -8,7 +8,7 @@
 #include <Formats/FormatFactory.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Processors/Formats/PostgreSQLArrayText.h>
 
 #include <Processors/Port.h>

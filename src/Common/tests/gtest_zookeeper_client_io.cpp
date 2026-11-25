@@ -23,8 +23,6 @@
 #include <string>
 #include <thread>
 
-#include <sys/ioctl.h>
-
 namespace
 {
 

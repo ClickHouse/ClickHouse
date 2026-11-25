@@ -16,8 +16,6 @@
 #include <Common/isValidUTF8.h>
 #include <Common/logger_useful.h>
 
-#include <IO/S3/Client.h>
-
 #include <algorithm>
 #include <filesystem>
 #include <ranges>
@@ -26,12 +24,9 @@
 #include <boost/algorithm/string/replace.hpp>
 
 #if USE_AZURE_BLOB_STORAGE
-#include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 #include <azure/storage/common/storage_credential.hpp>
-#include <azure/identity/client_secret_credential.hpp>
 #include <azure/identity/workload_identity_credential.hpp>
-#include <azure/identity/managed_identity_credential.hpp>
 #endif
 
 

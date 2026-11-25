@@ -3,10 +3,8 @@
 #include <Core/Names.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/SortDescription.h>
-#include <Columns/Collator.h>
 #include <base/types.h>
 #include <base/sanitizer_defs.h>
-#include <vector>
 #include <functional>
 #include <boost/functional/hash.hpp>
 

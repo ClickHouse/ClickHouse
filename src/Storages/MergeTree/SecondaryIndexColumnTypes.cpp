@@ -9,7 +9,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
 
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 
@@ -41,7 +40,7 @@ void SecondaryIndexColumnTypes::writeJSON(WriteBuffer & out) const
             writeChar(',', out);
         first_index = false;
 
-        writeJSONString(index_name, out, {});
+        writeJSONString(index_name, out, FormatSettings{});
         writeChar(':', out);
         writeChar('{', out);
 
@@ -52,9 +51,9 @@ void SecondaryIndexColumnTypes::writeJSON(WriteBuffer & out) const
                 writeChar(',', out);
             first_column = false;
 
-            writeJSONString(column_name, out, {});
+            writeJSONString(column_name, out, FormatSettings{});
             writeChar(':', out);
-            writeJSONString(type_name, out, {});
+            writeJSONString(type_name, out, FormatSettings{});
         }
         writeChar('}', out);
     }

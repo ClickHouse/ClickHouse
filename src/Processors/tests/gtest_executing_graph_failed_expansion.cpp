@@ -1,12 +1,19 @@
 #include <gtest/gtest.h>
 
 #include <Columns/ColumnsNumber.h>
-#include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/Executors/Runtime/V1/ExecutingGraph.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Sinks/NullSink.h>
+
+namespace DB
+{
+
+class Exception;
+
+}
+
 
 using namespace DB;
 using namespace DB::Runtime::V1;

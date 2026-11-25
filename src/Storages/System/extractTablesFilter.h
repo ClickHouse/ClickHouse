@@ -1,8 +1,15 @@
 #pragma once
 
-#include <Databases/IDatabase.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context_fwd.h>
+
+namespace DB
+{
+
+struct TablesFilter;
+
+}
+
 
 namespace DB
 {

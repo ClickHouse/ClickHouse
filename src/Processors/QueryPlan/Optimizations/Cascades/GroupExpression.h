@@ -11,7 +11,6 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <base/types.h>
 #include <memory>
-#include <unordered_set>
 
 namespace DB
 {

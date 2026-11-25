@@ -10,7 +10,6 @@
 #include <Parsers/ASTIdentifier.h>
 
 #include <IO/WriteBuffer.h>
-#include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 
 namespace DB

@@ -9,15 +9,9 @@
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <IO/WriteBufferFromString.h>
-#include <Formats/FormatSettings.h>
-#include <Common/JSONBuilder.h>
 #include <Processors/QueryPlan/Profiling/Analysis/AnalyzePlanStats.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
-#include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnSet.h>
 #include <Interpreters/PreparedSets.h>
 #include <QueryPipeline/QueryPipeline.h>
 

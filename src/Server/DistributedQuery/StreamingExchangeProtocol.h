@@ -3,8 +3,15 @@
 #include <base/types.h>
 #include <Core/Block_fwd.h>
 #include <Formats/NativeReaderTypeCache.h>
-#include <Formats/NativeWriterTypeCache.h>
 #include <Processors/Chunk.h>
+
+namespace DB
+{
+
+struct NativeWriterTypeCache;
+
+}
+
 
 namespace Poco::Net
 {

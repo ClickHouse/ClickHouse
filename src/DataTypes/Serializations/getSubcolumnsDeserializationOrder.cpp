@@ -1,7 +1,6 @@
 #include <DataTypes/Serializations/getSubcolumnsDeserializationOrder.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {

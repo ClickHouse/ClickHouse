@@ -1,4 +1,6 @@
 #pragma once
+
+#include <cstddef>
 /**
   * This file provides forward declarations for Allocator.
   */

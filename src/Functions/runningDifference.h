@@ -1,10 +1,12 @@
 #pragma once
 #include <Columns/ColumnNullable.h>
+#include <DataTypes/DataTypeDateTime64.h> // IWYU pragma: keep
+
+
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/NumberTraits.h>
 #include <Functions/FunctionHelpers.h>

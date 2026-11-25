@@ -1,4 +1,4 @@
-#include <base/scope_guard.h>
+
 #include <gtest/gtest.h>
 #include <Server/PrometheusMetricsWriter.h>
 #include <Common/HistogramMetrics.h>

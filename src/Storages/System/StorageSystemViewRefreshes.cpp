@@ -3,7 +3,6 @@
 #include <Storages/System/StorageSystemViewRefreshes.h>
 
 #include <Access/ContextAccess.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>

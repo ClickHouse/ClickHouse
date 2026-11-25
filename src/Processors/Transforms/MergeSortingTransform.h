@@ -3,11 +3,16 @@
 #include <Processors/SpillableAdapter.h>
 #include <Processors/Transforms/SortingTransform.h>
 #include <Common/Logger.h>
-#include <Core/SortDescription.h>
-#include <Common/filesystemHelpers.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/TopKThresholdTracker.h>
 #include <Common/ProfileEvents.h>
+
+namespace DB
+{
+
+class SortDescription;
+
+}
 
 
 namespace ProfileEvents

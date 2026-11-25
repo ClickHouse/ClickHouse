@@ -10,7 +10,6 @@
 
 #include <IO/ReadSettings.h>
 #include <IO/SharedThreadPools.h>
-#include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>

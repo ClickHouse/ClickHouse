@@ -1,5 +1,9 @@
 #include <DataTypes/DataTypeFactory.h>
-#include <Common/VectorWithMemoryTracking.h>
+
+
+#include <Core/Block.h>
+
+
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/RuleUtils.h>
 #include <Common/logger_useful.h>

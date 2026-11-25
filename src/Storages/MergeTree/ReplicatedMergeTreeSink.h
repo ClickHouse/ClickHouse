@@ -1,15 +1,14 @@
 #pragma once
 
 #include <exception>
+#include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
 #include <optional>
 #include <string>
 #include <base/types.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
-#include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Interpreters/InsertDeduplication.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/AsyncBlockIDsCache.h>
 #include <Storages/MergeTree/InsertBlockInfo.h>
 #include <Storages/MergeTree/DeferredPartsSync.h>
 

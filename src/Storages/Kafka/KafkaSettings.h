@@ -4,9 +4,16 @@
 #include <Core/SettingsEnums.h>
 #include <Core/SettingsFields.h>
 #include <Common/NamedCollections/NamedCollections_fwd.h>
-#include <Common/SettingsChanges.h>
 
 #include <Interpreters/Context_fwd.h>
+
+namespace DB
+{
+
+class SettingsChanges;
+
+}
+
 
 namespace DB
 {

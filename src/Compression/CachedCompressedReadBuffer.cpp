@@ -2,7 +2,6 @@
 #include <Common/ServerOwnedMemory.h>
 
 #include <IO/WriteHelpers.h>
-#include <Compression/LZ4_decompress_faster.h>
 
 #include <utility>
 #include <IO/ByteRangeSet.h>

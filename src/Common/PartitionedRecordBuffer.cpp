@@ -5,7 +5,6 @@
 #include <atomic>
 #include <bit>
 #include <limits>
-#include <new>
 
 #include <Common/Allocator.h>
 #include <Common/CacheLine.h>

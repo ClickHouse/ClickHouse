@@ -1,7 +1,7 @@
 #pragma once
-#include <Common/logger_useful.h>
+#include <Common/Logger.h>
 #include <Interpreters/StorageID.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <unordered_set>
 #include <mutex>
 

@@ -1,5 +1,9 @@
 #include <Processors/Formats/Impl/NativeORCBlockInputFormat.h>
+#include <IO/ReadHelpers.h>
 #include <Columns/ColumnLowCardinality.h>
+
+
+#include <Processors/Formats/Impl/ORC/Type.h>
 
 #if USE_ORC
 
@@ -17,7 +21,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -37,7 +40,6 @@
 #include <Formats/castColumnToRequestedType.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/SchemaInferenceUtils.h>
-#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadSettings.h>
 #include <IO/SeekableReadBuffer.h>
 #include <IO/SharedThreadPools.h>
@@ -51,12 +53,8 @@
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/setThreadName.h>
-#include <Common/Allocator.h>
 #include <Common/logger_useful.h>
-#include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
-#include <Common/memory.h>
-#include <Common/AllocationInterceptors.h>
 
 
 #include <boost/algorithm/string.hpp>

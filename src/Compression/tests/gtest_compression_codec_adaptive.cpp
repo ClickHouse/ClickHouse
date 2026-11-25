@@ -13,7 +13,6 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/IAST.h>
 #include <Parsers/parseQuery.h>
-#include <base/defines.h>
 #include <base/unaligned.h>
 #include <gtest/gtest.h>
 #include <Common/PODArray.h>

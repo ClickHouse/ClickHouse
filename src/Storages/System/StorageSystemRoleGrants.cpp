@@ -1,6 +1,5 @@
 #include <Storages/System/StorageSystemRoleGrants.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
-#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>

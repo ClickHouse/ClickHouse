@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <Columns/ColumnsNumber.h>
-#include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/SharedThreadPools.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>

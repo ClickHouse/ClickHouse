@@ -4,7 +4,6 @@
 
 #include <Columns/IColumn.h>
 #include <Processors/Port.h>
-#include <Storages/MergeTree/ReplicatedMergeTreeLogEntry.h>
 #include <base/types.h>
 
 namespace DB

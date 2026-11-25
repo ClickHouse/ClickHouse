@@ -3,7 +3,6 @@
 #include <Columns/IColumn.h>
 #include <Common/Logger_fwd.h>
 #include <Core/Block.h>
-#include <DataTypes/IDataType.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Processors/Sinks/SinkToStorage.h>

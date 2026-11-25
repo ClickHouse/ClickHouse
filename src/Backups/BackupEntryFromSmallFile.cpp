@@ -1,5 +1,4 @@
 #include <Backups/BackupEntryFromSmallFile.h>
-#include <Common/filesystemHelpers.h>
 #include <Disks/DiskLocal.h>
 #include <Disks/IDisk.h>
 #include <Disks/IO/createReadBufferFromFileBase.h>

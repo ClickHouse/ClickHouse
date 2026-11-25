@@ -1,13 +1,16 @@
 #pragma once
 
 #include <base/unaligned.h>
+#include <QueryPipeline/QueryPipelineBuilder.h> // IWYU pragma: keep
+
+
+#include <QueryPipeline/BlockIO.h>
 #include <Common/HashTable/HashMap.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnNullable.h>
@@ -22,7 +25,6 @@
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
-#include <QueryPipeline/QueryPipelineBuilder.h>
 
 
 namespace DB

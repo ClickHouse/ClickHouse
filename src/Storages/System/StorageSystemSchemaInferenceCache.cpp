@@ -1,4 +1,5 @@
 #include <Columns/IColumn.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Storages/System/StorageSystemSchemaInferenceCache.h>
 #include <Storages/StorageFile.h>
@@ -11,7 +12,6 @@
 #include <Interpreters/Context.h>
 #include <IO/WriteHelpers.h>
 #include <Common/maskURIPassword.h>
-#include <Formats/ReadSchemaUtils.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>

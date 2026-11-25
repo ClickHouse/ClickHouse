@@ -1,24 +1,20 @@
 #include <Access/Common/AccessFlags.h>
+#include <Functions/AI/AIRequestExecutor.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionBaseAI.h>
 #include <Functions/AI/IAIProvider.h>
-#include <Functions/AI/AIQuotaTracker.h>
 
 #include <Common/ProfileEvents.h>
 #include <Common/Exception.h>
-#include <Common/RemoteHostFilter.h>
 
 #include <base/scope_guard.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnVector.h>
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnNullable.h>
 
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 

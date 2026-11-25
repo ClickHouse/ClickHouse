@@ -2,13 +2,21 @@
 #include <Compression/ICompressionCodec.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
-#include <Storages/MergeTree/ColumnsSubstreams.h>
-#include <Storages/MergeTree/SecondaryIndexColumnTypes.h>
-#include <Storages/ColumnsDescription.h>
-#include <Storages/ColumnSize.h>
-#include <Core/NamesAndTypes.h>
 #include <Core/UUID.h>
 #include <base/types.h>
+
+namespace DB
+{
+
+class ColumnsSubstreams;
+class SecondaryIndexColumnTypes;
+class ColumnsDescription;
+struct ColumnSize;
+struct NameAndTypePair;
+class NamesAndTypesList;
+
+}
+
 
 namespace DB
 {

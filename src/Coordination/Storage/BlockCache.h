@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Coordination/Storage/Common.h>
+#include <Coordination/Storage/BlockPtr.h>
 #include <Common/CacheBase.h>
 #include <Common/HashTable/Hash.h>
 

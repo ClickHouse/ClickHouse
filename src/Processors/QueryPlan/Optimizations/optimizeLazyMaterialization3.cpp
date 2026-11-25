@@ -1,7 +1,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 
 #include <Columns/ColumnConst.h>
-#include <DataTypes/DataTypeFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -25,7 +25,6 @@
 
 #include <map>
 #include <ranges>
-#include <set>
 #include <unordered_set>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>

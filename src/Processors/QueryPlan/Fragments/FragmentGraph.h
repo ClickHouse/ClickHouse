@@ -2,11 +2,9 @@
 
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
-#include <Core/Types.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
 #include <optional>
-#include <vector>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB

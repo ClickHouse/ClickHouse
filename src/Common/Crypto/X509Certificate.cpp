@@ -1,4 +1,9 @@
 #include <Common/Crypto/X509Certificate.h>
+#    include <Common/OpenSSLHelpers.h>
+#    include <openssl/x509v3.h>
+#    include <openssl/pem.h>
+#    include <openssl/err.h>
+#include <Common/Exception.h>
 
 #include <base/scope_guard.h>
 

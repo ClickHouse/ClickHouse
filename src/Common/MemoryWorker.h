@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/CgroupsMemoryUsageObserver.h>
 #include <Common/ThreadPool.h>
 #include <Common/Jemalloc.h>
 #include <Common/MemoryStatisticsOS.h>

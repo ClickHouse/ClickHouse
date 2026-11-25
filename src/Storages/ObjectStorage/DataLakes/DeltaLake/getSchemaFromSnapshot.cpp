@@ -7,7 +7,6 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
 
-#include <base/scope_guard.h>
 #include <Core/TypeId.h>
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
@@ -20,7 +19,6 @@
 #include <DataTypes/DataTypeDecimalBase.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeString.h>
 
 #include <IO/WriteHelpers.h>
 

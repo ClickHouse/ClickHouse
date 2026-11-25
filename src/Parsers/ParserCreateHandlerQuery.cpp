@@ -1,14 +1,13 @@
 #include <Parsers/ParserCreateHandlerQuery.h>
 
 #include <Parsers/ASTCreateHandlerQuery.h>
-#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
-#include <Common/StringUtils.h>
 #include <Poco/String.h>
 
 #include <unordered_set>

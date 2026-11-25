@@ -3,28 +3,18 @@
 #include "config.h"
 
 #include <Client.h>
-#include <base/scope_guard.h>
-#include <Common/CurrentThread.h>
-#include <Common/quoteString.h>
 
 #include <cstdio>
 #include <unistd.h>
 
 #include <Core/Settings.h>
-#include <Core/SettingsEnums.h>
 
-#include <IO/WriteBufferFromOStream.h>
 #include <IO/copyData.h>
 
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropQuery.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTInsertQuery.h>
-#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTOptimizeQuery.h>
-#include <Parsers/ASTSelectIntersectExceptQuery.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTUseQuery.h>
 #include <Parsers/ParserOptimizeQuery.h>

@@ -1,4 +1,5 @@
 #include <Common/AllocatorWithMemoryTracking.h>
+#include <Common/AllocationTrace.h>
 
 #include <cstdlib>
 

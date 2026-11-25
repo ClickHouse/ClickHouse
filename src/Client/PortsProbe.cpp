@@ -5,11 +5,8 @@
 #include <Common/makeSocketAddress.h>
 #include <base/errnoToString.h>
 
-#include <Poco/Net/NetException.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Net/StreamSocket.h>
-
-#include <Common/Exception.h>
 
 #include <algorithm>
 #include <array>

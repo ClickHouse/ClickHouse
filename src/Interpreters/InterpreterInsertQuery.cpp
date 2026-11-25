@@ -1,4 +1,7 @@
 #include <Interpreters/InterpreterFactory.h>
+#include <QueryPipeline/BlockIO.h>
+#include <Access/EnabledQuota.h>
+
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/capInsertBlockSizeBytesToMemoryLimit.h>
 #include <Core/ProtocolDefines.h>
@@ -11,11 +14,9 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 #include <Common/FailPoint.h>
-#include <Common/MemoryTrackerUtils.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnNullable.h>
 #include <Core/Settings.h>
-#include <Core/SettingsEnums.h>
 #include <Core/ServerSettings.h>
 #include <Core/DeduplicateInsert.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -25,7 +26,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MarkTableIdentifiersVisitor.h>
 #include <Interpreters/QueryAliasesVisitor.h>
-#include <Interpreters/QueryLog.h>
+#include <Interpreters/QueryLogElement.h>
 #include <Interpreters/QueryNormalizer.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Interpreters/processColumnTransformers.h>

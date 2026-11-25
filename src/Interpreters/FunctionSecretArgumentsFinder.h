@@ -1,12 +1,17 @@
 #pragma once
 
-#include <span>
 #include <string_view>
 #include <vector>
-#include <sys/types.h>
 
-#include <Interpreters/SecretArgumentsSpec.h>
 #include <Parsers/SecretArguments.h>
+
+namespace DB
+{
+
+struct SecretArgumentsSpec;
+
+}
+
 
 namespace DB
 {

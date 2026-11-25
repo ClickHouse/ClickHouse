@@ -7,7 +7,6 @@
 #include <base/types.h>
 
 #include <cstddef>
-#include <deque>
 #include <string>
 #include <vector>
 

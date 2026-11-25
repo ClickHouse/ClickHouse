@@ -2,9 +2,22 @@
 
 #include <memory>
 
-#include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/DatabaseDataLakeStorageType.h>
-#include <Databases/DataLake/StorageCredentials.h>
+
+namespace DB
+{
+
+struct DatabaseDataLakeSettings;
+
+}
+
+namespace DataLake
+{
+
+class IStorageCredentials;
+
+}
+
 
 namespace DataLake
 {

@@ -1,10 +1,9 @@
 #pragma once
 
 #include <Compression/ICompressionCodec.h>
+#include <IO/ReadHelpers.h> // IWYU pragma: keep
 #include <Common/PODArray.h>
-#include <IO/ReadBuffer.h>
-#include <IO/ReadHelpers.h>
-#include <IO/WriteBuffer.h>
+#include <IO/VarInt.h>
 #include <Storages/MergeTree/IPostingListCodec.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
 

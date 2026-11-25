@@ -1,5 +1,4 @@
 #include <Common/MemoryTrackerBlockerInThread.h>
-#include <base/defines.h>
 #include <algorithm>
 #include <utility>
 

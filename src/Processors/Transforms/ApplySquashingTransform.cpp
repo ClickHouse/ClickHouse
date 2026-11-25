@@ -1,4 +1,5 @@
 #include <Processors/Transforms/ApplySquashingTransform.h>
+#include <Interpreters/Squashing.h>
 
 namespace DB
 {

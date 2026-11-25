@@ -1,4 +1,5 @@
 #include <Common/SipHash.h>
+#include <IO/WriteHelpers.h>
 #include <DataTypes/Serializations/SerializationObjectSharedData.h>
 #include <DataTypes/Serializations/SerializationObjectHelpers.h>
 #include <DataTypes/Serializations/SerializationArray.h>

@@ -1,6 +1,5 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/StringUtils.h>
-#include <base/arithmeticOverflow.h>
 
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>

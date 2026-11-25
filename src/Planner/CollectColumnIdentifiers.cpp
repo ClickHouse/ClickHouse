@@ -1,6 +1,5 @@
 #include <Planner/CollectColumnIdentifiers.h>
 
-#include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/QueryNode.h>

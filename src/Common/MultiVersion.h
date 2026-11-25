@@ -1,9 +1,7 @@
 #pragma once
 
-#include <atomic>
 #include <memory>
 #include <mutex>
-#include <base/defines.h>
 
 
 /** Allow to store and read-only usage of an object in several threads,

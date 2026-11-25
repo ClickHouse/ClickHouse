@@ -1,6 +1,6 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
-#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Columns/ColumnArray.h>
 

@@ -1,13 +1,16 @@
 #pragma once
 
-#include <DataTypes/IDataType.h>
-
 #include <Parsers/IAST_fwd.h>
 
-#include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
 
-#include <Core/Types.h>
+namespace DB
+{
+
+struct KeyDescription;
+
+}
+
 
 namespace DB
 {

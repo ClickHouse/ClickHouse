@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/scope_guard.h>
-#include <Common/LockMemoryExceptionInThread.h>
+#include <Common/LockMemoryExceptionInThread.h> // IWYU pragma: keep (used by the macro `SCOPE_EXIT_MEMORY`)
 
 /// Same as SCOPE_EXIT() but block the MEMORY_LIMIT_EXCEEDED errors.
 ///

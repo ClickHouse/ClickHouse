@@ -6,7 +6,6 @@
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/Serializations/SerializationVariantElement.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnDynamic.h>

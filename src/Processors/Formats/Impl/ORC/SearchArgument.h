@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/Formats/Impl/ORC/Proto.h>
+#include <base/extended_types.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>

@@ -2,7 +2,6 @@
 
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Processors/Formats/ISchemaReader.h>
 
 
 namespace DB

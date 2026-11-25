@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Poco/Net/TCPServerConnection.h>
-#include <Server/TCPProtocolStackData.h>
 #include <Poco/Util/LayeredConfiguration.h>
 
 #include "config.h"
@@ -11,6 +10,14 @@
 #   include <Poco/Net/SecureStreamSocket.h>
 #   include <Poco/Net/SSLManager.h>
 #endif
+
+namespace DB
+{
+
+struct TCPProtocolStackData;
+
+}
+
 
 namespace DB
 {

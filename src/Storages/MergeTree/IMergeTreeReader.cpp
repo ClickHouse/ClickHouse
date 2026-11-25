@@ -1,4 +1,5 @@
 #include <cstddef>
+#include <Common/CurrentMemoryTracker.h>
 #include <vector>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/ColumnsCache.h>
@@ -18,9 +19,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <Common/CurrentMemoryTracker.h>
-#include <Common/escapeForFileName.h>
-#include <Compression/CachedCompressedReadBuffer.h>
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeObject.h>

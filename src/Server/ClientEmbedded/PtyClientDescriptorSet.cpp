@@ -1,7 +1,6 @@
 #include <Server/ClientEmbedded/PtyClientDescriptorSet.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
-#include <Common/logger_useful.h>
 
 #include <base/openpty.h>
 #include <sys/ioctl.h>

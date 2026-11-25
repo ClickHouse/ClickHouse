@@ -3,17 +3,13 @@
 #if USE_SQLITE
 
 #include <Storages/AlterCommands.h>
-#include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <Databases/DatabaseFactory.h>
 #include <Databases/SQLite/fetchSQLiteTableStructure.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTFunction.h>
 #include <Processors/Formats/Impl/SQLiteCommon.h>
 #include <Storages/StorageSQLite.h>

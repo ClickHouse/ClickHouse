@@ -1,12 +1,18 @@
 #pragma once
 
 #include <variant>
-#include <vector>
 
-#include <IO/ReadBuffer.h>
 #include <Functions/geometryConverters.h>
-#include <Core/Field.h>
-#include <IO/WriteBuffer.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+class Field;
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

@@ -1,5 +1,8 @@
 #include <Storages/Statistics/Statistics.h>
 
+
+#include <Core/Block.h>
+
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>

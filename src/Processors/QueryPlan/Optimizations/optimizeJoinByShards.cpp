@@ -19,8 +19,6 @@
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/SortingStep.h>
-#include <Core/Block.h>
-#include <DataTypes/IDataType.h>
 #include <Common/StackWithMemoryTracking.h>
 
 namespace DB

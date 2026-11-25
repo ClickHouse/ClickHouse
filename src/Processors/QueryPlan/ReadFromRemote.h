@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/QueryProcessingStage.h>
 #include <Client/IConnections.h>
@@ -9,7 +8,6 @@
 #include <Storages/IStorage_fwd.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
-#include <Core/UUID.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB

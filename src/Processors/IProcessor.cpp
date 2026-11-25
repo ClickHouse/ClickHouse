@@ -1,4 +1,5 @@
 #include <Processors/IProcessor.h>
+#include <Processors/ProcessorsProfileLogInfo.h>
 
 #include <iostream>
 #include <IO/WriteBufferFromString.h>

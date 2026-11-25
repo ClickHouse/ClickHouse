@@ -1,11 +1,10 @@
 #include <optional>
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 #include "config.h"
 #include <IO/WriteHelpers.h>
 
 #if USE_AVRO
 
-#include <Columns/ColumnNullable.h>
-#include <Columns/ColumnsDateTime.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/DateLUT.h>
 #include <Core/DecimalFunctions.h>
@@ -17,13 +16,10 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTLiteral.h>
-#include <IO/ReadHelpers.h>
 #include <Common/quoteString.h>
-#include <fmt/ranges.h>
 
 #include <Interpreters/ExpressionActions.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergFieldParseHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFileIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFilesPruning.h>

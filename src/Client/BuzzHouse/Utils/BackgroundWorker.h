@@ -7,7 +7,7 @@
 #include <queue>
 #include <thread>
 
-#include <Common/logger_useful.h>
+#include <Common/Logger.h>
 
 namespace BuzzHouse
 {

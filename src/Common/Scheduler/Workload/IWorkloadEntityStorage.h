@@ -3,7 +3,6 @@
 #include <base/types.h>
 #include <base/scope_guard.h>
 
-#include <compare>
 #include <limits>
 #include <map>
 #include <string_view>

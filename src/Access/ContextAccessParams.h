@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Interpreters/ClientInfo.h>
-#include <Core/UUID.h>
 #include <optional>
 #include <vector>
 

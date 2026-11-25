@@ -1,6 +1,8 @@
 #include <Dictionaries/ExecutableDictionarySource.h>
 
-#include <filesystem>
+
+#include <QueryPipeline/BlockIO.h>
+
 
 #include <boost/algorithm/string/split.hpp>
 

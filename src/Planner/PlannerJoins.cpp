@@ -1,7 +1,9 @@
 #include <Planner/PlannerJoins.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
+#include <Processors/QueryPlan/JoinStepLogical.h>
+
+
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
@@ -13,16 +15,12 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDynamic.h>
 
-#include <Storages/IStorage.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageJoin.h>
-#include <Storages/StorageDictionary.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/StorageSnapshot.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
@@ -37,7 +35,6 @@
 #include <Analyzer/Utils.h>
 
 #include <Dictionaries/IDictionary.h>
-#include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ConstantJoin.h>
 #include <Interpreters/DirectJoin.h>
@@ -53,7 +50,7 @@
 
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerContext.h>
-#include <Planner/Utils.h>
+#include <Planner/PlannerCorrelatedSubqueries.h>
 
 #include <Core/Joins.h>
 #include <Core/ServerSettings.h>

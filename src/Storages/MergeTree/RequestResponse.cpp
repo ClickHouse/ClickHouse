@@ -2,11 +2,7 @@
 
 #include <Core/ProtocolDefines.h>
 #include <IO/ReadHelpers.h>
-#include <IO/VarInt.h>
 #include <IO/WriteHelpers.h>
-#include <Common/SipHash.h>
-
-#include <consistent_hashing.h>
 
 namespace DB
 {

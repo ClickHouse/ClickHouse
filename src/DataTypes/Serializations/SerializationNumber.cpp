@@ -2,7 +2,6 @@
 #include <IO/writeJSONNumber.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnVector.h>
 #include <Core/Field.h>
 #include <Formats/FormatSettings.h>
@@ -11,8 +10,6 @@
 #include <Common/NaNUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
-
-#include <ranges>
 
 namespace DB
 {

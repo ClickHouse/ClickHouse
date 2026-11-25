@@ -6,7 +6,6 @@
 #include <Columns/ColumnDecimal.h>
 #include <Core/callOnTypeIndex.h>
 #include <base/extended_types.h>
-#include <base/itoa.h>
 #include <base/sanitizer_defs.h>
 #include <Common/digits10.h>
 

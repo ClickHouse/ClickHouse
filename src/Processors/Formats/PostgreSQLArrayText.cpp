@@ -1,4 +1,5 @@
 #include <Processors/Formats/PostgreSQLArrayText.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Columns/ColumnArray.h>
@@ -15,7 +16,7 @@
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
-#include <Common/scope_guard_safe.h>
+#include <base/scope_guard.h>
 
 #include <Poco/String.h>
 

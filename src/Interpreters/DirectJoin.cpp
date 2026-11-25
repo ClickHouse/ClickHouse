@@ -1,4 +1,6 @@
 #include <Interpreters/DirectJoin.h>
+#include <Processors/Chunk.h>
+#include <Interpreters/TableJoin.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>

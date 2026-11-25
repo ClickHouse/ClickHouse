@@ -1,9 +1,9 @@
 #pragma once
 
 #include <Core/NamesAndAliases.h>
+#include <Storages/ColumnsDescription.h>
 #include <Interpreters/SystemLog.h>
 #include <Common/TransactionID.h>
-#include <Storages/ColumnsDescription.h>
 
 namespace DB
 {

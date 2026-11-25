@@ -4,7 +4,6 @@
 #include <Common/logger_useful.h>
 #include <Common/RemoteHostFilter.h>
 #include <Core/Settings.h>
-#include <Parsers/IAST.h>
 #include <Formats/FormatFactory.h>
 #include <IO/parseURI.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/HDFS/HDFSObjectStorage.h>

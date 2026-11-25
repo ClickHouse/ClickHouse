@@ -1,4 +1,5 @@
 #include <Dictionaries/PolygonDictionary.h>
+#include <Dictionaries/DictionaryHelpers.h>
 
 #include <cmath>
 
@@ -9,13 +10,9 @@
 #include <QueryPipeline/QueryPipeline.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnTuple.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Functions/FunctionHelpers.h>
 #include <QueryPipeline/Pipe.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
-#include <Dictionaries/DictionaryFactory.h>
-#include <Dictionaries/DictionarySource.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>
 
 

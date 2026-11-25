@@ -1,7 +1,6 @@
 #pragma once
 
 #include <typeinfo>
-#include <vector>
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
 #include <Parsers/DumpASTNode.h>

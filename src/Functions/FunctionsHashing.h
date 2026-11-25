@@ -2,7 +2,7 @@
 
 #include <city.h>
 #include <farmhash.h>
-#include <metrohash.h>
+#include <metrohash.h> // IWYU pragma: keep
 #include <wyhash.h>
 #include <MurmurHash2.h>
 #include <MurmurHash3.h>
@@ -45,7 +45,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <Common/TargetSpecific.h>
 #include <base/IPv4andIPv6.h>
-#include <base/range.h>
 #include <base/bit_cast.h>
 #include <base/unaligned.h>
 

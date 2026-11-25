@@ -14,8 +14,6 @@
 #include <cerrno>
 
 #include <poll.h>
-#include <sys/socket.h>
-#include <sys/uio.h>
 
 
 namespace DB

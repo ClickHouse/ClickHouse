@@ -1,8 +1,8 @@
 #include <filesystem>
+#include <Common/quoteString.h>
 
 #include <Core/Settings.h>
 #include <Databases/DatabaseFactory.h>
-#include <Databases/DatabaseReplicated.h>
 
 #if CLICKHOUSE_CLOUD
 #include <Databases/DatabaseShared.h>
@@ -12,8 +12,6 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
-#include <Common/Macros.h>
-#include <Common/filesystemHelpers.h>
 
 
 namespace fs = std::filesystem;

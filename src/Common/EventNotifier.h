@@ -1,6 +1,5 @@
 #pragma once
 
-#include <vector>
 #include <mutex>
 #include <functional>
 #include <set>
@@ -8,7 +7,6 @@
 #include <memory>
 #include <utility>
 
-#include <base/types.h>
 #include <Common/HashTable/Hash.h>
 
 

@@ -8,6 +8,7 @@ import subprocess
 
 from ci.defs.defs import BuildTypes, ToolSet
 from ci.jobs.scripts import clang_tidy_changed_files
+from ci.jobs.scripts import clang_tidy_unused_includes_in_headers
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts import qemu_smoke
 from ci.jobs.scripts import relocation_headroom
@@ -799,6 +800,25 @@ def main():
             else:
                 results.append(retry_cmake)
 
+        # Unused includes of headers, which the tidy build above cannot report, see
+        # ci/jobs/scripts/clang_tidy_unused_includes_in_headers.py. A sharded build
+        # checks the same part of the headers. It runs after a failed build too, so
+        # that one CI run shows both kinds of findings: `-k0` has still produced the
+        # generated sources.
+        if build_type == BuildTypes.ARM_TIDY:
+            results.append(
+                Result.from_commands_run(
+                    name="Unused includes in headers",
+                    command=lambda: clang_tidy_unused_includes_in_headers.run(
+                        build_dir=build_dir_normalized,
+                        clang_tidy=clang_tidy_changed_files.clang_tidy_binary(
+                            build_dir_normalized
+                        ),
+                        shard=shard,
+                    ),
+                )
+            )
+
         run_shell_with_output("sccache stats", "sccache --show-stats")
         # wasm64 disables the cache (emcc is uncacheable), so sccache sees zero compilations on a healthy build
         if not reference_build and "-DCOMPILER_CACHE=disabled" not in cmake_cmd:
@@ -820,7 +840,7 @@ def main():
             files.append(ninja_log)
         run_shell_with_output("Output programs", f"ls -l {build_dir}/programs/")
         Shell.check("pwd")
-        res = results[-1].is_ok()
+        res = all(result.is_ok() for result in results[build_result_index:])
         if res and thinlto_cache and info.pr_number == 0:
             publish_thinlto_cache(info, release_type, official)
 

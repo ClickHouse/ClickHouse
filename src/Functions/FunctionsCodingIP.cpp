@@ -1,9 +1,8 @@
-#include <functional>
+
 #pragma clang diagnostic ignored "-Wreserved-identifier"
 
 #include <Functions/FunctionsCodingIP.h>
 
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
@@ -12,11 +11,8 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
@@ -26,7 +22,6 @@
 #include <Common/formatIPv6.h>
 #include <Common/typeid_cast.h>
 
-#include <arpa/inet.h>
 #include <array>
 
 

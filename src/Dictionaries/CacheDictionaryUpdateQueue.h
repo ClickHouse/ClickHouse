@@ -6,7 +6,6 @@
 #include <Common/ThreadPool.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/PODArray.h>
 #include <Common/HashTable/HashMap.h>
 #include <Columns/IColumn_fwd.h>
 #include <Dictionaries/ICacheDictionaryStorage.h>

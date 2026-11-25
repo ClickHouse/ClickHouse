@@ -9,7 +9,6 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 
 #include <expected>
-#include <unordered_map>
 
 namespace DB
 {

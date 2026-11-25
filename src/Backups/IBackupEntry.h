@@ -4,9 +4,16 @@
 #include <memory>
 #include <optional>
 #include <vector>
-#include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
 #include <IO/SeekableReadBuffer.h>
+
+namespace DB
+{
+
+struct DataSourceDescription;
+
+}
+
 
 namespace DB
 {

@@ -1,5 +1,8 @@
 #include <Interpreters/FileCache/FileCacheSettings.h>
 
+
+#include <Storages/ColumnsDescription.h>
+
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Poco/Util/AbstractConfiguration.h>
@@ -11,9 +14,6 @@
 #include <Interpreters/FileCache/FileCache.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <boost/algorithm/string/case_conv.hpp>
-#include <IO/ReadHelpers.h>
-#include <IO/Operators.h>
 #include <Columns/IColumn.h>
 
 namespace fs = std::filesystem;

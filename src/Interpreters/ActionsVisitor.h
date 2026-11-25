@@ -1,7 +1,14 @@
 #pragma once
 
-#include <Interpreters/ActionsMatcher.h>
 #include <Interpreters/InDepthNodeVisitor.h>
+
+namespace DB
+{
+
+class ActionsMatcher;
+
+}
+
 
 namespace DB
 {

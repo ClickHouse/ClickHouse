@@ -2,7 +2,6 @@
 
 #include <base/types.h>
 #include <Interpreters/IExternalLoaderConfigRepository.h>
-#include <Poco/Timestamp.h>
 
 
 namespace DB

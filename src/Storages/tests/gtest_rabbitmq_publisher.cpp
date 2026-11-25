@@ -4,7 +4,6 @@
 #if USE_RABBITMQ
 
 #include <Storages/RabbitMQ/RabbitMQPublisher.h>
-#include <Common/logger_useful.h>
 
 #include <vector>
 

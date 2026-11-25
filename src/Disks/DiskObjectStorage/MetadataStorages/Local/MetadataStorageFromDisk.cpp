@@ -1,4 +1,6 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <IO/WriteBufferFromFileBase.h>
+#include <IO/ReadSettings.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDiskTransactionOperations.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>

@@ -1,8 +1,8 @@
 #include <Processors/QueryPlan/Optimizations/lazyFrontier.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
-#include <DataTypes/DataTypeFunction.h>
 #include <Functions/IFunction.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>

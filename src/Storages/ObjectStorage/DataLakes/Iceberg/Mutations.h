@@ -1,21 +1,18 @@
 #pragma once
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
+#include <Storages/MutationCommands.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
+#include <Storages/AlterCommands.h>
 #include "config.h"
 #include <optional>
-#include <vector>
 
 #if USE_AVRO
 
 #include <Databases/DataLake/ICatalog.h>
 #include <Interpreters/ExpressionAnalyzer.h>
-#include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/StorageID.h>
-#include <Interpreters/evaluateConstantExpression.h>
-#include <Parsers/ASTCreateQuery.h>
-#include <Parsers/ASTDropQuery.h>
-#include <Parsers/ASTLiteral.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 
 namespace DB::Iceberg
 {

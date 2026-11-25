@@ -1,7 +1,8 @@
 #pragma once
 #include <Storages/MergeTree/MergeTreeIndexText.h>
+#include <absl/container/flat_hash_set.h>
+#include <Storages/MergeTree/TextIndexDictionaryDFA.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
-#include <Storages/MergeTree/PostingListSegment.h>
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/node_hash_map.h>
 #include <mutex>

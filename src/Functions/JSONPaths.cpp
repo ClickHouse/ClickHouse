@@ -1,12 +1,9 @@
 #include <Functions/IFunction.h>
+#include <Common/SipHash.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeObject.h>
-#include <Core/ColumnNumbers.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnString.h>

@@ -2,6 +2,9 @@
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+
+
+#include <Interpreters/Context_fwd.h>
 #include <Common/FailPoint.h>
 #include <Common/setThreadName.h>
 #include <Common/ThreadPoolTaskTracker.h>

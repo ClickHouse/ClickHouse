@@ -1,12 +1,8 @@
 #pragma once
 #include <optional>
-#include <Core/Types.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/SettingsEnums.h>
-#include <Common/SettingsChanges.h>
 #include <Common/SecretString.h>
-#include <Interpreters/StorageID.h>
-#include <Databases/DataLake/StorageCredentials.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <Databases/DataLake/DatabaseDataLakeStorageType.h>
 #include <Poco/JSON/Object.h>
@@ -16,6 +12,22 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+namespace DB
+{
+
+class SettingsChanges;
+struct StorageID;
+
+}
+
+namespace DataLake
+{
+
+class IStorageCredentials;
+
+}
+
 
 namespace DB
 {

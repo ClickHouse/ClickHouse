@@ -1,4 +1,7 @@
 #include <Columns/ColumnConst.h>
+
+
+#include <Formats/SchemaInferenceUtils.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/normalizeDivision.h>
@@ -12,7 +15,6 @@
 #include <Formats/ParseError.h>
 #include <Core/Block.h>
 #include <base/find_symbols.h>
-#include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>

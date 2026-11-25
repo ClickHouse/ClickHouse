@@ -2,13 +2,19 @@
 
 #include <Disks/IDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/MetadataStorageTransactionState.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/Web/WebObjectStorage.h>
 
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/URI.h>
 
 #include <optional>
+
+namespace DB
+{
+
+class WebObjectStorage;
+
+}
+
 
 namespace DB
 {

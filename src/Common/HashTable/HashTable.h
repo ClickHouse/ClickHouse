@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Defines.h>
 #include <base/types.h>
 #include <base/sanitizer_defs.h>
 #include <base/arithmeticOverflow.h>
@@ -13,11 +12,8 @@
 #include <IO/WriteHelpers.h>
 
 #include <Common/CacheLine.h>
-#include <Common/HashTable/HashTableAllocator.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/Prefetching.h>
-
-#include <boost/noncopyable.hpp>
 
 #include <algorithm>
 #include <concepts>

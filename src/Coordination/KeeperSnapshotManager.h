@@ -1,15 +1,13 @@
 #pragma once
-#include "config.h"
 
 #include <atomic>
-#include <Common/CopyableAtomic.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Coordination/ACLMap.h>
 #include <Coordination/KeeperCommon.h>
 #include <Coordination/KeeperConstants.h>
 #include <Coordination/KeeperStorage.h>
 #include <functional>
-#include <libnuraft/nuraft.hxx>
+#include <libnuraft/nuraft.hxx> // IWYU pragma: keep
 #include <IO/WriteBuffer.h>
 #include <vector>
 

@@ -4,14 +4,20 @@
 #include <functional>
 #include <exception>
 #include <optional>
-#include <unordered_map>
 #include <base/types.h>
-#include <Interpreters/IExternalLoadable.h>
 #include <Interpreters/IExternalLoaderConfigRepository.h>
 #include <base/scope_guard.h>
 #include <Common/ExternalLoaderStatus.h>
 #include <Common/Logger.h>
 #include <Core/Types.h>
+
+namespace DB
+{
+
+class IExternalLoadable;
+
+}
+
 
 namespace Poco { class Logger; }
 

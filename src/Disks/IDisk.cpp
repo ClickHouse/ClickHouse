@@ -7,8 +7,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
 #include <Interpreters/Context.h>
-#include <Storages/PartitionCommands.h>
-#include <Poco/Logger.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/ThreadPool.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>

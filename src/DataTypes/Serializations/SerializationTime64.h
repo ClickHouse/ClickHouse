@@ -1,7 +1,6 @@
 #pragma once
 
 #include <DataTypes/Serializations/SerializationDecimalBase.h>
-#include <Common/DateLUT.h>
 
 class DateLUTImpl;
 

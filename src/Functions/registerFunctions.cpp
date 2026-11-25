@@ -1,4 +1,4 @@
-#include "config.h"
+
 
 #include <Functions/FunctionFactory.h>
 #include <Common/LockMemoryExceptionInThread.h>

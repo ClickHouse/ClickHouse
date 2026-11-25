@@ -1,4 +1,6 @@
 #include <Storages/MergeTree/Compaction/MergeSelectors/TTLMergeSelector.h>
+#include <algorithm>
+#include <base/defines.h>
 
 namespace DB
 {

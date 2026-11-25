@@ -3,10 +3,8 @@
 
 #if USE_AVRO
 
-#include <DataTypes/DataTypeDateTime64.h>
 #include <Poco/JSON/Array.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotSummary.h>
 
 namespace DB::Iceberg

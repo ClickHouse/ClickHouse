@@ -8,9 +8,16 @@
 #include <AggregateFunctions/DDSketch/DDSketchEncoding.h>
 #include <AggregateFunctions/DDSketch/Mapping.h>
 #include <AggregateFunctions/DDSketch/Store.h>
-#include <IO/ReadBuffer.h>
-#include <IO/WriteBuffer.h>
 #include <Common/Exception.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

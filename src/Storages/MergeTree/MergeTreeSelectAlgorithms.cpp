@@ -1,7 +1,5 @@
 #include <Storages/MergeTree/MergeTreeSelectAlgorithms.h>
 
-#include <Storages/MergeTree/MergeTreeReadPoolProjectionIndex.h>
-
 namespace DB
 {
 

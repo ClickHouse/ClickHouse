@@ -4,7 +4,7 @@
 
 #if USE_ARROW
 
-#include <Processors/Formats/Impl/ArrowIPC/FlatBuffersCommon.h>
+#include <Processors/Formats/Impl/ArrowIPC/FlatBuffersCommon.h> // IWYU pragma: keep
 #include <Processors/Formats/Impl/ArrowIPC/BufferCompression.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/IDataType.h>

@@ -1,4 +1,5 @@
 #include <memory>
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 #include <stack>
 #include <unordered_map>
 #include <DataTypes/DataTypesNumber.h>
@@ -12,10 +13,7 @@
 #include <Processors/QueryPlan/ShuffleStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Functions/FunctionFactory.h>
-#include <Interpreters/JoinExpressionActions.h>
-#include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/LazilyReadFromMergeTree.h>
 #include <Processors/QueryPlan/LazilyReadFromObjectStorage.h>
 #include <Processors/QueryPlan/LazilyReadFromFile.h>

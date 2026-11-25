@@ -7,7 +7,6 @@
 
 #include <Poco/Event.h>
 
-#include <thread>
 #include <functional>
 
 

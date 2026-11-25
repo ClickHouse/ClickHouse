@@ -1,16 +1,21 @@
 #pragma once
 
-#include <Core/Names.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/PreparedSets.h>
-#include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
+#include <Processors/QueryPlan/IQueryPlanStep.h> // IWYU pragma: export
 
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <vector>
+
+namespace DB
+{
+
+struct MetricGroup;
+
+}
+
 
 namespace DB
 {

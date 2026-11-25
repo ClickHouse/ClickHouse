@@ -1,4 +1,9 @@
 #include <filesystem>
+
+
+#include <QueryPipeline/BlockIO.h>
+#include <Formats/StructureToProtobufSchema.h>
+#include <Formats/StructureToCapnProtoSchema.h>
 #include <Formats/FormatSchemaInfo.h>
 
 #include <fcntl.h>
@@ -6,12 +11,11 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Core/Block.h>
-#include <Disks/IO/WriteBufferFromTemporaryFile.h>
+#include <IO/WriteBufferFromFile.h>
 #include <Formats/FormatSettings.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/QueryFlags.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Parsers/ParserSelectQuery.h>
 #include <Parsers/parseQuery.h>
@@ -22,7 +26,6 @@
 #include <Common/Exception.h>
 #include <Common/Logger.h>
 #include <Common/OpenSSLHelpers.h>
-#include <Common/SipHash.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>

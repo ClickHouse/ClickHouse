@@ -14,13 +14,9 @@
 #include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Poco/RegularExpression.h>
-#include <Poco/String.h>
-#include <Poco/Net/StreamSocket.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserPreparedStatement.h>
 #include <Poco/RandomStream.h>
-#include <Poco/SHA1Engine.h>
 #include <Access/Credentials.h>
 #include <algorithm>
 #include <array>

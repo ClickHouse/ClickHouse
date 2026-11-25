@@ -1,6 +1,5 @@
 #include <Functions/UserDefined/ExternalUserDefinedExecutableFunctionsLoader.h>
 
-#include <Core/UUID.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <boost/algorithm/string/split.hpp>
@@ -14,7 +13,6 @@
 #include <DataTypes/DataTypeFactory.h>
 
 #include <Functions/UserDefined/UserDefinedExecutableFunction.h>
-#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/FunctionFactory.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <WindowFunctions/WindowFunctionFactory.h>

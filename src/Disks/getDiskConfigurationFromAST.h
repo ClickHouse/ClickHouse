@@ -1,8 +1,9 @@
 #pragma once
 
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Poco/DOM/AutoPtr.h>
-#include <Poco/Util/XMLConfiguration.h>
+#include <Poco/AutoPtr.h>
+
+#include <Poco/DOM/Document.h>
 #include <Parsers/IAST_fwd.h>
 #include <Interpreters/Context_fwd.h>
 

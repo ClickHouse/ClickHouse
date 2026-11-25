@@ -3,18 +3,8 @@
 
 #if USE_LIBPQXX
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnDecimal.h>
-#include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypesDecimal.h>
-#include <Interpreters/convertFieldToType.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <IO/ReadBufferFromString.h>
 #include <Common/assert_cast.h>
 #include <Common/ErrnoException.h>
 #include <Common/quoteString.h>

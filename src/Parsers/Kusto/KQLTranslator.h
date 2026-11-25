@@ -1,7 +1,13 @@
 #pragma once
 
 #include <Parsers/IAST_fwd.h>
-#include <Parsers/Kusto/KQLAST.h>
+
+namespace DB
+{
+
+struct KQLTabularExpression;
+
+}
 
 
 namespace DB

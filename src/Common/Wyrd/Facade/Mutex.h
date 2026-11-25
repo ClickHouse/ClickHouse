@@ -1,19 +1,18 @@
 #pragma once
 
-#include <base/defines.h>
-
-#include <mutex>
-#include <source_location>
-#include <string>
-#include <utility>
-
-#include <fmt/format.h>
+#include <fmt/format.h> // IWYU pragma: keep
 
 #if defined(WYRD_ENABLED)
 #    include <Common/Wyrd/Facade/Atomic.h>
 #    include <Common/Wyrd/Strategies/Mode.h>
+#    include <base/defines.h>
 #    include <base/types.h>
 #    include <optional>
+#    include <source_location>
+#    include <string>
+#    include <utility>
+#else
+#    include <mutex>
 #endif
 
 namespace DB::Wyrd

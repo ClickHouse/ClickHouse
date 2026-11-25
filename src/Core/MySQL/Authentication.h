@@ -1,6 +1,8 @@
 #pragma once
 
 #include <base/types.h>
+
+#include <Common/Exception.h>
 #include <Core/MySQL/PacketEndpoint.h>
 #include <Poco/Net/SocketAddress.h>
 

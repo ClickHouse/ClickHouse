@@ -1,4 +1,7 @@
 #include <Processors/Formats/Impl/ORC/ColumnReader.h>
+#include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnString.h>
+#include <Processors/Formats/Impl/ORC/Type.h>
 #include <Processors/Formats/Impl/ORC/Timezone.h>
 
 #include <base/arithmeticOverflow.h>

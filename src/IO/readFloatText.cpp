@@ -1,8 +1,6 @@
 #include <IO/readFloatText.h>
 
 #include <IO/ReadHelpers.h>
-#include <IO/ReadBufferFromMemory.h>
-#include <Core/Defines.h>
 #include <base/shift10.h>
 #include <base/sanitizer_defs.h>
 #include <base/unaligned.h>

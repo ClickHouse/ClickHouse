@@ -1,14 +1,13 @@
 #include <Storages/FileLog/DirectoryWatcherBase.h>
+#include <Common/ErrnoException.h>
+
 #include <Storages/FileLog/FileLogDirectoryWatcher.h>
 #include <Storages/FileLog/DirectoryWatchReactor.h>
-#include <Storages/FileLog/FileLogSettings.h>
 #include <Storages/FileLog/StorageFileLog.h>
-#include <base/defines.h>
 
 #include <Interpreters/Context.h>
 
 #include <filesystem>
-#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 

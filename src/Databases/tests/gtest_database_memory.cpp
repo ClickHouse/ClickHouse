@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <string>
 
 #include <Common/tests/gtest_global_context.h>
 #include <Databases/DatabaseMemory.h>

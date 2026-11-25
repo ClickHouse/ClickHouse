@@ -1,4 +1,7 @@
 #include <Interpreters/FileCache/FileCacheFactory.h>
+
+
+#include <Common/logger_useful.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Interpreters/Context.h>

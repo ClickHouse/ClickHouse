@@ -4,7 +4,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
 #include <Parsers/IAST_fwd.h>
-#include <Common/LoggingFormatStringHelpers.h>
+struct PreformattedMessage;
 #include <Common/SettingsChanges.h>
 #include <Common/parseRemoteDescription.h>
 

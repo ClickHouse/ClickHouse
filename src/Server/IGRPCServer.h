@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/types.h>
 #include "config.h"
 
 #if USE_GRPC

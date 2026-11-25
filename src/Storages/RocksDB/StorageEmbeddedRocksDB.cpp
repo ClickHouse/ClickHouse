@@ -25,7 +25,6 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/TreeRewriter.h>
-#include <Interpreters/castColumn.h>
 
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -49,7 +48,6 @@
 #include <IO/Operators.h>
 
 #include <Core/Settings.h>
-#include <Poco/Logger.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -60,8 +58,6 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/logger_useful.h>
 
-#include <Disks/DiskLocal.h>
-#include <IO/SharedThreadPools.h>
 #include <base/sort.h>
 
 #include <rocksdb/advanced_options.h>

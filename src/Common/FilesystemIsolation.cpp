@@ -84,7 +84,6 @@ void setFilesystemIsolationServingHostPid(int pid)
 #include <Common/ErrnoException.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
-#include <base/defines.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
@@ -110,7 +109,6 @@ void setFilesystemIsolationServingHostPid(int pid)
 #include <linux/capability.h>
 #include <sched.h>
 #include <sys/mount.h>
-#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>

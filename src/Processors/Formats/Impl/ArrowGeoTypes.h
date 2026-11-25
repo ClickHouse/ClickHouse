@@ -3,10 +3,6 @@
 #include <Common/WKB.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
-#include <Poco/Dynamic/Var.h>
-#include <Poco/JSON/Array.h>
-#include <Poco/JSON/Object.h>
-#include <Poco/JSON/Parser.h>
 #include <base/types.h>
 
 namespace DB

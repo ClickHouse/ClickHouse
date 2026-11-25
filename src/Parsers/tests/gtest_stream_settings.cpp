@@ -1,4 +1,5 @@
 #include <Core/Streaming/CursorTree.h>
+#include <Parsers/IASTFormatState.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTStreamSettings.h>

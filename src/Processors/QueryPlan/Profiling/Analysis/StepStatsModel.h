@@ -5,8 +5,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <optional>
 #include <string>
-#include <unordered_map>
-#include <vector>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <base/types.h>
 

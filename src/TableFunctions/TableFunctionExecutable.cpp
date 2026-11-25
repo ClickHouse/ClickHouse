@@ -1,5 +1,7 @@
 
 #include <Analyzer/TableFunctionNode.h>
+
+#include <Parsers/ASTQueryParameter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -9,7 +11,6 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
-#include <Parsers/parseQuery.h>
 #include <Storages/ExecutableSettings.h>
 #include <Storages/StorageExecutable.h>
 #include <Storages/checkAndGetLiteralArgument.h>

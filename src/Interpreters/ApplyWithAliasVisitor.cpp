@@ -1,8 +1,8 @@
 #include <Interpreters/ApplyWithAliasVisitor.h>
 #include <Interpreters/ExpandedASTBudget.h>
-#include <Interpreters/misc.h>
+#include <Parsers/ASTWithAlias.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Common/checkStackSize.h>
 
 

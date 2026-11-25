@@ -1,4 +1,5 @@
 #include <Storages/IPartitionStrategy.h>
+#include <Storages/VirtualColumnsDescription.h>
 #include <Formats/FormatFactory.h>
 #include <IO/CompressionMethod.h>
 #include <Parsers/ASTFunction.h>
@@ -7,12 +8,10 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Storages/PartitionedSink.h>
 #include <Functions/generateSnowflakeID.h>
-#include <Interpreters/Context.h>
 #include <Storages/KeyDescription.h>
 #include <Poco/String.h>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/case_conv.hpp>
-#include <Core/Settings.h>
 #include <Storages/ColumnsDescription.h>
 
 namespace DB

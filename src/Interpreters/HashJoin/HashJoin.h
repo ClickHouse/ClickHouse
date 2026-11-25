@@ -15,21 +15,14 @@
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/RowRefs.h>
 
-#include <Columns/ColumnNullable.h>
 #include <Core/Block_fwd.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
-#include <QueryPipeline/SizeLimits.h>
-#include <Storages/IStorage_fwd.h>
 #include <Storages/TableLockHolder.h>
-#include <Common/HashTable/FixedHashMap.h>
-#include <Common/HashTable/FixedHashSet.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
-#include <Common/HashTable/HashTableTraits.h>
 #include <Common/HashTable/PartitionedFixedHashTable.h>
 #include <Common/HashTable/TwoLevelHashMap.h>
-#include <base/sanitizer_defs.h>
 
 namespace DB
 {

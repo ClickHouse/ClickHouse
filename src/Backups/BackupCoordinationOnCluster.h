@@ -8,8 +8,15 @@
 #include <Backups/BackupCoordinationReplicatedTables.h>
 #include <Backups/BackupCoordinationKeeperMapTables.h>
 #include <Backups/BackupCoordinationStageSync.h>
-#include <Backups/BackupSettings.h>
 #include <Backups/WithRetries.h>
+
+
+namespace DB
+{
+
+struct BackupSettings;
+
+}
 
 
 namespace DB

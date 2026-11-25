@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Storages/StorageWithCommonVirtualColumns.h>
+#include <Columns/IColumn.h>
 #include <Storages/StorageConfiguration.h>
 #include <Common/QueryFuzzer.h>
 #include <Processors/ISource.h>

@@ -9,7 +9,6 @@
 #include <thread>
 #include <vector>
 
-#include <IO/S3/Credentials.h>
 #include "config.h"
 
 #if USE_AWS_S3
@@ -18,7 +17,6 @@
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/ReadBufferFromS3.h>
 #include <IO/StdStreamFromReadBuffer.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>

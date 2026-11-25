@@ -1,7 +1,14 @@
 #pragma once
 
-#include <Functions/JSONPath/ASTs/ASTJSONPathQuery.h>
 #include <Parsers/IAST.h>
+
+namespace DB
+{
+
+class ASTJSONPathQuery;
+
+}
+
 
 namespace DB
 {

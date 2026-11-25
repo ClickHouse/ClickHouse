@@ -7,7 +7,7 @@
 #include <Common/Logger_fwd.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 namespace Poco
 {

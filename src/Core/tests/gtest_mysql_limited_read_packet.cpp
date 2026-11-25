@@ -3,9 +3,16 @@
 #include <Core/MySQL/IMySQLReadPacket.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
-#include <Common/Exception.h>
 
 #include <string>
+
+namespace DB
+{
+
+class Exception;
+
+}
+
 
 using namespace DB;
 using namespace DB::MySQLProtocol;

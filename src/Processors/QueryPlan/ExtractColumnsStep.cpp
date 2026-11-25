@@ -1,7 +1,6 @@
 #include <Processors/QueryPlan/ExtractColumnsStep.h>
 #include <Processors/Transforms/ExtractColumnsTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Common/JSONBuilder.h>
 
 namespace DB
 {

@@ -1,4 +1,4 @@
-#include <optional>
+
 #include <Planner/PlannerWindowFunctions.h>
 
 #include <Analyzer/ConstantNode.h>

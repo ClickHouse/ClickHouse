@@ -2,11 +2,10 @@
 
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsMetadataStorage.h>
-#include <Common/logger_useful.h>
+#include <Common/Logger.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/StorageID.h>
-#include <boost/noncopyable.hpp>
-#include <boost/multi_index_container.hpp>
+#include <boost/multi_index_container.hpp> // IWYU pragma: keep
 #include <boost/multi_index/hashed_index.hpp>
 #include <boost/multi_index/composite_key.hpp>
 #include <boost/multi_index/mem_fun.hpp>

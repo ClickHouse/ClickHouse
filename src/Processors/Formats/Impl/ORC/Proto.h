@@ -1,7 +1,6 @@
 #pragma once
 
 #include <base/types.h>
-#include <base/extended_types.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>

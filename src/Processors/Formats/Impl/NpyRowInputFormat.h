@@ -4,9 +4,15 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Columns/IColumn_fwd.h>
-#include <Core/NamesAndTypes.h>
-#include <Core/Types.h>
 #include <Formats/NumpyDataTypes.h>
+
+
+namespace DB
+{
+
+class NamesAndTypesList;
+
+}
 
 
 namespace DB

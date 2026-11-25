@@ -1,4 +1,5 @@
 #include <Interpreters/OpenTelemetrySpanLog.h>
+#include <Storages/ColumnsDescription.h>
 
 #include <base/getFQDNOrHostName.h>
 #include <Columns/ColumnArray.h>
@@ -11,7 +12,6 @@
 #include <Common/DateLUTImpl.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
-#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeLowCardinality.h>

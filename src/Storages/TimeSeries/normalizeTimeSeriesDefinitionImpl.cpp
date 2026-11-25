@@ -1,4 +1,7 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinitionImpl.h>
+#include <Core/SettingFieldDataType.h>
+#include <Core/SettingFieldASTFunction.h>
+
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Core/Settings.h>
@@ -11,7 +14,6 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/dataTypeToAST.h>
-#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>

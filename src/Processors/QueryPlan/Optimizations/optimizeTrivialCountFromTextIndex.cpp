@@ -23,11 +23,9 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
-#include <Storages/MergeTree/TextIndexUtils.h>
 
 #include <algorithm>
 #include <iterator>
-#include <set>
 
 /// Trivial count from the text index: answers `SELECT count() FROM t WHERE <text predicate>` from the index instead of reading data.
 /// The pass only rewrites the plan; the index is read at execution time by `ReadFromTextIndexCount`.

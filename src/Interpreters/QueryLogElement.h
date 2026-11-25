@@ -11,7 +11,6 @@
 #include <Common/TransactionID.h>
 
 #include <map>
-#include <memory>
 #include <optional>
 #include <set>
 #include <type_traits>

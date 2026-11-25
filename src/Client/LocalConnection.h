@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Client/Connection.h>
+#include <Core/QueryProcessingStage.h>
 #include <Core/Field.h>
 #include <Core/SettingsEnums.h>
 #include <Interpreters/Context_fwd.h>

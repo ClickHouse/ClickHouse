@@ -1,19 +1,17 @@
 #pragma once
 
 #include <list>
+#include <Interpreters/TemporaryDataOnDisk.h>
+
+
 #include <memory>
 
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
-#include <Common/filesystemHelpers.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Formats/MarkInCompressedFile.h>
 
-#include <Compression/CompressedReadBuffer.h>
-#include <Compression/CompressedReadBufferFromFile.h>
-
 #include <Interpreters/Squashing.h>
-#include <Interpreters/TemporaryDataOnDisk.h>
 
 #include <Processors/Executors/PullingPipelineExecutor.h>
 

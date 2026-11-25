@@ -1,10 +1,9 @@
 #include <Columns/ColumnString.h>
 
-#include <Columns/ColumnConst.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/Serializations/SerializationInfo.h>
+#include <DataTypes/Serializations/SerializationInfoSettings.h>
 #include <DataTypes/Serializations/SerializationString.h>
 #include <Parsers/ASTLiteral.h>
 

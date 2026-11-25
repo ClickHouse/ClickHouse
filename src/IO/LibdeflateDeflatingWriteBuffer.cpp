@@ -3,7 +3,6 @@
 #if USE_LIBDEFLATE
 
 #include <Common/Exception.h>
-#include <IO/Libdeflate.h>
 
 #include <libdeflate.h>
 

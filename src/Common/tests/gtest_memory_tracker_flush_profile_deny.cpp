@@ -20,7 +20,6 @@
 
 #include <base/scope_guard.h>
 #include <Common/Jemalloc.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
 
 using namespace DB;
 

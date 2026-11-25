@@ -3,7 +3,6 @@
 #include <Compression/CompressionFactory.h>
 #include <Compression/registerCompressionCodecs.h>
 #include <DataTypes/IDataType.h>
-#include <base/extended_types.h>
 #include <base/unaligned.h>
 #include <base/sanitizer_defs.h>
 #include <Parsers/IAST.h>

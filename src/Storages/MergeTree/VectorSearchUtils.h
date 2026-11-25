@@ -1,5 +1,5 @@
 #pragma once
-#include <Core/Types.h>
+#include <optional>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB

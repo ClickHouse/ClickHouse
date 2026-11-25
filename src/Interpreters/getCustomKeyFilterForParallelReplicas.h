@@ -1,11 +1,13 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/Cluster.h>
+#include <Storages/ColumnsDescription.h>
+
+
 #include <Parsers/IAST_fwd.h>
-#include <Storages/IStorage.h>
-#include <Core/SettingsEnums.h>
-#include <Interpreters/DatabaseAndTableWithAlias.h>
+
+#include <Core/ParallelReplicasMode.h>
+
 
 namespace DB
 {

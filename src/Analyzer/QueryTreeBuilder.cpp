@@ -1,10 +1,6 @@
 #include <Interpreters/applyColumnsTransformer.h>
 #include <Analyzer/QueryTreeBuilder.h>
 
-#include <unordered_set>
-
-#include <Common/FieldVisitorToString.h>
-#include <Common/SettingSource.h>
 #include <Common/quoteString.h>
 
 #include <DataTypes/FieldToDataType.h>

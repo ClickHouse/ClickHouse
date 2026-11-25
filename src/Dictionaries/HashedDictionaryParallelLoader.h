@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Dictionaries/IDictionary.h>
+#include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Dictionaries/DictionaryHelpers.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/iota.h>
@@ -12,8 +13,6 @@
 #include <Common/setThreadName.h>
 #include <Core/Block.h>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
-#include <numeric>
 #include <optional>
 #include <Common/VectorWithMemoryTracking.h>
 

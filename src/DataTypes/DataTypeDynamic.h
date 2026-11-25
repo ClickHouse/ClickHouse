@@ -1,6 +1,7 @@
 #pragma once
 
 #include <DataTypes/IDataType.h>
+#include <Common/typeid_cast.h>
 
 namespace DB
 {

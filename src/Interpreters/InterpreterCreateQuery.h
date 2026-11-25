@@ -1,15 +1,24 @@
 #pragma once
 #include "config.h"
+#include <Access/Common/AccessRightsElement.h>
+
 
 #include <Core/NamesAndAliases.h>
-#include <Core/QualifiedTableName.h>
-#include <Access/Common/AccessRightsElement.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Interpreters/IInterpreter.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/StorageInMemoryMetadata.h>
+
+
+namespace DB
+{
+
+struct QualifiedTableName;
+class AccessRightsElements;
+
+}
 
 
 namespace DB

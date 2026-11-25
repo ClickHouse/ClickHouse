@@ -1,10 +1,8 @@
 #pragma once
 
-#include <Parsers/IAST_fwd.h>
-#include <Core/UUID.h>
+#include <boost/smart_ptr/intrusive_ptr.hpp>
 #include <Core/Types.h>
 #include <boost/container/flat_set.hpp>
-#include <memory>
 #include <optional>
 #include <unordered_map>
 

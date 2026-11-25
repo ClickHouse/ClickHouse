@@ -1,22 +1,19 @@
 #include <Server.h>
+#include <linux/capability.h>
+#include <Server/TCPProtocolStackFactory.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 
 #include <memory>
 #include <Interpreters/ClientInfo.h>
 #include <sys/resource.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <pwd.h>
 #include <unistd.h>
-#include <Poco/Net/NetException.h>
 #include <Poco/Util/HelpFormatter.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <Poco/Util/MapConfiguration.h>
 #include <Poco/Util/SystemConfiguration.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Environment.h>
-#include <Poco/Config.h>
 #include <Common/AsynchronousMetricsKeyValuesMode.h>
 #include <Common/ErrorCodes.h>
 #include <Common/scope_guard_safe.h>
@@ -45,7 +42,7 @@
 #include <Common/DimensionalMetrics.h>
 #include <Common/ISlotControl.h>
 #include <Common/Macros.h>
-#include <Common/ShellCommand.h>
+#include <IO/WriteBufferFromFile.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperNodeCache.h>
 #include <Common/formatReadable.h>
@@ -53,7 +50,6 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/getExecutablePath.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Scheduler/IResourceManager.h>
 #include <Common/ThreadProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Silk/FiberScheduler.h>
@@ -96,7 +92,7 @@
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/DNSCacheUpdater.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/ExternalDictionariesLoader.h>
+#include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/loadMetadata.h>
@@ -140,9 +136,7 @@
 #include <Common/SensitiveDataMasker.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/getHashOfLoadedBinary.h>
-#include <Common/filesystemHelpers.h>
 #include <Compression/CompressionCodecEncrypted.h>
-#include <Parsers/ASTAlterQuery.h>
 #include <Server/CloudPlacementInfo.h>
 #include <Server/DistributedQuery/ExchangeConnections.h>
 #include <Server/DistributedQuery/ExchangeServer.h>

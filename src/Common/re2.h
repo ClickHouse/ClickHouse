@@ -11,7 +11,7 @@
 #if defined(__clang__) && __clang_major__ >= 21
 #pragma clang diagnostic ignored "-Wms-bitfield-padding"
 #endif
-#include <re2/re2.h>
-#include <re2/regexp.h>
-#include <re2/walker-inl.h>
+#include <re2/re2.h> // IWYU pragma: export
+#include <re2/regexp.h> // IWYU pragma: export
+#include <re2/walker-inl.h> // IWYU pragma: export
 #pragma clang diagnostic pop

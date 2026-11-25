@@ -11,14 +11,10 @@
 #include <Common/PODArray.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/BitHelpers.h>
-#include <Common/logger_useful.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
-#include <Formats/MarkInCompressedFile.h>
 
-#include <absl/container/btree_map.h>
 #include <absl/container/flat_hash_map.h>
-#include <absl/container/flat_hash_set.h>
 #include <base/types.h>
 #include <base/PackedStringRef.h>
 

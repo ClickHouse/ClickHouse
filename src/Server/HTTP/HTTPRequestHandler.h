@@ -1,9 +1,7 @@
 #pragma once
 
-#include <Server/HTTP/HTTPServerRequest.h>
 #include <Server/HTTP/HTTPServerResponse.h>
-
-#include <boost/noncopyable.hpp>
+#include <Server/HTTP/HTTPServerRequest.h>
 
 namespace DB
 {

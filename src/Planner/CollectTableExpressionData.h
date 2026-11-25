@@ -2,8 +2,6 @@
 
 #include <Planner/PlannerContext.h>
 
-#include <Analyzer/IQueryTreeNode.h>
-
 namespace DB
 {
 

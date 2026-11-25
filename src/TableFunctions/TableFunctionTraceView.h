@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/UUID.h>
 #include <TableFunctions/ITableFunction.h>
 
 namespace DB

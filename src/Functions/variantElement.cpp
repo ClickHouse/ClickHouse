@@ -6,12 +6,9 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/Serializations/SerializationVariantElement.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVariant.h>
-#include <Columns/ColumnNullable.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Common/assert_cast.h>
 #include <memory>
 

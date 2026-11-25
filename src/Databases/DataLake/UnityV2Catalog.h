@@ -9,7 +9,6 @@
 #include <IO/HTTPHeaderEntries.h>
 #include <Interpreters/Context_fwd.h>
 #include <filesystem>
-#include <chrono>
 #include <mutex>
 
 namespace DataLake

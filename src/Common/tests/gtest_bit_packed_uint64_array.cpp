@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
+#include <Common/Exception.h>
 
 #include <random>
 
 #include <Common/BitPackedUInt64Array.h>
-#include <Common/Exception.h>
 
 using namespace DB;
 

@@ -1,11 +1,18 @@
 #pragma once
 
-#include <IO/ReadBuffer.h>
 #include <IO/CompressedReadBufferWrapper.h>
 #include <IO/CompressionMethod.h>
 
 #include <limits>
 #include <zlib.h>
+
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
 
 
 namespace DB

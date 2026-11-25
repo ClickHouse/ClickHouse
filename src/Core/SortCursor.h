@@ -1,6 +1,7 @@
 #pragma once
 
 #include <span>
+#    include <Interpreters/JIT/callJITFunction.h>
 #include <vector>
 #include <algorithm>
 
@@ -10,7 +11,6 @@
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
-#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <Common/assert_cast.h>
 #include <Common/VectorWithMemoryTracking.h>

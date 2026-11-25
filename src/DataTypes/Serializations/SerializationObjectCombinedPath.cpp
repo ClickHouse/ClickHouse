@@ -1,7 +1,5 @@
 #include <Columns/ColumnObject.h>
 #include <Common/SipHash.h>
-#include <DataTypes/DataTypeObject.h>
-#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/Serializations/SerializationObjectCombinedPath.h>
 #include <Interpreters/castColumn.h>
 #include <Common/Exception.h>

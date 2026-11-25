@@ -1,8 +1,6 @@
 #pragma once
 
 #include <Analyzer/IQueryTreeNode.h>
-#include <Analyzer/ListNode.h>
-#include <Analyzer/IdentifierNode.h>
 #include <Core/Names.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Parsers/IAST_fwd.h>

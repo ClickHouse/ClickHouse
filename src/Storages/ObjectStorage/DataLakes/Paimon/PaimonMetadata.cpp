@@ -1,4 +1,7 @@
 #include "config.h"
+#include <fmt/ranges.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
+
 
 #if USE_AVRO
 
@@ -13,11 +16,9 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-#include <Columns/ColumnConst.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Settings.h>
 #include <Disks/IStoragePolicy.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
@@ -29,15 +30,11 @@
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeTableStateSnapshot.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <base/defines.h>
 #include <base/MemorySanitizer.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
-#include <Common/Macros.h>
 #include <Common/SipHash.h>
-#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <fmt/format.h>
 #include <boost/algorithm/string/predicate.hpp>

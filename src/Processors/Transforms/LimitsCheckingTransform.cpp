@@ -1,5 +1,4 @@
 #include <Processors/Transforms/LimitsCheckingTransform.h>
-#include <Access/EnabledQuota.h>
 
 #include <algorithm>
 

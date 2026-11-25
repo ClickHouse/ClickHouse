@@ -2,7 +2,6 @@
 
 #include <Core/BaseSettingsFwdMacros.h>
 #include <Core/SettingsFields.h>
-#include <Parsers/IAST_fwd.h>
 
 namespace DB
 {

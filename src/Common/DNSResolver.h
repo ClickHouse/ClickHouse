@@ -4,8 +4,8 @@
 #include <memory>
 #include <utility>
 #include <base/types.h>
-#include <Core/Names.h>
-#include <boost/noncopyable.hpp>
+#include <unordered_set>
+#include <boost/core/noncopyable.hpp>
 #include <Common/LoggingFormatStringHelpers.h>
 
 

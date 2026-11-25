@@ -1,6 +1,5 @@
 #include <Core/QualifiedTableName.h>
 #include <Common/SipHash.h>
-#include <Common/quoteString.h>
 #include <Common/Exception.h>
 
 namespace DB

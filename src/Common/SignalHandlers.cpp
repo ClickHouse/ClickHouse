@@ -1,4 +1,6 @@
 #include <Common/SignalHandlers.h>
+#include <base/getThreadId.h>
+
 #include <Common/config_version.h>
 #include <Common/getHashOfLoadedBinary.h>
 #include <Common/ShellCommandsHolder.h>
@@ -10,7 +12,6 @@
 #include <Common/StackTraceServiceSignal.h>
 #include <Daemon/BaseDaemon.h>
 #include <Daemon/CrashWriter.h>
-#include <Common/CoverageCollection.h>
 #include <base/sleep.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
@@ -22,7 +23,6 @@
 #include <Poco/Environment.h>
 
 #include <algorithm>
-#include <thread>
 #include <unistd.h>
 
 #pragma clang diagnostic push

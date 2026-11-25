@@ -1,12 +1,13 @@
 #pragma once
 
 #include <bitset>
+#include <Core/Field.h>
+
 #include <type_traits>
 #include <Storages/ObjectStorage/DataLakes/Paimon/BinaryRow.h>
 #include <base/types.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
-#include <Poco/JSON/Parser.h>
 #include <Common/Exception.h>
 
 class DateLUTImpl;

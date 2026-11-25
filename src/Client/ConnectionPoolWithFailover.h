@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/PoolWithFailoverBase.h>
+#include <Core/QualifiedTableName.h>
 #include <Common/GetPriorityForLoadBalancing.h>
 #include <Client/ConnectionPool.h>
 

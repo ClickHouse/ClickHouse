@@ -1,4 +1,9 @@
 #include <Core/ProtocolDefines.h>
+
+#include <IO/Operators.h>
+
+#include <string>
+
 #include <Interpreters/Context.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
 #include <Processors/QueryPlan/AggregatingStep.h>

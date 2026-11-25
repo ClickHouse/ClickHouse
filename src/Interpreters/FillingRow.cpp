@@ -5,7 +5,6 @@
 
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeDateTime64.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <IO/Operators.h>
 #include <Interpreters/FillingRow.h>
 #include <Common/FieldAccurateComparison.h>

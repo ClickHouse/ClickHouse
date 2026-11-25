@@ -3,8 +3,8 @@
 #if USE_H3
 
 #include <Columns/ColumnConst.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/IDataType.h>
+
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Common/VectorWithMemoryTracking.h>

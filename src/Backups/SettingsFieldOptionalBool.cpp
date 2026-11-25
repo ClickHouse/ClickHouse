@@ -1,5 +1,6 @@
 #include <Backups/SettingsFieldOptionalBool.h>
-#include <Common/ErrorCodes.h>
+#include <Core/SettingsFields.h>
+
 #include <Common/Exception.h>
 
 namespace DB

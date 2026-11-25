@@ -11,7 +11,7 @@
 //
 // Vector extensions lower each lane op to one SSE/NEON instruction.
 
-#include <Compression/PFor/common.h>
+#include <base/defines.h>
 
 #include <bit>
 #include <cstring>

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Poco/Redis/Redis.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <Storages/RedisCommon.h>
 #include <Interpreters/IKeyValueEntity.h>

@@ -18,10 +18,10 @@
 #include <Common/StackTrace.h>
 #include <Common/SymbolsHelper.h>
 #include <Common/assert_cast.h>
-#include <Common/logger_useful.h>
 
 #include <mutex>
 #include <optional>
+#include <Common/Logger.h>
 
 namespace DB
 {

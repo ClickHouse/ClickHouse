@@ -1,5 +1,6 @@
 
 #include "config.h"
+#include <IO/ReadHelpers.h>
 
 #if USE_AVRO
 
@@ -35,8 +36,6 @@
 #include <fmt/ranges.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Parser.h>
-#include <Poco/JSON/Stringifier.h>
-#include <Poco/Logger.h>
 #include <Poco/MD5Engine.h>
 #include <Poco/String.h>
 #include <Common/Base64.h>

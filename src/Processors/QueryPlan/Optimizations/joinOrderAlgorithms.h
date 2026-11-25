@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Processors/QueryPlan/Optimizations/joinOrder.h>
+#include <Common/Logger.h>
+
 
 #include <functional>
 #include <memory>

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Processors/Formats/Impl/JSONCompactEachRowRowOutputFormat.h>
-#include <mutex>
 
 
 namespace DB

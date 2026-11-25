@@ -1,4 +1,6 @@
 #include <future>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Core/Block.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <memory>
 
@@ -21,12 +23,9 @@
 #include <Access/ContextAccess.h>
 #include <Databases/IDatabase.h>
 #include <Storages/System/extractTablesFilter.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sources/NullSource.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Common/typeid_cast.h>
-#include <Common/ThreadPool.h>
 
 
 namespace DB

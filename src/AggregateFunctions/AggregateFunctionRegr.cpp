@@ -8,7 +8,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/NaNUtils.h>
 #include <Common/assert_cast.h>
-#include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadHelpers.h>

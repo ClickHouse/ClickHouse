@@ -1,4 +1,7 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeTableMetadata.h>
+#include <IO/ReadHelpers.h>
+#include <IO/ReadBufferFromString.h>
+
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>

@@ -1,6 +1,6 @@
 #include <algorithm>
 #include <ctime>
-#include <Interpreters/OpenTelemetrySpanLog.h>
+#include <Common/OpenTelemetryTraceContext.h>
 #include <Processors/Executors/Runtime/V1/ExecutionThreadContext.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/IProcessor.h>
@@ -10,7 +10,6 @@
 #include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <base/types.h>
-#include <base/defines.h>
 #include <base/scope_guard.h>
 #include <Common/Logger.h>
 #include <Common/ProfileEvents.h>

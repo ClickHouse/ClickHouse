@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
+#include <IO/S3/URI.h>
+
 #include "config.h"
 
 #if USE_AWS_S3
-
-#include <IO/S3Common.h>
 
 namespace
 {

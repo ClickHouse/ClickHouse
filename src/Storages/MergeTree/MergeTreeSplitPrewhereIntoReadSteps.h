@@ -1,12 +1,9 @@
 #pragma once
 
-#include <Functions/CastOverloadResolver.h>
-#include <Functions/FunctionsLogical.h>
-#include <Functions/IFunctionAdaptors.h>
-#include <Storages/SelectQueryInfo.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <Interpreters/ExpressionActions.h>
+#include <Storages/SelectQueryInfo.h>
+
+#include <Interpreters/ExpressionActionsSettings.h>
 
 #include <map>
 

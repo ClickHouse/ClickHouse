@@ -1,5 +1,9 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
 
+
+#include <Interpreters/Context_fwd.h>
+#include <IO/ConnectionTimeouts.h>
+
 #if USE_AWS_S3
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/DiskS3Utils.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>

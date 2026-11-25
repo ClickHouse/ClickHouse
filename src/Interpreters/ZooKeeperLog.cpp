@@ -1,9 +1,6 @@
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
 #include <Interpreters/ZooKeeperLog.h>
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnsNumber.h>
 #include <Common/DateLUTImpl.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -14,11 +11,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Interpreters/ProfileEventsExt.h>
-#include <Interpreters/QueryLog.h>
-#include <Poco/Net/IPAddress.h>
 #include <Common/IPv6ToBinary.h>
-#include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/ZooKeeper/SystemTablesDataTypes.h>
 
 namespace DB

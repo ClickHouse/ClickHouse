@@ -1,4 +1,6 @@
 #include <Interpreters/FileCache/FileSegment.h>
+#include <IO/ReadBufferFromFile.h>
+
 
 #include <filesystem>
 #include <fcntl.h>
@@ -10,7 +12,6 @@
 #include <Interpreters/ProcessList.h>
 #include <base/EnumReflection.h>
 #include <base/getThreadId.h>
-#include <Common/Hex.h>
 #include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/LockMemoryExceptionInThread.h>

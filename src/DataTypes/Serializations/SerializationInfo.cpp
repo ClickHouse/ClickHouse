@@ -8,14 +8,12 @@
 #include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Core/Block.h>
 #include <base/EnumReflection.h>
 
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 
@@ -52,14 +50,14 @@ constexpr auto KEY_MISSING_COL_TYPE = "type";
 
 void writeJSONKey(std::string_view key, WriteBuffer & out)
 {
-    writeJSONString(key, out, {});
+    writeJSONString(key, out, FormatSettings{});
     writeChar(':', out);
 }
 
 void writeJSONKeyValue(std::string_view key, std::string_view value, WriteBuffer & out)
 {
     writeJSONKey(key, out);
-    writeJSONString(value, out, {});
+    writeJSONString(value, out, FormatSettings{});
 }
 
 void writeJSONKeyValue(std::string_view key, size_t value, WriteBuffer & out)

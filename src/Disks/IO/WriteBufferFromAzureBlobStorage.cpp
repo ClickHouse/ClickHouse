@@ -1,4 +1,6 @@
 #include "config.h"
+#include <base/defines.h>
+
 
 #if USE_AZURE_BLOB_STORAGE
 
@@ -7,7 +9,6 @@
 #include <IO/AzureBlobStorage/PocoHTTPClient.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
-#include <Common/Throttler.h>
 #include <Common/Stopwatch.h>
 #include <Common/Scheduler/ResourceGuard.h>
 #include <Common/HTTPConnectionInfo.h>

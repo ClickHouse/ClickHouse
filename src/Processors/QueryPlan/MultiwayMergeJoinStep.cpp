@@ -1,6 +1,5 @@
 #include <Processors/QueryPlan/MultiwayMergeJoinStep.h>
 
-#include <Core/Block.h>
 #include <Core/Joins.h>
 #include <IO/Operators.h>
 #include <Interpreters/QueryExecutionCounters.h>

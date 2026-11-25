@@ -1,13 +1,18 @@
 #pragma once
 
-#include <Processors/Formats/Impl/Parquet/Reader.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
 
-#include <Common/GeoBbox.h>
-#include <Common/StringUtils.h>
 #include <Interpreters/Context_fwd.h>
+
+namespace DB::Parquet
+{
+
+struct Reader;
+
+}
+
 
 namespace DB { class ActionsDAG; class Block; class KeyCondition; }
 

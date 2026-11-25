@@ -1,8 +1,15 @@
 #pragma once
 
 #include <Interpreters/SystemLog.h>
-#include <Common/ZooKeeper/ZooKeeper.h>
 #include <Storages/ColumnsDescription.h>
+
+namespace zkutil
+{
+
+class ZooKeeper;
+
+}
+
 
 namespace DB
 {

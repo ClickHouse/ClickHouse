@@ -1,10 +1,17 @@
 #pragma once
 
 #include <IO/PackedFilesIO.h>
-#include <IO/ReadSettings.h>
 #include <Core/Names.h>
 #include <base/types.h>
-#include <IO/ReadBuffer.h>
+
+namespace DB
+{
+
+struct ReadSettings;
+class ReadBuffer;
+
+}
+
 
 namespace DB
 {

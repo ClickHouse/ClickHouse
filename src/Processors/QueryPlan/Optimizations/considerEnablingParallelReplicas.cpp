@@ -1,6 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/considerEnablingParallelReplicas.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 
 #include <Common/ProfileEvents.h>
@@ -29,7 +28,6 @@
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <IO/WriteBufferFromString.h>
-#include <Common/Exception.h>
 #include <Common/Logger.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
@@ -38,9 +36,7 @@
 #include <limits>
 #include <map>
 #include <optional>
-#include <set>
 #include <tuple>
-#include <unordered_set>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 

@@ -7,11 +7,18 @@
 #include <IO/CompressionMethod.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadHelpers.h>
-#include <IO/ReadSettings.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteSettings.h>
 
 #include <fmt/format.h>
+
+namespace DB
+{
+
+struct ReadSettings;
+
+}
+
 
 namespace DB
 {

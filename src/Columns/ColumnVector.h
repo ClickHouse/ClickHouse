@@ -2,7 +2,6 @@
 
 #include <Columns/ColumnFixedSizeHelper.h>
 #include <Columns/IColumn.h>
-#include <Columns/IColumnImpl.h>
 #include <Common/assert_cast.h>
 #include <Core/CompareHelper.h>
 #include <Core/Field.h>

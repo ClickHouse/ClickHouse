@@ -1,6 +1,7 @@
 #pragma once
 
-#include <Common/PODArray.h>
+#include <base/types.h>
+#include <Common/PODArray_fwd.h>
 
 #include <span>
 #include <vector>

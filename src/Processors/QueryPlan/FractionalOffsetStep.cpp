@@ -1,10 +1,7 @@
 #include <IO/Operators.h>
-#include <Formats/FormatSettings.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/FractionalOffsetTransform.h>
-#include <Processors/OffsetTransform.h>
-#include <Processors/Port.h>
 #include <Processors/QueryPlan/FractionalOffsetStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>

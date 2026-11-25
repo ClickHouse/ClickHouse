@@ -2,7 +2,6 @@
 
 #include <Parsers/IAST.h>
 #include <Parsers/ASTIdentifier_fwd.h>
-#include <Common/quoteString.h>
 #include <IO/Operators.h>
 
 namespace Poco::JSON { class Object; }

@@ -1,7 +1,6 @@
 #include <Storages/MergeTree/PinnedPartUUIDs.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 

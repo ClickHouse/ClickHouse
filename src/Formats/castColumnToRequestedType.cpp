@@ -1,4 +1,5 @@
 #include <Formats/castColumnToRequestedType.h>
+#include <DataTypes/IDataType.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnLowCardinality.h>

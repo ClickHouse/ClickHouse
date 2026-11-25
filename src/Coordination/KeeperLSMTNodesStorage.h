@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Coordination/KeeperNodesStorage.h>
+#include <Coordination/KeeperDelta.h>
 #include <Coordination/Storage/StorageState.h>
 #include <Coordination/Storage/Node.h>
 

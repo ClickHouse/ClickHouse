@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemFilesystemCache.h>
+#include <Disks/IDisk.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <Columns/IColumn.h>
@@ -18,7 +19,6 @@
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Disks/IDisk.h>
 #if ENABLE_DISTRIBUTED_CACHE
 #include <DistributedCache/DistributedCacheCommon.h>
 #endif

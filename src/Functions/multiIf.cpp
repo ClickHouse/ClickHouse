@@ -12,7 +12,6 @@
 #include <Core/Settings.h>
 #include <Interpreters/castColumn.h>
 #include <Common/assert_cast.h>
-#include <Common/typeid_cast.h>
 #include <Columns/IColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -20,16 +19,9 @@
 #include <limits>
 #include <Interpreters/Context.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeEnum.h>
-#include <DataTypes/DataTypesDecimal.h>
-#include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
-#include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
 
 namespace DB

@@ -1,10 +1,10 @@
-#include <Columns/ColumnsCommon.h>
+
+#include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Core/Block.h>
 #include <IO/ReadBufferFromMemory.h>
-#include <IO/ReadHelpers.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
 #include <Storages/MergeTree/IPostingListCodec.h>
-#include <Storages/MergeTree/PostingListBlockCodec.h>
 #include <Storages/MergeTree/MergeTreeReaderTextIndex.h>
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
 #include <Storages/MergeTree/TextIndexPhraseSearch.h>

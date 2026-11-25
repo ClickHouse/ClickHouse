@@ -6,10 +6,7 @@
 
 #include <gmock/gmock.h>
 
-#include <aws/core/Aws.h>
-#include <aws/core/auth/AWSCredentials.h>
 #include <aws/core/auth/AWSCredentialsProvider.h>
-#include <aws/core/config/AWSProfileConfigLoader.h>
 
 #include <aws/s3/model/CreateMultipartUploadRequest.h>
 #include <aws/s3/model/CompleteMultipartUploadRequest.h>
@@ -20,17 +17,12 @@
 #include <aws/s3/model/GetObjectRequest.h>
 #include <aws/s3/model/CopyObjectRequest.h>
 #include <aws/s3/model/UploadPartCopyRequest.h>
-#include <aws/s3/S3Client.h>
 #include <aws/s3/S3Errors.h>
-
-#include <array>
 
 #include <IO/WriteBufferFromS3.h>
 #include <IO/S3Common.h>
 #include <IO/S3/Requests.h>
 #include <IO/FileEncryptionCommon.h>
-#include <IO/ReadBufferFromEncryptedFile.h>
-#include <IO/AsyncReadCounters.h>
 #include <IO/ReadBufferFromS3.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadSettings.h>
@@ -38,10 +30,7 @@
 #include <IO/S3/copyS3File.h>
 
 #include <Disks/IO/ThreadPoolRemoteFSReader.h>
-#include <Disks/IO/ReadBufferFromRemoteFSGather.h>
-#include <Disks/IO/AsynchronousBoundedReadBuffer.h>
 
-#include <Common/filesystemHelpers.h>
 #include <Common/Crypto/OpenSSLInitializer.h>
 #include <Core/Settings.h>
 

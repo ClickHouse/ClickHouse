@@ -1,9 +1,8 @@
 #pragma once
 
-#include <Core/Block.h>
-#include <base/BorrowedObjectPool.h>
-
 #include <Dictionaries/DictionaryStructure.h>
+#include <Common/Exception.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Dictionaries/IDictionarySource.h>
 #include <Storages/RedisCommon.h>
 

@@ -5,13 +5,12 @@
 #include <Processors/Chunk.h>
 #include <Common/Logger.h>
 #include <Common/ServerOwnedMemory.h>
-#include <Common/MemoryTrackerSwitcher.h>
+#include <Common/MemoryTracker.h>
 #include <Common/SettingsChanges.h>
 #include <Common/SharedMutex.h>
 #include <Common/ThreadPool.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Interpreters/AsynchronousInsertQueueDataKind.h>
-#include <Interpreters/StorageID.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/defines.h>
 
@@ -19,6 +18,14 @@
 #include <future>
 #include <optional>
 #include <variant>
+
+namespace DB
+{
+
+struct StorageID;
+
+}
+
 
 namespace DB
 {

@@ -1,4 +1,6 @@
 #include <Interpreters/ComparisonGraph.h>
+#include <Analyzer/Passes/CNFAtomicFormula.h>
+#include <Interpreters/CNFQueryAtomicFormula.h>
 
 #include <Parsers/IAST.h>
 #include <Parsers/ASTLiteral.h>

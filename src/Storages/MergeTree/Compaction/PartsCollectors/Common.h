@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Storages/MergeTree/Compaction/PartProperties.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/Compaction/PartsCollectors/IPartsCollector.h>
 
 #include <Common/LoggingFormatStringHelpers.h>

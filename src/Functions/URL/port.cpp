@@ -1,9 +1,9 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Common/StringUtils.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnArray.h>
+
+#include <Columns/ColumnVector.h>
+
 #include <Columns/ColumnConst.h>
 #include <Functions/URL/domain.h>
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Exception.h>
 #include "config.h"
 
 #if USE_ICU
@@ -9,8 +10,6 @@
 #    include <base/scope_guard.h>
 #    include <unicode/uchar.h>
 #    include <unicode/ucasemap.h>
-#    include <unicode/unistr.h>
-#    include <unicode/urename.h>
 #    include <unicode/utypes.h>
 #    include <Common/StringUtils.h>
 

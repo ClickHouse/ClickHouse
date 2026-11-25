@@ -1,4 +1,5 @@
 #include <Functions/tuple.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 

@@ -1,4 +1,4 @@
-#include <Compression/CompressedWriteBuffer.h>
+
 #include <Formats/NativeWriter.h>
 #include <Formats/formatBlock.h>
 #include <Interpreters/Context.h>

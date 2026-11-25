@@ -1,5 +1,8 @@
 #include <Common/BlobStorageLogWriter.h>
 
+
+#include <Interpreters/Context_fwd.h>
+
 #include <Common/HTTPConnectionInfo.h>
 
 #include <base/getThreadId.h>

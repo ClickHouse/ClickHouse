@@ -7,7 +7,6 @@
 #include <Functions/IFunction.h>
 #include <Functions/PositionImpl.h>
 #include <Interpreters/Context_fwd.h>
-#include <base/find_symbols.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/register_objects.h>

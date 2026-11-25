@@ -1,4 +1,5 @@
 #include <Formats/ProtobufReader.h>
+#   include <Common/PODArray.h>
 
 #if USE_PROTOBUF
 #   include <IO/ReadHelpers.h>

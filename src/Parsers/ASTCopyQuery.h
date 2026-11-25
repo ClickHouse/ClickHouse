@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Interpreters/StorageID.h>
+#include <Core/Types_fwd.h>
 #include <Parsers/IAST.h>
 
 class SipHash;

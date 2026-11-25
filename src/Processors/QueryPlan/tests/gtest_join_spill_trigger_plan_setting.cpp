@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <Columns/ColumnConst.h>
 #include <Core/Block.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>

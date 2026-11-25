@@ -1,10 +1,8 @@
 #pragma once
 
 #include "config.h"
+#include <optional> // IWYU pragma: keep
 
-#include <Parsers/ASTCreateNamedCollectionQuery.h>
-#include <Parsers/ASTAlterNamedCollectionQuery.h>
-#include <Parsers/ASTDropNamedCollectionQuery.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Interpreters/Context_fwd.h>
 #if CLICKHOUSE_CLOUD && USE_SSL
@@ -12,7 +10,15 @@
 #endif
 
 #include <map>
-#include <optional>
+
+namespace DB
+{
+
+class ASTCreateNamedCollectionQuery;
+class ASTAlterNamedCollectionQuery;
+
+}
+
 
 namespace DB
 {

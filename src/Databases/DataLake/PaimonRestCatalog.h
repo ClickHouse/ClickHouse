@@ -14,7 +14,6 @@
 #include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 #include <Poco/JSON/Object.h>
-#include <Poco/Net/HTTPBasicCredentials.h>
 
 namespace DataLake
 {

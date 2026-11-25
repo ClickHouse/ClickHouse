@@ -9,7 +9,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/readDecimalText.h>
 #include <Common/assert_cast.h>
-#include <Common/typeid_cast.h>
 
 namespace DB
 {

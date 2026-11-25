@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <Common/Exception.h>
+#include <Processors/QueryPlan/RuntimeFilterGeometry.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
@@ -9,7 +11,6 @@
 #include <base/scope_guard.h>
 #include <base/unit.h>
 #include <Common/CurrentThread.h>
-#include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadGroupSwitcher.h>

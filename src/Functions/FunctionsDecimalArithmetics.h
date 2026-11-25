@@ -1,13 +1,9 @@
 #pragma once
 
-#include <type_traits>
-#include <Core/AccurateComparison.h>
-
 #include <DataTypes/DataTypesDecimal.h>
 #include <Columns/ColumnsNumber.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
-#include <Functions/castTypeToEither.h>
 #include <IO/WriteHelpers.h>
 #include <Common/VectorWithMemoryTracking.h>
 

@@ -1,6 +1,10 @@
 #include <Core/Settings.h>
+
+
+#include <Parsers/ASTDropNamedCollectionQuery.h>
+#include <Common/logger_useful.h>
+#include <Parsers/ASTAlterNamedCollectionQuery.h>
 #include <base/sleep.h>
-#include <Common/FieldVisitorToString.h>
 #include <Common/NamedCollections/NamedCollectionConfiguration.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/NamedCollections/NamedCollectionsMetadataStorage.h>

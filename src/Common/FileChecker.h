@@ -1,11 +1,18 @@
 #pragma once
 
-#include <Storages/CheckResults.h>
 #include <Common/Logger.h>
 #include <map>
 #include <base/types.h>
 #include <memory>
 #include <mutex>
+
+namespace DB
+{
+
+struct CheckResult;
+
+}
+
 
 namespace Poco { class Logger; }
 

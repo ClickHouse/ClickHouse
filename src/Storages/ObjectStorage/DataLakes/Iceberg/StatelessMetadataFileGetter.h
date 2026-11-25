@@ -1,5 +1,7 @@
 #pragma once
 #include "config.h"
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+
 #if USE_AVRO
 
 #include <atomic>
@@ -10,19 +12,10 @@
 #include <optional>
 
 
-#include <Databases/DataLake/Common.h>
-#include <Databases/DataLake/ICatalog.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
-#include <Formats/FormatFactory.h>
-#include <IO/ReadBufferFromFileBase.h>
-#include <IO/ReadBufferFromString.h>
-
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFileIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
-
-#include <boost/noncopyable.hpp>
 
 namespace DB::Iceberg
 {

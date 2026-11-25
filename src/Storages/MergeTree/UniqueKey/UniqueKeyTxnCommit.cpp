@@ -26,7 +26,6 @@
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
-#include <base/EnumReflection.h>
 
 #include <algorithm>
 #include <map>

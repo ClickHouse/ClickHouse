@@ -15,8 +15,8 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/NestedUtils.h>
-#include <Functions/IFunctionAdaptors.h>
+#include <DataTypes/Serializations/ISerialization.h>
+
 #include <Functions/MultiSearchImpl.h>
 #include <Functions/checkHyperscanRegexp.h>
 #include <Functions/hasAnyAllTokens.h>
@@ -28,7 +28,6 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/TokenizerFactory.h>
-#include <Interpreters/misc.h>
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
@@ -1170,7 +1169,7 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
     auto column = type->createColumn();
     column->insert(value);
     WriteBufferFromOwnString buf;
-    type->getDefaultSerialization()->serializeText(*column, 0, buf, {});
+    type->getDefaultSerialization()->serializeText(*column, 0, buf, FormatSettings{});
     return buf.str();
 }
 

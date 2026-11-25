@@ -2,8 +2,6 @@
 
 #include <Core/NamesAndTypes.h>
 
-#include <Interpreters/DatabaseCatalog.h>
-
 #include <Analyzer/TableNode.h>
 
 namespace DB

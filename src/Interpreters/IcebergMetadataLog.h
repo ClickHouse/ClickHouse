@@ -1,10 +1,24 @@
 #pragma once
 
 #include <Core/SettingsEnums.h>
+#include <Core/NamesAndAliases.h>
 #include <Interpreters/SystemLog.h>
-#include <Storages/ColumnsDescription.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFilesPruning.h>
+
+namespace DB
+{
+
+class ColumnsDescription;
+
+}
+
+namespace DB::Iceberg
+{
+
+class IcebergPathFromMetadata;
+
+}
+
 
 namespace DB
 {

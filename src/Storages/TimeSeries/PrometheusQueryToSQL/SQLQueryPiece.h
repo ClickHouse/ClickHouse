@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Field.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterDefs.h>
 

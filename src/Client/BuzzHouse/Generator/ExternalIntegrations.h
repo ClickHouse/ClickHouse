@@ -1,7 +1,10 @@
 #pragma once
 
-#include <base/defines.h>
 #include "config.h"
+
+#if USE_BUZZHOUSE
+
+#include <base/defines.h>
 
 #include <Client/BuzzHouse/Generator/FuzzConfig.h>
 #include <Client/BuzzHouse/Generator/SQLCatalog.h>
@@ -474,3 +477,5 @@ public:
 };
 
 }
+
+#endif

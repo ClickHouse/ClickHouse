@@ -3,13 +3,8 @@
 #include <IO/AutoFinalizedWriteBuffer.h>
 #include <IO/WriteBuffer.h>
 #include <Server/HTTP/HTTPServerRequest.h>
-#include <Poco/DateTimeFormat.h>
-#include <Poco/DateTimeFormatter.h>
-#include <Poco/Net/HTTPChunkedStream.h>
-#include <Poco/Net/HTTPFixedLengthStream.h>
 #include <Poco/Net/HTTPHeaderStream.h>
 #include <Poco/Net/HTTPResponse.h>
-#include <Poco/Net/HTTPStream.h>
 #include <IO/NullWriteBuffer.h>
 
 

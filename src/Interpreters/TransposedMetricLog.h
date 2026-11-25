@@ -2,7 +2,6 @@
 
 #include <Interpreters/PeriodicLog.h>
 #include <Common/ProfileEvents.h>
-#include <Common/CurrentMetrics.h>
 #include <Interpreters/SystemLog.h>
 #include <Core/NamesAndAliases.h>
 #include <Storages/ColumnsDescription.h>

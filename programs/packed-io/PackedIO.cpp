@@ -4,7 +4,6 @@
 
 #include <boost/program_options.hpp>
 #include <boost/algorithm/string/split.hpp>
-#include <filesystem>
 #include <iostream>
 
 namespace DB::ErrorCodes

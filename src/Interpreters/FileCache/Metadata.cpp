@@ -1,4 +1,10 @@
 #include <Interpreters/FileCache/Metadata.h>
+
+
+#include <IO/OpenedFileCache.h>
+
+
+#include <Storages/ColumnsDescription.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileSegment.h>
 #include <Interpreters/Context.h>
@@ -6,7 +12,6 @@
 #include <Common/filesystemHelpers.h>
 #include <Interpreters/FileCache/FileCacheUtils.h>
 #include <Common/logger_useful.h>
-#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
 #include <Common/ThreadPool.h>

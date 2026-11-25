@@ -9,9 +9,7 @@
 
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/logger_useful.h>
 #include <Common/SipHash.h>
-#include <Common/ThreadPool.h>
 #include <Core/Settings.h>
 #include <Common/setThreadName.h>
 #include <Formats/FormatFactory.h>
@@ -25,7 +23,6 @@
 #include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Processors/Formats/Impl/Parquet/SchemaConverter.h>
 #include <Storages/MergeTree/ColumnsCache.h>
-#include <Storages/MergeTree/KeyCondition.h>
 
 namespace ProfileEvents
 {

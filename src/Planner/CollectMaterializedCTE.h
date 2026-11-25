@@ -2,7 +2,14 @@
 
 #include <memory>
 #include <vector>
-#include <Interpreters/SelectQueryOptions.h>
+
+namespace DB
+{
+
+struct SelectQueryOptions;
+
+}
+
 
 namespace DB
 {

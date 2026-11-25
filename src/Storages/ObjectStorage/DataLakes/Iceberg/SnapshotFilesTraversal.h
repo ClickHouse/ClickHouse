@@ -6,8 +6,6 @@
 
 #include <unordered_set>
 
-#include <Common/Logger_fwd.h>
-#include <Core/Types.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 #include <Interpreters/Context_fwd.h>

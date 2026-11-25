@@ -6,8 +6,6 @@
 #include <mutex>
 #include <unordered_map>
 
-#include <sys/types.h>
-
 
 namespace DB
 {

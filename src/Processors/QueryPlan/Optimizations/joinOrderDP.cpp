@@ -1,8 +1,11 @@
 #include <Processors/QueryPlan/Optimizations/joinOrderDP.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/logger_useful.h>
+#include <Processors/QueryPlan/Optimizations/joinOrderBitSet.h>
+
 
 #include <Interpreters/JoinOperator.h>
-#include <IO/Operators.h>
+#include <IO/WriteHelpers.h>
 
 #include <ranges>
 

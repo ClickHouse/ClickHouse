@@ -2,7 +2,6 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 
 #include <Compression/PFor.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
 #include <algorithm>

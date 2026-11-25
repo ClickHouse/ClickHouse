@@ -2,8 +2,6 @@
 
 #include <Server/HTTP/HTTPRequestHandler.h>
 
-#include <boost/noncopyable.hpp>
-
 namespace DB
 {
 

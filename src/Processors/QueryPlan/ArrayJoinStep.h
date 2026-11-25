@@ -1,5 +1,6 @@
 #pragma once
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Core/Defines.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ArrayJoin.h>
 

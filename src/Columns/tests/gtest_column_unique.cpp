@@ -4,7 +4,6 @@
 #include <Columns/ColumnNullable.h>
 
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <IO/ReadBufferFromString.h>
 
@@ -17,7 +16,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/scope_guard_safe.h>
 #include <thread>
-#include <vector>
 using namespace DB;
 
 namespace DB::ErrorCodes

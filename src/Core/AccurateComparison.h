@@ -1,10 +1,7 @@
 #pragma once
 
-#include <cmath>
 #include <limits>
 #include <base/DecomposedFloat.h>
-#include <Core/Defines.h>
-#include <Core/Types.h>
 #include <base/extended_types.h>
 #include <Common/NaNUtils.h>
 

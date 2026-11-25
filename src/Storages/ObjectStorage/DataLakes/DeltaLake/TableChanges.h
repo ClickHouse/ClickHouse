@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <Storages/ObjectStorage/StorageObjectStorage.h> // IWYU pragma: keep
 
 #if USE_DELTA_KERNEL_RS
 

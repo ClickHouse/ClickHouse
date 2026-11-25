@@ -8,10 +8,8 @@
 #    include <Columns/IColumn.h>
 #    include <Core/Settings.h>
 #    include <DataTypes/DataTypeDateTime.h>
-#    include <DataTypes/DataTypeNullable.h>
 #    include <DataTypes/DataTypeString.h>
 #    include <DataTypes/DataTypesNumber.h>
-#    include <DataTypes/convertMySQLDataType.h>
 #    include <Databases/DatabaseFactory.h>
 #    include <Databases/MySQL/DatabaseMySQL.h>
 #    include <Databases/MySQL/FetchTablesColumnsList.h>
@@ -24,12 +22,8 @@
 #    include <Parsers/ASTCreateQuery.h>
 #    include <Parsers/ASTFunction.h>
 #    include <Parsers/ASTIdentifier.h>
-#    include <Parsers/IAST_erase.h>
-#    include <Parsers/ParserCreateQuery.h>
-#    include <Parsers/parseQuery.h>
 #    include <Processors/Executors/PullingPipelineExecutor.h>
 #    include <Processors/Sources/MySQLSource.h>
-#    include <QueryPipeline/QueryPipelineBuilder.h>
 #    include <Storages/AlterCommands.h>
 #    include <Storages/MySQL/MySQLHelpers.h>
 #    include <Storages/MySQL/MySQLSettings.h>
@@ -37,7 +31,6 @@
 #    include <Storages/StorageMySQL.h>
 #    include <base/isSharedPtrUnique.h>
 #    include <Common/escapeForFileName.h>
-#    include <Common/filesystemHelpers.h>
 #    include <Common/parseAddress.h>
 #    include <Common/parseRemoteDescription.h>
 #    include <Common/RemoteHostFilter.h>

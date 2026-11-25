@@ -1,4 +1,8 @@
 #include <Server/ClientEmbedded/ClientEmbeddedRunner.h>
+#include <Server/ClientEmbedded/PtyClientDescriptorSet.h>
+#include <Server/ClientEmbedded/ClientEmbedded.h>
+
+
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 

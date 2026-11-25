@@ -2,15 +2,22 @@
 
 #include <QueryPipeline/SizeLimits.h>
 #include <DataTypes/IDataType.h>
-#include <Interpreters/SetKeys.h>
-#include <Core/PlainRanges.h>
-#include <Storages/MergeTree/BoolMask.h>
+
+namespace DB
+{
+
+struct SetKeyColumns;
+struct PlainRanges;
+struct ProcessorMemoryStats;
+struct InternalCastFunctionCache;
+
+}
+
+struct BoolMask;
 
 #include <Common/callOnce.h>
 #include <Common/SharedMutex.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/ProcessorMemoryStats.h>
-#include <Interpreters/castColumn.h>
 #include <Columns/ColumnNullable.h>
 #include <Common/Logger_fwd.h>
 

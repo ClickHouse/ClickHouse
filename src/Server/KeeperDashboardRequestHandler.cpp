@@ -2,15 +2,11 @@
 
 #if USE_NURAFT
 
-#include <Coordination/KeeperStorage.h>
 #include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 
-#include <Poco/Net/HTTPServerResponse.h>
-#include <Poco/Util/LayeredConfiguration.h>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
 
@@ -18,7 +14,6 @@
 #include <IO/Operators.h>
 #include <Interpreters/Context.h>
 #include <Common/config_version.h>
-#include <Common/re2.h>
 #include <base/scope_guard.h>
 
 /// Embedded HTML pages

@@ -2,11 +2,9 @@
 
 #include <optional>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <unordered_map>
 
 #include <Core/Joins.h>
 #include <Processors/QueryPlan/RelationEstimateInfo.h>
-#include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <base/types.h>
 
 namespace DB

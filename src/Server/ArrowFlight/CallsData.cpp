@@ -1,4 +1,7 @@
 #include <Server/ArrowFlight/CallsData.h>
+#include <Common/quoteString.h>
+#include <Common/logger_useful.h>
+
 
 #if USE_ARROWFLIGHT
 

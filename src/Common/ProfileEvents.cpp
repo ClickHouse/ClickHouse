@@ -5,8 +5,6 @@
 #include <Common/PerCPU.h>
 #include <Common/CurrentThread.h>
 #include <Common/TraceSender.h>
-#include <Interpreters/Context.h>
-#include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 #include <Common/NamePrompter.h>
 #include <Common/StringUtils.h>

@@ -1,29 +1,39 @@
 #pragma once
 
 #include <optional>
+#include <Core/MySQL/PacketEndpoint.h>
 #include <Core/Block.h>
 #include <Core/MySQL/Authentication.h>
-#include <Core/MySQL/PacketsConnection.h>
-#include <Core/MySQL/PacketsGeneric.h>
-#include <Core/MySQL/PacketsProtocolText.h>
 #include <Core/ResultColumnOrigin.h>
-#include <base/getFQDNOrHostName.h>
 #include <Poco/Net/TCPServerConnection.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
-#include <IO/ReadBufferFromString.h>
-#include <Server/IServer.h>
 
 #include <base/types.h>
 #include "config.h"
 
 #if USE_SSL
 #    include <Poco/Net/SecureStreamSocket.h>
-#    include <Common/Crypto/KeyPair.h>
 #endif
 
 #include <memory>
 #include <mutex>
+
+namespace DB::MySQLProtocol::ConnectionPhase
+{
+
+class HandshakeResponse;
+
+}
+
+namespace DB
+{
+
+class ReadBufferFromString;
+class IServer;
+
+}
+
 
 namespace CurrentMetrics
 {

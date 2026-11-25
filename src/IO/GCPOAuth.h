@@ -2,9 +2,16 @@
 
 #include <string>
 #include <base/types.h>
-#include <IO/ConnectionTimeouts.h>
 #include <IO/HTTPCommon.h>
 #include <Common/SecretString.h>
+
+namespace DB
+{
+
+struct ConnectionTimeouts;
+
+}
+
 
 namespace DB
 {

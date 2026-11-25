@@ -3,7 +3,6 @@
 #include <Parsers/IAST_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <Processors/Formats/IInputFormat.h>
-#include <IO/SnappyMode.h>
 #include <cstddef>
 #include <memory>
 

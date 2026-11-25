@@ -38,7 +38,6 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/ErrorCodes.h>
 
 #include <base/scope_guard.h>
 

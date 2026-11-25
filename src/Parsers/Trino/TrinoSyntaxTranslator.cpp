@@ -1,4 +1,5 @@
 #include <Parsers/Trino/TrinoSyntaxTranslator.h>
+#include <Parsers/Lexer.h>
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>

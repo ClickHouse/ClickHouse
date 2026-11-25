@@ -1,7 +1,6 @@
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Common/DNSResolver.h>
 #include <Common/logger_useful.h>

@@ -1,5 +1,7 @@
 #include <Processors/QueryPlan/Optimizations/conflictDetector.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/logger_useful.h>
+
 
 namespace DB
 {

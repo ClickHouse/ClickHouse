@@ -6,7 +6,6 @@
 #include <type_traits>
 
 #include <Functions/IFunction.h>
-#include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/LowCardinalityExecutionHelpers.h>
 #include <DataTypes/DataTypeArray.h>

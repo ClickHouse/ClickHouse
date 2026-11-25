@@ -1,8 +1,6 @@
 #pragma once
-#include <Processors/IProcessor_fwd.h>
 #include <memory>
 #include <atomic>
-#include <vector>
 
 namespace DB
 {

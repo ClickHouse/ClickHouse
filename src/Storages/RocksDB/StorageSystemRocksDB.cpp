@@ -1,15 +1,12 @@
 #include <Columns/ColumnString.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
-#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Storages/RocksDB/StorageSystemRocksDB.h>
-#include <Storages/SelectQueryInfo.h>
 #include <Storages/RocksDB/StorageEmbeddedRocksDB.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Access/ContextAccess.h>
 #include <Common/StringUtils.h>
-#include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>

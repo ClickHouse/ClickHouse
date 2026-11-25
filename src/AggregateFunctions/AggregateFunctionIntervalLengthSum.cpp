@@ -1,8 +1,8 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Columns/IColumnImpl.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/Helpers.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
-#include <DataTypes/DataTypeDate.h>
 
 #include <unordered_set>
 

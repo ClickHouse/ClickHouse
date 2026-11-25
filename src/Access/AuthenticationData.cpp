@@ -11,7 +11,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/Access/ASTPublicSSHKey.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <Poco/LRUCache.h>
 
 #include <fmt/format.h>
 
@@ -24,7 +23,6 @@
 
 #if USE_SSL
 #    include <openssl/rand.h>
-#    include <openssl/err.h>
 #    include <Common/Crypto/X509Certificate.h>
 #    include <Common/OpenSSLHelpers.h>
 #endif

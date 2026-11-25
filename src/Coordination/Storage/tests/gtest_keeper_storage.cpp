@@ -1,4 +1,5 @@
 #include "config.h"
+#include <IO/WriteBufferFromFileBase.h>
 
 #if USE_NURAFT
 

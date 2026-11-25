@@ -7,7 +7,6 @@
 
 #include <memory>
 #include <Processors/ISource.h>
-#include <Processors/Sources/ThrowingExceptionSource.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/Pipe.h>

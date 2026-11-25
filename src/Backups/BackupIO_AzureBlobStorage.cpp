@@ -6,19 +6,11 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Interpreters/Context.h>
 #include <IO/SharedThreadPools.h>
-#include <IO/HTTPHeaderEntries.h>
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
 #include <Disks/IO/WriteBufferFromAzureBlobStorage.h>
 #include <IO/AzureBlobStorage/copyAzureBlobStorageFile.h>
 #include <Disks/IDisk.h>
 #include <Disks/DiskType.h>
-
-#include <Poco/Util/AbstractConfiguration.h>
-#include <boost/algorithm/string.hpp>
-#include <azure/storage/blobs/blob_options.hpp>
-#include <azure/core/context.hpp>
-#include <azure/core/url.hpp>
-#include <azure/storage/common/storage_credential.hpp>
 
 #include <filesystem>
 

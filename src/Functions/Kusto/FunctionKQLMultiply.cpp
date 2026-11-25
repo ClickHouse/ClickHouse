@@ -1,16 +1,12 @@
-#include <Columns/ColumnConst.h>
+
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/Kusto/KQLExactArithmetic.h>
-#include <Interpreters/Context.h>
-#include <Common/assert_cast.h>
 
 #include <cmath>
 #include <limits>

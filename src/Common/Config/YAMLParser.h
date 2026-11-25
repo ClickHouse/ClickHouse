@@ -4,7 +4,7 @@
 
 #include <base/types.h>
 #include <Poco/DOM/Document.h>
-#include <Poco/DOM/AutoPtr.h>
+#include <Poco/AutoPtr.h>
 
 #if USE_YAML_CPP
 

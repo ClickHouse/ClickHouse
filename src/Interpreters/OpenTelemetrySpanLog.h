@@ -1,9 +1,9 @@
 #pragma once
 
 #include <Interpreters/SystemLog.h>
+#include <Storages/ColumnsDescription.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Core/NamesAndAliases.h>
-#include <Storages/ColumnsDescription.h>
 
 namespace DB
 {

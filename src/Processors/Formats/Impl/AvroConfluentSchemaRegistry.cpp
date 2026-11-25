@@ -1,4 +1,8 @@
 #include <Processors/Formats/Impl/AvroConfluentSchemaRegistry.h>
+#include <string>
+
+
+#include <IO/ConnectionTimeouts.h>
 
 #if USE_AVRO
 

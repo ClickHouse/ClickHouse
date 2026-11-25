@@ -2,7 +2,6 @@
 
 #include <Common/Exception.h>
 #include <IO/WriteHelpers.h>
-#include <base/defines.h>
 #include <base/extended_types.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>

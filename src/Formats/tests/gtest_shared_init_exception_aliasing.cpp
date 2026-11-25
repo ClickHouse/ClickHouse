@@ -11,7 +11,6 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/Context.h>
 #include <Storages/SelectQueryInfo.h>
 
 namespace DB

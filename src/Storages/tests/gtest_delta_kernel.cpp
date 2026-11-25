@@ -1,4 +1,9 @@
 #include "config.h"
+#include <Poco/StreamChannel.h>
+#include <Common/tests/gtest_global_context.h>
+
+#include <string>
+
 
 #include <gtest/gtest.h>
 
@@ -8,20 +13,15 @@
 
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
-#include <Common/tests/gtest_global_context.h>
-#include <Common/tests/gtest_global_register.h>
 #include <Common/logger_useful.h>
 
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <Interpreters/SetSerialization.h>
 
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/ExpressionVisitor.h>
 
 #include <Poco/Logger.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/ConsoleChannel.h>
-#include <Poco/StreamChannel.h>
 
 #include "delta_kernel_ffi.hpp"
 

@@ -4,13 +4,11 @@
 #include <cstddef>
 
 #include <Interpreters/SetWithState.h>
-#include <Common/Stopwatch.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnSparse.h>
 #include <Core/ColumnWithTypeAndName.h>
-#include <base/types.h>
 
 #include <Poco/String.h>
 

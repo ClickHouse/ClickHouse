@@ -2,8 +2,15 @@
 #include <IO/Archives/TarArchiveWriter.h>
 #include <IO/Archives/ZipArchiveWriter.h>
 #include <IO/Archives/createArchiveWriter.h>
-#include <IO/WriteBuffer.h>
 #include <Common/Exception.h>
+
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
 
 
 namespace DB

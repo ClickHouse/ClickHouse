@@ -2,11 +2,18 @@
 
 #include <base/types.h>
 #include <Access/Common/AccessRightsElement.h>
-#include <IO/WriteBuffer.h>
 
 #include <functional>
 #include <memory>
 #include <vector>
+
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
 
 
 namespace DB

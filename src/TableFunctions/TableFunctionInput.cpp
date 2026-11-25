@@ -3,12 +3,10 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/ASTLiteral.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Common/Exception.h>
 #include <Storages/StorageInput.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <DataTypes/DataTypeFactory.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <TableFunctions/registerTableFunctions.h>
 

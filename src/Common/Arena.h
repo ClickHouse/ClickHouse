@@ -5,9 +5,8 @@
 #include <memory>
 #include <vector>
 #include <Core/Defines.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <Common/Allocator.h>
-#include <Common/memcpySmall.h>
 #include <base/getPageSize.h>
 #include <base/arithmeticOverflow.h>
 

@@ -1,4 +1,5 @@
 #include <Interpreters/InterpreterUpdateQuery.h>
+#include <Interpreters/QueryFlags.h>
 #include <Interpreters/InterpreterFactory.h>
 
 #include <Access/ContextAccess.h>

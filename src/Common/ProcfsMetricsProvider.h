@@ -1,7 +1,7 @@
 #pragma once
 
 #include <sys/types.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 
 #if defined(OS_LINUX)

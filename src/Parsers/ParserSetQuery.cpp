@@ -18,7 +18,6 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/SettingsChanges.h>
 #include <Common/checkStackSize.h>
-#include <Common/typeid_cast.h>
 
 namespace DB
 {

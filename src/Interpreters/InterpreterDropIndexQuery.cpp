@@ -1,4 +1,6 @@
 #include <Interpreters/InterpreterDropIndexQuery.h>
+#include <Parsers/ASTExpressionList.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Interpreters/InterpreterAlterQuery.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/Context.h>

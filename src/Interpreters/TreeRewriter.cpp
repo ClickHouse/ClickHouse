@@ -1,4 +1,6 @@
 #include <algorithm>
+
+#include <Interpreters/RequiredSourceColumnsData.h>
 #include <memory>
 #include <set>
 
@@ -7,7 +9,6 @@
 
 #include <Core/Settings.h>
 #include <Core/NamesAndTypes.h>
-#include <Core/SettingsEnums.h>
 
 #include <Interpreters/ArrayJoinedColumnsVisitor.h>
 #include <Interpreters/CollectJoinOnKeysVisitor.h>
@@ -62,7 +63,6 @@
 #include <Common/checkStackSize.h>
 #include <Common/CurrentThread.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/StorageView.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 

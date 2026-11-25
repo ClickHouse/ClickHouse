@@ -1,4 +1,5 @@
 #include <LogRunner.h>
+#include <Common/ZooKeeper/ZooKeeperImpl.h>
 
 #include <chrono>
 #include <filesystem>
@@ -27,7 +28,6 @@
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/Exception.h>
 #include <Common/InterruptListener.h>
-#include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/scope_guard_safe.h>

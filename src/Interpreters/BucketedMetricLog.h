@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Interpreters/MetricLog.h>
+#include <Interpreters/MetricLog.h> // IWYU pragma: keep
 
 
 namespace DB

@@ -1,4 +1,5 @@
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>

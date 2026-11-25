@@ -4,6 +4,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
 
 #include <Processors/QueryPlan/Optimizations/Cascades/Cost.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
@@ -11,10 +12,6 @@
 #include <base/types.h>
 #include <memory>
 #include <optional>
-#include <set>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
 
 namespace DB
 {

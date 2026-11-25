@@ -24,7 +24,6 @@
 
 #if USE_ROCKSDB
 #include <rocksdb/status.h>
-#include <rocksdb/table_properties.h>
 #endif
 
 #include <limits>

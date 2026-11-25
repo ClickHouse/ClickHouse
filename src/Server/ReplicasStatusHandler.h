@@ -1,7 +1,9 @@
 #pragma once
 
 #include <Server/HTTP/HTTPRequestHandler.h>
-#include <Poco/Util/LayeredConfiguration.h>
+#include <Interpreters/Context_fwd.h>
+#include <Server/HTTP/HTTPServerRequest.h>
+
 
 namespace DB
 {

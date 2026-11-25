@@ -8,7 +8,6 @@
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Common/FileChecker.h>
-#include <Common/escapeForFileName.h>
 #include <Core/NamesAndTypes.h>
 
 

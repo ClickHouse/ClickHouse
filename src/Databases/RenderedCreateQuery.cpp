@@ -1,4 +1,5 @@
 #include <Databases/RenderedCreateQuery.h>
+#include <Common/SensitiveDataMasker.h>
 
 #include <Core/Settings.h>
 #include <Core/UUID.h>

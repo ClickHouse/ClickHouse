@@ -2,13 +2,20 @@
 
 #include <config.h>
 
-#include <Core/Field.h>
-#include <Columns/ColumnString.h>
+#include <Columns/IColumn.h>
 
 #if USE_PARQUET
 
 #include <Common/VectorWithMemoryTracking.h>
-#include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
+#include <Processors/Formats/Impl/Parquet/ThriftUtil.h> // IWYU pragma: keep
+
+namespace DB
+{
+
+class Field;
+
+}
+
 
 namespace DB
 {

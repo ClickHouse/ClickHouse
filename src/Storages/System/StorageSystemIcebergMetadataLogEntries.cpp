@@ -1,4 +1,9 @@
 #include <Access/ContextAccess.h>
+#include <Databases/IDatabase.h>
+
+
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
+#include <string>
 #include <Columns/ColumnString.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime64.h>

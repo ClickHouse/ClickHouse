@@ -1,7 +1,5 @@
 #include <Columns/ColumnString.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -13,7 +11,6 @@
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Access/ContextAccess.h>
-#include <Common/typeid_cast.h>
 #include <Databases/IDatabase.h>
 #include <Storages/System/extractTablesFilter.h>
 

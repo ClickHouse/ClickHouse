@@ -1,7 +1,8 @@
 #pragma once
 
 #include <Formats/FormatFilterInfo.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <IO/WriteBufferFromFileBase.h>
+#include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h> // IWYU pragma: keep
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/DataFileStatistics.h>

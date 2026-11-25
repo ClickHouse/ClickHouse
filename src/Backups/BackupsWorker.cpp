@@ -7,7 +7,6 @@
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupFileInfo.h>
-#include <Backups/BackupInMemory.h>
 #include <Backups/BackupInfo.h>
 #include <Backups/BackupSettings.h>
 #include <Backups/BackupUtils.h>
@@ -28,8 +27,6 @@
 #include <Interpreters/BackupLog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTBackupQuery.h>
-#include <Parsers/ASTSystemQuery.h>
-#include <Parsers/ASTFunction.h>
 #include <Common/DateLUT.h>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
@@ -37,10 +34,8 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
-#include <Common/scope_guard_safe.h>
 #include <Common/ThreadPool.h>
 #include <Common/thread_local_rng.h>
-#include <Common/formatReadable.h>
 #include <Common/ThrottlerArray.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Core/Settings.h>
@@ -50,7 +45,6 @@
 #include <boost/range/adaptor/map.hpp>
 
 
-#include <Parsers/ASTAlterQuery.h>
 #include <base/sanitizer_defs.h>
 
 namespace CurrentMetrics

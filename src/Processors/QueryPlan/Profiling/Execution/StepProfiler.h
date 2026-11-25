@@ -1,11 +1,9 @@
 #pragma once
 
 #include <Processors/QueryPlan/Profiling/Analysis/PlanAnalysisSnapshot.h>
-#include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Profiling/Execution/WorkInterval.h>
 
-#include <Common/Stopwatch.h>
 #include <base/types.h>
 
 #include <boost/container_hash/hash.hpp>
@@ -13,8 +11,15 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
-#include <unordered_map>
 #include <utility>
+
+namespace DB
+{
+
+class StepWallClock;
+
+}
+
 
 namespace DB
 {

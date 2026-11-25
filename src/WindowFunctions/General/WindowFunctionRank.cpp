@@ -1,3 +1,4 @@
+#include <WindowFunctions/Common/WindowFunctionRequirements.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>

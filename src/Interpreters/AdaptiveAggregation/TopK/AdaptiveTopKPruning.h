@@ -10,7 +10,7 @@
 
 #include <base/defines.h>
 #include <base/types.h>
-#include <Interpreters/AdaptiveAggregation/AdaptivePartitionLayout.h>
+#include <Interpreters/AdaptiveAggregation/AdaptiveAggregation.h>
 
 namespace DB
 {

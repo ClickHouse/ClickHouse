@@ -1,4 +1,4 @@
-#include <Columns/ColumnConst.h>
+
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>

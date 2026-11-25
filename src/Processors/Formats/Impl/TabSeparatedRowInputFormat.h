@@ -3,7 +3,6 @@
 #include <Formats/FormatSettings.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
-#include <Processors/Formats/ISchemaReader.h>
 #include <IO/PeekableReadBuffer.h>
 
 

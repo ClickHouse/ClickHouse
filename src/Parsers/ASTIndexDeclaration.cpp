@@ -2,7 +2,6 @@
 
 #include <Poco/String.h>
 #include <Common/SipHash.h>
-#include <Common/quoteString.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/ASTExpressionList.h>

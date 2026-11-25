@@ -1,10 +1,10 @@
 #pragma once
 
 #include <optional>
+#include <Storages/Statistics/RelationProfile.h>
 #include <string_view>
 #include <base/types.h>
 #include <fmt/format.h>
-#include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB

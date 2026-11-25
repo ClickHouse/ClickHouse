@@ -1,12 +1,9 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Formats/FormatSettings.h>
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <Common/FieldVisitorToString.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnVector.h>
-#include <Columns/ColumnNullable.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
@@ -15,7 +12,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
-#include <IO/WriteBufferFromVector.h>
 #include <Common/Arena.h>
 #include <Common/FieldBinaryEncoding.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -332,7 +328,7 @@ struct AggregateFunctionMergedJSONPatchData
                 ReadBufferFromString val_buf(entry.value_blob);
                 auto ser_it = typed_path_serializations.find(String(path));
                 if (ser_it != typed_path_serializations.end())
-                    ser_it->second->deserializeBinary(*typed_it->second, val_buf, {});
+                    ser_it->second->deserializeBinary(*typed_it->second, val_buf, FormatSettings{});
             }
             else
             {
@@ -340,11 +336,11 @@ struct AggregateFunctionMergedJSONPatchData
                 if (auto dynamic_it = result_column.getDynamicPathsPtrs().find(path);
                     dynamic_it != result_column.getDynamicPathsPtrs().end())
                 {
-                    DataTypeDynamic().getDefaultSerialization()->deserializeBinary(*dynamic_it->second, val_buf, {});
+                    DataTypeDynamic().getDefaultSerialization()->deserializeBinary(*dynamic_it->second, val_buf, FormatSettings{});
                 }
                 else if (auto * dynamic_path_column = result_column.tryToAddNewDynamicPath(path))
                 {
-                    DataTypeDynamic().getDefaultSerialization()->deserializeBinary(*dynamic_path_column, val_buf, {});
+                    DataTypeDynamic().getDefaultSerialization()->deserializeBinary(*dynamic_path_column, val_buf, FormatSettings{});
                 }
                 else
                 {

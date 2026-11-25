@@ -2,9 +2,9 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 
-#include <Columns/ColumnConst.h>
-#include <Common/assert_cast.h>
+
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -14,8 +14,6 @@
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>

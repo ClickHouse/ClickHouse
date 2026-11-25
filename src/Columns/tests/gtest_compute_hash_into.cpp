@@ -7,7 +7,6 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnFixedString.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnNullable.h>
@@ -25,7 +24,6 @@
 #include <Core/Field.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/assert_cast.h>
-#include <Common/thread_local_rng.h>
 
 #include <cstring>
 #include <string>

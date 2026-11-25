@@ -4,9 +4,6 @@
 
 #if USE_H3
 
-#include <constants.h>
-#include <h3api.h>
-
 #include <Interpreters/Context_fwd.h>
 
 namespace DB

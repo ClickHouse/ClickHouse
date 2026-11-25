@@ -1,18 +1,15 @@
 #include "config.h"
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 
 #if USE_DELTA_KERNEL_RS
 
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableSnapshot.h>
 #include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
 
-#include <Core/ColumnWithTypeAndName.h>
 #include <Core/Types.h>
 #include <Core/NamesAndTypes.h>
-#include <Core/Field.h>
 #include <Core/Settings.h>
 
-#include <Columns/IColumn.h>
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
@@ -21,21 +18,16 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/setThreadName.h>
 
-#include <IO/ReadBufferFromString.h>
-#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 
-#include <Storages/ObjectStorage/DataLakes/DeltaLake/DataObjectInfo.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/getSchemaFromSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/PartitionPruner.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/ExpressionVisitor.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/EnginePredicate.h>
-#include <Storages/ObjectStorage/Utils.h>
 #include <delta_kernel_ffi.hpp>
 #include <fmt/ranges.h>
-#include <roaring/roaring.hh>
 
 namespace DB::ErrorCodes
 {

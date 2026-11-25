@@ -12,14 +12,11 @@
 #include <Common/SipHash.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/assert_cast.h>
-#include <base/unaligned.h>
 
 #include <Columns/ColumnLowCardinality.h>
 
-#include <Core/Defines.h>
 #include <algorithm>
 #include <memory>
-#include <Common/HashTable/Hash.h>
 
 namespace DB
 {

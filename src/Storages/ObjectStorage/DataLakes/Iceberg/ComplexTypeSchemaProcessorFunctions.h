@@ -4,7 +4,6 @@
 #include <variant>
 #include <vector>
 
-#include <Core/Types.h>
 #include <Interpreters/ActionsDAG.h>
 
 #include <Core/Field.h>
@@ -12,7 +11,6 @@
 #include <Functions/IFunction.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
-#include <Poco/JSON/Stringifier.h>
 #include <Poco/SharedPtr.h>
 
 #include <mutex>

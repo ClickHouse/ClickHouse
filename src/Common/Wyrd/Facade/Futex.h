@@ -1,11 +1,10 @@
 #pragma once
 
-#include <Common/Wyrd/Facade/Atomic.h>
-#include <base/types.h>
-
-#include <source_location>
-
-#if !defined(WYRD_ENABLED)
+#if defined(WYRD_ENABLED)
+#    include <Common/Wyrd/Facade/Atomic.h>
+#    include <base/types.h>
+#    include <source_location>
+#else
 #    include <Common/futex.h>
 #endif
 

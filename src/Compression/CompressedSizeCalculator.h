@@ -3,7 +3,6 @@
 #include <Compression/ICompressionCodec.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBuffer.h>
-#include <base/defines.h>
 #include <Common/PODArray.h>
 
 

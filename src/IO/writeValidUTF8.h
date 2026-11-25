@@ -1,6 +1,6 @@
 #pragma once
 
-#include <base/types.h>
+#include <base/types.h> // IWYU pragma: keep
 
 #include <bit>
 #include <cstring>

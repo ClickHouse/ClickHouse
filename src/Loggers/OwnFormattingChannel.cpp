@@ -1,4 +1,5 @@
 #include <Loggers/OwnFormattingChannel.h>
+#include <Loggers/ExtendedLogMessage.h>
 #include <Loggers/OwnPatternFormatter.h>
 #include <Common/Exception.h>
 

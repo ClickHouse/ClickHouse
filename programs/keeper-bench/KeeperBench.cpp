@@ -1,7 +1,6 @@
 #include <csignal>
 
 #include <iostream>
-#include <boost/program_options.hpp>
 #include <GeneratedRunner.h>
 #include <LogRunner.h>
 #include <StorageRunner.h>
@@ -11,7 +10,6 @@
 #include <Common/ThreadPool.h>
 #include <IO/SharedThreadPools.h>
 #include <Common/scope_guard_safe.h>
-#include <Core/Types.h>
 #include <boost/program_options/variables_map.hpp>
 
 namespace DB::ErrorCodes

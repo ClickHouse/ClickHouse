@@ -1,5 +1,4 @@
 #include <Core/Block.h>
-#include <Formats/FormatSettings.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <IO/Operators.h>

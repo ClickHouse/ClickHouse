@@ -1,4 +1,5 @@
 #include <Parsers/CommonParsers.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/MySQL/ASTCreateDefines.h>
 #include <Parsers/MySQL/ASTDeclareIndex.h>

@@ -1,24 +1,22 @@
 #pragma once
 
 #include <functional>
+#include <sys/stat.h>
+#include <IO/ReadBufferFromFileBase.h> // IWYU pragma: keep
+
+
 #include <memory>
 #include <optional>
 #include <vector>
 #include <unordered_map>
 #include <Poco/Timestamp.h>
-#include <IO/ReadSettings.h>
-#include <IO/WriteSettings.h>
-#include <IO/ReadBufferFromFileBase.h>
-#include <IO/WriteBufferFromFileBase.h>
 #include <Disks/DirectoryIterator.h>
-#include <Disks/WriteMode.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
 #include <Disks/DiskObjectStorage/Replication/Location.h>
 #include <Disks/DiskCommitTransactionOptions.h>
 #include <Disks/DiskType.h>
-#include <Common/ErrorCodes.h>
 
 namespace DB
 {

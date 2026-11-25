@@ -1,8 +1,9 @@
 #pragma once
 
 #include <Storages/MergeTree/Compaction/PartProperties.h>
+#include <unordered_set>
 #include <Storages/MergeTree/Compaction/PartitionStatistics.h>
-#include <Storages/MergeTree/MergeTreeData.h>
+#include <Common/LoggingHelpers.h>
 
 #include <memory>
 #include <optional>

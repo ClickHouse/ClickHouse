@@ -1,6 +1,7 @@
 #include <Storages/MaterializedView/RefreshSchedule.h>
+#include <Parsers/ASTTimeInterval.h>
+#include <base/extended_types.h>
 
-#include <Common/thread_local_rng.h>
 
 #include <algorithm>
 

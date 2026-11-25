@@ -1,6 +1,5 @@
 #pragma once
 
-#include <DataTypes/IDataType.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Core/Names.h>
 

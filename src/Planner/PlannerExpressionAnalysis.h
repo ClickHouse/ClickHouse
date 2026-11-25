@@ -1,16 +1,21 @@
 #pragma once
 
 #include <Core/ColumnsWithTypeAndName.h>
-
-#include <Analyzer/IQueryTreeNode.h>
+#include <Interpreters/Aggregator.h>
 
 #include <Interpreters/ActionsDAG.h>
 
-#include <Planner/PlannerAggregation.h>
-#include <Planner/PlannerContext.h>
+#include <Planner/PlannerAggregation.h> // IWYU pragma: keep
 #include <Planner/PlannerCorrelatedSubqueries.h>
-#include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/PlannerWindowFunctions.h>
+
+namespace DB
+{
+
+class PlannerQueryProcessingInfo;
+
+}
+
 
 namespace DB
 {

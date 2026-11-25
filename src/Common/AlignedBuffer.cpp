@@ -1,7 +1,6 @@
 #include <Common/AlignedBuffer.h>
 
 #include <Common/CacheLine.h>
-#include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/formatReadable.h>
 #include <Common/memory.h>

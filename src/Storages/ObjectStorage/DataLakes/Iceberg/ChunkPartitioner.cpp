@@ -1,5 +1,8 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ChunkPartitioner.h>
 
+#include <DataTypes/DataTypesNumber.h>
+
+
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>

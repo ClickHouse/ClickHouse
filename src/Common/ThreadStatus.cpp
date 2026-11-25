@@ -1,9 +1,9 @@
 #include <Common/ThreadStatus.h>
+#include <base/scope_guard.h>
 
-#include <Core/Settings.h>
+
 #include <Interpreters/Context.h>
 #include <base/getPageSize.h>
-#include <base/scope_guard.h>
 #include <Common/CurrentThread.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
@@ -14,14 +14,9 @@
 #include <Common/ThreadProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/memory.h>
-#include <Common/setThreadName.h>
 #include <Common/PerCPUMemory.h>
 
-#include <Poco/Logger.h>
-
 #include <csignal>
-#include <sys/mman.h>
-#include <unordered_map>
 
 
 namespace DB

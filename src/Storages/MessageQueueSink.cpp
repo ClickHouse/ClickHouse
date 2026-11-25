@@ -1,7 +1,10 @@
 #include <Storages/MessageQueueSink.h>
+
+
+#include <Storages/IMessageProducer.h>
+#include <IO/WriteBufferFromString.h>
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/IRowOutputFormat.h>
-#include <Common/Exception.h>
 #include <Common/logger_useful.h>
 
 namespace DB

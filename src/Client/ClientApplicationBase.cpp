@@ -1,25 +1,22 @@
 #include <Client/ClientApplicationBase.h>
+#include <Poco/SimpleFileChannel.h>
+#include <Poco/ConsoleChannel.h>
 
 #include <base/argsToConfig.h>
 #include <base/safeExit.h>
 #include <Common/clearPasswordFromCommandLine.h>
-#include <Common/TerminalSize.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/SignalHandlers.h>
-#include <Client/JWTProvider.h>
 #include <Core/Settings.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
 #include <Common/config_version.h>
-#include "config.h"
 
 #include <unordered_set>
 #include <string>
 #include <fmt/ranges.h>
-#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/replace.hpp>
-#include <boost/algorithm/string/split.hpp>
 
 using namespace std::literals;
 

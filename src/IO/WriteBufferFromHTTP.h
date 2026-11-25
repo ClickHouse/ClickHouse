@@ -1,7 +1,6 @@
 #pragma once
 
 #include <IO/ConnectionTimeouts.h>
-#include <IO/WriteBuffer.h>
 #include <IO/HTTP/HTTPClientIO.h>
 #include <IO/HTTPCommon.h>
 #include <IO/HTTPHeaderEntries.h>

@@ -1,6 +1,19 @@
 #include <Functions/FunctionsConversion.h>
+#include <Columns/ColumnObject.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/NaNUtils.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
+#include <DataTypes/DataTypeNothing.h>
+#include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/Serializations/SerializationQBit.h>
+#include <Functions/castTypeToEither.h>
+#include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeQBit.h>
+#include <DataTypes/DataTypeMap.h>
+
+
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/iota.h>

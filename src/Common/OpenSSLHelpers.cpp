@@ -5,7 +5,6 @@
 
 #include <Common/Base64.h>
 #include <Common/Exception.h>
-#include <Common/Crypto/KeyPair.h>
 
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -13,10 +12,7 @@
 #include <openssl/kdf.h>
 #include <openssl/core_names.h>
 #include <openssl/obj_mac.h>
-#include <openssl/pem.h>
 #include <openssl/x509v3.h>
-
-#include <base/scope_guard.h>
 
 
 namespace DB

@@ -1,10 +1,16 @@
 #pragma once
 
-#include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/FsSnapshot.h>
-
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace DB
+{
+
+struct DirectoryRemoteInfo;
+
+}
+
 
 namespace DB
 {

@@ -1,5 +1,8 @@
 #include <Processors/Transforms/MaterializingCTETransform.h>
 
+
+#include <Processors/Executors/PushingPipelineExecutor.h>
+
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>

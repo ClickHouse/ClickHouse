@@ -1,13 +1,15 @@
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/logger_useful.h>
+
+
 #include <Processors/QueryPlan/Optimizations/joinOrderBitSet.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderDP.h>
 
 #include <Interpreters/ProcessList.h>
 
 #include <utility>
-#include <vector>
 
 namespace DB
 {

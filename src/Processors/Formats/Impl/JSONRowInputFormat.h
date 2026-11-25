@@ -1,7 +1,7 @@
 #pragma once
 
-#include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Formats/Impl/JSONEachRowRowInputFormat.h>
+#include <IO/PeekableReadBuffer.h>
 
 
 namespace DB

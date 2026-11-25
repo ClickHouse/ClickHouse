@@ -1,5 +1,4 @@
 #pragma once
-#include <Processors/ISimpleTransform.h>
 #include <Processors/IInflatingTransform.h>
 
 namespace DB

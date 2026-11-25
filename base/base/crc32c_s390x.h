@@ -1,5 +1,7 @@
 #pragma once
 
+#if defined(__s390x__)
+
 #include <crc32-s390x.h>
 
 inline uint32_t s390x_crc32c_u8(uint32_t crc, uint8_t v)
@@ -24,3 +26,5 @@ inline uint64_t s390x_crc32c(uint64_t crc, uint64_t v)
     v = __builtin_bswap64(v);
     return crc32c_le_vx(static_cast<uint32_t>(crc), reinterpret_cast<unsigned char *>(&v), sizeof(uint64_t));
 }
+
+#endif

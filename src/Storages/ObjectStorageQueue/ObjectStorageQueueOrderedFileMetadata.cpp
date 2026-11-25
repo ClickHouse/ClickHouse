@@ -1,4 +1,11 @@
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueOrderedFileMetadata.h>
+
+
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+
+#include <IO/Operators.h>
+
+
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMetadata.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
@@ -6,8 +13,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/Context.h>
-#include <Poco/JSON/Parser.h>
-#include <numeric>
 #include <set>
 
 #include <boost/algorithm/string/replace.hpp>

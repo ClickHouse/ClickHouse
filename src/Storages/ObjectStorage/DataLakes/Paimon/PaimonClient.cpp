@@ -1,6 +1,7 @@
 #include <optional>
+#include <Poco/JSON/Parser.h>
+#include <IO/ReadSettings.h>
 #include <config.h>
-#include <Poco/Logger.h>
 #include <Common/logger_useful.h>
 
 #if USE_AVRO
@@ -16,10 +17,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#include <DataTypes/DataTypeDateTime64.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypesDecimal.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/IStoragePolicy.h>
@@ -29,23 +27,15 @@
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonClient.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonTableSchema.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <base/types.h>
 #include <Common/Exception.h>
-#include <Common/assert_cast.h>
 
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnTuple.h>
-#include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <Formats/FormatFactory.h>
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/Utils.h>
 #include <Storages/ObjectStorage/Utils.h>
-#include <boost/graph/properties.hpp>
 #include <fmt/format.h>
-#include <fmt/ranges.h>
 
 
 using namespace Paimon;

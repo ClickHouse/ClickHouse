@@ -3,7 +3,6 @@
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Disks/IDiskTransaction.h>
-#include <string>
 #include <cerrno>
 
 

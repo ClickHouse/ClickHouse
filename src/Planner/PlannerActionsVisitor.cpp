@@ -1,4 +1,5 @@
 #include <utility>
+#include <Functions/IFunctionAdaptors.h>
 #include <ranges>
 #include <Planner/PlannerActionsVisitor.h>
 

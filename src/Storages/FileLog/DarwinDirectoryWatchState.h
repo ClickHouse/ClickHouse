@@ -1,7 +1,5 @@
 #pragma once
 
-#include <base/defines.h>
-
 #if defined(OS_DARWIN)
 
 #include <base/types.h>

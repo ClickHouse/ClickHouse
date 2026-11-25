@@ -5,7 +5,6 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/Scheduler/WorkloadSettings.h>
 #include <Common/Scheduler/ISchedulerNode.h>
-#include <Parsers/ASTSetQuery.h>
 #include <IO/ReadHelpers.h>
 
 

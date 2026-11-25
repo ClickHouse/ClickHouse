@@ -10,7 +10,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 
-#include <boost/dynamic_bitset.hpp>
+#include <boost/dynamic_bitset.hpp> // IWYU pragma: keep
 
 #include <expected>
 #include <functional>

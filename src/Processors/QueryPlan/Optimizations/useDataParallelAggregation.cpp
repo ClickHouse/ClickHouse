@@ -1,7 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <DataTypes/hasNullable.h>
-#include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/AggregatingStep.h>

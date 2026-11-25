@@ -1,7 +1,8 @@
 #include <Backups/BackupCoordinationStageSync.h>
+#include <string>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 
 #include <base/chrono_io.h>
-#include <Common/ZooKeeper/Common.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ZooKeeper/KeeperException.h>

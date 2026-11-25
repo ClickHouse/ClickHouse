@@ -4,11 +4,17 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
-#include <thread>
 
 #include <Common/CacheLine.h>
 #include <Common/ThreadPool.h>
-#include <Coordination/CoordinationSettings.h>
+
+namespace DB
+{
+
+struct CoordinationSettings;
+
+}
+
 
 namespace DB
 {

@@ -1,4 +1,5 @@
 #include <IO/WriteBufferFromString.h>
+#include <Parsers/IASTFormatState.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFormatting.h>
 #include <Parsers/ASTIdentifier.h>

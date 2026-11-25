@@ -1,5 +1,8 @@
 
 #include <Common/CurrentThread.h>
+#include <IO/SeekableReadBuffer.h>
+
+
 #include <Common/MemoryTracker.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/logger_useful.h>
@@ -12,7 +15,6 @@
 #include <Common/StringUtils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnDynamic.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
 #include <Columns/ColumnMap.h>

@@ -1,8 +1,8 @@
 #pragma once
 
-#include <Functions/FunctionBaseXXConversion.h>
 
 #include <Common/Base58.h>
+#include <Functions/FunctionBaseXXConversion.h> // IWYU pragma: keep
 
 #include <functional>
 

@@ -1,5 +1,8 @@
 #include <Client/AI/AIClientFactory.h>
-#include <boost/algorithm/string.hpp>
+
+
+#include <Client/AI/AIConfiguration.h>
+
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 

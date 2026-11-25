@@ -23,8 +23,6 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/TopKThresholdTracker.h>
-#include <Storages/SelectQueryInfo.h>
-#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>

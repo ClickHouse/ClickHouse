@@ -1,6 +1,5 @@
 #include <Common/ProxyListConfigurationResolver.h>
 
-#include <Common/StringUtils.h>
 #include <Poco/URI.h>
 
 namespace DB

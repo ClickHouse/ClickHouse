@@ -1,11 +1,11 @@
 #pragma once
 
-#include <Client/Connection.h>
 #include <Common/Logger.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Interpreters/Cluster.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSource.h>
-#include <unordered_set>
+#include <Storages/ObjectStorage/StorageObjectStorageSource.h> // IWYU pragma: keep
+#include <Storages/ObjectStorage/IObjectIterator.h>
+
+
 #include <vector>
 #include <atomic>
 #include <mutex>

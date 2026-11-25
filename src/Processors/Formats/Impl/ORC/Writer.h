@@ -1,11 +1,10 @@
 #pragma once
 
-#include <Processors/Formats/Impl/ORC/Statistics.h>
-#include <Processors/Formats/Impl/ORC/Stream.h>
+#include <Processors/Formats/Impl/ORC/Compression.h>
 #include <Processors/Formats/Impl/ORC/Type.h>
-#include <Columns/IColumn.h>
 #include <Processors/Chunk.h>
-#include <DataTypes/IDataType.h>
+#include <DataTypes/IDataType_fwd.h>
+#include <Columns/IColumn_fwd.h>
 
 #include <memory>
 #include <string>

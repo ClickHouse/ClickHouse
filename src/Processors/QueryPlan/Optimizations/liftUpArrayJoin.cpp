@@ -1,9 +1,9 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Common/typeid_cast.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/ArrayJoinAction.h>
 
 namespace DB::QueryPlanOptimizations
 {

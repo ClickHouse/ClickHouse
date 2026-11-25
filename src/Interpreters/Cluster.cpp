@@ -1,4 +1,5 @@
 #include <Core/Settings.h>
+#include <Common/Macros.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -9,7 +10,6 @@
 #include <base/range.h>
 #include <base/sort.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Poco/Util/Application.h>
 #include <Common/Config/AbstractConfigurationComparison.h>
 #include <Common/Config/ConfigHelper.h>
 #include <Common/DNSResolver.h>

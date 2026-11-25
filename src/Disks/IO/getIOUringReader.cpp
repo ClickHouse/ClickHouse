@@ -3,7 +3,6 @@
 #if USE_LIBURING
 
 #include <Interpreters/Context.h>
-#include <Common/ErrorCodes.h>
 
 namespace DB
 {

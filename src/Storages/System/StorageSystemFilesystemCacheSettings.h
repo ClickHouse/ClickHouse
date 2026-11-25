@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Storages/System/IStorageSystemOneBlock.h>
-#include <Interpreters/FileCache/FileCache_fwd_internal.h>
 
 namespace DB
 {

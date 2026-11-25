@@ -1,4 +1,9 @@
 #include <atomic>
+
+
+#include <Common/ProcessorMemoryStats.h>
+#include <Core/PlainRanges.h>
+#include <Interpreters/SetKeys.h>
 #include <optional>
 #include <shared_mutex>
 
@@ -20,10 +25,6 @@
 #include <Columns/ColumnNullable.h>
 #include <DataTypes/DataTypeNullable.h>
 
-#include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTLiteral.h>
-
 #include <Interpreters/Set.h>
 #include <Interpreters/SetVariants.h>
 #include <Interpreters/DiskSet/DiskSet.h>
@@ -37,8 +38,6 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/getDateTime64CastLossMap.h>
 #include <Interpreters/Context.h>
-
-#include <Processors/Chunk.h>
 
 #include <Storages/MergeTree/KeyCondition.h>
 

@@ -10,7 +10,6 @@
 #endif
 
 #include <Core/ServerSettings.h>
-#include <Common/ProxyConfigurationResolverProvider.h>
 #include <IO/AzureBlobStorage/PocoHTTPClient.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>

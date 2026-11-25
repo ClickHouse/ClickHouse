@@ -1,11 +1,11 @@
 #include <Storages/StatisticsDescription.h>
+#include <Poco/String.h>
 
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTStatisticsDeclaration.h>
-#include <Parsers/ParserCreateQuery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/IdentifierSemantic.h>
 

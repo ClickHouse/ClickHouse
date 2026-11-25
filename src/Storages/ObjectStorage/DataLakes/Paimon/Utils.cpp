@@ -6,12 +6,10 @@
 #include <utility>
 #include <vector>
 #include <boost/algorithm/string/predicate.hpp>
-#include <double-conversion/double-conversion.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <IO/WriteHelpers.h>
-#include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonTableSchema.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/Types.h>

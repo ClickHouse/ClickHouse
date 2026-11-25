@@ -1,4 +1,7 @@
 #include <Columns/ColumnConst.h>
+#include <Processors/QueryPlan/JoinStepLogical.h>
+
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSet.h>
@@ -14,7 +17,6 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/TableJoin.h>
-#include <Parsers/ASTWindowDefinition.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -25,9 +27,7 @@
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
-#include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -47,7 +47,6 @@
 #include <Storages/StorageMerge.h>
 #include <Common/typeid_cast.h>
 
-#include <stack>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>

@@ -12,12 +12,9 @@
 
 #include <DataTypes/convertMySQLDataType.h>
 
-#include <Core/Field.h>
 #include <base/types.h>
 #include <Core/MultiEnum.h>
 #include <Core/SettingsEnums.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/IAST.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -28,10 +25,8 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeCustomGeo.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/IDataType.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

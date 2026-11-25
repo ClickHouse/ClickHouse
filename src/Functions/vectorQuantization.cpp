@@ -13,8 +13,6 @@
 #include <Common/VectorQuantizer.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <vector>
-
 namespace DB
 {
 

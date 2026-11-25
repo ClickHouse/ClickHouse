@@ -2,7 +2,6 @@
 
 #include <Core/Types.h>
 #include <Common/CacheBase.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/PODArray.h>
 #include <Common/SipHash.h>
 

@@ -5,12 +5,9 @@
 
 #include <Core/PostgreSQL/Utils.h>
 #include <Common/ReplicasReconnector.h>
-#include <Common/parseRemoteDescription.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <Common/logger_useful.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/Operators.h>
 
 namespace DB
 {

@@ -1,4 +1,6 @@
 #include <unistd.h>
+
+#include <Core/Defines.h>
 #include <cmath>
 #include <cstdlib>
 #include <csignal>
@@ -19,7 +21,6 @@
 #include <AggregateFunctions/registerAggregateFunctions.h>
 #include <Client/ClientBaseHelpers.h>
 #include <base/defines.h>
-#include <boost/program_options.hpp>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
@@ -28,7 +29,7 @@
 #include <Core/Settings.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadBufferFromMemory.h>
-#include <IO/WriteBufferFromFile.h>
+#include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
@@ -42,7 +43,6 @@
 #include <Common/TerminalSize.h>
 #include <Common/StudentTTest.h>
 #include <Common/CurrentMetrics.h>
-#include <IO/WriteBuffer.h>
 #include <Client/ClientApplicationBaseParser.h>
 #include <Parsers/parseQuery.h>
 #include <Columns/ColumnString.h>

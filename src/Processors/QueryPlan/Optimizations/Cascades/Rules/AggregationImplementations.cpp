@@ -8,7 +8,6 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
-#include <Core/SortDescription.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 #include <memory>

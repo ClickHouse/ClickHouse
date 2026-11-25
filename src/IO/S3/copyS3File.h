@@ -4,7 +4,8 @@
 
 #if USE_AWS_S3
 
-#include <IO/S3Settings.h>
+#include <IO/S3Common.h>
+#include <IO/S3/Client.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <base/types.h>

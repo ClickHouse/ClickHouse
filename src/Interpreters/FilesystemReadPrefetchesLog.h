@@ -1,10 +1,10 @@
 #pragma once
 
 #include <Common/Priority.h>
+#include <Storages/ColumnsDescription.h>
 #include <Common/Stopwatch.h>
 #include <Core/NamesAndAliases.h>
 #include <Interpreters/SystemLog.h>
-#include <Storages/ColumnsDescription.h>
 
 namespace DB
 {

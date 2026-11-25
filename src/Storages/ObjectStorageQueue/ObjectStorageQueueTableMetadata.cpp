@@ -1,4 +1,7 @@
-#include <config.h>
+
+
+#include <IO/WriteHelpers.h>
+
 
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
@@ -6,7 +9,6 @@
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueTableMetadata.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMetadata.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueuePostProcessor.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/SipHash.h>

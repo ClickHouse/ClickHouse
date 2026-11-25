@@ -1,5 +1,4 @@
 #include <iostream>
-#include <boost/program_options.hpp>
 
 #include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperSnapshotManager.h>
@@ -12,8 +11,6 @@
 #include <Common/TerminalSize.h>
 #include <Poco/ConsoleChannel.h>
 #include <Poco/AutoPtr.h>
-#include <Poco/Logger.h>
-#include <Common/logger_useful.h>
 #include <Disks/DiskLocal.h>
 
 

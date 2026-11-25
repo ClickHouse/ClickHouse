@@ -1,4 +1,10 @@
 #include <future>
+
+#include <fmt/ranges.h>
+#include <Common/MemoryTrackerSwitcher.h>
+
+
+#include <Interpreters/Context_fwd.h>
 #include <string>
 #include <vector>
 #include <Interpreters/AsynchronousInsertQueue.h>

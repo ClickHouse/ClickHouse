@@ -1,18 +1,19 @@
 #pragma once
 
-#include <Core/Block.h>
-
-#include <IO/WriteBufferFromFile.h>
-#include <Compression/CompressedWriteBuffer.h>
-
 
 #include <Interpreters/sortBlock.h>
-
-#include <Processors/Chunk.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergedBlockOutputStream.h>
 #include <Storages/MergeTree/InsertBlockInfo.h>
+
+
+namespace DB
+{
+
+class Block;
+
+}
 
 
 namespace DB

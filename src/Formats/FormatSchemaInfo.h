@@ -1,12 +1,19 @@
 #pragma once
 
-#include <Formats/StructureToCapnProtoSchema.h>
-#include <Formats/StructureToProtobufSchema.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 #include <Common/Macros.h>
 
 #include <filesystem>
+
+namespace DB
+{
+
+struct StructureToCapnProtoSchema;
+struct StructureToProtobufSchema;
+
+}
+
 
 namespace DB
 {

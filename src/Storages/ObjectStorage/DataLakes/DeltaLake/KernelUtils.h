@@ -2,7 +2,6 @@
 #include "config.h"
 
 #if USE_DELTA_KERNEL_RS
-#include <Core/Types.h>
 #include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Block_fwd.h>

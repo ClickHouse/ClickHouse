@@ -15,8 +15,6 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
-#include <base/defines.h>
-
 #include <algorithm>
 #include <cmath>
 #include <functional>

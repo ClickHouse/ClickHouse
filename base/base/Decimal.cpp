@@ -1,5 +1,4 @@
 #include <base/Decimal.h>
-#include <base/defines.h>
 #include <base/extended_types.h>
 
 namespace DB

@@ -2,9 +2,7 @@
 
 #include <base/defines.h>
 #include <base/bit_cast.h>
-#include <base/scope_guard.h>
 #include <base/sort.h>
-#include <base/unaligned.h>
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnConst.h>
@@ -13,7 +11,6 @@
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Core/AccurateComparison.h>
 #include <IO/WriteHelpers.h>
-#include <Common/Arena.h>
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/HashTable/Hash.h>

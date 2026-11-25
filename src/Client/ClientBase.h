@@ -2,15 +2,15 @@
 
 #include "config.h"
 
+#include <Core/QueryProcessingStage.h>
+
+
 #include <Client/ProgressTable.h>
 #include <Client/Suggest.h>
 #include <IO/CompressionMethod.h>
 #include <IO/WriteBuffer.h>
-#include <Common/DNSResolver.h>
-#include <Common/InterruptListener.h>
 #include <Common/ProgressIndication.h>
 #include <Common/QueryFuzzer.h>
-#include <Common/ShellCommand.h>
 #include <Common/Stopwatch.h>
 #include <Core/ExternalTable.h>
 #include <Core/Field.h>
@@ -22,7 +22,7 @@
 #include <Client/AI/QueryContextBuffer.h>
 #endif
 
-#include <boost/program_options.hpp>
+#include <boost/program_options.hpp> // IWYU pragma: keep
 
 #include <atomic>
 #include <filesystem>
@@ -35,6 +35,14 @@
 #include <string>
 
 #include <Poco/Util/LayeredConfiguration.h>
+
+namespace DB
+{
+
+class ShellCommand;
+
+}
+
 
 namespace po = boost::program_options;
 

@@ -1,5 +1,6 @@
 #include <Common/FieldVisitorScale.h>
 #include <base/sanitizer_defs.h>
+#include <Common/Exception.h>
 
 namespace DB
 {

@@ -1,17 +1,12 @@
 #include <Functions/FunctionsStringHash.h>
+#include <Common/HashTable/Hash.h>
 
 #include <Functions/ExtractString.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/FunctionsHashing.h>
 #include <Common/MapWithMemoryTracking.h>
-#include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <Core/Defines.h>
-
 #include <functional>
-#include <tuple>
-#include <vector>
 #include <base/unaligned.h>
 
 #include <city.h>

@@ -1,9 +1,15 @@
 #pragma once
 
-#include <IO/ReadSettings.h>
-#include <IO/WriteSettings.h>
-
 #include <string>
+
+namespace DB
+{
+
+struct ReadSettings;
+struct WriteSettings;
+
+}
+
 
 namespace DB
 {

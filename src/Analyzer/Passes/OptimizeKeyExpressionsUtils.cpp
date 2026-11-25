@@ -11,7 +11,6 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
-#include <Functions/IFunction.h>
 
 namespace DB
 {

@@ -1,4 +1,5 @@
 #include <Processors/Formats/Impl/ORC/Type.h>
+#include <Processors/Formats/Impl/ORC/Proto.h>
 
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>

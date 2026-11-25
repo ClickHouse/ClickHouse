@@ -1,5 +1,4 @@
 #include <Interpreters/applyColumnsTransformer.h>
-#include <Common/typeid_cast.h>
 #include <Core/NamesAndTypes.h>
 #include <Interpreters/JoinToSubqueryTransformVisitor.h>
 #include <Interpreters/IdentifierSemantic.h>

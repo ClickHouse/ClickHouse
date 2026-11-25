@@ -2,9 +2,16 @@
 
 #include <Processors/TTL/ITTLAlgorithm.h>
 #include <Interpreters/Aggregator.h>
-#include <Storages/MergeTree/MergeTreeData.h>
 #include <Core/SortDescription.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB
+{
+
+class MergeTreeData;
+
+}
+
 
 namespace DB
 {

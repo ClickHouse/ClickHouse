@@ -1,7 +1,6 @@
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogWarehouseRegistry.h>
 
 #include <Common/ZooKeeper/KeeperException.h>
-#include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>

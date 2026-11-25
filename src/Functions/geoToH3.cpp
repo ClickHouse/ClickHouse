@@ -2,8 +2,6 @@
 
 #if USE_H3
 
-#include <array>
-#include <cmath>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
@@ -12,7 +10,6 @@
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
-#include <base/range.h>
 
 #include <constants.h>
 #include <h3api.h>

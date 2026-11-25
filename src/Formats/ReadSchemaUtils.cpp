@@ -10,11 +10,9 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Port.h>
 #include <Storages/IStorage.h>
-#include <Common/assert_cast.h>
 #include <base/scope_guard.h>
 
 #include <cstring>
-#include <stdexcept>
 
 namespace DB
 {

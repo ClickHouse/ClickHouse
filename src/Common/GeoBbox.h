@@ -13,11 +13,7 @@
 #include <Core/Field.h>
 #include <Common/logger_useful.h>
 #include <IO/ReadBufferFromMemory.h>
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnTuple.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
 

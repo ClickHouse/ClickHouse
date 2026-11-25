@@ -1,4 +1,6 @@
 #include <IO/AzureBlobStorage/copyAzureBlobStorageFile.h>
+#include <IO/copyData.h>
+
 
 #if USE_AZURE_BLOB_STORAGE
 
@@ -6,11 +8,8 @@
 #include <Common/ThreadPoolTaskTracker.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
-#include <Common/typeid_cast.h>
-#include <Interpreters/Context.h>
 #include <IO/LimitSeekableReadBuffer.h>
 #include <IO/SeekableReadBuffer.h>
-#include <IO/SharedThreadPools.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/AzureBlobStorage/isRetryableAzureException.h>
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
@@ -18,11 +17,6 @@
 #include <Common/getRandomASCIIString.h>
 #include <Common/HTTPConnectionInfo.h>
 
-
-#include <azure/core/credentials/credentials.hpp>
-#include <azure/storage/common/storage_credential.hpp>
-#include <azure/identity/managed_identity_credential.hpp>
-#include <azure/identity/workload_identity_credential.hpp>
 
 namespace ProfileEvents
 {

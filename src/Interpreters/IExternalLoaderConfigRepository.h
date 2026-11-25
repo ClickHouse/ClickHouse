@@ -4,8 +4,6 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Timestamp.h>
 
-#include <atomic>
-#include <memory>
 #include <string>
 #include <set>
 

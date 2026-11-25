@@ -6,9 +6,7 @@
 
 #include <Storages/PostgreSQL/PostgreSQLReplicationHandler.h>
 
-#include <Databases/DatabasesCommon.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
-#include <Parsers/ASTCreateQuery.h>
 #include <Databases/IDatabase.h>
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseAtomic.h>

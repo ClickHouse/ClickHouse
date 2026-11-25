@@ -3,7 +3,6 @@
 #include <Common/Stopwatch.h>
 #include <QueryPipeline/StreamLocalLimits.h>
 #include <IO/Progress.h>
-#include <mutex>
 
 
 namespace DB

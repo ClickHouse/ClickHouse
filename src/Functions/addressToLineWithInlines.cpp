@@ -1,3 +1,4 @@
+#include <base/demangle.h>
 #if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
 
 #include <Common/Dwarf.h>
@@ -9,7 +10,6 @@
 #include <IO/WriteBufferFromArena.h>
 #include <IO/WriteHelpers.h>
 #include <Functions/FunctionAccessCheck.h>
-#include <Access/Common/AccessFlags.h>
 
 #include <Functions/addressToLine.h>
 #include <vector>

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Storages/MergeTree/MergeTreeIndices.h>
+#include <Storages/MergeTree/RPNBuilder.h>
+
 #include <Storages/MergeTree/MergeTreeData.h>
 
 #include <Interpreters/SetVariants.h>

@@ -1,7 +1,7 @@
 #include <Backups/BackupCoordinationLocal.h>
+#include <Backups/BackupSettings.h>
 
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
-#include <Common/logger_useful.h>
 
 
 namespace DB

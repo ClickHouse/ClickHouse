@@ -1,7 +1,6 @@
 #pragma once
 
-#include <Processors/IProcessor.h>
-
+#include <Processors/IProcessor_fwd.h>
 #include <Interpreters/Context_fwd.h>
 
 #include <Core/Defines.h>

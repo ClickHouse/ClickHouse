@@ -1,10 +1,8 @@
 #include <Common/CaresPTRResolver.h>
 #include <Common/Exception.h>
-#include <Common/logger_useful.h>
 
 #include <cstdlib>
 #include <arpa/inet.h>
-#include <sys/select.h>
 
 #include <ares.h>
 #include <netdb.h>

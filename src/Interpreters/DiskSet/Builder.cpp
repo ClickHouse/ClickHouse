@@ -1,7 +1,7 @@
 #include <Interpreters/DiskSet/Builder.h>
 #include <Interpreters/DiskSet/Impl.h>
 
-#include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnVector.h>
 #include <Core/Defines.h>
 #include <Interpreters/DiskSet/KeySorter.h>
 #include <Interpreters/ProcessList.h>

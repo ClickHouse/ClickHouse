@@ -1,8 +1,12 @@
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <fmt/ranges.h>
+#include <Interpreters/Context_fwd.h>
+#include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
+#include <Interpreters/ExpressionActionsSettings.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumEntry.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeSink.h>
 #include <Storages/MergeTree/InsertBlockInfo.h>
-#include <Storages/MergeTree/MergeAlgorithm.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/AsyncBlockIDsCache.h>
@@ -11,12 +15,10 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
-#include <IO/Operators.h>
 #include <Processors/Transforms/DeduplicationTokenTransforms.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
-#include <Core/ServerSettings.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ZooKeeper/IKeeper.h>

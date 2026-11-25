@@ -3,10 +3,6 @@
 #include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/IAllocationQueue.h>
 
-#include <boost/intrusive/list.hpp>
-#include <boost/intrusive/set.hpp>
-#include <boost/intrusive/options.hpp>
-
 #include <mutex>
 #include <exception>
 

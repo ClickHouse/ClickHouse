@@ -2,7 +2,7 @@
 
 #include <utility>
 #include <Common/Exception.h>
-#include <Common/ZooKeeper/Types.h>
+#include <Common/ZooKeeper/IKeeper.h>
 
 namespace DB::ErrorCodes
 {

@@ -1,12 +1,13 @@
 #include <Backups/BackupCoordinationOnCluster.h>
+#include <string>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 
-#include <Backups/BackupCoordinationStage.h>
+
 #include <Backups/BackupCoordinationStageSync.h>
 #include <Backups/RestoreCoordinationOnCluster.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/CreateQueryUUIDs.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectType.h>
-#include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/escapeForFileName.h>
 

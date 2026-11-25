@@ -1,6 +1,6 @@
 #pragma once
 
-#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/IDataType.h>
 #include <Interpreters/WebAssembly/WasmTypes.h>
 
 namespace DB::WebAssembly

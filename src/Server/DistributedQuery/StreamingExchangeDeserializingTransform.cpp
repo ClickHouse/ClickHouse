@@ -1,6 +1,6 @@
 #include <Server/DistributedQuery/StreamingExchangeDeserializingTransform.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
-#include <Columns/ColumnString.h>
+#include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <IO/ReadBufferFromMemory.h>
 

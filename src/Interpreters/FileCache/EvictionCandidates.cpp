@@ -1,4 +1,7 @@
 #include <Interpreters/FileCache/EvictionCandidates.h>
+#include <IO/Operators.h>
+
+
 #include <Interpreters/FileCache/Metadata.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>

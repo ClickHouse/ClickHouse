@@ -1,4 +1,5 @@
 #pragma once
+#include <unordered_map>
 #include <queue>
 #include <set>
 #include <Poco/AutoPtr.h>

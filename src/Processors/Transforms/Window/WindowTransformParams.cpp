@@ -2,7 +2,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnsNumber.h>
 
 #include <Interpreters/convertFieldToType.h>
 

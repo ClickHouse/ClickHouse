@@ -4,9 +4,10 @@
 
 #include <Common/Exception.h>
 #include <Common/config_version.h>
-#include <Common/logger_useful.h>
+#include <Poco/Message.h>
 #include <Common/thread_local_rng.h>
 #include <random>
+#include <Common/Logger.h>
 
 
 namespace DB::ErrorCodes

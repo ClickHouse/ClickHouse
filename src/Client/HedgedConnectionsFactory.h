@@ -4,8 +4,8 @@
 
 #include <Common/TimerDescriptor.h>
 #include <Common/Epoll.h>
-#include <Common/CoroutineStack.h>
-#include <Common/StackfulCoroutine.h>
+#include <Common/CoroutineStack.h> // IWYU pragma: keep
+#include <Common/StackfulCoroutine.h> // IWYU pragma: keep
 #include <Client/ConnectionEstablisher.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <unordered_map>

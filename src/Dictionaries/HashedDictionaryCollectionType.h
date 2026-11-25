@@ -8,7 +8,6 @@
 #include <Common/HashTable/PackedHashMap.h>
 
 #include <sparsehash/sparse_hash_map>
-#include <sparsehash/sparse_hash_set>
 
 #include <type_traits>
 

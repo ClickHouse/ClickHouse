@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/ASTQueryWithOutput.h>
+#include <Core/Names.h>
 #include <Parsers/SelectUnionMode.h>
 
 namespace Poco::JSON { class Object; }

@@ -1,15 +1,21 @@
 #pragma once
 
-#include <Core/Names.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context_fwd.h>
-#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
 #include <functional>
 #include <memory>
 #include <unordered_map>
+
+namespace DB
+{
+
+struct ActionsDAGWithInversionPushDown;
+
+}
+
 
 namespace DB
 {

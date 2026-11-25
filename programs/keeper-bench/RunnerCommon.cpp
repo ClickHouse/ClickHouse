@@ -1,4 +1,5 @@
 #include <RunnerCommon.h>
+#include <Common/ZooKeeper/ZooKeeperImpl.h>
 
 #include <filesystem>
 #include <iostream>
@@ -10,7 +11,6 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/copyData.h>
-#include <Poco/Net/SocketAddress.h>
 
 namespace DB::ErrorCodes
 {

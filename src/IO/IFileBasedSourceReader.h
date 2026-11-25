@@ -1,9 +1,16 @@
 #pragma once
 
-#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <base/types.h>
 
 #include <memory>
+
+namespace DB
+{
+
+struct StoredObject;
+
+}
+
 
 namespace DB
 {

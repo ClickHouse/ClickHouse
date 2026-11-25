@@ -4,7 +4,7 @@
 #include <base/defines.h>
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 #include <memory>
 #include <mutex>

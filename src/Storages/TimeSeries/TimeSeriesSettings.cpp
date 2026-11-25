@@ -1,4 +1,6 @@
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
+#include <Core/SettingFieldDataType.h>
+#include <Core/SettingFieldASTFunction.h>
 
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>

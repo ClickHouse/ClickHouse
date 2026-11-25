@@ -1,4 +1,6 @@
 #include <Server/ReplicasStatusHandler.h>
+#include <Storages/MergeTree/ReplicatedMergeTreeQuorumAddedParts.h>
+
 
 #include <Common/FailPoint.h>
 #include <Common/quoteString.h>
@@ -14,11 +16,6 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
-#include <Common/typeid_cast.h>
-
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 
 
 namespace DB

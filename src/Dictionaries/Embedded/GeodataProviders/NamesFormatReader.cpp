@@ -1,4 +1,5 @@
 #include <Dictionaries/Embedded/GeodataProviders/NamesFormatReader.h>
+#include <Dictionaries/Embedded/GeodataProviders/Entries.h>
 
 #include <IO/ReadHelpers.h>
 

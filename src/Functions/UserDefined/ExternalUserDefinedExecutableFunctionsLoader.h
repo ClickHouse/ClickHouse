@@ -4,7 +4,14 @@
 
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/ExternalLoader.h>
-#include <Functions/UserDefined/UserDefinedExecutableFunction.h>
+
+namespace DB
+{
+
+class UserDefinedExecutableFunction;
+
+}
+
 
 namespace DB
 {

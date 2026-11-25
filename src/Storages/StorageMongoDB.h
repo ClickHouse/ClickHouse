@@ -4,7 +4,6 @@
 
 #if USE_MONGODB
 #include <Common/Logger.h>
-#include <Common/RemoteHostFilter.h>
 
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/ColumnNode.h>
@@ -19,7 +18,7 @@
 #include <optional>
 
 #include <mongocxx/instance.hpp>
-#include <mongocxx/client.hpp>
+#include <mongocxx/client.hpp> // IWYU pragma: keep
 #include <mongocxx/logger.hpp>
 
 extern "C" void mongoc_cleanup(void);

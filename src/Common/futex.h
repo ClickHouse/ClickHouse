@@ -4,10 +4,11 @@
 
 #include <base/types.h>
 
+#include <atomic>
 #include <bit>
 
 #include <linux/futex.h>
-#include <sys/types.h>
+#include <sys/types.h> // IWYU pragma: keep
 #include <sys/syscall.h>
 #include <unistd.h>
 

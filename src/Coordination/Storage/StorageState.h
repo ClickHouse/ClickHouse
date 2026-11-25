@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Coordination/Storage/BlockCache.h>
 #include <Coordination/Storage/NodeRefCache.h>
 #include <Coordination/Storage/SortedFile.h>
 #include <Coordination/Storage/SortedRun.h>
@@ -8,6 +7,14 @@
 #include <Common/SharedMutex.h>
 #include <IO/ReadSettings.h>
 #include <IO/WriteSettings.h>
+
+namespace Coordination::Storage
+{
+
+class BlockCache;
+
+}
+
 
 namespace DB
 {

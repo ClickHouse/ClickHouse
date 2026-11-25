@@ -2,14 +2,14 @@
 
 #include <Poco/Util/AbstractConfiguration.h>
 
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBufferFromFileBase.h>
-#include <IO/WriteBufferFromFile.h>
-
 #include <Disks/IDisk.h>
 
-#include <Backups/BackupInfo.h>
-#include <Backups/IBackup.h>
+namespace DB
+{
+
+class IBackup;
+
+}
 
 
 namespace DB

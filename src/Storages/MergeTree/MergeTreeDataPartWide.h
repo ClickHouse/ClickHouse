@@ -1,12 +1,19 @@
 #pragma once
 
-#include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
-#include <Storages/MergeTree/StreamWithSizeHint.h>
 
 #include <functional>
 #include <map>
 #include <mutex>
+
+namespace DB
+{
+
+class IDataPartStorage;
+struct StreamWithSizeHint;
+
+}
+
 
 namespace DB
 {

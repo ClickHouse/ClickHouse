@@ -1,4 +1,12 @@
+#include <Common/ErrorCodes.h>
+#include <boost/algorithm/string/join.hpp>
 #include <Core/ProtocolDefines.h>
+#include <Client/LocalConnection.h>
+#include <base/defines.h>
+
+
+#   include <Client/ReplxxLineReader.h>
+#include <Common/ShellCommand.h>
 #include "config.h"
 
 #include <Client/ClientBase.h>
@@ -35,7 +43,6 @@
 #include <Common/scope_guard_safe.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
-#include <Common/ErrorCodes.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -45,7 +52,6 @@
 #include <Common/NetException.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/quoteString.h>
-#include <Common/SignalHandlers.h>
 #include <Common/tryGetFileNameByFileDescriptor.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
@@ -61,7 +67,6 @@
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/Access/ASTCreateUserQuery.h>
-#include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTExplainQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTUseQuery.h>
@@ -85,10 +90,8 @@
 #include <IO/CompressionMethod.h>
 #include <IO/ForkWriteBuffer.h>
 #include <IO/ReadHelpers.h>
-#include <IO/SharedThreadPools.h>
 #include <IO/WriteBufferDecorator.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
-#include <IO/WriteBufferFromOStream.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/ProfileEventsExt.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
@@ -127,8 +130,6 @@
 #include <poll.h>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/replace.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string.hpp>
 
 #include <Common/config_version.h>
 #include <Common/XDGBaseDirectories.h>

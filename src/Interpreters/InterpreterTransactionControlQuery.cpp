@@ -1,4 +1,6 @@
 #include <Interpreters/InterpreterFactory.h>
+#include <IO/WriteHelpers.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Interpreters/InterpreterTransactionControlQuery.h>
 #include <Parsers/ASTTransactionControl.h>
 #include <Interpreters/TransactionManager.h>

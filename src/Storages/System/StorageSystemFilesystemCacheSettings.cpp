@@ -1,16 +1,12 @@
 #include <Storages/System/StorageSystemFilesystemCacheSettings.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
-#include <Columns/IColumn.h>
-#include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Storages/System/MutableColumnsAndConstraints.h>
 #include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Access/Common/AccessFlags.h>
 #include <Interpreters/Context.h>
-#include <Disks/IDisk.h>
 
 
 namespace DB

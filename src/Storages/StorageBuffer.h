@@ -5,8 +5,6 @@
 #include <Storages/IStorage.h>
 #include <Common/ThreadPool_fwd.h>
 
-#include <Poco/Event.h>
-
 #include <atomic>
 #include <mutex>
 

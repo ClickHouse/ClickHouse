@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Common/Logger.h>
-#include <Core/UUID.h>
+#include <Core/Types_fwd.h>
 #include <unordered_map>
 
 

@@ -1,4 +1,6 @@
 #include <Storages/MergeTree/AlterConversions.h>
+
+#include <Interpreters/ExpressionActions.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>

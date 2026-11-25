@@ -2,12 +2,18 @@
 
 #include <WindowFunctions/Common/WindowArguments.h>
 
-#include <Interpreters/WindowDescription.h>
-
 #include <Columns/IColumn_fwd.h>
 
 #include <Common/DevectorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB
+{
+
+struct WindowFunctionDescription;
+
+}
+
 
 namespace DB
 {

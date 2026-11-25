@@ -5,10 +5,10 @@
 
 #if USE_SSL
 #    include <openssl/evp.h>
-#    include <openssl/pem.h>
 #    include <openssl/rsa.h>
 #    include <openssl/bio.h>
-#    include <Common/OpenSSLHelpers.h>
+#include <string_view>
+#include <vector>
 #endif
 
 #include <memory>

@@ -20,7 +20,7 @@
 #include <Poco/Event.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ThreadPool_fwd.h>
-#include <Common/ThreadWithStackSize.h>
+#include <Common/ThreadWithStackSize.h> // IWYU pragma: keep
 #include <Common/Priority.h>
 #include <base/scope_guard.h>
 

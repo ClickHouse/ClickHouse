@@ -1,15 +1,21 @@
 #pragma once
 
-#include <Common/Scheduler/ResourceLink.h>
-#include <Common/Scheduler/WorkloadSettings.h>
 #include <Common/Priority.h>
 
-#include <Poco/Util/AbstractConfiguration.h>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 #include <memory>
 #include <functional>
+
+namespace DB
+{
+
+struct ResourceLink;
+struct WorkloadSettings;
+
+}
+
 
 namespace DB
 {

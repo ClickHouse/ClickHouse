@@ -1,7 +1,5 @@
 #include <Processors/Formats/Impl/ParallelFormattingOutputFormat.h>
 
-#include <Processors/Port.h>
-#include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 
 

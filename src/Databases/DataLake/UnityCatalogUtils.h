@@ -4,7 +4,7 @@
 #if USE_PARQUET
 
 #include <unordered_set>
-#include <Core/Types.h>
+#include <base/types.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 

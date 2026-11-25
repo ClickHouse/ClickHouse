@@ -1,5 +1,4 @@
 #include <Storages/ProjectionsDescription.h>
-#include <DataTypes/DataTypeString.h>
 
 #include <base/sort.h>
 #include <Access/AccessControl.h>
@@ -34,8 +33,6 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sources/NullSource.h>
-#include <Processors/Transforms/PlanSquashingTransform.h>
-#include <Processors/Transforms/SquashingTransform.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/IStorage.h>

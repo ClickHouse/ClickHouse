@@ -25,33 +25,24 @@
 #include <Storages/Kafka/KafkaSettings.h>
 #include <Storages/Kafka/StorageKafka.h>
 #include <Storages/Kafka/StorageKafka2.h>
-#include <Storages/Kafka/parseSyslogLevel.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
-#include <Storages/StorageMaterializedView.h>
 #include <base/getFQDNOrHostName.h>
-#include <Poco/Util/AbstractConfiguration.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
-#include <Common/NamedCollections/NamedCollectionsFactory.h>
-#include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
 #include <Common/config_version.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
-#include <Common/setThreadName.h>
 
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 
-#include <cppkafka/cppkafka.h>
 #include <librdkafka/rdkafka.h>
 #include <Databases/IDatabase.h>
 
 #if USE_KRB5
-#    include <Access/KerberosInit.h>
 #endif // USE_KRB5
 
 namespace ProfileEvents

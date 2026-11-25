@@ -4,7 +4,6 @@
 #include <Columns/ColumnConst.h>
 #include <Common/FailPoint.h>
 #include <Common/FieldAccurateComparison.h>
-#include <Common/quoteString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/ExpressionStep.h>

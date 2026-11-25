@@ -2,11 +2,9 @@
 
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/OpenTelemetryTraceContext.h>
-#include <Common/OpenTelemetryTracingContext.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/ZooKeeper/KeeperSpans.h>
 #include <Common/StaticString.h>
-#include <Interpreters/ZooKeeperLog.h>
 
 #include <vector>
 #include <memory>
@@ -17,6 +15,21 @@
 #ifndef ZOOKEEPER_IMPL
 #define ZOOKEEPER_IMPL
 #endif
+
+namespace DB::OpenTelemetry
+{
+
+struct TracingContext;
+
+}
+
+namespace DB
+{
+
+struct ZooKeeperLogElement;
+
+}
+
 
 namespace DB
 {

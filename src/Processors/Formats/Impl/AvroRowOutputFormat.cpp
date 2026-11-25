@@ -27,7 +27,6 @@
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/Formats/Impl/AvroConfluentSchemaRegistry.h>
-#include <Processors/Port.h>
 #include <boost/algorithm/string.hpp>
 #include <DataFile.hh>
 #include <Encoder.hh>

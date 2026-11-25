@@ -1,14 +1,19 @@
 #pragma once
 
-#include <Columns/IColumn_fwd.h>
-#include <Interpreters/StorageID.h>
-#include <Storages/Elasticsearch/ElasticsearchSettings.h>
 #include <Storages/IStorage.h>
-#include <Common/logger_useful.h>
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
-#include <Storages/ColumnsDescription.h>
-#include <Storages/ConstraintsDescription.h>
-#include <Storages/VirtualColumnsDescription.h>
+
+namespace DB
+{
+
+struct StorageID;
+struct ElasticsearchSettings;
+class ColumnsDescription;
+struct ConstraintsDescription;
+class VirtualColumnsDescription;
+
+}
+
 
 namespace DB
 {

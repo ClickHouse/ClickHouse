@@ -13,7 +13,6 @@
 
 #include <DataTypes/IDataType.h>
 
-#include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActionsSettings.h>
 
 #include <algorithm>

@@ -1,4 +1,6 @@
 #include <Interpreters/InterpreterDeleteQuery.h>
+#include <Interpreters/QueryFlags.h>
+#include <Common/quoteString.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -7,7 +9,6 @@
 #include <Access/ContextAccess.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
-#include <Databases/DatabaseReplicated.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
@@ -22,7 +23,6 @@
 #include <Parsers/ParserUpdateQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTDeleteQuery.h>
-#include <Parsers/ASTUpdateQuery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IStorage.h>
 #include <Storages/MutationCommands.h>

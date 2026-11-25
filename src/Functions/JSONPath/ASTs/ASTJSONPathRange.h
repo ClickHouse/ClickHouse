@@ -1,6 +1,5 @@
 #pragma once
 
-#include <vector>
 #include <Parsers/IAST.h>
 #include <Common/VectorWithMemoryTracking.h>
 

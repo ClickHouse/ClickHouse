@@ -1,8 +1,9 @@
 #include <Functions/IFunction.h>
+#include <IO/WriteBufferFromVector.h>
+#include <Common/SipHash.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -12,7 +13,6 @@
 #include <Columns/ColumnArray.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBufferFromMemory.h>
-#include <IO/WriteBufferFromString.h>
 #include <DataTypes/DataTypesCache.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>

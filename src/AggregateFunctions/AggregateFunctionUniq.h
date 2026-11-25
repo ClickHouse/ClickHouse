@@ -30,7 +30,6 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 #include <Core/ProtocolDefines.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {

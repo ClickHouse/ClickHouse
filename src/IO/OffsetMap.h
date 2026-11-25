@@ -1,6 +1,6 @@
 #pragma once
 
-#include <IO/ChainedBuffers.h>
+#include <IO/ByteRange.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 
 #include <Common/VectorWithMemoryTracking.h>

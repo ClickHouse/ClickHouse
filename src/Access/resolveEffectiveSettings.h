@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Access/EnabledRolesInfo.h>
 #include <Access/IAccessEntity.h>
 #include <Access/Role.h>
 #include <Access/SettingsProfile.h>
@@ -12,6 +11,14 @@
 #include <functional>
 #include <map>
 #include <unordered_map>
+
+
+namespace DB
+{
+
+struct EnabledRolesInfo;
+
+}
 
 
 namespace DB

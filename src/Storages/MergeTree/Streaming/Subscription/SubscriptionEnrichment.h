@@ -1,13 +1,20 @@
 #pragma once
 
-#include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
-#include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 
 #include <base/types.h>
 
 #include <map>
 #include <vector>
+
+namespace DB
+{
+
+struct MergeTreePartInfo;
+struct MergeTreeBoundsSubscription;
+
+}
+
 
 namespace DB
 {

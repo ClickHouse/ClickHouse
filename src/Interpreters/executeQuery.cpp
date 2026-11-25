@@ -1,4 +1,6 @@
 #include <Common/DateLUTImpl.h>
+#include <base/demangle.h>
+#include <Common/OpenTelemetryTraceContext.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
@@ -96,7 +98,7 @@
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Interpreters/SelectQueryOptions.h>
-#include <Interpreters/TransactionManager.h>
+#include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/executeQuery.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/DatabaseCatalog.h>

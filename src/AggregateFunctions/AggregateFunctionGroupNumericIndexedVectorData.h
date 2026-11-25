@@ -1,11 +1,16 @@
 #pragma once
 
-#include <IO/ReadBuffer.h>
-#include <IO/WriteBuffer.h>
-#include <Common/PODArray.h>
-
 /// Include this last — see the reason inside
 #include <AggregateFunctions/AggregateFunctionGroupNumericIndexedVectorDataBSI.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

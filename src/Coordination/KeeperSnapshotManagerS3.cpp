@@ -1,4 +1,9 @@
 #include <Coordination/KeeperCommon.h>
+#include <IO/S3Settings.h>
+#include <Storages/IStorage_fwd.h>
+
+
+#include <Interpreters/Context_fwd.h>
 #include <Coordination/KeeperSnapshotManagerS3.h>
 
 #if USE_AWS_S3
@@ -13,7 +18,6 @@
 #include <IO/S3/Credentials.h>
 #include <IO/WriteBufferFromS3.h>
 #include <IO/ReadBufferFromS3.h>
-#include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 #include <IO/S3/PocoHTTPClient.h>
 #include <IO/S3/Client.h>

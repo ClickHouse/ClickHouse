@@ -1,6 +1,6 @@
-#include <Columns/ColumnArray.h>
+
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
-#include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>

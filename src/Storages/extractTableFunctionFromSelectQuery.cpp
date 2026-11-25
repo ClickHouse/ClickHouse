@@ -1,7 +1,7 @@
 #include <Storages/extractTableFunctionFromSelectQuery.h>
+#include <Parsers/ASTFunction.h>
 
-#include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTLiteral.h>
+
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 

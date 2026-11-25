@@ -1,25 +1,30 @@
 #pragma once
 #include <memory>
-#include <IO/Progress.h>
-#include <boost/noncopyable.hpp>
 #include <fmt/format.h>
 
 #include <Common/SettingsChanges.h>
-#include <Core/NamesAndTypes.h>
 #include <Core/Types.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Formats/FormatFilterInfo.h>
-#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/StorageID.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/IStorageWriteSession.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeTableStateSnapshot.h>
-#include <Storages/MutationCommands.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Disks/DiskType.h>
-#include <IO/WriteBuffer.h>
+
+namespace DB
+{
+
+struct FileProgress;
+class NamesAndTypesList;
+class ActionsDAG;
+class MutationCommands;
+
+}
+
 
 namespace DataLake
 {

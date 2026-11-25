@@ -4,7 +4,7 @@
 
 #if USE_ARROW
 
-#include <Processors/Formats/Impl/ArrowIPC/FlatBuffersCommon.h>
+#include <Processors/Formats/Impl/ArrowIPC/FlatBuffersCommon.h> // IWYU pragma: keep
 #include <IO/MemoryReadWriteBuffer.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>

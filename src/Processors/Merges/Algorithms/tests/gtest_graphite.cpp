@@ -1,6 +1,7 @@
 #include <cstring>
-#include <filesystem>
-#include <fstream>
+#include <Common/OptimizedRegularExpression.h>
+
+
 #include <stdexcept>
 
 #include <gtest/gtest.h>
@@ -9,7 +10,6 @@
 #include <Common/tests/gtest_global_register.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <AggregateFunctions/registerAggregateFunctions.h>
 #include <Processors/Merges/Algorithms/Graphite.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <base/defines.h>

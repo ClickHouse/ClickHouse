@@ -45,14 +45,10 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
-#include <base/sort.h>
 #include <Common/JSONBuilder.h>
-#include <Common/Logger.h>
 #include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
-#include <Common/logger_useful.h>
-#include <DataTypes/DataTypeSet.h>
 
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/inlined_vector.h>

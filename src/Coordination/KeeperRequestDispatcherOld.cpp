@@ -6,46 +6,28 @@
 #include <Common/ProfiledLocks.h>
 #include <libnuraft/async.hxx>
 
-#include <Poco/Path.h>
-#include <Poco/Util/AbstractConfiguration.h>
-
 #include <Common/Hex.h>
 #include <Common/OpenTelemetryTraceContext.h>
-#include <Common/OpenTelemetryTracingContext.h>
 #include <Common/HistogramMetrics.h>
 #include <Common/saturatedWaitDuration.h>
 #include <Common/MemoryTracker.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/setThreadName.h>
-#include <Common/ZooKeeper/KeeperException.h>
-#include <Common/checkStackSize.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/formatReadable.h>
 #include <Coordination/KeeperCommon.h>
 #include <Common/ZooKeeper/KeeperSpans.h>
-#include <Interpreters/Context.h>
-#include <Common/thread_local_rng.h>
 #include <Coordination/CoordinationSettings.h>
-#include <Coordination/KeeperReconfiguration.h>
 
-#include <IO/ReadHelpers.h>
-#include <Disks/IDisk.h>
-
-#include <atomic>
 #include <future>
 #include <chrono>
 #include <limits>
-#include <string>
-
-#include <fmt/ranges.h>
 
 #if USE_JEMALLOC
-#include <Common/Jemalloc.h>
 #endif
 
 namespace CurrentMetrics

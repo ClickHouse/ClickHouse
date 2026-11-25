@@ -1,4 +1,5 @@
 #include <Interpreters/SessionLog.h>
+#include <Storages/ColumnsDescription.h>
 
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
@@ -8,7 +9,6 @@
 #include <Common/DateLUTImpl.h>
 #include <Core/Settings.h>
 #include <Core/SettingsSecrets.h>
-#include <Core/Protocol.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDate.h>

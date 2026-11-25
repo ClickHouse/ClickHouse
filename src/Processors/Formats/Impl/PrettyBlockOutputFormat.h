@@ -1,13 +1,20 @@
 #pragma once
 
 #include <Core/ColumnsWithTypeAndName.h>
-#include <DataTypes/Serializations/ISerialization.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Common/PODArray.h>
 #include <Common/ThreadPool.h>
+
+
+namespace DB
+{
+
+class ISerialization;
+
+}
 
 
 namespace DB

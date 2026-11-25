@@ -1,4 +1,5 @@
 #include <Server/ClientEmbedded/ClientEmbedded.h>
+#include <Client/LocalConnection.h>
 
 #include <base/getFQDNOrHostName.h>
 #include <Interpreters/Session.h>

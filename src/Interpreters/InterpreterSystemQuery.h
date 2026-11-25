@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/IInterpreter.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/SyncReplicaMode.h>
 #include <Storages/IStorage_fwd.h>

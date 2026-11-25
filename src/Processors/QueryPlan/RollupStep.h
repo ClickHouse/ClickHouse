@@ -1,7 +1,6 @@
 #pragma once
 #include <Interpreters/Aggregator.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
-#include <QueryPipeline/SizeLimits.h>
 
 namespace DB
 {

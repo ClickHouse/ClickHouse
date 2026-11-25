@@ -1,8 +1,10 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeString.h>
-#include <Columns/ColumnString.h>
+#include <DataTypes/IDataType.h>
+
+#include <Columns/IColumn.h>
+
+
 #include <Common/ErrorCodes.h>
 
 namespace DB

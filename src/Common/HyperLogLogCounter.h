@@ -1,9 +1,10 @@
 #pragma once
 
 #include <base/types.h>
-#include <base/unaligned.h>
 #include <base/sanitizer_defs.h>
 #include <Common/HyperLogLogBiasEstimator.h>
+#include <base/unaligned.h>
+struct TrivialBiasEstimator;
 #include <Common/CompactArray.h>
 #include <Common/Exception.h>
 #include <Common/HashTable/Hash.h>

@@ -1,5 +1,5 @@
 #pragma once
-#include <Core/Types.h>
+#include <cstdint>
 
 
 /// SQL security enum. Used in ASTSQLSecurity::type. For more info, please refer to the docs/sql-reference/statements/create/view.md#sql_security

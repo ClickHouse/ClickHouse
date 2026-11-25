@@ -1,7 +1,6 @@
 #pragma once
 
-#include <Interpreters/Aliases.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/IAST_fwd.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 

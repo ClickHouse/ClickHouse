@@ -4,7 +4,6 @@
 
 #include <Columns/IColumn.h>
 #include <Columns/IColumnImpl.h>
-#include <Common/PODArray.h>
 #include <Common/memcpySmall.h>
 #include <base/memcmpSmall.h>
 #include <Common/assert_cast.h>

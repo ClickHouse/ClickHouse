@@ -1,11 +1,12 @@
 #include <base/scope_guard.h>
+
+
+#include <string>
 #include "config.h"
 
 #if USE_AVRO
 
-#include <compare>
 #include <optional>
-#include <unordered_set>
 
 #include <base/arithmeticOverflow.h>
 
@@ -16,7 +17,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergFieldParseHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFileIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFilesPruning.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/PositionDeleteTransform.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 
 #include <Core/Settings.h>
@@ -26,12 +26,9 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/String.h>
 #include <Storages/ColumnsDescription.h>
-#include <Parsers/ASTFunction.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/FieldAccurateComparison.h>
-#include <Common/quoteString.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 
 #include <Common/logger_useful.h>

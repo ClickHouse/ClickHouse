@@ -5,7 +5,6 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/ClientInfo.h>
 #include <Common/Exception.h>
-#include <Common/logger_useful.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/StreamChannel.h>
@@ -13,6 +12,8 @@
 #include <gtest/gtest.h>
 
 #include <sstream>
+#include <Common/Logger.h>
+#include <Poco/Logger.h>
 
 using namespace DB;
 

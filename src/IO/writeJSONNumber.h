@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Formats/FormatSettings.h>
+#include <Common/NaNUtils.h>
 #include <IO/WriteHelpers.h>
 
 namespace DB

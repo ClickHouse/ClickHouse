@@ -2,8 +2,15 @@
 
 #include <Common/SipHash.h>
 #include <Processors/Formats/IOutputFormat.h>
-#include <Processors/Chunk.h>
 #include <Core/Block_fwd.h>
+
+namespace DB
+{
+
+class Chunk;
+
+}
+
 
 namespace DB
 {

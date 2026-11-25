@@ -1,6 +1,5 @@
 #include <QueryPipeline/narrowPipe.h>
 
-#include <random>
 #include <Processors/ConcatProcessor.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>

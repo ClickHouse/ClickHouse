@@ -1,6 +1,8 @@
 #include <Interpreters/DeadLetterQueue.h>
 
 #include <base/getFQDNOrHostName.h>
+#include <Storages/ColumnsDescription.h>
+
 #include <Core/Settings.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/config_version.h>
@@ -10,7 +12,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <DataTypes/DataTypeNullable.h>
 
 namespace DB
 {

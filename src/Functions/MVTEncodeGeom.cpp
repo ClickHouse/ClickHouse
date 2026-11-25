@@ -4,7 +4,6 @@
 
 #include "config.h"
 
-#include <boost/geometry.hpp>
 #include <boost/geometry/geometries/box.hpp>
 
 #if USE_WAGYU

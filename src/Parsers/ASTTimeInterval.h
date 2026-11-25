@@ -4,8 +4,6 @@
 
 #include <Common/CalendarTimeInterval.h>
 
-#include <map>
-
 namespace Poco::JSON { class Object; }
 
 namespace DB

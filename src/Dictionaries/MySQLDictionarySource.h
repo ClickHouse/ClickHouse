@@ -1,11 +1,11 @@
 #pragma once
 
 #include <Core/Block.h>
+#include <QueryPipeline/QueryPipeline.h>
 
 #include "config.h"
 
 #if USE_MYSQL
-#    include <Common/LocalDateTime.h>
 #    include <mysqlxx/PoolWithFailover.h>
 #    include <Dictionaries/DictionaryStructure.h>
 #    include <Dictionaries/ExternalQueryBuilder.h>

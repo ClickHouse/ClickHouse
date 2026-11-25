@@ -1,4 +1,6 @@
 #include <Storages/RabbitMQ/RabbitMQSource.h>
+#include <Columns/IColumn.h>
+
 
 #include <IO/WriteHelpers.h>
 #include <Core/Settings.h>

@@ -1,7 +1,7 @@
 #pragma once
 
-#include <Core/Names.h>
 #include <base/types.h>
+#include <vector>
 #include <IO/ReadBuffer.h>
 #include <Storages/RabbitMQ/RabbitMQConnection.h>
 

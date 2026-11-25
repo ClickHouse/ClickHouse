@@ -1,10 +1,10 @@
 #pragma once
 
 #include <Core/PostgreSQL/Connection.h>
+#include <Storages/IStorage_fwd.h>
 #include <Core/PostgreSQL/insertPostgreSQLValue.h>
 
 #include <Core/Names.h>
-#include <Storages/IStorage.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Databases/PostgreSQL/fetchPostgreSQLTableStructure.h>
 #include <Storages/StorageInMemoryMetadata.h>

@@ -1,4 +1,8 @@
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
+#include <mutex>
+#include <base/defines.h>
+
+
 #include <Server/HTTP/exceptionCodeToHTTPStatus.h>
 #include <IO/HTTPCommon.h>
 #include <IO/Progress.h>
@@ -6,20 +10,16 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteIntText.h>
-#include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
-#include <Common/StackTrace.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
 #include <DataTypes/IDataType.h>
 #include <Server/HTTP/sendExceptionToHTTPClient.h>
-#include <Poco/Net/HTTPResponse.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 
 #include <fmt/core.h>
 #include <cstddef>
-#include <iterator>
 #include <sstream>
 #include <string>
 #include <string_view>

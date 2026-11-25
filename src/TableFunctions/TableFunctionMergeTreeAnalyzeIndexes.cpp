@@ -1,5 +1,6 @@
 #include <DataTypes/DataTypeArray.h>
-#include <Core/ColumnsWithTypeAndName.h>
+#include <IO/WriteHelpers.h>
+
 #include <Core/Types.h>
 #include <DataTypes/DataTypeString.h>
 #include <Core/NamesAndTypes.h>

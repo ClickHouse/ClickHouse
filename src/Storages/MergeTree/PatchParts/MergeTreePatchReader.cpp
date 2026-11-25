@@ -11,11 +11,8 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/ExpressionActions.h>
-#include <base/range.h>
 #include <Common/Stopwatch.h>
-#include <Common/SipHash.h>
 #include <Common/ProfileEvents.h>
-#include <Common/CurrentMetrics.h>
 
 namespace ProfileEvents
 {

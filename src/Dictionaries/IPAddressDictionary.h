@@ -3,13 +3,11 @@
 #include <atomic>
 #include <memory>
 #include <variant>
-#include <Columns/ColumnVector.h>
 #include <Dictionaries/DictionaryHelpers.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/IDictionarySource.h>
 #include <Poco/Net/IPAddress.h>
-#include <Common/HashTable/HashMap.h>
 #include <Common/MapWithMemoryTracking.h>
 
 namespace DB

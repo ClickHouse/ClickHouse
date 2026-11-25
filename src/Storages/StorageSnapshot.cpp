@@ -3,7 +3,6 @@
 #include <Storages/IStorage.h>
 
 #include <Compression/CompressionFactory.h>
-#include <Compression/ICompressionCodec.h>
 
 #include <Common/quoteString.h>
 

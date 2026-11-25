@@ -1,4 +1,5 @@
 #include <QueryPipeline/receiveExchangeStreams.h>
+#include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <QueryPipeline/Pipe.h>

@@ -6,8 +6,6 @@
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/replaceAliasColumnsInQuery.h>
 
-#include <ranges>
-
 namespace DB
 {
 

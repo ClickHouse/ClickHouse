@@ -1,21 +1,20 @@
 #pragma once
 
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
+#include <Common/CurrentMetrics.h> // IWYU pragma: keep
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
 #include <base/types.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Disks/DiskType.h>
-#include <IO/ReadSettings.h>
 #include <IO/WriteSettings.h>
 #include <Disks/WriteMode.h>
 #include <Disks/DirectoryIterator.h>
 
 #include <memory>
-#include <boost/noncopyable.hpp>
 #include <Poco/Timestamp.h>
 #include <filesystem>
 #include <optional>
@@ -24,6 +23,13 @@
 #include <mutex>
 
 #include "config.h"
+
+namespace DB
+{
+
+struct ReadSettings;
+
+}
 
 
 namespace fs = std::filesystem;

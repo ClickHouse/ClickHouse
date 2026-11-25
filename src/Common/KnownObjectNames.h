@@ -2,7 +2,6 @@
 
 #include <mutex>
 #include <unordered_set>
-#include <vector>
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>
 

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Columns/ColumnVector.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
@@ -12,8 +11,6 @@
 #include <Common/typeid_cast.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/VectorWithMemoryTracking.h>
-
-#include <DataTypes/EnumValues.h>
 
 #include <Functions/GatherUtils/IArraySource.h>
 #include <Functions/GatherUtils/IValueSource.h>

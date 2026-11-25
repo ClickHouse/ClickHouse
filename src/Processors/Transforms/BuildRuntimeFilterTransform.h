@@ -2,8 +2,15 @@
 #include <memory>
 #include <Interpreters/Context_fwd.h>
 #include <Processors/ISimpleTransform.h>
-#include <Processors/QueryPlan/RuntimeFilterBuildOptions.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
+
+namespace DB
+{
+
+struct RuntimeFilterBuildOptions;
+
+}
+
 
 namespace DB
 {

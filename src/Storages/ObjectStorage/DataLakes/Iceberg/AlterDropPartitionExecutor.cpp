@@ -1,4 +1,5 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/AlterDropPartitionExecutor.h>
+#include <IO/WriteBufferFromFileBase.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotSummary.h>
 
 #if USE_AVRO
@@ -33,7 +34,6 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Common/logger_useful.h>
 
-#include <base/defines.h>
 #include <base/scope_guard.h>
 
 #include <Poco/JSON/Array.h>
@@ -42,7 +42,6 @@
 
 #include <limits>
 #include <memory>
-#include <set>
 #include <string>
 
 namespace DB

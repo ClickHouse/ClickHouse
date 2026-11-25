@@ -1,11 +1,9 @@
 #pragma once
 
-#include <Core/ServerSettings.h>
 #include <Server/IServer.h>
 
 #include <Daemon/BaseDaemon.h>
 #include <Server/HTTP/HTTPContext.h>
-#include <Server/TCPProtocolStackFactory.h>
 #include <Server/ServerType.h>
 #include <Poco/Net/HTTPServerParams.h>
 
@@ -18,6 +16,15 @@
   *    Allows to get more information in response.
   * 3. Interserver HTTP - for replication.
   */
+
+namespace DB
+{
+
+struct ServerSettings;
+class TCPProtocolStackFactory;
+
+}
+
 
 namespace Poco
 {

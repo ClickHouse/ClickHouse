@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <Parsers/IASTFormatState.h>
 
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/IdentifierQuotingStyle.h>

@@ -10,7 +10,7 @@
 #include <Storages/MergeTree/BackgroundProcessList.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <memory>
 #include <mutex>
 #include <atomic>

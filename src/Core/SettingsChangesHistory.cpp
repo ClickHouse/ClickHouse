@@ -1,4 +1,5 @@
 #include <Core/SettingsChangesHistory.h>
+#include <Common/ClickHouseVersion.h>
 
 #include <Common/Exception.h>
 

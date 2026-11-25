@@ -4,15 +4,10 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <Planner/PlannerJoins.h>
 
-#include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
-#include <IO/Operators.h>
-#include <IO/WriteBufferFromString.h>
 
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 
-#include <Storages/IStorage.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageDictionary.h>
@@ -26,7 +21,6 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/ColumnNode.h>
-#include <Analyzer/ConstantNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/JoinNode.h>
@@ -39,7 +33,6 @@
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/IKeyValueEntity.h>
-#include <Interpreters/JoinSwitcher.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/PasteJoin.h>
 #include <Interpreters/JoinExpressionActions.h>
@@ -52,10 +45,7 @@
 #include <Processors/QueryPlan/JoinStepLogical.h>
 
 #include <Core/Settings.h>
-#include <Core/ServerSettings.h>
 #include <Interpreters/JoinOperator.h>
-#include <Interpreters/DirectJoinMergeTreeEntity.h>
-#include <Processors/QueryPlan/ReadFromTableStep.h>
 
 
 #include <memory>

@@ -8,9 +8,7 @@
 #include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <Poco/Net/Context.h>
-#include <Poco/Net/SSLException.h>
 #include <Poco/Net/SSLManager.h>
-#include <Poco/SharedPtr.h>
 #include <Poco/Timespan.h>
 #include <Poco/Exception.h>
 

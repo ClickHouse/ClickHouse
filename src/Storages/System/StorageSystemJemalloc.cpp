@@ -1,4 +1,4 @@
-#include <Columns/ColumnsNumber.h>
+
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
@@ -8,8 +8,6 @@
 #include <QueryPipeline/Pipe.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/NamesAndAliases.h>
-#include <Common/Exception.h>
-#include <Common/logger_useful.h>
 #include <Interpreters/Context.h>
 #include <Access/Common/AccessFlags.h>
 #include <fmt/core.h>

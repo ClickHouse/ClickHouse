@@ -1,7 +1,6 @@
 #pragma once
 
 #include <base/UUID.h>
-#include <base/types.h>
 
 namespace DB
 {

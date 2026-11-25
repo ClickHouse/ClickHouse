@@ -1,4 +1,7 @@
-#include <Coordination/Defines.h>
+
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+
+#include <Interpreters/Context_fwd.h>
 #include <Coordination/KeeperServer.h>
 #include <Common/ProfiledLocks.h>
 #include <Interpreters/Context.h>
@@ -13,9 +16,6 @@
 #include <Coordination/KeeperStateManager.h>
 #include <Coordination/KeeperStorage.h>
 #include <Coordination/LoggerWrapper.h>
-#include <Coordination/WriteBufferFromNuraftBuffer.h>
-#include <Disks/DiskLocal.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <boost/algorithm/string.hpp>
 #include <libnuraft/callback.hxx>
@@ -23,7 +23,6 @@
 #include <libnuraft/log_val_type.hxx>
 #include <libnuraft/msg_type.hxx>
 #include <libnuraft/ptr.hxx>
-#include <libnuraft/peer.hxx>
 #include <libnuraft/raft_server.hxx>
 #include <libnuraft/snapshot_sync_ctx.hxx>
 #include <libnuraft/timer_task.hxx>

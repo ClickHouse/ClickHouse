@@ -4,7 +4,6 @@
 #include <Parsers/ASTLiteral.h>
 
 #include <set>
-#include <vector>
 
 namespace DB
 {

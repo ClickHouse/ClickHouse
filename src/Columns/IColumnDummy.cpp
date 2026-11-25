@@ -1,4 +1,5 @@
 #include <Columns/ColumnsCommon.h>
+#include <Common/Exception.h>
 #include <Columns/IColumnDummy.h>
 #include <Core/Field.h>
 #include <Common/Arena.h>

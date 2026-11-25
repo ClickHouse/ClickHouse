@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <Storages/MergeTree/ColumnsSubstreams.h>
+#include <Storages/ColumnSize.h>
 
 #include <Common/CurrentMetrics.h>
 #include <Common/ThreadPool.h>

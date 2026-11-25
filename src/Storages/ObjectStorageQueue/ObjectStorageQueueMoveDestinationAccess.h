@@ -1,7 +1,14 @@
 #pragma once
 
-#include <Access/Common/AccessRightsElement.h>
 #include <Common/SettingsChanges.h>
+
+namespace DB
+{
+
+class AccessRightsElements;
+
+}
+
 
 namespace DB
 {

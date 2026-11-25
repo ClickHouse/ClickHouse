@@ -3,7 +3,6 @@
 #include "config.h"
 
 #if USE_ORC
-#include <Common/PODArray_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteBuffer.h>
 #include <Processors/Formats/IOutputFormat.h>

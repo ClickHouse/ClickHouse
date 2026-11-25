@@ -1,6 +1,8 @@
 #pragma once
 #include <Storages/PartitionedSink.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+#include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
+#include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/Context_fwd.h>
 

@@ -2,7 +2,6 @@
 
 #include <Columns/IColumn.h>
 #include <Core/Field.h>
-#include <base/defines.h>
 
 #include <algorithm>
 

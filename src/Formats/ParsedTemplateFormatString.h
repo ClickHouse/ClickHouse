@@ -4,8 +4,15 @@
 #include <functional>
 #include <optional>
 #include <vector>
-#include <Formats/FormatSchemaInfo.h>
 #include <Formats/FormatSettings.h>
+
+namespace DB
+{
+
+class FormatSchemaInfo;
+
+}
+
 
 namespace DB
 {

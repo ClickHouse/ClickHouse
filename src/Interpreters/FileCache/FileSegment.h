@@ -3,16 +3,11 @@
 #include <algorithm>
 #include <condition_variable>
 #include <optional>
-#include <boost/noncopyable.hpp>
 #include <Interpreters/FileCache/FileCacheKey.h>
 #include <Interpreters/FileCache/Guards.h>
 
 #include <IO/WriteBufferFromFile.h>
 #include <IO/ReadBufferFromFileBase.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/Operators.h>
-#include <IO/OpenedFileCache.h>
-#include <base/getThreadId.h>
 #include <base/scope_guard.h>
 #include <Common/Scheduler/ResourceLink.h>
 #include <Interpreters/FileCache/IFileCachePriority.h>

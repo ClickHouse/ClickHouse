@@ -6,12 +6,19 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatSettings.h>
-#include <IO/ReadSettings.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 
 #include <filesystem>
+
+namespace DB
+{
+
+struct ReadSettings;
+
+}
+
 
 namespace fs = std::filesystem;
 

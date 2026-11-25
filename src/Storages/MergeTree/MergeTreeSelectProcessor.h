@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Storages/MergeTree/IMergeTreeReadPool.h>
+#include <Interpreters/ExpressionActionsSettings.h>
+
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/MergeTreeSelectAlgorithms.h>

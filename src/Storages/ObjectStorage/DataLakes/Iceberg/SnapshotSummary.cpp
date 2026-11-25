@@ -4,10 +4,8 @@
 
 #include <limits>
 #include <type_traits>
-#include <unordered_map>
 #include <IO/ReadHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
-#include <base/EnumReflection.h>
 #include <Common/Exception.h>
 
 namespace DB::ErrorCodes

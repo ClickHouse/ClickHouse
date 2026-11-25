@@ -1,4 +1,6 @@
 #include <Storages/System/StorageSystemInstrumentation.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <Core/Block.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
 #if USE_XRAY
@@ -6,17 +8,11 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnLowCardinality.h>
-#include <Columns/ColumnNullable.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
-#include <Access/User.h>
-#include <Access/EnabledRolesInfo.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InstrumentationManager.h>
 

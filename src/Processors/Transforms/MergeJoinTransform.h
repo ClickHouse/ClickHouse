@@ -4,21 +4,14 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <unordered_map>
 #include <utility>
-#include <vector>
 #include <array>
 #include <absl/container/inlined_vector.h>
 
 #include <boost/core/noncopyable.hpp>
 
 #include <Columns/findEqualRangeEndAssumeSorted.h>
-#include <Core/SortCursor.h>
-#include <Core/SortDescription.h>
-#include <IO/ReadBuffer.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Processors/Chunk.h>
 #include <Processors/Merges/Algorithms/IMergingAlgorithm.h>
 #include <Processors/Merges/IMergingTransform.h>

@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <base/unit.h>
+
 #include <Common/MemoryTracker.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/CurrentThread.h>

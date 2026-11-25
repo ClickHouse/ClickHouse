@@ -1,7 +1,7 @@
 #pragma once
 
-#include <base/defines.h>
 #include <base/types.h>
+#include <Common/PODArray.h> // IWYU pragma: keep
 #include <Common/Concepts.h>
 
 #include <type_traits>

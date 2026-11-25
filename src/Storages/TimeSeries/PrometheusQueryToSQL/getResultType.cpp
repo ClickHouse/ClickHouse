@@ -1,7 +1,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultType.h>
 
 #include <DataTypes/DataTypesNumber.h>
-#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/TimeSeries/PrometheusQueryEvaluationSettings.h>
 
 

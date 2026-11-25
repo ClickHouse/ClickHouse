@@ -5,7 +5,6 @@
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFixedString.h>
-#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeString.h>
@@ -21,7 +20,6 @@
 #include <DataTypes/DataTypesCache.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <AggregateFunctions/registerAggregateFunctions.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadBufferFromString.h>
 #include <Common/tests/gtest_global_register.h>
@@ -163,7 +161,7 @@ GTEST_TEST(DataTypesCache, SerializeDeepDynamicValue)
         if (case_no < 2)
             EXPECT_NO_THROW(type->getDefaultSerialization()->serializeForHashCalculation(*column, 0, ostr));
         else
-            EXPECT_NO_THROW(type->getDefaultSerialization()->serializeBinary(*column, 0, ostr, {}));
+            EXPECT_NO_THROW(type->getDefaultSerialization()->serializeBinary(*column, 0, ostr, FormatSettings{}));
     }
 }
 
@@ -176,7 +174,7 @@ GTEST_TEST(DataTypesCache, HashDeepObjectSharedValue)
     /// Populate shared data directly so serializing a `Dynamic` field does not warm the cache.
     WriteBufferFromOwnString out;
     encodeDataType(type, out);
-    type->getDefaultSerialization()->serializeBinary(type->getDefault(), out, {});
+    type->getDefaultSerialization()->serializeBinary(type->getDefault(), out, FormatSettings{});
     auto object = ColumnObject::create({}, 0, 0);
     auto [paths, values] = object->getSharedDataPathsAndValues();
     paths->insertData("a", 1);
@@ -204,11 +202,11 @@ GTEST_TEST(DataTypesCache, RoundTripDeepDynamicField)
     {
         Field field = make_field(301);
         WriteBufferFromOwnString out;
-        ASSERT_NO_THROW(serialization->serializeBinary(field, out, {}));
+        ASSERT_NO_THROW(serialization->serializeBinary(field, out, FormatSettings{}));
 
         ReadBufferFromString in(out.str());
         Field result;
-        ASSERT_NO_THROW(serialization->deserializeBinary(result, in, {}));
+        ASSERT_NO_THROW(serialization->deserializeBinary(result, in, FormatSettings{}));
         EXPECT_TRUE(result == field);
     }
 
@@ -221,11 +219,11 @@ GTEST_TEST(DataTypesCache, RoundTripDeepDynamicField)
         Field field = make_field(302);
         WriteBufferFromOwnString out;
         encodeDataType(type, out);
-        type->getDefaultSerialization()->serializeBinary(field, out, {});
+        type->getDefaultSerialization()->serializeBinary(field, out, FormatSettings{});
 
         ReadBufferFromString in(out.str());
         Field result;
-        ASSERT_NO_THROW(serialization->deserializeBinary(result, in, {}));
+        ASSERT_NO_THROW(serialization->deserializeBinary(result, in, FormatSettings{}));
         EXPECT_TRUE(result == field);
     }
 }

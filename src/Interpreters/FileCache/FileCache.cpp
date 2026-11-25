@@ -1,9 +1,10 @@
 #include <Interpreters/FileCache/FileCache.h>
+#include <Common/logger_useful.h>
+
 
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadSettings.h>
-#include <IO/WriteBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
 #include <Interpreters/FileCache/IFileCachePriority.h>
@@ -13,7 +14,6 @@
 #include <Interpreters/FileCache/FileCacheUtils.h>
 #include <Interpreters/FileCache/EvictionCandidates.h>
 #include <Interpreters/Context.h>
-#include <Common/Hex.h>
 #include <Common/callOnce.h>
 #include <Common/Exception.h>
 #include <Common/ThreadPool.h>

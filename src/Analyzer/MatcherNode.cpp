@@ -1,4 +1,5 @@
 #include <Analyzer/MatcherNode.h>
+#include <Common/re2.h>
 
 #include <Common/assert_cast.h>
 #include <Common/SipHash.h>

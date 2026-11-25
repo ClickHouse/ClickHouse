@@ -1,11 +1,24 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
-#include <IO/ReadBuffer.h>
+#include <boost/core/noncopyable.hpp>
 #include <IO/WriteBuffer.h>
-#include <Core/MySQL/IMySQLReadPacket.h>
 #include <Core/MySQL/IMySQLWritePacket.h>
-#include <IO/MySQLPacketPayloadReadBuffer.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+class MySQLPacketPayloadReadBuffer;
+
+}
+
+namespace DB::MySQLProtocol
+{
+
+class IMySQLReadPacket;
+
+}
+
 
 namespace DB
 {

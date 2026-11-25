@@ -9,7 +9,6 @@
 #    include <Compression/CompressionInfo.h>
 #    include <Compression/ICompressionCodec.h>
 #    include <Compression/registerCompressionCodecs.h>
-#    include <Core/TypeId.h>
 #    include <DataTypes/IDataType.h>
 #    include <Parsers/ASTLiteral.h>
 #    include <Parsers/IAST.h>

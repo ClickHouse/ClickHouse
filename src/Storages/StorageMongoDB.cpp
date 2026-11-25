@@ -1,4 +1,6 @@
 #include "config.h"
+#include <Common/RemoteHostFilter.h>
+
 
 #if USE_MONGODB
 
@@ -11,7 +13,6 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Common/BSONCXXHelper.h>
-#include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
@@ -25,7 +26,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <Formats/BSONTypes.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/convertFieldToType.h>

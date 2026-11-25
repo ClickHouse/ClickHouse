@@ -1,5 +1,4 @@
 #pragma once
-#include <Processors/IInflatingTransform.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Processors/Transforms/RollupTransform.h>
 #include <Processors/Transforms/finalizeChunk.h>

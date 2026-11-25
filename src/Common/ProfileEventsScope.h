@@ -2,7 +2,7 @@
 
 #include <Common/ProfileEvents.h>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 namespace DB
 {

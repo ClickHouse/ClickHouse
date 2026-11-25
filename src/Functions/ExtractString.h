@@ -2,11 +2,7 @@
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 
-#include <algorithm>
-#include <climits>
 #include <cstring>
-#include <memory>
-#include <utility>
 
 namespace DB
 {

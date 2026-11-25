@@ -5,7 +5,7 @@
 #include <vector>
 
 #include <base/types.h>
-#include <Common/logger_useful.h>
+#include <Common/Logger.h>
 
 namespace Poco::Util
 {

@@ -1,18 +1,23 @@
 #pragma once
 
 #include <Common/PODArray_fwd.h>
-#include <Core/Block.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Names.h>
-#include <Processors/Chunk.h>
 #include <Interpreters/IKeyValueEntity.h>
-#include <Storages/IStorage_fwd.h>
-#include <Storages/StorageSnapshot.h>
 #include <Interpreters/Context_fwd.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+
+namespace DB
+{
+
+class Block;
+class Chunk;
+
+}
+
 
 namespace DB
 {

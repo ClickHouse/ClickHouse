@@ -5,7 +5,6 @@
 #include <Parsers/SyncReplicaMode.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/IStorage.h>
-#include <Storages/IStorageCluster.h>
 #include <Storages/MergeTree/AsyncBlockIDsCache.h>
 #include <Storages/MergeTree/BackgroundJobsAssignee.h>
 #include <Storages/MergeTree/DataPartsExchange.h>
@@ -14,9 +13,7 @@
 #include <Storages/MergeTree/MergeFromLogEntryTask.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
-#include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
-#include <Storages/MergeTree/MergeTreePartsMover.h>
 #include <Storages/MergeTree/PartMovesBetweenShardsOrchestrator.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeAddress.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeAttachThread.h>
@@ -28,21 +25,16 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeRestartingThread.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeTableMetadata.h>
 #include <Storages/MergeTree/ReplicatedTableStatus.h>
-#include <Storages/RenamingRestrictions.h>
 #include <Storages/TableZnodeInfo.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Common/EventNotifier.h>
 #include <Common/ProfileEventsScope.h>
-#include <Common/Throttler.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
-#include <Common/randomSeed.h>
 #include <base/UUID.h>
 #include <base/defines.h>
 
 #include <atomic>
-#include <expected>
-#include <pcg_random.hpp>
 
 
 namespace DB

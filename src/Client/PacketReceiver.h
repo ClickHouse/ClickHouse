@@ -2,8 +2,10 @@
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
-#include <Client/IConnections.h>
-#include <Common/StackfulCoroutine.h>
+#include <Client/IConnections.h> // IWYU pragma: keep
+#include <Common/StackfulCoroutine.h> // IWYU pragma: keep
+#include <Client/Connection.h>
+
 #include <Common/Epoll.h>
 #include <Common/TimerDescriptor.h>
 #include <Common/AsyncTaskExecutor.h>

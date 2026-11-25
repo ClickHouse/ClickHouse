@@ -1,4 +1,5 @@
 #include <Storages/System/extractTablesFilter.h>
+#include <Databases/IDatabase.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>

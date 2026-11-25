@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Interpreters/Context_fwd.h>
 #include <Columns/IColumn_fwd.h>
 
 namespace DB

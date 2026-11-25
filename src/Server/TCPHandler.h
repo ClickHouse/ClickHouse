@@ -7,18 +7,14 @@
 
 #include <Core/Protocol.h>
 #include <Core/QueryProcessingStage.h>
-#include <Formats/NativeReader.h>
-#include <Formats/NativeWriter.h>
 #include <IO/Progress.h>
 #include <IO/ReadBufferFromPocoSocketChunked.h>
-#include <IO/TimeoutSetter.h>
 #include <IO/WriteBufferFromPocoSocketChunked.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <Interpreters/ProfileEventsExt.h>
 #include <QueryPipeline/BlockIO.h>
-#include <base/getFQDNOrHostName.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
@@ -26,12 +22,22 @@
 
 #include <IO/WriteBuffer.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
-#include <Server/TCPProtocolStackData.h>
-#include <Storages/MergeTree/RequestResponse.h>
 
 #include <Client/IServerConnection.h>
-#include <Server/IServer.h>
 #include <Server/ConnectionRegistry.h>
+
+namespace DB
+{
+
+struct TimeoutSetter;
+struct TCPProtocolStackData;
+struct InitialAllRangesAnnouncement;
+struct InitialAllRangesAnnouncementResponse;
+struct ParallelReadRequest;
+struct ParallelReadResponse;
+class IServer;
+
+}
 
 
 namespace CurrentMetrics

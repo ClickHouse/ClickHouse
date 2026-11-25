@@ -1,4 +1,5 @@
 #include <Parsers/ASTFunction.h>
+#include <IO/Operators.h>
 #include <Parsers/ASTSnapshotQuery.h>
 
 #include <Common/quoteString.h>

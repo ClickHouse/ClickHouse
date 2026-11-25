@@ -1,14 +1,20 @@
 #pragma once
 
 #include <Core/Block_fwd.h>
-#include <Core/Field.h>
-#include <Columns/IColumn_fwd.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 
 #include <memory>
 #include <optional>
+
+
+namespace DB
+{
+
+class Field;
+
+}
 
 
 namespace DB

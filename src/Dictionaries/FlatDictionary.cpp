@@ -1,20 +1,17 @@
 #include <memory>
+#include <QueryPipeline/Pipe.h>
+
 #include <Dictionaries/FlatDictionary.h>
 
-#include <Core/Defines.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/ArenaUtils.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
 
-#include <DataTypes/DataTypesDecimal.h>
 #include <IO/WriteHelpers.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/MaskOperations.h>
-#include <Functions/FunctionHelpers.h>
-
-#include <QueryPipeline/QueryPipelineBuilder.h>
 
 #include <Dictionaries/DictionarySource.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>

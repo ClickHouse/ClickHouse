@@ -1,4 +1,7 @@
 #include <deque>
+
+
+#include <Interpreters/Context_fwd.h>
 #include <filesystem>
 #include <memory>
 #include <vector>
@@ -15,17 +18,12 @@
 #include <Core/Settings.h>
 #include <Core/Block.h>
 #include <IO/WriteHelpers.h>
-#include <Common/PODArray.h>
-#include <Common/ErrorCodes.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
-#include <Common/HashTable/Hash.h>
-#include <Common/Logger.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/StorageIDMaybeEmpty.h>
 
 #include <base/defines.h>
-#include <base/scope_guard.h>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>

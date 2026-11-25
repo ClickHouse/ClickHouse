@@ -1,4 +1,6 @@
 #include <Formats/PNGSerializer.h>
+#include <Formats/FormatSettings.h>
+#include <Core/Block.h>
 
 #include <cstring>
 #include <algorithm>
@@ -14,7 +16,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Formats/PNGWriter.h>
 #include <Common/Exception.h>
-#include <Common/PODArray.h>
 #include <Common/assert_cast.h>
 #include <Common/NaNUtils.h>
 #include <Common/StringUtils.h>

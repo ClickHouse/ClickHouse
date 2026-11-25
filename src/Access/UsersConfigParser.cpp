@@ -9,9 +9,7 @@
 #include <Access/resolveSetting.h>
 #include <Access/Common/AuthenticationType.h>
 #include <Access/Common/OneTimePassword.h>
-#include <Access/AccessChangesNotifier.h>
 #include <Dictionaries/IDictionary.h>
-#include <Common/Config/ConfigReloader.h>
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
 #include <Common/SSHWrapper.h>
@@ -21,22 +19,19 @@
 #include <Common/transformEndianness.h>
 #include <IO/ReadHelpers.h>
 #include <Core/Settings.h>
-#include <Interpreters/executeQuery.h>
 #include <Parsers/Access/ASTGrantQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ParserGrantQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/MD5Engine.h>
-#include <Poco/JSON/JSON.h>
-#include <Poco/JSON/Object.h>
-#include <Poco/JSON/Stringifier.h>
+
+#include <Poco/String.h>
+
 #include <cstring>
-#include <base/FnTraits.h>
 #include <base/range.h>
 #include <string_view>
 #include <unordered_set>
-#include <boost/container/flat_set.hpp>
 
 
 namespace DB

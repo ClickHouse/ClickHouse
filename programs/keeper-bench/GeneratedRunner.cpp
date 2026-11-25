@@ -1,4 +1,5 @@
 #include <GeneratedRunner.h>
+#include <Common/ZooKeeper/ZooKeeperImpl.h>
 
 #include <chrono>
 #include <deque>

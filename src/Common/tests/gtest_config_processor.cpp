@@ -1,4 +1,5 @@
 #include <Common/Config/ConfigProcessor.h>
+#include <Poco/File.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <Poco/Timestamp.h>

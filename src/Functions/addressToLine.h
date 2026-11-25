@@ -1,6 +1,7 @@
 #pragma once
 #if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
 
+#include <DataTypes/IDataType.h>
 #include <Common/Dwarf.h>
 #include <Common/SymbolIndex.h>
 #include <Common/HashTable/HashMap.h>
@@ -8,13 +9,9 @@
 #include <Common/Arena.h>
 #include <Columns/ColumnsNumber.h>
 #include <Functions/IFunction.h>
-#include <Functions/FunctionFactory.h>
-#include <IO/WriteBufferFromArena.h>
-#include <Access/Common/AccessFlags.h>
 
 #include <mutex>
 #include <filesystem>
-#include <unordered_map>
 
 
 namespace DB

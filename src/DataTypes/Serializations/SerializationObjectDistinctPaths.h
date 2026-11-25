@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Exception.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 

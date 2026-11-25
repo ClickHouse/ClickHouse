@@ -1,5 +1,8 @@
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 
+
+#include <Storages/Statistics/RelationProfile.h>
+
 #include <stack>
 #include <cmath>
 
@@ -11,7 +14,6 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>

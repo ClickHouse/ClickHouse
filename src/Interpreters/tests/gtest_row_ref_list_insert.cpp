@@ -1,8 +1,5 @@
 #include <Common/Arena.h>
-#include <Columns/ColumnsNumber.h>
 #include <Interpreters/RowRefs.h>
-
-#include <base/defines.h>
 
 #include <gtest/gtest.h>
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <Common/Stopwatch.h>
 
 #if USE_HDFS
 #include <memory>

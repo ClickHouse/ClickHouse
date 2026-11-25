@@ -5,7 +5,8 @@
 #include <Common/SettingsChanges.h>
 #include <Common/logger_useful.h>
 #include <Disks/DiskFromAST.h>
-#include <Disks/DiskObjectStorage/DiskObjectStorage.h>
+#include <Disks/IDisk.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Interpreters/Context.h>
 #include <Parsers/FieldFromAST.h>
 #include <Parsers/isDiskFunction.h>

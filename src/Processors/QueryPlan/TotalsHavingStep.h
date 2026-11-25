@@ -1,6 +1,6 @@
 #pragma once
 #include <Processors/QueryPlan/ITransformingStep.h>
-#include <Processors/Transforms/finalizeChunk.h>
+#include <Interpreters/AggregateDescription.h>
 #include <Interpreters/ActionsDAG.h>
 
 namespace DB

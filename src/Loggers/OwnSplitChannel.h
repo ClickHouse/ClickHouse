@@ -11,7 +11,7 @@
 #include <Common/NonblockingBoundedQueue.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 #include <Poco/Channel.h>
 #include <Poco/Runnable.h>

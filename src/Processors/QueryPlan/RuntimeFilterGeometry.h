@@ -1,5 +1,5 @@
 #pragma once
-#include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
+#include <base/types.h>
 
 namespace DB
 {

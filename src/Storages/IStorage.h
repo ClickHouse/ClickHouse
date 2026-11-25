@@ -2,17 +2,13 @@
 
 #include <Core/Names.h>
 #include <Core/QueryProcessingStage.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/CancellationCode.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
-#include <Storages/CheckResults.h>
-#include <Storages/ColumnDependency.h>
 #include <Storages/ColumnSize.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/IStorageWriteSession.h>
 #include <Storages/StorageInMemoryMetadata.h>
-#include <Storages/VirtualColumnsDescription.h>
 #include <Storages/TableLockHolder.h>
 #include <Storages/StorageSnapshot.h>
 #include <Common/ActionLock.h>
@@ -23,8 +19,15 @@
 #include <expected>
 #include <functional>
 #include <optional>
-#include <Processors/IProcessor_fwd.h>
 #include <Poco/Timespan.h>
+
+
+namespace DB
+{
+
+struct CheckResult;
+
+}
 
 
 namespace DB

@@ -1,5 +1,8 @@
 #include <Interpreters/ExternalLoader.h>
 
+
+#include <Interpreters/IExternalLoadable.h>
+
 #include <mutex>
 #include <unordered_set>
 #include <base/chrono_io.h>

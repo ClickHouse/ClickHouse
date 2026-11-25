@@ -9,7 +9,6 @@
 #include <Poco/AutoPtr.h>
 #include <Poco/DOM/DOMParser.h>
 #include <Poco/DOM/Document.h>
-#include <Poco/DOM/Text.h>
 #include <fmt/format.h>
 
 #if USE_AWS_S3

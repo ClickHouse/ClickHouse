@@ -6,7 +6,14 @@
 #include <Processors/IAccumulatingTransform.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Processors/TTL/ITTLAlgorithm.h>
-#include <Processors/TTL/TTLDeleteAlgorithm.h>
+
+namespace DB
+{
+
+class TTLDeleteAlgorithm;
+
+}
+
 
 namespace DB
 {

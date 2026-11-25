@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/scope_guard.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <condition_variable>
 #include <mutex>
 #include <string>

@@ -7,7 +7,6 @@
 #if USE_MONGODB
 #include <Common/JSONBuilder.h>
 #include <Processors/ISource.h>
-#include <Storages/StorageMongoDB.h>
 
 #include <mongocxx/client.hpp>
 #include <mongocxx/collection.hpp>

@@ -1,7 +1,6 @@
 #pragma once
 
 
-#include <Loggers/ExtendedLogMessage.h>
 #include <Poco/PatternFormatter.h>
 #include <Common/DateLUT.h>
 
@@ -19,6 +18,14 @@
   *
   * Also it's made a bit more efficient (unimportant).
   */
+
+namespace DB
+{
+
+class ExtendedLogMessage;
+
+}
+
 
 class Loggers;
 

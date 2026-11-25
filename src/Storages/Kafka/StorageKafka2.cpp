@@ -1,4 +1,5 @@
 #include <Storages/Kafka/StorageKafka2.h>
+#include <QueryPipeline/BlockIO.h>
 
 #include <Columns/IColumn.h>
 #include <Core/BackgroundSchedulePool.h>
@@ -14,11 +15,8 @@
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/DeadLetterQueue.h>
-#include <Parsers/ASTCreateQuery.h>
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
-#include <Parsers/ASTLiteral.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -26,7 +24,6 @@
 #include <Processors/Sources/BlocksListSource.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
-#include <Storages/ColumnDefault.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/Kafka/Kafka2Source.h>
 #include <Storages/Kafka/KafkaConfigLoader.h>
@@ -37,13 +34,10 @@
 #include <Storages/MessageQueueSink.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
-#include <Storages/StorageMaterializedView.h>
 #include <base/scope_guard.h>
-#include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
-#include <Common/Macros.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/UniqueLock.h>
@@ -52,20 +46,11 @@
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/config_version.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
-#include <Common/quoteString.h>
-#include <Common/randomSeed.h>
 #include <Common/saturatedDuration.h>
-#include <Common/setThreadName.h>
 
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/replace.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include <librdkafka/rdkafka.h>
-#include <pcg-random/pcg_random.hpp>
 
 namespace CurrentMetrics
 {

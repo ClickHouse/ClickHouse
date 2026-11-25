@@ -1,11 +1,13 @@
 #include <algorithm>
+
+#include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <memory>
 #include <ranges>
-#include <stack>
 #include <unordered_map>
 
 #include <Common/CurrentThread.h>
@@ -32,7 +34,6 @@
 #include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/GatherSendStep.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -40,7 +41,6 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Interpreters/DistributedPlanLocalObject.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
-#include <Processors/QueryPlan/QueryPlanVisitor.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>

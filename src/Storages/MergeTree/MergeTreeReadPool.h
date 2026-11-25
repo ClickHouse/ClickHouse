@@ -2,9 +2,7 @@
 #include <Storages/MergeTree/MergeTreeReadPoolBase.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
-#include <Storages/MergeTree/RequestResponse.h>
 #include <Storages/SelectQueryInfo.h>
-#include <Storages/MergeTree/AlterConversions.h>
 #include <mutex>
 
 

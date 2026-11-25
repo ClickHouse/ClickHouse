@@ -9,8 +9,6 @@
 #include <Common/iota.h>
 #include <Common/typeid_cast.h>
 
-#include <base/defines.h>
-
 #if defined(MEMORY_SANITIZER)
     #include <sanitizer/msan_interface.h>
 #endif

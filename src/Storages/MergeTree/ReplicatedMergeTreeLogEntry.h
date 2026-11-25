@@ -1,12 +1,13 @@
 #pragma once
 
 #include <Common/CopyableAtomic.h>
-#include <Common/ZooKeeper/Types.h>
+#include <exception>
+
+#include <Common/ZooKeeper/IKeeper.h>
 #include <base/types.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 #include <Storages/MergeTree/MergeType.h>
 #include <Storages/MergeTree/MergeTreeDataFormatVersion.h>
-#include <Disks/IDisk.h>
 #include <Poco/Timestamp.h>
 
 #include <condition_variable>

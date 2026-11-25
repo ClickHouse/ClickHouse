@@ -3,8 +3,8 @@
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypesDecimal.h>
 #include <Core/AccurateComparison.h>
+#include <Columns/ColumnDecimal.h>
 #include <Core/callOnTypeIndex.h>
 #include <Core/DecimalFunctions.h>
 #include <Columns/ColumnVector.h>
@@ -14,11 +14,8 @@
 #include <Common/intExp.h>
 #include <Common/NaNUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/assert_cast.h>
-#include <Core/Defines.h>
 #include <cmath>
 #include <type_traits>
-#include <array>
 #include <base/sort.h>
 #include <base/sanitizer_defs.h>
 #include <algorithm>

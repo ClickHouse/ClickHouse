@@ -6,7 +6,6 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/SchemaInferenceUtils.h>
-#include <Common/HashTable/HashMap.h>
 
 
 namespace DB

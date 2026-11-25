@@ -1,4 +1,5 @@
 #include <Common/Scheduler/CurrentCPULease.h>
+#include <Common/ISlotControl.h>
 
 namespace DB
 {

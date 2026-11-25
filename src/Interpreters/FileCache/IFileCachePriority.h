@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
+#include <base/EnumReflection.h>
 #include <Interpreters/FileCache/FileCacheKey.h>
-#include <Core/Types.h>
 #include <Interpreters/FileCache/Guards.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
 
@@ -11,8 +11,6 @@
 #include <functional>
 #include <memory>
 #include <utility>
-
-#include <fmt/ranges.h>
 
 namespace DB
 {

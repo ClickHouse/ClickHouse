@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Interpreters/RequiredSourceColumnsData.h>
 
 #include <Analyzer/TableNode.h>
 
@@ -25,7 +26,6 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/inplaceBlockConversions.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
@@ -47,7 +47,6 @@
 #include <numeric>
 #include <optional>
 #include <unordered_map>
-#include <unordered_set>
 
 #include <fmt/ranges.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -1121,7 +1120,7 @@ std::unique_ptr<LazilyReadFromMemoryStorage> ReadFromMemoryStorageStep::keepOnly
         if (it == column_defaults.end() || !it->second.expression)
             continue;
 
-        RequiredSourceColumnsVisitor::Data columns_context;
+        RequiredSourceColumnsMatcher::Data columns_context;
         auto expression = it->second.expression->clone();
         RequiredSourceColumnsVisitor(columns_context).visit(expression);
         for (const auto & required_name : columns_context.requiredColumns())

@@ -9,7 +9,6 @@
 #include <Parsers/TokenIterator.h>
 #include <Common/StringUtils.h>
 #include <Common/levenshteinDistance.h>
-#include <Common/typeid_cast.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>

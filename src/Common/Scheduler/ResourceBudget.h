@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/Scheduler/ResourceRequest.h>
+#include <Common/Scheduler/CostUnit.h>
 #include <atomic>
 
 namespace DB

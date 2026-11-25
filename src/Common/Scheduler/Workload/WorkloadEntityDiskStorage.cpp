@@ -1,6 +1,5 @@
 #include <Common/Scheduler/Workload/WorkloadEntityDiskStorage.h>
 
-#include <Common/StringUtils.h>
 #include <Common/atomicRename.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
@@ -21,7 +20,6 @@
 #include <Parsers/ParserCreateResourceQuery.h>
 
 #include <Poco/DirectoryIterator.h>
-#include <Poco/Logger.h>
 
 #include <filesystem>
 

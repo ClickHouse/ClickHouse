@@ -3,10 +3,10 @@
 #include <atomic>
 #include <memory>
 
-#include <Server/ClientEmbedded/ClientEmbedded.h>
+#include <Interpreters/Session.h>
+#include <Core/Names.h>
+#include <Poco/Logger.h>
 #include <Server/ClientEmbedded/IClientDescriptorSet.h>
-#include <Server/ClientEmbedded/PipeClientDescriptorSet.h>
-#include <Server/ClientEmbedded/PtyClientDescriptorSet.h>
 #include <Common/ThreadPool.h>
 namespace DB
 {

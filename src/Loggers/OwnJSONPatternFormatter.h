@@ -1,9 +1,7 @@
 #pragma once
 
 
-#include <Loggers/ExtendedLogMessage.h>
 #include <Loggers/OwnPatternFormatter.h>
-#include <Poco/PatternFormatter.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 
@@ -20,6 +18,14 @@
   *
   * Also it's made a bit more efficient (unimportant).
   */
+
+namespace DB
+{
+
+class ExtendedLogMessage;
+
+}
+
 
 class Loggers;
 

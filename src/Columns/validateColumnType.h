@@ -1,7 +1,13 @@
 #pragma once
 
-#include <Columns/IColumn.h>
-#include <DataTypes/IDataType.h>
+namespace DB
+{
+
+class IColumn;
+class IDataType;
+
+}
+
 
 namespace DB
 {

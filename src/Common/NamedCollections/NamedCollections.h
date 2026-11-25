@@ -3,11 +3,17 @@
 #include <Common/NamedCollections/NamedCollections_fwd.h>
 #include <Common/SecretString.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
-#include <Parsers/ASTAlterNamedCollectionQuery.h>
 
 #include <map>
 #include <mutex>
 #include <optional>
+
+namespace DB
+{
+
+class ASTAlterNamedCollectionQuery;
+
+}
 
 
 namespace Poco { namespace Util { class AbstractConfiguration; } }

@@ -10,7 +10,6 @@
 #include <base/scope_guard.h>
 
 #include <Poco/Net/IPAddress.h>
-#include <Poco/Net/NetException.h>
 
 #if USE_SSL
 #include <Poco/Net/SecureStreamSocket.h>

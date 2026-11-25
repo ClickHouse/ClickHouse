@@ -4,7 +4,6 @@
 #include <Core/Field.h>
 #include <Parsers/IAST_fwd.h>
 
-#include <boost/noncopyable.hpp>
 #include <functional>
 #include <memory>
 #include <set>

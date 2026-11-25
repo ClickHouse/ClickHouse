@@ -1,6 +1,5 @@
 #include <Processors/QueryPlan/Profiling/Time/ConcurrencyProfile.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <base/defines.h>
 
 #include <algorithm>
 #include <queue>

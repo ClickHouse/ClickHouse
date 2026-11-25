@@ -2,7 +2,6 @@
 
 #include <Core/BlockMissingValues.h>
 #include <Core/ColumnWithTypeAndName.h>
-#include <DataTypes/IDataType.h>
 #include <Common/PODArray_fwd.h>
 
 namespace DB

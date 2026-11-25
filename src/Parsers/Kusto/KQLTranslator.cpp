@@ -1,6 +1,6 @@
 #include <Parsers/Kusto/KQLTranslator.h>
+#include <Parsers/Kusto/KQLAST.h>
 
-#include <Parsers/Kusto/KQLFunctions.h>
 
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsTransformers.h>

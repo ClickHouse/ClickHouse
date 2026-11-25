@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/logger_useful.h>
+#include <Common/Logger.h>
 #include <Interpreters/Context_fwd.h>
 
 

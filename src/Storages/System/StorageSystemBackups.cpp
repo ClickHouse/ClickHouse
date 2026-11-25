@@ -1,11 +1,11 @@
 #include <Storages/System/StorageSystemBackups.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <Core/Block.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Backups/BackupsWorker.h>
-#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypeMap.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnString.h>

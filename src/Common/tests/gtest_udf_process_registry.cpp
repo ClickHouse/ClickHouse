@@ -5,7 +5,6 @@
 #include <Common/UDFProcessRegistry.h>
 
 #include <csignal>
-#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 

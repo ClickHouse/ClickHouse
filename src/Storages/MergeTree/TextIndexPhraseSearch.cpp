@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/TextIndexPhraseSearch.h>
+#include <Common/PODArray.h>
 
 #include <Common/Exception.h>
 

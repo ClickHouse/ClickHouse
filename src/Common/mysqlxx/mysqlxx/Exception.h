@@ -1,6 +1,5 @@
 #pragma once
 
-#include <sstream>
 #include <Poco/Exception.h>
 #include <mysqlxx/Types.h>
 

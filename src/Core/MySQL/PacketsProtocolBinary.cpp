@@ -8,7 +8,6 @@
 #include <Common/LocalDate.h>
 #include <Common/LocalDateTime.h>
 #include <Core/DecimalFunctions.h>
-#include <Core/MySQL/IMySQLReadPacket.h>
 #include <Core/MySQL/IMySQLWritePacket.h>
 #include <Core/MySQL/MySQLUtils.h>
 #include <DataTypes/DataTypeDateTime64.h>

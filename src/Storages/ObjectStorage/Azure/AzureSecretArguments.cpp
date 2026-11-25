@@ -1,4 +1,5 @@
 #include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 
 #include <algorithm>
 #include <optional>

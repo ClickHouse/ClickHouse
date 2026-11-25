@@ -1,5 +1,10 @@
 #include <Storages/StreamingStorageRegistry.h>
 
+
+#include <string>
+
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
+
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMetadata.h>

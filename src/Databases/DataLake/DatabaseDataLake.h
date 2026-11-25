@@ -4,11 +4,11 @@
 #if USE_AVRO && USE_PARQUET
 
 #include <Databases/DataLake/DataLakeConstants.h>
-#include <Databases/DatabasesCommon.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Disks/DiskType.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Databases/IDatabase.h>
+#include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 #include <Common/MultiVersion.h>
 #include <Common/SecretString.h>
 #include <Common/SettingsChanges.h>

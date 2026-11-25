@@ -5,7 +5,6 @@
 
 #include <Common/Priority.h>
 #include <IO/BufferBase.h>
-#include <Common/Exception.h>
 
 
 namespace DB

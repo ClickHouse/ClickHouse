@@ -8,7 +8,6 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <Common/TargetSpecific.h>
-#include <Core/ColumnWithTypeAndName.h>
 
 
 namespace DB

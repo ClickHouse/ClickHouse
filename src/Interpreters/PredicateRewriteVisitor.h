@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/InDepthNodeVisitor.h>

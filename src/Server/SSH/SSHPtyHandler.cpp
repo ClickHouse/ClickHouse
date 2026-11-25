@@ -1,4 +1,6 @@
 #include <Server/SSH/SSHPtyHandler.h>
+#include <Server/ClientEmbedded/PipeClientDescriptorSet.h>
+
 
 #if USE_SSH && defined(OS_LINUX)
 

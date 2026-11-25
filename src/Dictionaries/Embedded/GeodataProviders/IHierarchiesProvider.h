@@ -3,7 +3,14 @@
 #include <memory>
 #include <string>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Dictionaries/Embedded/GeodataProviders/Entries.h>
+
+namespace DB
+{
+
+struct RegionEntry;
+
+}
+
 
 namespace DB
 {

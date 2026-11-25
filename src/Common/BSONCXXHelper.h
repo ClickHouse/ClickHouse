@@ -12,7 +12,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 
-#include <mongocxx/client.hpp>
+#include <mongocxx/client.hpp> // IWYU pragma: keep
 
 namespace DB
 {

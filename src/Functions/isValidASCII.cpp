@@ -1,11 +1,9 @@
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnFixedString.h>
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <base/types.h>

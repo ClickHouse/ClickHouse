@@ -1,5 +1,4 @@
 #include <iostream>
-#include <stdexcept>
 #include <gtest/gtest.h>
 
 #include <Common/LocalDateTime.h>

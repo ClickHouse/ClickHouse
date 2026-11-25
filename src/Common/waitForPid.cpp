@@ -3,7 +3,6 @@
 #include <Poco/Environment.h>
 #include <Common/Stopwatch.h>
 /// for abortOnFailedAssertion() via chassert() (dependency chain looks odd)
-#include <Common/Exception.h>
 #include <base/defines.h>
 #include <base/scope_guard.h>
 

@@ -1,8 +1,5 @@
 #pragma once
 
-#include <base/types.h>
-#include <boost/core/noncopyable.hpp>
-
 #include <Common/Scheduler/ResourceLink.h>
 #include <Common/Scheduler/ResourceRequest.h>
 #include <Common/CurrentMetrics.h>

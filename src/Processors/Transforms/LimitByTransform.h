@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Columns/IColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>

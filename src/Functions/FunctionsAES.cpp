@@ -1,5 +1,4 @@
 #include <Functions/FunctionsAES.h>
-#include <Interpreters/Context.h>
 #include <Common/OpenSSLHelpers.h>
 
 #if USE_SSL

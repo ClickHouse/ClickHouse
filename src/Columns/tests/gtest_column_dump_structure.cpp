@@ -1,4 +1,4 @@
-#include <Columns/ColumnLowCardinality.h>
+
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <gtest/gtest.h>

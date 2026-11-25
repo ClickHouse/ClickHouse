@@ -2,7 +2,6 @@
 
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/LogsQL/LogsQLLexer.h>
-#include <Parsers/LogsQL/LogsQLUtils.h>
 
 #include <functional>
 #include <optional>

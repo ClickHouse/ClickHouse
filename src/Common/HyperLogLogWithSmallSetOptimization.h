@@ -1,7 +1,5 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
-
 #include <Common/HyperLogLogCounter.h>
 #include <Common/HashTable/SmallTable.h>
 

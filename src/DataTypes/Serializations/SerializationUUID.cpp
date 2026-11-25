@@ -6,8 +6,6 @@
 #include <IO/WriteHelpers.h>
 #include <Common/assert_cast.h>
 
-#include <ranges>
-
 namespace DB
 {
 

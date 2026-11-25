@@ -2,8 +2,8 @@
 
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/Context_fwd.h>
-#include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
-#include <Storages/IStorage.h>
+#include <Storages/MergeTree/IExecutableTask.h>
+
 
 #include <pcg_random.hpp>
 #include <Interpreters/StorageID.h>

@@ -10,7 +10,7 @@
 #include <Common/SecretString.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 
-#include <Poco/Util/LayeredConfiguration.h>
+#include <Poco/Util/LayeredConfiguration.h> // IWYU pragma: keep
 
 #include <grpcpp/server_context.h>
 

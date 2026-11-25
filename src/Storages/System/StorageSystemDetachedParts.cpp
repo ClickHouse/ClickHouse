@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemDetachedParts.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <Core/Settings.h>
@@ -9,11 +10,10 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <Storages/IStorage.h>
-#include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <Storages/System/StorageSystemPartsBase.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
 #include <Storages/VirtualColumnUtils.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
+#include <Processors/ISource.h>
 #include <QueryPipeline/Pipe.h>
 #include <IO/SharedThreadPools.h>
 #include <Common/threadPoolCallbackRunner.h>

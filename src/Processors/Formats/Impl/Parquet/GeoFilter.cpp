@@ -1,19 +1,12 @@
 #include <algorithm>
+#include <Processors/Formats/Impl/Parquet/Reader.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <Processors/Formats/Impl/Parquet/GeoFilter.h>
-#include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
 
 #include <Common/GeoBbox.h>
-#include <Common/logger_useful.h>
 
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnTuple.h>
-#include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
-#include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>

@@ -4,7 +4,6 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsCommon.h>
-#include <Columns/ColumnsNumber.h>
 #include <Core/UUID.h>
 #include <base/unaligned.h>
 

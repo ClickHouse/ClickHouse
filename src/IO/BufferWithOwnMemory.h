@@ -1,7 +1,7 @@
 #pragma once
 
 #include <IO/BufferBase.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 #include <Common/Allocator.h>
 

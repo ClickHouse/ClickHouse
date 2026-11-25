@@ -1,7 +1,6 @@
 #include <Storages/MergeTree/SharedPartColumns.h>
 
 #include <base/scope_guard.h>
-#include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/TypeTree.h>

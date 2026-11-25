@@ -1,4 +1,4 @@
-#include <type_traits>
+
 #include <DataTypes/DataTypeNumberBase.h>
 #include <Columns/ColumnVector.h>
 

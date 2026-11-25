@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/IColumn.h>
 #include <Core/AccurateComparison.h>
 #include <Functions/GatherUtils/Slices.h>
 

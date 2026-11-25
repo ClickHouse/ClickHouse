@@ -1,5 +1,8 @@
 #include <IO/ReadBuffer.h>
 #include <IO/ByteRangeSet.h>
+#include <base/defines.h>
+
+
 #include <IO/ReadBufferWrapperBase.h>
 
 #include <Common/Logger.h>

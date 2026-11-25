@@ -2,13 +2,18 @@
 
 #include <set>
 #include <base/types.h>
-#include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
-#include <IO/WriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
-#include <IO/ReadHelpers.h>
-#include <Common/ZooKeeper/ZooKeeper.h>
+#include <IO/ReadHelpers.h> // IWYU pragma: keep
+
+namespace DB
+{
+
+class ReadBuffer;
+class WriteBuffer;
+
+}
 
 
 namespace DB

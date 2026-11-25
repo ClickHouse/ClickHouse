@@ -1,13 +1,12 @@
 #pragma once
 
 #include <Analyzer/IQueryTreeNode.h>
-#include <Client/ConnectionPool.h>
+#include <Core/Block_fwd.h>
 #include <Core/QueryProcessingStage.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <QueryPipeline/UnavailableShardTracker.h>
-#include <Storages/IStorage_fwd.h>
 #include <Storages/StorageSnapshot.h>
 #include <Common/VectorWithMemoryTracking.h>
 

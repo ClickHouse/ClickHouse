@@ -4,7 +4,13 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/TokenIterator.h>
-#include <Common/Exception.h>
+
+namespace DB
+{
+
+class Exception;
+
+}
 
 
 namespace DB

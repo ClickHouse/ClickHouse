@@ -2,8 +2,6 @@
 #include <Common/SipHash.h>
 #include <Parsers/ASTCollation.h>
 #include <Parsers/ASTDataType.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <IO/Operators.h>

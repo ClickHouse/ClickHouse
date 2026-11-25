@@ -7,7 +7,8 @@
 #include <Columns/ColumnString.h>
 
 #include <DataTypes/IDataType.h>
-#include <DataTypes/Serializations/SerializationDynamic.h>
+#include <Columns/ColumnDynamic.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>

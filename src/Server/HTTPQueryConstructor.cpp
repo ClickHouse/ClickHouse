@@ -4,7 +4,6 @@
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Formats/FormatFactory.h>
-#include <IO/CompressionMethod.h>
 #include <Poco/Exception.h>
 #include <Poco/String.h>
 #include <Poco/URI.h>

@@ -1,6 +1,5 @@
 #include <Analyzer/WindowNode.h>
 #include <IO/Operators.h>
-#include <IO/WriteBufferFromString.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Common/FieldVisitorHash.h>
 #include <Common/SipHash.h>

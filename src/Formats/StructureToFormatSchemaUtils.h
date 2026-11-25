@@ -1,8 +1,15 @@
 #pragma once
 
-#include <Core/NamesAndTypes.h>
 #include <DataTypes/NestedUtils.h>
-#include <DataTypes/DataTypeTuple.h>
+
+namespace DB
+{
+
+class NamesAndTypesList;
+class DataTypeTuple;
+
+}
+
 
 namespace DB
 {

@@ -2,6 +2,11 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Common/logger_useful.h>
+#include <fmt/ranges.h>
+
+
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Common/CurrentThread.h>
@@ -9,7 +14,6 @@
 #include <algorithm>
 #include <functional>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 #include <Core/Joins.h>
@@ -22,7 +26,6 @@
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
-#include <base/defines.h>
 
 
 namespace ProfileEvents

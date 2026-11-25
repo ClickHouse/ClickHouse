@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Common/AsyncTaskExecutor.h>
+#include <Core/QualifiedTableName.h>
 #include <Common/Epoll.h>
-#include <Common/StackfulCoroutine.h>
 #include <Common/TimerDescriptor.h>
 #include <Common/PoolWithFailoverBase.h>
 #include <Client/ConnectionPool.h>

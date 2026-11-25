@@ -2,9 +2,6 @@
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
-#include <Core/Types.h>
-#include <Core/ValuesWithType.h>
-#include <Interpreters/Context.h>
 
 namespace DB
 {

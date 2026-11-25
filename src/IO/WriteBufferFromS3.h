@@ -8,18 +8,17 @@
 #include <base/types.h>
 #include <Common/logger_useful.h>
 #include <IO/WriteBufferFromFileBase.h>
-#include <IO/WriteBuffer.h>
 #include <IO/WriteSettings.h>
-#include <IO/StdIStreamFromMemory.h>
-#include <IO/S3Settings.h>
+
+#include <IO/S3/Client.h>
+#include <IO/S3Common.h>
+#include <IO/S3RequestSettings.h>
 #include <IO/S3/Requests.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/BufferAllocationPolicy.h>
 
 #include <memory>
-#include <vector>
-#include <list>
 
 
 namespace DB

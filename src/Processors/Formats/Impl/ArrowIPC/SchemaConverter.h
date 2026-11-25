@@ -4,16 +4,14 @@
 
 #if USE_ARROW
 
-#include <Processors/Formats/Impl/ArrowIPC/FlatBuffersCommon.h>
+#include <Processors/Formats/Impl/ArrowIPC/FlatBuffersCommon.h> // IWYU pragma: keep
 #include <DataTypes/IDataType.h>
 #include <Core/Names.h>
 #include <Formats/FormatSettings.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <map>
 #include <optional>
-#include <vector>
 
 namespace DB
 {

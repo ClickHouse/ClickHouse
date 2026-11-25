@@ -1,5 +1,5 @@
 #include <Columns/IColumn.h>
-#include <Core/ColumnsWithTypeAndName.h>
+#include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>

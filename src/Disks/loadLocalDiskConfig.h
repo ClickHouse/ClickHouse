@@ -1,5 +1,4 @@
 #pragma once
-#include <Core/Types.h>
 #include <Interpreters/Context_fwd.h>
 
 namespace Poco::Util { class AbstractConfiguration; }

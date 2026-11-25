@@ -1,12 +1,19 @@
 #pragma once
 
-#include <Storages/ColumnsDescription.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 #include <Core/ColumnsWithTypeAndName.h>
-#include <Core/NamesAndTypes.h>
 #include <Common/MapWithMemoryTracking.h>
 
 #include <functional>
+
+namespace DB
+{
+
+class ColumnsDescription;
+class NamesAndTypesList;
+
+}
+
 
 namespace DB
 {

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/types.h>
-#include <cppkafka/cppkafka.h>
+#include <cppkafka/cppkafka.h> // IWYU pragma: keep
 #include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
 #include <Poco/Util/AbstractConfiguration.h>

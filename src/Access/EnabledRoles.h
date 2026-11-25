@@ -1,12 +1,11 @@
 #pragma once
 
-#include <Core/UUID.h>
+#include <Core/Types_fwd.h>
 #include <base/scope_guard.h>
 #include <boost/container/flat_set.hpp>
 #include <list>
 #include <memory>
 #include <mutex>
-#include <vector>
 
 
 namespace DB

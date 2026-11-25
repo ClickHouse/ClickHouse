@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/HashJoin/AddedColumns.h>
+#include <Common/HashTable/BucketPartitionedTable.h>
 #include <Interpreters/HashJoin/BuildSlots.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>

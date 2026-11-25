@@ -5,9 +5,16 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
-#include <Parsers/LiteralTokenInfo.h>
-#include <Parsers/TokenIterator.h>
 #include <base/sanitizer_defs.h>
+
+namespace DB
+{
+
+struct LiteralTokenMap;
+class TokenIterator;
+
+}
+
 
 namespace DB
 {

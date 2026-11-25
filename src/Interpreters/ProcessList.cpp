@@ -1,4 +1,9 @@
 #include <Interpreters/ProcessList.h>
+#include <Common/Throttler.h>
+
+#include <string>
+
+
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
@@ -12,7 +17,6 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTKillQueryQuery.h>
 #include <Parsers/IAST.h>
-#include <Parsers/queryNormalization.h>
 #include <Processors/Executors/Runtime/IExecutor.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>

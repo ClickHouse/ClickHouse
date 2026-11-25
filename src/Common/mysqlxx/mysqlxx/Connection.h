@@ -1,13 +1,11 @@
 #pragma once
 
 #include <memory>
-#include <boost/noncopyable.hpp>
 
 #include <Poco/Util/Application.h>
 
 
 #include <mysqlxx/Query.h>
-#include <mysqlxx/Exception.h>
 
 /// NOLINTBEGIN(modernize-macro-to-enum)
 #define MYSQLXX_DEFAULT_TIMEOUT 60

@@ -1,6 +1,12 @@
 #pragma once
 
-#include <IO/BufferBase.h>
+namespace DB
+{
+
+class BufferBase;
+
+}
+
 
 namespace DB
 {

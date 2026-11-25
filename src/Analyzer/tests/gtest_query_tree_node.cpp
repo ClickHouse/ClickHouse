@@ -2,7 +2,6 @@
 
 #include <DataTypes/DataTypesNumber.h>
 
-#include <Analyzer/Identifier.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ListNode.h>
 

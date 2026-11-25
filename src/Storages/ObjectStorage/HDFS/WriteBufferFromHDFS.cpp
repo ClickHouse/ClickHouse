@@ -7,7 +7,6 @@
 #include <Storages/ObjectStorage/HDFS/HDFSErrorWrapper.h>
 #include <Common/Scheduler/ResourceGuard.h>
 #include <Common/Stopwatch.h>
-#include <Common/Throttler.h>
 #include <Common/safe_cast.h>
 #include <Common/ErrnoException.h>
 #include <Common/logger_useful.h>

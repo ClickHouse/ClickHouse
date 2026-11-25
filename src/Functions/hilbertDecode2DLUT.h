@@ -1,5 +1,6 @@
 #pragma once
-#include <Functions/FunctionSpaceFillingCurve.h>
+#include <base/types.h>
+#include <Common/BitHelpers.h>
 
 
 namespace DB

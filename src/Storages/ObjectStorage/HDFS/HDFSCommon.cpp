@@ -4,9 +4,7 @@
 #include <Common/re2.h>
 
 #if USE_HDFS
-#include <Common/ShellCommand.h>
 #include <Common/Exception.h>
-#include <IO/Operators.h>
 #include <IO/parseURI.h>
 #include <Common/logger_useful.h>
 

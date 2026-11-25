@@ -2,11 +2,16 @@
 
 #include <Common/Logger.h>
 
-#include <Interpreters/IInterpreter.h>
-#include <Interpreters/SelectQueryOptions.h>
-
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Storages/SelectQueryInfo.h>
+
+namespace DB
+{
+
+struct SelectQueryOptions;
+
+}
+
 
 namespace DB
 {

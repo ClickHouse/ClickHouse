@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Analyzer/IQueryTreeNode.h>
 #include <Planner/Planner.h>
 #include <Planner/TableExpressionData.h>
 

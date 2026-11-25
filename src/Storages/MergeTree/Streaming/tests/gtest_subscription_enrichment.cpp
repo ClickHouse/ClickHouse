@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
+#include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 
 #include <gtest/gtest.h>

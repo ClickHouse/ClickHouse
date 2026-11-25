@@ -147,7 +147,7 @@ public:
 
         writeBinaryLittleEndian<UInt8>(k, buf);
         if (d.status == Data::Status::SetOther)
-            serialization->serializeBinary(d.value, buf, {});
+            serialization->serializeBinary(d.value, buf, FormatSettings{});
     }
 
     void deserialize(AggregateDataPtr place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
@@ -166,7 +166,7 @@ public:
         }
         if (d.status == Data::Status::SetOther)
         {
-            serialization->deserializeBinary(d.value, buf, {});
+            serialization->deserializeBinary(d.value, buf, FormatSettings{});
             return;
         }
         throw Exception(ErrorCodes::INCORRECT_DATA, "Incorrect type ({}) in {}State", static_cast<Int8>(k), getName());

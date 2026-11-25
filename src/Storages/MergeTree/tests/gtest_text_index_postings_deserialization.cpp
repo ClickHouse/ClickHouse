@@ -1,9 +1,7 @@
 #include <gtest/gtest.h>
 
-#include <Common/PODArray.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
-#include <IO/WriteHelpers.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPostingListCodec.h>
 
 #include <roaring/roaring.hh>

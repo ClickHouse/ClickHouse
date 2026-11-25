@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Common/threadPoolCallbackRunner.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Interpreters/IInterpreter.h>
-#include <Parsers/ASTParallelWithQuery.h>
 
 
 namespace DB

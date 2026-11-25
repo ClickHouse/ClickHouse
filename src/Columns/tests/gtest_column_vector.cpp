@@ -2,13 +2,12 @@
 #include <limits>
 #include <type_traits>
 #include <typeinfo>
-#include <vector>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <gtest/gtest.h>
 #include <Common/Exception.h>
 #include <Common/randomSeed.h>
-#include <Common/thread_local_rng.h>
+#include <pcg-random/pcg_random.hpp>
 
 using namespace DB;
 

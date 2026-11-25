@@ -1,4 +1,5 @@
 #include <Parsers/ParserUpdateQuery.h>
+#include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/parseDatabaseAndTableName.h>

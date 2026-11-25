@@ -1,4 +1,5 @@
 #include <Columns/ColumnConst.h>
+#include <Formats/FormatSchemaInfo.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/EscapingRuleUtils.h>
@@ -6,7 +7,6 @@
 #include <Formats/FormatSettings.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/Formats/Impl/TemplateBlockOutputFormat.h>
-#include <Processors/Port.h>
 
 
 namespace DB

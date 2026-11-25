@@ -1,8 +1,9 @@
 #include <Coordination/KeeperReadThreadPool.h>
+#include <Coordination/CoordinationSettings.h>
+#include <Common/Exception.h>
 #include <Common/ThreadGroupSwitcher.h>
 
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
 #include <Common/setThreadName.h>
 
 namespace CurrentMetrics

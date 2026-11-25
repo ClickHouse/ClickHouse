@@ -1,7 +1,7 @@
 #pragma once
 
-#include <Core/Types.h>
-#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/TimezoneMixin.h>
+
 #include <DataTypes/DataTypeDecimalBase.h>
 
 namespace DB

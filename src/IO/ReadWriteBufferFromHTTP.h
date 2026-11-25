@@ -4,15 +4,12 @@
 #include <Core/Field.h>
 #include <IO/ConnectionTimeouts.h>
 #include <IO/HTTPCommon.h>
-#include <IO/ParallelReadBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/IReadBufferMetadataProvider.h>
-#include <IO/ReadHelpers.h>
+#include <IO/SeekableReadBuffer.h>
 #include <IO/ReadSettings.h>
 #include <IO/WithFileName.h>
 #include <IO/HTTPHeaderEntries.h>
-#include <Common/logger_useful.h>
-#include <base/sleep.h>
 #include <base/types.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/Net/HTTPClientSession.h>
@@ -21,11 +18,9 @@
 #include <Poco/URI.h>
 #include <Poco/URIStreamFactory.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/config_version.h>
 
 #include <chrono>
 #include <condition_variable>
-#include <filesystem>
 #include <mutex>
 #include <optional>
 

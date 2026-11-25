@@ -2,8 +2,14 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/IProcessor.h>
-#include <base/unit.h>
-#include <Processors/Chunk.h>
+
+namespace DB
+{
+
+class Chunk;
+
+}
+
 
 namespace DB
 {

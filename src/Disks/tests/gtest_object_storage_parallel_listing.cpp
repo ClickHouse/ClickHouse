@@ -3,10 +3,8 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageParallelListingIterator.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ParallelListingGlobPredicate.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/Exception.h>
 #include <Common/parseGlobs.h>
 #include <Common/re2.h>
-#include <base/defines.h>
 
 #include <atomic>
 #include <algorithm>

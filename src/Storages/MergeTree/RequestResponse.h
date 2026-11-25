@@ -5,12 +5,18 @@
 
 #include <base/types.h>
 
-#include <IO/WriteBuffer.h>
-#include <IO/ReadBuffer.h>
-
 #include <Core/ParallelReplicasProtocolDefines.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
+
+
+namespace DB
+{
+
+class WriteBuffer;
+class ReadBuffer;
+
+}
 
 
 namespace DB

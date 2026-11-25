@@ -1,4 +1,5 @@
 #include <Interpreters/InterpreterFactory.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Interpreters/InterpreterBackupQuery.h>
 
 #include <Backups/BackupsWorker.h>
@@ -9,11 +10,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeUUID.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
-#include <Common/logger_useful.h>
 
 
 namespace DB

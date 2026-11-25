@@ -5,7 +5,6 @@
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
-#include <Functions/FunctionFactory.h>
 
 namespace DB
 {

@@ -1,4 +1,5 @@
 #include <Access/AccessControl.h>
+#include <Parsers/ParserSetQuery.h>
 #include <Access/Role.h>
 #include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Access/User.h>

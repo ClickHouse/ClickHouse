@@ -1,7 +1,6 @@
 #include <Access/KerberosInit.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
-#include <Poco/Logger.h>
 #include <filesystem>
 #include <boost/core/noncopyable.hpp>
 #include <fmt/format.h>

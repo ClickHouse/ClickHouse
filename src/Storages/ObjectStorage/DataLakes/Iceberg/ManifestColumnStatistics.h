@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <Storages/Statistics/RelationProfile.h>
 
 #if USE_AVRO
 

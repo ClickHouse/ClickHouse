@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/defines.h>
 #include <Common/Hex.h>
 #include <base/types.h>
 

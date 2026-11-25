@@ -4,8 +4,15 @@
 #include <mutex>
 #include <IO/ReadBuffer.h>
 #include <Storages/Kafka/KafkaConsumer2.h>
-#include <Storages/Kafka/StorageKafkaUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
+
+namespace DB::StorageKafkaUtils
+{
+
+struct ConsumerStatistics;
+
+}
+
 
 namespace DB
 {

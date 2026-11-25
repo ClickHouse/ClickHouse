@@ -1,13 +1,13 @@
 #include <Formats/StructureToCapnProtoSchema.h>
 #include <Formats/StructureToFormatSchemaUtils.h>
-#include <Columns/ColumnString.h>
+#include <Common/Hex.h>
+#include <IO/WriteHelpers.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <Common/StringUtils.h>
 #include <Common/randomSeed.h>
 #include <pcg_random.hpp>
 #include <IO/WriteHelpers.h>

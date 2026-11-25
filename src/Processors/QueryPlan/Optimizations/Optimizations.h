@@ -7,8 +7,6 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <array>
-#include <expected>
-#include <unordered_map>
 
 class SipHash;
 

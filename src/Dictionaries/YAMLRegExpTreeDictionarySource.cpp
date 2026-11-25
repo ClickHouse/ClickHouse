@@ -1,12 +1,10 @@
 #include <Dictionaries/YAMLRegExpTreeDictionarySource.h>
 
 #include <cstdlib>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Poco/Logger.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypeArray.h>
 
@@ -26,7 +24,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -42,7 +39,6 @@
 
 #include <Poco/Util/AbstractConfiguration.h>
 
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/logger_useful.h>
 

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <Common/SettingsChanges.h>
 
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>

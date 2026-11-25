@@ -6,8 +6,6 @@
 
 #include <Poco/Net/HTTPServerParams.h>
 
-#include <base/types.h>
-
 
 namespace DB
 {

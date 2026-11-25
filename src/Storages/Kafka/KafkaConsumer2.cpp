@@ -3,13 +3,10 @@
 #include <iterator>
 #include <IO/ReadBufferFromMemory.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
-#include <cppkafka/cppkafka.h>
 #include <cppkafka/exceptions.h>
 #include <cppkafka/topic_partition.h>
 #include <cppkafka/topic_partition_list.h>
-#include <fmt/ostream.h>
 #include <fmt/ranges.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/DateLUT.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>

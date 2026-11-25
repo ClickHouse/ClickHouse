@@ -1,10 +1,10 @@
 #pragma once
 
 #include <Common/CurrentMetrics.h>
-#include <Common/HTTPConnectionPool.h>
+#include <Poco/Timespan.h>
+#include <Poco/Logger.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Silk/FiberMutex.h>
-#include <Common/logger_useful.h>
 
 #include <base/defines.h>
 

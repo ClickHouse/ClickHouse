@@ -7,11 +7,17 @@
 #include <Backups/BackupCoordinationReplicatedDirectories.h>
 #include <Backups/BackupCoordinationReplicatedTables.h>
 #include <Backups/BackupCoordinationKeeperMapTables.h>
-#include <Backups/BackupSettings.h>
 #include <base/defines.h>
 #include <cstddef>
 #include <mutex>
 #include <unordered_set>
+
+namespace DB
+{
+
+struct BackupSettings;
+
+}
 
 
 namespace Poco { class Logger; }

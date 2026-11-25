@@ -1,6 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <Common/PODArray.h>
+
+
 #include <array>
 #include <cstring>
 #include <limits>
@@ -10,11 +13,11 @@
 #include <IO/WriteBufferFromString.h>
 #include <base/sort.h>
 #include <base/types.h>
-#include <boost/multiprecision/cpp_int.hpp>
+#include <boost/multiprecision/cpp_int.hpp> // IWYU pragma: keep
 #include <pcg_random.hpp>
 #include <Poco/Exception.h>
 #include <Common/NaNUtils.h>
-#include <Common/PODArray.h>
+#include <Common/PODArray_fwd.h>
 
 
 namespace DB

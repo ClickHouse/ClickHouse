@@ -3,7 +3,6 @@
 #include <Common/StackWithMemoryTracking.h>
 #include <IO/ReadBuffer.h>
 #include <IO/BufferWithOwnMemory.h>
-#include <stack>
 
 namespace DB
 {

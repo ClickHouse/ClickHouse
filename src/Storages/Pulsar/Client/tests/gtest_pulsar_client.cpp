@@ -11,7 +11,6 @@
 #include <base/unaligned.h>
 
 #include <Poco/Net/AcceptCertificateHandler.h>
-#include <Poco/Net/NetException.h>
 #include <Poco/Net/SSLManager.h>
 #include <Poco/Net/SecureServerSocket.h>
 #include <Poco/Net/ServerSocket.h>

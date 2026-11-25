@@ -2,9 +2,7 @@
 
 #include <string>
 #include <vector>
-#include <boost/noncopyable.hpp>
 #include <Disks/IDisk.h>
-#include <sys/types.h>
 #include <Disks/DiskCommitTransactionOptions.h>
 
 namespace DB

@@ -1,10 +1,8 @@
 #pragma once
 
 #include <Common/PODArray_fwd.h>
-#include <Common/assert_cast.h>
-#include <IO/WriteBufferFromString.h>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 #include <memory>
 #include <span>

@@ -9,8 +9,6 @@
 #include <Common/Documentation.h>
 #include <Common/NamePrompter.h>
 
-#include <boost/noncopyable.hpp>
-
 #include <functional>
 #include <memory>
 #include <set>

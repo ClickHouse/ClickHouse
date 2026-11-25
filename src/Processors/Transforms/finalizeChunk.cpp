@@ -1,4 +1,5 @@
 #include <Processors/Transforms/finalizeChunk.h>
+#include <Processors/Chunk.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>

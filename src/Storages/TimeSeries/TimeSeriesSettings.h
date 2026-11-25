@@ -1,8 +1,6 @@
 #pragma once
 
 #include <Core/BaseSettingsFwdMacros.h>
-#include <Core/SettingFieldASTFunction.h>
-#include <Core/SettingFieldDataType.h>
 #include <Core/SettingsFields.h>
 
 
@@ -10,6 +8,8 @@ namespace DB
 {
 class ASTStorage;
 class SettingsChanges;
+struct SettingFieldASTFunction;
+struct SettingFieldDataType;
 struct TimeSeriesSettingsImpl;
 
 /// List of available types supported in TimeSeriesSettings object

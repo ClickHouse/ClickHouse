@@ -1,11 +1,11 @@
 #include <Backups/BackupInfo.h>
+#include <Backups/resolveDefaultedSettings.h>
 #include <Backups/BackupSettings.h>
 #include <Backups/RestoreSettings.h>
 #include <Core/SettingsFields.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <boost/algorithm/string/predicate.hpp>
-#include <Common/FieldVisitorConvertToNumber.h>
 #include <Backups/SettingsFieldOptionalBool.h>
 #include <Backups/SettingsFieldOptionalUUID.h>
 #include <Backups/SettingsFieldOptionalString.h>

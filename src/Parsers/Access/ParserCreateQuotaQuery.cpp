@@ -1,4 +1,5 @@
 #include <Common/StringUtils.h>
+#include <Common/IntervalKind.h>
 #include <IO/ReadHelpers.h>
 #include <Access/IAccessStorage.h>
 #include <Parsers/ASTIdentifier_fwd.h>

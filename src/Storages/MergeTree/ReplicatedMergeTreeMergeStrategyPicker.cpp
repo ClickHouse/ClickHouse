@@ -1,14 +1,14 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <fmt/ranges.h>
+
 #include <Storages/MergeTree/ReplicatedMergeTreeLogEntry.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeMergeStrategyPicker.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 
-#include <base/types.h>
 #include <base/sort.h>
 #include <optional>
 #include <mutex>
 #include <city.h>
-#include <algorithm>
 #include <atomic>
 
 

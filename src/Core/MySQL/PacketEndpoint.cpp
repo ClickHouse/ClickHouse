@@ -1,4 +1,6 @@
 #include <Core/MySQL/PacketEndpoint.h>
+#include <IO/MySQLPacketPayloadReadBuffer.h>
+#include <Core/MySQL/IMySQLReadPacket.h>
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <Common/typeid_cast.h>
 

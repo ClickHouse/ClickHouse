@@ -1,18 +1,18 @@
 #include <Functions/h3Common.h>
+#include <h3api.h>
+#include <constants.h>
 
 #if USE_H3
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/CancellationBudget.h>
+#include <DataTypes/IDataType.h>
+
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
-#include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
-#include <base/range.h>
 
 static constexpr size_t MAX_ARRAY_SIZE = 1 << 30;
 

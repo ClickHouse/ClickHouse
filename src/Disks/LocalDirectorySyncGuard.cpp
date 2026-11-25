@@ -1,6 +1,5 @@
 #include <utility>
 #include <fcntl.h> // O_RDWR
-#include <Disks/IDisk.h>
 #include <Disks/LocalDirectorySyncGuard.h>
 #include <base/scope_guard.h>
 #include <Common/ErrnoException.h>

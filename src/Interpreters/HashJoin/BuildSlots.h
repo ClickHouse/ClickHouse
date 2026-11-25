@@ -2,7 +2,7 @@
 
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Common/CacheLine.h>
-#include <Common/HashTable/BucketPartitionedTable.h>
+#include <Common/HashTable/PartitionedFixedHashTable.h>
 
 #include <absl/functional/function_ref.h>
 

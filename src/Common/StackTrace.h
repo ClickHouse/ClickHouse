@@ -28,7 +28,7 @@
 #   pragma clang diagnostic ignored "-Wreserved-id-macro"
 #   define _XOPEN_SOURCE 700
 #endif
-#include <ucontext.h>
+#include <ucontext.h> // IWYU pragma: keep
 #endif
 
 #if defined(OS_DARWIN)

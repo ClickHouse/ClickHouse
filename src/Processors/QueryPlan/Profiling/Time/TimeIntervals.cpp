@@ -1,6 +1,5 @@
 #include <Processors/QueryPlan/Profiling/Time/TimeIntervals.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <functional>
 #include <queue>
 #include <algorithm>
 

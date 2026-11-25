@@ -11,7 +11,6 @@
 #include <Core/Defines.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
-#include <IO/ReadHelpers.h>
 
 #include <azure/core/http/raw_response.hpp>
 #include <azure/core/http/transport.hpp>

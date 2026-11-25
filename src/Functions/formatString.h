@@ -6,10 +6,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
-#include <algorithm>
 #include <optional>
-#include <string>
-#include <vector>
 
 namespace DB
 {

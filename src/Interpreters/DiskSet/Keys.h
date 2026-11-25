@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnsNumber.h>
 #include <Interpreters/SetVariants.h>
 #include <Common/SipHash.h>
 

@@ -1,6 +1,5 @@
 #include <Parsers/isCompressionCodec.h>
 
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Common/StringUtils.h>

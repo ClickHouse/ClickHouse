@@ -2,7 +2,6 @@
 
 #include <Functions/GatherUtils/GatherUtils.h>
 #include <Functions/GatherUtils/Slices.h>
-#include <Functions/GatherUtils/sliceEqualElements.h>
 #include <base/defines.h>
 
 #include <cstring>

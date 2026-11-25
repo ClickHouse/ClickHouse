@@ -1,11 +1,11 @@
 #pragma once
 
-#include <Core/Defines.h>
 #include <Core/UUID.h>
 #include <Storages/IStorage.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
-#include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
-#include <Storages/MergeTree/AlterConversions.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
+
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 

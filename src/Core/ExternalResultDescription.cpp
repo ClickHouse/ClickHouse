@@ -1,21 +1,12 @@
 #include <Core/ExternalResultDescription.h>
 #include <Columns/ColumnConst.h>
-#include <DataTypes/DataTypeDate.h>
-#include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
-#include <DataTypes/DataTypeTime.h>
-#include <DataTypes/DataTypeTime64.h>
+
+
+#include <Common/SharedLockGuard.h>
+
+
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeFixedString.h>
-#include <DataTypes/DataTypeUUID.h>
-#include <DataTypes/DataTypesDecimal.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeCustomGeo.h>
-#include <Common/typeid_cast.h>
-#include <Common/logger_useful.h>
 
 
 namespace DB

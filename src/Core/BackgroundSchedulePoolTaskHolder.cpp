@@ -1,6 +1,5 @@
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/BackgroundSchedulePool.h>
-#include <base/defines.h>
 
 namespace DB
 {

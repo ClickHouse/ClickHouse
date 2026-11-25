@@ -3,7 +3,6 @@
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
 #include <DataTypes/IDataType.h>
-#include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <IO/WriteBufferFromString.h>

@@ -1,10 +1,8 @@
 #pragma once
 
 #include <Core/ColumnWithTypeAndName.h>
-#include <Core/Types.h>
 
-#include <boost/geometry/geometries/geometries.hpp>
-#include <boost/geometry.hpp>
+#include <boost/geometry.hpp> // IWYU pragma: keep
 #include <boost/geometry/geometries/point_xy.hpp>
 
 #include <Columns/ColumnsNumber.h>
@@ -15,7 +13,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <Interpreters/castColumn.h>
 
 #include <cmath>
 

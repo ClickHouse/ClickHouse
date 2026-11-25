@@ -1,15 +1,7 @@
 #pragma once
 
-#include <Storages/IStorage_fwd.h>
-#include <Storages/TableLockHolder.h>
-#include <Storages/StorageSnapshot.h>
-
-#include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
-
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/ListNode.h>
-#include <Common/assert_cast.h>
 
 namespace DB
 {

@@ -1,11 +1,11 @@
 #include <Dictionaries/DirectDictionary.h>
+#include <Dictionaries/DictionaryHelpers.h>
 
-#include <Core/Defines.h>
+
 #include <Core/Settings.h>
 #include <Common/HashTable/HashMap.h>
 
 #include <Interpreters/Context.h>
-#include <Functions/FunctionHelpers.h>
 
 #include <Dictionaries/ClickHouseDictionarySource.h>
 #include <Dictionaries/DictionaryFactory.h>
@@ -17,7 +17,6 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 
 #include <QueryPipeline/QueryPipeline.h>
-#include <QueryPipeline/QueryPipelineBuilder.h>
 
 
 namespace DB

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Exception.h>
+#include <Common/Scheduler/ResourceLink.h>
 #include <Common/Priority.h>
 #include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/Debug.h>

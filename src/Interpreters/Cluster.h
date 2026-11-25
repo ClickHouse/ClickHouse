@@ -3,7 +3,6 @@
 #include <Client/ConnectionPool_fwd.h>
 #include <Core/Protocol.h>
 #include <Core/Types.h>
-#include <Common/Macros.h>
 #include <Common/Exception.h>
 #include <Common/MultiVersion.h>
 #include <Common/Priority.h>
@@ -16,6 +15,14 @@
 #include <optional>
 #include <string>
 #include <unordered_set>
+
+namespace DB
+{
+
+class Macros;
+
+}
+
 
 namespace Poco
 {

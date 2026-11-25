@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <type_traits>
 
-#include <base/defines.h>
 #include <base/types.h>
 #include <base/sort.h>
 

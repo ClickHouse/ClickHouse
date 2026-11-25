@@ -1,5 +1,9 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_BUZZHOUSE
+
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -7,7 +11,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "config.h"
 
 #if USE_SIMDJSON
 #include <Common/JSONParsers/SimdJSONParser.h>
@@ -530,3 +533,5 @@ public:
 };
 
 }
+
+#endif

@@ -1,5 +1,4 @@
 #include <Disks/DiskLocal.h>
-#include <Common/IThrottler.h>
 #include <Core/Defines.h>
 #include <Common/createHardLink.h>
 #include <Disks/DiskFactory.h>
@@ -23,12 +22,10 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
-#include <Disks/IO/WriteBufferFromTemporaryFile.h>
+#include <IO/WriteBufferFromFile.h>
 
-#include <Common/randomSeed.h>
-#include <IO/ReadHelpers.h>
+
 #include <IO/WriteHelpers.h>
-#include <pcg_random.hpp>
 #include <Common/logger_useful.h>
 #include <Common/ErrnoException.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>

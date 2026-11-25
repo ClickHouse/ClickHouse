@@ -1,13 +1,12 @@
 #include <Processors/Formats/Impl/MySQLDumpRowInputFormat.h>
+#include <Formats/SchemaInferenceUtils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <Common/assert_cast.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <IO/ReadHelpers.h>
-#include <IO/PeekableReadBuffer.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Interpreters/ExpressionAnalyzer.h>
@@ -19,9 +18,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTDataType.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTDropQuery.h>
-#include <Storages/IStorage.h>
 
 #include <Common/isValidUTF8.h>
 #include <Poco/String.h>

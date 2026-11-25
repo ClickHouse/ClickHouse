@@ -1,16 +1,14 @@
 #pragma once
 
 
-#include <functional>
-#include <source_location>
+#include <Common/ThreadPool.h>
 
 #if defined(WYRD_ENABLED)
-#    include <Common/ThreadPool.h>
 #    include <base/types.h>
+#    include <functional>
 #    include <memory>
 #    include <optional>
-#else
-#    include <Common/ThreadPool.h>
+#    include <source_location>
 #endif
 
 namespace DB::Wyrd

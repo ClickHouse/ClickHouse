@@ -2,7 +2,14 @@
 
 #include <Databases/IDatabase.h>
 #include <Interpreters/IInterpreter.h>
-#include <Parsers/ASTUndropQuery.h>
+
+namespace DB
+{
+
+class ASTUndropQuery;
+
+}
+
 
 namespace DB
 {

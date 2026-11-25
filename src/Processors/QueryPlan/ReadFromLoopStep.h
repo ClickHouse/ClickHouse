@@ -1,9 +1,16 @@
 #pragma once
 #include <Core/QueryProcessingStage.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
-#include <QueryPipeline/Pipe.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Parsers/IAST_fwd.h>
+
+namespace DB
+{
+
+class Pipe;
+
+}
+
 
 namespace DB
 {

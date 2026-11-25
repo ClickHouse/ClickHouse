@@ -1,7 +1,8 @@
 #include <Storages/StorageLogSettings.h>
 #include <Core/BaseSettings.h>
 #include <Disks/DiskFromAST.h>
-#include <Disks/StoragePolicy.h>
+#include <Disks/IStoragePolicy.h>
+#include <Disks/IDisk.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSetQuery.h>

@@ -2,9 +2,14 @@
 
 #include <Processors/Formats/Impl/JSONEachRowRowInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
-#include <Formats/FormatSettings.h>
 #include <Formats/SchemaInferenceUtils.h>
-#include <Common/HashTable/HashMap.h>
+
+namespace DB
+{
+
+struct FormatSettings;
+
+}
 
 
 namespace DB

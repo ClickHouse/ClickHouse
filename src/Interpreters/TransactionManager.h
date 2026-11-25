@@ -1,18 +1,14 @@
 #pragma once
-#include "config.h"
 #include <mutex>
+#include <Interpreters/Context_fwd.h>
 #include <optional>
-#include <set>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransactionHolder.h>
 #include <Interpreters/TransactionLog.h>
-#include <Interpreters/TransactionPayloads.h>
 #include <Interpreters/TransactionSession.h>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 

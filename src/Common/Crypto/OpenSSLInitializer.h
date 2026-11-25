@@ -2,11 +2,11 @@
 
 #include "config.h"
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <atomic>
 
 #if USE_SSL
-#    include <openssl/provider.h>
+#    include <openssl/provider.h> // IWYU pragma: keep
 #endif
 
 namespace DB

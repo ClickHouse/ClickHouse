@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <Common/Priority.h>
 
 #include <atomic>
 #include <string>

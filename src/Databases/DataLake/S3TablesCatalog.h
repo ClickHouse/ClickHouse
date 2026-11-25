@@ -5,9 +5,6 @@
 #if USE_AVRO && USE_SSL && USE_AWS_S3
 
 #include <Databases/DataLake/RestCatalog.h>
-#include <IO/S3/Credentials.h>
-
-#include <Poco/Net/HTTPRequest.h>
 
 #include <aws/core/auth/signer/AWSAuthV4Signer.h>
 

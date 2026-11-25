@@ -4,8 +4,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/castTypeToEither.h>
 #include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnTuple.h>
 #include <Functions/FunctionSpaceFillingCurve.h>
 
 /// Same as in `mortonDecode.cpp`: the morton-nd codecs are chains of small `constexpr` templates meant to
@@ -14,7 +12,6 @@
 #if defined(__clang__)
 #pragma clang attribute push([[gnu::always_inline]], apply_to = function)
 #endif
-#include <morton-nd/mortonND_LUT.h>
 #if defined(__BMI2__)
 #include <morton-nd/mortonND_BMI2.h>
 #endif

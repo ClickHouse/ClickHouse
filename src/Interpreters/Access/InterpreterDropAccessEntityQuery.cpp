@@ -1,6 +1,7 @@
 #include <Interpreters/Access/InterpreterDropAccessEntityQuery.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersFactory.h>
 #include <Common/quoteString.h>
+#include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Interpreters/InterpreterFactory.h>
 
 #include <Access/AccessControl.h>

@@ -3,18 +3,12 @@
 #include <mutex>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
-#include <optional>
-#include <Compression/CompressedReadBuffer.h>
-#include <IO/ReadBufferFromFile.h>
 #include <Interpreters/Aggregator.h>
 #include <Processors/Chunk.h>
-#include <Processors/IAccumulatingTransform.h>
+#include <Processors/IProcessor.h>
 #include <Processors/SpillableAdapter.h>
 #include <Processors/RowsBeforeStepCounter.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/Stopwatch.h>
-#include <Common/scope_guard_safe.h>
-#include <Common/setThreadName.h>
 
 
 namespace DB

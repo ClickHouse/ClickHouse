@@ -1,5 +1,8 @@
 #include <Common/ThreadProfileEvents.h>
 
+
+#include <linux/capability.h>
+
 #if defined(OS_LINUX)
 
 #include <Common/FailPoint.h>
@@ -16,7 +19,6 @@
 #include <syscall.h>
 #include <sys/ioctl.h>
 #include <cerrno>
-#include <sys/types.h>
 #include <dirent.h>
 
 #include <boost/algorithm/string/split.hpp>

@@ -17,8 +17,6 @@
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/ServerOwnedMemory.h>
-#include <Common/StringUtils.h>
-#include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <Columns/IColumn.h>
 #include <Compression/Adaptive/CompressionCodecAdaptive.h>
@@ -26,7 +24,6 @@
 #include <IO/HashingWriteBuffer.h>
 #include <IO/NullWriteBuffer.h>
 #include <IO/PackedFilesWriter.h>
-#include <base/find_symbols.h>
 
 namespace ProfileEvents
 {
@@ -276,7 +273,7 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializePrimaryIndexRow(const B
     for (size_t i = 0; i < index_block.columns(); ++i)
     {
         const auto & column = index_block.getByPosition(i).column;
-        index_serializations[i]->serializeBinary(*column, row, index_stream, {});
+        index_serializations[i]->serializeBinary(*column, row, index_stream, FormatSettings{});
 
         if (settings.save_primary_index_in_memory)
             index_columns[i]->insertFrom(*column, row);

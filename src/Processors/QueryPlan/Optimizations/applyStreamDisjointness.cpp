@@ -16,7 +16,6 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Storages/KeyDescription.h>
-#include <Storages/StorageInMemoryMetadata.h>
 
 namespace DB::QueryPlanOptimizations
 {

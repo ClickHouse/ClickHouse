@@ -1,7 +1,6 @@
 #include <Analyzer/TableNode.h>
 
 #include <IO/WriteBuffer.h>
-#include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 
 #include <Interpreters/MaterializedCTE.h>

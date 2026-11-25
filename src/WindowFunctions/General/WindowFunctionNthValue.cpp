@@ -1,3 +1,5 @@
+#include <WindowFunctions/Common/WindowFunctionRequirements.h>
+#include <Interpreters/WindowDescription.h>
 #include <Columns/IColumn.h>
 #include <WindowFunctions/Common/WindowArguments.h>
 #include <WindowFunctions/Common/WindowBounds.h>

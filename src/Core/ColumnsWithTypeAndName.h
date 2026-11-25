@@ -2,8 +2,6 @@
 
 #include <Core/ColumnWithTypeAndName.h>
 
-#include <vector>
-
 namespace DB
 {
 

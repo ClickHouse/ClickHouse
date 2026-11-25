@@ -1,6 +1,6 @@
 #include <Databases/DatabaseOnDisk.h>
+#include <Poco/String.h>
 #include <Storages/System/attachInformationSchemaTables.h>
-#include <Storages/System/attachSystemTablesImpl.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <span>

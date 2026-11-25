@@ -4,7 +4,6 @@
 #include <Processors/TopKThresholdTracker.h>
 #include <Core/SortDescription.h>
 #include <QueryPipeline/SizeLimits.h>
-#include <Interpreters/TemporaryDataOnDisk.h>
 
 namespace DB
 {

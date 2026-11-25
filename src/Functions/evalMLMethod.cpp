@@ -8,7 +8,6 @@
 #include <Common/typeid_cast.h>
 
 
-#include <Common/PODArray.h>
 #include <Interpreters/Context_fwd.h>
 
 namespace DB

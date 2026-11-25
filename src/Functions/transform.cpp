@@ -9,7 +9,6 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnString.h>
-#include <Columns/ColumnNullable.h>
 #include <Common/SipHash.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>

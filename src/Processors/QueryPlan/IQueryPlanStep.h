@@ -6,14 +6,18 @@
 #include <Core/Block_fwd.h>
 #include <Core/SortDescription.h>
 #include <base/types.h>
-#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/PlanStepIndex.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepAnalyzer.h>
-#include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
-#include <functional>
-#include <span>
 #include <string_view>
 #include <variant>
+
+namespace DB
+{
+
+struct BuildQueryPipelineSettings;
+
+}
+
 
 namespace DB
 {

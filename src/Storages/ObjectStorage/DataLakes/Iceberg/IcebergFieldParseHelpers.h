@@ -8,7 +8,6 @@
 #include <vector>
 
 #include <Core/Field.h>
-#include <Core/Types.h>
 #include <DataTypes/IDataType.h>
 
 namespace DB::Iceberg

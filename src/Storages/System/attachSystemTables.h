@@ -1,6 +1,5 @@
 #pragma once
 
-#include <memory>
 #include <Interpreters/Context_fwd.h>
 
 #include "config.h"

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <base/defines.h>
 #include <concepts>
 #include <type_traits>
 #include <Core/Defines.h>

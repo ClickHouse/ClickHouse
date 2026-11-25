@@ -1,11 +1,18 @@
 #pragma once
 
 #include <IO/Operators.h>
-#include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <Formats/FormatSettings.h>
 #include <Parsers/IAST.h>
 #include <Common/checkStackSize.h>
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

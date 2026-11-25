@@ -2,7 +2,7 @@
 
 #include <span>
 #include <Processors/Formats/IRowOutputFormat.h>
-#include <Formats/ParsedTemplateFormatString.h>
+#include <Formats/FormatSettings.h>
 
 namespace DB
 {

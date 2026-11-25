@@ -8,14 +8,10 @@
 
 #include <Core/ParallelReplicasMode.h>
 #include <Common/quoteString.h>
-#include <Common/scope_guard_safe.h>
 
 #include <Columns/ColumnAggregateFunction.h>
-#include <Columns/ColumnConst.h>
 
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Functions/FunctionFactory.h>
 
@@ -30,7 +26,6 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/SparsityFilter.h>
-#include <Storages/StorageDictionary.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageDummy.h>
@@ -41,7 +36,6 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageBuffer.h>
 #include <Storages/StorageProxy.h>
-#include <Storages/StorageValues.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <TableFunctions/ITableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -73,15 +67,11 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ASTSubquery.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 
-#include <Processors/Sources/NullSource.h>
 #include <Processors/QueryPlan/SortingStep.h>
-#include <Processors/QueryPlan/CreateSetAndFilterOnTheFlyStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -114,10 +104,8 @@
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/Utils.h>
 #include <Planner/CollectSets.h>
-#include <Planner/CollectTableExpressionData.h>
 #include <Planner/collectSelectedColumnsFromTable.h>
 
-#include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Interpreters/DirectJoinMergeTreeEntity.h>

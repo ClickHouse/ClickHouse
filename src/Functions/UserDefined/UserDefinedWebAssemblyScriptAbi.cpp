@@ -1,4 +1,5 @@
 #include <Functions/UserDefined/UserDefinedWebAssemblyScriptAbi.h>
+#include <Core/Block.h>
 #include <Functions/UserDefined/UserDefinedWebAssemblyTypeHelpers.h>
 
 #include <bit>
@@ -9,16 +10,12 @@
 #include <Columns/ColumnVector.h>
 
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypesNumber.h>
 
 #include <Common/Exception.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/logger_useful.h>
-
-#include <base/scope_guard.h>
 
 #include <Interpreters/WebAssembly/WasmEngine.h>
 #include <Interpreters/WebAssembly/WasmTypes.h>

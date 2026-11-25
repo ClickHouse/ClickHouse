@@ -4,12 +4,6 @@
 
 #include <Common/ArenaUtils.h>
 #include <Core/Settings.h>
-#include <Parsers/ASTIdentifier.h>
-
-#include <Interpreters/Context.h>
-#include <Interpreters/ExpressionActions.h>
-
-#include <Parsers/ASTFunction.h>
 
 #include <Processors/ISource.h>
 

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Columns/ColumnString.h>
-#include <Columns/IColumn.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
@@ -9,6 +8,14 @@
 
 #include <memory>
 #include <string_view>
+
+namespace DB
+{
+
+class IColumn;
+
+}
+
 
 namespace DB
 {

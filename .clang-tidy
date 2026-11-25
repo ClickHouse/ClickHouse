@@ -145,7 +145,7 @@ Checks: [
 
   '-misc-const-correctness',
   '-misc-explicit-constructor', # alias of `google-explicit-constructor`
-  '-misc-include-cleaner', # useful but far too many occurrences
+  '-misc-include-cleaner', # not used for source files, where it is wrong too often; headers are checked by `ci/jobs/scripts/clang_tidy_unused_includes_in_headers.py`
   '-misc-no-recursion',
   '-misc-multiple-inheritance',
   '-misc-non-private-member-variables-in-classes',

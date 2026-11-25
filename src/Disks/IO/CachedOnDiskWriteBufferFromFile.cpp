@@ -1,4 +1,6 @@
 #include <Disks/IO/CachedOnDiskWriteBufferFromFile.h>
+#include <base/defines.h>
+
 
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>

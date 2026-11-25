@@ -4,11 +4,8 @@
 
 #include <chrono>
 #include <list>
-#include <vector>
 #include <mutex>
 #include <condition_variable>
-#include <map>
-#include <string>
 #include <unordered_map>
 
 

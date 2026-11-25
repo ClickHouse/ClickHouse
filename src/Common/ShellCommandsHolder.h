@@ -2,7 +2,6 @@
 
 #include <Common/Logger.h>
 #include <Common/ShellCommand.h>
-#include <boost/noncopyable.hpp>
 #include <memory>
 #include <mutex>
 #include <unordered_map>

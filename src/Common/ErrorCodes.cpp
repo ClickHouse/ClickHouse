@@ -4,7 +4,6 @@
 #include <iterator>
 #include <map>
 #include <optional>
-#include <ranges>
 #include <utility>
 #if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
 #include <Common/CurrentThread.h>

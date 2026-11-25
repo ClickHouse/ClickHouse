@@ -8,11 +8,10 @@
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/SharedMutex.h>
-#include <Common/filesystemHelpers.h>
+#include <Common/filesystemHelpers.h> // IWYU pragma: keep
 #include <Common/escapeForFileName.h>
 
-#include <boost/noncopyable.hpp>
-#include <Poco/Logger.h>
+#include <boost/core/noncopyable.hpp>
 
 #include <array>
 #include <condition_variable>

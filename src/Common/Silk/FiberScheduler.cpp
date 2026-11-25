@@ -16,7 +16,6 @@
 #include <silk/util/init.h>
 #include <silk/util/logger.h>
 #include <silk/util/perf.h>
-#include <silk/util/platform.h>
 
 #include <cerrno>
 #include <functional>

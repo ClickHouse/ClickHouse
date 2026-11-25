@@ -1,7 +1,13 @@
 #pragma once
 
 #include <Processors/Formats/Impl/JSONEachRowRowOutputFormat.h>
-#include <Formats/FormatSettings.h>
+
+namespace DB
+{
+
+struct FormatSettings;
+
+}
 
 
 namespace DB

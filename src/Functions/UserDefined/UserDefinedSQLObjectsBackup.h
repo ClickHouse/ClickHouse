@@ -3,8 +3,6 @@
 #include <Parsers/IAST_fwd.h>
 #include <base/types.h>
 
-#include <vector>
-
 #include <Common/VectorWithMemoryTracking.h>
 
 

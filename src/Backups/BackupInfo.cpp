@@ -1,7 +1,6 @@
 #include <Backups/BackupInfo.h>
 
 #include <Access/ContextAccess.h>
-#include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Interpreters/Context.h>

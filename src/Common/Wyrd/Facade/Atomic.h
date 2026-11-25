@@ -2,20 +2,20 @@
 
 
 #include <atomic>
-#include <limits>
-#include <source_location>
-#include <string>
-#include <type_traits>
-#include <utility>
 
-#include <fmt/format.h>
+#include <fmt/format.h> // IWYU pragma: keep
 
 #if defined(WYRD_ENABLED)
 #    include <Common/Wyrd/Strategies/Simulation/InjectFault.h>
 #    include <Common/Wyrd/Strategies/Simulation/Syscall.h>
 #    include <Common/Wyrd/Strategies/Adversary/InjectFault.h>
 #    include <Common/Wyrd/Strategies/Mode.h>
+#    include <limits>
 #    include <optional>
+#    include <source_location>
+#    include <string>
+#    include <type_traits>
+#    include <utility>
 #endif
 
 namespace DB::Wyrd

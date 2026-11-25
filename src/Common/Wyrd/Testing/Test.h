@@ -1,12 +1,12 @@
 #pragma once
 
-#include <Common/Wyrd/Testing/Run.h>
-
-#include <gtest/gtest.h>
-
-#include <functional>
+#include <gtest/gtest.h> // IWYU pragma: export
 
 #if defined(WYRD_ENABLED)
+
+#include <Common/Wyrd/Testing/Run.h>
+
+#include <functional>
 
 namespace DB::Wyrd
 {

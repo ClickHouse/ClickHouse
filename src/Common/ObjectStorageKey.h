@@ -2,8 +2,6 @@
 
 #include <base/types.h>
 
-#include <memory>
-
 namespace DB
 {
     struct ObjectStorageKey

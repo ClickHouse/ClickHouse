@@ -1,18 +1,18 @@
 #include <Databases/PostgreSQL/DatabaseMaterializedPostgreSQL.h>
+#include <Core/PostgreSQL/Utils.h>
+
+
 #include <Storages/PostgreSQL/MaterializedPostgreSQLSettings.h>
 
 #if USE_LIBPQXX
 
 #include <Storages/PostgreSQL/StorageMaterializedPostgreSQL.h>
-#include <Databases/PostgreSQL/fetchPostgreSQLTableStructure.h>
 
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/logger_useful.h>
-#include <Common/Macros.h>
 #include <Common/PoolId.h>
 #include <Common/parseAddress.h>
-#include <Common/parseRemoteDescription.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/AsyncLoader.h>
 #include <Common/FailPoint.h>
@@ -20,9 +20,9 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeArray.h>
-#include <Databases/DatabaseOrdinary.h>
+
+#include <Common/assert_cast.h>
+
 #include <Databases/DatabaseAtomic.h>
 #include <Databases/DatabaseFactory.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -34,10 +34,8 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/parseQuery.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/InterpreterAlterQuery.h>
-#include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 
 namespace DB

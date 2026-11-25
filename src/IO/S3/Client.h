@@ -24,10 +24,8 @@ struct ServerSideEncryptionKMSConfig
 
 #if USE_AWS_S3
 
-#include <Common/assert_cast.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <base/scope_guard.h>
 
 #include <IO/S3/URI.h>
 #include <IO/S3/Requests.h>
@@ -37,7 +35,6 @@ struct ServerSideEncryptionKMSConfig
 #include <Common/HashTable/Hash.h>
 
 #include <aws/core/Aws.h>
-#include <aws/core/client/DefaultRetryStrategy.h>
 #include <aws/s3/S3Client.h>
 #include <aws/s3/S3ServiceClientModel.h>
 #include <aws/core/client/AWSErrorMarshaller.h>

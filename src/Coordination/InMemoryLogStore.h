@@ -3,7 +3,6 @@
 #include <atomic>
 #include <map>
 #include <mutex>
-#include <Core/Types.h>
 #include <base/defines.h>
 #include <libnuraft/log_store.hxx>
 

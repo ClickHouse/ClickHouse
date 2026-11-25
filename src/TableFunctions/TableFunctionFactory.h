@@ -1,16 +1,15 @@
 #pragma once
 
 #include <Core/Names.h>
+#include <Common/FunctionDocumentation.h>
 #include <Interpreters/SecretArgumentsSpec.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Common/IFactoryWithAliases.h>
-#include <Common/NamePrompter.h>
 
 #include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <boost/noncopyable.hpp>
 
 
 namespace DB

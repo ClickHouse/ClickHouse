@@ -2,7 +2,8 @@
 
 #include "config.h"
 
-#include <Common/Exception.h>
+#include <base/defines.h>
+#include <base/EnumReflection.h>
 #include <Common/OpenSSLHelpers.h>
 
 #if USE_SSL

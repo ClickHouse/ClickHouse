@@ -1,9 +1,9 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
+#include <vector>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
-#include <base/types.h>
 
 #include <memory>
 #include <string>

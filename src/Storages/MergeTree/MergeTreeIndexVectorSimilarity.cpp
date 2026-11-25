@@ -22,7 +22,6 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/castColumn.h>
 
 #include <atomic>
 #include <cmath>

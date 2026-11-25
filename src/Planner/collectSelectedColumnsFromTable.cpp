@@ -2,7 +2,6 @@
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/TableNode.h>
-#include <Storages/IStorage.h>
 
 
 namespace DB

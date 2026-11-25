@@ -1,9 +1,11 @@
 #include <Dictionaries/Embedded/RegionsNames.h>
 
+
+#include <Dictionaries/Embedded/GeodataProviders/Entries.h>
+
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
-#include <Poco/Exception.h>
 #include <Common/logger_useful.h>
 #include <Dictionaries/Embedded/GeodataProviders/INamesProvider.h>
 

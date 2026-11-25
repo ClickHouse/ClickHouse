@@ -3,7 +3,6 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
-#include <boost/noncopyable.hpp>
 
 #include <Common/CurrentMetrics.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -14,9 +13,9 @@
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
 
-#include <Interpreters/FileCache/FileSegment.h>
+#include <Common/ProfileEvents.h>
+#include <IO/SeekableReadBuffer.h>
 
-#include <IO/ReadBufferFromFile.h>
 
 class FileCacheTest_TemporaryDataReadBufferSize_Test;
 

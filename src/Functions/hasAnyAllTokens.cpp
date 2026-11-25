@@ -3,12 +3,9 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
-#include <Columns/ColumnNothing.h>
 #include <Common/FunctionDocumentation.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionFactory.h>

@@ -1,6 +1,8 @@
 #include <Functions/IFunction.h>
+#include <Common/SipHash.h>
 #include <Functions/FunctionFactory.h>
-#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/IDataType.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatSettings.h>
 #include <Columns/ColumnsNumber.h>
 #include <IO/WriteBufferFromString.h>

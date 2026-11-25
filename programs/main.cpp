@@ -1,9 +1,7 @@
 #include <base/phdr_cache.h>
+#include <fcntl.h>
 #include <base/scope_guard.h>
-#include <base/defines.h>
-#include <base/sanitizer_options.h>
 
-#include <Common/EnvironmentChecks.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/getHashOfLoadedBinary.h>
@@ -13,12 +11,8 @@
 #include "config.h"
 #include "config_tools.h"
 
-#include <fcntl.h>
-#include <sys/resource.h>
 #include <unistd.h>
-#include <sched.h>
 
-#include <charconv>
 #include <filesystem>
 #include <iostream>
 #include <new>

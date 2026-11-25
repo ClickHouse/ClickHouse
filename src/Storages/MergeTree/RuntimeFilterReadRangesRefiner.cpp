@@ -1,6 +1,5 @@
 #include <Storages/MergeTree/RuntimeFilterReadRangesRefiner.h>
 
-#include <Core/Settings.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>

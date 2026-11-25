@@ -1,5 +1,4 @@
 #include <Access/EnabledRoles.h>
-#include <Access/Role.h>
 #include <Access/EnabledRolesInfo.h>
 #include <boost/range/algorithm/copy.hpp>
 

@@ -1,5 +1,6 @@
 
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionTuple.h>
 
 #include <Columns/ColumnSparse.h>

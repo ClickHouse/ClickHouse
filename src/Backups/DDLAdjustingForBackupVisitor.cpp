@@ -6,7 +6,6 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
-#include <Storages/StorageReplicatedMergeTree.h>
 
 
 namespace DB

@@ -8,8 +8,6 @@ namespace DB::ErrorCodes
 
 #if defined(OS_LINUX)
 
-#    include <Common/Exception.h>
-
 #    include <sys/syscall.h>
 #    include <unistd.h>
 #    include <utility>
@@ -65,6 +63,7 @@ AIOContext & AIOContext::operator=(AIOContext && rhs) noexcept
 
 #elif defined(OS_FREEBSD)
 
+#    include <Common/Exception.h>
 #    include <Common/Exception.h>
 
 

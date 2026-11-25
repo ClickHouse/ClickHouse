@@ -2,7 +2,7 @@
 
 #include <optional>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 
 namespace DB

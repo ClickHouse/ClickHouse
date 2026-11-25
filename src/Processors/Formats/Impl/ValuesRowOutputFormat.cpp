@@ -1,11 +1,16 @@
 #include <Processors/Formats/Impl/ValuesRowOutputFormat.h>
 
-#include <Columns/IColumn.h>
 #include <DataTypes/IDataType.h>
 #include <Formats/FormatFactory.h>
 #include <IO/WriteHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
-#include <Processors/Port.h>
+
+namespace DB
+{
+
+class IColumn;
+
+}
 
 
 namespace DB

@@ -1,7 +1,6 @@
 #include <IO/ReadHelpers.h>
 #include <Parsers/ASTSampleRatio.h>
 #include <Parsers/ParserSampleRatio.h>
-#include <base/extended_types.h>
 
 
 namespace DB

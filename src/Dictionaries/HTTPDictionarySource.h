@@ -1,14 +1,14 @@
 #pragma once
 
 #include <Core/Block.h>
+#include <QueryPipeline/QueryPipeline.h>
 #include <IO/ConnectionTimeouts.h>
 #include <IO/ReadWriteBufferFromHTTP.h>
 #include <Poco/URI.h>
-#include <Common/LocalDateTime.h>
+class LocalDateTime;
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionarySource.h>
 #include <Interpreters/Context_fwd.h>
-#include <IO/CompressionMethod.h>
 
 namespace Poco
 {

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ExpressionListParsers.h>
 
 namespace Poco::JSON { class Object; }
 

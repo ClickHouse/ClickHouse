@@ -1,4 +1,5 @@
 #include <Storages/Kafka/KafkaConfigLoader.h>
+#include <Common/StackTraceServiceSignal.h>
 
 #include <Access/KerberosInit.h>
 #include <Storages/Kafka/AWSMSKIAMAuth.h>
@@ -7,7 +8,6 @@
 #include <Storages/Kafka/StorageKafka2.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
 #include <Storages/Kafka/parseSyslogLevel.h>
-#include <Storages/System/StorageSystemStackTrace.h>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <Common/HiddenSecret.h>

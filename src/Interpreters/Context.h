@@ -15,9 +15,7 @@
 #include <Common/SharedMutexHelper.h>
 #include <Common/StopToken.h>
 #include <Core/UUID.h>
-#include <Core/Defines.h>
 #include <Core/Names.h>
-#include <base/unit.h>
 #include <IO/ReadSettings.h>
 #include <IO/DistributedCachePoolBehaviourOnLimit.h>
 #include <IO/WriteSettings.h>

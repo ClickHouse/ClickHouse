@@ -4,7 +4,6 @@
 
 #if USE_HDFS
 #include <Storages/ObjectStorage/HDFS/HDFSCommon.h>
-#include <base/types.h>
 
 namespace DB
 {

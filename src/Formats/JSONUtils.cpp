@@ -1,4 +1,7 @@
 #include <IO/ReadHelpers.h>
+#include <Common/Stopwatch.h>
+#include <IO/Progress.h>
+#include <Formats/SchemaInferenceUtils.h>
 #include <IO/WriteHelpers.h>
 #include <Formats/JSONUtils.h>
 #include <Formats/ReadSchemaUtils.h>
@@ -7,7 +10,6 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferValidUTF8.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/TypeTree.h>
@@ -19,8 +21,6 @@
 
 #include <base/find_symbols.h>
 #include <base/scope_guard.h>
-
-#include <Common/logger_useful.h>
 
 namespace DB
 {

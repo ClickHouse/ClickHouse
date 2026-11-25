@@ -1,8 +1,7 @@
-#include <Core/FormatFactorySettings.h>
+
 #include <Core/Settings.h>
 #include <Databases/DataLake/DataLakeConstants.h>
 #include <Databases/DataLake/DatabaseDataLake.h>
-#include <Databases/DataLake/ICatalog.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Formats/FormatFactory.h>
@@ -21,7 +20,6 @@
 #include <Storages/ObjectStorage/StorageObjectStorageDefinitions.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/StorageFactory.h>
-#include <Poco/Logger.h>
 #include <Disks/DiskType.h>
 
 #include <algorithm>

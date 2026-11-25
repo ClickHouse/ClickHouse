@@ -1,9 +1,9 @@
 #pragma once
 
-#include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
-#include <Disks/IDisk.h>
+#include <string>
+#include <IO/copyData.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 
-#include <Core/Types.h>
 
 namespace DB
 {

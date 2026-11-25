@@ -2,7 +2,6 @@
 
 #include <Processors/Formats/Impl/ORC/ColumnReader.h>
 #include <Processors/Formats/Impl/ORC/SearchArgument.h>
-#include <Processors/Formats/Impl/ORC/Vector.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -13,6 +12,14 @@
 #include <string>
 
 /// The reader of the ORC files: https://orc.apache.org/specification/ORCv1/
+
+namespace DB::ORC
+{
+
+struct ColumnVectorBatch;
+
+}
+
 
 namespace DB::ORC
 {

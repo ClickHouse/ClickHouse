@@ -4,10 +4,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/castTypeToEither.h>
-#include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/castColumn.h>
-#include <Interpreters/Context.h>
 
 namespace DB
 {

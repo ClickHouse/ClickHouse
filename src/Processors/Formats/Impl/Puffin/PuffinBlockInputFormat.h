@@ -1,14 +1,20 @@
 #pragma once
 
-#include <Formats/FormatSettings.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/MapWithMemoryTracking.h>
 
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Formats/Impl/Puffin/PuffinCommon.h>
 
 #include <functional>
+
+namespace DB
+{
+
+struct FormatSettings;
+
+}
+
 
 namespace DB
 {

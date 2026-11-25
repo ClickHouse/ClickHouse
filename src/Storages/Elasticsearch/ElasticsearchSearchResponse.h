@@ -2,12 +2,19 @@
 
 #include <Columns/IColumn_fwd.h>
 #include <DataTypes/Serializations/ISerialization.h>
-#include <Formats/FormatSettings.h>
-#include <IO/ReadBuffer.h>
 #include <Poco/JSON/Object.h>
 
 #include <memory>
 #include <optional>
+
+namespace DB
+{
+
+struct FormatSettings;
+class ReadBuffer;
+
+}
+
 
 namespace DB
 {

@@ -4,11 +4,18 @@
 #include <IO/CompressionMethod.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferDecorator.h>
-#include <IO/WriteBufferFromFile.h>
-#include <IO/ReadBufferFromFileBase.h>
+#include <IO/WriteBufferFromFileBase.h>
 #include <IO/ZstdContext.h>
 
 #include <zstd.h>
+
+
+namespace DB
+{
+
+class ReadBufferFromFileBase;
+
+}
 
 
 namespace DB

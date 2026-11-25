@@ -1,6 +1,5 @@
 #include <Dictionaries/FileDictionarySource.h>
 #include <Common/logger_useful.h>
-#include <Common/StringUtils.h>
 #include <Common/filesystemHelpers.h>
 #include <QueryPipeline/BlockIO.h>
 #include <IO/ReadBufferFromFile.h>
@@ -8,7 +7,6 @@
 #include <Processors/Formats/IInputFormat.h>
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Dictionaries/DictionaryStructure.h>
-#include <Dictionaries/registerDictionaries.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
 
 #include <Core/Settings.h>

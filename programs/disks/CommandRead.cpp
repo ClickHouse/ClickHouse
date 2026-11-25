@@ -1,8 +1,11 @@
-#include <IO/ReadBufferFromFile.h>
-#include <IO/WriteBufferFromFile.h>
+#include <IO/ReadBufferFromFileBase.h>
+
+
+#include <IO/WriteBufferFromFileBase.h>
+#include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/copyData.h>
-#include <Interpreters/Context.h>
-#include <Common/TerminalSize.h>
+#include <IO/ReadSettings.h>
+
 #include <ICommand.h>
 #include <Common/logger_useful.h>
 

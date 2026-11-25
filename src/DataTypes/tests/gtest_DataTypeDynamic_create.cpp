@@ -4,7 +4,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTObjectTypeArgument.h>
 
 #include <gtest/gtest.h>
 

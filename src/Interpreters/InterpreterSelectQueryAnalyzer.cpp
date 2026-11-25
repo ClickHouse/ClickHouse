@@ -1,4 +1,7 @@
 #include <Columns/ColumnConst.h>
+#include <QueryPipeline/BlockIO.h>
+
+
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 #include <Interpreters/Context_fwd.h>
@@ -29,11 +32,9 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/getResultColumnOrigins.h>
-#include <Analyzer/IdentifierNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableNode.h>
-#include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/Utils.h>
 
 #include <Planner/findQueryForParallelReplicas.h>
@@ -41,10 +42,8 @@
 #include <Core/Settings.h>
 
 #include <Interpreters/Context.h>
-#include <Interpreters/QueryLog.h>
 #include <Storages/buildQueryTreeForShard.h>
 
-#include <Poco/Logger.h>
 #include <Common/logger_useful.h>
 
 #include <array>

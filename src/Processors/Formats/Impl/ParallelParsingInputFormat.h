@@ -1,18 +1,24 @@
 #pragma once
 
 #include <Processors/Formats/IInputFormat.h>
+#include <DataTypes/Serializations/SerializationInfo.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Formats/FormatFactory.h>
 #include <Common/ThreadPool.h>
 #include <Common/setThreadName.h>
-#include <Common/logger_useful.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <IO/BufferWithOwnMemory.h>
-#include <IO/ReadBuffer.h>
 #include <IO/SharedThreadPools.h>
 #include <Processors/Formats/IRowInputFormat.h>
+
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
 
 
 namespace DB

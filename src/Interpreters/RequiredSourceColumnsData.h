@@ -1,11 +1,11 @@
 #pragma once
 
 #include <ostream>
-#include <optional>
 
 #include <Core/Names.h>
 #include <base/types.h>
 #include <Parsers/IAST_fwd.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 
 namespace DB
 {
@@ -13,7 +13,7 @@ namespace DB
 class ASTIdentifier;
 
 /// Information about table and column names extracted from ASTSelectQuery block. Do not include info from subselects.
-struct RequiredSourceColumnsData
+struct RequiredSourceColumnsMatcher::Data
 {
     struct NameInfo
     {
@@ -46,6 +46,6 @@ struct RequiredSourceColumnsData
     [[nodiscard]] size_t nameInclusion(const String & name) const;
 };
 
-std::ostream & operator << (std::ostream & os, const RequiredSourceColumnsData & cols);
+std::ostream & operator << (std::ostream & os, const RequiredSourceColumnsMatcher::Data & cols);
 
 }

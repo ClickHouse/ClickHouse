@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Interpreters/RequiredSourceColumnsData.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 
 namespace DB
@@ -21,7 +20,8 @@ class RequiredSourceColumnsMatcher
 {
 public:
     using Visitor = ConstInDepthNodeVisitor<RequiredSourceColumnsMatcher, false>;
-    using Data = RequiredSourceColumnsData;
+    /// Defined in Interpreters/RequiredSourceColumnsData.h.
+    struct Data;
 
     static bool needChildVisit(const ASTPtr & node, const ASTPtr & child);
     static void visit(const ASTPtr & ast, Data & data);

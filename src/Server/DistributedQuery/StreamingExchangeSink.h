@@ -10,11 +10,11 @@
 #include <optional>
 #include <Common/Logger.h>
 #include <Common/WakeupFd.h>
-#include <Core/Types.h>
+#include <Core/Types.h> // IWYU pragma: keep
 #include <Processors/ISink.h>
-#include <Processors/Port.h>
+#include <Processors/Port.h> // IWYU pragma: keep
 #include <Poco/Net/StreamSocket.h>
-#include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferFromString.h> // IWYU pragma: keep
 #include <Server/DistributedQuery/FutureConnection.h>
 
 namespace DB

@@ -6,7 +6,6 @@
 #include <thread>
 #include <gtest/gtest.h>
 #include <Common/PoolBase.h>
-#include <Poco/Logger.h>
 using namespace DB;
 
 namespace DB::ErrorCodes

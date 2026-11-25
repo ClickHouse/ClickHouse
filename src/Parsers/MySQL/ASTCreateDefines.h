@@ -2,7 +2,14 @@
 
 #include <Parsers/IAST.h>
 #include <Parsers/IParserBase.h>
-#include <Parsers/ASTExpressionList.h>
+
+namespace DB
+{
+
+class ASTExpressionList;
+
+}
+
 
 namespace DB
 {

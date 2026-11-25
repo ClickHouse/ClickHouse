@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
@@ -10,10 +11,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/ProfileEventsExt.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
-#include <Common/typeid_cast.h>
 #include <Common/IPv6ToBinary.h>
-#include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnArray.h>
 
 #include <Poco/Net/SocketAddress.h>
 

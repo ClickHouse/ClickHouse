@@ -10,7 +10,7 @@
 #include <Server/IGRPCServer.h>
 #include <Server/IServer.h>
 
-#include <arrow/flight/Flight.grpc.pb.h>
+#include <arrow/flight/Flight.grpc.pb.h> // IWYU pragma: keep
 #include <grpcpp/server.h>
 
 #include <Poco/Net/SocketAddress.h>

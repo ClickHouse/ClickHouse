@@ -1,5 +1,10 @@
 #include <algorithm>
-#include <atomic>
+
+#include <Core/Types.h>
+#include <Interpreters/Context_fwd.h>
+#include <Common/Macros.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
+
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -14,7 +19,6 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
-#include <Common/StringUtils.h>
 #include <Common/thread_local_rng.h>
 #include <Common/ZooKeeper/Types.h>
 
@@ -27,7 +31,6 @@
 #include <IO/WriteHelpers.h>
 
 #include <Poco/Exception.h>
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Util/AbstractConfiguration.h>

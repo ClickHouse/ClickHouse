@@ -1,7 +1,8 @@
 #include <Disks/StoragePolicy.h>
+#include <string>
+
+
 #include <base/sort.h>
-#include <Disks/DiskFactory.h>
-#include <Disks/DiskLocal.h>
 #include <Disks/DiskRoot.h>
 #include <Disks/DiskSelector.h>
 #include <Disks/createVolume.h>
@@ -9,14 +10,12 @@
 #include <Interpreters/Context.h>
 #include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/escapeForFileName.h>
 #include <Common/formatReadable.h>
 #include <Common/quoteString.h>
 #include <Common/logger_useful.h>
 #include <Disks/VolumeJBOD.h>
 
 #include <algorithm>
-#include <exception>
 #include <ranges>
 #include <set>
 

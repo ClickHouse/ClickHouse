@@ -1,4 +1,10 @@
 #include <ranges>
+
+#include <Common/ProfileEvents.h>
+
+
+#include <Interpreters/Context_fwd.h>
+
 #include <algorithm>
 #include <exception>
 #include <optional>
@@ -11,17 +17,13 @@
 
 #if USE_AZURE_BLOB_STORAGE
 
-#include <Common/getRandomASCIIString.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
 #include <Disks/IO/WriteBufferFromAzureBlobStorage.h>
 #include <Disks/IO/WriteBufferFromAzureDataLakeStorage.h>
-#include <Disks/IO/ReadBufferFromRemoteFSGather.h>
-#include <Disks/IO/AsynchronousBoundedReadBuffer.h>
 #include <IO/AzureBlobStorage/copyAzureBlobStorageFile.h>
 
 #include <azure/storage/files/datalake/datalake_file_client.hpp>
-#include <azure/storage/files/datalake/datalake_options.hpp>
 
 #include <IO/WriteBufferFromString.h>
 #include <IO/copyData.h>

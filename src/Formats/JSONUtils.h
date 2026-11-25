@@ -1,13 +1,20 @@
 #pragma once
 
-#include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatSettings.h>
 #include <IO/BufferWithOwnMemory.h>
-#include <IO/ReadBuffer.h>
-#include <IO/Progress.h>
 #include <Core/NamesAndTypes.h>
-#include <Common/Stopwatch.h>
+
+namespace DB
+{
+
+class IDataType;
+class ReadBuffer;
+struct Progress;
+
+}
+
+class Stopwatch;
 #include <functional>
 #include <optional>
 #include <span>

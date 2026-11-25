@@ -3,7 +3,6 @@
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
-#include <Interpreters/Context.h>
 
 
 namespace ProfileEvents

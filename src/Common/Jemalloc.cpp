@@ -1,5 +1,8 @@
 #include <Common/Jemalloc.h>
 
+#include <Common/MemoryTrackerBlockerInThread.h>
+
+
 #if USE_JEMALLOC
 
 #    include <Common/Exception.h>

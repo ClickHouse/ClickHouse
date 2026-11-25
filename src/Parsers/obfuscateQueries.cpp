@@ -1,4 +1,5 @@
 #include <Parsers/CommonParsers.h>
+#include <Common/SipHash.h>
 
 #include <Parsers/obfuscateQueries.h>
 #include <Parsers/Lexer.h>
@@ -10,9 +11,6 @@
 #include <IO/WriteBuffer.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromMemory.h>
-
-#include <algorithm>
-#include <iterator>
 
 #include <pcg_random.hpp>
 

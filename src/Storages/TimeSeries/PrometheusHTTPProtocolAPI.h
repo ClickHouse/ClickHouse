@@ -1,13 +1,19 @@
 #pragma once
 
 #include <Common/Logger_fwd.h>
-#include <Core/Names.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/executeQuery.h>
 #include <Storages/IStorage_fwd.h>
 #include <Parsers/IAST_fwd.h>
-#include <IO/WriteBuffer.h>
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

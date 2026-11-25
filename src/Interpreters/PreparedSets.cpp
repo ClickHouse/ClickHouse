@@ -1,10 +1,8 @@
 #include <chrono>
 #include <variant>
-#include <Columns/ColumnTuple.h>
 #include <Common/SipHash.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <IO/Operators.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
@@ -21,7 +19,6 @@
 #include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/EmptySink.h>
-#include <Processors/Sinks/NullSink.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Common/CurrentThread.h>

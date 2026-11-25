@@ -1,4 +1,5 @@
 #include "config.h"
+#include <IO/ReadHelpers.h>
 
 #include <gtest/gtest.h>
 
@@ -7,7 +8,6 @@
 #include <Common/Silk/FiberStreamSocketImpl.h>
 #include <Common/Silk/SecureFiberStreamSocketImpl.h>
 #include <IO/HTTP/HTTPClientIO.h>
-#include <IO/ReadHelpers.h>
 #include <IO/SocketPeerClosed.h>
 #include <IO/WriteHelpers.h>
 
@@ -30,7 +30,6 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/Net/SecureServerSocket.h>
-#include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/Socket.h>

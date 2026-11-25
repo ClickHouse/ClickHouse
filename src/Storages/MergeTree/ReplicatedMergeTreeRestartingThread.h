@@ -1,11 +1,8 @@
 #pragma once
 
-#include <Poco/Event.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <base/types.h>
-#include <thread>
 #include <atomic>
-#include <Common/logger_useful.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
 

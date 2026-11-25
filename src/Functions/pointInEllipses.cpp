@@ -1,5 +1,4 @@
 #include <DataTypes/DataTypesNumber.h>
-#include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnConst.h>
 #include <Common/typeid_cast.h>
 #include <Common/assert_cast.h>

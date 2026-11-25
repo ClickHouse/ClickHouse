@@ -1,7 +1,7 @@
 #pragma once
 
 #include <IO/ReadBufferFromFileBase.h>
-#include <Common/Priority.h>
+struct Priority;
 
 namespace DB
 {

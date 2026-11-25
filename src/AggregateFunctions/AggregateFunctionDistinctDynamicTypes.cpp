@@ -1,10 +1,9 @@
-#include <unordered_set>
+
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Columns/ColumnDynamic.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>

@@ -7,10 +7,17 @@
 #include <Core/Block_fwd.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/SpillableAdapter.h>
 #include <Common/SharedMutex.h>
+
+
+namespace DB
+{
+
+class TableJoin;
+
+}
 
 
 namespace DB

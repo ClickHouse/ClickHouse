@@ -3,7 +3,6 @@
 #include <base/demangle.h>
 #include <base/types.h>
 #include <Common/Exception.h>
-#include <Core/Defines.h>
 #include <base/TypeLists.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnVector.h>
@@ -15,7 +14,6 @@
 /// Warning in boost::geometry during template strategy substitution.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
-#include <boost/geometry.hpp>
 #pragma clang diagnostic pop
 
 #include <boost/geometry/geometries/multi_polygon.hpp>

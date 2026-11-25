@@ -2,7 +2,6 @@
 
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/Context.h>

@@ -7,7 +7,6 @@
 #include <Dictionaries/IDictionarySource.h>
 #include <QueryPipeline/BlockIO.h>
 
-#include <Core/Block.h>
 #include <Storages/StorageMongoDB.h>
 
 namespace DB

@@ -1,4 +1,5 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/Web/MetadataStorageFromStaticFilesWebServer.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/Web/WebObjectStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/StaticDirectoryIterator.h>
 #include <Disks/IDisk.h>
 
@@ -8,7 +9,6 @@
 #include <Interpreters/Context.h>
 
 #include <Common/escapeForFileName.h>
-#include <Common/filesystemHelpers.h>
 #include <Common/logger_useful.h>
 
 #include <filesystem>

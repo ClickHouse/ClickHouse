@@ -1,7 +1,7 @@
 #pragma once
 #include <Functions/IFunction.h>
 #include <Functions/GatherUtils/GatherUtils.h>
-#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/IDataType.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Common/typeid_cast.h>

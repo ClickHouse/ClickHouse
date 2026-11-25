@@ -1,4 +1,5 @@
 #include <Common/SipHash.h>
+#include <DataTypes/Serializations/SerializationString.h>
 #include <DataTypes/Serializations/SerializationStringSize.h>
 
 #include <Columns/ColumnString.h>

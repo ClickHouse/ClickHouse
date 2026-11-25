@@ -3,8 +3,6 @@
 #include <string>
 #include <Coordination/KeeperLogStore.h>
 #include <Coordination/KeeperSnapshotManager.h>
-#include <Core/Types.h>
-#include <libnuraft/nuraft.hxx>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Coordination/KeeperStateMachine.h>
 #include <Coordination/RaftServerConfig.h>

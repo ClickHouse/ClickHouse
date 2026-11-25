@@ -1,4 +1,8 @@
 #include <Interpreters/InterpreterFactory.h>
+
+#include <fmt/ranges.h>
+
+#include <string>
 #include <Interpreters/InterpreterDropNamedCollectionQuery.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/IDatabase.h>

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Logger.h>
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
 #include <Storages/Elasticsearch/ElasticsearchSearchResponse.h>
 #include <Interpreters/Context_fwd.h>
@@ -12,9 +13,6 @@
 #include <Poco/JSON/Array.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/URI.h>
-#include <Poco/Net/HTTPRequest.h>
-#include <Common/IntervalKind.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

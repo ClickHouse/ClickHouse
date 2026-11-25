@@ -1,8 +1,6 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
-#include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeString.h>
-#include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>

@@ -1,6 +1,10 @@
 #pragma once
 
 #include <atomic>
+#include <DataTypes/DataTypeEnum.h> // IWYU pragma: keep
+#include <QueryPipeline/QueryPipelineBuilder.h> // IWYU pragma: keep
+
+
 #include <memory>
 #include <variant>
 #include <optional>
@@ -20,12 +24,7 @@
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
-#include <DataTypes/DataTypeEnum.h>
-#include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
-#include <DataTypes/DataTypeTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
-#include <DataTypes/DataTypeTime64.h>
 
 #include <Columns/ColumnNullable.h>
 

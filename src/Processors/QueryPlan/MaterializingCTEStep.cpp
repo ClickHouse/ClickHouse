@@ -1,4 +1,3 @@
-#include <Planner/Utils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
 
@@ -7,11 +6,8 @@
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Common/Logger.h>
-#include <Common/logger_useful.h>
 
 #include <functional>
-#include <stack>
 #include <Common/StackWithMemoryTracking.h>
 
 namespace DB

@@ -1,7 +1,8 @@
 #pragma once
 #include <functional>
-#include <Core/Types.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
+
+#include <base/types.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 
 namespace DB
 {

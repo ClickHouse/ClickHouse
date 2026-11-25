@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <Common/Exception.h>
 
 #include <Storages/StreamingStorageRegistry.h>
 #include <Core/UUID.h>

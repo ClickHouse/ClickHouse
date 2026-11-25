@@ -6,7 +6,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestColumnStatistics.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Poco/String.h>
 #include <Storages/ColumnsDescription.h>

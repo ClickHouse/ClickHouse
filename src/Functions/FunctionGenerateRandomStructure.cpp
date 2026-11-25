@@ -1,6 +1,6 @@
 #include <Functions/FunctionGenerateRandomStructure.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/FunctionHelpers.h>
+#include <Columns/ColumnConst.h>
 #include <Functions/IFunction.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeString.h>

@@ -6,8 +6,6 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 
-#include <Common/Logger.h>
-
 #include <optional>
 
 namespace DB

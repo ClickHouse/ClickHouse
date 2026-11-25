@@ -2,13 +2,20 @@
 
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
-#include <Common/ZooKeeper/ZooKeeperImpl.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
+
+namespace Coordination
+{
+
+class ZooKeeper;
+
+}
+
 
 using Strings = std::vector<std::string>;
 

@@ -9,7 +9,7 @@
 #include <Processors/Transforms/DistinctSpillLayout.h>
 #include <Processors/Transforms/SortingTransform.h>
 #include <QueryPipeline/SizeLimits.h>
-#include <Common/logger_useful.h>
+#include <Common/Logger.h>
 
 #include <optional>
 #include <variant>

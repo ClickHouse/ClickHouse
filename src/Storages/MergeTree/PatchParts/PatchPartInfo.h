@@ -1,5 +1,4 @@
 #pragma once
-#include <Core/Types.h>
 #include <Core/Names.h>
 #include <memory>
 #include <vector>

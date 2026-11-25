@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/BackgroundSchedulePool.h>
+#include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Common/ActionBlocker.h>
 #include <Common/Stopwatch.h>
 #include <Common/randomSeed.h>

@@ -1,4 +1,5 @@
 #include <Core/SettingsChangesHistory.h>
+#include <Common/ClickHouseVersion.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeEnum.h>

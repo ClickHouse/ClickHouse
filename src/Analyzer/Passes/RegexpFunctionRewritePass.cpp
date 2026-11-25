@@ -8,8 +8,8 @@
 #include <Common/StringUtils.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
-#include <Functions/FunctionFactory.h>
+
+#include <Poco/String.h>
 #include <Interpreters/Context.h>
 
 namespace DB

@@ -5,13 +5,12 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Names.h>
 #include <Common/ListWithMemoryTracking.h>
-#include <Common/SipHash.h>
+class SipHash;
 #include <Interpreters/Context_fwd.h>
 
 #include "config.h"

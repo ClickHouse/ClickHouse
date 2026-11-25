@@ -3,7 +3,6 @@
 #include <config.h>
 #if USE_ORC
 
-#    include <Columns/ColumnsNumber.h>
 #    include <DataTypes/DataTypeArray.h>
 #    include <DataTypes/DataTypeMap.h>
 #    include <DataTypes/DataTypeNullable.h>

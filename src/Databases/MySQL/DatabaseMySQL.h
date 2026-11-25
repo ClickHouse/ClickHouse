@@ -3,8 +3,6 @@
 #include "config.h"
 #if USE_MYSQL
 
-#include <mysqlxx/Pool.h>
-
 #include <Common/SecretString.h>
 #include <Common/ThreadPool.h>
 #include <Core/LogsLevel.h>
@@ -17,7 +15,6 @@
 #include <condition_variable>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <unordered_set>
 #include <vector>
 

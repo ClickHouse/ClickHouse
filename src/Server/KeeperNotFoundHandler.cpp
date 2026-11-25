@@ -1,4 +1,5 @@
 #include <Server/KeeperNotFoundHandler.h>
+#include <Server/HTTP/HTTPServerRequest.h>
 
 #include <IO/HTTPCommon.h>
 #include <IO/Operators.h>

@@ -1,17 +1,16 @@
 #include <Access/Common/AccessFlags.h>
+#include <Functions/AI/AIRequestExecutor.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionBaseAI.h>
 #include <Functions/AI/IAIProvider.h>
-#include <Functions/AI/AIQuotaTracker.h>
 
 #include <Common/ProfileEvents.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 
 #include <DataTypes/DataTypeNullable.h>

@@ -1,7 +1,8 @@
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorageTransaction.h>
-#include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ForkWriteBuffer.h>
 #include <IO/ReadSettings.h>
@@ -11,14 +12,12 @@
 #include <DistributedCache/Utils.h>
 #endif
 #include <Core/Settings.h>
-#include <Core/SettingsEnums.h>
 #include <Disks/IO/WriteBufferInlineOrBlob.h>
 #include <Disks/WriteMode.h>
 #include <Disks/IDisk.h>
 
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Logger.h>
-#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>

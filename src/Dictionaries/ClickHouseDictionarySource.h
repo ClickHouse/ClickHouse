@@ -1,8 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <Poco/Logger.h>
-#include <QueryPipeline/BlockIO.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Common/SecretString.h>
 #include <Interpreters/Context_fwd.h>
@@ -10,6 +8,14 @@
 #include <Dictionaries/ExternalQueryBuilder.h>
 #include <Dictionaries/IDictionarySource.h>
 #include <Dictionaries/InvalidateQueryResponse.h>
+
+
+namespace DB
+{
+
+struct BlockIO;
+
+}
 
 
 namespace DB

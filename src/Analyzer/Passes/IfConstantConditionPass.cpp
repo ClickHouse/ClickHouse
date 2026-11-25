@@ -1,7 +1,5 @@
 #include <Analyzer/Passes/IfConstantConditionPass.h>
 
-#include <Functions/FunctionFactory.h>
-
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>

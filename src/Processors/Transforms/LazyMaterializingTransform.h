@@ -1,6 +1,10 @@
 #pragma once
 
 #include <Processors/IProcessor.h>
+#include <Common/PODArray_fwd.h>
+#include <Common/PODArray.h>
+
+#include <Columns/IColumn.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/Port.h>

@@ -1,4 +1,5 @@
 #include <Storages/ColumnsDescription.h>
+#include <Core/Block.h>
 #include <Storages/VirtualColumnsDescription.h>
 
 namespace DB

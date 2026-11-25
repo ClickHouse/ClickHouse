@@ -1,4 +1,5 @@
 #include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/RequiredSourceColumnsData.h>
 
 #include <functional>
 #include <utility>
@@ -44,7 +45,6 @@
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Functions/FunctionFactory.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageDummy.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>

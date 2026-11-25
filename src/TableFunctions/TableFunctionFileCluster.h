@@ -1,8 +1,5 @@
 #pragma once
 
-#include <Storages/StorageFile.h>
-#include <Storages/StorageFileCluster.h>
-#include <TableFunctions/ITableFunction.h>
 #include <TableFunctions/TableFunctionFile.h>
 #include <TableFunctions/ITableFunctionCluster.h>
 

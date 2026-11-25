@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Common/ThreadStackSize.h>
-
 #if defined(OS_DARWIN)
 
 #include <cerrno>

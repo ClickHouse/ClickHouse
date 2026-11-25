@@ -2,7 +2,6 @@
 
 #include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
-#include <Common/PODArray.h>
 #include <Common/SipHash.h>
 #include <Common/thread_local_rng.h>
 #include <Core/Block.h>

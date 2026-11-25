@@ -1,13 +1,18 @@
 #pragma once
 
 #include <atomic>
-#include <Core/Block.h>
-#include <boost/geometry.hpp>
+#include <boost/geometry.hpp> // IWYU pragma: keep
 
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/IDictionarySource.h>
-#include <Dictionaries/DictionaryHelpers.h>
+
+namespace DB
+{
+
+class Block;
+
+}
 
 
 namespace DB

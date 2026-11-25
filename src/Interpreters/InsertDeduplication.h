@@ -10,7 +10,6 @@
 #include <Common/PODArray_fwd.h>
 
 #include <Common/Logger.h>
-#include <base/defines.h>
 
 
 namespace DB

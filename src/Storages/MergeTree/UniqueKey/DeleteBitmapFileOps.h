@@ -1,11 +1,17 @@
 #pragma once
 
-#include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
-#include <base/types.h>
 
 #include <string>
 #include <vector>
+
+namespace DB
+{
+
+struct MergeTreeDataPartChecksum;
+
+}
+
 
 namespace DB
 {

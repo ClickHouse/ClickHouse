@@ -1,4 +1,5 @@
 #include <LocalServer.h>
+#include <Client/LocalConnection.h>
 
 #include <Server/StartupWarnings.h>
 #include <sys/resource.h>
@@ -17,7 +18,6 @@
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/String.h>
 #include <Poco/Logger.h>
-#include <Poco/NullChannel.h>
 #include <Poco/SimpleFileChannel.h>
 #include <Databases/registerDatabases.h>
 #include <Databases/DatabaseURL.h>
@@ -62,10 +62,8 @@
 #include <Loggers/OwnPatternFormatter.h>
 #include <Loggers/OwnSplitChannel.h>
 #include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/WriteHelpers.h>
-#include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTInsertQuery.h>

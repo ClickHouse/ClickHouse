@@ -1,6 +1,5 @@
 #pragma once
 
-#include <deque>
 #include <Common/DequeWithMemoryTracking.h>
 
 #include <Core/Names.h>

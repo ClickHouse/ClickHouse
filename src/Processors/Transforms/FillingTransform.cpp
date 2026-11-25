@@ -1,4 +1,7 @@
 #include <Processors/Transforms/FillingTransform.h>
+#include <IO/WriteBufferFromString.h>
+
+
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/convertFieldToType.h>
@@ -18,7 +21,6 @@
 #include <Common/FieldVisitorSum.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/logger_useful.h>
-#include <IO/Operators.h>
 #include <base/arithmeticOverflow.h>
 #include <algorithm>
 #include <limits>

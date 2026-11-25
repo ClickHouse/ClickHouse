@@ -1,4 +1,6 @@
 #include <thread>
+
+#include <Parsers/ASTInsertQuery.h>
 #include <Storages/StorageMaterializedView.h>
 
 #include <Storages/ColumnDefault.h>
@@ -56,7 +58,6 @@
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/Pipe.h>
 #include <Common/checkStackSize.h>
-#include <Common/typeid_cast.h>
 #include <Common/randomSeed.h>
 #include <Core/UUID.h>
 

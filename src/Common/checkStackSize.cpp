@@ -1,5 +1,7 @@
-#include <base/getThreadId.h>
+
 #include <base/defines.h> /// THREAD_SANITIZER
+#include <sys/resource.h>
+#include <base/getThreadId.h>
 #include <base/scope_guard.h>
 #include <Common/checkStackSize.h>
 #include <Common/CoroutineStack.h>
@@ -7,15 +9,12 @@
 #include <Common/ErrnoException.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/StackfulCoroutine.h>
-#include <sys/resource.h>
 #include <pthread.h>
-#include <unistd.h>
 #include <cstdint>
 
 #include "config.h"
 
 #if USE_SILK
-#include <silk/fibers/fiber.h>
 #endif
 
 #if defined(OS_FREEBSD)

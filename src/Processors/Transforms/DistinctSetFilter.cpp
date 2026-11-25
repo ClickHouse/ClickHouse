@@ -1,5 +1,4 @@
 #include <Processors/Transforms/DistinctSetFilter.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Columns/ColumnLowCardinality.h>

@@ -1,9 +1,9 @@
 #include <Processors/Formats/Impl/Puffin/PuffinReader.h>
+#include <IO/ReadHelpers.h>
 
 #include <IO/CompressionMethod.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
-#include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
 
 namespace DB

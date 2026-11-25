@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
-#include <DataTypes/IDataType_fwd.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
@@ -10,7 +9,6 @@
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/ColumnsSubstreams.h>
 #include <Storages/Statistics/Statistics.h>
-#include <Storages/VirtualColumnsDescription.h>
 #include <Formats/MarkInCompressedFile.h>
 
 

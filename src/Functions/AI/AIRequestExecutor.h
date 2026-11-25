@@ -1,11 +1,22 @@
 #pragma once
 
-#include <Functions/AI/IAIProvider.h>
 #include <IO/ConnectionTimeouts.h>
 
 #include <future>
 #include <memory>
 #include <optional>
+
+namespace DB
+{
+
+struct AIChatRequest;
+struct AIEmbeddingRequest;
+struct AIEmbeddingResponse;
+struct AIResponse;
+class IAIProvider;
+
+}
+
 
 namespace DB
 {

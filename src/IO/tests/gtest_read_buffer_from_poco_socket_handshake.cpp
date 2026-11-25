@@ -6,8 +6,6 @@
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Net/StreamSocket.h>
 
-#include <sys/socket.h>
-
 namespace
 {
 

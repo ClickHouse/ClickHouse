@@ -1,11 +1,18 @@
 #pragma once
 
-#include <Storages/Statistics/RelationProfile.h>
 #include <Storages/Statistics/Statistics.h>
 
-#include <Core/Field.h>
 #include <Core/PlainRanges.h>
 #include <Interpreters/ActionsDAG.h>
+
+namespace DB
+{
+
+struct RelationProfile;
+class Field;
+
+}
+
 
 namespace DB
 {

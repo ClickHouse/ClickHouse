@@ -1,6 +1,7 @@
 #pragma once
 
-#include <Storages/IStorage.h>
+#include <Interpreters/StorageID.h>
+#include <mutex>
 #include <Common/CurrentMetrics.h>
 
 #include <list>

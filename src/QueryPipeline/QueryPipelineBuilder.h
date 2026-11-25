@@ -4,8 +4,6 @@
 #include <Processors/IProcessor_fwd.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
-#include <Storages/IStorage_fwd.h>
-#include <Storages/TableLockHolder.h>
 #include <Interpreters/Context_fwd.h>
 
 namespace DB

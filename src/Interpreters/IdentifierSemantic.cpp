@@ -1,11 +1,8 @@
 #include <Interpreters/IdentifierSemantic.h>
 
-#include <Common/typeid_cast.h>
-
 #include <Core/Settings.h>
 
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>

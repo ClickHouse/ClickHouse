@@ -4,7 +4,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
-#include <boost/program_options.hpp>
+#include <boost/program_options.hpp> // IWYU pragma: keep
 #include <Common/StringHashForHeterogeneousLookup.h>
 namespace DB
 {

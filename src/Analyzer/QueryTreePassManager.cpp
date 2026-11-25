@@ -10,8 +10,6 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
-#include <Interpreters/Context.h>
-
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>

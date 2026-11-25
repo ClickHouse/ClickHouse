@@ -3,8 +3,7 @@
 #include <Interpreters/StorageID.h>
 #include <Common/Stopwatch.h>
 #include <Common/CurrentMetrics.h>
-#include <Poco/URI.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 namespace CurrentMetrics
 {

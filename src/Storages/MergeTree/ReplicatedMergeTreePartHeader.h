@@ -2,10 +2,16 @@
 
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 #include <base/types.h>
-#include <IO/WriteBuffer.h>
-#include <IO/ReadBuffer.h>
-#include <IO/Operators.h>
 #include <array>
+
+
+namespace DB
+{
+
+class WriteBuffer;
+class ReadBuffer;
+
+}
 
 
 namespace DB

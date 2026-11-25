@@ -2,7 +2,6 @@
 
 #include <memory>
 #include <base/types.h>
-#include <Core/MultiEnum.h>
 #include <DataTypes/IDataType.h>
 #include <Poco/JSON/Object.h>
 namespace DB

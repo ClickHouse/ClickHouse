@@ -1,10 +1,10 @@
 #include <Interpreters/QueryViewsLog.h>
+#include <Storages/ColumnsDescription.h>
 
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
 #include <Columns/IColumn.h>
 #include <Common/DateLUTImpl.h>
-#include <Core/Block.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>

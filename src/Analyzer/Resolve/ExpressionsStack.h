@@ -1,6 +1,5 @@
 #pragma once
 
-#include <ranges>
 #include <IO/Operators.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Analyzer/FunctionNode.h>

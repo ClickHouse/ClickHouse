@@ -1,10 +1,16 @@
 #pragma once
 
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
+
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Snapshot.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
+
+namespace DB::Iceberg
+{
+
+struct PersistentTableComponents;
+
+}
 
 
 namespace DB::Iceberg

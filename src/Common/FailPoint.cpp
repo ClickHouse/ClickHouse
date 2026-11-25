@@ -1,7 +1,6 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 
-#include <boost/core/noncopyable.hpp>
 #include <condition_variable>
 #include <mutex>
 

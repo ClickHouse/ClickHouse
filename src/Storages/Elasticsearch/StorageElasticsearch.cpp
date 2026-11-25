@@ -1,8 +1,8 @@
-#include <algorithm>
+
+#include <Storages/Elasticsearch/ElasticsearchSearchResponse.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <memory>
 #include <optional>
-#include <Columns/ColumnObject.h>
-#include <Columns/IColumn.h>
 #include <Columns/IColumn_fwd.h>
 #include <Core/Block_fwd.h>
 #include <Core/NamesAndTypes.h>
@@ -14,10 +14,8 @@
 #include <DataTypes/IDataType.h>
 
 #include <Formats/FormatFactory.h>
-#include <Formats/FormatSettings.h>
 
 #include <Interpreters/Context.h>
-#include <Columns/ColumnString.h>
 
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
@@ -38,18 +36,13 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
-#include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/VirtualColumnsDescription.h>
-#include <Storages/checkAndGetLiteralArgument.h>
 
 #include <IO/ReadBufferFromMemory.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/Operators.h>
 
 #include <Common/Exception.h>
-#include <Common/Macros.h>
-#include <Common/assert_cast.h>
 #include <Common/Documentation.h>
 #include <Common/JSONBuilder.h>
 

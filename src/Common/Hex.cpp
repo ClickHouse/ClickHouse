@@ -3,8 +3,6 @@
 #include <base/defines.h>
 #include <base/extended_types.h>
 
-#include <bit>
-
 /// The `heks` AVX/AVX2 entry points are needed both by the runtime-dispatched `x86_64_v3`
 /// target - which only exists under `USE_X86_64_MULTITARGET_CODE` - and by builds whose own baseline
 /// already guarantees those instruction sets. The latter matters for `-DX86_ARCH_LEVEL=4`,

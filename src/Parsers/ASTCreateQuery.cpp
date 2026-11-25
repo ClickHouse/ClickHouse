@@ -7,7 +7,6 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
-#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTSQLSecurity.h>
@@ -21,7 +20,6 @@
 #include <Interpreters/StorageID.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
-#include <IO/WriteBufferFromString.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <Core/UUID.h>

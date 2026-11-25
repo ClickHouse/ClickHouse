@@ -3,7 +3,6 @@
 #include <functional>
 #include <memory>
 #include <cstddef>
-#include <Core/Types_fwd.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <DataTypes/Serializations/ISerialization.h>
 

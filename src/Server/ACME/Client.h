@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <Core/BackgroundSchedulePoolTaskHolder.h>
 
 #if USE_SSL
 #include <boost/core/noncopyable.hpp>
@@ -12,8 +13,6 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperLock.h>
 #include <Core/BackgroundSchedulePool.h>
-#include <Poco/JSON/Parser.h>
-#include <Poco/Net/HTTPResponse.h>
 #include <Poco/URI.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Server/ACME/API.h>

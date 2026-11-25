@@ -3,7 +3,6 @@
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Block_fwd.h>
 #include <Core/StreamingHandleErrorMode.h>
-#include <Core/Types.h>
 #include <Storages/IStorage.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 #include <Storages/Kafka/KafkaConsumer2.h>
@@ -18,7 +17,6 @@
 #include <filesystem>
 #include <list>
 #include <mutex>
-#include <rdkafka.h>
 
 namespace cppkafka
 {

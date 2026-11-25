@@ -1,7 +1,7 @@
 #pragma once
 
-#include <base/defines.h>
 #include <base/scope_guard.h>
+#include <Common/Scheduler/ResourceLink.h>
 
 #include <Common/Logger.h>
 #include <Common/Scheduler/EventQueue.h>
@@ -9,7 +9,6 @@
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/ResourceSchedulingContext.h>
 #include <Common/Scheduler/WorkloadSettings.h>
-#include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Common/setThreadName.h>
 
 #include <Parsers/IAST_fwd.h>
@@ -20,6 +19,14 @@
 #include <mutex>
 #include <future>
 #include <unordered_set>
+
+namespace DB
+{
+
+class IWorkloadEntityStorage;
+
+}
+
 
 namespace DB
 {

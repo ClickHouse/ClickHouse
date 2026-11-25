@@ -13,7 +13,6 @@
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_context.h>
-#include <Interpreters/Context.h>
 
 namespace CurrentMetrics
 {

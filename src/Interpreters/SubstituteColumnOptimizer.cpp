@@ -1,12 +1,9 @@
 #include <Interpreters/SubstituteColumnOptimizer.h>
-#include <Interpreters/TreeCNFConverter.h>
 #include <Interpreters/ComparisonGraph.h>
 #include <Parsers/IAST_fwd.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Poco/Logger.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Storages/IStorage.h>
 

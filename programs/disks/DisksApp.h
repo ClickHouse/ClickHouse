@@ -3,7 +3,6 @@
 #include <unordered_map>
 #include <vector>
 #include <Client/LineReader.h>
-#include <DisksClient.h>
 #include <ICommand_fwd.h>
 
 #include <Interpreters/Context.h>
@@ -14,6 +13,14 @@
 #include <Poco/Util/Application.h>
 
 #include <boost/program_options/positional_options.hpp>
+
+namespace DB
+{
+
+class DisksClient;
+
+}
+
 
 namespace DB
 {

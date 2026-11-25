@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <optional>
-#include <expected>
 
 #include <Common/ActionBlocker.h>
 #include <Common/SharedMutex.h>
@@ -12,15 +11,24 @@
 #include <Storages/MergeTree/ActiveDataPartSet.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
-#include <Storages/MergeTree/MergeTreeMutationStatus.h>
-#include <Storages/MergeTree/PinnedPartUUIDs.h>
-#include <Storages/MergeTree/ReplicatedMergeTreeQuorumAddedParts.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeAltersSequence.h>
 #include <Storages/MergeTree/DropPartsRanges.h>
-#include <Storages/MergeTree/Compaction/PartProperties.h>
 #include <Storages/MergeTree/Compaction/MergePredicates/DistributedMergePredicate.h>
 #include <Storages/MergeTree/AlterConversions.h>
-#include <Common/ZooKeeper/ZooKeeper.h>
+
+namespace DB
+{
+
+struct MergeTreeMutationStatus;
+
+}
+
+namespace zkutil
+{
+
+class ZooKeeper;
+
+}
 
 
 namespace DB

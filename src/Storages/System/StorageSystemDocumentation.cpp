@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemDocumentation.h>
+#include <Common/ClickHouseVersion.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>

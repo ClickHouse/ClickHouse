@@ -6,8 +6,6 @@
 
 #include <Processors/Sources/YTsaurusSource.h>
 
-#include <base/types.h>
-
 using namespace DB;
 
 /// Regression test for the empty-input no-op invariant of a YTsaurus selective load.

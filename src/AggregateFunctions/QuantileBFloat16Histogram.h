@@ -8,7 +8,6 @@
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
 #include <Common/Exception.h>
-#include <base/sanitizer_defs.h>
 
 
 namespace DB

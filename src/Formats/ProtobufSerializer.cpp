@@ -42,7 +42,6 @@
 #    include <base/sort.h>
 #    include <Common/PODArray.h>
 #    include <Common/checkStackSize.h>
-#    include <Common/logger_useful.h>
 #    include <Common/quoteString.h>
 
 #    include <boost/algorithm/string.hpp>

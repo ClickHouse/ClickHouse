@@ -1,9 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <string>
-#include <type_traits>
 #include <IO/Operators.h>
-#include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
 
 using namespace DB;

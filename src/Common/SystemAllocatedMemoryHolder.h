@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mutex>
+#include <Common/AllocationTrace.h> // IWYU pragma: keep
 #include <list>
 #include <cstdlib>
 #include <Common/AllocationInterceptors.h>

@@ -1,6 +1,6 @@
 #include <map>
 #include <vector>
-#include <Core/Types.h>
+#include <base/types.h>
 #include <fmt/format.h>
 
 /// The `Filesystem cache overview` dashboards of system.dashboards, kept out of StorageSystemDashboards.cpp

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Functions/AI/IAIProvider.h>
+#include <IO/ConnectionTimeouts.h>
 
 namespace DB
 {

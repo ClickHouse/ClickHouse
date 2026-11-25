@@ -21,7 +21,6 @@
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 #include <Parsers/ASTInsertQuery.h>
-#include <Parsers/ASTLiteral.h>
 #include <Processors/Formats/Impl/SQLiteCommon.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Storages/SelectQueryInfo.h>
@@ -30,7 +29,6 @@
 #include <Storages/transformQueryForExternalDatabase.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <QueryPipeline/Pipe.h>
-#include <Common/filesystemHelpers.h>
 #include <Common/CurrentThread.h>
 
 #include <mutex>

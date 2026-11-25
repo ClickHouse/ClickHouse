@@ -4,8 +4,6 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Common/SharedMutex.h>
 
-#include <shared_mutex>
-
 
 namespace Poco
 {

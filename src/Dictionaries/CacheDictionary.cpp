@@ -1,5 +1,11 @@
 #include <Dictionaries/CacheDictionary.h>
 
+
+#include <Core/Types.h>
+
+#include <Common/Logger.h>
+#include <Common/randomSeed.h>
+
 #include <memory>
 #include <base/chrono_io.h>
 
@@ -13,8 +19,6 @@
 #include <Dictionaries/DictionarySource.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>
 #include <Dictionaries/HierarchyDictionariesUtils.h>
-
-#include <QueryPipeline/QueryPipelineBuilder.h>
 
 namespace ProfileEvents
 {

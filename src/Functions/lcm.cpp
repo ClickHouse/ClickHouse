@@ -1,4 +1,5 @@
 #include <Functions/FunctionFactory.h>
+#include <base/wide_integer_to_string.h>
 #include <Functions/FunctionBinaryArithmetic.h>
 #include <Functions/GCDLCMImpl.h>
 

@@ -5,9 +5,17 @@
 #include <Core/SortDescription.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
-#include <Processors/Port.h>
 #include <Processors/RowsBeforeStepCounter.h>
 #include <base/types.h>
+
+namespace DB
+{
+
+class InputPort;
+class OutputPort;
+
+}
+
 
 namespace DB
 {

@@ -1,9 +1,10 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
+#include <QueryPipeline/StreamLocalLimits.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Interpreters/IInterpreter.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/StorageSnapshot.h>
 #include <Parsers/IAST_fwd.h>
 
 

@@ -1,11 +1,18 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <Interpreters/Context_fwd.h>
 #include <Processors/ISimpleTransform.h>
 #include <base/types.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+
+namespace DB
+{
+
+class Block;
+
+}
 
 
 namespace DB

@@ -1,4 +1,5 @@
 #include <Common/getHashOfLoadedBinary.h>
+#include <Common/SipHash.h>
 
 #if defined(OS_LINUX)
 

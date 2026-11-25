@@ -7,7 +7,14 @@
 #include <Processors/Formats/IInputFormat.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Poco/Timespan.h>
-#include <DataTypes/Serializations/SerializationInfo.h>
+
+namespace DB
+{
+
+class SerializationInfoByName;
+
+}
+
 
 class Stopwatch;
 

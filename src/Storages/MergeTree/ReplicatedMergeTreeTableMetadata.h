@@ -3,7 +3,6 @@
 #include <Storages/MergeTree/MergeTreeDataFormatVersion.h>
 #include <base/types.h>
 #include <Storages/StorageInMemoryMetadata.h>
-#include <IO/ReadBufferFromString.h>
 
 namespace DB
 {

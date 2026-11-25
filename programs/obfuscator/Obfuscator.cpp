@@ -1,10 +1,11 @@
 #include <Common/Obfuscator/Obfuscator.h>
+#include <Formats/FormatSettings.h>
 
 #include <Interpreters/Context.h>
 #include <Formats/registerFormats.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Processors/Formats/IInputFormat.h>
-#include <QueryPipeline/QueryPipelineBuilder.h>
+#include <QueryPipeline/QueryPipeline.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
@@ -17,14 +18,11 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Common/TerminalSize.h>
 #include <Common/ErrnoException.h>
-#include <Processors/Chunk.h>
 #include <QueryPipeline/Pipe.h>
 #include <Processors/LimitTransform.h>
 #include <iostream>
 #include <unistd.h>
 #include <boost/program_options/options_description.hpp>
-#include <boost/program_options.hpp>
-#include <boost/algorithm/string.hpp>
 #include <Common/ThreadPool.h>
 #include <IO/SharedThreadPools.h>
 #include <Common/scope_guard_safe.h>
@@ -203,7 +201,7 @@ try
 
         SingleReadBufferIterator read_buffer_iterator(std::move(file));
 
-        schema_columns = readSchemaFromFormat(input_format, {}, read_buffer_iterator, context_const);
+        schema_columns = readSchemaFromFormat(input_format, FormatSettings{}, read_buffer_iterator, context_const);
     }
     else
     {

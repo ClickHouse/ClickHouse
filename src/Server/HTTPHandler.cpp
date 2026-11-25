@@ -1,4 +1,5 @@
 #include <Server/HTTPHandler.h>
+#include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 #include <Server/ConnectionRegistry.h>
 #include <Server/HTTPQueryConstructor.h>
 
@@ -12,7 +13,6 @@
 #include <Core/Settings.h>
 #include <IO/CompressionMethod.h>
 #include <IO/WriteBufferFromString.h>
-#include <Poco/URI.h>
 #include <Common/quoteString.h>
 #include <Disks/StoragePolicy.h>
 #include <IO/CascadeWriteBuffer.h>

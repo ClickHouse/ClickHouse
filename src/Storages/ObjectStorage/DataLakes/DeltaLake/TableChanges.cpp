@@ -1,4 +1,6 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableChanges.h>
+#include <IO/Progress.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 
 #if USE_DELTA_KERNEL_RS
 
@@ -6,7 +8,6 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
-#include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DataObjectInfo.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/EnginePredicate.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/ExpressionVisitor.h>

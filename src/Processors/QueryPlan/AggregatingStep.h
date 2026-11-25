@@ -1,12 +1,9 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block_fwd.h>
 #include <Interpreters/Aggregator.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
-#include <QueryPipeline/SizeLimits.h>
-#include <Storages/SelectQueryInfo.h>
 
 namespace DB
 {

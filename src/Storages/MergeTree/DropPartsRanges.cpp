@@ -1,4 +1,6 @@
 #include <Storages/MergeTree/DropPartsRanges.h>
+#include <Disks/IDisk.h>
+#include <base/defines.h>
 
 namespace DB
 {

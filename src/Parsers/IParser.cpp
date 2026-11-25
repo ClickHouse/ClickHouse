@@ -1,6 +1,5 @@
 #include <Parsers/IParser.h>
 #include <cstring>
-#include <iostream>
 
 namespace DB
 {

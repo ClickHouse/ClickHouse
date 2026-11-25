@@ -3,14 +3,12 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Common/Exception.h>
 #include <Core/Field.h>
-#include <Core/Types.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/IDataType.h>
 
 #include <algorithm>
 #include <memory>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 
 

@@ -1,4 +1,5 @@
 #include <Server/HTTP/HTTPServerConnectionFactory.h>
+#include <Server/TCPProtocolStackData.h>
 
 #include <Server/HTTP/HTTPServerConnection.h>
 

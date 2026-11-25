@@ -1,4 +1,5 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
+#include <Storages/ColumnsDescription.h>
 
 #include <Common/checkStackSize.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>

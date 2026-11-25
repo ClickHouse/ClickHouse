@@ -1,10 +1,7 @@
 #include <Interpreters/FileCache/IFileCachePriority.h>
-#include <Interpreters/FileCache/EvictionCandidates.h>
 #include <Interpreters/FileCache/Metadata.h>
 #include <Interpreters/FileCache/FileSegmentInfo.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

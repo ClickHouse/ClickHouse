@@ -1,7 +1,7 @@
 #pragma once
 
 #include <string>
-#include <Common/SipHash.h>
+class SipHash;
 
 /** Calculate hash of the executable loaded segments of the first loaded object.
   * It can be used for integrity checks.

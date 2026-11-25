@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/threadPoolCallbackRunner.h>
-#include <Interpreters/Context_fwd.h>
 
 namespace DB
 {

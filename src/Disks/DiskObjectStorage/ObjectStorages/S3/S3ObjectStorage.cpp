@@ -1,8 +1,11 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
+
+
+#include <Interpreters/Context_fwd.h>
+#include <IO/ConnectionTimeouts.h>
 #include <Common/CurrentThread.h>
 #include <Common/setThreadName.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/ObjectStorageKey.h>
 #include <Common/FullyQualifiedObjectPath.h>
 
 #if USE_AWS_S3
@@ -11,10 +14,6 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIteratorAsync.h>
 
 #include <Common/ProxyConfigurationResolverProvider.h>
-#include <Disks/IO/ReadBufferFromRemoteFSGather.h>
-#include <Disks/IO/AsynchronousBoundedReadBuffer.h>
-#include <Disks/IO/ThreadPoolRemoteFSReader.h>
-#include <Disks/IO/getThreadPoolReader.h>
 #include <IO/WriteBufferFromS3.h>
 #include <IO/ReadBufferFromS3.h>
 #include <IO/S3/getObjectInfo.h>
@@ -32,7 +31,6 @@
 
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
-#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/MultiVersion.h>
 #include <Common/Macros.h>

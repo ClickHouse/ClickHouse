@@ -1,10 +1,9 @@
-#include <Columns/ColumnTuple.h>
+
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/ITupleFunction.h>
-#include <Functions/castTypeToEither.h>
 
 namespace DB
 {

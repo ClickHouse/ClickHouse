@@ -7,7 +7,6 @@
 
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
-#include <boost/noncopyable.hpp>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/DatabasesCommon.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -38,17 +37,13 @@
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromAppendOnlyFile.h>
 #include <Backups/BackupEntryFromMemory.h>
-#include <Backups/BackupEntryFromSmallFile.h>
 #include <Backups/IBackup.h>
 #include <Backups/IBackupEntriesLazyBatch.h>
 #include <Backups/RestorerFromBackup.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedReadBufferFromFile.h>
-#include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
 #include <Disks/IO/createReadBufferFromFileBase.h>
-#include <Disks/TemporaryFileOnDisk.h>
-#include <IO/copyData.h>
 #include <Common/FailPoint.h>
 #include <Common/FileChecker.h>
 #include <Common/formatReadable.h>

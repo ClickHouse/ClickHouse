@@ -4,9 +4,16 @@
 #include <Processors/SpillableAdapter.h>
 #include <Processors/Transforms/DistinctSetFilter.h>
 #include <Processors/Transforms/DistinctSetMemoryTracker.h>
-#include <QueryPipeline/SizeLimits.h>
 
 #include <optional>
+
+namespace DB
+{
+
+struct SizeLimits;
+
+}
+
 
 namespace DB
 {
