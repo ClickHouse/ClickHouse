@@ -14,12 +14,10 @@ $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples SELECT $POINT FROM numbers(5000);
 CREATE TABLE t8 (id UInt64, vec Array(Float32), cid UInt64 DEFAULT assignCentroid(vec, '${CLICKHOUSE_DATABASE}.t8'))
-ENGINE = MergeTree ORDER BY (cid, id)
-ORGANIZED BY IVF(vec, cid, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(8, 2, 20, 5000, 1));
+ENGINE = VectorSearchMergeTree(vec, cid, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(8, 2, 20, 5000, 1)) ORDER BY (cid, id);
 CREATE TABLE t16 (id UInt64, vec Array(Float32), cid UInt64 DEFAULT assignCentroid(vec, 't16'))
-ENGINE = MergeTree ORDER BY (cid, id)
-ORGANIZED BY IVF(vec, cid, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(16, 2, 20, 5000, 1));
-" --allow_experimental_ivf_organization 1
+ENGINE = VectorSearchMergeTree(vec, cid, 'L2Distance', 4, samples = 'samples', clustering = hierarchicalKMeans(16, 2, 20, 5000, 1)) ORDER BY (cid, id);
+" --allow_experimental_vector_search_merge_tree 1
 
 # Wait until the centroids of both tables are trained.
 for table in t8 t16; do

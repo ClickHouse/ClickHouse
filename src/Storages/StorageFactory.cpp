@@ -191,11 +191,6 @@ void StorageFactory::checkEngineFeatures(
             "UNIQUE KEY clause",
             [](StorageFeatures features) { return features.supports_unique_key; });
 
-    /// The organization of rows (ORGANIZED BY) relies on the primary key and on the background maintenance of MergeTree tables.
-    if (storage_def->organized_by && !name.ends_with("MergeTree"))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Engine {} does not support the ORGANIZED BY clause, it is only supported by MergeTree-family engines", name);
-
     if (storage_def->ttl_table)
         check_feature(
             "TTL clause",
@@ -308,7 +303,6 @@ StoragePtr StorageFactory::get(
                 KeyDescription::checkNoAlias(storage_def->order_by, "ORDER BY");
                 KeyDescription::checkNoAlias(storage_def->unique_key, "UNIQUE KEY");
                 KeyDescription::checkNoAlias(storage_def->sample_by, "SAMPLE BY");
-                KeyDescription::checkNoAlias(storage_def->organized_by, "ORGANIZED BY");
                 KeyDescription::checkNoAlias(storage_def->ttl_table, "TTL");
                 for (const auto & [_, ttl] : columns.getColumnTTLs())
                     KeyDescription::checkNoAlias(ttl.get(), "TTL");

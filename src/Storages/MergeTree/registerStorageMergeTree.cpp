@@ -55,7 +55,7 @@ namespace Setting
 {
     extern const SettingsBool allow_deprecated_syntax_for_merge_tree;
     extern const SettingsBool enable_unique_key;
-    extern const SettingsBool allow_experimental_ivf_organization;
+    extern const SettingsBool allow_experimental_vector_search_merge_tree;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool create_table_empty_primary_key_by_default;
@@ -475,6 +475,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         merging_params.mode = MergeTreeData::MergingParams::Graphite;
     else if (name_part == "VersionedCollapsing")
         merging_params.mode = MergeTreeData::MergingParams::VersionedCollapsing;
+    else if (name_part == "VectorSearch")
+    {
+        /// VectorSearchMergeTree has no merging mode of its own; its arguments describe how the rows are organized for vector
+        /// search (see IvfOrganization.h).
+    }
     else if (!name_part.empty())
         throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Unknown storage {}",
             args.engine_name + verbose_help_message);
@@ -549,7 +554,24 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
     }
 
-    ASTs & engine_args = args.engine_args;
+    /// The arguments of VectorSearchMergeTree are named arguments and calls of aggregate functions, which are not evaluated like
+    /// the other engine arguments. They become the organization of the table, the engine itself takes no further arguments.
+    const bool vector_search = (name_part == "VectorSearch");
+    ASTPtr vector_search_organization;
+    if (vector_search)
+    {
+        if (!is_extended_storage_def)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Engine VectorSearchMergeTree requires the ORDER BY clause, "
+                "e.g. ENGINE = VectorSearchMergeTree(vec, cid, 'L2Distance', 768, samples = 'samples', "
+                "clustering = hierarchicalKMeans(1024)) ORDER BY (cid, id)");
+        auto organization = makeASTFunction("IVF");
+        for (const auto & argument : args.engine_args)
+            organization->arguments->children.push_back(argument->clone());
+        vector_search_organization = organization;
+    }
+    ASTs no_engine_args;
+    ASTs & engine_args = vector_search ? no_engine_args : args.engine_args;
     auto context = args.getContext();
     size_t arg_num = 0;
     size_t arg_cnt = engine_args.size();
@@ -941,15 +963,20 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             }
         }
 
-        if (args.storage_def->organized_by)
+        if (vector_search_organization)
         {
             /// Fresh definitions only, as for UNIQUE KEY: previously validated metadata loads with the setting off.
-            if (is_fresh_definition && !local_settings[Setting::allow_experimental_ivf_organization])
+            if (is_fresh_definition && !local_settings[Setting::allow_experimental_vector_search_merge_tree])
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "ORGANIZED BY is an experimental feature. Set the setting `allow_experimental_ivf_organization = 1` to enable it");
+                    "VectorSearchMergeTree is an experimental feature. "
+                    "Set the setting `allow_experimental_vector_search_merge_tree = 1` to enable it");
+
+            /// Merges are disabled on UNIQUE KEY tables, which would also stop the maintenance of the clusters.
+            if (args.storage_def->unique_key)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "UNIQUE KEY is not supported by the VectorSearchMergeTree engine");
 
             /// The arguments are checked here, the columns and the primary key in MergeTreeData::checkProperties.
-            metadata.organization = args.storage_def->organized_by->clone();
+            metadata.organization = vector_search_organization;
             parseIvfOrganization(metadata.organization);
         }
 
@@ -2750,6 +2777,24 @@ ALTER TABLE tab MODIFY COLUMN document RESET SETTING min_compress_block_size;
 )DOCS_MD",
         .syntax = "ENGINE = MergeTree() ORDER BY expr [PARTITION BY expr] [PRIMARY KEY expr] [SAMPLE BY expr] [TTL expr] [SETTINGS ...]",
         .related = {"ReplicatedMergeTree"}});
+
+    factory.registerStorage("VectorSearchMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = String(R"DOCS_MD(
+A `MergeTree` table organized for approximate vector search with IVF (inverted file): rows are grouped into clusters of
+similar vectors, and a vector search `ORDER BY distance_function(vec, reference) LIMIT k` reads only the clusters nearest to
+the reference vector.
+
+The cluster id column (`UInt64`) must be a column of the primary key, normally the first one. Its value is usually computed
+by `assignCentroid(vec, 'table')` in its `DEFAULT` expression. The centroids are trained in the background from the samples
+table when the table is created, and stored in hidden objects that belong to the table. Clusters with more than
+`target_cluster_size` rows are split in the background.
+
+The engine is experimental: enable the setting `allow_experimental_vector_search_merge_tree` to use it.
+)DOCS_MD"),
+        .syntax = "ENGINE = VectorSearchMergeTree(vector_column, cluster_id_column, 'L2Distance' | 'cosineDistance', dimensions, "
+                  "samples = 'samples_table', clustering = clustering_function(k[, ...])[, target_cluster_size = n]) "
+                  "ORDER BY (cluster_id_column, ...)",
+        .related = {"MergeTree"}});
 
     factory.registerStorage("CollapsingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(

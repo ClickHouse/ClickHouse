@@ -20,10 +20,9 @@ CREATE TABLE tab
     vec Array(Float32),
     cid UInt64 DEFAULT assignCentroid(vec, '${CLICKHOUSE_DATABASE}.tab')
 )
-ENGINE = MergeTree ORDER BY (cid, id)
-ORGANIZED BY IVF(vec, cid, 'L2Distance', 16, samples = 'samples', clustering = hierarchicalKMeans(256, 16, 20, 50000, 42))
+ENGINE = VectorSearchMergeTree(vec, cid, 'L2Distance', 16, samples = 'samples', clustering = hierarchicalKMeans(256, 16, 20, 50000, 42)) ORDER BY (cid, id)
 SETTINGS index_granularity = 1024
-" --allow_experimental_ivf_organization 1
+" --allow_experimental_vector_search_merge_tree 1
 
 # Training runs in the background after CREATE TABLE returns; until it is complete, the centroids are not available.
 for _ in {1..600}; do

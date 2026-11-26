@@ -13,10 +13,9 @@ TREE="Tuple(cid UInt32, vec Array(Float32), parent UInt32, level UInt8, radius F
 
 function create_table()
 {
-    $CLICKHOUSE_CLIENT --allow_experimental_ivf_organization 1 -q "
+    $CLICKHOUSE_CLIENT --allow_experimental_vector_search_merge_tree 1 -q "
     CREATE TABLE $1 (id UInt64, vec Array(Float32), cid UInt64 DEFAULT assignCentroid(vec, '$1'))
-    ENGINE = MergeTree ORDER BY (cid, id)
-    ORGANIZED BY IVF(vec, cid, 'L2Distance', 2, samples = '$2', clustering = groupArray(4))"
+    ENGINE = VectorSearchMergeTree(vec, cid, 'L2Distance', 2, samples = '$2', clustering = groupArray(4)) ORDER BY (cid, id)"
 }
 
 # The elements of the tuple are matched by name; the leaves keep their order.

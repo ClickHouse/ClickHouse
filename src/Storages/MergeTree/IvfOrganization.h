@@ -16,9 +16,11 @@ class ColumnsDescription;
 struct KeyDescription;
 struct StorageInMemoryMetadata;
 
-/// IVF organization of a MergeTree table:
+/// IVF organization of a VectorSearchMergeTree table:
 ///
-///     ORGANIZED BY IVF(vec, cid, distance_function, dimensions, samples = ..., clustering = f(k, ...)[, target_cluster_size = n])
+///     ENGINE = VectorSearchMergeTree(vec, cid, distance_function, dimensions, samples = ..., clustering = f(k, ...)[, target_cluster_size = n])
+///
+/// The engine arguments are stored in the metadata as IVF(<engine arguments>).
 ///
 /// The rows are organized into clusters of vectors: `cid` is the cluster of the vector `vec` (usually computed by
 /// `assignCentroid(vec, 'table')`) and is a column of the primary key, so clusters are ranges of the primary key. The table owns a
@@ -40,10 +42,10 @@ struct IvfOrganization
     UInt64 target_cluster_size = 0;
 };
 
-/// Parses and checks the ORGANIZED BY clause (not the specific parameters of the clustering function).
+/// Parses and checks the organization, i.e. the engine arguments (not the specific parameters of the clustering function).
 IvfOrganization parseIvfOrganization(const ASTPtr & organization);
 
-/// Whether the stored CREATE query has an ORGANIZED BY clause. Does not require loading the table.
+/// Whether the stored CREATE query is of a VectorSearchMergeTree table. Does not require loading the table.
 bool hasIvfOrganization(const ASTCreateQuery & create);
 
 /// Checks the organization against its table: the vector column is Array(Float32|Float64|BFloat16), the cluster id column is UInt64

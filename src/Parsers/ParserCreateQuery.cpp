@@ -674,7 +674,6 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserKeyword s_ttl(Keyword::TTL);
     ParserKeyword s_settings(Keyword::SETTINGS);
     ParserKeyword s_unique_key(Keyword::UNIQUE_KEY);
-    ParserKeyword s_organized_by(Keyword::ORGANIZED_BY);
 
     ParserIdentifierWithOptionalParameters ident_with_optional_params_p;
     ParserExpression expression_p;
@@ -690,7 +689,6 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ASTPtr sample_by;
     ASTPtr ttl_table;
     ASTPtr unique_key;
-    ASTPtr organized_by;
     ASTPtr settings;
 
     bool storage_like = false;
@@ -757,16 +755,6 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             return false;
         }
 
-        if (!organized_by && s_organized_by.ignore(pos, expected))
-        {
-            if (expression_p.parse(pos, organized_by, expected))
-            {
-                storage_like = true;
-                continue;
-            }
-            return false;
-        }
-
         if (!ttl_table && s_ttl.ignore(pos, expected))
         {
             if (parser_ttl_list.parse(pos, ttl_table, expected))
@@ -820,7 +808,6 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     storage->set(storage->primary_key, primary_key);
     storage->set(storage->order_by, order_by);
     storage->set(storage->unique_key, unique_key);
-    storage->set(storage->organized_by, organized_by);
     storage->set(storage->sample_by, sample_by);
     storage->set(storage->ttl_table, ttl_table);
     storage->set(storage->settings, settings);

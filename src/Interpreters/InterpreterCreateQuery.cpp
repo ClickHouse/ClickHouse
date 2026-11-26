@@ -1597,8 +1597,6 @@ namespace
             storage.set(storage.ttl_table, source.ttl_table->clone());
         if (!storage.unique_key && source.unique_key)
             storage.set(storage.unique_key, source.unique_key->clone());
-        if (!storage.organized_by && source.organized_by)
-            storage.set(storage.organized_by, source.organized_by->clone());
 
         mergeStorageSettings(storage, source.settings);
     }
@@ -1884,8 +1882,6 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
                     inherited->reset(inherited->ttl_table);
                 if (create.storage->unique_key)
                     inherited->reset(inherited->unique_key);
-                if (create.storage->organized_by)
-                    inherited->reset(inherited->organized_by);
                 if (inherited->settings && create.storage->settings)
                     for (const auto & change : create.storage->settings->changes)
                         inherited->settings->changes.removeSetting(change.name);
@@ -2153,7 +2149,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         /// stored table metadata. `InterpreterSetQuery::applySettingsFromQuery` (called from
         /// `executeQueryImpl` before this interpreter) has already hoisted session settings
         /// out of `create.storage->settings`, so anything still here is either engine-specific
-        /// (`ORDER BY`, `PARTITION BY`, `PRIMARY KEY`, `SAMPLE BY`, `TTL`, `UNIQUE KEY`, `ORGANIZED BY`, MergeTree
+        /// (`ORDER BY`, `PARTITION BY`, `PRIMARY KEY`, `SAMPLE BY`, `TTL`, `UNIQUE KEY`, MergeTree
         /// `SETTINGS`) or a top-level `ASTCreateQuery` field (`COMMENT`, `REFRESH`, `SQL SECURITY`,
         /// `TO target`, `EMPTY`, `CLONE`, `AS SELECT`, `UUID`, etc.).
         bool has_dropped_clauses = false;
@@ -2168,7 +2164,6 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 || storage.sample_by != nullptr
                 || storage.ttl_table != nullptr
                 || storage.unique_key != nullptr
-                || storage.organized_by != nullptr
                 || storage.settings != nullptr;
         }
 
@@ -2511,23 +2506,20 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         /// These create the table under a temporary name and rename it, which skips creating the hidden objects of the table.
         if (create.replace_table || create.isCreateQueryWithImmediateInsertSelect())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "CREATE OR REPLACE, REPLACE and CREATE ... AS SELECT are not supported for tables with ORGANIZED BY");
+                "CREATE OR REPLACE, REPLACE and CREATE ... AS SELECT are not supported for VectorSearchMergeTree tables");
 
         /// A copy would get its own centroids, but keep the cluster ids (CLONE AS) and the assignCentroid references of the source.
         if (!as_table_saved.empty())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "CREATE TABLE ... AS and CREATE TABLE ... CLONE AS are not supported for tables with ORGANIZED BY");
+                "CREATE TABLE ... AS and CREATE TABLE ... CLONE AS are not supported for VectorSearchMergeTree tables");
 
         /// The hidden objects are created by internal DDL, supported in Atomic and Shared (Cloud) databases only.
         if (create.isTemporary())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ORGANIZED BY is not supported for temporary tables");
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "VectorSearchMergeTree is not supported for temporary tables");
         const String database_engine = database ? database->getEngineName() : "";
         if (database_engine != "Atomic" && database_engine != "Shared")
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "ORGANIZED BY is only supported in Atomic and Shared databases, not in {}", database_engine);
-        const String table_engine = create.storage->engine ? create.storage->engine->name : "";
-        if (table_engine.starts_with("Replicated"))
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ORGANIZED BY is not supported for {} tables", table_engine);
+                "VectorSearchMergeTree is only supported in Atomic and Shared databases, not in {}", database_engine);
     }
 
     if (create.replace_table

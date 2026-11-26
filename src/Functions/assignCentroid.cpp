@@ -657,7 +657,7 @@ REGISTER_FUNCTION(AssignCentroid)
         "Returns the id of the nearest (L2) centroid to a vector. The centroids are given as a constant "
         "array of float arrays, where the id is the 0-based position in that array, or as the name of a "
         "`Dictionary` holding the attributes `cid` and `vec`, where the id is `cid`, or as the name of a table with "
-        "an `ORGANIZED BY IVF(...)` clause, whose centroids are then used.";
+        "the `VectorSearchMergeTree` engine, whose centroids are then used.";
     FunctionDocumentation::Syntax syntax = "assignCentroid(vec, centroids | dict_name | table_name)";
     FunctionDocumentation::Arguments arguments = {
         {"vec", "Vector to assign. Its dimension must match the dimension of the centroids. Widths other than "
@@ -667,7 +667,7 @@ REGISTER_FUNCTION(AssignCentroid)
                       "non-empty float arrays, the id then being the 0-based position in that array; or as the name of "
                       "a `Dictionary` with an attribute `cid` of an unsigned integer type and an "
                       "attribute `vec` of type `Array(Float32)`, the id then being `cid`; or as the name of a table "
-                      "with an `ORGANIZED BY IVF(...)` clause, the id then being a cluster of the table. The dictionary is "
+                      "with the `VectorSearchMergeTree` engine, the id then being a cluster of the table. The dictionary is "
                       "read once and cached until it reloads.",
          {"Array(Array(Float32))", "Array(Array(Float64))", "Array(Array(BFloat16))", "String"}}
     };

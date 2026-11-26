@@ -31,8 +31,6 @@ public:
     IAST * sample_by = nullptr;
     IAST * ttl_table = nullptr;
     IAST * unique_key = nullptr;
-    /// ORGANIZED BY IVF(...): how the rows of a MergeTree-family table are organized.
-    IAST * organized_by = nullptr;
     ASTSetQuery * settings = nullptr;
 
     String getID(char) const override { return "Storage definition"; }
@@ -61,7 +59,6 @@ public:
         f(&sample_by, nullptr);
         f(&ttl_table, nullptr);
         f(&unique_key, nullptr);
-        f(&organized_by, nullptr);
         f(reinterpret_cast<IAST **>(&settings), nullptr);
     }
 

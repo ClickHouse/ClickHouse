@@ -250,6 +250,7 @@ StorageMergeTree::StorageMergeTree(
           std::move(storage_settings_),
           false, /// require_part_metadata
           mode)
+    , vector_search(metadata_.hasOrganization())
     , writer(*this)
     , merger_mutator(*this)
     , cleanup_thread(*this)

@@ -19,5 +19,5 @@ Objects keep their names after RENAME
 2
 Objects are dropped with the table
 0
-Tables without ORGANIZED BY have no hidden objects
+Other tables have no hidden objects
 0

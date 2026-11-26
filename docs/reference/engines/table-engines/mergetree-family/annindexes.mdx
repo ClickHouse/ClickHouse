@@ -836,7 +836,7 @@ The performance benefit of `QBit` comes from reduced I/O operations, as less dat
 
 <ExperimentalBadge/>
 
-To create tables organized by IVF, run `SET allow_experimental_ivf_organization = 1` first.
+To create tables with the `VectorSearchMergeTree` engine, run `SET allow_experimental_vector_search_merge_tree = 1` first.
 In case you run into problems, kindly open an issue in the [ClickHouse repository](https://github.com/clickhouse/clickhouse/issues).
 
 #### Introduction {#ivf-introduction}
@@ -844,7 +844,7 @@ In case you run into problems, kindly open an issue in the [ClickHouse repositor
 IVF (inverted file) indexing is designed for tables with millions to billions of vectors, where an in-memory graph index becomes too expensive and an exhaustive scan reads too much data.
 The vectors are grouped into clusters around trained centroids, and a vector search reads only the clusters nearest to the reference vector.
 
-In ClickHouse, an IVF table is a regular `MergeTree` table with an `ORGANIZED BY IVF(...)` clause, sorted by a cluster id column:
+In ClickHouse, an IVF table is a table with the `VectorSearchMergeTree` engine, a `MergeTree` table sorted by a cluster id column:
 
 - **The clusters are ranges of the primary key.** A search is restricted to the nearest clusters by ordinary primary key pruning, so it reads a small, contiguous fraction of the table.
 - **No index to build or hold in memory.** Only the centroids are kept in memory; the vectors stay on disk (or object storage) and parts merge as usual.
@@ -868,7 +868,7 @@ SELECT vec FROM docs_source WHERE cityHash64(id) % 450 = 0 LIMIT 2000000;
 #### Creating an IVF table {#ivf-creating}
 
 ```sql
-SET allow_experimental_ivf_organization = 1;
+SET allow_experimental_vector_search_merge_tree = 1;
 SET enable_quantized_codec = 1;
 
 CREATE TABLE docs
@@ -877,15 +877,14 @@ CREATE TABLE docs
     vec Array(BFloat16) CODEC(Quantized('rabitq', 768)),
     cid UInt64 DEFAULT assignCentroid(vec, 'docs')
 )
-ENGINE = MergeTree
-ORDER BY (cid, id)
-ORGANIZED BY IVF(
+ENGINE = VectorSearchMergeTree(
     vec, cid, 'cosineDistance', 768,
     samples    = 'docs_sample',
-    clustering = hierarchicalKMeans(32768, 512, 20, 2000000, 42, 1));
+    clustering = hierarchicalKMeans(32768, 512, 20, 2000000, 42, 1))
+ORDER BY (cid, id);
 ```
 
-The arguments of `IVF` are:
+The engine arguments are:
 
 | Argument | Description |
 |---|---|
@@ -958,7 +957,7 @@ Internally, the query is rewritten to `WHERE cid IN (SELECT cid FROM <centroids>
 | `ivf_nprobe` | 64 | The number of nearest clusters to probe. `0` disables the restriction to the probed clusters. |
 | `ivf_epsilon` | 0 | If greater than 0, probe every cluster whose centroid is within `(1 + ivf_epsilon)` times the distance of the nearest centroid, but at most `ivf_nprobe` clusters. |
 
-The rewrite applies to queries on a single IVF table which order by the distance function of the `IVF` clause on the vector column in ascending order and have a `LIMIT` clause.
+The rewrite applies to queries on a single IVF table which order by the distance function of the engine on the vector column in ascending order and have a `LIMIT` clause.
 Until the centroids are trained, queries read all rows.
 
 #### Internal objects {#ivf-internal-objects}
@@ -970,9 +969,9 @@ They need no grants: searching an IVF table requires `SELECT` on it, and `assign
 #### Limitations {#ivf-limitations}
 
 - Only databases with the `Atomic` engine are supported.
-- Not supported: `Replicated` databases, `ReplicatedMergeTree` tables, temporary tables, `CREATE OR REPLACE TABLE`, `REPLACE TABLE`, `CREATE TABLE ... AS SELECT`, `CREATE TABLE ... AS other_table` and `CREATE TABLE ... CLONE AS`.
-- `ORGANIZED BY` can only be declared in `CREATE TABLE`; it cannot be added, changed or removed with `ALTER TABLE`. The vector and cluster id columns cannot be dropped, renamed or changed to unsupported types.
-- Only engines of the `MergeTree` family are supported.
+- Not supported: `Replicated` databases, replicated tables (there is no `ReplicatedVectorSearchMergeTree` engine), temporary tables, `CREATE OR REPLACE TABLE`, `REPLACE TABLE`, `CREATE TABLE ... AS SELECT`, `CREATE TABLE ... AS other_table` and `CREATE TABLE ... CLONE AS`.
+- The engine arguments cannot be changed with `ALTER TABLE`. The vector and cluster id columns cannot be dropped, renamed or changed to unsupported types.
+- `VectorSearchMergeTree` has no merging mode of its own; it cannot be combined with `ReplacingMergeTree`, `SummingMergeTree` and the other engines of the family. `UNIQUE KEY` is not supported.
 - Columns before `cid` in the primary key should have few distinct values and be filtered in queries, for example `ORDER BY (tenant_id, cid, id)` with `WHERE tenant_id = ...`.
 - An IVF table can be renamed or exchanged with `EXCHANGE TABLES` within its database, for example to replace it by a re-indexed copy. It cannot be moved to another database, and its database cannot be renamed.
 - Training is not resumed after a server restart. If training fails or the server restarts before training completes, drop and recreate the table.

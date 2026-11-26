@@ -55,8 +55,6 @@ ASTPtr ASTStorage::clone() const
         res->set(res->unique_key, unique_key->clone());
     if (sample_by)
         res->set(res->sample_by, sample_by->clone());
-    if (organized_by)
-        res->set(res->organized_by, organized_by->clone());
     if (ttl_table)
         res->set(res->ttl_table, ttl_table->clone());
 
@@ -141,7 +139,6 @@ void ASTStorage::writeJSON(WriteBuffer & out) const
     w.writeChild("order_by", order_by);
     w.writeChild("unique_key", unique_key);
     w.writeChild("sample_by", sample_by);
-    w.writeChild("organized_by", organized_by);
     w.writeChild("ttl_table", ttl_table);
     w.writeChild("settings", settings);
 }
@@ -176,10 +173,6 @@ void ASTStorage::readJSON(const Poco::JSON::Object & json)
     child = r.readExpressionChild("sample_by");
     if (child)
         set(sample_by, child);
-
-    child = r.readExpressionChild("organized_by");
-    if (child)
-        set(organized_by, child);
 
     /// `ttl_table` is the `ASTExpressionList` produced by `ParserTTLExpressionList`;
     /// `TTLTableDescription::getTTLForTableFromAST` iterates `definition_ast->children`, each an
@@ -254,11 +247,6 @@ void ASTStorage::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
             nested_frame.need_parens = true;
         sample_by->format(ostr, s, state, nested_frame);
     }
-    if (organized_by)
-    {
-        ostr << s.nl_or_ws << "ORGANIZED BY ";
-        organized_by->format(ostr, s, state, modified_frame);
-    }
     if (ttl_table)
     {
         ostr << s.nl_or_ws << "TTL ";
@@ -286,7 +274,6 @@ void ASTStorage::normalizeChildrenOrder()
     if (order_by) children.emplace_back(order_by);
     if (unique_key) children.emplace_back(unique_key);
     if (sample_by) children.emplace_back(sample_by);
-    if (organized_by) children.emplace_back(organized_by);
     if (ttl_table) children.emplace_back(ttl_table);
     if (settings) children.emplace_back(settings);
 }
@@ -294,12 +281,12 @@ void ASTStorage::normalizeChildrenOrder()
 
 bool ASTStorage::isEmpty() const
 {
-    return !engine && !partition_by && !primary_key && !order_by && !sample_by && !ttl_table && !unique_key && !organized_by && !settings;
+    return !engine && !partition_by && !primary_key && !order_by && !sample_by && !ttl_table && !unique_key && !settings;
 }
 
 bool ASTStorage::isExtendedStorageDefinition() const
 {
-    return partition_by || primary_key || order_by || unique_key || sample_by || organized_by || settings;
+    return partition_by || primary_key || order_by || unique_key || sample_by || settings;
 }
 
 
