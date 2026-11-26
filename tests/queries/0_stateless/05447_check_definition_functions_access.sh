@@ -30,7 +30,7 @@ function run()
     if output=$($CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 -q "$2" 2>&1)
     then
         echo 'OK'
-    elif grep -q -F 'necessary to have the grant demangle ON' <<< "$output"
+    elif grep -q -E 'necessary to have the grant (demangle|SELECT) ON' <<< "$output"
     then
         echo 'ACCESS_DENIED'
     else
@@ -46,6 +46,8 @@ run "Text index preprocessor" "CREATE TABLE $db.t (s String, INDEX i s TYPE text
 run "Distributed sharding key" "CREATE TABLE $db.t (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, cityHash64(demangle(s)))"
 run "Materialized view inner table" "CREATE MATERIALIZED VIEW $db.mv ENGINE = MergeTree ORDER BY demangle(s) AS SELECT s FROM $db.dst"
 run "AS src" "CREATE TABLE $db.t AS $db.src"
+# `getMacro` requires `SELECT` on `system.macros`. Constant folding must not expose the macro value in an error.
+run "Constant folding" "CREATE TABLE $db.t (x UInt8) ENGINE = MergeTree ORDER BY toUInt64(getMacro('replica'))"
 run "ON CLUSTER" "CREATE TABLE $db.t ON CLUSTER test_shard_localhost (s String) ENGINE = MergeTree ORDER BY demangle(s)"
 run "ALTER ON CLUSTER ADD INDEX" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD INDEX i demangle(s) TYPE minmax"
 run "ALTER ON CLUSTER MODIFY TTL" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost MODIFY TTL d + toIntervalDay(length(demangle(s)))"
