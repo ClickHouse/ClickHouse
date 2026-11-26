@@ -8,13 +8,12 @@ namespace DB
 class ASTCreateQuery;
 class ASTAlterQuery;
 
-/// Checks access to the functions of the expressions stored in a table definition (column defaults and `TTL`,
-/// keys, table `TTL`, indices, projections, constraints, engine arguments) with `context`, by calling
-/// `checkAccessOnBuild` of each function. The table builds these expressions with the global context,
-/// which skips the check.
+/// Performs RBAC checks of the functions in a table definition with `context`, via `checkAccessOnBuild`.
+/// The table builds them with the global context, and `ON CLUSTER` hosts and `Replicated`
+/// replicas do not run as the user.
 void checkDefinitionFunctionsAccess(const ASTCreateQuery & create, const ContextPtr & context);
 
-/// Same for the definitions added or modified by `ALTER`. Mutation commands are not checked.
+/// Same for `ALTER`. Mutation commands are not checked.
 void checkDefinitionFunctionsAccess(const ASTAlterQuery & alter, const ContextPtr & context);
 
 }
