@@ -1,0 +1,130 @@
+<test>
+    <create_query>
+        CREATE TABLE IF NOT EXISTS t_filter_column_vector
+        (
+            x           UInt32,
+
+            -- 1 byte
+            u8          UInt8,
+            i8          Int8,
+            b           Bool,
+
+            -- 2 bytes
+            u16         UInt16,
+            i16         Int16,
+            date        Date,
+            bf16        BFloat16,
+
+            -- 4 bytes
+            u32         UInt32,
+            i32         Int32,
+            f32         Float32,
+            date32      Date32,
+            datetime    DateTime,
+            ipv4        IPv4,
+
+            -- 8 bytes
+            u64         UInt64,
+            i64         Int64,
+            f64         Float64
+        )
+        ENGINE = Memory();
+    </create_query>
+
+    <fill_query>
+        INSERT INTO t_filter_column_vector
+        SELECT
+            cityHash64(number) % 10000 AS x,
+
+            -- 1 byte
+            toUInt8(x) AS u8,
+            toInt8(x) AS i8,
+            toBool(x % 2) AS b,
+
+            -- 2 bytes
+            toUInt16(x) AS u16,
+            toInt16(x) AS i16,
+            toDate('2020-01-01') + (x % 3650) AS date,
+            toBFloat16(x) AS bf16,
+
+            -- 4 bytes
+            toUInt32(x) AS u32,
+            toInt32(x) AS i32,
+            toFloat32(x) AS f32,
+            toDate32('2020-01-01') + (x % 3650) AS date32,
+            toDateTime('2020-01-01 00:00:00') + (x % 86400) AS datetime,
+            toIPv4(x) AS ipv4,
+
+            -- 8 bytes
+            toUInt64(x) AS u64,
+            toInt64(x) AS i64,
+            toFloat64(x) AS f64
+        FROM numbers_mt(25000000);
+    </fill_query>
+
+    <settings>
+        <max_threads>1</max_threads>
+        <!-- <optimize_move_to_prewhere>0</optimize_move_to_prewhere> -->
+        <!-- <use_query_condition_cache>0</use_query_condition_cache> -->
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>column</name>
+            <values>
+                <!-- 1 byte -->
+                <!-- <value>u8</value> -->
+                <value>i8</value>
+                <!-- <value>b</value> -->
+
+                <!-- 2 bytes -->
+                <!-- <value>u16</value> -->
+                <value>i16</value>
+                <!-- <value>date</value> -->
+                <!-- <value>bf16</value> -->
+
+                <!-- 4 bytes -->
+                <!-- <value>u32</value> -->
+                <value>i32</value>
+                <!-- <value>f32</value> -->
+                <!-- <value>date32</value> -->
+                <!-- <value>datetime</value> -->
+                <!-- <value>ipv4</value> -->
+
+                <!-- 8 bytes -->
+                <!-- <value>u64</value> -->
+                <value>i64</value>
+                <!-- <value>f64</value> -->
+            </values>
+        </substitution>
+    </substitutions>
+
+    <!-- 0% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &gt; 9999 FORMAT Null</query>
+
+    <!-- 5% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 500 FORMAT Null</query>
+
+    <!-- 10% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 1000 FORMAT Null</query>
+
+    <!-- 30% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 3000 FORMAT Null</query>
+
+    <!-- 50% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 5000 FORMAT Null</query>
+
+    <!-- 70% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 7000 FORMAT Null</query>
+
+    <!-- 90% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 9000 FORMAT Null</query>
+
+    <!-- 95% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 9500 FORMAT Null</query>
+
+    <!-- 100% selectivity -->
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; 10000 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS t_filter_column_vector</drop_query>
+</test>
