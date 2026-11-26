@@ -1,6 +1,6 @@
 #pragma once
 
-#include <exception>
+#include <Backups/IBackupOrRestoreCoordination.h>
 #include <Core/Types.h>
 
 
@@ -14,42 +14,15 @@ struct ZooKeeperRetriesInfo;
 /// There are two implementation of this interface: RestoreCoordinationLocal and RestoreCoordinationOnCluster.
 /// RestoreCoordinationLocal is used while executing RESTORE without ON CLUSTER and performs coordination in memory.
 /// RestoreCoordinationOnCluster is used while executing RESTORE with ON CLUSTER and performs coordination via ZooKeeper.
-class IRestoreCoordination
+class IRestoreCoordination : public IBackupOrRestoreCoordination
 {
 public:
-    virtual ~IRestoreCoordination() = default;
+    ~IRestoreCoordination() override = default;
 
     virtual void startup() {}
 
-    /// Sets that the restore query was sent to other hosts.
-    /// Function waitOtherHostsFinish() will check that to find out if it should really wait or not.
-    virtual void setRestoreQueryIsSentToOtherHosts() = 0;
-    [[nodiscard]] virtual bool isRestoreQuerySentToOtherHosts() const = 0;
-
     /// Sets the current stage and waits for other hosts to come to this stage too.
     virtual Strings setStage(const String & new_stage, const String & message, bool sync) = 0;
-
-    /// Lets other hosts know that the current host has encountered an error.
-    virtual void setError(std::exception_ptr exception, bool throw_if_error) = 0;
-
-    /// Returns true if some host (the current host or one of the other hosts) has encountered an error.
-    [[nodiscard]] virtual bool isErrorSet() const = 0;
-
-    /// Waits until all the other hosts finish their work.
-    /// Stops waiting and throws an exception if another host encounters an error or if some host gets cancelled.
-    virtual void waitOtherHostsFinish(bool throw_if_error) const = 0;
-
-    /// Lets other hosts know that the current host has finished its work.
-    virtual void finish(bool throw_if_error) = 0;
-
-    /// Returns true if this host finished its work (i.e. finish() was called successfully).
-    [[nodiscard]] virtual bool finished() const = 0;
-
-    /// Returns true if all the hosts finished their work.
-    [[nodiscard]] virtual bool allHostsFinished() const = 0;
-
-    /// Removes temporary nodes in ZooKeeper.
-    virtual void cleanup(bool throw_if_error) = 0;
 
     /// Starts creating a shared database. Returns false if there is another host which is already creating this database.
     virtual bool acquireCreatingSharedDatabase(const String & database_name) = 0;

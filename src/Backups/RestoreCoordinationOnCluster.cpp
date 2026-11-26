@@ -43,7 +43,7 @@ RestoreCoordinationOnCluster::RestoreCoordinationOnCluster(
 {
     /// If the current host isn't the initiator then there are other hosts working on this backup (at least the initiator itself).
     if (current_host != kInitiator)
-        setRestoreQueryIsSentToOtherHosts();
+        setQueryIsSentToOtherHosts();
 }
 
 RestoreCoordinationOnCluster::~RestoreCoordinationOnCluster() = default;
@@ -80,12 +80,12 @@ void RestoreCoordinationOnCluster::createRootNodes()
         });
 }
 
-void RestoreCoordinationOnCluster::setRestoreQueryIsSentToOtherHosts()
+void RestoreCoordinationOnCluster::setQueryIsSentToOtherHosts()
 {
     stage_sync.setQueryIsSentToOtherHosts();
 }
 
-bool RestoreCoordinationOnCluster::isRestoreQuerySentToOtherHosts() const
+bool RestoreCoordinationOnCluster::isQuerySentToOtherHosts() const
 {
     return stage_sync.isQuerySentToOtherHosts();
 }
