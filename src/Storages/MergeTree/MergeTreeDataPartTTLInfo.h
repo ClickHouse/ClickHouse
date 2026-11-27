@@ -96,7 +96,8 @@ struct MergeTreeDataPartTTLInfos
     [[nodiscard]] bool empty() const
     {
         /// part_min_ttl in minimum of rows, rows_where and group_by TTLs
-        return !part_min_ttl && moves_ttl.empty() && recompression_ttl.empty() && columns_ttl.empty() && rows_where_ttl.empty() && group_by_ttl.empty();
+        return !part_min_ttl && moves_ttl.empty() && recompression_ttl.empty() && columns_ttl.empty() && rows_where_ttl.empty()
+            && group_by_ttl.empty() && !last_delete_ttl_merge_time && !last_recompression_ttl_merge_time;
     }
 };
 

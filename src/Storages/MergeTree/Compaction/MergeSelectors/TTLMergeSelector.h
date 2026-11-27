@@ -2,17 +2,17 @@
 
 #include <Storages/MergeTree/Compaction/MergeSelectors/IMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/DisjointPartsRangesSet.h>
+#include <Storages/MergeTree/Compaction/PartitionStatistics.h>
 #include <Storages/TTLDescription.h>
 
 namespace DB
 {
 
-using PartitionIdToTTLs = std::map<String, time_t>;
-
 /** Merge selector, which is used to remove values with expired ttl.
   * It selects parts to merge by greedy algorithm:
   *  1. Finds part with the most earliest expired ttl and includes it to result.
   *  2. Tries to find the longest range of parts with expired ttl, that includes part from step 1.
+  * A partition is skipped for `merge_timeout` seconds after the last TTL merge of the same kind in it.
   */
 class ITTLMergeSelector : public IMergeSelector
 {
@@ -20,7 +20,11 @@ class ITTLMergeSelector : public IMergeSelector
     friend class MergeRangesConstructor;
 
 public:
-    ITTLMergeSelector(const PartitionIdToTTLs * merge_due_times_, time_t current_time_, size_t max_parts_to_merge_at_once_ = 0);
+    ITTLMergeSelector(
+        const PartitionsStatistics & partitions_stats_,
+        Int64 merge_timeout_,
+        time_t current_time_,
+        size_t max_parts_to_merge_at_once_ = 0);
 
     [[nodiscard]] PartsRanges select(
         const PartsRanges & parts_ranges,
@@ -33,6 +37,9 @@ protected:
 
     /// Returns true if part can be used during ranges building process.
     [[nodiscard]] virtual bool canConsiderPart(const PartProperties & part) const = 0;
+
+    /// Time of the last TTL merge of the kind of the selector in the partition, zero if there is none.
+    [[nodiscard]] virtual time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const = 0;
 
 private:
     struct CenterPosition
@@ -60,8 +67,9 @@ private:
         size_t & usable_parts,
         DisjointPartsRangesSet & disjoint_set) const;
 
+    const PartitionsStatistics & partitions_stats;
+    const Int64 merge_timeout;
     const time_t current_time;
-    const PartitionIdToTTLs * merge_due_times;
     const size_t max_parts_to_merge_at_once;
 };
 
@@ -69,20 +77,23 @@ private:
 class TTLPartDropMergeSelector : public ITTLMergeSelector
 {
 public:
-    explicit TTLPartDropMergeSelector(time_t current_time_, size_t max_parts_to_drop_at_once_);
+    TTLPartDropMergeSelector(const PartitionsStatistics & partitions_stats_, time_t current_time_, size_t max_parts_to_drop_at_once_);
 
 private:
     [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
 
     /// Actually does not check anything. Allows to use any part.
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
+
+    /// Dropping the completely expired parts is never postponed.
+    [[nodiscard]] time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const override;
 };
 
 /// Select parts that have some expired row ttls.
 class TTLRowDeleteMergeSelector : public ITTLMergeSelector
 {
 public:
-    explicit TTLRowDeleteMergeSelector(const PartitionIdToTTLs & merge_due_times_, time_t current_time_);
+    TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
 
 private:
     [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
@@ -90,6 +101,8 @@ private:
     /// Checks that part has at least one unfinished row ttl. Because if all ttls
     /// are finished for part - it will be considered by TTLPartDropMergeSelector.
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
+
+    [[nodiscard]] time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const override;
 };
 
 /// Select parts that have some expired column ttls.
@@ -100,7 +113,7 @@ private:
 class TTLColumnDeleteMergeSelector : public ITTLMergeSelector
 {
 public:
-    explicit TTLColumnDeleteMergeSelector(const PartitionIdToTTLs & merge_due_times_, time_t current_time_);
+    TTLColumnDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
 
 private:
     /// Returns the earliest due time among the unfinished column TTLs of the part, so that a row TTL
@@ -108,13 +121,16 @@ private:
     [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
 
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
+
+    /// Shares the timeout with `TTLRowDeleteMergeSelector`: both assign `TTLDelete` merges.
+    [[nodiscard]] time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const override;
 };
 
 /// Select parts to merge using information about recompression TTL and compression codec of existing parts.
 class TTLRecompressMergeSelector : public ITTLMergeSelector
 {
 public:
-    explicit TTLRecompressMergeSelector(const PartitionIdToTTLs & merge_due_times_, time_t current_time_);
+    TTLRecompressMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
 
 private:
     /// Return part min recompression TTL.
@@ -123,6 +139,8 @@ private:
     /// Checks that part's codec is not already equal to required codec
     /// according to recompression TTL. It doesn't make sense to assign such merge.
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
+
+    [[nodiscard]] time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const override;
 };
 
 }

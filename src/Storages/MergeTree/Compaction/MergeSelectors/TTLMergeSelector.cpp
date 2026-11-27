@@ -1,5 +1,7 @@
 #include <Storages/MergeTree/Compaction/MergeSelectors/TTLMergeSelector.h>
 
+#include <base/arithmeticOverflow.h>
+
 namespace DB
 {
 
@@ -86,11 +88,16 @@ private:
 
 bool ITTLMergeSelector::needToPostponePartition(const std::string & partition_id) const
 {
-    if (merge_due_times)
-        if (auto it = merge_due_times->find(partition_id); it != merge_due_times->end())
-            return it->second > current_time;
+    const time_t last_merge_time = getLastTTLMergeTime(partitions_stats.at(partition_id));
+    if (!last_merge_time)
+        return false;
 
-    return false;
+    /// The timeout is a setting, so the sum may overflow; it does only for a timeout that never ends.
+    Int64 due_time = 0;
+    if (common::addOverflow(static_cast<Int64>(last_merge_time), merge_timeout, due_time))
+        return true;
+
+    return due_time > current_time;
 }
 
 std::vector<ITTLMergeSelector::CenterPosition> ITTLMergeSelector::findCenters(const PartsRanges & parts_ranges) const
@@ -190,11 +197,13 @@ PartsIterator ITTLMergeSelector::findRightRangeBorder(
 }
 
 ITTLMergeSelector::ITTLMergeSelector(
-    const PartitionIdToTTLs * merge_due_times_,
+    const PartitionsStatistics & partitions_stats_,
+    Int64 merge_timeout_,
     time_t current_time_,
     size_t max_parts_to_merge_at_once_)
-    : current_time(current_time_)
-    , merge_due_times(merge_due_times_)
+    : partitions_stats(partitions_stats_)
+    , merge_timeout(merge_timeout_)
+    , current_time(current_time_)
     , max_parts_to_merge_at_once(max_parts_to_merge_at_once_)
 {
 }
@@ -218,8 +227,9 @@ PartsRanges ITTLMergeSelector::select(
     return result;
 }
 
-TTLPartDropMergeSelector::TTLPartDropMergeSelector(time_t current_time_, size_t max_parts_to_drop_at_once_)
-    : ITTLMergeSelector(/*merge_due_times_=*/nullptr, current_time_, max_parts_to_drop_at_once_)
+TTLPartDropMergeSelector::TTLPartDropMergeSelector(
+    const PartitionsStatistics & partitions_stats_, time_t current_time_, size_t max_parts_to_drop_at_once_)
+    : ITTLMergeSelector(partitions_stats_, /*merge_timeout_=*/0, current_time_, max_parts_to_drop_at_once_)
 {
 }
 
@@ -236,8 +246,13 @@ bool TTLPartDropMergeSelector::canConsiderPart(const PartProperties & part) cons
     return part.general_ttl_info->has_any_non_finished_ttls;
 }
 
-TTLRowDeleteMergeSelector::TTLRowDeleteMergeSelector(const PartitionIdToTTLs & merge_due_times_, time_t current_time_)
-    : ITTLMergeSelector(&merge_due_times_, current_time_)
+time_t TTLPartDropMergeSelector::getLastTTLMergeTime(const PartitionStatistics &) const
+{
+    return 0;
+}
+
+TTLRowDeleteMergeSelector::TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
+    : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
 {
 }
 
@@ -257,8 +272,13 @@ bool TTLRowDeleteMergeSelector::canConsiderPart(const PartProperties & part) con
     return part.general_ttl_info->has_any_non_finished_row_ttls;
 }
 
-TTLColumnDeleteMergeSelector::TTLColumnDeleteMergeSelector(const PartitionIdToTTLs & merge_due_times_, time_t current_time_)
-    : ITTLMergeSelector(&merge_due_times_, current_time_)
+time_t TTLRowDeleteMergeSelector::getLastTTLMergeTime(const PartitionStatistics & partition_stats) const
+{
+    return partition_stats.last_delete_ttl_merge_time;
+}
+
+TTLColumnDeleteMergeSelector::TTLColumnDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
+    : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
 {
 }
 
@@ -278,8 +298,13 @@ bool TTLColumnDeleteMergeSelector::canConsiderPart(const PartProperties & part) 
     return part.general_ttl_info->has_any_non_finished_column_ttls;
 }
 
-TTLRecompressMergeSelector::TTLRecompressMergeSelector(const PartitionIdToTTLs & merge_due_times_, time_t current_time_)
-    : ITTLMergeSelector(&merge_due_times_, current_time_)
+time_t TTLColumnDeleteMergeSelector::getLastTTLMergeTime(const PartitionStatistics & partition_stats) const
+{
+    return partition_stats.last_delete_ttl_merge_time;
+}
+
+TTLRecompressMergeSelector::TTLRecompressMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
+    : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
 {
 }
 
@@ -298,6 +323,11 @@ bool TTLRecompressMergeSelector::canConsiderPart(const PartProperties & part) co
 
     /// Allow part recompression only if it will change codec. Otherwise there will be no difference in bytes size.
     return part.recompression_ttl_info->will_change_codec;
+}
+
+time_t TTLRecompressMergeSelector::getLastTTLMergeTime(const PartitionStatistics & partition_stats) const
+{
+    return partition_stats.last_recompression_ttl_merge_time;
 }
 
 }

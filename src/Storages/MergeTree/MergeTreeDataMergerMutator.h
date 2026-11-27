@@ -10,10 +10,13 @@
 #include <Storages/MergeTree/MutateTask.h>
 
 #include <expected>
+#include <map>
 #include <optional>
 
 namespace DB
 {
+
+using PartitionIdToTTLs = std::map<String, time_t>;
 
 struct SelectMergeFailure
 {
@@ -34,10 +37,14 @@ class MergeTreeDataMergerMutator
 {
     void updateTTLMergeTimes(const MergeSelectorChoices & choices, const MergeTreeSettingsPtr & settings, time_t current_time);
 
+    /// Add the times of the TTL merges kept in memory to the ones stored in the parts, which are dropped
+    /// without `persist_ttl_merge_times`. The TTL merge selectors postpone the partitions by them.
+    void addTTLMergeTimes(PartitionsStatistics & partitions_stats, const MergeTreeSettings & settings) const;
+
 public:
-    /// Undo the due time that `updateTTLMergeTimes` advanced for a TTL merge that was selected but
+    /// Undo the TTL merge time that `updateTTLMergeTimes` advanced for a TTL merge that was selected but
     /// discarded before it could run (`StorageMergeTree::merge` does that when no executor slot is
-    /// free). Only restores the due time if it is still exactly the value that selection installed,
+    /// free). Only restores the time if it is still exactly the value that selection installed,
     /// so an advance made by a later selection is never overwritten.
     void rollbackTTLMergeTime(const String & partition_id, MergeType merge_type);
 
@@ -132,13 +139,13 @@ private:
 
     LoggerPtr log;
 
-    /// Next TTL delete merge due time for each partition; lost on restart, see `persist_ttl_merge_times`.
-    PartitionIdToTTLs next_delete_ttl_merge_times_by_partition;
+    /// Time of the last TTL delete merge selected in each partition; lost on restart, see `persist_ttl_merge_times`.
+    PartitionIdToTTLs delete_ttl_merge_times_by_partition;
 
-    /// Stores the next TTL recompress merge due time for each partition (used only by TTLRecompressionMergeSelector)
-    PartitionIdToTTLs next_recompress_ttl_merge_times_by_partition;
+    /// Time of the last TTL recompress merge selected in each partition; lost on restart, see `persist_ttl_merge_times`.
+    PartitionIdToTTLs recompress_ttl_merge_times_by_partition;
 
-    /// The due time advance of the last TTL merge selection of a partition, kept so that a
+    /// The time advance of the last TTL merge selection of a partition, kept so that a
     /// discarded selection can be undone. See `rollbackTTLMergeTime`.
     struct TTLMergeTimeAdvance
     {
@@ -178,8 +185,6 @@ MergeSelectorChoices chooseMergesFrom(
     const PartitionsStatistics & partitions_stats,
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeSettingsPtr & data_settings,
-    const PartitionIdToTTLs & next_delete_times,
-    const PartitionIdToTTLs & next_recompress_times,
     bool can_use_ttl_merges,
     time_t current_time,
     const LoggerPtr & log);
