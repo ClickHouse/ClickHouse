@@ -3,6 +3,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
+#include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/StorageObjectStorageStableTaskDistributor.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Processors/Formats/IInputFormat.h>
@@ -618,7 +619,7 @@ TEST(ClusterFunctionReadTaskResponse, PreservesReadSourceIndex)
 
     ReadBufferFromString in(serialized);
     ClusterFunctionReadTaskResponse deserialized;
-    deserialized.deserialize(in);
+    deserialized.deserialize(in, Context::getGlobalContextInstance());
 
     auto object_info = deserialized.getObjectInfo();
     ASSERT_TRUE(object_info->relative_path_with_metadata.read_source_index.has_value());
@@ -639,7 +640,7 @@ TEST(ClusterFunctionReadTaskResponse, ArchiveEntryIndexNeedsProtocolVersion)
 
         ReadBufferFromString in(serialized);
         ClusterFunctionReadTaskResponse deserialized;
-        deserialized.deserialize(in);
+        deserialized.deserialize(in, Context::getGlobalContextInstance());
 
         auto object_info = deserialized.getObjectInfo();
         ASSERT_EQ(object_info->archive_entry_index, std::optional<size_t>(7));
@@ -670,7 +671,7 @@ TEST(ClusterFunctionReadTaskResponse, ArchiveEntryIndexNeedsProtocolVersion)
 
         ReadBufferFromString in(serialized);
         ClusterFunctionReadTaskResponse deserialized;
-        deserialized.deserialize(in);
+        deserialized.deserialize(in, Context::getGlobalContextInstance());
         ASSERT_EQ(deserialized.getObjectInfo()->getPath(), "archive.zip::a");
         ASSERT_FALSE(deserialized.getObjectInfo()->archive_entry_index.has_value());
     }
