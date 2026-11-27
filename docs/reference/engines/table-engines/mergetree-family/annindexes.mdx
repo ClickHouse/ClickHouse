@@ -905,6 +905,7 @@ The clustering function returns either the `k` centroids as `Array(Array(Float32
 In a tree, level 0 holds the `k` leaves, which are the clusters of the table, and every centroid below the top level has its `parent` at the next level.
 Cluster ids are non-zero, and `parent` is 0 at the top level. ClickHouse replaces the ids of the leaves by its own: each leaf gets a range of cluster ids below 2<sup>63</sup> (so that they also fit signed 64-bit integers), and clusters split from it later take their ids from this range, so that they are stored next to it.
 `hierarchicalKMeans` returns the first form.
+With 8192 or more clusters, training also derives a coarse level from the clusters returned as plain centroids: about the square root of their number of coarse centroids, stored as level 1 together with the clusters. A tree returned by the clustering function is kept as it is.
 If the result does not satisfy these rules, training fails and no centroids are stored.
 
 #### Training {#ivf-training}

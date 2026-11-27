@@ -49,6 +49,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
+#include <cmath>
 #include <set>
 
 #include <fmt/ranges.h>
@@ -89,6 +90,9 @@ constexpr auto ARG_CLUSTER_ID_COLUMN = "cluster_id_column";
 
 /// The name of the cluster id column, which the engine adds to the table, unless cluster_id_column is given.
 constexpr auto DEFAULT_CLUSTER_ID_COLUMN = "cid";
+
+/// A coarse level (level 1) is derived from the leaves at training when there are at least this many leaves.
+constexpr UInt64 IVF_COARSE_LEVEL_MIN_LEAVES = 8192;
 
 const std::set<String> ivf_distance_functions = {"L2Distance", "cosineDistance"};
 
@@ -785,11 +789,27 @@ void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetada
     const UInt64 num_clusters = arguments.clustering_parameters[0].safeGet<UInt64>();
     const UInt64 max_cluster_id = static_cast<UInt64>(std::numeric_limits<Int64>::max());
     const UInt64 leaf_range = max_cluster_id / num_clusters;
+
+    /// With many leaves, a coarse level is derived from them, so that a vector is compared with the coarse centroids and then only
+    /// with the leaves under the nearest ones. It is written as level 1 together with the leaves, in the same generation. The
+    /// leaves keep parent 0: they are attached to their nearest coarse centroid when the centroids are loaded, so that cluster
+    /// splits add leaves without updating other rows. A tree returned by the clustering function is kept as it is.
+    String all_nodes = "nodes";
+    if (!result_form.is_tree && num_clusters >= IVF_COARSE_LEVEL_MIN_LEAVES)
+    {
+        const bool cosine = arguments.distance_function == "cosineDistance";
+        const UInt64 num_coarse_clusters = static_cast<UInt64>(std::llround(std::sqrt(static_cast<double>(num_clusters))));
+        all_nodes = fmt::format(
+            "arrayConcat(nodes, arrayMap((c, i) -> (c, toUInt8(1), toUInt32(i), toUInt32(0), toFloat32(0)), "
+            "arrayReduce('hierarchicalKMeans({0}, 16, 20, {1}, 42, {2})', arrayMap(n -> {3}, nodes)) AS coarse, arrayEnumerate(coarse)))",
+            num_coarse_clusters, num_clusters, cosine ? 1 : 0, cosine ? "L2Normalize(n.1)" : "n.1");
+    }
+
     const String select_query = fmt::format(
         "SELECT node.2, if(node.2 = 0, 1 + (leaf - 1) * {9}, node.3), "
-        "if(node.2 = 0, if(leaf = {8}, {10}, 1 + leaf * {9}), 0), node.4, {1}, true, node.5, 0, length(nodes) "
-        "FROM (SELECT nodes, node, row_number() OVER (PARTITION BY node.2 ORDER BY node.4, node.3) AS leaf "
-        "FROM (SELECT {2} AS nodes, arrayMap(n -> (toUInt16(n.2), n.3), nodes) AS keys, arrayMax(n -> n.2, nodes) AS top "
+        "if(node.2 = 0, if(leaf = {8}, {10}, 1 + leaf * {9}), 0), node.4, {1}, true, node.5, 0, length(all_nodes) "
+        "FROM (SELECT all_nodes, node, row_number() OVER (PARTITION BY node.2 ORDER BY node.4, node.3) AS leaf "
+        "FROM (SELECT {11} AS all_nodes FROM (SELECT {2} AS nodes, arrayMap(n -> (toUInt16(n.2), n.3), nodes) AS keys, arrayMax(n -> n.2, nodes) AS top "
         "FROM (SELECT {3}({4})({5}) AS result FROM {6}) "
         "WHERE throwIf(NOT arrayAll(n -> length(n.1) = {7}, nodes), "
         "'The clustering function must return centroids with {7} dimensions') "
@@ -800,11 +820,11 @@ void scheduleIvfTraining(const StorageID & table_id, const StorageInMemoryMetada
         "+ throwIf(NOT arrayAll(n -> n.2 < top OR n.4 = 0, nodes) "
         "OR length(arrayDistinct(arrayConcat(keys, arrayMap(n -> (toUInt16(n.2 + 1), n.4), arrayFilter(n -> n.2 < top, nodes))))) != length(arrayDistinct(keys)), "
         "'The clustering function must return a parent one level up for each centroid below the top level, and parent 0 at the top level') = 0) "
-        "ARRAY JOIN nodes AS node)",
+        ") ARRAY JOIN all_nodes AS node)",
         centroids_table_id.getFullTableName(), centroid, nodes,
         backQuoteIfNeed(arguments.clustering_function), fmt::join(clustering_parameters, ", "),
         backQuoteIfNeed(arguments.vector_column), samples_storage->getStorageID().getFullTableName(),
-        arguments.dimensions, num_clusters, leaf_range, max_cluster_id);
+        arguments.dimensions, num_clusters, leaf_range, max_cluster_id, all_nodes);
     const String insert_query = fmt::format(
         "INSERT INTO {} (level, cid, cid_end, parent, vec, active, radius, generation, generation_size) VALUES",
         centroids_table_id.getFullTableName());
