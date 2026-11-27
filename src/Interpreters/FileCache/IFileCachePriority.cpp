@@ -1,10 +1,18 @@
 #include <Interpreters/FileCache/IFileCachePriority.h>
+#include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
 #include <Interpreters/FileCache/EvictionCandidates.h>
 #include <Interpreters/FileCache/Metadata.h>
 #include <Interpreters/FileCache/FileSegmentInfo.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
+#include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
+
+namespace ProfileEvents
+{
+    extern const Event FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds;
+}
 
 namespace DB
 {
@@ -18,6 +26,63 @@ namespace ErrorCodes
 IFileCachePriority::IFileCachePriority(QueueType queue_type_, size_t max_size_, size_t max_elements_)
     : queue_type(queue_type_), max_size(max_size_), max_elements(max_elements_)
 {
+}
+
+void IFileCachePriority::registerMaintenanceJobs(FileCacheMaintenanceTask & task, const InvalidatedEntriesRemovalSettings & settings)
+{
+    if (maintenance_jobs_registered)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Maintenance jobs of a filesystem cache priority are registered twice");
+    maintenance_jobs_registered = true;
+
+    invalidated_entries_removal_settings = settings;
+    /// So that the first removal waits for a whole interval.
+    last_invalidated_entries_removal_time = FileCacheMaintenanceTask::Clock::now();
+    task.addJob("remove invalidated entries", [this](MaintenanceTimePoint now) { return removeInvalidatedEntriesIfDue(now); });
+    setMaintenanceTask(task, settings.threshold);
+}
+
+void IFileCachePriority::setMaintenanceTask(FileCacheMaintenanceTask & task, size_t threshold)
+{
+    invalidated_entries_removal_threshold.store(threshold, std::memory_order_relaxed);
+    maintenance_task = &task;
+}
+
+void IFileCachePriority::passMaintenanceTaskTo(IFileCachePriority & inner_priority) const
+{
+    if (maintenance_task)
+        inner_priority.setMaintenanceTask(*maintenance_task, invalidated_entries_removal_threshold.load(std::memory_order_relaxed));
+}
+
+void IFileCachePriority::wakeMaintenanceTaskIfInvalidatedEntriesReached(size_t invalidated_entries_count) const
+{
+    const size_t threshold = invalidated_entries_removal_threshold.load(std::memory_order_relaxed);
+    if (maintenance_task && threshold && invalidated_entries_count == threshold)
+        maintenance_task->wake();
+}
+
+IFileCachePriority::MaintenanceTimePoint IFileCachePriority::removeInvalidatedEntriesIfDue(MaintenanceTimePoint now)
+{
+    /// Each queue wakes the task at its own threshold, while this compares the count of all queues of the priority.
+    const auto & settings = invalidated_entries_removal_settings;
+    if (getInvalidatedEntriesCountApprox() < settings.threshold && now - last_invalidated_entries_removal_time < settings.interval)
+        return last_invalidated_entries_removal_time + settings.interval;
+
+    last_invalidated_entries_removal_time = now;
+    Stopwatch watch;
+    size_t removed_entries = 0;
+    try
+    {
+        removed_entries = removeInvalidatedEntries(settings.max_batch);
+    }
+    catch (...)
+    {
+        /// Not retried earlier than the next interval.
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
+    ProfileEvents::increment(ProfileEvents::FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds, watch.elapsedMilliseconds());
+
+    /// A full batch likely means that there is more to remove.
+    return removed_entries == settings.max_batch ? now : now + settings.interval;
 }
 
 IFileCachePriority::Entry::Entry(
