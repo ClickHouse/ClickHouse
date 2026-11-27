@@ -727,8 +727,9 @@ void createIvfInnerObjects(const StorageID & table_id, const String & table_engi
 
     /// Writes of the centroids reload the dictionary explicitly. In addition, every minute or two the dictionary checks a
     /// cheap summary of the table and reloads only if it changed: this catches up after a failed reload and on other replicas.
+    /// An invalidate query must return a single value, hence one tuple.
     const String invalidate_query = fmt::format(
-        "SELECT max(generation), count(), countIf(active) FROM {}", centroids_table_id.getFullTableName());
+        "SELECT tuple(max(generation), count(), countIf(active)) FROM {}", centroids_table_id.getFullTableName());
     executeInternalQuery(fmt::format(
         "CREATE DICTIONARY {} "
         "(level UInt8, cid UInt64, cid_end UInt64, parent UInt64, vec Array(Float32), active Bool, generation UInt32, "
