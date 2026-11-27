@@ -49,6 +49,21 @@ void WithRetries::renewZooKeeper(FaultyKeeper my_faulty_zookeeper) const
     }
 }
 
+void WithRetries::retryLoop(const String & name, Kind kind, const std::function<void(const FaultyKeeper &)> & f) const
+{
+    auto holder = createRetriesControlHolder(name, kind);
+    holder.retries_ctl.retryLoop([&]
+    {
+        renewZooKeeper(holder.faulty_zookeeper);
+        f(holder.faulty_zookeeper);
+    });
+}
+
+void WithRetries::retryLoop(const String & name, const std::function<void(const FaultyKeeper &)> & f) const
+{
+    retryLoop(name, kNormal, f);
+}
+
 const BackupKeeperSettings & WithRetries::getKeeperSettings() const
 {
     return settings;

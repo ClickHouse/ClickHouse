@@ -73,12 +73,9 @@ void RestoreCoordinationOnCluster::startup()
 
 void RestoreCoordinationOnCluster::createRootNodes()
 {
-    auto holder = with_retries.createRetriesControlHolder("createRootNodes", WithRetries::kInitialization);
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("createRootNodes", WithRetries::kInitialization,
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
-
             zk->createAncestors(zookeeper_path);
             zk->createIfNotExists(zookeeper_path, "");
             zk->createIfNotExists(zookeeper_path + "/repl_databases_tables_acquired", "");
@@ -162,12 +159,9 @@ ZooKeeperRetriesInfo RestoreCoordinationOnCluster::getOnClusterInitializationKee
 bool RestoreCoordinationOnCluster::acquireCreatingSharedDatabase(const String & database_name)
 {
     bool result = false;
-    auto holder = with_retries.createRetriesControlHolder("acquireCreatingSharedDatabase");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("acquireCreatingSharedDatabase",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
-
             String path = fs::path(zookeeper_path) / "shared_databases_acquired" / escapeForFileName(database_name);
             result = claimNode(zk, path, toString(current_host_index));
         });
@@ -177,12 +171,9 @@ bool RestoreCoordinationOnCluster::acquireCreatingSharedDatabase(const String & 
 bool RestoreCoordinationOnCluster::acquireCreatingTableInReplicatedDatabase(const String & database_zk_path, const String & table_name)
 {
     bool result = false;
-    auto holder = with_retries.createRetriesControlHolder("acquireCreatingTableInReplicatedDatabase");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("acquireCreatingTableInReplicatedDatabase",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
-
             String path = zookeeper_path + "/repl_databases_tables_acquired/" + escapeForFileName(database_zk_path);
             zk->createIfNotExists(path, "");
 
@@ -195,12 +186,9 @@ bool RestoreCoordinationOnCluster::acquireCreatingTableInReplicatedDatabase(cons
 bool RestoreCoordinationOnCluster::acquireInsertingDataIntoReplicatedTable(const String & table_zk_path)
 {
     bool result = false;
-    auto holder = with_retries.createRetriesControlHolder("acquireInsertingDataIntoReplicatedTable");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("acquireInsertingDataIntoReplicatedTable",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
-
             String path = zookeeper_path + "/repl_tables_data_acquired/" + escapeForFileName(table_zk_path);
             result = claimNode(zk, path, toString(current_host_index));
         });
@@ -211,12 +199,9 @@ bool RestoreCoordinationOnCluster::acquireReplicatedAccessStorage(const String &
 {
     auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::acquireReplicatedAccessStorage");
     bool result = false;
-    auto holder = with_retries.createRetriesControlHolder("acquireReplicatedAccessStorage");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("acquireReplicatedAccessStorage",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
-
             String path = zookeeper_path + "/repl_access_storages_acquired/" + escapeForFileName(access_storage_zk_path);
             result = claimNode(zk, path, toString(current_host_index));
         });
@@ -227,12 +212,9 @@ bool RestoreCoordinationOnCluster::acquireReplicatedSQLObjects(const String & lo
 {
     auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::acquireReplicatedSQLObjects");
     bool result = false;
-    auto holder = with_retries.createRetriesControlHolder("acquireReplicatedSQLObjects");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("acquireReplicatedSQLObjects",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
-
             String path = zookeeper_path + "/repl_sql_objects_acquired/" + escapeForFileName(loader_zk_path);
             zk->createIfNotExists(path, "");
 
@@ -253,12 +235,9 @@ bool RestoreCoordinationOnCluster::acquireReplicatedWorkloadEntities(const Strin
 {
     auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::acquireReplicatedWorkloadEntities");
     bool result = false;
-    auto holder = with_retries.createRetriesControlHolder("acquireReplicatedWorkloadEntities");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("acquireReplicatedWorkloadEntities",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
-
             /// Acquire ownership once per workload storage (keyed by replication id), not per entity type.
             /// The winning replica must restore BOTH system.workloads and system.resources together, so that a
             /// workload referencing a resource (SETTINGS ... FOR <resource>) can be created after that resource
@@ -274,12 +253,9 @@ bool RestoreCoordinationOnCluster::acquireReplicatedNamedCollections(const Strin
 {
     auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::acquireReplicatedNamedCollections");
     bool result = false;
-    auto holder = with_retries.createRetriesControlHolder("acquireReplicatedNamedCollections");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("acquireReplicatedNamedCollections",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
-
             String path = zookeeper_path + "/repl_named_collections_acquired/" + escapeForFileName(replication_id);
             result = claimNode(zk, path, toString(current_host_index));
         });
@@ -289,11 +265,9 @@ bool RestoreCoordinationOnCluster::acquireReplicatedNamedCollections(const Strin
 void RestoreCoordinationOnCluster::addReplicatedNamedCollectionsDir(const String & replication_id, const String & dir_path)
 {
     auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::addReplicatedNamedCollectionsDir");
-    auto holder = with_retries.createRetriesControlHolder("addReplicatedNamedCollectionsDir");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("addReplicatedNamedCollectionsDir",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
             String path = zookeeper_path + "/repl_named_collections/" + escapeForFileName(replication_id);
             zk->createIfNotExists(path, "");
             path += "/" + current_host;
@@ -305,12 +279,10 @@ Strings RestoreCoordinationOnCluster::getReplicatedNamedCollectionsDirs(const St
 {
     auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::getReplicatedNamedCollectionsDirs");
     Strings dirs;
-    auto holder = with_retries.createRetriesControlHolder("getReplicatedNamedCollectionsDirs");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("getReplicatedNamedCollectionsDirs",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
             dirs.clear();
-            with_retries.renewZooKeeper(zk);
             String path = zookeeper_path + "/repl_named_collections/" + escapeForFileName(replication_id);
             if (!zk->exists(path))
                 return; /// No host sharing this storage found named collections in the backup.
@@ -332,12 +304,9 @@ bool RestoreCoordinationOnCluster::doesInitiatorCheckNamedCollectionsRestoreRigh
 bool RestoreCoordinationOnCluster::acquireInsertingDataForKeeperMap(const String & root_zk_path, const String & table_unique_id)
 {
     bool lock_acquired = false;
-    auto holder = with_retries.createRetriesControlHolder("acquireInsertingDataForKeeperMap");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("acquireInsertingDataForKeeperMap",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
-
             /// we need to remove leading '/' from root_zk_path
             auto normalized_root_zk_path = root_zk_path.substr(1);
             std::string restore_lock_path = fs::path(zookeeper_path) / "keeper_map_tables" / escapeForFileName(normalized_root_zk_path);
@@ -354,11 +323,9 @@ void RestoreCoordinationOnCluster::addRocksDBTable(const String & rocksdb_dir, c
     /// co-located on the same host. Each registration creates a child node named by its election_id; the
     /// owner is the child with the greatest election_id (see getRocksDBDataOwnerElectionId).
     auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::addRocksDBTable");
-    auto holder = with_retries.createRetriesControlHolder("addRocksDBTable");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("addRocksDBTable",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
             auto dir_key = escapeForFileName(current_host + "\n" + rocksdb_dir);
             std::string dir_path = fs::path(zookeeper_path) / "rocksdb_tables" / dir_key;
             zk->createIfNotExists(dir_path, "");
@@ -373,11 +340,9 @@ String RestoreCoordinationOnCluster::getRocksDBDataOwnerElectionId(const String 
 {
     String max_election_id;
     auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::getRocksDBDataOwnerElectionId");
-    auto holder = with_retries.createRetriesControlHolder("getRocksDBDataOwnerElectionId");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("getRocksDBDataOwnerElectionId",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
             auto dir_key = escapeForFileName(current_host + "\n" + rocksdb_dir);
             std::string dir_path = fs::path(zookeeper_path) / "rocksdb_tables" / dir_key;
             auto children = zk->getChildren(dir_path);
@@ -399,12 +364,9 @@ void RestoreCoordinationOnCluster::generateUUIDForTable(ASTCreateQuery & create_
     CreateQueryUUIDs new_uuids{create_query, /* generate_random= */ true, /* for_restore= */ true};
     String new_uuids_str = new_uuids.toString();
 
-    auto holder = with_retries.createRetriesControlHolder("generateUUIDForTable");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
+    with_retries.retryLoop("generateUUIDForTable",
+        [&](const WithRetries::FaultyKeeper & zk)
         {
-            with_retries.renewZooKeeper(zk);
-
             String path = zookeeper_path + "/table_uuids/" + escapeForFileName(query_str);
             Coordination::Error res = zk->tryCreate(path, new_uuids_str, zkutil::CreateMode::Persistent);
 
