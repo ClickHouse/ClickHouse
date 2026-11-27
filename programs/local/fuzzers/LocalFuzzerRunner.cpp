@@ -374,6 +374,14 @@ void initialize(const int * argc, char *** argv, const String & setup_queries)
             }
         }
 
+    /// Without `--path` or `--tmp`, `clickhouse local` works in the persistent application-data directory of the
+    /// user's home, where the fixture and every object a previous run created are still there (`Table already
+    /// exists`), and where a run of this process would leave fuzz-created state for the next one. A unique
+    /// temporary directory per process keeps the runs independent.
+    static String tmp_option{"--tmp"};
+    if (std::ranges::none_of(clickhouse_args, [](const char * arg) { return std::string_view(arg).starts_with("--path") || std::string_view(arg) == "--tmp"; }))
+        clickhouse_args.push_back(tmp_option.data());
+
     {
         // Start clickhouse local
         std::unique_lock lock(mutex);

@@ -344,7 +344,9 @@ and read limits from `tests/fuzz/json_ast_sql_execution_fuzzer.options`, otherwi
 `mysql`, `remote` or `url`, or read from `numbers()` without a limit, wait for the timeouts.
 
 It consumes the same seed corpus as the parser fuzzer (`tests/fuzz/build.sh` copies it under the
-execution fuzzer's name). `JSON_AST_FUZZER_DUMP` and `JSON_AST_FUZZER_STATS` work as above;
+execution fuzzer's name). Unless `--path` or `--tmp` is given after `-ignore_remaining_args=1`, the harness
+starts `clickhouse local` with `--tmp`, so every process gets its own temporary directory instead of the
+persistent application-data directory in the user's home, where the fixture of a previous run would still exist. `JSON_AST_FUZZER_DUMP` and `JSON_AST_FUZZER_STATS` work as above;
 `JSON_AST_FUZZER_SCHEMA=<path>` replaces the built-in fixture with the statements from a file, e.g.
 to fuzz against a different schema. Reproduce a crash with the same `JSON_AST_FUZZER_DUMP=1 $EXEC_FUZZER crash-<sha1>`
 recipe; the `generated SQL` section can then be run with `clickhouse local --queries-file` after the
