@@ -169,6 +169,9 @@ _DATA_FILE_ERRORS = (
 )
 
 
+_HADOOP_SNAPPY_BLOCK = 256 * 1024
+
+
 def _compress_bytes(data: bytes, compression: str) -> bytes:
     """Apply the whole-file compression wrapper the engine declares, or picks from the extension."""
     if compression == "none":
@@ -184,7 +187,13 @@ def _compress_bytes(data: bytes, compression: str) -> bytes:
     if compression == "bz2":
         return bz2.compress(data)
     if compression == "snappy":
-        return snappy.HadoopStreamCompressor().add_chunk(data)
+        # One block per 256 KiB, as Hadoop's default buffer: ClickHouse rejects a compressed block over 1 MiB.
+        # No block for empty data, as Hadoop: python-snappy gives a zero-length block a subblock ClickHouse does not expect.
+        compressor = snappy.HadoopStreamCompressor()
+        return b"".join(
+            compressor.add_chunk(data[i : i + _HADOOP_SNAPPY_BLOCK])
+            for i in range(0, len(data), _HADOOP_SNAPPY_BLOCK)
+        )
     raise ValueError(f"Unsupported file compression {compression}")
 
 
