@@ -7,6 +7,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+# The hidden centroids dictionary of a table is named after its UUID.
+function dictionary_of() { echo "${CLICKHOUSE_DATABASE}._ivf_centroids_dict_$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '$1'")"; }
+
 POINT="arrayMap(j -> toFloat32((cityHash64(number % 8, j) % 2001) / 100 - 10 + ((cityHash64(number, j) % 1001) / 1000 - 0.5)), range(4))"
 
 $CLICKHOUSE_CLIENT -q "
@@ -17,7 +20,7 @@ ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 4, samples = 'samples', cluste
 " --allow_experimental_vector_search_merge_tree 1
 
 for _ in {1..600}; do
-    $CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(0), 0, 0, 0], 'tab')" > /dev/null 2>&1 && break
+    $CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(0), 0, 0, 0], '$(dictionary_of tab)')" > /dev/null 2>&1 && break
     sleep 0.2
 done
 $CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec) SELECT number, $POINT FROM numbers(8000)"

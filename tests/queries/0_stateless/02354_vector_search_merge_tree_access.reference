@@ -1,8 +1,9 @@
-SELECT and INSERT on the table are enough
+SELECT and INSERT on the table are not enough
+ACCESS_DENIED
+ACCESS_DENIED
+With dictGet on the centroids dictionary and SELECT on the centroids table
 3
 cid in 2-element set
-Without grants on the table
-ACCESS_DENIED
 CREATE TABLE requires SELECT on the samples table
 ACCESS_DENIED
 0

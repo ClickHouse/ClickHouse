@@ -81,16 +81,6 @@ StorageID getIvfCentroidsDictionaryID(const StorageID & table_id);
 /// startup); tables which no longer exist are removed by the task itself.
 void registerIvfTable(const UUID & table_uuid);
 
-/// If the name refers to a table with an IVF organization or to the centroids dictionary of such a table, returns the qualified
-/// name of the dictionary and the table. The dictionary is found through the table UUID in its name, so it does not depend on the
-/// table name. Access to the hidden objects is granted through access to the table.
-struct IvfCentroidsDictionary
-{
-    String dictionary_name;
-    StorageID table_id;
-};
-std::optional<IvfCentroidsDictionary> tryGetIvfCentroidsDictionary(const String & name, const ContextPtr & context);
-
 /// In a new table, replaces references to the table itself in assignCentroid(..., 'table') (e.g. in the DEFAULT expression of the
 /// cluster id column) by the name of its centroids dictionary, which stays valid after RENAME and EXCHANGE. Returns whether
 /// anything was replaced.

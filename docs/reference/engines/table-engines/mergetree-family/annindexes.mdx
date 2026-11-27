@@ -922,9 +922,9 @@ The sample table is read when training starts, so do not drop or rename it until
 
 #### Inserting data {#ivf-inserting}
 
-Each row needs a cluster id.
-`assignCentroid(vec, 'table')` returns the id of the nearest centroid of an IVF table; it rejects the insert if the centroids are missing or incomplete.
-When a column expression of an IVF table refers to the table itself this way, the table name is replaced by the name of its internal centroids dictionary at creation, so that the expression stays valid after `RENAME TABLE` and `EXCHANGE TABLES`.
+Each row needs a cluster id. The `MATERIALIZED` expression of the `cid` column assigns the nearest cluster with `assignCentroid` and
+the centroids dictionary of the table (see [Internal objects](#ivf-internal-objects)); it rejects the insert while training has not
+completed. The dictionary is named after the table UUID, so the expression stays valid after `RENAME TABLE` and `EXCHANGE TABLES`.
 
 Usually the `MATERIALIZED` expression computes the cluster id, using several threads:
 
@@ -969,7 +969,12 @@ Until the centroids are trained, queries read all rows.
 
 Each IVF table owns a quantizer table, which holds the centroids, and a dictionary, named `_ivf_quantizer_<uuid>` and `_ivf_centroids_dict_<uuid>` after the table UUID.
 They are dropped together with the table and cannot be dropped or renamed on their own.
-They need no grants: searching an IVF table requires `SELECT` on it, and `assignCentroid(vec, 'table')` requires `SELECT` or `INSERT` on it.
+They are accessed with the grants of the user: inserting into an IVF table also requires `dictGet` on its dictionary, and searching
+also requires `SELECT` on its quantizer table. A user with grants on the whole database (e.g. the user who created the table) has
+them already; other users must be granted them explicitly, for example
+``GRANT dictGet ON db.`_ivf_centroids_dict_<uuid>`, SELECT ON db.`_ivf_quantizer_<uuid>` TO user``.
+The dictionary holds the clusters to which new rows are assigned; the quantizer table holds all centroids, including clusters
+retired by splits and the coarse level.
 
 #### Limitations {#ivf-limitations}
 

@@ -285,10 +285,9 @@ public:
             subquery_node->getWhere() = and_function;
         }
 
-        /// Find the nearest clusters now and filter by them as a constant: the centroids table is hidden and belongs to the
-        /// table, so like the inner table of a materialized view it is read without checking the grants of the user on it.
-        auto internal_context = Context::createCopy(context->getGlobalContext());
-        internal_context->applySettingsChanges(context->getSettingsRef().changes());
+        /// Find the nearest clusters now and filter by them as a constant. The centroids table is read with the grants of the user,
+        /// who needs SELECT on it.
+        auto internal_context = Context::createCopy(context);
         internal_context->makeQueryContext();
         internal_context->setCurrentQueryId({});
         subquery_node->setIsSubquery(false);

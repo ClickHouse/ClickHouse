@@ -9,6 +9,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+# The hidden centroids dictionary of a table is named after its UUID.
+function dictionary_of() { echo "${CLICKHOUSE_DATABASE}._ivf_centroids_dict_$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '$1'")"; }
+
 TREE="Tuple(cid UInt32, vec Array(Float32), parent UInt32, level UInt8, radius Float32)"
 
 function create_table()
@@ -38,7 +41,7 @@ create_table tab_top_parent samples_top_parent
 
 echo "Tree of centroids"
 for _ in {1..600}; do
-    $CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(0), 0], 'tab')" > /dev/null 2>&1 && break
+    $CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(0), 0], '$(dictionary_of tab)')" > /dev/null 2>&1 && break
     sleep 0.2
 done
 $CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec) VALUES (1, [1, 1]), (2, [9, 1]), (3, [1, 9]), (4, [9, 9])"

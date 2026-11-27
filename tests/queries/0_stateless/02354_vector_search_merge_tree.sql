@@ -72,7 +72,7 @@ CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(
 CREATE TABLE tab (tenant UInt32, id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) PRIMARY KEY (tenant, cid) ORDER BY (tenant, id); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE tab (id UInt64, cluster UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4), cluster_id_column = 'cluster') ORDER BY id; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4));
-SELECT name, type, default_kind, default_expression LIKE 'assignCentroid(vec, \'\_ivf\_centroids\_dict\_%\')', is_in_sorting_key, is_in_primary_key FROM system.columns WHERE database = currentDatabase() AND table = 'tab' ORDER BY position;
+SELECT name, type, default_kind, default_expression LIKE 'assignCentroid(vec, \'%.\_ivf\_centroids\_dict\_%\')', is_in_sorting_key, is_in_primary_key FROM system.columns WHERE database = currentDatabase() AND table = 'tab' ORDER BY position;
 SELECT sorting_key, primary_key FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
 DROP TABLE tab;
 CREATE TABLE tab (tenant UInt32, id UInt64, vec Array(Float32)) ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) PRIMARY KEY tenant ORDER BY (tenant, id);

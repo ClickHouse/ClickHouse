@@ -7,6 +7,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+# The hidden centroids dictionary of a table is named after its UUID.
+function dictionary_of() { echo "${CLICKHOUSE_DATABASE}._ivf_centroids_dict_$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '$1'")"; }
+
 # 256 well-separated cluster centres in 16 dimensions; every row is a centre plus a small noise.
 POINT="arrayMap(j -> toFloat32((cityHash64(c, j) % 2001) / 100 - 10 + ((cityHash64(n, j) % 1001) / 1000 - 0.5)), range(16))"
 
@@ -25,7 +28,7 @@ SETTINGS index_granularity = 1024
 
 # Training runs in the background after CREATE TABLE returns; until it is complete, the centroids are not available.
 for _ in {1..600}; do
-    $CLICKHOUSE_CLIENT -q "SELECT assignCentroid(arrayWithConstant(16, toFloat32(0)), 'tab')" > /dev/null 2>&1 && break
+    $CLICKHOUSE_CLIENT -q "SELECT assignCentroid(arrayWithConstant(16, toFloat32(0)), '$(dictionary_of tab)')" > /dev/null 2>&1 && break
     sleep 0.2
 done
 

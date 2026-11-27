@@ -636,43 +636,6 @@ StorageID getIvfCentroidsDictionaryID(const StorageID & table_id)
     return StorageID(table_id.getDatabaseName(), getInnerObjectName("ivf_centroids_dict", table_id));
 }
 
-std::optional<IvfCentroidsDictionary> tryGetIvfCentroidsDictionary(const String & name, const ContextPtr & context)
-{
-    auto qualified_name = QualifiedTableName::tryParseFromString(name);
-    if (!qualified_name)
-        return {};
-
-    /// The dictionary of an IVF table is found through the table UUID in its name, in the current database of the table. So a
-    /// reference to it (e.g. in the DEFAULT expression of the cluster id column) is not affected by RENAME or EXCHANGE.
-    static constexpr std::string_view dictionary_prefix = "_ivf_centroids_dict_";
-    static constexpr size_t uuid_length = 36;
-    const String & object_name = qualified_name->table;
-    if (object_name.starts_with(dictionary_prefix))
-    {
-        UUID table_uuid;
-        if (object_name.size() != dictionary_prefix.size() + uuid_length
-            || !tryParse(table_uuid, object_name.substr(dictionary_prefix.size())))
-            return {};
-        auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(table_uuid);
-        if (!database || !table)
-            return {};
-        return IvfCentroidsDictionary{database->getDatabaseName() + "." + object_name, table->getStorageID()};
-    }
-
-    if (qualified_name->database.empty())
-        qualified_name->database = context->getCurrentDatabase();
-
-    /// Only MergeTree tables can have an IVF organization; the metadata of other storages may resolve other tables (e.g. aliases).
-    auto table = DatabaseCatalog::instance().tryGetTable(StorageID(qualified_name->database, qualified_name->table), context);
-    if (!castStorage<MergeTreeData>(table, DeferredTable::Load))
-        return {};
-
-    const auto metadata = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
-    if (!metadata->hasOrganization())
-        return {};
-    return IvfCentroidsDictionary{getIvfCentroidsDictionaryID(table->getStorageID()).getFullNameNotQuoted(), table->getStorageID()};
-}
-
 bool isSharedCatalogReplay([[maybe_unused]] const ContextPtr & context)
 {
 #if CLICKHOUSE_CLOUD
@@ -730,15 +693,21 @@ void createIvfInnerObjects(const StorageID & table_id, const String & table_engi
     /// An invalidate query must return a single value, hence one tuple.
     const String invalidate_query = fmt::format(
         "SELECT tuple(max(generation), count(), countIf(active)) FROM {}", centroids_table_id.getFullTableName());
+    /// The dictionary holds the clusters to which new rows are assigned (by assignCentroid in the cluster id column): the leaves
+    /// (level 0) of complete generations which are neither inactive nor split. A generation is complete when it has as many rows
+    /// as its generation_size, so a partially written generation is ignored (a cluster is retired only by a complete split),
+    /// and before training completes the dictionary is empty, which makes inserts fail.
+    const String centroids = centroids_table_id.getFullTableName();
+    const String complete_generations = fmt::format(
+        "(SELECT generation FROM {} GROUP BY generation HAVING count() = any(generation_size))", centroids);
+    const String dictionary_query = fmt::format(
+        "SELECT cid, vec FROM {0} WHERE level = 0 AND active AND generation IN {1} "
+        "AND cid NOT IN (SELECT split_from FROM {0} WHERE split_from != 0 AND generation IN {1})",
+        centroids, complete_generations);
     executeInternalQuery(fmt::format(
-        "CREATE DICTIONARY {} "
-        "(level UInt8, cid UInt64, cid_end UInt64, parent UInt64, vec Array(Float32), active Bool, generation UInt32, "
-        "generation_size UInt32, split_from UInt64) "
-        "PRIMARY KEY level, cid "
-        "SOURCE(CLICKHOUSE(DB {} TABLE {} INVALIDATE_QUERY {})) LAYOUT(COMPLEX_KEY_HASHED()) LIFETIME(MIN 60 MAX 120)",
-        centroids_dictionary_id.getFullTableName(),
-        quoteString(centroids_table_id.getDatabaseName()), quoteString(centroids_table_id.getTableName()),
-        quoteString(invalidate_query)), internal_context);
+        "CREATE DICTIONARY {} (cid UInt64, vec Array(Float32)) PRIMARY KEY cid "
+        "SOURCE(CLICKHOUSE(QUERY {} INVALIDATE_QUERY {})) LAYOUT(HASHED()) LIFETIME(MIN 60 MAX 120)",
+        centroids_dictionary_id.getFullTableName(), quoteString(dictionary_query), quoteString(invalidate_query)), internal_context);
 }
 
 void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context)
@@ -872,7 +841,9 @@ bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & c
 {
     if (table_id.uuid == UUIDHelpers::Nil)
         return false;
-    const String dictionary_name = getIvfCentroidsDictionaryID(table_id).getTableName();
+    /// Qualified with the database, so that the expression does not depend on the current database of the query which evaluates it;
+    /// the table can not be moved to another database.
+    const String dictionary_name = getIvfCentroidsDictionaryID(table_id).getFullNameNotQuoted();
 
     /// Replaces the name of this table in assignCentroid(..., 'table') by the name of its centroids dictionary.
     std::function<bool(const ASTPtr &)> rewrite = [&](const ASTPtr & ast)

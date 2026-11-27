@@ -7,6 +7,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+# The hidden centroids dictionary of a table is named after its UUID.
+function dictionary_of() { echo "${CLICKHOUSE_DATABASE}._ivf_centroids_dict_$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '$1'")"; }
+
 POINT="arrayMap(j -> toFloat32((cityHash64(number % 32, j) % 2001) / 100 - 10 + ((cityHash64(number, j) % 1001) / 1000 - 0.5)), range(4))"
 
 # t8 and t16 have 8 and 16 clusters; their DEFAULT expressions refer to the tables by qualified and unqualified name.
@@ -22,7 +25,7 @@ ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 4, samples = 'samples', cluste
 # Wait until the centroids of both tables are trained.
 for table in t8 t16; do
     for _ in {1..600}; do
-        $CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(0), 0, 0, 0], '$table')" > /dev/null 2>&1 && break
+        $CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(0), 0, 0, 0], '$(dictionary_of $table)')" > /dev/null 2>&1 && break
         sleep 0.2
     done
 done

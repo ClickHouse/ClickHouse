@@ -7,6 +7,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+# The hidden centroids dictionary of a table is named after its UUID.
+function dictionary_of() { echo "${CLICKHOUSE_DATABASE}._ivf_centroids_dict_$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '$1'")"; }
+
 # The samples have 3 dimensions, the index declares 2.
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
@@ -24,7 +27,7 @@ for _ in {1..600}; do
 done
 echo "training failed"
 
-$CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(1), 0], 'tab')" 2>&1 | grep -o "produced no centroids" | head -1
+$CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(1), 0], '$(dictionary_of tab)')" 2>&1 | grep -o "produced no centroids" | head -1
 $CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec, cid) SETTINGS insert_allow_materialized_columns = 1 VALUES (1, [1., 0.], 0), (2, [5., 0.], 0)"
 $CLICKHOUSE_CLIENT -q "SELECT groupArray(id) FROM (SELECT id FROM tab ORDER BY L2Distance(vec, [4., 0.]) LIMIT 2)"
 $CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [4., 0.]) LIMIT 2" | grep -c "cid in" || true

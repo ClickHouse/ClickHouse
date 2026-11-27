@@ -14,7 +14,7 @@ generation_size	UInt32
 split_from	UInt64
 created_at	DateTime
 Centroids dictionary
-['level','cid']	['UInt8','UInt64']	['cid_end','parent','vec','active','generation','generation_size','split_from']	['UInt64','UInt64','Array(Float32)','Bool','UInt32','UInt32','UInt64']
+['cid']	['UInt64']	['vec']	['Array(Float32)']
 Objects keep their names after RENAME
 2
 Objects are dropped with the table
