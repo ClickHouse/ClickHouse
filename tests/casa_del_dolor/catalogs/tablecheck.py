@@ -161,6 +161,7 @@ class SparkAndClickHouseCheck:
         spark: SparkSession,
         table: SparkTable,
         extra_ch_settings: str = "",
+        ch_where: str = "",
     ) -> bool:
         try:
             clickhouse_predicate = ""
@@ -219,6 +220,7 @@ class SparkAndClickHouseCheck:
                 spark_predicate = f" TIMESTAMP AS OF '{next_time}'"
                 extra_predicate = f" on timestamp {next_time}"
 
+            # `ch_where` restricts the ClickHouse side to the rows Spark has, e.g. to one data file
             # Fold in caller-supplied ClickHouse settings (e.g. the File-table reader's
             # engine_file_skip_empty_files / missing-column pins) so the count and hash queries
             # below run under the same settings as the caller's probe, not the randomized defaults
@@ -235,7 +237,7 @@ class SparkAndClickHouseCheck:
             ).collect()
             spark_count = spark_query[0]["c"]
             ch_count_str = client.query(
-                f"SELECT count(*) FROM {table.get_clickhouse_path()}{clickhouse_predicate};"
+                f"SELECT count(*) FROM {table.get_clickhouse_path()}{ch_where}{clickhouse_predicate};"
             )
             if not isinstance(ch_count_str, str) or ch_count_str == "":
                 self.logger.error(
@@ -356,7 +358,7 @@ class SparkAndClickHouseCheck:
             FROM (
                 SELECT lower(hex(MD5({concat_cols}))) as row_hash
                 FROM (SELECT {', '.join([f'{v} AS {k}' for k, v in clickhouse_strings.items()])}
-                      FROM {table.get_clickhouse_path()}) x
+                      FROM {table.get_clickhouse_path()}{ch_where}) x
                 ORDER BY {', '.join([f'{k} ASC NULLS FIRST' for k in clickhouse_strings.keys()])}
             ){clickhouse_predicate};
             """)

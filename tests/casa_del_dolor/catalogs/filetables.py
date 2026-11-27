@@ -875,9 +875,13 @@ class FileHandler:
         # settings once and reuse them for the count/hash comparison below, so a file ClickHouse
         # truncated to 0 bytes is skipped consistently instead of passing here and throwing there.
         decode_settings = self._full_decode_settings(table)
+        # An INSERT with `s3_create_new_file_on_insert` (or the Azure and File equivalents)
+        # adds a file next to ours that the table reads too, but the temp view does not
+        data_file = os.path.basename(table.path).replace("\\", "\\\\").replace("'", "\\'")
+        ch_where = f" WHERE _file = '{data_file}'"
         try:
             client.query(
-                f"SELECT * FROM {table.get_clickhouse_path()} FORMAT Null"
+                f"SELECT * FROM {table.get_clickhouse_path()}{ch_where} FORMAT Null"
                 f" SETTINGS {decode_settings};"
             )
         except QueryRuntimeException as e:
@@ -927,7 +931,11 @@ class FileHandler:
                 k: v for k, v in for_check.columns.items() if k not in unsupported
             }
         return self.spark.table_check.check_table(
-            cluster, next_session, for_check, extra_ch_settings=decode_settings
+            cluster,
+            next_session,
+            for_check,
+            extra_ch_settings=decode_settings,
+            ch_where=ch_where,
         )
 
     def update_or_check_table(self, cluster, next_session, data) -> bool:
