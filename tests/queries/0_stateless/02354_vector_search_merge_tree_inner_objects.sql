@@ -9,8 +9,8 @@ INSERT INTO samples SELECT [toFloat32(number), toFloat32(number % 10)] FROM numb
 
 SET allow_experimental_vector_search_merge_tree = 1;
 
-CREATE TABLE tab (id UInt64, cid UInt64, vec Array(Float32))
-ENGINE = VectorSearchMergeTree(vec, cid, 'cosineDistance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY (cid, id);
+CREATE TABLE tab (id UInt64, vec Array(Float32))
+ENGINE = VectorSearchMergeTree(vec, 'cosineDistance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id;
 
 SELECT 'Hidden objects';
 SELECT replaceOne(name, (SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = 'tab'), '<uuid>') AS name, engine, partition_key, sorting_key

@@ -17,10 +17,9 @@ INSERT INTO samples SELECT $POINT FROM (SELECT number + 1000000 AS n, n % 256 AS
 CREATE TABLE tab
 (
     id UInt64,
-    vec Array(Float32),
-    cid UInt64 DEFAULT assignCentroid(vec, '${CLICKHOUSE_DATABASE}.tab')
+    vec Array(Float32)
 )
-ENGINE = VectorSearchMergeTree(vec, cid, 'L2Distance', 16, samples = 'samples', clustering = hierarchicalKMeans(256, 16, 20, 50000, 42)) ORDER BY (cid, id)
+ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 16, samples = 'samples', clustering = hierarchicalKMeans(256, 16, 20, 50000, 42)) ORDER BY id
 SETTINGS index_granularity = 1024
 " --allow_experimental_vector_search_merge_tree 1
 

@@ -5,20 +5,27 @@ Invalid named arguments
 Invalid columns
 No CREATE OR REPLACE, REPLACE or CREATE ... AS SELECT
 No CREATE TABLE ... AS or CLONE AS
-Cluster id column must be in the primary key
+The engine adds the cluster id column and puts it first in the keys
+id	UInt64		0	0	0
+vec	Array(Float32)		0	0	0
+cid	UInt64	MATERIALIZED	1	1	1
+cid	cid
+cid, tenant, id	cid, tenant
+cluster, cid, id
 Samples table must exist
 Samples table must have the vector column
 Clustering function must accept the parameters and return the centroids
 Samples table must have at least k rows
 Valid declaration
-CREATE TABLE default.tab\n(\n    `id` UInt64,\n    `cid` UInt64,\n    `vec` Array(BFloat16)\n)\nENGINE = VectorSearchMergeTree(vec, cid, \'L2Distance\', 2, samples = \'samples\', clustering = hierarchicalKMeans(4), target_cluster_size = 1000)\nORDER BY (cid, id)\nSETTINGS index_granularity = 8192
+CREATE TABLE default.tab (`id` UInt64, `vec` Array(BFloat16), `cid` UInt64 MATERIALIZED assignCentroid(vec, \'<centroids dictionary>\')) ENGINE = VectorSearchMergeTree(vec, \'L2Distance\', 2, samples = \'samples\', clustering = hierarchicalKMeans(4), target_cluster_size = 1000) ORDER BY (cid, id)
 VectorSearchMergeTree
 Insert and merge
 20000	11
 3	2338
 9	909
+0	[0,0]
 The vector and cluster id columns can not be dropped, renamed or changed to unsupported types
-CREATE TABLE default.tab\n(\n    `id` UInt64,\n    `cid` UInt64,\n    `vec` Array(BFloat16),\n    `extra` String\n)\nENGINE = VectorSearchMergeTree(vec, cid, \'L2Distance\', 2, samples = \'samples\', clustering = hierarchicalKMeans(4), target_cluster_size = 1000)\nORDER BY (cid, id)\nSETTINGS index_granularity = 8192
+CREATE TABLE default.tab (`id` UInt64, `vec` Array(BFloat16), `cid` UInt64 MATERIALIZED assignCentroid(vec, \'<centroids dictionary>\'), `extra` String) ENGINE = VectorSearchMergeTree(vec, \'L2Distance\', 2, samples = \'samples\', clustering = hierarchicalKMeans(4), target_cluster_size = 1000) ORDER BY (cid, id)
 Table stays usable after the samples table is dropped
 20000
 Previously created tables are attached without the experimental setting

@@ -562,9 +562,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     {
         if (!is_extended_storage_def)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Engine VectorSearchMergeTree requires the ORDER BY clause, "
-                "e.g. ENGINE = VectorSearchMergeTree(vec, cid, 'L2Distance', 768, samples = 'samples', "
-                "clustering = hierarchicalKMeans(1024)) ORDER BY (cid, id)");
+                "Engine VectorSearchMergeTree requires the extended storage definition with ORDER BY");
         auto organization = makeASTFunction("IVF");
         for (const auto & argument : args.engine_args)
             organization->arguments->children.push_back(argument->clone());
@@ -2784,16 +2782,17 @@ A `MergeTree` table organized for approximate vector search with IVF (inverted f
 similar vectors, and a vector search `ORDER BY distance_function(vec, reference) LIMIT k` reads only the clusters nearest to
 the reference vector.
 
-The cluster id column (`UInt64`) must be a column of the primary key, normally the first one. Its value is usually computed
-by `assignCentroid(vec, 'table')` in its `DEFAULT` expression. The centroids are trained in the background from the samples
-table when the table is created, and stored in hidden objects that belong to the table. Clusters with more than
-`target_cluster_size` rows are split in the background.
+The engine adds the cluster id column `cid UInt64 MATERIALIZED assignCentroid(vec, 'table')` (another name can be given with
+`cluster_id_column`) and puts it first in `ORDER BY`. Precomputed cluster ids can be inserted with the setting
+`insert_allow_materialized_columns`. The centroids are trained in the background from the samples table when the table is
+created, and stored in hidden objects that belong to the table. Clusters with more than `target_cluster_size` rows are split in
+the background.
 
 The engine is experimental: enable the setting `allow_experimental_vector_search_merge_tree` to use it.
 )DOCS_MD"),
-        .syntax = "ENGINE = VectorSearchMergeTree(vector_column, cluster_id_column, 'L2Distance' | 'cosineDistance', dimensions, "
-                  "samples = 'samples_table', clustering = clustering_function(k[, ...])[, target_cluster_size = n]) "
-                  "ORDER BY (cluster_id_column, ...)",
+        .syntax = "ENGINE = VectorSearchMergeTree(vector_column, 'L2Distance' | 'cosineDistance', dimensions, "
+                  "samples = 'samples_table', clustering = clustering_function(k[, ...])[, target_cluster_size = n]"
+                  "[, cluster_id_column = 'cid']) [ORDER BY expr]",
         .related = {"MergeTree"}});
 
     factory.registerStorage("CollapsingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{

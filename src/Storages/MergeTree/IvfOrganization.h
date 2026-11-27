@@ -18,7 +18,8 @@ struct StorageInMemoryMetadata;
 
 /// IVF organization of a VectorSearchMergeTree table:
 ///
-///     ENGINE = VectorSearchMergeTree(vec, cid, distance_function, dimensions, samples = ..., clustering = f(k, ...)[, target_cluster_size = n])
+///     ENGINE = VectorSearchMergeTree(vec, distance_function, dimensions, samples = ..., clustering = f(k, ...)[, target_cluster_size = n]
+///                                    [, cluster_id_column = 'cid'])
 ///
 /// The engine arguments are stored in the metadata as IVF(<engine arguments>).
 ///
@@ -47,6 +48,11 @@ IvfOrganization parseIvfOrganization(const ASTPtr & organization);
 
 /// Whether the stored CREATE query is of a VectorSearchMergeTree table. Does not require loading the table.
 bool hasIvfOrganization(const ASTCreateQuery & create);
+
+/// For a new VectorSearchMergeTree table: adds the cluster id column (`cid UInt64 MATERIALIZED assignCentroid(vec, 'table')`, or the
+/// name given by the argument cluster_id_column) and puts it first in ORDER BY and in PRIMARY KEY (if given). Throws if the user
+/// declares that column or uses it in these keys. The query is changed in place and stored in this form, so it is not called on ATTACH.
+void addIvfClusterIdColumn(ASTCreateQuery & create);
 
 /// Checks the organization against its table: the vector column is Array(Float32|Float64|BFloat16), the cluster id column is UInt64
 /// and in the primary key; with check_samples_table, the samples table must exist, have the vector column and at least k rows, and

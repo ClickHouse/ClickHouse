@@ -11,8 +11,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples SELECT [toFloat32(number), 0, 1] FROM numbers(100);
-CREATE TABLE tab (id UInt64, cid UInt64, vec Array(Float32))
-ENGINE = VectorSearchMergeTree(vec, cid, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY (cid, id);
+CREATE TABLE tab (id UInt64, vec Array(Float32))
+ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id;
 " --allow_experimental_vector_search_merge_tree 1
 
 # Wait for the training to fail.
@@ -25,6 +25,6 @@ done
 echo "training failed"
 
 $CLICKHOUSE_CLIENT -q "SELECT assignCentroid([toFloat32(1), 0], 'tab')" 2>&1 | grep -o "produced no centroids" | head -1
-$CLICKHOUSE_CLIENT -q "INSERT INTO tab VALUES (1, 0, [1., 0.]), (2, 0, [5., 0.])"
+$CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec, cid) SETTINGS insert_allow_materialized_columns = 1 VALUES (1, [1., 0.], 0), (2, [5., 0.], 0)"
 $CLICKHOUSE_CLIENT -q "SELECT groupArray(id) FROM (SELECT id FROM tab ORDER BY L2Distance(vec, [4., 0.]) LIMIT 2)"
 $CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [4., 0.]) LIMIT 2" | grep -c "cid in" || true

@@ -874,29 +874,31 @@ SET enable_quantized_codec = 1;
 CREATE TABLE docs
 (
     id  UInt64,
-    vec Array(BFloat16) CODEC(Quantized('rabitq', 768)),
-    cid UInt64 DEFAULT assignCentroid(vec, 'docs')
+    vec Array(BFloat16) CODEC(Quantized('rabitq', 768))
 )
 ENGINE = VectorSearchMergeTree(
-    vec, cid, 'cosineDistance', 768,
+    vec, 'cosineDistance', 768,
     samples    = 'docs_sample',
     clustering = hierarchicalKMeans(32768, 512, 20, 2000000, 42, 1))
-ORDER BY (cid, id);
+ORDER BY id;
 ```
+
+The engine adds the cluster id column `cid UInt64 MATERIALIZED assignCentroid(vec, 'docs')` and puts it first in the sorting key, so the
+table is stored with `ORDER BY (cid, id)`; `SHOW CREATE TABLE` shows both. As a `MATERIALIZED` column, `cid` is computed for every
+inserted row and is not returned by `SELECT *`.
 
 The engine arguments are:
 
 | Argument | Description |
 |---|---|
 | `vec` | The vector column, of type `Array(Float32)`, `Array(Float64)` or `Array(BFloat16)`. |
-| `cid` | The cluster id column, of type `UInt64`. |
 | `'cosineDistance'` or `'L2Distance'` | The distance function used for the search. |
 | `768` | The number of vector dimensions. Inserted vectors must have this length. |
 | `samples` | The sample table. An unqualified name refers to the database of the IVF table. |
 | `clustering` | The aggregate function which trains the centroids, with its parameters. The first parameter is always the number of clusters. |
+| `cluster_id_column` | Optional. The name of the cluster id column the engine adds, `cid` by default. The table must not declare a column with this name, and `ORDER BY` and `PRIMARY KEY` must not contain it. |
 | `target_cluster_size` | Optional. Clusters with more than this number of rows are split in two in the background, so that the number of clusters grows with the table. A split cluster keeps its rows; new rows go to the two new clusters. Without it, clusters are not split. |
 
-The cluster id column must be a column of the primary key, normally the first one; columns before it should have few distinct values (see [Limitations](#ivf-limitations)).
 The parameters of `hierarchicalKMeans` are `(k, branching, max_iter, sample_cap, seed, cosine_distance)`; use `cosine_distance = 1` together with `cosineDistance`.
 
 The clustering function returns either the `k` centroids as `Array(Array(Float32))`, or a tree of centroids as `Array(Tuple(vec Array(Float32), level UInt8, cid UInt32, parent UInt32[, radius Float32]))`.
@@ -923,7 +925,7 @@ Each row needs a cluster id.
 `assignCentroid(vec, 'table')` returns the id of the nearest centroid of an IVF table; it rejects the insert if the centroids are missing or incomplete.
 When a column expression of an IVF table refers to the table itself this way, the table name is replaced by the name of its internal centroids dictionary at creation, so that the expression stays valid after `RENAME TABLE` and `EXCHANGE TABLES`.
 
-Either let the `DEFAULT` expression compute the cluster id, using several threads:
+Usually the `MATERIALIZED` expression computes the cluster id, using several threads:
 
 ```sql
 INSERT INTO docs (id, vec)
@@ -931,11 +933,13 @@ SELECT id, vec FROM docs_source
 SETTINGS max_insert_threads = 32;
 ```
 
-Or compute it in the `SELECT`, for example for bulk loads or precomputed ids:
+Precomputed cluster ids, for example from an external clustering pipeline, can be inserted into the `MATERIALIZED` column with the
+setting `insert_allow_materialized_columns`:
 
 ```sql
 INSERT INTO docs (id, vec, cid)
-SELECT id, vec, assignCentroid(vec, 'docs') FROM docs_source;
+SELECT id, vec, cid FROM docs_source
+SETTINGS insert_allow_materialized_columns = 1;
 ```
 
 #### Searching {#ivf-searching}
@@ -972,7 +976,6 @@ They need no grants: searching an IVF table requires `SELECT` on it, and `assign
 - Not supported: `Replicated` databases, replicated tables (there is no `ReplicatedVectorSearchMergeTree` engine), temporary tables, `CREATE OR REPLACE TABLE`, `REPLACE TABLE`, `CREATE TABLE ... AS SELECT`, `CREATE TABLE ... AS other_table` and `CREATE TABLE ... CLONE AS`.
 - The engine arguments cannot be changed with `ALTER TABLE`. The vector and cluster id columns cannot be dropped, renamed or changed to unsupported types.
 - `VectorSearchMergeTree` has no merging mode of its own; it cannot be combined with `ReplacingMergeTree`, `SummingMergeTree` and the other engines of the family. `UNIQUE KEY` is not supported.
-- Columns before `cid` in the primary key should have few distinct values and be filtered in queries, for example `ORDER BY (tenant_id, cid, id)` with `WHERE tenant_id = ...`.
 - An IVF table can be renamed or exchanged with `EXCHANGE TABLES` within its database, for example to replace it by a re-indexed copy. It cannot be moved to another database, and its database cannot be renamed.
 - Training is not resumed after a server restart. If training fails or the server restarts before training completes, drop and recreate the table.
 - Cluster ids supplied by `INSERT` are not checked against the centroids.

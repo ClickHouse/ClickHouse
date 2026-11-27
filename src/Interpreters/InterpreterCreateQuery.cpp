@@ -1080,6 +1080,11 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     if (create.is_time_series_table && (mode <= LoadingStrictnessLevel::SECONDARY_CREATE))
         normalizeTimeSeriesDefinition(create, getContext(), mode, is_restore_from_backup);
 
+    /// A new VectorSearchMergeTree table gets its cluster id column and the ORDER BY prefix. The definition is stored with them, so a
+    /// stored definition (ATTACH, a replica or RESTORE replaying it) already has them.
+    if (mode <= LoadingStrictnessLevel::CREATE && !create.attach)
+        addIvfClusterIdColumn(create);
+
     TableProperties properties;
     TableLockHolder as_storage_lock;
 

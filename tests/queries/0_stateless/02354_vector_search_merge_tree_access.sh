@@ -12,13 +12,13 @@ USER_RW="${CLICKHOUSE_DATABASE}_rw"
 USER_NONE="${CLICKHOUSE_DATABASE}_none"
 USER_CREATE="${CLICKHOUSE_DATABASE}_create"
 DB="${CLICKHOUSE_DATABASE}"
-ENGINE="ENGINE = VectorSearchMergeTree(vec, cid, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4))"
+ENGINE="ENGINE = VectorSearchMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4))"
 
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO samples SELECT [toFloat32(number % 10), toFloat32(number % 7)] FROM numbers(1000);
-CREATE TABLE tab (id UInt64, vec Array(Float32), cid UInt64 DEFAULT assignCentroid(vec, 'tab'))
-$ENGINE ORDER BY (cid, id);
+CREATE TABLE tab (id UInt64, vec Array(Float32))
+$ENGINE ORDER BY id;
 DROP USER IF EXISTS $USER_RW, $USER_NONE, $USER_CREATE;
 CREATE USER $USER_RW IDENTIFIED WITH no_password;
 CREATE USER $USER_NONE IDENTIFIED WITH no_password;
@@ -44,7 +44,7 @@ $CLICKHOUSE_CLIENT --user "$USER_NONE" -q "SELECT assignCentroid([toFloat32(0), 
 
 echo "CREATE TABLE requires SELECT on the samples table"
 $CLICKHOUSE_CLIENT --user "$USER_CREATE" --allow_experimental_vector_search_merge_tree 1 -q "
-CREATE TABLE $DB.tab2 (id UInt64, vec Array(Float32), cid UInt64) $ENGINE ORDER BY (cid, id)" 2>&1 | grep -o "ACCESS_DENIED" | head -1
+CREATE TABLE $DB.tab2 (id UInt64, vec Array(Float32)) $ENGINE ORDER BY id" 2>&1 | grep -o "ACCESS_DENIED" | head -1
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE tab2"
 
 echo "Training reads the samples with the row policies of the user who created the table"
@@ -52,7 +52,7 @@ $CLICKHOUSE_CLIENT -q "
 GRANT SELECT ON $DB.samples TO $USER_CREATE;
 CREATE ROW POLICY ${DB}_hide_samples ON $DB.samples USING 0 TO $USER_CREATE;"
 $CLICKHOUSE_CLIENT --user "$USER_CREATE" --allow_experimental_vector_search_merge_tree 1 -q "
-CREATE TABLE $DB.tab3 (id UInt64, vec Array(Float32), cid UInt64) $ENGINE ORDER BY (cid, id)"
+CREATE TABLE $DB.tab3 (id UInt64, vec Array(Float32)) $ENGINE ORDER BY id"
 for _ in {1..600}; do
     $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
     [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.query_log WHERE event_date >= yesterday() AND type = 'ExceptionWhileProcessing'

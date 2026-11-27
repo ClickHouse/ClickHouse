@@ -20,6 +20,7 @@
 #include <Core/Settings.h>
 #include <Core/QualifiedTableName.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadHelpers.h>
@@ -34,6 +35,9 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTDataType.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -71,17 +75,20 @@ namespace ErrorCodes
 namespace
 {
 
-/// Positional arguments: VectorSearchMergeTree(vec, cid, 'distance_function', dimensions, <named arguments>)
+/// Positional arguments: VectorSearchMergeTree(vec, 'distance_function', dimensions, <named arguments>)
 constexpr size_t ARG_VECTOR_COLUMN = 0;
-constexpr size_t ARG_CLUSTER_ID_COLUMN = 1;
-constexpr size_t ARG_DISTANCE_FUNCTION = 2;
-constexpr size_t ARG_DIMENSIONS = 3;
-constexpr size_t NUM_POSITIONAL_ARGUMENTS = 4;
+constexpr size_t ARG_DISTANCE_FUNCTION = 1;
+constexpr size_t ARG_DIMENSIONS = 2;
+constexpr size_t NUM_POSITIONAL_ARGUMENTS = 3;
 
 /// Named arguments
 constexpr auto ARG_SAMPLES = "samples";
 constexpr auto ARG_CLUSTERING = "clustering";
 constexpr auto ARG_TARGET_CLUSTER_SIZE = "target_cluster_size";
+constexpr auto ARG_CLUSTER_ID_COLUMN = "cluster_id_column";
+
+/// The name of the cluster id column, which the engine adds to the table, unless cluster_id_column is given.
+constexpr auto DEFAULT_CLUSTER_ID_COLUMN = "cid";
 
 const std::set<String> ivf_distance_functions = {"L2Distance", "cosineDistance"};
 
@@ -161,35 +168,33 @@ IvfOrganization parseIvfOrganization(const ASTPtr & organization)
     const ASTs & children = function->arguments ? function->arguments->children : ASTs{};
     if (children.size() < NUM_POSITIONAL_ARGUMENTS)
         throw Exception(ErrorCodes::INCORRECT_QUERY,
-            "VectorSearchMergeTree must have the arguments vector column, cluster id column, distance function and dimensions, "
-            "followed by named arguments, e.g. VectorSearchMergeTree(vec, cid, 'L2Distance', 768, samples = 'samples', "
-            "clustering = hierarchicalKMeans(1024))");
+            "VectorSearchMergeTree must have the arguments vector column, distance function and dimensions, followed by named "
+            "arguments, e.g. VectorSearchMergeTree(vec, 'L2Distance', 768, samples = 'samples', clustering = hierarchicalKMeans(1024))");
 
     IvfOrganization result;
     result.vector_column = getColumnArgument(children[ARG_VECTOR_COLUMN], ARG_VECTOR_COLUMN);
-    result.cluster_id_column = getColumnArgument(children[ARG_CLUSTER_ID_COLUMN], ARG_CLUSTER_ID_COLUMN);
-    if (result.vector_column == result.cluster_id_column)
-        throw Exception(ErrorCodes::INCORRECT_QUERY, "The vector column and the cluster id column of VectorSearchMergeTree must differ");
+    result.cluster_id_column = DEFAULT_CLUSTER_ID_COLUMN;
 
     const Field distance_function = getLiteralArgument(children[ARG_DISTANCE_FUNCTION], ARG_DISTANCE_FUNCTION);
     if (distance_function.getType() != Field::Types::String)
-        throw Exception(ErrorCodes::INCORRECT_QUERY, "Third argument of VectorSearchMergeTree (distance function) must be of type String");
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "Second argument of VectorSearchMergeTree (distance function) must be of type String");
 
     result.distance_function = distance_function.safeGet<String>();
 
     if (!ivf_distance_functions.contains(result.distance_function))
         throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Third argument (distance function) of VectorSearchMergeTree is not supported. Supported distance functions are: {}",
+            "Second argument (distance function) of VectorSearchMergeTree is not supported. Supported distance functions are: {}",
             fmt::join(ivf_distance_functions, ", "));
 
     const Field dimensions = getLiteralArgument(children[ARG_DIMENSIONS], ARG_DIMENSIONS);
     if (dimensions.getType() != Field::Types::UInt64 || dimensions.safeGet<UInt64>() == 0)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Fourth argument of VectorSearchMergeTree (dimensions) must be a positive integer");
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Third argument of VectorSearchMergeTree (dimensions) must be a positive integer");
     result.dimensions = dimensions.safeGet<UInt64>();
 
     bool has_samples = false;
     bool has_clustering = false;
     bool has_target_cluster_size = false;
+    bool has_cluster_id_column = false;
     for (size_t i = NUM_POSITIONAL_ARGUMENTS; i < children.size(); ++i)
     {
         const auto * equals = children[i]->as<ASTFunction>();
@@ -226,16 +231,33 @@ IvfOrganization parseIvfOrganization(const ASTPtr & organization)
             result.target_cluster_size = literal->value.safeGet<UInt64>();
             has_target_cluster_size = true;
         }
+        else if (key == ARG_CLUSTER_ID_COLUMN)
+        {
+            if (has_cluster_id_column)
+                throw Exception(ErrorCodes::INCORRECT_QUERY, "Argument '{}' of VectorSearchMergeTree is specified more than once", key);
+            String name;
+            if (const auto * literal = value->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+                name = literal->value.safeGet<String>();
+            else if (const auto * identifier = value->as<ASTIdentifier>(); identifier && !identifier->compound())
+                name = identifier->name();
+            if (name.empty())
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Argument '{}' of VectorSearchMergeTree must be a column name, got {}", key, value->formatForErrorMessage());
+            result.cluster_id_column = name;
+            has_cluster_id_column = true;
+        }
         else
             throw Exception(ErrorCodes::INCORRECT_QUERY,
-                "Unknown argument '{}' of VectorSearchMergeTree. Supported named arguments are: {}, {}, {}",
-                key, ARG_SAMPLES, ARG_CLUSTERING, ARG_TARGET_CLUSTER_SIZE);
+                "Unknown argument '{}' of VectorSearchMergeTree. Supported named arguments are: {}, {}, {}, {}",
+                key, ARG_SAMPLES, ARG_CLUSTERING, ARG_TARGET_CLUSTER_SIZE, ARG_CLUSTER_ID_COLUMN);
     }
 
     if (!has_samples)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "VectorSearchMergeTree requires argument '{}'", ARG_SAMPLES);
     if (!has_clustering)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "VectorSearchMergeTree requires argument '{}'", ARG_CLUSTERING);
+    if (result.vector_column == result.cluster_id_column)
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "The vector column and the cluster id column of VectorSearchMergeTree must differ");
 
     return result;
 }
@@ -257,6 +279,112 @@ QualifiedTableName resolveSamplesTable(const IvfOrganization & arguments, const 
 bool hasIvfOrganization(const ASTCreateQuery & create)
 {
     return create.storage && create.storage->engine && create.storage->engine->name == "VectorSearchMergeTree";
+}
+
+namespace
+{
+
+/// The vector column is Array(Float32|Float64|BFloat16).
+void checkVectorColumnType(const String & vector_column, const DataTypePtr & type)
+{
+    const auto * vector_array = typeid_cast<const DataTypeArray *>(type.get());
+    if (!vector_array || (!WhichDataType(vector_array->getNestedType()).isNativeFloat() && !WhichDataType(vector_array->getNestedType()).isBFloat16()))
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+            "Vector column {} of VectorSearchMergeTree must be of type Array(Float32|Float64|BFloat16), got {}",
+            backQuoteIfNeed(vector_column), type->getName());
+}
+
+bool referencesColumn(const IAST & ast, const String & column_name)
+{
+    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && identifier->shortName() == column_name)
+        return true;
+    for (const auto & child : ast.children)
+        if (child && referencesColumn(*child, column_name))
+            return true;
+    return false;
+}
+
+/// key becomes (column, <elements of key>); a missing key becomes column.
+ASTPtr prependColumnToKey(const String & column_name, const IAST * key, const char * clause)
+{
+    ASTs elements;
+    if (key)
+    {
+        if (referencesColumn(*key, column_name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The {} of a VectorSearchMergeTree table must not contain the cluster id column {}: the engine puts it first",
+                clause, backQuoteIfNeed(column_name));
+        if (const auto * function = key->as<ASTFunction>(); function && function->name == "tuple" && function->arguments)
+            elements = function->arguments->children;
+        else
+            elements.push_back(key->clone());
+    }
+    if (elements.empty())
+        return make_intrusive<ASTIdentifier>(column_name);
+    /// An operator, like a tuple written in parentheses: formatted as (column, ...).
+    auto tuple = makeASTOperator("tuple", make_intrusive<ASTIdentifier>(column_name));
+    for (const auto & element : elements)
+        tuple->arguments->children.push_back(element);
+    return tuple;
+}
+
+}
+
+void addIvfClusterIdColumn(ASTCreateQuery & create)
+{
+    /// Without a column list (e.g. CREATE TABLE ... AS other_table) there is nothing to add to; such queries are rejected later.
+    if (!hasIvfOrganization(create) || !create.columns_list || !create.columns_list->columns)
+        return;
+
+    auto & storage = *create.storage;
+    auto organization = makeASTFunction("IVF");
+    if (storage.engine->arguments)
+        organization->arguments->children = storage.engine->arguments->children;
+    const IvfOrganization arguments = parseIvfOrganization(organization);
+    const String & cluster_id_column = arguments.cluster_id_column;
+
+    /// The added column's expression reads the vector column, so the vector column is checked first: otherwise the analysis of
+    /// that expression would report a less clear error.
+    const ASTColumnDeclaration * vector_declaration = nullptr;
+    for (const auto & column : create.columns_list->columns->children)
+    {
+        const auto & declaration = column->as<ASTColumnDeclaration &>();
+        if (declaration.name == cluster_id_column)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Column {} is added by the VectorSearchMergeTree engine, it must not be declared. "
+                "Use the argument '{}' to give the cluster id column another name",
+                backQuoteIfNeed(cluster_id_column), ARG_CLUSTER_ID_COLUMN);
+        if (declaration.name == arguments.vector_column)
+            vector_declaration = &declaration;
+    }
+    if (!vector_declaration)
+        throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
+            "Vector column {} of VectorSearchMergeTree is not a column of the table", backQuoteIfNeed(arguments.vector_column));
+    if (const auto type = vector_declaration->getType())
+        checkVectorColumnType(arguments.vector_column, DataTypeFactory::instance().get(type));
+
+    /// cid UInt64 MATERIALIZED assignCentroid(vec, 'table'). The reference to the table is replaced by the name of its centroids
+    /// dictionary when the table is created (see rewriteIvfSelfReferences). Precomputed cluster ids can be inserted with the setting
+    /// insert_allow_materialized_columns.
+    auto declaration = make_intrusive<ASTColumnDeclaration>();
+    declaration->name = cluster_id_column;
+    declaration->setType(makeASTDataType("UInt64"));
+    declaration->default_specifier = ColumnDefaultSpecifier::Materialized;
+    declaration->setDefaultExpression(makeASTFunction("assignCentroid",
+        make_intrusive<ASTIdentifier>(arguments.vector_column), make_intrusive<ASTLiteral>(create.getTable())));
+    create.columns_list->columns->children.push_back(declaration);
+
+    /// The clusters are ranges of the primary key.
+    auto order_by = prependColumnToKey(cluster_id_column, storage.order_by, "ORDER BY");
+    storage.reset(storage.order_by);
+    storage.set(storage.order_by, order_by);
+    if (storage.primary_key)
+    {
+        auto primary_key = prependColumnToKey(cluster_id_column, storage.primary_key, "PRIMARY KEY");
+        storage.reset(storage.primary_key);
+        storage.set(storage.primary_key, primary_key);
+    }
+    storage.normalizeChildrenOrder();
 }
 
 namespace
@@ -350,11 +478,7 @@ void checkIvfOrganizationForTable(
     if (!vector_column)
         throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
             "Vector column {} of VectorSearchMergeTree is not a column of the table", backQuoteIfNeed(arguments.vector_column));
-    const auto * vector_array = typeid_cast<const DataTypeArray *>(vector_column->type.get());
-    if (!vector_array || (!WhichDataType(vector_array->getNestedType()).isNativeFloat() && !WhichDataType(vector_array->getNestedType()).isBFloat16()))
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-            "Vector column {} of VectorSearchMergeTree must be of type Array(Float32|Float64|BFloat16), got {}",
-            backQuoteIfNeed(arguments.vector_column), vector_column->type->getName());
+    checkVectorColumnType(arguments.vector_column, vector_column->type);
 
     /// The cluster id column is UInt64.
     const auto cluster_id_column = metadata.getColumns().tryGetPhysical(arguments.cluster_id_column);
