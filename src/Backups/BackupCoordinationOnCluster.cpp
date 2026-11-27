@@ -324,13 +324,11 @@ ZooKeeperRetriesInfo BackupCoordinationOnCluster::getOnClusterInitializationKeep
 
 void BackupCoordinationOnCluster::serializeToMultipleZooKeeperNodes(const String & path, const String & value, const String & logging_name)
 {
+    with_retries.retryLoop(logging_name + "::create",
+    [&](const WithRetries::FaultyKeeper & zk)
     {
-        with_retries.retryLoop(logging_name + "::create",
-        [&](const WithRetries::FaultyKeeper & zk)
-        {
-            zk->createIfNotExists(path, "");
-        });
-    }
+        zk->createIfNotExists(path, "");
+    });
 
     if (value.empty())
         return;
@@ -360,14 +358,12 @@ String BackupCoordinationOnCluster::deserializeFromMultipleZooKeeperNodes(const 
 {
     Strings part_names;
 
+    with_retries.retryLoop(logging_name + "::getChildren",
+    [&](const WithRetries::FaultyKeeper & zk)
     {
-        with_retries.retryLoop(logging_name + "::getChildren",
-        [&](const WithRetries::FaultyKeeper & zk)
-        {
-            part_names = zk->getChildren(path);
-            std::sort(part_names.begin(), part_names.end());
-        });
-    }
+        part_names = zk->getChildren(path);
+        std::sort(part_names.begin(), part_names.end());
+    });
 
     String res;
     for (const String & part_name : part_names)
@@ -495,71 +491,65 @@ void BackupCoordinationOnCluster::prepareReplicatedTables() const
         return;
 
     std::vector<BackupCoordinationReplicatedTables::PartNamesForTableReplica> part_names_for_replicated_tables;
+    with_retries.retryLoop("prepareReplicatedTables::repl_part_names",
+        [&](const WithRetries::FaultyKeeper & zk)
     {
-        with_retries.retryLoop("prepareReplicatedTables::repl_part_names",
-            [&](const WithRetries::FaultyKeeper & zk)
-        {
-            part_names_for_replicated_tables.clear();
+        part_names_for_replicated_tables.clear();
 
-            String path = zookeeper_path + "/repl_part_names";
-            for (const String & escaped_table_zk_path : zk->getChildren(path))
+        String path = zookeeper_path + "/repl_part_names";
+        for (const String & escaped_table_zk_path : zk->getChildren(path))
+        {
+            String table_zk_path = unescapeForFileName(escaped_table_zk_path);
+            String path2 = path + "/" + escaped_table_zk_path;
+            for (const String & escaped_replica_name : zk->getChildren(path2))
             {
-                String table_zk_path = unescapeForFileName(escaped_table_zk_path);
-                String path2 = path + "/" + escaped_table_zk_path;
-                for (const String & escaped_replica_name : zk->getChildren(path2))
-                {
-                    String replica_name = unescapeForFileName(escaped_replica_name);
-                    auto part_names = ReplicatedPartNames::deserialize(zk->get(path2 + "/" + escaped_replica_name));
-                    part_names_for_replicated_tables.push_back(
-                        {table_zk_path, part_names.table_name_for_logs, replica_name, part_names.part_names_and_checksums});
-                }
+                String replica_name = unescapeForFileName(escaped_replica_name);
+                auto part_names = ReplicatedPartNames::deserialize(zk->get(path2 + "/" + escaped_replica_name));
+                part_names_for_replicated_tables.push_back(
+                    {table_zk_path, part_names.table_name_for_logs, replica_name, part_names.part_names_and_checksums});
             }
-        });
-    }
+        }
+    });
 
     std::vector<BackupCoordinationReplicatedTables::MutationsForTableReplica> mutations_for_replicated_tables;
+    with_retries.retryLoop("prepareReplicatedTables::repl_mutations",
+        [&](const WithRetries::FaultyKeeper & zk)
     {
-        with_retries.retryLoop("prepareReplicatedTables::repl_mutations",
-            [&](const WithRetries::FaultyKeeper & zk)
-        {
-            mutations_for_replicated_tables.clear();
+        mutations_for_replicated_tables.clear();
 
-            String path = zookeeper_path + "/repl_mutations";
-            for (const String & escaped_table_zk_path : zk->getChildren(path))
+        String path = zookeeper_path + "/repl_mutations";
+        for (const String & escaped_table_zk_path : zk->getChildren(path))
+        {
+            String table_zk_path = unescapeForFileName(escaped_table_zk_path);
+            String path2 = path + "/" + escaped_table_zk_path;
+            for (const String & escaped_replica_name : zk->getChildren(path2))
             {
-                String table_zk_path = unescapeForFileName(escaped_table_zk_path);
-                String path2 = path + "/" + escaped_table_zk_path;
-                for (const String & escaped_replica_name : zk->getChildren(path2))
-                {
-                    String replica_name = unescapeForFileName(escaped_replica_name);
-                    auto mutations = ReplicatedMutations::deserialize(zk->get(path2 + "/" + escaped_replica_name));
-                    mutations_for_replicated_tables.push_back(
-                        {table_zk_path, mutations.table_name_for_logs, replica_name, mutations.mutations});
-                }
+                String replica_name = unescapeForFileName(escaped_replica_name);
+                auto mutations = ReplicatedMutations::deserialize(zk->get(path2 + "/" + escaped_replica_name));
+                mutations_for_replicated_tables.push_back(
+                    {table_zk_path, mutations.table_name_for_logs, replica_name, mutations.mutations});
             }
-        });
-    }
+        }
+    });
 
     std::vector<BackupCoordinationReplicatedTables::DataPathForTableReplica> data_paths_for_replicated_tables;
+    with_retries.retryLoop("prepareReplicatedTables::repl_data_paths",
+        [&](const WithRetries::FaultyKeeper & zk)
     {
-        with_retries.retryLoop("prepareReplicatedTables::repl_data_paths",
-            [&](const WithRetries::FaultyKeeper & zk)
-        {
-            data_paths_for_replicated_tables.clear();
+        data_paths_for_replicated_tables.clear();
 
-            String path = zookeeper_path + "/repl_data_paths";
-            for (const String & escaped_table_zk_path : zk->getChildren(path))
+        String path = zookeeper_path + "/repl_data_paths";
+        for (const String & escaped_table_zk_path : zk->getChildren(path))
+        {
+            String table_zk_path = unescapeForFileName(escaped_table_zk_path);
+            String path2 = path + "/" + escaped_table_zk_path;
+            for (const String & escaped_data_path : zk->getChildren(path2))
             {
-                String table_zk_path = unescapeForFileName(escaped_table_zk_path);
-                String path2 = path + "/" + escaped_table_zk_path;
-                for (const String & escaped_data_path : zk->getChildren(path2))
-                {
-                    String data_path = unescapeForFileName(escaped_data_path);
-                    data_paths_for_replicated_tables.push_back({table_zk_path, data_path});
-                }
+                String data_path = unescapeForFileName(escaped_data_path);
+                data_paths_for_replicated_tables.push_back({table_zk_path, data_path});
             }
-        });
-    }
+        }
+    });
 
     replicated_tables.emplace();
     for (auto & part_names : part_names_for_replicated_tables)
@@ -990,13 +980,11 @@ void BackupCoordinationOnCluster::prepareFileInfos() const
     file_infos.emplace(BackupCoordinationFileInfos::Config{plain_backup, data_file_name_gen, data_file_name_prefix_length});
 
     Strings hosts_with_file_infos;
+    with_retries.retryLoop("prepareFileInfos::get_hosts",
+        [&](const WithRetries::FaultyKeeper & zk)
     {
-        with_retries.retryLoop("prepareFileInfos::get_hosts",
-            [&](const WithRetries::FaultyKeeper & zk)
-        {
-            hosts_with_file_infos = zk->getChildren(zookeeper_path + "/file_infos");
-        });
-    }
+        hosts_with_file_infos = zk->getChildren(zookeeper_path + "/file_infos");
+    });
 
     for (const String & host : hosts_with_file_infos)
     {
