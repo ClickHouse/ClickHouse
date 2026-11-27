@@ -81,7 +81,7 @@
 #include <iostream>
 #include <iterator>
 #include <optional>
-#include <random>
+#include <pcg_random.hpp>
 #include <algorithm>
 #include <string>
 #include <thread>
@@ -371,7 +371,7 @@ std::string withRandomSettings(const std::string & sql)
         || lower.find("into outfile") != std::string::npos)
         return sql;
 
-    std::mt19937_64 rng(sipHash64(sql.data(), sql.size()));
+    pcg64_fast rng(sipHash64(sql.data(), sql.size()));
     if (rng() % 2 == 0)
         return sql;
     const size_t count = 1 + rng() % 4;
@@ -946,7 +946,7 @@ bool isKnownColumn(std::string_view name, const QueryNames & names)
     return false;
 }
 
-void rewriteNames(json_ast_fuzzer::Node & node, const QueryNames & names, const FixtureTable & target, std::mt19937 & rng)
+void rewriteNames(json_ast_fuzzer::Node & node, const QueryNames & names, const FixtureTable & target, pcg64_fast & rng)
 {
     using namespace json_ast_fuzzer;
     const bool is_table = node.type() == T_TableIdentifier;
@@ -982,7 +982,7 @@ void rewriteNames(json_ast_fuzzer::Node & node, const QueryNames & names, const 
 /// Unknown table names become one fixture table chosen for the query (the first fixture table it
 /// already references, otherwise a random one), unknown column names become columns of that table,
 /// unknown function names real functions. Aliases defined in the query are kept.
-void fixIdentifiers(json_ast_fuzzer::Node & root, std::mt19937 & rng)
+void fixIdentifiers(json_ast_fuzzer::Node & root, pcg64_fast & rng)
 {
     QueryNames names;
     collectNames(root, names);
@@ -1037,7 +1037,7 @@ static protobuf_mutator::libfuzzer::PostProcessorRegistration<json_ast_fuzzer::N
     {
         if (!fixupEnabled())
             return;
-        std::mt19937 rng(seed);
+        pcg64_fast rng(seed);
         fixIdentifiers(*root, rng);
     }};
 
@@ -1087,7 +1087,7 @@ DEFINE_BINARY_PROTO_FUZZER(const json_ast_fuzzer::Node & original_root)
     json_ast_fuzzer::Node root = original_root;
     if (fixupEnabled())
     {
-        std::mt19937 rng(static_cast<unsigned int>(std::hash<std::string>{}(original_root.SerializeAsString())));
+        pcg64_fast rng(std::hash<std::string>{}(original_root.SerializeAsString()));
         fixIdentifiers(root, rng);
     }
 
