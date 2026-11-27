@@ -14,8 +14,9 @@ class IBackupOrRestoreCoordination
 public:
     virtual ~IBackupOrRestoreCoordination() = default;
 
-    /// Sets that the query was sent to other hosts.
-    /// Function `waitOtherHostsFinish` will check that to find out if it should really wait or not.
+    /// Sets that other hosts work on this backup or restore too: the query was sent to them, or the current host isn't the initiator.
+    /// After an error, the caller checks it to decide whether to wait for other hosts, and whether removing what the operation
+    /// left behind requires all hosts to have finished or only the current one.
     virtual void setQueryIsSentToOtherHosts() = 0;
     [[nodiscard]] virtual bool isQuerySentToOtherHosts() const = 0;
 
