@@ -27,6 +27,7 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/thread_local_rng.h>
+#include <Common/scope_guard_safe.h>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
 #include <fmt/core.h>
@@ -1000,6 +1001,16 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         /// It's important to create it outside of lock scope because
         /// otherwise it can lock parts in destructor and deadlock is possible.
         MergeTreeData::Transaction transaction(storage, NO_TRANSACTION_RAW); /// If you can not add a part to ZK, we'll remove it back from the working set.
+        /// If the commit fails, `writeExistingPart` moves an attached part back to its original directory, so the part must
+        /// leave the working set at once: as an Outdated part it would still point there, and the cleanup would remove it.
+        auto rollback_transaction = [&]
+        {
+            if (is_attach)
+                transaction.rollbackPartsToTemporaryState();
+            else
+                transaction.rollback();
+        };
+        SCOPE_EXIT_MEMORY_SAFE(if (is_attach) transaction.rollbackPartsToTemporaryState(););
         try
         {
             auto lock = storage.lockParts();
@@ -1155,7 +1166,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
         if (!Coordination::isUserError(multi_code))
         {
-            transaction.rollback();
+            rollback_transaction();
             throw Exception(
                     ErrorCodes::UNEXPECTED_ZOOKEEPER_ERROR,
                     "Unexpected ZooKeeper error while adding block {} with ID '{}': {}",
@@ -1194,7 +1205,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
             return CommitRetryContext::RESOLVE_CONFLICTS;
         }
 
-        transaction.rollback();
+        rollback_transaction();
 
         if (multi_code == Coordination::Error::ZNONODE && failed_op_idx == block_unlock_op_idx)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
