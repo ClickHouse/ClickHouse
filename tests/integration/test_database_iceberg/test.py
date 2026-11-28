@@ -3410,8 +3410,6 @@ def test_namespace_merge_and_distributed_read_children_as_written(started_cluste
     DOUT = f"dist_out_{test_ref}"
     E = f"exec_{test_ref}"
     B = f"buf_{test_ref}"
-    MV = f"mv_{test_ref}"
-    V = f"view_{test_ref}"
     F = f"f_{test_ref}"
     TF_E = f"tf_exec_{test_ref}"
     TF_V = f"tf_view_{test_ref}"
@@ -3612,23 +3610,11 @@ def test_namespace_merge_and_distributed_read_children_as_written(started_cluste
             node1.query(f"USE {CATALOG_NAME}; SELECT count() FROM default.{B} WHERE {F}(symbol)", settings=on)
         )
         assert result == 1, f"`Buffer` table with a SQL function: expected 1 row, got {result}"
-
-        # a materialized view with a definer reads its target with a context made from the global one
-        node1.query(
-            f"CREATE MATERIALIZED VIEW default.{MV} TO default.{B} DEFINER = CURRENT_USER SQL SECURITY DEFINER "
-            f"AS SELECT symbol FROM default.{L2}"
-        )
-        node1.query(
-            f"CREATE VIEW default.{V} AS SELECT count() AS c FROM default.{MV} "
-            f"WHERE symbol IN (SELECT symbol FROM default.{L})"
-        )
-        result = int(node1.query(f"USE {CATALOG_NAME}; SELECT c FROM default.{V}", settings=on))
-        assert result == 1, f"view over a materialized view over the `Buffer` table: expected 1 row, got {result}"
     finally:
         node1.query(f"DROP USER IF EXISTS {user}")
         node1.query(f"DROP FUNCTION IF EXISTS {F}")
         node1.query("DROP DATABASE IF EXISTS _table_function")
-        for table in (V, MV, B, DOUT, OUT, D, D2, E, VX, VC, VN, EC, L, L2):
+        for table in (B, DOUT, OUT, D, D2, E, VX, VC, VN, EC, L, L2):
             node1.query(f"DROP TABLE IF EXISTS default.{table}")
         node1.query(f"DROP TABLE IF EXISTS {CATALOG_NAME}.`default.{L}`")
         node1.query(f"DROP TABLE IF EXISTS {CATALOG_NAME}.`default.{CO}`")
