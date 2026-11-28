@@ -928,6 +928,7 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         if (checkIfWrongRegionDefined(bucket, error, new_region))
         {
             request.overrideRegion(new_region);
+            overrideURIForBucket(request);
             continue;
         }
 

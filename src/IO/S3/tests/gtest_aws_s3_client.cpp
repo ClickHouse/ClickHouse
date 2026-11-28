@@ -1872,7 +1872,7 @@ TEST(IOTestAwsS3Client, WrongSigningRegionBadRequest)
 namespace
 {
 
-/// Answers `HeadBucket` with the region `us-west-2` and every other `HEAD` with an empty object, whose host it records.
+/// Answers `HeadBucket` with region `us-west-2`, a `GET` outside it with a wrong-region `400`, else an empty object whose host it records.
 class BucketRegionHandler : public Poco::Net::HTTPRequestHandler
 {
 public:
@@ -1881,6 +1881,17 @@ public:
     {
         const Poco::URI uri(request.getURI());
         const auto & path = uri.getPath();
+        if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET && !uri.getHost().contains(".s3.us-west-2."))
+        {
+            const std::string body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>AuthorizationHeaderMalformed</Code>"
+                                     "<Message>wrong region</Message><Region>us-west-2</Region></Error>";
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST);
+            response.set("x-amz-bucket-region", "us-west-2");
+            response.setContentType("application/xml");
+            response.setContentLength(body.size());
+            response.send() << body;
+            return;
+        }
         if (path == "/" || (uri.getHost().starts_with("s3.") && std::ranges::count(path, '/') == 1))
             response.set("x-amz-bucket-region", "us-west-2");
         else
@@ -1925,14 +1936,15 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
     SCOPE_EXIT(server.stop());
     const UInt16 port = server_socket.address().port();
 
-    const auto host_of_head_object = [&](const std::string & allowed_hosts, const std::string & endpoint, const std::string & bucket)
+    const auto host_of_request = [&](
+        const std::string & force_region, const std::string & allowed_hosts, const std::string & endpoint, const std::string & bucket)
     {
         DB::RemoteHostFilter remote_host_filter;
         setAllowedHostsForWebIdentityStsTests(remote_host_filter, allowed_hosts);
         const auto protocol = endpoint.starts_with("https://") ? DB::ProxyConfiguration::Protocol::HTTPS : DB::ProxyConfiguration::Protocol::HTTP;
 
         auto client_configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
-            /* force_region = */ "",
+            force_region,
             remote_host_filter,
             /* s3_max_redirects = */ 10,
             DB::S3::PocoHTTPClientConfiguration::RetryStrategy{.max_retries = 0, .initial_delay_ms = 1, .max_delay_ms = 1},
@@ -1964,25 +1976,39 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
             /* headers = */ {},
             DB::S3::CredentialsConfiguration{.no_sign_request = true, .forbid_implicit_credentials = true});
 
-        DB::S3::HeadObjectRequest request;
-        request.SetBucket(bucket);
-        request.SetKey("key");
-        EXPECT_TRUE(client->HeadObject(request).IsSuccess()) << bucket;
+        if (force_region.empty())
+        {
+            DB::S3::HeadObjectRequest request;
+            request.SetBucket(bucket);
+            request.SetKey("key");
+            EXPECT_TRUE(client->HeadObject(request).IsSuccess()) << bucket;
+        }
+        else
+        {
+            DB::S3::GetObjectRequest request;
+            request.SetBucket(bucket);
+            request.SetKey("key");
+            auto outcome = client->GetObject(request);
+            EXPECT_TRUE(outcome.IsSuccess()) << bucket;
+        }
 
         std::lock_guard lock(mutex);
         return std::exchange(last_host, "");
     };
 
-    EXPECT_EQ(host_of_head_object("", "http://s3.amazonaws.com", "bucket-a"), "bucket-a.s3.us-west-2.amazonaws.com");
-    EXPECT_EQ(host_of_head_object("<host>bucket-b.s3.amazonaws.com</host>", "http://s3.amazonaws.com", "bucket-b"), "bucket-b.s3.amazonaws.com");
+    EXPECT_EQ(host_of_request("", "", "http://s3.amazonaws.com", "bucket-a"), "bucket-a.s3.us-west-2.amazonaws.com");
+    EXPECT_EQ(host_of_request("", "<host>bucket-b.s3.amazonaws.com</host>", "http://s3.amazonaws.com", "bucket-b"), "bucket-b.s3.amazonaws.com");
 
     /// Over HTTPS, a bucket with a dot is sent path style, so the filter must check that URL, not the virtual-hosted one.
     EXPECT_EQ(
-        host_of_head_object("<host>dotted.bucket-c.s3.us-west-2.amazonaws.com</host>", "https://s3.amazonaws.com", "dotted.bucket-c"),
+        host_of_request("", "<host>dotted.bucket-c.s3.us-west-2.amazonaws.com</host>", "https://s3.amazonaws.com", "dotted.bucket-c"),
         "s3.amazonaws.com");
     EXPECT_EQ(
-        host_of_head_object("<host>s3.us-west-2.amazonaws.com</host>", "https://s3.amazonaws.com", "dotted.bucket-d"),
+        host_of_request("", "<host>s3.us-west-2.amazonaws.com</host>", "https://s3.amazonaws.com", "dotted.bucket-d"),
         "s3.us-west-2.amazonaws.com");
+
+    /// An explicit wrong region is corrected by the `400`, and the retry goes to the regional endpoint.
+    EXPECT_EQ(host_of_request("us-east-1", "", "http://s3.amazonaws.com", "bucket-e"), "bucket-e.s3.us-west-2.amazonaws.com");
 }
 
 namespace DB::ErrorCodes
