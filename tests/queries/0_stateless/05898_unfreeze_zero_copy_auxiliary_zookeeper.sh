@@ -7,8 +7,6 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
-# shellcheck source=./parts.lib
-. "$CUR_DIR"/parts.lib
 
 # A frozen part of a zero-copy table on an auxiliary ZooKeeper keeps its zero-copy lock in that ZooKeeper.
 # Once the table's own part is gone, UNFREEZE must remove that lock, otherwise the blobs are never deleted.
@@ -40,7 +38,16 @@ function check()
 
     $CLICKHOUSE_CLIENT -q "ALTER TABLE ${table} FREEZE WITH NAME '${CLICKHOUSE_TEST_UNIQUE_NAME}_${case}'" > /dev/null
     $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE ${table}"
-    wait_for_delete_inactive_parts "${table}"
+    # `_state` makes system.parts also list parts in the `Deleting` state, which are not yet removed from the disk.
+    local removed=0
+    for _ in {1..120}; do
+        if [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = '${table}' AND _state != 'Active'") -eq 0 ]]; then
+            removed=1
+            break
+        fi
+        sleep 0.5
+    done
+    [[ $removed -eq 1 ]] || echo "Timed out waiting for the removal of the old parts of ${table}" >&2
 
     local locks="SELECT count() FROM system.zookeeper
         WHERE zookeeperName = 'zookeeper2' AND path = '/clickhouse/zero_copy/zero_copy_s3/${sid}' AND name IN (${parts})"
