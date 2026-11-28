@@ -11,8 +11,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # `FORGET PARTITION` restarts the block numbers of a partition, so the next `INSERT` writes a part with the name of a
 # dropped one. The query condition cache entries of the dropped part must not be used.
 
-# The uncompressed cache is keyed by file path, so it can serve the dropped part's data here too.
-SETTINGS="SET use_query_condition_cache = 1, use_uncompressed_cache = 0, insert_keeper_fault_injection_probability = 0;"
+# The uncompressed and mmapped file caches are keyed by file path, so they can serve the dropped part's data here too.
+SETTINGS="SET use_query_condition_cache = 1, use_uncompressed_cache = 0, min_bytes_to_use_mmap_io = 0, insert_keeper_fault_injection_probability = 0;"
 
 function check()
 {
@@ -31,7 +31,8 @@ function check()
     "
 
     # `DROP PARTITION` does not wait until the dropped parts are removed, and `FORGET PARTITION` needs it.
-    while [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = '$table'") != 0 ]]; do
+    # Without `_state`, `system.parts` omits the parts that are being deleted.
+    while [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = '$table' AND notEmpty(_state)") != 0 ]]; do
         sleep 0.5
     done
 
