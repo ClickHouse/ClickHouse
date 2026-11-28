@@ -9,6 +9,9 @@ namespace DB
 
 struct DistributedQueryTaskBatch;
 
+/// The stateless worker endpoint of the worker at `host` and `port`, which the requests below go to.
+String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, const ContextPtr & context);
+
 /// Sends `start_tasks` with the tasks of `batch`, all of the query `unique_query_id` and for this worker. `collectors` names
 /// what the worker collects for them (the `collect` URL parameter); status replies carry only those payloads.
 String sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, const DistributedQueryTaskBatch & batch,

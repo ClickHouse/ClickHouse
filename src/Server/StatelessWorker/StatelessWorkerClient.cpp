@@ -12,6 +12,7 @@
 #include <base/types.h>
 #include <fmt/format.h>
 #include <IO/ReadHelpers.h>
+#include <Poco/URI.h>
 
 namespace DB
 {
@@ -266,6 +267,19 @@ void forgetTask(const String & endpoint_uri, const String & task_id, const Conte
 
     std::string s;
     readStringUntilEOF(s, *in);
+}
+
+String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, const ContextPtr & context)
+{
+    const String default_endpoint = context->getConfigRef().getString("stateless_worker_server.endpoint", "localhost");
+    const String endpoint = context->getConfigRef().getString("stateless_worker_client.endpoint", "stateless_worker/" + default_endpoint);
+    Poco::URI uri;
+    /// Match the interserver scheme so a server with interserver_https_port is not sent plaintext.
+    uri.setScheme(context->getInterserverScheme());
+    uri.setHost(host);
+    uri.setPort(port);
+    uri.addQueryParameter("endpoint", endpoint);
+    return uri.toString();
 }
 
 }

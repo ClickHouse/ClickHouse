@@ -18,7 +18,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
-#include <QueryPipeline/RemoteTaskTracker.h>
+#include <QueryPipeline/RemoteTaskDispatcher.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation.h>
@@ -47,8 +47,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/ReadBufferFromString.h>
-#include <Poco/URI.h>
-#include <Server/StatelessWorker/StatelessWorkerClient.h>
 #include <Server/DistributedQuery/StreamingExchangeLookup.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Processors/Transforms/MergeRuntimeFiltersTransform.h>
@@ -75,18 +73,8 @@
 #include <Poco/Message.h>
 
 
-namespace CurrentMetrics
-{
-    extern const Metric DistributedPlanTaskDispatchThreads;
-    extern const Metric DistributedPlanTaskDispatchThreadsActive;
-    extern const Metric DistributedPlanTaskDispatchThreadsScheduled;
-}
-
 namespace ProfileEvents
 {
-    extern const Event DistributedPlanRemoteTasks;
-    extern const Event DistributedPlanTaskBatches;
-    extern const Event DistributedPlanRemoteTasksSent;
     extern const Event DistributedPlanLocalExecution;
     extern const Event DistributedPlanHostsUsed;
     extern const Event RuntimeFilterReceiveBranchFailures;
@@ -101,9 +89,6 @@ static_assert(MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES == StreamingExchangePro
 
 namespace Setting
 {
-    extern const SettingsUInt64 distributed_plan_task_dispatch_threads;
-    extern const SettingsBool distributed_plan_task_dispatch_batching;
-    extern const SettingsUInt64 distributed_plan_task_dispatch_stages_per_flush;
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsUInt64 distributed_plan_workers_num;
@@ -1503,20 +1488,13 @@ public:
         StageWakeupPtr stage_wakeup_)
         : DistributedQueryPlanExecutor(unique_query_id_, distributed_query_plan_, std::move(context_), std::move(cancellation_), std::move(stage_wakeup_))
         , task_to_host_map(std::move(task_to_host_map_))
-        , running_tasks(8, context, cancellation, stage_wakeup, logger)
-        , batch_dispatch(context->getSettingsRef()[Setting::distributed_plan_task_dispatch_batching])
-        , stages_per_flush(stagesPerFlush(context))
     {
         /// A null map belongs to an in-process plan, which createDistributedQueryExecutor routes to
         /// the local executor instead.
         chassert(task_to_host_map);
-        /// One sender per worker at a time, so more threads than workers would stay idle.
-        const size_t workers = std::max<size_t>(task_to_host_map->getWorkerAddresses().size(), 1);
-        const UInt64 dispatch_threads = context->getSettingsRef()[Setting::distributed_plan_task_dispatch_threads];
-        const size_t sender_threads = dispatch_threads == 0 ? workers : std::min<size_t>(dispatch_threads, workers);
-        /// No free threads: the batches usually go out at the start, and an idle sender would hold a global pool thread until the query ends.
-        task_senders.emplace(CurrentMetrics::DistributedPlanTaskDispatchThreads, CurrentMetrics::DistributedPlanTaskDispatchThreadsActive,
-            CurrentMetrics::DistributedPlanTaskDispatchThreadsScheduled, sender_threads, /*max_free_threads=*/ 0, /*queue_size=*/ 0);
+        dispatcher.emplace(unique_query_id, task_to_host_map->getWorkerAddresses(), logicalQueryId(context->getClientInfo()),
+            distributed_query_plan.exchange_descriptions, /// TODO: add only exchanges for this stage
+            getTaskSettingsChanges(context), context, cancellation, stage_wakeup, logger);
         QueryStatusPtr query_status = context->getProcessListElement();
         Strings worker_hosts;
         for (const auto & worker : task_to_host_map->getWorkerAddresses())
@@ -1526,24 +1504,11 @@ public:
         for (const auto & [task_id, worker_index] : task_to_host_map->getTaskWorkerIndices())
             distinct_hosts.insert(task_to_host_map->getWorkerAddresses()[worker_index].host);
         ProfileEvents::increment(ProfileEvents::DistributedPlanHostsUsed, distinct_hosts.size());
-
-        String default_endpoint = context->getConfigRef().getString("stateless_worker_server.endpoint", "localhost");
-        auto endpoint = context->getConfigRef().getString("stateless_worker_client.endpoint", "stateless_worker/" + default_endpoint);
-        for (const auto & worker : task_to_host_map->getWorkerAddresses())
-        {
-            Poco::URI stateless_worker_uri;
-            /// Match the interserver scheme so a server with interserver_https_port is not sent plaintext.
-            stateless_worker_uri.setScheme(context->getInterserverScheme());
-            stateless_worker_uri.setHost(worker.host);
-            stateless_worker_uri.setPort(worker.stateless_worker_port);
-            stateless_worker_uri.addQueryParameter("endpoint", endpoint);
-            worker_endpoint_uris.push_back(stateless_worker_uri.toString());
-        }
     }
 
     void cleanup() override
     {
-        running_tasks.cancel();
+        dispatcher->cleanup();
 #if defined(OS_LINUX) || defined(OS_DARWIN)
         /// Drop any still-pending exchange connection slots that belong to this query
         /// (the peer was cancelled or never arrived). Without this they would leak
@@ -1554,31 +1519,10 @@ public:
     }
 
 protected:
-    static std::optional<UInt64> stagesPerFlush(const ContextPtr & query_context)
-    {
-        if (const UInt64 stages = query_context->getSettingsRef()[Setting::distributed_plan_task_dispatch_stages_per_flush])
-            return stages;
-        return std::nullopt;
-    }
-
-    RemoteTaskTracker::RunningTaskInfo buildTaskInfo(const String & task_id) const
-    {
-        return {worker_endpoint_uris.at(task_to_host_map->getTaskWorkerIndex(task_id)), makeUniqueTaskId(unique_query_id, task_id)};
-    }
-
     void startStage(const String & stage_name, const DistributedQueryStage & stage) override
     {
-        DistributedQueryTaskDescription task_description;
-        task_description.initial_query_id = logicalQueryId(context->getClientInfo());
-        task_description.serialized_query_plan = std::make_shared<const String>(serializeQueryPlan(stage.query_plan_fragment, context));
-        task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
-        task_description.settings_changes = getTaskSettingsChanges(context);
-        queueStageTasks(stage_name, stage, task_description);
-        if (stages_per_flush && ++stages_since_flush >= *stages_per_flush)
-        {
-            stages_since_flush = 0;
-            dispatchQueuedTasks();
-        }
+        auto serialized_query_plan = std::make_shared<const String>(serializeQueryPlan(stage.query_plan_fragment, context));
+        dispatcher->enqueueStage(groupStageTasksByWorker(stage_name, stage, serialized_query_plan));
     }
 
     void checkBeforeStartingTask()
@@ -1614,44 +1558,13 @@ protected:
 
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) override
     {
-        return running_tasks.waitForStage(stage_name, timeout_ms);
-    }
-
-    /// The batches of one worker, sent by one sender at a time, so the worker gets them in order.
-    struct WorkerSendQueue
-    {
-        std::mutex mutex;
-        DequeWithMemoryTracking<DistributedQueryTaskBatch> batches TSA_GUARDED_BY(mutex);
-        /// A sender job drains the queue: only the flush that sets it starts one, and the job clears it when it finds the queue
-        /// empty, so every batch has a sender and the next one goes only after the worker scheduled the previous one. The worker
-        /// then starts its stages in the walk's order, consumers before their streaming producers.
-        bool send_in_flight TSA_GUARDED_BY(mutex) = false;
-    };
-
-    using StagePerWorker = MapWithMemoryTracking<WorkerIndex, DistributedQueryTaskBatch::Stage>;
-
-    /// Appends the tasks of a stage to the batch of their worker, or one batch per task when batching is off;
-    /// `dispatchQueuedTasks` sends them.
-    void queueStageTasks(const String & stage_name, const DistributedQueryStage & stage, const DistributedQueryTaskDescription & stage_description)
-    {
-        if (batch_dispatch)
-        {
-            appendStagesToBatches(groupStageTasksByWorker(stage_name, stage, stage_description.serialized_query_plan), stage_description);
-            return;
-        }
-
-        for (const auto & task : stage.tasks)
-        {
-            checkBeforeStartingTask();
-            auto & batch = addBatch(task_to_host_map->getTaskWorkerIndex(task.task_id), stage_description);
-            batch.stages.push_back({stage_name, stage_description.serialized_query_plan, {{task, getExchangeStreamSources(task)}}});
-        }
+        return dispatcher->waitForStage(stage_name, timeout_ms);
     }
 
     /// The tasks of a stage grouped by their worker, as one batch stage per worker.
-    StagePerWorker groupStageTasksByWorker(const String & stage_name, const DistributedQueryStage & stage, const SerializedQueryPlanPtr & serialized_query_plan)
+    RemoteTaskDispatcher::StagePerWorker groupStageTasksByWorker(const String & stage_name, const DistributedQueryStage & stage, const SerializedQueryPlanPtr & serialized_query_plan)
     {
-        StagePerWorker stage_per_worker;
+        RemoteTaskDispatcher::StagePerWorker stage_per_worker;
         for (const auto & task : stage.tasks)
         {
             checkBeforeStartingTask();
@@ -1663,160 +1576,14 @@ protected:
         return stage_per_worker;
     }
 
-    /// Appends each worker's stage to the worker's batch of this flush.
-    void appendStagesToBatches(StagePerWorker stage_per_worker, const DistributedQueryTaskDescription & stage_description)
-    {
-        for (auto & [worker, batch_stage] : stage_per_worker)
-        {
-            auto & batches = queued_batches[worker];
-            auto & batch = batches.empty() ? addBatch(worker, stage_description) : batches.back();
-            batch.stages.push_back(std::move(batch_stage));
-        }
-    }
-
-    /// A new queued batch of `worker`, with the query's fields.
-    DistributedQueryTaskBatch & addBatch(WorkerIndex worker, const DistributedQueryTaskDescription & stage_description)
-    {
-        auto & batch = queued_batches[worker].emplace_back();
-        batch.initial_query_id = stage_description.initial_query_id;
-        batch.exchanges = stage_description.exchanges;
-        batch.settings_changes = stage_description.settings_changes;
-        return batch;
-    }
-
-    /// Tracks the tasks of `batches` before they are sent, so the teardown cancels a task whose start is in flight.
-    void registerQueuedTasks(const VectorWithMemoryTracking<DistributedQueryTaskBatch> & batches)
-    {
-        for (const auto & batch : batches)
-        {
-            for (const auto & batch_stage : batch.stages)
-            {
-                for (const auto & batch_task : batch_stage.tasks)
-                {
-                    auto task_info = buildTaskInfo(batch_task.task.task_id);
-                    LOG_DEBUG(logger, "Queueing task {} for {}", task_info.task_id, task_info.endpoint_uri);
-                    running_tasks.registerTask(batch_stage.name, std::move(task_info));
-                    ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasks);
-                }
-            }
-        }
-    }
-
     void dispatchQueuedTasks() override
     {
-        for (auto & [worker, batches] : queued_batches)
-        {
-            registerQueuedTasks(batches);
-
-            auto & queue = send_queues[worker];
-            if (!queue)
-                queue = std::make_shared<WorkerSendQueue>();
-            bool start_sender = false;
-            {
-                std::lock_guard lock(queue->mutex);
-                for (auto & batch : batches)
-                    queue->batches.push_back(std::move(batch));
-                start_sender = !std::exchange(queue->send_in_flight, true);
-            }
-
-            if (!start_sender)
-                continue;
-
-            try
-            {
-                task_senders->scheduleOrThrow(
-                    [this, worker, queue, query_cancellation = cancellation, task_logger = logger, thread_group = CurrentThread::getGroup()]
-                    {
-                        ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
-                        try
-                        {
-                            sendQueuedBatches(worker, queue);
-                        }
-                        catch (...)
-                        {
-                            tryLogCurrentException(task_logger, fmt::format("Cannot send a batch of tasks to {}", worker_endpoint_uris[worker]));
-                            query_cancellation->recordCurrentException();
-                        }
-                    });
-            }
-            catch (...)
-            {
-                /// The tasks are tracked, so the teardown cancels them on their worker.
-                {
-                    std::lock_guard lock(queue->mutex);
-                    queue->batches.clear();
-                    queue->send_in_flight = false;
-                }
-                cancellation->recordCurrentException();
-                throw;
-            }
-        }
-        queued_batches.clear();
-    }
-
-    /// Pops the next batch of `queue` or returns nullopt when none is available
-    /// Clears the flag to enable new thread to send tasks over the same worker queue
-    std::optional<DistributedQueryTaskBatch> takeNextBatch(WorkerSendQueue & queue)
-    {
-        std::lock_guard lock(queue.mutex);
-        /// A cancelled query needs no more tasks; the teardown cancels the tracked ones on their worker.
-        if (queue.batches.empty() || cancellation->isCancelled())
-        {
-            queue.batches.clear();
-            queue.send_in_flight = false;
-            return std::nullopt;
-        }
-        auto batch = std::move(queue.batches.front());
-        queue.batches.pop_front();
-        return batch;
-    }
-
-    /// Sends the batches of one worker in order until its queue is empty.
-    void sendQueuedBatches(const WorkerIndex worker, const std::shared_ptr<WorkerSendQueue> & queue)
-    {
-        TaskCollectors collectors;
-        collectors.logs = running_tasks.receivesWorkerLogs();
-        const String unique_query_id_string = toString(unique_query_id);
-        try
-        {
-            while (auto batch = takeNextBatch(*queue))
-            {
-                size_t task_count = 0;
-                for (const auto & batch_stage : batch->stages)
-                    task_count += batch_stage.tasks.size();
-                LOG_DEBUG(logger, "Sending a batch of {} tasks of {} stages to {}", task_count, batch->stages.size(), worker_endpoint_uris[worker]);
-                sendTaskBatch(worker_endpoint_uris[worker], unique_query_id_string, *batch, unique_query_id_string, collectors, context);
-                ProfileEvents::increment(ProfileEvents::DistributedPlanTaskBatches);
-                ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasksSent, task_count);
-                for (const auto & batch_stage : batch->stages)
-                    for (const auto & batch_task : batch_stage.tasks)
-                        running_tasks.startPolling(batch_stage.name, makeUniqueTaskId(unique_query_id, batch_task.task.task_id));
-            }
-        }
-        catch (...)
-        {
-            std::lock_guard lock(queue->mutex);
-            queue->batches.clear();
-            queue->send_in_flight = false;
-            throw;
-        }
+        dispatcher->flush();
     }
 
     TaskToHostMapPtr task_to_host_map;
-    /// The stateless worker endpoint of each worker, in the order of `TaskToHostMap::getWorkerAddresses`.
-    VectorWithMemoryTracking<String> worker_endpoint_uris;
-    RemoteTaskTracker running_tasks;
-    const bool batch_dispatch;
-    const std::optional<UInt64> stages_per_flush;
-    /// Stages queued since `startStage` last flushed; query thread only.
-    size_t stages_since_flush = 0;
-    /// The batches `startStage` built and `dispatchQueuedTasks` has not handed over yet; query thread only.
-    UnorderedMapWithMemoryTracking<WorkerIndex, VectorWithMemoryTracking<DistributedQueryTaskBatch>> queued_batches;
-    /// The send queue of each worker that got batches; query thread only, a sender job holds its own queue.
-    UnorderedMapWithMemoryTracking<WorkerIndex, std::shared_ptr<WorkerSendQueue>> send_queues;
-    /// Sends the batches, so the query thread never waits for a worker; set in the constructor. Declared last, so its jobs are
-    /// joined before the other members are destroyed.
-    std::optional<ThreadPool> task_senders;
+    /// Set in the constructor, once the map is checked.
+    std::optional<RemoteTaskDispatcher> dispatcher;
 };
 
 
