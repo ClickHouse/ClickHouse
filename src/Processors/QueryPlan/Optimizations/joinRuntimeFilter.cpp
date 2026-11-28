@@ -159,8 +159,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     const RuntimeFilterGeometry & filter_geometry,
     bool check_left_does_not_contain,
     std::optional<UInt64> distinct_keys_hint,
-    bool distinct_keys_hint_matches_filter_key,
-    bool exact_values_only)
+    bool distinct_keys_hint_matches_filter_key)
 {
     LOG_TRACE(
         getLogger("joinRuntimeFilter"),
@@ -185,8 +184,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
             .polarity = check_left_does_not_contain ? RuntimeFilterPolarity::NotContains : RuntimeFilterPolarity::Contains,
             .track_key_range = optimization_settings.enable_join_runtime_filters_index_analysis,
             .distinct_keys_hint = distinct_keys_hint,
-            .distinct_keys_hint_matches_filter_key = distinct_keys_hint_matches_filter_key,
-            .exact_values_only = exact_values_only});
+            .distinct_keys_hint_matches_filter_key = distinct_keys_hint_matches_filter_key});
     new_build_filter_node->step->setStepDescription(fmt::format("Build runtime join filter on {}", join_key_build_side.name), 200);
     new_build_filter_node->children = {build_filter_node};
     build_filter_node = new_build_filter_node;
@@ -209,7 +207,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
 
 static bool supportsRuntimeFilter(JoinAlgorithm join_algorithm, bool can_run_grace_hash, JoinStrictness join_strictness)
 {
-    /// Algorithms that read the right side before the left one; `full_sorting_merge` gets an exact-set filter instead (see below).
+    /// Algorithms that read the right side before the left one; `full_sorting_merge` gets a filter only in the case below.
     /// A `grace_hash` that the join pickers pass over for lack of a spill threshold does not count: the list is cut down to
     /// these algorithms below, and `grace_hash` left alone in it is no longer passed over but refused.
     /// `GraceHashJoin` never executes an `ASOF` join (see `GraceHashJoin::isSupported`), so it must not be treated as a viable
@@ -364,7 +362,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         join_step->getPlannedAlgorithm() != JoinAlgorithm::FULL_SORTING_MERGE &&
         std::ranges::any_of(join_algorithms, supports_runtime_filter);
 
-    /// `full_sorting_merge` reads both sides at once: its filter is an exact key set that prunes what the left side reads after it is built.
+    /// `full_sorting_merge` reads both sides at once: its filter prunes what the left side reads after it is built.
     /// Only for a MergeTree left side, and not for a MergeTree right side, whose in-order read and shard-by-PK-ranges merge it would prevent.
     /// Only for a right side known to fit the exact set: the merge waits for the whole right side, and a filter over a larger one delays it.
     const bool use_full_sorting_merge_runtime_filter =
@@ -715,8 +713,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                 filter_geometry,
                 check_left_does_not_contain,
                 distinct_keys_hint,
-                /*distinct_keys_hint_matches_filter_key=*/hash_table_keys_count == 1,
-                /*exact_values_only=*/use_full_sorting_merge_runtime_filter);
+                /*distinct_keys_hint_matches_filter_key=*/hash_table_keys_count == 1);
             all_filter_conditions.push_back(
                 check_left_does_not_contain ? addNullBypassForAntiJoin(filter_dag, &filter_condition, {join_key_probe_side})
                                             : &filter_condition);

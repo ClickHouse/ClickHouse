@@ -1,6 +1,6 @@
 -- JOIN runtime filters for `full_sorting_merge` with a MergeTree left side and a right side known to have at most
--- `join_runtime_filter_exact_values_limit` rows: the filter keeps an exact key set, and it prunes the granules of the
--- left side that are not read yet when it completes.
+-- `join_runtime_filter_exact_values_limit` rows: the filter prunes the granules of the left side that are not read
+-- yet when it completes.
 
 SET enable_join_runtime_filters = 1;
 SET enable_join_runtime_filters_index_analysis = 1;

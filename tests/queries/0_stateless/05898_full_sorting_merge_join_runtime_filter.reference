@@ -70,7 +70,7 @@ limit with ties	0
 limit	1
 filtered right side	0
 materialized cte	0
-wide strings kind	Runtime filter (disabled: too many keys for exact set)
+wide strings kind	Runtime filter (bloom filter)
 -- pruned
 4	4	1
 1	1	2

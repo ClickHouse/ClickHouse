@@ -31,10 +31,7 @@ public:
     [[nodiscard]] const String & getFilterName() const { return filter_name; }
     [[nodiscard]] const String & getFilterKey() const { return filter_key; }
     [[nodiscard]] const DataTypePtr & getFilterColumnType() const { return filter_column_type; }
-    [[nodiscard]] bool allowsNotExactFilter() const
-    {
-        return build_options.polarity == RuntimeFilterPolarity::Contains && !build_options.exact_values_only;
-    }
+    [[nodiscard]] bool allowsNotExactFilter() const { return build_options.polarity == RuntimeFilterPolarity::Contains; }
     [[nodiscard]] const RuntimeFilterGeometry & getGeometry() const { return build_options.geometry; }
     void setGeometry(const RuntimeFilterGeometry & geometry_) { build_options.geometry = geometry_; }
 
