@@ -448,11 +448,12 @@ void sortBlock(Block & block, const SortDescription & description, UInt64 limit,
 void sortBlockInParallel(Block & block, const SortDescription & description, size_t max_threads)
 {
     static constexpr size_t min_rows_per_range = 65536;
+    static constexpr size_t min_rows_to_sort_in_parallel = 4 * min_rows_per_range;
     static constexpr size_t samples_per_range = 32;
 
     const size_t rows = block.rows();
     const size_t num_ranges = std::min(max_threads, rows / min_rows_per_range);
-    if (num_ranges < 2)
+    if (num_ranges < 2 || rows < min_rows_to_sort_in_parallel)
     {
         sortBlock(block, description);
         return;
@@ -472,6 +473,14 @@ void sortBlockInParallel(Block & block, const SortDescription & description, siz
     std::vector<size_t> samples(samples_per_range * num_ranges);
     for (size_t i = 0; i < samples.size(); ++i)
         samples[i] = i * rows / samples.size();
+
+    /// Rows that are already in order, in either direction, sort fastest on one thread, which detects the order.
+    if (std::is_sorted(samples.begin(), samples.end(), less) || std::is_sorted(samples.rbegin(), samples.rend(), less))
+    {
+        sortBlock(block, description);
+        return;
+    }
+
     ::sort(samples.begin(), samples.end(), less);
 
     std::vector<size_t> splitters(num_ranges - 1);

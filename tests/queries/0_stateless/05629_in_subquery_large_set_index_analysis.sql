@@ -1,5 +1,5 @@
--- Index analysis sorts a set of `IN` with more than 131072 elements on several threads. Each key type below gets
--- a set of 200000 elements that matches two narrow ranges of the key, so the primary key must prune, and the
+-- Index analysis sorts a set of `IN` with at least 262144 elements on several threads. Each key type below gets
+-- a set of 300000 elements that matches two narrow ranges of the key, so the primary key must prune, and the
 -- pruning must neither drop matching rows nor differ from the single-threaded sort.
 -- Random settings limits: max_bytes_before_external_set=(0, 0); max_bytes_ratio_before_external_set=(0, 0)
 -- The sets stay in memory: index analysis does not use a set written to disk while it is built.
@@ -11,14 +11,14 @@ CREATE TABLE t_str (k String) ENGINE = MergeTree ORDER BY k SETTINGS index_granu
 CREATE TABLE t_nullable (k Nullable(String)) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024, allow_nullable_key = 1;
 CREATE TABLE t_tuple (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY (a, b) SETTINGS index_granularity = 1024;
 
-INSERT INTO t_u64 SELECT number FROM numbers(400000);
-INSERT INTO t_str SELECT leftPad(toString(number), 7, '0') FROM numbers(400000);
-INSERT INTO t_nullable SELECT if(number >= 390000, NULL, leftPad(toString(number), 7, '0')) FROM numbers(400000);
-INSERT INTO t_tuple SELECT intDiv(number, 1000), number % 1000 FROM numbers(400000);
+INSERT INTO t_u64 SELECT number FROM numbers(600000);
+INSERT INTO t_str SELECT leftPad(toString(number), 7, '0') FROM numbers(600000);
+INSERT INTO t_nullable SELECT if(number >= 590000, NULL, leftPad(toString(number), 7, '0')) FROM numbers(600000);
+INSERT INTO t_tuple SELECT intDiv(number, 1000), number % 1000 FROM numbers(600000);
 
--- The set: [50000, 150000) and [250000, 350000), in a scrambled order.
+-- The set: [50000, 200000) and [350000, 500000), in a scrambled order.
 DROP VIEW IF EXISTS set_numbers;
-CREATE VIEW set_numbers AS SELECT n + 50000 + intDiv(n, 100000) * 100000 AS x FROM (SELECT number * 7919 % 200000 AS n FROM numbers(200000));
+CREATE VIEW set_numbers AS SELECT n + 50000 + intDiv(n, 150000) * 150000 AS x FROM (SELECT number * 7919 % 300000 AS n FROM numbers(300000));
 
 SELECT 'UInt64';
 SELECT count() FROM t_u64 WHERE k IN (SELECT x FROM set_numbers) SETTINGS max_threads = 8;
@@ -67,13 +67,18 @@ FROM
 SELECT 'Constant folding';
 -- With `use_constant_folding_in_index_analysis`, each partition gets its own condition, built on a thread of the parallel
 -- per-part analysis, so the set is sorted on the `SortBlock` pool only without it.
+-- A set whose rows are already in order, ascending or descending, is sorted on one thread.
 CREATE TABLE t_partitioned (k UInt64) ENGINE = MergeTree PARTITION BY intDiv(k, 100000) ORDER BY k SETTINGS index_granularity = 1024;
-INSERT INTO t_partitioned SELECT number FROM numbers(400000);
+INSERT INTO t_partitioned SELECT number FROM numbers(600000);
 SET log_queries = 1, log_query_threads = 1, log_queries_min_query_duration_ms = 0;
 SELECT count() FROM t_partitioned WHERE k IN (SELECT x FROM set_numbers)
 SETTINGS max_threads = 4, max_threads_for_indexes = 4, use_query_condition_cache = 0, use_constant_folding_in_index_analysis = 0, log_comment = '05629_no_folding';
 SELECT count() FROM t_partitioned WHERE k IN (SELECT x FROM set_numbers)
 SETTINGS max_threads = 4, max_threads_for_indexes = 4, use_query_condition_cache = 0, use_constant_folding_in_index_analysis = 1, log_comment = '05629_folding';
+SELECT count() FROM t_partitioned WHERE k IN (SELECT number * 2 FROM numbers(300000))
+SETTINGS max_threads = 4, max_threads_for_indexes = 4, use_query_condition_cache = 0, use_constant_folding_in_index_analysis = 0, log_comment = '05629_sorted';
+SELECT count() FROM t_partitioned WHERE k IN (SELECT (299999 - number) * 2 FROM numbers(300000))
+SETTINGS max_threads = 4, max_threads_for_indexes = 4, use_query_condition_cache = 0, use_constant_folding_in_index_analysis = 0, log_comment = '05629_reversed';
 SYSTEM FLUSH LOGS query_log, query_thread_log;
 SELECT
     log_comment,
@@ -84,7 +89,7 @@ SELECT
     ) AS sorted_on_pool
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('05629_no_folding', '05629_folding')
+    AND log_comment IN ('05629_no_folding', '05629_folding', '05629_sorted', '05629_reversed')
 ORDER BY log_comment DESC;
 
 DROP VIEW set_numbers;
