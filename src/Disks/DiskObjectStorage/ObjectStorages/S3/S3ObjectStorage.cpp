@@ -530,6 +530,7 @@ ObjectStorageListResult S3ObjectStorage::listObjectsSingleLevel(
             .size_bytes = static_cast<uint64_t>(object.GetSize()),
             .last_modified = Poco::Timestamp::fromEpochTime(object.GetLastModified().Seconds()),
             .etag = String(object.GetETag()),
+            .version_id = {},
             .tags = {},
             .attributes = {},
         };
