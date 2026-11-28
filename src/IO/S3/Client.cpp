@@ -18,6 +18,7 @@
 #include <Common/Hex.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <aws/core/Aws.h>
@@ -293,6 +294,30 @@ ProviderType deduceProviderType(std::string_view url)
     return ProviderType::UNKNOWN;
 }
 
+/// For a client of the global endpoint `s3.amazonaws.com`, the regional endpoint of a bucket in `region`.
+std::optional<S3::URI> getRegionalURIForGlobalEndpoint(
+    std::string_view initial_endpoint, std::string_view bucket, std::string_view region, bool use_virtual_addressing)
+{
+    if (region.empty() || !std::ranges::all_of(region, [](char c) { return isLowerAlphaASCII(c) || isNumericASCII(c) || c == '-'; }))
+        return std::nullopt;
+
+    Poco::URI endpoint{std::string(initial_endpoint)};
+    if (endpoint.getHost() != "s3.amazonaws.com")
+        return std::nullopt;
+    endpoint.setHost(fmt::format("s3.{}.amazonaws.com", region));
+
+    S3::URI result;
+    result.endpoint = endpoint.getScheme() + "://" + endpoint.getAuthority();
+    result.bucket = bucket;
+    result.is_virtual_hosted_style = use_virtual_addressing;
+    result.uri = endpoint;
+    if (use_virtual_addressing)
+        result.uri.setHost(fmt::format("{}.{}", bucket, endpoint.getHost()));
+    else
+        result.uri.setPath(fmt::format("/{}", bucket));
+    return result;
+}
+
 }
 
 Client::Client(
@@ -462,6 +487,38 @@ Model::HeadObjectOutcome Client::HeadObject(HeadObjectRequest & request) const
     return outcome;
 }
 
+template <typename RequestType>
+void Client::overrideURIForBucket(const RequestType & request) const
+{
+    const auto & bucket = request.GetBucket();
+    if (auto uri = getURIForBucket(bucket); uri.has_value())
+    {
+        request.overrideURI(std::move(*uri));
+        return;
+    }
+
+    auto regional_uri = getRegionalURIForGlobalEndpoint(
+        initial_endpoint, bucket, request.getRegionOverride(), client_settings.use_virtual_addressing);
+    if (!regional_uri)
+        return;
+
+    /// Checks the URL the request is resolved to: the SDK sends a bucket that is not a valid host label path style.
+    const auto & remote_host_filter = client_configuration.remote_host_filter;
+    const Poco::URI regional_endpoint(regional_uri->endpoint);
+    if (!remote_host_filter.isBucketAllowed(regional_endpoint.getHost(), regional_endpoint.getPort(), String(bucket)))
+    {
+        auto resolved_request = request;
+        resolved_request.overrideURI(*regional_uri);
+        auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
+        auto resolved = endpoint_provider->ResolveEndpoint(resolved_request.GetEndpointContextParams());
+        if (!resolved.IsSuccess()
+            || !remote_host_filter.checkURL(Poco::URI(resolved.GetResult().GetURL().c_str()), /*throw_on_error*/ false))
+            return;
+    }
+
+    request.overrideURI(std::move(*regional_uri));
+}
+
 Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request) const
 {
     const auto & bucket = request.GetBucket();
@@ -480,8 +537,7 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
         request.overrideRegion(std::move(region));
     }
 
-    if (auto uri = getURIForBucket(bucket); uri.has_value())
-        request.overrideURI(std::move(*uri));
+    overrideURIForBucket(request);
 
     auto result = HeadObject(static_cast<const Model::HeadObjectRequest&>(request));
     if (result.IsSuccess())
@@ -802,8 +858,7 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         request.overrideRegion(std::move(region));
     }
 
-    if (auto uri = getURIForBucket(bucket); uri.has_value())
-        request.overrideURI(std::move(*uri));
+    overrideURIForBucket(request);
 
 
     bool found_new_endpoint = false;
