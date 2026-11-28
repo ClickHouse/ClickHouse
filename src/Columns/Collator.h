@@ -9,6 +9,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 struct UCollator;
+struct CollationRanks;
 
 /// Represents available locales for collations.
 class AvailableCollationLocales : private boost::noncopyable
@@ -53,4 +54,6 @@ public:
 private:
     std::string locale;
     UCollator * collator;
+    /// Shared by the collators of the same locale, see `compare`.
+    const CollationRanks * ranks = nullptr;
 };
