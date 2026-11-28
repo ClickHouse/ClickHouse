@@ -6699,6 +6699,16 @@ void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, Context
                     "deduplicate_merge_projection_mode = throw. "
                     "Please set setting 'deduplicate_merge_projection_mode' to 'drop' or 'rebuild'",
                     new_merging_params.getModeName());
+
+            /// registerStorageMergeTree checks these two only for a fresh definition, not on the next load.
+            if (new_merging_params.mode != MergingParams::Mode::Ordinary && metadata_for_check.hasUniqueKey())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "MODIFY ENGINE to {}MergeTree is not supported for a table with UNIQUE KEY, "
+                    "because UNIQUE KEY is only supported on the plain MergeTree engine",
+                    new_merging_params.getModeName());
+
+            if (metadata_for_check.secondary_indices.hasType("vector_similarity"))
+                checkVectorSimilarityIndexIsAllowed(new_merging_params, *settings_for_check);
         }
 
         /// The guards on the special columns of an engine (`CLEAR COLUMN sign`, `MODIFY COLUMN ver`, ...) read
