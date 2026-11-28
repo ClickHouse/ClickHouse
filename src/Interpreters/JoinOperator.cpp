@@ -476,6 +476,18 @@ bool JoinSettings::spillBehaviorDiffersFromLegacy(const JoinOperator & join_oper
     return size_limits_set;
 }
 
+bool JoinSettings::runsFullSortingMerge(const JoinOperator & join_operator) const
+{
+    for (auto algorithm : join_algorithms)
+    {
+        if (algorithm == JoinAlgorithm::DIRECT)
+            continue;
+        return (algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE)
+            && producesJoinForStep(algorithm, join_operator);
+    }
+    return false;
+}
+
 void JoinSettings::updatePlanSettings(QueryPlanSerializationSettings & settings, UInt64 version, const JoinOperator & join_operator) const
 {
     settings[QueryPlanSerializationSetting::join_algorithm] = join_algorithms;

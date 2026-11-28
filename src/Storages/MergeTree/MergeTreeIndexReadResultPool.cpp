@@ -82,6 +82,35 @@ void MergeTreeSkipIndexReader::setTopKPrimaryKeyPruning(size_t primary_key_colum
     top_k_threshold_tracker = std::move(tracker);
 }
 
+DeferredRuntimeFilterPruning::DeferredRuntimeFilterPruning(IsReady is_ready_, Compute compute_)
+    : is_ready(std::move(is_ready_))
+    , compute(std::move(compute_))
+{
+}
+
+bool DeferredRuntimeFilterPruning::isGranulePruned(size_t mark) const
+{
+    if (!resolved.load(std::memory_order_acquire))
+    {
+        if (!is_ready())
+            return false;
+
+        std::lock_guard lock(mutex);
+        if (!resolved.load(std::memory_order_relaxed))
+        {
+            granules_selected = compute();
+            resolved.store(true, std::memory_order_release);
+        }
+    }
+
+    return mark < granules_selected.size() && !granules_selected[mark];
+}
+
+void MergeTreeSkipIndexReader::setDeferredRuntimeFilterPruning(DeferredRuntimeFilterPruning::IsReady is_ready)
+{
+    deferred_runtime_filter_readiness = std::move(is_ready);
+}
+
 void MergeTreeSkipIndexReader::setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder)
 {
     global_row_index_predicate_builder = std::move(predicate_builder);
@@ -211,6 +240,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     /// of the row in that part (it may be the offset in the parent part stored by the projection), so the projection part
     /// is not pruned this way.
     const bool use_global_row_index = global_row_index_predicate_builder && !part_info->isProjectionPart();
+    std::shared_ptr<const DeferredRuntimeFilterPruning> deferred_runtime_filter_pruning;
     if ((dynamic_predicate_builder || use_global_row_index) && !ranges.empty())
     {
         /// Pruning by the primary key needs the part itself.
@@ -220,6 +250,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 "Read-time dynamic predicate pruning is not supported for part {}, which has no concrete data part",
                 part_info->getPartName());
 
+        /// Taken before the predicate is built, so that a filter completing in between is not missed.
+        const bool runtime_filters_ready = !deferred_runtime_filter_readiness || deferred_runtime_filter_readiness();
         ActionsDAG predicate_dag;
         const ActionsDAG::Node * predicate = dynamic_predicate_builder ? dynamic_predicate_builder(predicate_dag) : nullptr;
         ActionsDAG global_row_index_predicate_dag;
@@ -307,6 +339,50 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             LOG_DEBUG(log, "Dynamic read-time predicate dropped {}/{} granules in part {}",
                 granules_before - granules_after, granules_before, part_info->getPartName());
         }
+
+        /// Not all filters are complete: prune the granules not read yet by the primary key once they are.
+        if (!runtime_filters_ready && prune_primary_key && dynamic_predicate_builder)
+        {
+            const size_t marks_count = part_info->getIndexGranularity().getMarksCountWithoutFinal();
+            deferred_runtime_filter_pruning = std::make_shared<DeferredRuntimeFilterPruning>(
+                deferred_runtime_filter_readiness,
+                [data_part, ranges, marks_count, part_starting_offset = input.part_starting_offset_in_query, metadata_snapshot,
+                 deferred_context = context, builder = dynamic_predicate_builder, deferred_log = log]() -> std::vector<bool>
+                {
+                    ActionsDAG deferred_predicate_dag;
+                    const ActionsDAG::Node * deferred_predicate = builder(deferred_predicate_dag);
+                    if (!deferred_predicate)
+                        return {};
+
+                    ActionsDAGWithInversionPushDown deferred_filter_dag(deferred_predicate, deferred_context, /*boolean_context=*/true);
+                    KeyCondition key_condition(deferred_filter_dag, deferred_context, metadata_snapshot->getPrimaryKey());
+                    const auto selected_ranges = MergeTreeDataSelectExecutor::markRangesFromPKRange(
+                        data_part,
+                        ranges,
+                        part_starting_offset,
+                        metadata_snapshot,
+                        key_condition,
+                        /*part_offset_condition=*/nullptr,
+                        /*total_offset_condition=*/nullptr,
+                        /*exact_ranges=*/nullptr,
+                        /*pk_to_minmax_slot=*/nullptr,
+                        deferred_context->getSettingsRef(),
+                        deferred_log);
+
+                    const size_t granules_before = ranges.getNumberOfMarks();
+                    const size_t granules_after = selected_ranges.getNumberOfMarks();
+                    ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesConsidered, granules_before);
+                    ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesDropped, granules_before - granules_after);
+                    LOG_DEBUG(deferred_log, "Dynamic read-time predicate dropped {}/{} granules in part {} after its read started",
+                        granules_before - granules_after, granules_before, data_part->name);
+
+                    std::vector<bool> selected(marks_count, false);
+                    for (const auto & range : selected_ranges)
+                        for (auto i = range.begin; i < range.end; ++i)
+                            selected[i] = true;
+                    return selected;
+                });
+        }
     }
 
     ProfileEvents::increment(ProfileEvents::SelectedMarks, ranges.getNumberOfMarks());
@@ -328,6 +404,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     }
 
     res->index_granules = std::move(index_granules);
+    res->deferred_runtime_filter_pruning = std::move(deferred_runtime_filter_pruning);
 
     /// The minmax index for TopK filtering is subject to the same staleness check as the other skip
     /// indexes: a pending mutation that rewrites, drops or renames its column leaves the part with an
@@ -768,6 +845,9 @@ bool MergeTreeIndexReadResult::canSkipMark(size_t mark, const MergeTreeIndexGran
         chassert(mark < skip_result.granules_selected.size());
 
         if (!skip_result.granules_selected.at(mark))
+            return true;
+
+        if (skip_result.deferred_runtime_filter_pruning && skip_result.deferred_runtime_filter_pruning->isGranulePruned(mark))
             return true;
 
         if (skip_result.threshold_tracker && skip_result.threshold_tracker->isSet() && skip_result.min_max_index_for_top_k)

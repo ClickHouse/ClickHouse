@@ -42,7 +42,7 @@ BuildRuntimeFilterTransform::BuildRuntimeFilterTransform(
 
     if (build_options_.polarity == RuntimeFilterPolarity::Contains)
     {
-        if (AdaptiveSetRuntimeFilter::isDataTypeSupported(filter_column_target_type))
+        if (!build_options_.exact_values_only && AdaptiveSetRuntimeFilter::isDataTypeSupported(filter_column_target_type))
         {
             built_filter = std::make_unique<RuntimeFilter>(
                 filters_to_merge_,

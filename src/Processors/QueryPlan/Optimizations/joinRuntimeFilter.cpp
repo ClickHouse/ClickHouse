@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -157,7 +158,8 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     const RuntimeFilterGeometry & filter_geometry,
     bool check_left_does_not_contain,
     std::optional<UInt64> distinct_keys_hint,
-    bool distinct_keys_hint_matches_filter_key)
+    bool distinct_keys_hint_matches_filter_key,
+    bool exact_values_only)
 {
     LOG_TRACE(
         getLogger("joinRuntimeFilter"),
@@ -182,7 +184,8 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
             .polarity = check_left_does_not_contain ? RuntimeFilterPolarity::NotContains : RuntimeFilterPolarity::Contains,
             .track_key_range = optimization_settings.enable_join_runtime_filters_index_analysis,
             .distinct_keys_hint = distinct_keys_hint,
-            .distinct_keys_hint_matches_filter_key = distinct_keys_hint_matches_filter_key});
+            .distinct_keys_hint_matches_filter_key = distinct_keys_hint_matches_filter_key,
+            .exact_values_only = exact_values_only});
     new_build_filter_node->step->setStepDescription(fmt::format("Build runtime join filter on {}", join_key_build_side.name), 200);
     new_build_filter_node->children = {build_filter_node};
     build_filter_node = new_build_filter_node;
@@ -205,7 +208,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
 
 static bool supportsRuntimeFilter(JoinAlgorithm join_algorithm, bool can_run_grace_hash, JoinStrictness join_strictness)
 {
-    /// Runtime filter can only be applied to join algorithms that first read the right side and only after that read the left side.
+    /// Algorithms that read the right side before the left one; `full_sorting_merge` gets an exact-set filter instead (see below).
     /// A `grace_hash` that the join pickers pass over for lack of a spill threshold does not count: the list is cut down to
     /// these algorithms below, and `grace_hash` left alone in it is no longer passed over but refused.
     /// `GraceHashJoin` never executes an `ASOF` join (see `GraceHashJoin::isSupported`), so it must not be treated as a viable
@@ -213,6 +216,23 @@ static bool supportsRuntimeFilter(JoinAlgorithm join_algorithm, bool can_run_gra
     return
         join_algorithm == JoinAlgorithm::HASH ||
         (join_algorithm == JoinAlgorithm::GRACE_HASH && can_run_grace_hash && join_strictness != JoinStrictness::Asof);
+}
+
+/// Whether the input is a read from a MergeTree table, possibly behind expressions and filters.
+static bool isPlainMergeTreeRead(const QueryPlan::Node * node)
+{
+    while (node)
+    {
+        const auto * step = node->step.get();
+        if (typeid_cast<const ReadFromMergeTree *>(step))
+            return true;
+        if (!typeid_cast<const ExpressionStep *>(step) && !typeid_cast<const FilterStep *>(step))
+            return false;
+        if (node->children.size() != 1)
+            return false;
+        node = node->children.front();
+    }
+    return false;
 }
 
 /// Deterministic structural fingerprint of this join's runtime filters. Unlike a random name, it is
@@ -320,19 +340,32 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     {
         return supportsRuntimeFilter(join_algorithm, can_run_grace_hash, join_strictness);
     };
-    const bool can_use_runtime_filter =
+    const bool join_kind_supports_runtime_filter =
         (
             (join_operator.kind == JoinKind::Inner && (join_operator.strictness == JoinStrictness::All || join_operator.strictness == JoinStrictness::Any || join_operator.strictness == JoinStrictness::Asof))
             || ((join_operator.kind == JoinKind::Left || join_operator.kind == JoinKind::Right) && join_operator.strictness == JoinStrictness::Semi)
             || ((join_operator.kind == JoinKind::Left || join_operator.kind == JoinKind::Right) && join_operator.strictness == JoinStrictness::Anti)
             || (join_operator.kind == JoinKind::Right && (join_operator.strictness == JoinStrictness::All || join_operator.strictness == JoinStrictness::Any))
         ) &&
-        (join_operator.locality == JoinLocality::Unspecified || join_operator.locality == JoinLocality::Local) &&
+        (join_operator.locality == JoinLocality::Unspecified || join_operator.locality == JoinLocality::Local);
+
+    const bool use_hash_join_runtime_filter =
+        join_kind_supports_runtime_filter &&
         /// A runtime filter would drop `full_sorting_merge`, which the join order optimizer chose for sorted inputs.
         join_step->getPlannedAlgorithm() != JoinAlgorithm::FULL_SORTING_MERGE &&
         std::ranges::any_of(join_algorithms, supports_runtime_filter);
 
-    if (!can_use_runtime_filter)
+    /// `full_sorting_merge` reads both sides at once: its filter is an exact key set that prunes what the left side reads after it is built.
+    /// Only for a MergeTree left side, and not for a MergeTree right side, whose in-order read and shard-by-PK-ranges merge it would prevent.
+    const bool use_full_sorting_merge_runtime_filter =
+        join_kind_supports_runtime_filter &&
+        !use_hash_join_runtime_filter &&
+        join_step->getPlannedAlgorithm() != JoinAlgorithm::FULL_SORTING_MERGE &&
+        join_settings.runsFullSortingMerge(join_operator) &&
+        isPlainMergeTreeRead(node.children[0]) &&
+        !isPlainMergeTreeRead(node.children[1]);
+
+    if (!use_hash_join_runtime_filter && !use_full_sorting_merge_runtime_filter)
         return false;
 
     /// When InequalityJoin takes this join (`inequality` listed first in `join_algorithm` with a suitable
@@ -559,6 +592,16 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         common_types.push_back(JoinCommon::compareBoolKeysAsUInt8(std::move(common_type), join_key_build_side.type, join_key_probe_side.type));
     }
 
+    /// `full_sorting_merge` matches keys with `compareAt` (`-0.0` equals `0.0`, NaNs are equal), the exact set of the filter is bitwise.
+    VectorWithMemoryTracking<bool> skip_key(common_types.size(), false);
+    if (use_full_sorting_merge_runtime_filter)
+    {
+        for (size_t i = 0; i < common_types.size(); ++i)
+            skip_key[i] = hasTypeThatCanContainFloat(common_types[i]) || hasRuntimeTypedType(common_types[i]);
+        if (std::ranges::all_of(skip_key, [](bool skip) { return skip; }))
+            return false;
+    }
+
     const auto distinct_keys_hint = getBuildSideDistinctKeys(*join_step, optimization_settings);
     const size_t hash_table_keys_count = countHashTableKeys(*join_step);
 
@@ -639,6 +682,9 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         ActionsDAG::NodeRawConstPtrs all_filter_conditions;
         for (size_t i = 0; i < join_keys_build_side.size(); ++i)
         {
+            if (skip_key[i])
+                continue;
+
             auto id = make_id(i);
 
             const auto & join_key_build_side = join_keys_build_side[i];
@@ -658,7 +704,8 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                 filter_geometry,
                 check_left_does_not_contain,
                 distinct_keys_hint,
-                /*distinct_keys_hint_matches_filter_key=*/hash_table_keys_count == 1);
+                /*distinct_keys_hint_matches_filter_key=*/hash_table_keys_count == 1,
+                /*exact_values_only=*/use_full_sorting_merge_runtime_filter);
             all_filter_conditions.push_back(
                 check_left_does_not_contain ? addNullBypassForAntiJoin(filter_dag, &filter_condition, {join_key_probe_side})
                                             : &filter_condition);
@@ -689,7 +736,8 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     node.children = {apply_filter_node, build_filter_node};
 
     /// Remove algorithms that are not compatible with runtime filters
-    std::erase_if(join_algorithms, [&](auto join_algorithm) { return !supports_runtime_filter(join_algorithm); });
+    if (use_hash_join_runtime_filter)
+        std::erase_if(join_algorithms, [&](auto join_algorithm) { return !supports_runtime_filter(join_algorithm); });
 
     join_step->setHasRuntimeFilters();
 

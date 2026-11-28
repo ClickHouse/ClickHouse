@@ -6451,6 +6451,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     MergeTreeSkipIndexReader::DynamicPredicateBuilder dynamic_predicate_builder;
     MergeTreeSkipIndexReader::DynamicPredicateBuilder global_row_index_predicate_builder;
     MergeTreeSkipIndexReader::DynamicSkipIndexFilter dynamic_skip_index_filter;
+    DeferredRuntimeFilterPruning::IsReady runtime_filters_readiness;
     if (runtime_filter_lookup && !runtime_filters_for_data_read.empty())
     {
         VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> key_descriptors;
@@ -6459,12 +6460,17 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             (descr.is_global_row_index ? global_row_index_descriptors : key_descriptors).push_back(descr);
 
         if (!key_descriptors.empty())
+        {
             dynamic_predicate_builder =
                 [lookup = runtime_filter_lookup, descriptors = key_descriptors, ctx = context]
                 (ActionsDAG & dag) -> const ActionsDAG::Node *
                 {
                     return buildRuntimeRangePredicate(*lookup, descriptors, dag, ctx);
                 };
+
+            runtime_filters_readiness = [lookup = runtime_filter_lookup, descriptors = key_descriptors]
+            { return areRuntimeFiltersReady(*lookup, descriptors); };
+        }
 
         if (!global_row_index_descriptors.empty())
             global_row_index_predicate_builder =
@@ -6567,6 +6573,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     if (skip_index_reader && runtime_prune_global_row_index && global_row_index_predicate_builder)
         skip_index_reader->setGlobalRowIndexPruning(std::move(global_row_index_predicate_builder));
+
+    if (skip_index_reader && runtime_prune_primary_key && runtime_filters_readiness)
+        skip_index_reader->setDeferredRuntimeFilterPruning(std::move(runtime_filters_readiness));
 
     if (skip_index_reader && top_k_primary_key_column_position)
         skip_index_reader->setTopKPrimaryKeyPruning(*top_k_primary_key_column_position, top_k_filter_info->threshold_tracker);

@@ -1,0 +1,67 @@
+-- same result with and without the filter
+inner all	5	8320205520101969026
+inner all	5	8320205520101969026
+inner any	4	15526737511892181473
+inner any	4	15526737511892181473
+right all, join_use_nulls	3	4087504466343196125
+right all, join_use_nulls	3	4087504466343196125
+using, join_use_nulls	2	11704923313775044537
+using, join_use_nulls	2	11704923313775044537
+left filter	2	898345049879992803
+left filter	2	898345049879992803
+nullable	2	16288282999147764127
+nullable	2	16288282999147764127
+string	3	11178446870623106377
+string	3	11178446870623106377
+low cardinality	80	2709020146267751101
+low cardinality	80	2709020146267751101
+two keys	3	2019180055130683604
+two keys	3	2019180055130683604
+fixed string vs string	8	8289621400839568956
+fixed string vs string	8	8289621400839568956
+float	4
+float	4
+residual condition	1	415280106181261209
+residual condition	1	415280106181261209
+range of keys	20000	15095028065993284377
+range of keys	20000	15095028065993284377
+too many strings	20000	1329684460923435777
+too many strings	20000	1329684460923435777
+parallel_full_sorting_merge	201	9626824640850871793
+parallel_full_sorting_merge	201	9626824640850871793
+max_threads = 1	201	9626824640850871793
+max_threads = 1	201	9626824640850871793
+external sort	201	9626824640850871793
+external sort	201	9626824640850871793
+left semi	2	13624323519011268833
+left semi	2	13624323519011268833
+right semi	2	596568321794123938
+right semi	2	596568321794123938
+right anti	1	17393115554014394003
+right anti	1	17393115554014394003
+-- planned
+inner all	1
+inner all	│  Type: inner | Strictness: all | Algorithm: FullSortingMergeJoin
+inner any	1
+right all	1
+parallel_full_sorting_merge	1
+two keys	2
+float and integer keys	1
+float key	0
+MergeTree on both sides	0
+residual condition	0
+left semi	0
+right anti	0
+left anti	0
+partial_merge first	0
+hash after full_sorting_merge	1
+hash after full_sorting_merge	│  Type: inner | Strictness: all | Algorithm: SpillingHashJoin(HashJoin)
+-- pruned
+4	4	1
+1	1	2
+1	1	3
+1	1	4
+1	1	5
+10
+05898_issue	1	1
+05898_spread	1	1
