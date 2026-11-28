@@ -2128,7 +2128,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
         }
 
         /// An aggregate a child computes reads a drifted column in the Merge type: its state cannot be converted after the read.
-        if (common_processed_stage > QueryProcessingStage::FetchColumns)
+        if (common_processed_stage == QueryProcessingStage::WithMergeableState)
         {
             const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
             MergeColumnTypes types;

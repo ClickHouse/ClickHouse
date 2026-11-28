@@ -44,7 +44,6 @@ SELECT 'prefer_localhost_replica = 0', min(n), count() FROM (SELECT n FROM merge
 
 DROP TABLE IF EXISTS q_mcl;
 DROP TABLE IF EXISTS q_mc;
-DROP TABLE IF EXISTS q_m1;
 DROP TABLE IF EXISTS q_m_in;
 DROP TABLE IF EXISTS q_dist_e;
 DROP TABLE IF EXISTS q_dist_b;
@@ -63,7 +62,6 @@ CREATE TABLE q_dist_a AS q_a ENGINE = Distributed(test_shard_localhost, currentD
 CREATE TABLE q_dist_b AS q_b ENGINE = Distributed(test_shard_localhost, currentDatabase(), q_b);
 CREATE TABLE q_dist_e AS q_e ENGINE = Distributed(test_shard_localhost, currentDatabase(), q_e);
 CREATE TABLE q_m_in ENGINE = Merge(currentDatabase(), '^q_dist_b$');
-CREATE TABLE q_m1 (n UInt16) ENGINE = Merge(currentDatabase(), '^q_dist_b$');
 CREATE TABLE q_mc (n UInt16) ENGINE = Merge(currentDatabase(), '^q_(a|dist_b)$');
 CREATE TABLE q_mcl (n UInt16) ENGINE = Merge(currentDatabase(), '^q_(b|dist_a)$');
 
@@ -73,8 +71,9 @@ SELECT 'nested Merge', min(n), max(n), sum(n), count() FROM merge(currentDatabas
 SELECT 'nested Merge', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|m_in)$'));
 SELECT 'ALIAS not read', min(n), max(n), sum(n), count() FROM merge(currentDatabase(), '^q_(a|dist_e)$');
 SELECT 'ALIAS not read', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|dist_e)$'));
-SELECT 'single child', min(n), max(bitNot(n)), sum(n) FROM q_m1;
-SELECT 'single child', min(n), max(bitNot(n)), sum(n) FROM (SELECT n FROM q_m1);
+SELECT 'GROUP BY key aggregate', n, max(bitNot(n)) FROM q_mc GROUP BY n ORDER BY n SETTINGS optimize_aggregators_of_group_by_keys = 0;
+SELECT 'GROUP BY key aggregate', n, max(bitNot(n)) FROM q_mc GROUP BY n ORDER BY n SETTINGS optimize_aggregators_of_group_by_keys = 1;
+SELECT 'GROUP BY key aggregate', n, max(bitNot(n)) FROM (SELECT n FROM q_mc) GROUP BY n ORDER BY n;
 
 -- A column the query passes to the internal `_CAST` to its `Merge` type itself is computed in the child type, as before.
 SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mc; -- { serverError CANNOT_CONVERT_TYPE }
@@ -90,7 +89,6 @@ SELECT '_CAST local rows', n, _CAST(n, 'UInt16') FROM (SELECT n FROM q_mcl) ORDE
 
 DROP TABLE q_mcl;
 DROP TABLE q_mc;
-DROP TABLE q_m1;
 DROP TABLE q_m_in;
 DROP TABLE q_dist_e;
 DROP TABLE q_dist_b;

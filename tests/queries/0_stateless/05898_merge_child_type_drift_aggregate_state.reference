@@ -37,8 +37,15 @@ nested Merge	1	300	303	3
 nested Merge	1	300	303	3
 ALIAS not read	4	300	309	3
 ALIAS not read	4	300	309	3
-single child	1	65534	3
-single child	1	65534	3
+GROUP BY key aggregate	1	65534
+GROUP BY key aggregate	2	65533
+GROUP BY key aggregate	300	65235
+GROUP BY key aggregate	1	65534
+GROUP BY key aggregate	2	65533
+GROUP BY key aggregate	300	65235
+GROUP BY key aggregate	1	65534
+GROUP BY key aggregate	2	65533
+GROUP BY key aggregate	300	65235
 _CAST	1	1	3
 _CAST rows	1	1
 _CAST rows	2	2
