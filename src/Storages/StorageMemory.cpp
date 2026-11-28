@@ -832,13 +832,16 @@ IStorage::ColumnSizeByName StorageMemory::getColumnSizes() const
     return column_sizes;
 }
 
-bool StorageMemory::supportsTrivialCountOptimization(const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr /*query_context*/) const
+bool StorageMemory::isFilledDuringQueryExecution() const
 {
     /// The table behind a materialized CTE or a `GLOBAL` subquery is filled during query
     /// execution, after the planner would have observed `totalRows` (as zero).
-    if (delay_read_for_global_subqueries || getMaterializedCTE())
-        return false;
-    return true;
+    return delay_read_for_global_subqueries || getMaterializedCTE();
+}
+
+bool StorageMemory::supportsTrivialCountOptimization(const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr /*query_context*/) const
+{
+    return !isFilledDuringQueryExecution();
 }
 
 std::optional<UInt64> StorageMemory::totalRows(ContextPtr) const

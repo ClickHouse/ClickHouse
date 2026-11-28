@@ -27,6 +27,7 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Storages/StorageMemory.h>
 #include <Storages/StorageValues.h>
 #include <Storages/IStorage.h>
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>
@@ -39,6 +40,7 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
@@ -712,9 +714,19 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
 
     if (const auto * reading = typeid_cast<const ReadFromMemoryStorageStep *>(step))
     {
-        UInt64 estimated_rows = reading->getStorage()->totalRows({}).value_or(0);
-        String table_display_name = reading->getStorage()->getName();
-        return RelationStats{.estimated_rows = estimated_rows, .table_name = table_display_name, .source = RowEstimateSource::Statistics};
+        const auto & storage_snapshot = reading->getStorageSnapshot();
+        if (!storage_snapshot || !storage_snapshot->data)
+            return RelationStats{};
+        const auto & storage = assert_cast<const StorageMemory &>(*reading->getStorage());
+        /// The read returns the blocks of its snapshot, unless the table is filled during the query.
+        const UInt64 estimated_rows = assert_cast<const StorageMemory::SnapshotData &>(*storage_snapshot->data).rows;
+        const bool rows_exact = !storage.isFilledDuringQueryExecution() && !filter && reading->sourceFilterKeepsAllRows()
+            && !mayStopReadingEarly(reading->getQueryInfo());
+        return RelationStats{
+            .estimated_rows = estimated_rows,
+            .table_name = storage.getName(),
+            .rows_exact = rows_exact,
+            .source = RowEstimateSource::Statistics};
     }
 
     /// The block of a `StorageValues`, e.g. the block inserted into the source table of a materialized view.

@@ -25,8 +25,6 @@ residual condition	1	415280106181261209
 residual condition	1	415280106181261209
 range of keys	20000	15095028065993284377
 range of keys	20000	15095028065993284377
-too many strings	20000	1329684460923435777
-too many strings	20000	1329684460923435777
 parallel_full_sorting_merge	201	9626824640850871793
 parallel_full_sorting_merge	201	9626824640850871793
 max_threads = 1	201	9626824640850871793
@@ -56,6 +54,16 @@ left anti	0
 partial_merge first	0
 hash after full_sorting_merge	1
 hash after full_sorting_merge	│  Type: inner | Strictness: all | Algorithm: SpillingHashJoin(HashJoin)
+memory right side	1
+no row count	0
+more rows than the limit	0
+at the limit	1
+over the limit	0
+array join right side	0
+limit with ties	0
+limit	1
+filtered right side	0
+materialized cte	0
 -- pruned
 4	4	1
 1	1	2

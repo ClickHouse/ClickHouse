@@ -22,6 +22,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <fmt/format.h>
@@ -235,6 +236,14 @@ static bool isPlainMergeTreeRead(const QueryPlan::Node * node)
     return false;
 }
 
+/// Whether the right side is known to produce at most `join_runtime_filter_exact_values_limit` rows.
+static bool fitsExactKeySet(QueryPlan::Node & build_side, const QueryPlanOptimizationSettings & optimization_settings)
+{
+    const auto rows = estimateReadRowsCount(
+        build_side, RelationStatsOptions{.find_single_node_read = &optimization_settings.find_single_node_read}).exactRows();
+    return rows && *rows <= optimization_settings.join_runtime_filter_exact_values_limit;
+}
+
 /// Deterministic structural fingerprint of this join's runtime filters. Unlike a random name, it is
 /// identical across the two Auto-PR plan builds (single-replica and parallel-replicas), so their
 /// plans hash equally with no special-casing.
@@ -357,13 +366,15 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
 
     /// `full_sorting_merge` reads both sides at once: its filter is an exact key set that prunes what the left side reads after it is built.
     /// Only for a MergeTree left side, and not for a MergeTree right side, whose in-order read and shard-by-PK-ranges merge it would prevent.
+    /// Only for a right side known to fit the exact set: the merge waits for the whole right side, and a filter over a larger one delays it.
     const bool use_full_sorting_merge_runtime_filter =
         join_kind_supports_runtime_filter &&
         !use_hash_join_runtime_filter &&
         join_step->getPlannedAlgorithm() != JoinAlgorithm::FULL_SORTING_MERGE &&
         join_settings.runsFullSortingMerge(join_operator) &&
         isPlainMergeTreeRead(node.children[0]) &&
-        !isPlainMergeTreeRead(node.children[1]);
+        !isPlainMergeTreeRead(node.children[1]) &&
+        fitsExactKeySet(*node.children[1], optimization_settings);
 
     if (!use_hash_join_runtime_filter && !use_full_sorting_merge_runtime_filter)
         return false;

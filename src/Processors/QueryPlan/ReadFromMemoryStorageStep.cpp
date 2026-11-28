@@ -1162,6 +1162,12 @@ std::unique_ptr<LazilyReadFromMemoryStorage> ReadFromMemoryStorageStep::keepOnly
         std::make_shared<const Block>(std::move(lazy_header)), std::move(lazy_columns), storage_snapshot, num_streams);
 }
 
+bool ReadFromMemoryStorageStep::sourceFilterKeepsAllRows() const
+{
+    /// The pushed-down filter can skip blocks through the query condition cache.
+    return !top_k_filter && !query_info.row_level_filter && !query_info.prewhere_info && !filter_actions_dag;
+}
+
 MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAndTypesList & physical_columns) const
 {
     /// The threshold filter runs first and shrinks the block before the other steps, which then see
