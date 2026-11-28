@@ -1,6 +1,8 @@
 -- Index analysis sorts a set of `IN` with more than 131072 elements on several threads. Each key type below gets
 -- a set of 200000 elements that matches two narrow ranges of the key, so the primary key must prune, and the
 -- pruning must neither drop matching rows nor differ from the single-threaded sort.
+-- Random settings limits: max_bytes_before_external_set=(0, 0); max_bytes_ratio_before_external_set=(0, 0)
+-- The sets stay in memory: index analysis does not use a set written to disk while it is built.
 
 DROP TABLE IF EXISTS t_u64, t_str, t_nullable, t_tuple, t_partitioned;
 
