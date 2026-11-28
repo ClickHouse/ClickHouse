@@ -279,19 +279,21 @@ SELECT 'Variant sorting key is still read in order for its own members', count()
 
 DROP TABLE tz_variant;
 
+-- A `JSON` date-time is read in the server's zone in a table key but in the session's one elsewhere,
+-- so each statement pins the zone it needs (`session_timezone = ''` is the server's).
 DROP TABLE IF EXISTS tz_json;
 CREATE TABLE tz_json (x UInt64) ENGINE = MergeTree
 PARTITION BY toString(arrayElement(['{"a":"2020-01-01"}'::JSON], x))
 ORDER BY toString(arrayElement(['{"a":"2020-01-01"}'::JSON, '{"a":"1970-01-01 05:04:22"}'::JSON], x));
-INSERT INTO tz_json VALUES (1), (2);
+INSERT INTO tz_json SETTINGS session_timezone = 'UTC' VALUES (1), (2);
 
 SELECT 'JSON partition key holding another type', count() FROM tz_json
 WHERE toString(arrayElement(['{"a":"1970-01-01 05:04:22"}'::JSON], x)) = '{"a":"1970-01-01 05:04:22"}'
-SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, session_timezone = 'UTC';
 
 SELECT 'JSON partition key grouped by another type', toString(arrayElement(['{"a":"1970-01-01 05:04:22"}'::JSON], x)) AS v, count()
 FROM tz_json GROUP BY v ORDER BY v
-SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, session_timezone = 'UTC';
 
 SELECT 'JSON partition key is still read from the projection for its own type', count() FROM (
     EXPLAIN
@@ -302,7 +304,7 @@ SELECT 'JSON partition key is still read from the projection for its own type', 
 SELECT 'JSON sorting key holding other types', x FROM tz_json
 ORDER BY toString(arrayElement(['{"a":"1970-01-01 05:04:22"}'::JSON, '{"a":"2020-01-01"}'::JSON], x))
 LIMIT 2
-SETTINGS optimize_read_in_order = 1;
+SETTINGS optimize_read_in_order = 1, session_timezone = 'UTC';
 
 SELECT 'JSON sorting key is still read in order for its own types', count() FROM (
     EXPLAIN actions = 1
@@ -310,7 +312,8 @@ SELECT 'JSON sorting key is still read in order for its own types', count() FROM
     ORDER BY toString(arrayElement(['{"a":"2020-01-01"}'::JSON, '{"a":"1970-01-01 05:04:22"}'::JSON], x))
     LIMIT 2
     SETTINGS optimize_read_in_order = 1
-) WHERE explain ILIKE '%Read type: InOrder%';
+) WHERE explain ILIKE '%Read type: InOrder%'
+SETTINGS session_timezone = '';
 
 DROP TABLE tz_json;
 
