@@ -55,6 +55,11 @@ public:
     /// its requests skip the query cancellation check.
     void cancel();
 
+    /// Applies a status of the task: forwards its progress and logs, records its failure, and counts it finished, which wakes
+    /// its stage's waiter. Returns whether the task has ended.
+    /// TODO AI made this decision: takes the stage and the task's worker, which the poller has, rather than only the task id.
+    bool applyTaskUpdate(const String & stage_name, const RunningTaskInfo & task, DistributedQueryTaskStatus update);
+
 private:
     /// Record a task's failed status under the worker's error code, so the client sees it and the
     /// record can rank it. A status other than `Failed` or `Failing` carries no code and gets the
@@ -76,7 +81,8 @@ private:
     /// about lines dropped on the worker. After `cancel`, polls of one task can overlap, so only rows are forwarded.
     void handleWorkerLogs(const RunningTaskInfo & task, DistributedQueryTaskStatus & task_status);
 
-    /// Thead function to check one task. If the task is not finished, adds the task back to the queue for checking.
+    /// Thread function to check one task: polls its worker and applies the status. If the task has not ended, adds it back
+    /// to the queue for checking.
     void checkStatusFunc(const String & stage_name, const RunningTaskInfo & task);
 
     void tryForgetTask(const RunningTaskInfo & task) noexcept;

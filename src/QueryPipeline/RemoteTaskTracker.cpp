@@ -268,18 +268,7 @@ void RemoteTaskTracker::checkStatusFunc(const String & stage_name, const Running
     UInt32 wait_milliseconds = 300;
 
     auto task_status = getTaskStatus(task.endpoint_uri, task.task_id, wait_milliseconds, context);
-
-    handleWorkerLogs(task, task_status);
-
-    auto progress_callback = context->getProgressCallback();
-    if (progress_callback)
-        progress_callback(task_status.progress);
-
-    const bool finished = task_status.status == "Finished";
-    if (!finished && task_status.status != "Running")
-        recordTaskFailureOnce(task, task_status);
-
-    if (!isTerminalTaskStatus(task_status.status))
+    if (!applyTaskUpdate(stage_name, task, std::move(task_status)))
     {
         /// Add the task back to the end of the queue
         addTaskToCheckQueue(stage_name, task.task_id);
@@ -290,9 +279,26 @@ void RemoteTaskTracker::checkStatusFunc(const String & stage_name, const Running
     /// after recording the failure: a forgotten task answers the teardown's poll with
     /// "Unknown task", which carries none.
     tryForgetTask(task);
+}
+
+bool RemoteTaskTracker::applyTaskUpdate(const String & stage_name, const RunningTaskInfo & task, DistributedQueryTaskStatus update)
+{
+    handleWorkerLogs(task, update);
+
+    auto progress_callback = context->getProgressCallback();
+    if (progress_callback)
+        progress_callback(update.progress);
+
+    const bool finished = update.status == "Finished";
+    if (!finished && update.status != "Running")
+        recordTaskFailureOnce(task, update);
+
+    if (!isTerminalTaskStatus(update.status))
+        return false;
 
     if (finished)
         setTaskFinished(stage_name, task.task_id);
+    return true;
 }
 
 void RemoteTaskTracker::tryForgetTask(const RunningTaskInfo & task) noexcept
