@@ -5998,6 +5998,24 @@ public:
     std::atomic<bool> fail_removal{true};
 };
 
+/// Records how many move destinations the manager owns at the first write to the disk.
+class SnapshotMoveOwnershipObservingDisk final : public DB::DiskLocal
+{
+public:
+    using DB::DiskLocal::DiskLocal;
+
+    std::unique_ptr<DB::WriteBufferFromFileBase> writeFile(
+        const String & path, size_t buf_size, DB::WriteMode mode, const DB::WriteSettings & settings) override
+    {
+        if (!owned_targets_at_first_write)
+            owned_targets_at_first_write = manager->getPendingMoveTargetCleanupsCount();
+        return DB::DiskLocal::writeFile(path, buf_size, mode, settings);
+    }
+
+    const DB::KeeperSnapshotManager * manager = nullptr;
+    std::optional<size_t> owned_targets_at_first_write;
+};
+
 }
 
 TEST_P(CoordinationTest, MoveSnapshotCandidateRemovesTargetAfterDestinationValidationFailure)
@@ -6126,6 +6144,56 @@ TEST_P(CoordinationTest, FailedMoveTargetCleanupIsRetriedAfterSnapshotRetirement
     EXPECT_FALSE(fs::exists("./snapshots_move_target/tmp_" + candidate.target_path));
     EXPECT_EQ(manager.getPendingMoveTargetCleanupsCount(), 0);
     EXPECT_TRUE(fs::is_empty("./snapshots_move_target"));
+}
+
+TEST_P(CoordinationTest, MoveSnapshotCandidateOwnsTargetBeforeWritingIt)
+{
+    ChangelogDirTest snapshots("./snapshots");
+    ChangelogDirTest rocks("./rocksdb");
+    ChangelogDirTest move_target("./snapshots_move_target");
+
+    auto ctx = makeContextForSnapshotApply(use_lsmt_storage, "./snapshots", "./rocksdb");
+
+    DB::KeeperSnapshotManager manager(3, ctx, true);
+    auto buf = makeSingleNodeSnapshotBuffer(ctx, 10, "/move_me", "data");
+    manager.serializeSnapshotBufferToDisk(*buf, 10);
+
+    auto target_disk = std::make_shared<SnapshotMoveOwnershipObservingDisk>("MoveTargetDisk", "./snapshots_move_target");
+    target_disk->manager = &manager;
+
+    DB::SnapshotMoveCandidate candidate;
+    {
+        auto pin = manager.getSnapshotPin(10);
+        ASSERT_NE(pin, nullptr);
+        candidate = DB::SnapshotMoveCandidate{
+            .log_idx = 10,
+            .file_info = pin,
+            .source_disk = pin->disk,
+            .source_path = pin->path,
+            .target_disk = target_disk,
+            .target_path = pin->path};
+    }
+
+    const auto publish = [&](const DB::SnapshotMoveCandidate & c)
+    {
+        c.file_info->disk = c.target_disk;
+        c.file_info->path = c.target_path;
+        return true;
+    };
+
+    /// The ownership of the destination is recorded before the move writes anything to the target disk:
+    /// recording it afterwards could fail (e.g. on a memory limit) with the destination already created,
+    /// and nothing would remove that destination after the snapshot is retired.
+    EXPECT_EQ(manager.getPendingMoveTargetCleanupsCount(), 0);
+    EXPECT_TRUE(manager.moveSnapshotCandidate(candidate, publish));
+    ASSERT_TRUE(target_disk->owned_targets_at_first_write.has_value());
+    EXPECT_EQ(*target_disk->owned_targets_at_first_write, 1);
+
+    /// A published destination is not owned by the list anymore, so no removal retry can unlink it.
+    EXPECT_EQ(manager.getPendingMoveTargetCleanupsCount(), 0);
+    manager.runMaintenanceInline(0);
+    EXPECT_TRUE(fs::exists("./snapshots_move_target/" + candidate.target_path));
+    EXPECT_FALSE(fs::exists("./snapshots/" + candidate.source_path));
 }
 
 TEST_P(CoordinationTest, SnapshotReaderRejectsImpossibleMetadataSize)

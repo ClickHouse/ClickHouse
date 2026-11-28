@@ -21,7 +21,9 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
+#include <base/scope_guard.h>
 #include <base/sort.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/Stopwatch.h>
@@ -1471,25 +1473,15 @@ bool KeeperSnapshotManager::tryRemoveUnpublishedMoveTarget(const DiskPtr & targe
     }
 }
 
-void KeeperSnapshotManager::cleanupCopiedMoveTarget(const SnapshotMoveCandidate & candidate)
-{
-    std::lock_guard lock(pending_move_target_cleanups_mutex);
-
-    /// Take the ownership before the removal, so that a failure to record it cannot lose the target.
-    const bool already_pending = std::ranges::any_of(
-        pending_move_target_cleanups,
-        [&](const auto & pending) { return pending.disk == candidate.target_disk && pending.path == candidate.target_path; });
-    if (!already_pending)
-        pending_move_target_cleanups.push_back({candidate.target_disk, candidate.target_path});
-
-    retryPendingMoveTargetCleanupsLocked();
-}
-
 void KeeperSnapshotManager::retryPendingMoveTargetCleanupsLocked()
 {
+    /// Like the move itself, this only frees a disk, so it is not refused under memory pressure.
+    /// It also keeps the predicate below from throwing in the middle of `std::erase_if`.
+    LockMemoryExceptionInThread blocker{VariableContext::Global};
+
     std::erase_if(
         pending_move_target_cleanups,
-        [&](const auto & pending) { return tryRemoveUnpublishedMoveTarget(pending.disk, pending.path); });
+        [&](const auto & pending) { return !pending.move_in_progress && tryRemoveUnpublishedMoveTarget(pending.disk, pending.path); });
 }
 
 void KeeperSnapshotManager::retryPendingMoveTargetCleanups()
@@ -1508,16 +1500,18 @@ bool KeeperSnapshotManager::moveSnapshotCandidate(
     const SnapshotMoveCandidate & candidate,
     const std::function<bool(const SnapshotMoveCandidate &)> & publish_moved_snapshot)
 {
+    const auto is_same_target = [&](const PendingMoveTargetCleanup & pending)
     {
-        /// A destination left by an earlier failed move is removed only while it is in the pending list,
+        return pending.disk == candidate.target_disk && pending.path == candidate.target_path;
+    };
+
+    {
+        /// A destination left by an earlier failed move is removed only while it is in the list,
         /// under its mutex, and a move starts only after its destination has left the list. So a retried
         /// removal can never unlink a destination that a later move has published.
         std::lock_guard lock(pending_move_target_cleanups_mutex);
         retryPendingMoveTargetCleanupsLocked();
-        const bool target_pending = std::ranges::any_of(
-            pending_move_target_cleanups,
-            [&](const auto & pending) { return pending.disk == candidate.target_disk && pending.path == candidate.target_path; });
-        if (target_pending)
+        if (std::ranges::any_of(pending_move_target_cleanups, is_same_target))
         {
             LOG_WARNING(
                 log,
@@ -1527,49 +1521,70 @@ bool KeeperSnapshotManager::moveSnapshotCandidate(
                 candidate.target_path);
             return false;
         }
+
+        /// Take the ownership of the destination before the move can create it. This is the only
+        /// allocation the ownership needs, and if it fails here, nothing exists on the target disk yet.
+        /// While the move runs, the entry is skipped by the removal retries of other threads.
+        pending_move_target_cleanups.push_back({candidate.target_disk, candidate.target_path, /*move_in_progress=*/ true});
     }
 
     bool metadata_published = false;
     /// Whether this move may have written the destination or its marker.
     bool target_touched = true;
-    try
     {
-        const auto move_result = moveFileBetweenDisks(
-            candidate.source_disk,
-            candidate.source_path,
-            candidate.target_disk,
-            candidate.target_path,
-            /// Returning false keeps the source file; the caller owns target cleanup.
-            [&] { metadata_published = publish_moved_snapshot(candidate); return metadata_published; },
-            log,
-            keeper_context);
+        /// Settle the ownership on every way out, without allocating: a published or untouched
+        /// destination leaves the list, an unpublished one stays in it for the removal.
+        SCOPE_EXIT({
+            std::lock_guard lock(pending_move_target_cleanups_mutex);
+            const auto it = std::ranges::find_if(pending_move_target_cleanups, is_same_target);
+            chassert(it != pending_move_target_cleanups.end() && it->move_in_progress);
+            if (it == pending_move_target_cleanups.end())
+                return;
+            if (metadata_published || !target_touched)
+                pending_move_target_cleanups.erase(it);
+            else
+                it->move_in_progress = false;
+        });
 
-        if (!move_result)
+        try
         {
-            target_touched = move_result.error() != KeeperMoveError::FailedBeforeMarkerPublication;
-            if (move_result.error() != KeeperMoveError::CallbackRejectedOrThrew)
-                LOG_WARNING(
-                    log,
-                    "Failed to move snapshot {} from {} on disk {} to {} on disk {} at stage {}",
-                    candidate.log_idx,
-                    candidate.source_path,
-                    candidate.source_disk->getName(),
-                    candidate.target_path,
-                    candidate.target_disk->getName(),
-                    magic_enum::enum_name(move_result.error()));
+            const auto move_result = moveFileBetweenDisks(
+                candidate.source_disk,
+                candidate.source_path,
+                candidate.target_disk,
+                candidate.target_path,
+                /// Returning false keeps the source file; the caller owns target cleanup.
+                [&] { metadata_published = publish_moved_snapshot(candidate); return metadata_published; },
+                log,
+                keeper_context);
+
+            if (!move_result)
+            {
+                target_touched = move_result.error() != KeeperMoveError::FailedBeforeMarkerPublication;
+                if (move_result.error() != KeeperMoveError::CallbackRejectedOrThrew)
+                    LOG_WARNING(
+                        log,
+                        "Failed to move snapshot {} from {} on disk {} to {} on disk {} at stage {}",
+                        candidate.log_idx,
+                        candidate.source_path,
+                        candidate.source_disk->getName(),
+                        candidate.target_path,
+                        candidate.target_disk->getName(),
+                        magic_enum::enum_name(move_result.error()));
+            }
         }
-    }
-    catch (...)
-    {
-        tryLogCurrentException(log, fmt::format("Failed to move snapshot {}", candidate.log_idx));
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Failed to move snapshot {}", candidate.log_idx));
+        }
     }
 
     /// An unpublished destination must not survive, whatever stage the move failed at: the metadata
     /// still points to the source, so retention removes only the source when it retires the snapshot,
     /// and the destination with its marker would stay on the disk until restart. If the removal fails
-    /// too, the destination stays in the pending list and every later maintenance pass retries it.
+    /// too, the destination stays in the list and every later maintenance pass retries it.
     if (!metadata_published && target_touched)
-        cleanupCopiedMoveTarget(candidate);
+        retryPendingMoveTargetCleanups();
     return metadata_published;
 }
 
