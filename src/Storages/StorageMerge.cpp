@@ -714,6 +714,35 @@ const ActionsDAG::Node & addCastWithTupleElementsByPosition(
     return dag.addCast(to_named, to, {}, context);
 }
 
+/// Wraps every reference to a column of `table_expression` named in `types` into a cast from its type in the child table
+/// (`first`) to its type in the `Merge` table (`second`). Subqueries are other scopes.
+void castColumnsToMergeTypes(
+    QueryTreeNodePtr & node,
+    const TableExpressionNodePtr & table_expression,
+    const std::unordered_map<String, std::pair<DataTypePtr, DataTypePtr>> & types,
+    const ContextPtr & context,
+    std::unordered_set<const IQueryTreeNode *> & casts)
+{
+    if (casts.contains(node.get()))
+        return;
+
+    if (const auto * column = node->as<ColumnNode>())
+    {
+        auto it = column->getColumnSourceOrNull() == table_expression ? types.find(column->getColumnName()) : types.end();
+        if (it != types.end())
+        {
+            auto child_column = std::make_shared<ColumnNode>(NameAndTypePair{it->first, it->second.first}, table_expression);
+            node = buildCastFunction(child_column, it->second.second, context);
+            casts.insert(node.get());
+        }
+        return;
+    }
+
+    for (auto & child : node->getChildren())
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
+            castColumnsToMergeTypes(child, table_expression, types, context, casts);
+}
+
 }
 
 bool StorageMerge::supportedPrewhereColumnsIncludeSubcolumns() const
@@ -2065,6 +2094,28 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             {
                 column_names_as_aliases.push_back(ExpressionActions::getSmallestColumn(storage_snapshot_->metadata->getColumns().getAllPhysical()).name);
                 is_smallest_column_requested = true;
+            }
+        }
+
+        /// A child that computes the query sees a column in the Merge type, as a read at FetchColumns does.
+        if (common_processed_stage > QueryProcessingStage::FetchColumns)
+        {
+            const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
+            std::unordered_map<String, std::pair<DataTypePtr, DataTypePtr>> types;
+            for (const auto & column_name : required_column_names)
+            {
+                if (column_name_to_node.contains(column_name))
+                    continue;
+                auto child_column = storage_columns.tryGetColumn(GetColumnsOptions::AllPhysical, column_name);
+                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysical, column_name);
+                if (child_column && merge_column
+                    && !recursiveRemoveLowCardinality(child_column->type)->equals(*recursiveRemoveLowCardinality(merge_column->type)))
+                    types.emplace(column_name, std::pair{child_column->type, merge_column->type});
+            }
+            if (!types.empty())
+            {
+                std::unordered_set<const IQueryTreeNode *> casts;
+                castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
             }
         }
 

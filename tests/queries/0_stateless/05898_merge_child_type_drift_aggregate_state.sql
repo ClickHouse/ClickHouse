@@ -1,0 +1,76 @@
+-- Tags: shard
+
+-- A `Distributed` child makes a `Merge` read run the query in the children. An aggregate over a column whose type
+-- differs between a child and the `Merge` table must give the result of the same aggregate over the subquery form,
+-- which reads the columns and converts them first. Every query is followed by that form.
+
+DROP TABLE IF EXISTS r_m;
+DROP TABLE IF EXISTS r_dist2_b;
+DROP TABLE IF EXISTS r_dist_b;
+DROP TABLE IF EXISTS r_dist_a;
+DROP TABLE IF EXISTS r_b;
+DROP TABLE IF EXISTS r_a;
+
+CREATE TABLE r_a (a UInt8, n Nullable(UInt8)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE r_b (n UInt8) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO r_a VALUES (5, NULL), (6, 7);
+INSERT INTO r_b VALUES (1), (2);
+CREATE TABLE r_dist_a AS r_a ENGINE = Distributed(test_shard_localhost, currentDatabase(), r_a);
+CREATE TABLE r_dist_b AS r_b ENGINE = Distributed(test_shard_localhost, currentDatabase(), r_b);
+CREATE TABLE r_dist2_b AS r_b ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), r_b);
+CREATE TABLE r_m (n Nullable(UInt8)) ENGINE = Merge(currentDatabase(), '^r_(a|dist_b)$');
+
+SELECT 'a|dist_b', min(n), max(n), sum(n), count(n), count(), arraySort(groupArray(n)), uniqExact(n) FROM merge(currentDatabase(), '^r_(a|dist_b)$');
+SELECT 'a|dist_b', min(n), max(n), sum(n), count(n), count(), arraySort(groupArray(n)), uniqExact(n) FROM (SELECT n FROM merge(currentDatabase(), '^r_(a|dist_b)$'));
+SELECT 'dist_a|b', min(n), max(n), sum(n), count(n), count(), arraySort(groupArray(n)), uniqExact(n) FROM merge(currentDatabase(), '^r_(dist_a|b)$');
+SELECT 'dist_a|b', min(n), max(n), sum(n), count(n), count(), arraySort(groupArray(n)), uniqExact(n) FROM (SELECT n FROM merge(currentDatabase(), '^r_(dist_a|b)$'));
+SELECT 'a|dist2_b', min(n), max(n), sum(n), count(n), count(), arraySort(groupArray(n)), uniqExact(n) FROM merge(currentDatabase(), '^r_(a|dist2_b)$');
+SELECT 'a|dist2_b', min(n), max(n), sum(n), count(n), count(), arraySort(groupArray(n)), uniqExact(n) FROM (SELECT n FROM merge(currentDatabase(), '^r_(a|dist2_b)$'));
+SELECT 'dist_a|dist_b', min(n), max(n), sum(n), count(n), count(), arraySort(groupArray(n)), uniqExact(n) FROM merge(currentDatabase(), '^r_dist_(a|b)$');
+SELECT 'dist_a|dist_b', min(n), max(n), sum(n), count(n), count(), arraySort(groupArray(n)), uniqExact(n) FROM (SELECT n FROM merge(currentDatabase(), '^r_dist_(a|b)$'));
+SELECT 'Merge table', min(n), max(n), sum(n), count(n), count(), arraySort(groupArray(n)), uniqExact(n) FROM r_m;
+SELECT 'Merge table', min(n), max(n), sum(n), count(n), count(), arraySort(groupArray(n)), uniqExact(n) FROM (SELECT n FROM r_m);
+
+SELECT 'GROUP BY', n, count(), min(a) FROM merge(currentDatabase(), '^r_(a|dist_b)$') GROUP BY n ORDER BY n;
+SELECT 'GROUP BY', n, count(), min(a) FROM (SELECT n, a FROM merge(currentDatabase(), '^r_(a|dist_b)$')) GROUP BY n ORDER BY n;
+SELECT 'ROLLUP', n, count(), min(a) FROM merge(currentDatabase(), '^r_(a|dist_b)$') GROUP BY ROLLUP(n) ORDER BY n, count();
+SELECT 'ROLLUP', n, count(), min(a) FROM (SELECT n, a FROM merge(currentDatabase(), '^r_(a|dist_b)$')) GROUP BY ROLLUP(n) ORDER BY n, count();
+SELECT 'WHERE', min(n), count() FROM merge(currentDatabase(), '^r_(a|dist_b)$') WHERE n >= 1;
+SELECT 'WHERE', min(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^r_(a|dist_b)$')) WHERE n >= 1;
+
+SELECT 'serialize_query_plan', min(n), count() FROM merge(currentDatabase(), '^r_(a|dist_b)$') SETTINGS serialize_query_plan = 1;
+SELECT 'prefer_localhost_replica = 0', min(n), count() FROM merge(currentDatabase(), '^r_(a|dist_b)$') SETTINGS prefer_localhost_replica = 0;
+SELECT 'prefer_localhost_replica = 0', min(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^r_(a|dist_b)$')) SETTINGS prefer_localhost_replica = 0;
+
+DROP TABLE IF EXISTS q_m1;
+DROP TABLE IF EXISTS q_m_in;
+DROP TABLE IF EXISTS q_dist_b;
+DROP TABLE IF EXISTS q_b;
+DROP TABLE IF EXISTS q_a;
+
+CREATE TABLE q_a (n UInt16) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE q_b (n UInt8) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO q_a VALUES (300);
+INSERT INTO q_b VALUES (1), (2);
+CREATE TABLE q_dist_b AS q_b ENGINE = Distributed(test_shard_localhost, currentDatabase(), q_b);
+CREATE TABLE q_m_in ENGINE = Merge(currentDatabase(), '^q_dist_b$');
+CREATE TABLE q_m1 (n UInt16) ENGINE = Merge(currentDatabase(), '^q_dist_b$');
+
+SELECT 'UInt16', min(n), max(n), sum(n), count() FROM merge(currentDatabase(), '^q_(a|dist_b)$');
+SELECT 'UInt16', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|dist_b)$'));
+SELECT 'nested Merge', min(n), max(n), sum(n), count() FROM merge(currentDatabase(), '^q_(a|m_in)$');
+SELECT 'nested Merge', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|m_in)$'));
+SELECT 'single child', n, bitNot(n) FROM q_m1 ORDER BY n;
+SELECT 'single child', n, bitNot(n) FROM (SELECT n FROM q_m1) ORDER BY n;
+
+DROP TABLE q_m1;
+DROP TABLE q_m_in;
+DROP TABLE q_dist_b;
+DROP TABLE q_b;
+DROP TABLE q_a;
+DROP TABLE r_m;
+DROP TABLE r_dist2_b;
+DROP TABLE r_dist_b;
+DROP TABLE r_dist_a;
+DROP TABLE r_b;
+DROP TABLE r_a;
