@@ -161,6 +161,16 @@ public:
         const ColumnsDescription & columns,
         const std::function<bool(const String &)> & is_computed_for_part);
 
+    /// Whether one of `pending_commands`, the mutations not applied to a part yet, changes the type of a column that `projection`
+    /// computes from, see `projectionComputesFromColumn`; `part_columns` are the columns that the part stores. Until the mutation
+    /// rebuilds it, the projection part keeps what it computed with the old type, so a read takes the parent part instead, and a
+    /// merge, which writes the columns with the new types, rebuilds the projection instead of merging the projection parts.
+    static bool hasPendingTypeChangeOfProjectionInput(
+        const MutationCommands & pending_commands,
+        const NamesAndTypesList & part_columns,
+        const ProjectionDescription & projection,
+        const ColumnsDescription & columns);
+
     /// Returns the name of a virtual column whose value may differ between replicas (`_table`, `_database`,
     /// `_disk_name`, ...), if the `UPDATE` or `DELETE` commands read it, directly or through `ALIAS` columns,
     /// or if a projection that the mutation may rebuild reads it. The mutation is checked against

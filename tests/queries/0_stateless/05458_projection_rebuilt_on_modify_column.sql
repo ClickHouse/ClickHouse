@@ -7,6 +7,7 @@ DROP TABLE IF EXISTS t_expression;
 DROP TABLE IF EXISTS t_plain;
 DROP TABLE IF EXISTS t_filter;
 DROP TABLE IF EXISTS t_absent;
+DROP TABLE IF EXISTS t_absent_full;
 DROP TABLE IF EXISTS t_default;
 DROP TABLE IF EXISTS t_alias;
 DROP TABLE IF EXISTS t_subcolumn;
@@ -52,6 +53,18 @@ SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 SELECT groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_absent GROUP BY h ORDER BY h) SETTINGS optimize_use_projections = 0;
 -- The column is still not written to the part (a compact or packed part reads it for its projections, so it writes it).
 SELECT countIf(column = 'dt') FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_absent' AND active;
+
+-- The same when the mutation rewrites the part in full, as for a change of the type of a `Map` column.
+CREATE TABLE t_absent_full (id UInt64, m Map(String, UInt8)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_absent_full SELECT number, map('k', toUInt8(number)) FROM numbers(5);
+ALTER TABLE t_absent_full ADD COLUMN dt DateTime('UTC') DEFAULT toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL id HOUR;
+ALTER TABLE t_absent_full ADD PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h);
+ALTER TABLE t_absent_full MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+ALTER TABLE t_absent_full MODIFY COLUMN dt DateTime64(0, 'Asia/Tokyo'), MODIFY COLUMN m Map(String, UInt16) SETTINGS mutations_sync = 2;
+SELECT groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_absent_full GROUP BY h ORDER BY h)
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT groupArray(h) FROM (SELECT toHour(dt) AS h, count() FROM t_absent_full GROUP BY h ORDER BY h) SETTINGS optimize_use_projections = 0;
 
 -- A column that the part does not store, added with a default computed from the column, is computed from the default when
 -- read, so the projection that reads it computed from the column too.
@@ -159,6 +172,7 @@ DROP TABLE t_expression;
 DROP TABLE t_plain;
 DROP TABLE t_filter;
 DROP TABLE t_absent;
+DROP TABLE t_absent_full;
 DROP TABLE t_default;
 DROP TABLE t_alias;
 DROP TABLE t_subcolumn;

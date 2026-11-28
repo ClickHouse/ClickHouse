@@ -947,6 +947,22 @@ bool MutationsInterpreter::projectionComputesFromColumn(
     return column_read && computes_columns;
 }
 
+bool MutationsInterpreter::hasPendingTypeChangeOfProjectionInput(
+    const MutationCommands & pending_commands,
+    const NamesAndTypesList & part_columns,
+    const ProjectionDescription & projection,
+    const ColumnsDescription & columns)
+{
+    auto is_computed_for_part = [&](const String & name) { return !part_columns.contains(name); };
+    return std::ranges::any_of(
+        pending_commands,
+        [&](const MutationCommand & command)
+        {
+            return command.type == MutationCommand::READ_COLUMN && command.data_type
+                && projectionComputesFromColumn(projection, command.column_name, columns, is_computed_for_part);
+        });
+}
+
 void MutationsInterpreter::prepare(bool dry_run)
 {
     auto component_guard = Coordination::setCurrentComponent("MutationsInterpreter");

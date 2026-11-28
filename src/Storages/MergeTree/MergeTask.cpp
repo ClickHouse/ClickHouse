@@ -17,6 +17,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/MergeTreeTransaction.h>
+#include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
@@ -1649,6 +1650,22 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
 
     const auto & projections = global_ctx->metadata_snapshot->getProjections();
 
+    /// The pending `MODIFY COLUMN` of each source part that changes the type of a column. The merge writes the columns with the
+    /// new types, but a merged projection part keeps what it computed with the old ones, and the mutation then finds the new type
+    /// in the merged part and does not rebuild the projection. The snapshot of the merge has the alter mutations only for patch
+    /// parts, so they are taken separately, as for a read, see `getMutationsSnapshotForProjections`.
+    std::vector<MutationCommands> pending_alter_commands;
+    if (!projections.empty())
+    {
+        auto alter_mutations_snapshot = global_ctx->data->getMutationsSnapshot({
+            .metadata_version = global_ctx->metadata_snapshot->getMetadataVersion(),
+            .need_alter_mutations = true,
+        });
+        if (alter_mutations_snapshot->hasAlterMutations())
+            for (const auto & part : global_ctx->future_part->parts)
+                pending_alter_commands.push_back(alter_mutations_snapshot->getOnFlyMutationCommandsForPart(part));
+    }
+
     for (const auto & projection : projections)
     {
         const auto & required_columns = projection.getRequiredColumns();
@@ -1680,14 +1697,20 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         const auto projection_columns = projection.metadata->getColumns().getAllPhysical();
         const auto & parent_table_columns = global_ctx->metadata_snapshot->getColumns();
         bool projection_part_misses_column = false;
+        bool projection_input_changes_type = false;
 
         MergeTreeData::DataPartsVector projection_parts;
         size_t parts_with_unloaded_projection = 0;
-        for (const auto & part : global_ctx->future_part->parts)
+        for (size_t part_num = 0; part_num < global_ctx->future_part->parts.size(); ++part_num)
         {
+            const auto & part = global_ctx->future_part->parts[part_num];
             auto it = part->getProjectionParts().find(projection.name);
             if (it != part->getProjectionParts().end() && !it->second->is_broken)
             {
+                if (!pending_alter_commands.empty() && !projection_input_changes_type)
+                    projection_input_changes_type = MutationsInterpreter::hasPendingTypeChangeOfProjectionInput(
+                        pending_alter_commands[part_num], part->getColumns(), projection, parent_table_columns);
+
                 for (const auto & column : projection_columns)
                 {
                     if (!it->second->tryGetColumn(column.name)
@@ -1705,7 +1728,16 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
                 ++parts_with_unloaded_projection;
         }
 
-        if (projection_part_misses_column && mode != DeduplicateMergeProjectionMode::IGNORE)
+        if (projection_input_changes_type)
+        {
+            /// Not a deduplication matter: a merged projection part would keep the values of the old type after the mutation.
+            LOG_DEBUG(
+                ctx->log,
+                "Projection {} will be rebuilt because a pending mutation changes the type of a column that it computes from",
+                projection.name);
+            global_ctx->projections_to_rebuild.push_back(&projection);
+        }
+        else if (projection_part_misses_column && mode != DeduplicateMergeProjectionMode::IGNORE)
         {
             LOG_DEBUG(
                 ctx->log,

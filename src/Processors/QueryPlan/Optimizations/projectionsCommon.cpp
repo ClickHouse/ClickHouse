@@ -433,17 +433,8 @@ static bool partHasPendingTypeChangeOfProjectionInput(
     if (!mutations_snapshot->hasAlterMutations())
         return false;
 
-    const auto & columns = parent_metadata->getColumns();
-    auto is_computed_for_part = [&](const String & name) { return !part->getColumns().contains(name); };
-
-    for (const auto & command : mutations_snapshot->getOnFlyMutationCommandsForPart(part))
-    {
-        if (command.type == MutationCommand::READ_COLUMN && command.data_type
-            && MutationsInterpreter::projectionComputesFromColumn(projection, command.column_name, columns, is_computed_for_part))
-            return true;
-    }
-
-    return false;
+    return MutationsInterpreter::hasPendingTypeChangeOfProjectionInput(
+        mutations_snapshot->getOnFlyMutationCommandsForPart(part), part->getColumns(), projection, parent_metadata->getColumns());
 }
 
 MergeTreeData::MutationsSnapshotPtr getMutationsSnapshotForProjections(const ReadFromMergeTree & reading)

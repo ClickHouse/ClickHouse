@@ -870,7 +870,7 @@ static void splitAndModifyMutationCommands(
     MergeTreeData::DataPartPtr part,
     StorageMetadataPtr metadata_snapshot,
     AlterConversionsPtr alter_conversions,
-    const MutationCommands & commands,
+    const MutationCommands & mutation_commands,
     MutationCommands & for_interpreter,
     MutationCommands & for_file_renames,
     bool suitable_for_ttl_optimization,
@@ -896,6 +896,48 @@ static void splitAndModifyMutationCommands(
             return column->getNameInStorage();
         return std::nullopt;
     };
+
+    /// The part does not store the column of a `MODIFY COLUMN`, e.g. it predates `ADD COLUMN ... DEFAULT`, so there is nothing to
+    /// convert, and the `READ_COLUMN` is dropped below: the part computes the column from the default when read, now with the new
+    /// type. A projection of the part computed from it keeps the values of the old type, so it is rebuilt, as `MATERIALIZE PROJECTION`
+    /// builds it, whether the mutation rewrites the part in full or some of its columns.
+    MutationCommands projection_rebuilds;
+    {
+        NameSet rebuilt_projections;
+        for (const auto & command : mutation_commands)
+        {
+            if (command.type != MutationCommand::Type::READ_COLUMN || !command.data_type || command.read_for_patch)
+                continue;
+            const auto name_in_part = nameInPart(command.column_name);
+            if (part_columns.has(name_in_part) || part_columns.hasNested(name_in_part)
+                || part->getSerializationInfos().isMissingColumn(name_in_part))
+                continue;
+
+            for (const auto & projection : metadata_snapshot->getProjections())
+            {
+                if (!part->hasProjection(projection.name) && !part->hasUnloadedProjection(projection.name))
+                    continue;
+                if (!MutationsInterpreter::projectionComputesFromColumn(
+                        projection, command.column_name, table_columns,
+                        [&](const String & name) { return !part_columns.has(nameInPart(name)); }))
+                    continue;
+                if (rebuilt_projections.emplace(projection.name).second)
+                    projection_rebuilds.push_back({
+                        .type = MutationCommand::Type::MATERIALIZE_PROJECTION,
+                        .projection_name = projection.name,
+                        .rebuild_existing_projection = true,
+                    });
+            }
+        }
+    }
+
+    MutationCommands commands_with_projection_rebuilds;
+    if (!projection_rebuilds.empty())
+    {
+        commands_with_projection_rebuilds = mutation_commands;
+        commands_with_projection_rebuilds.insert(commands_with_projection_rebuilds.end(), projection_rebuilds.begin(), projection_rebuilds.end());
+    }
+    const MutationCommands & commands = projection_rebuilds.empty() ? mutation_commands : commands_with_projection_rebuilds;
 
     if (haveMutationsOfDynamicColumns(part, commands) || hasDynamicColumnsWithoutRecordedSubstreams(part)
         || !isWidePart(part) || !isPerFilePartStorage(part->getDataPartStorage())
@@ -1237,7 +1279,6 @@ static void splitAndModifyMutationCommands(
     {
         NameSet mutated_columns;
         NameSet extra_columns_for_indices;
-        NameSet projections_to_materialize;
 
         for (const auto & command : commands)
         {
@@ -1330,27 +1371,6 @@ static void splitAndModifyMutationCommands(
                 {
                     for_interpreter.push_back(command);
                     for_file_renames.push_back(command);
-                }
-                else if (command.data_type)
-                {
-                    /// The part does not store the column, e.g. it predates `ADD COLUMN ... DEFAULT`, so its values are computed
-                    /// from the default when read, now with the new type. A projection of the part computed from them keeps the
-                    /// values of the old type, so it is rebuilt, as `MATERIALIZE PROJECTION` builds it, without writing the column.
-                    for (const auto & projection : metadata_snapshot->getProjections())
-                    {
-                        if (!part->hasProjection(projection.name) && !part->hasUnloadedProjection(projection.name))
-                            continue;
-                        if (!MutationsInterpreter::projectionComputesFromColumn(
-                                projection, command.column_name, table_columns,
-                                [&](const String & name) { return !part_columns.has(nameInPart(name)); }))
-                            continue;
-                        if (projections_to_materialize.emplace(projection.name).second)
-                            for_interpreter.push_back({
-                                .type = MutationCommand::Type::MATERIALIZE_PROJECTION,
-                                .projection_name = projection.name,
-                                .rebuild_existing_projection = true,
-                            });
-                    }
                 }
             }
             /// If we don't have this column in source part, we don't need to materialize it.
