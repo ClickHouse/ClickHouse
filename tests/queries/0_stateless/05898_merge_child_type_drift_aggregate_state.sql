@@ -42,6 +42,10 @@ SELECT 'serialize_query_plan', min(n), count() FROM merge(currentDatabase(), '^r
 SELECT 'prefer_localhost_replica = 0', min(n), count() FROM merge(currentDatabase(), '^r_(a|dist_b)$') SETTINGS prefer_localhost_replica = 0;
 SELECT 'prefer_localhost_replica = 0', min(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^r_(a|dist_b)$')) SETTINGS prefer_localhost_replica = 0;
 
+DROP TABLE IF EXISTS q2_m;
+DROP TABLE IF EXISTS q2_dist_c;
+DROP TABLE IF EXISTS q2_c;
+DROP TABLE IF EXISTS q2_a;
 DROP TABLE IF EXISTS q_mcl;
 DROP TABLE IF EXISTS q_mc;
 DROP TABLE IF EXISTS q_m_in;
@@ -64,6 +68,12 @@ CREATE TABLE q_dist_e AS q_e ENGINE = Distributed(test_shard_localhost, currentD
 CREATE TABLE q_m_in ENGINE = Merge(currentDatabase(), '^q_dist_b$');
 CREATE TABLE q_mc (n UInt16) ENGINE = Merge(currentDatabase(), '^q_(a|dist_b)$');
 CREATE TABLE q_mcl (n UInt16) ENGINE = Merge(currentDatabase(), '^q_(b|dist_a)$');
+CREATE TABLE q2_a (n UInt8, m UInt16) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE q2_c (n UInt16, m UInt8) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO q2_a VALUES (1, 1), (2, 2);
+INSERT INTO q2_c VALUES (300, 1);
+CREATE TABLE q2_dist_c AS q2_c ENGINE = Distributed(test_shard_localhost, currentDatabase(), q2_c);
+CREATE TABLE q2_m (n UInt16, m UInt16) ENGINE = Merge(currentDatabase(), '^q2_(a|dist_c)$');
 
 SELECT 'UInt16', min(n), max(n), sum(n), count() FROM merge(currentDatabase(), '^q_(a|dist_b)$');
 SELECT 'UInt16', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|dist_b)$'));
@@ -71,9 +81,15 @@ SELECT 'nested Merge', min(n), max(n), sum(n), count() FROM merge(currentDatabas
 SELECT 'nested Merge', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|m_in)$'));
 SELECT 'ALIAS not read', min(n), max(n), sum(n), count() FROM merge(currentDatabase(), '^q_(a|dist_e)$');
 SELECT 'ALIAS not read', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|dist_e)$'));
-SELECT 'GROUP BY key aggregate', n, max(bitNot(n)) FROM q_mc GROUP BY n ORDER BY n SETTINGS optimize_aggregators_of_group_by_keys = 0;
-SELECT 'GROUP BY key aggregate', n, max(bitNot(n)) FROM q_mc GROUP BY n ORDER BY n SETTINGS optimize_aggregators_of_group_by_keys = 1;
-SELECT 'GROUP BY key aggregate', n, max(bitNot(n)) FROM (SELECT n FROM q_mc) GROUP BY n ORDER BY n;
+SELECT 'GROUP BY key aggregate', n, max(n), max(bitNot(n)) FROM q_mc GROUP BY n ORDER BY n SETTINGS optimize_aggregators_of_group_by_keys = 0;
+SELECT 'GROUP BY key aggregate', n, max(n), max(bitNot(n)) FROM q_mc GROUP BY n ORDER BY n SETTINGS optimize_aggregators_of_group_by_keys = 1;
+SELECT 'GROUP BY key aggregate', n, max(n), max(bitNot(n)) FROM (SELECT n FROM q_mc) GROUP BY n ORDER BY n;
+SELECT 'type-dependent filter', min(n), count() FROM q_mc WHERE bitNot(n) > 65000;
+SELECT 'type-dependent filter', min(n), count() FROM (SELECT n FROM q_mc) WHERE bitNot(n) > 65000;
+SELECT 'type-dependent key', bitNot(n) % 7 AS k, min(n) FROM q_mc GROUP BY k ORDER BY k;
+SELECT 'type-dependent key', bitNot(n) % 7 AS k, min(n) FROM (SELECT n FROM q_mc) GROUP BY k ORDER BY k;
+SELECT 'other drifted column', min(n), count() FROM q2_m WHERE bitNot(m) > 65000;
+SELECT 'other drifted column', min(n), count() FROM (SELECT n, m FROM q2_m) WHERE bitNot(m) > 65000;
 
 -- A column the query passes to the internal `_CAST` to its `Merge` type itself is computed in the child type, as before.
 SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mc; -- { serverError CANNOT_CONVERT_TYPE }
@@ -87,6 +103,10 @@ SELECT '_CAST local', min(n), min(_CAST(n, 'UInt16')), count() FROM (SELECT n FR
 SELECT '_CAST local rows', n, _CAST(n, 'UInt16') FROM q_mcl ORDER BY n;
 SELECT '_CAST local rows', n, _CAST(n, 'UInt16') FROM (SELECT n FROM q_mcl) ORDER BY n;
 
+DROP TABLE q2_m;
+DROP TABLE q2_dist_c;
+DROP TABLE q2_c;
+DROP TABLE q2_a;
 DROP TABLE q_mcl;
 DROP TABLE q_mc;
 DROP TABLE q_m_in;

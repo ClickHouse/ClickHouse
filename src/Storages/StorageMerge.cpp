@@ -718,22 +718,20 @@ const ActionsDAG::Node & addCastWithTupleElementsByPosition(
 
 using MergeColumnTypes = UnorderedMapWithMemoryTracking<String, std::pair<DataTypePtr, DataTypePtr>>;
 
-/// Wraps every reference to a column of `table_expression` named in `types` inside the arguments of an aggregate function
-/// into a cast from its type in the child table (`first`) to its type in the `Merge` table (`second`). Subqueries are other scopes.
+/// Wraps every reference to a column of `table_expression` named in `types` into a cast to its `Merge` type. Subqueries are other scopes.
 void castColumnsToMergeTypes(
     QueryTreeNodePtr & node,
     const TableExpressionNodePtr & table_expression,
     const MergeColumnTypes & types,
     const ContextPtr & context,
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & casts,
-    bool in_aggregate)
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & casts)
 {
     if (casts.contains(node.get()))
         return;
 
     if (const auto * column = node->as<ColumnNode>())
     {
-        auto it = in_aggregate && column->getColumnSourceOrNull() == table_expression ? types.find(column->getColumnName()) : types.end();
+        auto it = column->getColumnSourceOrNull() == table_expression ? types.find(column->getColumnName()) : types.end();
         if (it != types.end())
         {
             auto child_column = std::make_shared<ColumnNode>(NameAndTypePair{it->first, it->second.first}, table_expression);
@@ -743,20 +741,13 @@ void castColumnsToMergeTypes(
         return;
     }
 
-    if (const auto * function = node->as<FunctionNode>(); function && function->isAggregationCall())
-        in_aggregate = true;
-
     for (auto & child : node->getChildren())
         if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
-            castColumnsToMergeTypes(child, table_expression, types, context, casts, in_aggregate);
+            castColumnsToMergeTypes(child, table_expression, types, context, casts);
 }
 
-/// Erases from `types` every column of `table_expression` that the tree passes as the first argument of a `_CAST` to its
-/// `Merge` type.
-void eraseColumnsCastByQuery(
-    const QueryTreeNodePtr & node,
-    const TableExpressionNodePtr & table_expression,
-    MergeColumnTypes & types)
+/// Whether the tree passes a column of `table_expression` named in `types` to `_CAST` with its `Merge` type as target.
+bool castsColumnToMergeType(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
 {
     if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "_CAST")
     {
@@ -765,12 +756,30 @@ void eraseColumnsCastByQuery(
             if (const auto * column = arguments[0]->as<ColumnNode>(); column && column->getColumnSourceOrNull() == table_expression)
                 if (auto it = types.find(column->getColumnName());
                     it != types.end() && function->getResultType()->equals(*it->second.second))
-                    types.erase(it);
+                    return true;
     }
 
     for (const auto & child : node->getChildren())
-        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
-            eraseColumnsCastByQuery(child, table_expression, types);
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION
+            && castsColumnToMergeType(child, table_expression, types))
+            return true;
+    return false;
+}
+
+/// Whether an aggregate function takes a column of `table_expression` named in `types` as an argument as is.
+bool aggregatesColumnAsIs(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
+{
+    if (const auto * function = node->as<FunctionNode>(); function && function->isAggregationCall())
+        for (const auto & argument : function->getArguments().getNodes())
+            if (const auto * column = argument->as<ColumnNode>();
+                column && column->getColumnSourceOrNull() == table_expression && types.contains(column->getColumnName()))
+                return true;
+
+    for (const auto & child : node->getChildren())
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION
+            && aggregatesColumnAsIs(child, table_expression, types))
+            return true;
+    return false;
 }
 
 }
@@ -1409,6 +1418,28 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
     QueryStatusPtr query_status = context->getProcessListElementSafe();
 
+    /// Whether a child would return an aggregate state over its own type of a drifted column (master: CANNOT_CONVERT_TYPE).
+    /// Decided once, so that every child of such a query reads all its drifted columns in the `Merge` type.
+    bool cast_drifted_columns = false;
+    if (common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.query_tree && query_info.table_expression)
+    {
+        const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
+        MergeColumnTypes drifted;
+        for (const auto & table : selected_tables)
+        {
+            StorageMetadataPtr metadata = std::get<StorageMetadataPtr>(table);
+            if (!metadata)
+                metadata = getChildMetadataSnapshot(std::get<1>(table), context);
+            for (const auto & child_column : metadata->getColumns().getAllPhysical())
+                if (auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysical, child_column.name); merge_column
+                    && !recursiveRemoveLowCardinality(child_column.type)->equals(*recursiveRemoveLowCardinality(merge_column->type)))
+                    drifted.emplace(child_column.name, std::pair{child_column.type, merge_column->type});
+        }
+        cast_drifted_columns = !drifted.empty()
+            && aggregatesColumnAsIs(query_info.query_tree, query_info.table_expression, drifted)
+            && !castsColumnToMergeType(query_info.query_tree, query_info.table_expression, drifted);
+    }
+
     /// Settings will be modified when planning children tables.
     for (const auto & table : selected_tables)
     {
@@ -1614,7 +1645,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             else
             {
                 modified_query_info
-                    = getModifiedQueryInfo(modified_context, table, nested_storage_snapshot, real_column_names, column_names_as_aliases, is_smallest_column_requested, aliases);
+                    = getModifiedQueryInfo(modified_context, table, nested_storage_snapshot, real_column_names, column_names_as_aliases, is_smallest_column_requested, aliases, cast_drifted_columns);
 
                 if (can_cache)
                 {
@@ -1942,7 +1973,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     Names required_column_names,
     Names & column_names_as_aliases,
     bool & is_smallest_column_requested,
-    Aliases & aliases) const
+    Aliases & aliases,
+    bool cast_drifted_columns) const
 {
     const auto & [database_name, storage, storage_lock, table_name, _] = storage_with_lock_and_name;
     const StorageID current_storage_id = storage->getStorageID();
@@ -2127,8 +2159,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             }
         }
 
-        /// An aggregate a child computes reads a drifted column in the Merge type: its state cannot be converted after the read.
-        if (common_processed_stage == QueryProcessingStage::WithMergeableState)
+        /// A query with an aggregate over a drifted column as is (see `createChildrenPlans`) is computed in the `Merge` types.
+        if (cast_drifted_columns)
         {
             const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
             MergeColumnTypes types;
@@ -2144,11 +2176,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             }
             if (!types.empty())
             {
-                /// A column the query casts to its Merge type itself is left as is: the inserted cast would print to the same name.
-                eraseColumnsCastByQuery(modified_query_info.query_tree, replacement_table_expression, types);
                 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
-                castColumnsToMergeTypes(
-                    modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts, /*in_aggregate=*/ false);
+                castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
             }
         }
 

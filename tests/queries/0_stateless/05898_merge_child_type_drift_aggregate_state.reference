@@ -37,15 +37,25 @@ nested Merge	1	300	303	3
 nested Merge	1	300	303	3
 ALIAS not read	4	300	309	3
 ALIAS not read	4	300	309	3
-GROUP BY key aggregate	1	65534
-GROUP BY key aggregate	2	65533
-GROUP BY key aggregate	300	65235
-GROUP BY key aggregate	1	65534
-GROUP BY key aggregate	2	65533
-GROUP BY key aggregate	300	65235
-GROUP BY key aggregate	1	65534
-GROUP BY key aggregate	2	65533
-GROUP BY key aggregate	300	65235
+GROUP BY key aggregate	1	1	65534
+GROUP BY key aggregate	2	2	65533
+GROUP BY key aggregate	300	300	65235
+GROUP BY key aggregate	1	1	65534
+GROUP BY key aggregate	2	2	65533
+GROUP BY key aggregate	300	300	65235
+GROUP BY key aggregate	1	1	65534
+GROUP BY key aggregate	2	2	65533
+GROUP BY key aggregate	300	300	65235
+type-dependent filter	1	3
+type-dependent filter	1	3
+type-dependent key	0	1
+type-dependent key	2	300
+type-dependent key	6	2
+type-dependent key	0	1
+type-dependent key	2	300
+type-dependent key	6	2
+other drifted column	1	3
+other drifted column	1	3
 _CAST	1	1	3
 _CAST rows	1	1
 _CAST rows	2	2
