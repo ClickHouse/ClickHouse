@@ -83,12 +83,12 @@ INSERT INTO build_true VALUES (true);
 CREATE TABLE build_false (flag Bool) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO build_false VALUES (false);
 
--- `RowBinary` keeps the byte 2 in a `Bool` column.
+-- `reinterpret` keeps the byte 2 in a `Bool` column.
 CREATE TABLE build_two (flag Bool) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO build_two SELECT * FROM format(RowBinary, 'flag Bool', unhex('02'));
+INSERT INTO build_two SELECT reinterpret(toUInt8(2), 'Bool');
 
 CREATE TABLE build_two_three (flag Bool) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO build_two_three SELECT * FROM format(RowBinary, 'flag Bool', unhex('0203'));
+INSERT INTO build_two_three SELECT reinterpret(toUInt8(2 + number), 'Bool') FROM numbers(2);
 
 CREATE TABLE build_bool_both (flag Bool) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO build_bool_both VALUES (false), (true);

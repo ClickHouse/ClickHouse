@@ -74,6 +74,7 @@ bool BinaryRowInputFormat<with_defaults>::readRow(DB::MutableColumns & columns, 
 template <bool with_defaults>
 BinaryFormatReader<with_defaults>::BinaryFormatReader(ReadBuffer & in_, const FormatSettings & format_settings_) : FormatWithNamesAndTypesReader(in_, format_settings_)
 {
+    format_settings.binary.read_nonzero_bool_as_true = true;
 }
 
 template <bool with_defaults>
@@ -294,6 +295,7 @@ Boolean values are encoded as a single byte, and can be deserialized similarly t
 
 - `0` is `false`
 - `1` is `true`
+- any other value is read as `true`
 
 ### Float32, Float64 {#float32-float64}
 

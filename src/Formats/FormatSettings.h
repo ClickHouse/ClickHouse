@@ -233,6 +233,8 @@ struct FormatSettings : FormatSettingsEnums
         bool read_json_as_string = false;
         bool write_json_as_string = false;
         bool read_bool_field_as_int = false;
+        /// Map a Bool byte other than 0 and 1 to 1 in the row-wise decode. Set by RowBinary input only.
+        bool read_nonzero_bool_as_true = false;
         UInt64 max_object_size = 100000;
         /// Max number of type nodes when decoding binary types. 0 == unlimited. The guard applies only to
         /// untrusted input: FormatFactory populates this from input_format_binary_max_type_complexity for real
