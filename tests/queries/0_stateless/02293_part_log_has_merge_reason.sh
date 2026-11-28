@@ -5,6 +5,10 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+
+# Disable force_primary_key_reverse_order: Tests TTL behavior dependent on ORDER BY
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
+
 ${CLICKHOUSE_CLIENT} -q 'DROP TABLE IF EXISTS t_part_log_has_merge_type_table'
 
 ${CLICKHOUSE_CLIENT} -q '
@@ -56,6 +60,10 @@ function wait_for_merge_in_part_log() {
 }
 
 wait_for_merge_in_part_log t_part_log_has_merge_type_table
+
+# SYSTEM FLUSH LOGS covers only the rows queued when it starts, so a row logged while the
+# last flush in the loop was blocked needs one more.
+${CLICKHOUSE_CLIENT} -q 'SYSTEM FLUSH LOGS part_log'
 
 ${CLICKHOUSE_CLIENT} -q '
   SELECT
