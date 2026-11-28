@@ -5,6 +5,7 @@
 #include <span>
 #include <Access/ContextAccess.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -766,18 +767,35 @@ bool castsColumnToMergeType(const QueryTreeNodePtr & node, const QueryTreeNodePt
     return false;
 }
 
-/// Whether an aggregate function takes a column of `table_expression` named in `types` as an argument as is.
-bool aggregatesColumnAsIs(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
+/// Whether an aggregate function takes a column of `table_expression` named in `types` as an argument as is, with a state over
+/// the child type that does not convert to its state over the `Merge` type (see `FunctionCast::createAggregateFunctionWrapper`).
+bool hasUnconvertibleAggregateState(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
 {
     if (const auto * function = node->as<FunctionNode>(); function && function->isAggregationCall())
+    {
+        DataTypes child_types;
+        bool reads_drifted_column = false;
         for (const auto & argument : function->getArguments().getNodes())
-            if (const auto * column = argument->as<ColumnNode>();
-                column && column->getColumnSourceOrNull() == table_expression && types.contains(column->getColumnName()))
+        {
+            const auto * column = argument->as<ColumnNode>();
+            auto it = column && column->getColumnSourceOrNull() == table_expression ? types.find(column->getColumnName()) : types.end();
+            reads_drifted_column |= it != types.end();
+            child_types.push_back(it != types.end() ? it->second.first : argument->getResultType());
+        }
+        if (reads_drifted_column)
+        {
+            const auto aggregate = function->getAggregateFunction();
+            AggregateFunctionProperties properties;
+            const auto child_aggregate = AggregateFunctionFactory::instance().get(
+                function->getFunctionName(), function->getNullsAction(), child_types, aggregate->getParameters(), properties);
+            if (!child_aggregate->haveSameStateRepresentation(*aggregate))
                 return true;
+        }
+    }
 
     for (const auto & child : node->getChildren())
         if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION
-            && aggregatesColumnAsIs(child, table_expression, types))
+            && hasUnconvertibleAggregateState(child, table_expression, types))
             return true;
     return false;
 }
@@ -1418,26 +1436,33 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
     QueryStatusPtr query_status = context->getProcessListElementSafe();
 
-    /// Whether a child would return an aggregate state over its own type of a drifted column (master: CANNOT_CONVERT_TYPE).
-    /// Decided once, so that every child of such a query reads all its drifted columns in the `Merge` type.
+    /// Whether a child would return an aggregate state over its own type of a drifted column that does not convert to the `Merge`
+    /// one (master: CANNOT_CONVERT_TYPE). Decided once, so that every child of such a query reads all its drifted columns in the `Merge` type.
     bool cast_drifted_columns = false;
     if (common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.query_tree && query_info.table_expression)
     {
         const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
-        MergeColumnTypes drifted;
+        MergeColumnTypes all_drifted;
         for (const auto & table : selected_tables)
         {
+            /// The metadata the stage was chosen from; the loop below takes the planning snapshot per child, after `checkTimeLimit`.
             StorageMetadataPtr metadata = std::get<StorageMetadataPtr>(table);
             if (!metadata)
-                metadata = getChildMetadataSnapshot(std::get<1>(table), context);
+            {
+                const auto metadata_handle = std::get<1>(table)->getInMemoryMetadataPtr(context, false);
+                metadata = metadata_handle;
+            }
+            MergeColumnTypes drifted;
             for (const auto & child_column : metadata->getColumns().getAllPhysical())
                 if (auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysical, child_column.name); merge_column
                     && !recursiveRemoveLowCardinality(child_column.type)->equals(*recursiveRemoveLowCardinality(merge_column->type)))
                     drifted.emplace(child_column.name, std::pair{child_column.type, merge_column->type});
+            if (!cast_drifted_columns && !drifted.empty())
+                cast_drifted_columns = hasUnconvertibleAggregateState(query_info.query_tree, query_info.table_expression, drifted);
+            all_drifted.insert(drifted.begin(), drifted.end());
         }
-        cast_drifted_columns = !drifted.empty()
-            && aggregatesColumnAsIs(query_info.query_tree, query_info.table_expression, drifted)
-            && !castsColumnToMergeType(query_info.query_tree, query_info.table_expression, drifted);
+        cast_drifted_columns = cast_drifted_columns
+            && !castsColumnToMergeType(query_info.query_tree, query_info.table_expression, all_drifted);
     }
 
     /// Settings will be modified when planning children tables.

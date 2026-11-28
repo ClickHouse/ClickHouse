@@ -84,12 +84,13 @@ SELECT 'ALIAS not read', min(n), max(n), sum(n), count() FROM (SELECT n FROM mer
 SELECT 'GROUP BY key aggregate', n, max(n), max(bitNot(n)) FROM q_mc GROUP BY n ORDER BY n SETTINGS optimize_aggregators_of_group_by_keys = 0;
 SELECT 'GROUP BY key aggregate', n, max(n), max(bitNot(n)) FROM q_mc GROUP BY n ORDER BY n SETTINGS optimize_aggregators_of_group_by_keys = 1;
 SELECT 'GROUP BY key aggregate', n, max(n), max(bitNot(n)) FROM (SELECT n FROM q_mc) GROUP BY n ORDER BY n;
+-- A filter pushed into a Distributed child is computed in the child type even in the subquery form, so the oracle keeps it after the conversion.
 SELECT 'type-dependent filter', min(n), count() FROM q_mc WHERE bitNot(n) > 65000;
-SELECT 'type-dependent filter', min(n), count() FROM (SELECT n FROM q_mc) WHERE bitNot(n) > 65000;
+SELECT 'type-dependent filter', min(n), count() FROM (SELECT n FROM q_mc) WHERE bitNot(n) > 65000 SETTINGS query_plan_filter_push_down = 0;
 SELECT 'type-dependent key', bitNot(n) % 7 AS k, min(n) FROM q_mc GROUP BY k ORDER BY k;
 SELECT 'type-dependent key', bitNot(n) % 7 AS k, min(n) FROM (SELECT n FROM q_mc) GROUP BY k ORDER BY k;
 SELECT 'other drifted column', min(n), count() FROM q2_m WHERE bitNot(m) > 65000;
-SELECT 'other drifted column', min(n), count() FROM (SELECT n, m FROM q2_m) WHERE bitNot(m) > 65000;
+SELECT 'other drifted column', min(n), count() FROM (SELECT n, m FROM q2_m) WHERE bitNot(m) > 65000 SETTINGS query_plan_filter_push_down = 0;
 
 -- A column the query passes to the internal `_CAST` to its `Merge` type itself is computed in the child type, as before.
 SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mc; -- { serverError CANNOT_CONVERT_TYPE }
