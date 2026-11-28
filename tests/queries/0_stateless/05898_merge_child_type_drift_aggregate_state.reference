@@ -37,10 +37,8 @@ nested Merge	1	300	303	3
 nested Merge	1	300	303	3
 ALIAS not read	4	300	309	3
 ALIAS not read	4	300	309	3
-single child	1	65534
-single child	2	65533
-single child	1	65534
-single child	2	65533
+single child	1	65534	3
+single child	1	65534	3
 _CAST	1	1	3
 _CAST rows	1	1
 _CAST rows	2	2
@@ -48,6 +46,8 @@ _CAST rows	300	300
 _CAST rows	1	1
 _CAST rows	2	2
 _CAST rows	300	300
+_CAST other type	1	1	3
+_CAST other type	1	1	3
 _CAST local	1	1	3
 _CAST local rows	1	1
 _CAST local rows	2	2

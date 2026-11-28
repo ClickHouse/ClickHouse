@@ -73,14 +73,16 @@ SELECT 'nested Merge', min(n), max(n), sum(n), count() FROM merge(currentDatabas
 SELECT 'nested Merge', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|m_in)$'));
 SELECT 'ALIAS not read', min(n), max(n), sum(n), count() FROM merge(currentDatabase(), '^q_(a|dist_e)$');
 SELECT 'ALIAS not read', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|dist_e)$'));
-SELECT 'single child', n, bitNot(n) FROM q_m1 ORDER BY n;
-SELECT 'single child', n, bitNot(n) FROM (SELECT n FROM q_m1) ORDER BY n;
+SELECT 'single child', min(n), max(bitNot(n)), sum(n) FROM q_m1;
+SELECT 'single child', min(n), max(bitNot(n)), sum(n) FROM (SELECT n FROM q_m1);
 
--- A column the query passes to the internal `_CAST` itself is computed in the child type, as before.
+-- A column the query passes to the internal `_CAST` to its `Merge` type itself is computed in the child type, as before.
 SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mc; -- { serverError CANNOT_CONVERT_TYPE }
 SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM (SELECT n FROM q_mc);
 SELECT '_CAST rows', n, _CAST(n, 'UInt16') FROM q_mc ORDER BY n;
 SELECT '_CAST rows', n, _CAST(n, 'UInt16') FROM (SELECT n FROM q_mc) ORDER BY n;
+SELECT '_CAST other type', min(n), min(_CAST(n, 'UInt32')), count() FROM q_mc;
+SELECT '_CAST other type', min(n), min(_CAST(n, 'UInt32')), count() FROM (SELECT n FROM q_mc);
 SELECT '_CAST local', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mcl; -- { serverError CANNOT_CONVERT_TYPE }
 SELECT '_CAST local', min(n), min(_CAST(n, 'UInt16')), count() FROM (SELECT n FROM q_mcl);
 SELECT '_CAST local rows', n, _CAST(n, 'UInt16') FROM q_mcl ORDER BY n;

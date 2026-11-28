@@ -109,6 +109,8 @@
 #include <Core/NamesAndTypes.h>
 #include <Functions/FunctionFactory.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 
 namespace DB
@@ -714,21 +716,24 @@ const ActionsDAG::Node & addCastWithTupleElementsByPosition(
     return dag.addCast(to_named, to, {}, context);
 }
 
-/// Wraps every reference to a column of `table_expression` named in `types` into a cast from its type in the child table
-/// (`first`) to its type in the `Merge` table (`second`). Subqueries are other scopes.
+using MergeColumnTypes = UnorderedMapWithMemoryTracking<String, std::pair<DataTypePtr, DataTypePtr>>;
+
+/// Wraps every reference to a column of `table_expression` named in `types` inside the arguments of an aggregate function
+/// into a cast from its type in the child table (`first`) to its type in the `Merge` table (`second`). Subqueries are other scopes.
 void castColumnsToMergeTypes(
     QueryTreeNodePtr & node,
     const TableExpressionNodePtr & table_expression,
-    const std::unordered_map<String, std::pair<DataTypePtr, DataTypePtr>> & types,
+    const MergeColumnTypes & types,
     const ContextPtr & context,
-    std::unordered_set<const IQueryTreeNode *> & casts)
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & casts,
+    bool in_aggregate)
 {
     if (casts.contains(node.get()))
         return;
 
     if (const auto * column = node->as<ColumnNode>())
     {
-        auto it = column->getColumnSourceOrNull() == table_expression ? types.find(column->getColumnName()) : types.end();
+        auto it = in_aggregate && column->getColumnSourceOrNull() == table_expression ? types.find(column->getColumnName()) : types.end();
         if (it != types.end())
         {
             auto child_column = std::make_shared<ColumnNode>(NameAndTypePair{it->first, it->second.first}, table_expression);
@@ -738,23 +743,29 @@ void castColumnsToMergeTypes(
         return;
     }
 
+    if (const auto * function = node->as<FunctionNode>(); function && function->isAggregationCall())
+        in_aggregate = true;
+
     for (auto & child : node->getChildren())
         if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
-            castColumnsToMergeTypes(child, table_expression, types, context, casts);
+            castColumnsToMergeTypes(child, table_expression, types, context, casts, in_aggregate);
 }
 
-/// Erases from `types` every column of `table_expression` that the tree passes as the first argument of `_CAST`.
+/// Erases from `types` every column of `table_expression` that the tree passes as the first argument of a `_CAST` to its
+/// `Merge` type.
 void eraseColumnsCastByQuery(
     const QueryTreeNodePtr & node,
     const TableExpressionNodePtr & table_expression,
-    std::unordered_map<String, std::pair<DataTypePtr, DataTypePtr>> & types)
+    MergeColumnTypes & types)
 {
     if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "_CAST")
     {
         const auto & arguments = function->getArguments().getNodes();
         if (!arguments.empty())
             if (const auto * column = arguments[0]->as<ColumnNode>(); column && column->getColumnSourceOrNull() == table_expression)
-                types.erase(column->getColumnName());
+                if (auto it = types.find(column->getColumnName());
+                    it != types.end() && function->getResultType()->equals(*it->second.second))
+                    types.erase(it);
     }
 
     for (const auto & child : node->getChildren())
@@ -2116,11 +2127,11 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             }
         }
 
-        /// A child that computes the query sees a column in the Merge type, as a read at FetchColumns does.
+        /// An aggregate a child computes reads a drifted column in the Merge type: its state cannot be converted after the read.
         if (common_processed_stage > QueryProcessingStage::FetchColumns)
         {
             const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
-            std::unordered_map<String, std::pair<DataTypePtr, DataTypePtr>> types;
+            MergeColumnTypes types;
             for (const auto & column_name : required_column_names)
             {
                 if (column_name_to_node.contains(column_name))
@@ -2133,10 +2144,11 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             }
             if (!types.empty())
             {
-                /// A column the query casts itself is left as is, the inserted cast would print to the same name.
+                /// A column the query casts to its Merge type itself is left as is: the inserted cast would print to the same name.
                 eraseColumnsCastByQuery(modified_query_info.query_tree, replacement_table_expression, types);
-                std::unordered_set<const IQueryTreeNode *> casts;
-                castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
+                UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
+                castColumnsToMergeTypes(
+                    modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts, /*in_aggregate=*/ false);
             }
         }
 
