@@ -5,6 +5,8 @@ inner any	4	15526737511892181473
 inner any	4	15526737511892181473
 right all, join_use_nulls	3	4087504466343196125
 right all, join_use_nulls	3	4087504466343196125
+right any	4	9090770747825170505
+right any	4	9090770747825170505
 using, join_use_nulls	2	11704923313775044537
 using, join_use_nulls	2	11704923313775044537
 left filter	2	898345049879992803
@@ -19,12 +21,14 @@ two keys	3	2019180055130683604
 two keys	3	2019180055130683604
 fixed string vs string	8	8289621400839568956
 fixed string vs string	8	8289621400839568956
+wide strings	7693	14156647425631169145
+wide strings	7693	14156647425631169145
 float	4
 float	4
 residual condition	1	415280106181261209
 residual condition	1	415280106181261209
-range of keys	20000	15095028065993284377
-range of keys	20000	15095028065993284377
+more rows than the limit	20000	15095028065993284377
+more rows than the limit	20000	15095028065993284377
 parallel_full_sorting_merge	201	9626824640850871793
 parallel_full_sorting_merge	201	9626824640850871793
 max_threads = 1	201	9626824640850871793
@@ -42,8 +46,10 @@ inner all	1
 inner all	│  Type: inner | Strictness: all | Algorithm: FullSortingMergeJoin
 inner any	1
 right all	1
+right any	1
 parallel_full_sorting_merge	1
 two keys	2
+wide strings	1
 float and integer keys	1
 float key	0
 MergeTree on both sides	0
@@ -64,6 +70,7 @@ limit with ties	0
 limit	1
 filtered right side	0
 materialized cte	0
+wide strings kind	Runtime filter (disabled: too many keys for exact set)
 -- pruned
 4	4	1
 1	1	2

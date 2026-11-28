@@ -7,6 +7,7 @@ SET enable_join_runtime_filters_index_analysis = 1;
 SET use_skip_indexes_on_data_read = 1;
 SET join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
+SET join_runtime_bloom_filter_bytes = 524288;
 SET optimize_read_in_order = 1;
 SET query_plan_join_swap_table = 'false';
 SET query_plan_optimize_join_order_randomize = 0;
@@ -21,6 +22,8 @@ DROP TABLE IF EXISTS l;
 DROP TABLE IF EXISTS r_mt;
 DROP TABLE IF EXISTS r300;
 DROP TABLE IF EXISTS r20k;
+DROP TABLE IF EXISTS cws;
+DROP TABLE IF EXISTS rws;
 
 CREATE TABLE c (id UInt64, v UInt64, s String) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1024;
 INSERT INTO c SELECT number, number % 7, toString(number % 1000) FROM numbers(200000);
@@ -38,6 +41,10 @@ CREATE TABLE r300 (k UInt64) ENGINE = Memory;
 INSERT INTO r300 SELECT number * 997 FROM numbers(300);
 CREATE TABLE r20k (k UInt64) ENGINE = Memory;
 INSERT INTO r20k SELECT number + 50000 FROM numbers(20000);
+CREATE TABLE cws (s String) ENGINE = MergeTree ORDER BY s SETTINGS index_granularity = 1024;
+INSERT INTO cws SELECT concat(repeat('x', 120), toString(number)) FROM numbers(100000);
+CREATE TABLE rws (s String) ENGINE = Memory;
+INSERT INTO rws SELECT concat(repeat('x', 120), toString(number * 13)) FROM numbers(8000);
 
 SELECT '-- same result with and without the filter';
 
@@ -49,6 +56,9 @@ SELECT 'inner any', count(), sum(cityHash64(c.id, c.v, c.s)) FROM c INNER ANY JO
 
 SELECT 'right all, join_use_nulls', count(), sum(cityHash64(c.id, c.v, c.s, r.k, r.t)) FROM c RIGHT JOIN (SELECT k, t FROM Values('k UInt64, t UInt64', (3, 1), (1024, 3), (500000, 6))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', join_use_nulls = 1;
 SELECT 'right all, join_use_nulls', count(), sum(cityHash64(c.id, c.v, c.s, r.k, r.t)) FROM c RIGHT JOIN (SELECT k, t FROM Values('k UInt64, t UInt64', (3, 1), (1024, 3), (500000, 6))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', join_use_nulls = 1, enable_join_runtime_filters = 0;
+
+SELECT 'right any', count(), sum(cityHash64(c.id, c.v, c.s, r.k, r.t)) FROM c RIGHT ANY JOIN (SELECT k, t FROM Values('k UInt64, t UInt64', (3, 1), (3, 2), (1024, 3), (500000, 6))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge';
+SELECT 'right any', count(), sum(cityHash64(c.id, c.v, c.s, r.k, r.t)) FROM c RIGHT ANY JOIN (SELECT k, t FROM Values('k UInt64, t UInt64', (3, 1), (3, 2), (1024, 3), (500000, 6))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', enable_join_runtime_filters = 0;
 
 SELECT 'using, join_use_nulls', count(), sum(cityHash64(id, c.v, c.s, r.t)) FROM c INNER JOIN (SELECT k AS id, t FROM Values('k UInt64, t UInt64', (3, 1), (1024, 3), (500000, 6))) AS r USING (id) SETTINGS join_algorithm = 'full_sorting_merge', join_use_nulls = 1;
 SELECT 'using, join_use_nulls', count(), sum(cityHash64(id, c.v, c.s, r.t)) FROM c INNER JOIN (SELECT k AS id, t FROM Values('k UInt64, t UInt64', (3, 1), (1024, 3), (500000, 6))) AS r USING (id) SETTINGS join_algorithm = 'full_sorting_merge', join_use_nulls = 1, enable_join_runtime_filters = 0;
@@ -71,6 +81,9 @@ SELECT 'two keys', count(), sum(cityHash64(c.id, c.v)) FROM c INNER JOIN (SELECT
 SELECT 'fixed string vs string', count(), sum(cityHash64(cfs.x, r.y)) FROM cfs INNER JOIN (SELECT y FROM Values('y String', ('a'), ('a\0\0'), ('a\0\0\0\0'), ('a\0b'), ('abcd'), (''), ('\0\0\0\0'), ('ab'), ('ab\0\0'), ('abd'))) AS r ON cfs.x = r.y SETTINGS join_algorithm = 'full_sorting_merge';
 SELECT 'fixed string vs string', count(), sum(cityHash64(cfs.x, r.y)) FROM cfs INNER JOIN (SELECT y FROM Values('y String', ('a'), ('a\0\0'), ('a\0\0\0\0'), ('a\0b'), ('abcd'), (''), ('\0\0\0\0'), ('ab'), ('ab\0\0'), ('abd'))) AS r ON cfs.x = r.y SETTINGS join_algorithm = 'full_sorting_merge', enable_join_runtime_filters = 0;
 
+SELECT 'wide strings', count(), sum(cityHash64(cws.s)) FROM cws INNER JOIN rws AS r ON cws.s = r.s SETTINGS join_algorithm = 'full_sorting_merge';
+SELECT 'wide strings', count(), sum(cityHash64(cws.s)) FROM cws INNER JOIN rws AS r ON cws.s = r.s SETTINGS join_algorithm = 'full_sorting_merge', enable_join_runtime_filters = 0;
+
 SELECT 'float', count() FROM cf INNER JOIN (SELECT f2 FROM Values('f2 Float64', (0.), (nan))) AS r ON cf.f = r.f2 SETTINGS join_algorithm = 'full_sorting_merge';
 SELECT 'float', count() FROM cf INNER JOIN (SELECT f2 FROM Values('f2 Float64', (0.), (nan))) AS r ON cf.f = r.f2 SETTINGS join_algorithm = 'full_sorting_merge', enable_join_runtime_filters = 0;
 
@@ -78,8 +91,8 @@ SELECT 'residual condition', count(), sum(cityHash64(c.id, c.v, r.t)) FROM c INN
 SELECT 'residual condition', count(), sum(cityHash64(c.id, c.v, r.t)) FROM c INNER JOIN (SELECT k, t FROM Values('k UInt64, t UInt64', (3, 1), (5, 6), (1024, 3), (77777, 4))) AS r ON c.id = r.k AND c.v > r.t SETTINGS join_algorithm = 'full_sorting_merge', enable_join_runtime_filters = 0;
 
 -- More rows than `join_runtime_filter_exact_values_limit`: no filter.
-SELECT 'range of keys', count(), sum(cityHash64(c.id, c.v, c.s)) FROM c INNER JOIN r20k AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge';
-SELECT 'range of keys', count(), sum(cityHash64(c.id, c.v, c.s)) FROM c INNER JOIN r20k AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', enable_join_runtime_filters = 0;
+SELECT 'more rows than the limit', count(), sum(cityHash64(c.id, c.v, c.s)) FROM c INNER JOIN r20k AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge';
+SELECT 'more rows than the limit', count(), sum(cityHash64(c.id, c.v, c.s)) FROM c INNER JOIN r20k AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', enable_join_runtime_filters = 0;
 
 SELECT 'parallel_full_sorting_merge', count(), sum(cityHash64(c.id, c.v, c.s)) FROM c INNER JOIN r300 AS r ON c.id = r.k SETTINGS join_algorithm = 'parallel_full_sorting_merge';
 SELECT 'parallel_full_sorting_merge', count(), sum(cityHash64(c.id, c.v, c.s)) FROM c INNER JOIN r300 AS r ON c.id = r.k SETTINGS join_algorithm = 'parallel_full_sorting_merge', enable_join_runtime_filters = 0;
@@ -110,8 +123,10 @@ SELECT 'inner all', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNE
 SELECT 'inner all', trim(explain) FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%Algorithm:%';
 SELECT 'inner any', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER ANY JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'right all', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c RIGHT JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
+SELECT 'right any', count() FROM (EXPLAIN actions = 1 SELECT count(c.v) FROM c RIGHT ANY JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'parallel_full_sorting_merge', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'parallel_full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'two keys', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k, s2 FROM Values('k UInt64, s2 String', (1001, '1'))) AS r ON c.id = r.k AND c.s = r.s2 SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
+SELECT 'wide strings', count() FROM (EXPLAIN actions = 1 SELECT count() FROM cws INNER JOIN rws AS r ON cws.s = r.s SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'float and integer keys', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k, f2 FROM Values('k UInt64, f2 Float64', (3, 3.))) AS r ON c.id = r.k AND toFloat64(c.v) = r.f2 SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'float key', count() FROM (EXPLAIN actions = 1 SELECT count() FROM cf INNER JOIN (SELECT f2 FROM Values('f2 Float64', (0.))) AS r ON cf.f = r.f2 SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'MergeTree on both sides', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN r_mt AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
@@ -133,6 +148,7 @@ SELECT 'limit', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JO
 SELECT 'filtered right side', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM r300 WHERE k > 1000) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 -- The table of a materialized CTE (referenced twice, so not inlined) is filled during the query.
 SELECT 'materialized cte', count() FROM (EXPLAIN actions = 1 WITH r AS MATERIALIZED (SELECT k FROM Values('k UInt64', (3), (1024))) SELECT count() FROM c INNER JOIN r ON c.id = r.k WHERE c.v IN (SELECT k FROM r) SETTINGS join_algorithm = 'full_sorting_merge', enable_materialized_cte = 1) WHERE explain ILIKE '%BuildRuntimeFilter%';
+SELECT 'wide strings kind', replaceRegexpAll(replaceRegexpOne(explain, '^[│└├─ ]+', ''), ', (size|set bits) [^,)]+', '') FROM (EXPLAIN ANALYZE SELECT count() FROM cws INNER JOIN rws AS r ON cws.s = r.s SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1) WHERE explain LIKE '%Runtime filter (%';
 
 SELECT '-- pruned';
 
@@ -160,3 +176,5 @@ DROP TABLE l;
 DROP TABLE r_mt;
 DROP TABLE r300;
 DROP TABLE r20k;
+DROP TABLE cws;
+DROP TABLE rws;
