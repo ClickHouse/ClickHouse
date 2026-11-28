@@ -109,7 +109,7 @@ CREATE TABLE t_dec10 (d Decimal(10, 0)) ENGINE = MergeTree ORDER BY d SETTINGS i
 INSERT INTO t_dec10 SELECT CAST(9007199254740992 + number, 'Decimal(10, 0)') FROM numbers(2);
 SELECT count() FROM t_dec10 WHERE d IN (SELECT toFloat64(9007199254740992));
 
--- Formatting saturates an out-of-range `Date32` or `Time` and prints every nonzero `Bool` byte as `true`; `RowBinary` stores them.
+-- Formatting saturates an out-of-range `Date32` or `Time` and prints every nonzero `Bool` byte as `true`; `RowBinary` and `reinterpret` store them.
 CREATE TABLE t_d32s (d Date32) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 1;
 INSERT INTO t_d32s SELECT * FROM format(RowBinary, 'd Date32', unhex('A0C02C00A1C02C00A2C02C00'));
 SELECT count() FROM t_d32s WHERE d IN (SELECT '9999-12-31');
@@ -117,8 +117,16 @@ CREATE TABLE t_time (t Time) ENGINE = MergeTree ORDER BY t SETTINGS index_granul
 INSERT INTO t_time SELECT * FROM format(RowBinary, 't Time', unhex('7FEE360080EE360081EE3600'));
 SELECT count() FROM t_time WHERE t IN (SELECT '999:59:59');
 CREATE TABLE t_boolb (b Bool) ENGINE = MergeTree ORDER BY b SETTINGS index_granularity = 1;
-INSERT INTO t_boolb SELECT * FROM format(RowBinary, 'b Bool', unhex('000102'));
+INSERT INTO t_boolb SELECT reinterpret(toUInt8(number), 'Bool') FROM numbers(3);
 SELECT count() FROM t_boolb WHERE b IN (SELECT 'true');
+CREATE TABLE t_safb (b SimpleAggregateFunction(any, Bool)) ENGINE = MergeTree ORDER BY cityHash64(b) SETTINGS index_granularity = 1;
+INSERT INTO t_safb SELECT reinterpret(toUInt8(number), 'Bool') FROM numbers(3);
+SELECT count() FROM t_safb WHERE b IN (SELECT 'true');
+SELECT countIf(b IN (SELECT 'true')) FROM t_safb;
+-- A `SimpleAggregateFunction` over `Bool` whose function does not return `Bool` keeps the byte 2 of a plain insert.
+CREATE TABLE t_safso (b SimpleAggregateFunction(sumWithOverflow, Bool)) ENGINE = MergeTree ORDER BY cityHash64(b) SETTINGS index_granularity = 1;
+INSERT INTO t_safso VALUES (0), (1), (2);
+SELECT count() FROM t_safso WHERE b IN (SELECT 'true');
 
 -- An array of pairs is cast into the `Map` pair by pair, and the parse into `UInt8` merges the keys '01' and '1'.
 CREATE TABLE t_map (k Array(Tuple(String, String))) ENGINE = MergeTree PARTITION BY k ORDER BY k SETTINGS index_granularity = 1;
@@ -188,6 +196,8 @@ DROP TABLE t_dec10;
 DROP TABLE t_d32s;
 DROP TABLE t_time;
 DROP TABLE t_boolb;
+DROP TABLE t_safb;
+DROP TABLE t_safso;
 DROP TABLE t_map;
 DROP TABLE t_saf;
 DROP TABLE t_fz;
