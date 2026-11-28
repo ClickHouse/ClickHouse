@@ -20,6 +20,7 @@
 
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <filesystem>
 #include <optional>
@@ -27,6 +28,9 @@
 #include <vector>
 
 #include "config.h"
+#if USE_PARQUET
+#include <Processors/Formats/Impl/Parquet/Prefetcher.h>
+#endif
 #if USE_SSL
 #include <IO/ReaderExecutorDecryptor.h>
 #include <IO/FileEncryptionCommon.h>
@@ -1677,6 +1681,32 @@ TEST_F(ReaderExecutorTest, FetchReadsPastReadUntilAndServesTheRestLater)
     EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorSourceRequests), 1u) << "the bytes kept past read_until were read again";
     EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorDeliveredBytes), 4 * block);
 }
+
+#if USE_PARQUET
+TEST_F(ReaderExecutorTest, ParquetSeekAndReadFetchesOnlyRequestedRanges)
+{
+    constexpr size_t window = 1024;
+    constexpr size_t length = 128;
+    StoredObjects objects{makeFile("a.bin", 4 * window)};
+    TestThreadGroup tg;
+    auto executor = std::make_unique<ReaderExecutor>(std::make_shared<LocalSourceReader>(), objects,
+        ReaderExecutor::Options{.window_size = window, .block_size = 256});
+    PipelineReadBuffer buffer(std::move(executor));
+    Parquet::Prefetcher prefetcher;
+    prefetcher.init(&buffer, Parquet::ReadOptions{}, nullptr);
+
+    std::array<char, length> data;
+    for (size_t offset : {size_t{64}, 2 * window + 96})
+    {
+        prefetcher.readSync(data.data(), data.size(), offset);
+        for (size_t i = 0; i < data.size(); ++i)
+            ASSERT_EQ(static_cast<unsigned char>(data[i]), patternByte(offset + i));
+    }
+
+    EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorBytesFromSource), 2 * length);
+    EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorDeliveredBytes), 2 * length);
+}
+#endif
 
 TEST_F(ReaderExecutorTest, FetchStopsAtWideRequestMapHole)
 {

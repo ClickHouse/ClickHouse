@@ -1,6 +1,7 @@
 #include <Processors/Formats/Impl/Parquet/Prefetcher.h>
 
 #include <Formats/FormatParserSharedResources.h>
+#include <IO/ByteRangeSet.h>
 #include <IO/copyData.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/SeekableReadBuffer.h>
@@ -159,6 +160,10 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
             reader->setReadUntilEnd();
             reader->seek(offset, SEEK_SET);
             reader->setReadUntilPosition(offset + n);
+            /// Bound the executor's fetch as well as the bytes it returns.
+            ByteRangeSet ranges;
+            ranges.add({offset, n});
+            reader->setRequestMap(std::move(ranges));
             nread = reader->readBig(to, n);
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadSeekAndRead);
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadBytes, nread);
