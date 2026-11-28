@@ -4,6 +4,8 @@
 #include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
 #include <DataTypes/IDataType.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -28,13 +30,13 @@ public:
     [[nodiscard]] const NamesAndTypesList & getNamesAndTypes() const;
 
 private:
-    void setNestedGroups(std::unordered_map<std::string_view, std::vector<size_t>> && nested_groups, size_t num_columns);
+    void setNestedGroups(UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> && nested_groups, size_t num_columns);
 
     struct ColumnInfo
     {
-        std::shared_ptr<std::vector<size_t>> nested_group;
+        std::shared_ptr<VectorWithMemoryTracking<size_t>> nested_group;
     };
-    std::vector<ColumnInfo> column_infos;
+    VectorWithMemoryTracking<ColumnInfo> column_infos;
     NamesAndTypesList names_and_types;
     DataTypes types;
 };

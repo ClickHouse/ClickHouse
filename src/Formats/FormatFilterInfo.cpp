@@ -176,7 +176,7 @@ UInt64 ColumnMapper::getIcebergInitialDefaultsHash() const
 {
     if (iceberg_initial_defaults.empty())
         return 0;
-    std::vector<std::pair<std::string_view, const Field *>> sorted;
+    VectorWithMemoryTracking<std::pair<std::string_view, const Field *>> sorted;
     sorted.reserve(iceberg_initial_defaults.size());
     for (const auto & [path, initial_default] : iceberg_initial_defaults)
         sorted.emplace_back(path, &initial_default.value);

@@ -23,6 +23,9 @@
 
 #include <filesystem>
 #include <unordered_set>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -54,10 +57,10 @@ void checkCapnProtoSchemaNestingDepth(const String & schema_directory, const Str
 {
     const std::filesystem::path root = schema_directory;
 
-    std::vector<std::filesystem::path> to_visit;
+    VectorWithMemoryTracking<std::filesystem::path> to_visit;
     to_visit.push_back(root / schema_path);
 
-    std::unordered_set<String> visited;
+    UnorderedSetWithMemoryTracking<String> visited;
 
     while (!to_visit.empty())
     {
@@ -238,7 +241,7 @@ String getCapnProtoFullTypeName(const capnp::Type & type)
 {
     checkStackSize();
 
-    static const std::map<capnp::schema::Type::Which, String> capnp_simple_type_names =
+    static const MapWithMemoryTracking<capnp::schema::Type::Which, String> capnp_simple_type_names =
     {
         {capnp::schema::Type::Which::BOOL, "Bool"},
         {capnp::schema::Type::Which::VOID, "Void"},
@@ -265,12 +268,12 @@ String getCapnProtoFullTypeName(const capnp::Type & type)
             auto struct_schema = type.asStruct();
 
             auto non_union_fields = struct_schema.getNonUnionFields();
-            std::vector<String> non_union_field_names;
+            VectorWithMemoryTracking<String> non_union_field_names;
             for (auto nested_field : non_union_fields)
                 non_union_field_names.push_back(String(nested_field.getProto().getName()) + " " + getCapnProtoFullTypeName(nested_field.getType()));
 
             auto union_fields = struct_schema.getUnionFields();
-            std::vector<String> union_field_names;
+            VectorWithMemoryTracking<String> union_field_names;
             for (auto nested_field : union_fields)
                 union_field_names.push_back(String(nested_field.getProto().getName()) + " " + getCapnProtoFullTypeName(nested_field.getType()));
 
@@ -316,7 +319,7 @@ namespace
     template <typename ValueType>
     DataTypePtr getEnumDataTypeFromEnumerants(const capnp::EnumSchema::EnumerantList & enumerants)
     {
-        std::vector<std::pair<String, ValueType>> values;
+        typename EnumValues<ValueType>::Values values;
         for (auto enumerant : enumerants)
             values.emplace_back(enumerant.getProto().getName(), ValueType(enumerant.getOrdinal()));
         return std::make_shared<DataTypeEnum<ValueType>>(std::move(values));

@@ -278,6 +278,7 @@ directories_to_lint_std_containers_usages=(
     src/Daemon
     src/Dictionaries
     src/Examples
+    src/Formats
     src/Functions
     src/IO
     src/Loggers

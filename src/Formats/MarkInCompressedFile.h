@@ -6,6 +6,7 @@
 #include <base/types.h>
 #include <Common/PODArray.h>
 #include <Common/JemallocCacheAllocator.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -151,6 +152,6 @@ private:
     [[nodiscard]] std::tuple<const BlockInfo *, size_t> lookUpMark(size_t idx) const;
 };
 
-using PlainMarksByName = std::unordered_map<String, std::unique_ptr<MarksInCompressedFile::PlainArray>>;
+using PlainMarksByName = UnorderedMapWithMemoryTracking<String, std::unique_ptr<MarksInCompressedFile::PlainArray>>;
 
 }

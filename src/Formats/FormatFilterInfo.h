@@ -3,13 +3,14 @@
 #include <Formats/ColumnNameMaps.h>
 #include <exception>
 #include <functional>
-#include <map>
 #include <mutex>
-#include <unordered_set>
 #include <Interpreters/Context_fwd.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
 #include <Common/PODArray_fwd.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -75,10 +76,22 @@ public:
     [[nodiscard]] const ColumnNameToFieldId & getStorageColumnEncoding() const { return storage_encoding; }
     [[nodiscard]] const FieldIdToColumnName & getFieldIdToClickHouseName() const { return field_id_to_clickhouse_name; }
 
+    /// Iceberg `initial-default` of a field: the value of the field absent from a data file, of its type in the data lake schema.
+    struct IcebergInitialDefault
+    {
+        Field value;
+        DataTypePtr type;
+    };
+
+    using Paths = UnorderedSetWithMemoryTracking<String>;
+    using FieldIds = UnorderedSetWithMemoryTracking<Int64>;
+    using IcebergInitialDefaults = UnorderedMapWithMemoryTracking<String, IcebergInitialDefault>;
+    using StructPaths = UnorderedMapWithMemoryTracking<String, String>;
+
     /// Paths whose Iceberg logical type is `string` (not `binary`); both read as DataTypeString,
     /// so a writer preserving that distinction (ORC/Avro string vs binary) consults this.
     /// hasIcebergStringInfo() lets a field-id-only mapper fall back to the default, not force binary.
-    void setIcebergStringPaths(std::unordered_set<String> && iceberg_string_paths_)
+    void setIcebergStringPaths(Paths && iceberg_string_paths_)
     {
         iceberg_string_paths = std::move(iceberg_string_paths_);
         has_iceberg_string_info = true;
@@ -90,7 +103,7 @@ public:
     /// (list/map/struct) is never wrapped in Nullable in the ClickHouse type, so its optionality
     /// is not recoverable from the type; a writer emitting Iceberg `required` (ORC iceberg.required)
     /// consults this. hasIcebergRequiredInfo() lets a field-id-only mapper fall back to the default.
-    void setIcebergOptionalPaths(std::unordered_set<String> && iceberg_optional_paths_)
+    void setIcebergOptionalPaths(Paths && iceberg_optional_paths_)
     {
         iceberg_optional_paths = std::move(iceberg_optional_paths_);
         has_iceberg_required_info = true;
@@ -100,29 +113,22 @@ public:
 
     /// Paths whose lake type is a local (wall clock) timestamp, not an instant: Delta `timestamp_ntz`,
     /// Iceberg `timestamp`. ClickHouse has no wall-clock type, so both arrive as DateTime64.
-    void setLocalTimestampPaths(std::unordered_set<String> && local_timestamp_paths_)
+    void setLocalTimestampPaths(Paths && local_timestamp_paths_)
     {
         local_timestamp_paths = std::move(local_timestamp_paths_);
     }
     [[nodiscard]] bool isLocalTimestampPath(const String & path) const { return local_timestamp_paths.contains(path); }
 
     /// Field ids whose Iceberg type is `time` (microseconds since midnight, exposed as `Int64`).
-    void setIcebergTimeFieldIds(std::unordered_set<Int64> && iceberg_time_field_ids_)
+    void setIcebergTimeFieldIds(FieldIds && iceberg_time_field_ids_)
     {
         iceberg_time_field_ids = std::move(iceberg_time_field_ids_);
     }
     [[nodiscard]] bool isIcebergTimeFieldId(Int64 field_id) const { return iceberg_time_field_ids.contains(field_id); }
     [[nodiscard]] bool hasIcebergTimeFieldIds() const { return !iceberg_time_field_ids.empty(); }
 
-    /// Iceberg `initial-default` of a field: the value of the field absent from a data file, of its type in the data lake schema.
-    struct IcebergInitialDefault
-    {
-        Field value;
-        DataTypePtr type;
-    };
-
     /// Iceberg `initial-default` of fields, keyed like the storage encoding.
-    void setIcebergInitialDefaults(std::unordered_map<String, IcebergInitialDefault> && iceberg_initial_defaults_)
+    void setIcebergInitialDefaults(IcebergInitialDefaults && iceberg_initial_defaults_)
     {
         iceberg_initial_defaults = std::move(iceberg_initial_defaults_);
     }
@@ -142,7 +148,7 @@ public:
 
     /// The path of the struct that has the field `path` of the storage encoding, empty for a top-level field, or nullptr for a list
     /// element or a map key or value. A field name can have dots, so `t.s.j` can be the field `s.j` of `t` or the field `j` of `t.s`.
-    void setIcebergStructPaths(std::unordered_map<String, String> && iceberg_struct_paths_)
+    void setIcebergStructPaths(StructPaths && iceberg_struct_paths_)
     {
         iceberg_struct_paths = std::move(iceberg_struct_paths_);
     }
@@ -163,14 +169,14 @@ public:
 private:
     ColumnNameToFieldId storage_encoding;
     FieldIdToColumnName field_id_to_clickhouse_name;
-    std::unordered_set<String> iceberg_string_paths;
+    Paths iceberg_string_paths;
     bool has_iceberg_string_info = false;
-    std::unordered_set<String> iceberg_optional_paths;
+    Paths iceberg_optional_paths;
     bool has_iceberg_required_info = false;
-    std::unordered_set<String> local_timestamp_paths;
-    std::unordered_set<Int64> iceberg_time_field_ids;
-    std::unordered_map<String, IcebergInitialDefault> iceberg_initial_defaults;
-    std::unordered_map<String, String> iceberg_struct_paths;
+    Paths local_timestamp_paths;
+    FieldIds iceberg_time_field_ids;
+    IcebergInitialDefaults iceberg_initial_defaults;
+    StructPaths iceberg_struct_paths;
 };
 
 using ColumnMapperPtr = std::shared_ptr<ColumnMapper>;
@@ -271,7 +277,7 @@ private:
     };
 
     std::mutex set_hashes_mutex;
-    std::map<std::pair<const IColumn *, String>, std::shared_ptr<SetHashesEntry>> set_hashes;
+    MapWithMemoryTracking<std::pair<const IColumn *, String>, std::shared_ptr<SetHashesEntry>> set_hashes;
 
 public:
     /// True if the format may skip rows of the file.

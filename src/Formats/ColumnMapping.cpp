@@ -20,15 +20,15 @@ namespace
 {
 template <typename TSearchFunc>
 void addColumnsInternal(
-    std::vector<String> & names_of_columns,
+    Names & names_of_columns,
     ColumnMapping::OptionalIndexes & column_indexes_for_input_fields,
-    std::vector<size_t> & not_presented_columns,
+    VectorWithMemoryTracking<size_t> & not_presented_columns,
     std::span<const String> column_names,
     const FormatSettings & settings,
     size_t size,
     TSearchFunc find)
 {
-    std::vector<bool> read_columns(size, false);
+    VectorWithMemoryTracking<bool> read_columns(size, false);
 
     for (const auto & name : column_names)
     {

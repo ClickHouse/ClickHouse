@@ -852,7 +852,7 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     if (!timestamp_ntz_paths.empty() && boost::iequals(configuration->format, "Parquet"))
     {
         auto column_mapper = std::make_shared<ColumnMapper>();
-        column_mapper->setLocalTimestampPaths(std::unordered_set<String>(timestamp_ntz_paths));
+        column_mapper->setLocalTimestampPaths(ColumnMapper::Paths(timestamp_ntz_paths.begin(), timestamp_ntz_paths.end()));
         format_filter_info = std::make_shared<FormatFilterInfo>(nullptr, context, column_mapper, nullptr, nullptr);
     }
 

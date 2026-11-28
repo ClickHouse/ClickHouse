@@ -4,14 +4,15 @@
 #include <Columns/IColumn_fwd.h>
 #include <Core/Block_fwd.h>
 #include <Core/BlockNameMap.h>
+#include <Core/Names.h>
 #include <DataTypes/IDataType_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
 
 struct FormatSettings;
 class CaseAwareBlockNameMap;
-using Names = std::vector<std::string>;
 
 /// Used for input text formats with headers/structure to map columns from input
 /// and columns in header by names.
@@ -23,14 +24,14 @@ struct ColumnMapping
     bool is_set{false};
 
     /// Maps indexes of columns in the input file to indexes of table columns
-    using OptionalIndexes = std::vector<std::optional<size_t>>;
+    using OptionalIndexes = VectorWithMemoryTracking<std::optional<size_t>>;
     OptionalIndexes column_indexes_for_input_fields;
 
     /// The list of column indexes that are not presented in input data.
-    std::vector<size_t> not_presented_columns;
+    VectorWithMemoryTracking<size_t> not_presented_columns;
 
     /// The list of column names in input data. Needed for better exception messages.
-    std::vector<String> names_of_columns;
+    Names names_of_columns;
 
     void setupByHeader(const Block & header);
 
