@@ -42,9 +42,14 @@ SELECT 'serialize_query_plan', min(n), count() FROM merge(currentDatabase(), '^r
 SELECT 'prefer_localhost_replica = 0', min(n), count() FROM merge(currentDatabase(), '^r_(a|dist_b)$') SETTINGS prefer_localhost_replica = 0;
 SELECT 'prefer_localhost_replica = 0', min(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^r_(a|dist_b)$')) SETTINGS prefer_localhost_replica = 0;
 
+DROP TABLE IF EXISTS q_mcl;
+DROP TABLE IF EXISTS q_mc;
 DROP TABLE IF EXISTS q_m1;
 DROP TABLE IF EXISTS q_m_in;
+DROP TABLE IF EXISTS q_dist_e;
 DROP TABLE IF EXISTS q_dist_b;
+DROP TABLE IF EXISTS q_dist_a;
+DROP TABLE IF EXISTS q_e;
 DROP TABLE IF EXISTS q_b;
 DROP TABLE IF EXISTS q_a;
 
@@ -52,20 +57,43 @@ CREATE TABLE q_a (n UInt16) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE q_b (n UInt8) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO q_a VALUES (300);
 INSERT INTO q_b VALUES (1), (2);
+CREATE TABLE q_e (n UInt8, k UInt8 ALIAS n) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO q_e VALUES (4), (5);
+CREATE TABLE q_dist_a AS q_a ENGINE = Distributed(test_shard_localhost, currentDatabase(), q_a);
 CREATE TABLE q_dist_b AS q_b ENGINE = Distributed(test_shard_localhost, currentDatabase(), q_b);
+CREATE TABLE q_dist_e AS q_e ENGINE = Distributed(test_shard_localhost, currentDatabase(), q_e);
 CREATE TABLE q_m_in ENGINE = Merge(currentDatabase(), '^q_dist_b$');
 CREATE TABLE q_m1 (n UInt16) ENGINE = Merge(currentDatabase(), '^q_dist_b$');
+CREATE TABLE q_mc (n UInt16) ENGINE = Merge(currentDatabase(), '^q_(a|dist_b)$');
+CREATE TABLE q_mcl (n UInt16) ENGINE = Merge(currentDatabase(), '^q_(b|dist_a)$');
 
 SELECT 'UInt16', min(n), max(n), sum(n), count() FROM merge(currentDatabase(), '^q_(a|dist_b)$');
 SELECT 'UInt16', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|dist_b)$'));
 SELECT 'nested Merge', min(n), max(n), sum(n), count() FROM merge(currentDatabase(), '^q_(a|m_in)$');
 SELECT 'nested Merge', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|m_in)$'));
+SELECT 'ALIAS not read', min(n), max(n), sum(n), count() FROM merge(currentDatabase(), '^q_(a|dist_e)$');
+SELECT 'ALIAS not read', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|dist_e)$'));
 SELECT 'single child', n, bitNot(n) FROM q_m1 ORDER BY n;
 SELECT 'single child', n, bitNot(n) FROM (SELECT n FROM q_m1) ORDER BY n;
 
+-- A column the query passes to the internal `_CAST` itself is computed in the child type, as before.
+SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mc; -- { serverError CANNOT_CONVERT_TYPE }
+SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM (SELECT n FROM q_mc);
+SELECT '_CAST rows', n, _CAST(n, 'UInt16') FROM q_mc ORDER BY n;
+SELECT '_CAST rows', n, _CAST(n, 'UInt16') FROM (SELECT n FROM q_mc) ORDER BY n;
+SELECT '_CAST local', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mcl; -- { serverError CANNOT_CONVERT_TYPE }
+SELECT '_CAST local', min(n), min(_CAST(n, 'UInt16')), count() FROM (SELECT n FROM q_mcl);
+SELECT '_CAST local rows', n, _CAST(n, 'UInt16') FROM q_mcl ORDER BY n;
+SELECT '_CAST local rows', n, _CAST(n, 'UInt16') FROM (SELECT n FROM q_mcl) ORDER BY n;
+
+DROP TABLE q_mcl;
+DROP TABLE q_mc;
 DROP TABLE q_m1;
 DROP TABLE q_m_in;
+DROP TABLE q_dist_e;
 DROP TABLE q_dist_b;
+DROP TABLE q_dist_a;
+DROP TABLE q_e;
 DROP TABLE q_b;
 DROP TABLE q_a;
 DROP TABLE r_m;

@@ -743,6 +743,25 @@ void castColumnsToMergeTypes(
             castColumnsToMergeTypes(child, table_expression, types, context, casts);
 }
 
+/// Erases from `types` every column of `table_expression` that the tree passes as the first argument of `_CAST`.
+void eraseColumnsCastByQuery(
+    const QueryTreeNodePtr & node,
+    const TableExpressionNodePtr & table_expression,
+    std::unordered_map<String, std::pair<DataTypePtr, DataTypePtr>> & types)
+{
+    if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "_CAST")
+    {
+        const auto & arguments = function->getArguments().getNodes();
+        if (!arguments.empty())
+            if (const auto * column = arguments[0]->as<ColumnNode>(); column && column->getColumnSourceOrNull() == table_expression)
+                types.erase(column->getColumnName());
+    }
+
+    for (const auto & child : node->getChildren())
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
+            eraseColumnsCastByQuery(child, table_expression, types);
+}
+
 }
 
 bool StorageMerge::supportedPrewhereColumnsIncludeSubcolumns() const
@@ -2114,6 +2133,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             }
             if (!types.empty())
             {
+                /// A column the query casts itself is left as is, the inserted cast would print to the same name.
+                eraseColumnsCastByQuery(modified_query_info.query_tree, replacement_table_expression, types);
                 std::unordered_set<const IQueryTreeNode *> casts;
                 castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
             }
