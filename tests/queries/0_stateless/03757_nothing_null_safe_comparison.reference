@@ -24,3 +24,15 @@ DROP TABLE IF EXISTS t_nothing_tuple;
 CREATE TABLE t_nothing_tuple (y Tuple(Nothing, UInt64)) ENGINE = Memory;
 SELECT [y <=> NULL, 1] FROM t_nothing_tuple;
 DROP TABLE t_nothing_tuple;
+-- A `Nullable` tuple with a `Nothing` element compared with a tuple without a common supertype or with a `String` element.
+SELECT [toNullable(tuple(assumeNotNull(materialize(NULL)), toUInt64(1))) <=> (toInt64(-1), toInt64(1)), 1] FROM numbers(0);
+SELECT [toNullable(tuple(assumeNotNull(materialize(NULL)), toUInt64(1))) IS DISTINCT FROM (toInt64(-1), toInt64(1)), 1] FROM numbers(0);
+SELECT [toNullable(tuple(assumeNotNull(materialize(NULL)), toFixedString('a', 1))) <=> (1, 'a'), 1] FROM numbers(0);
+SELECT [toNullable(tuple(materialize([])[1], toUInt64(1))) <=> (toInt64(-1), toInt64(1)), 1] FROM numbers(3); -- { serverError ILLEGAL_COLUMN }
+DROP TABLE IF EXISTS t_nullable_nothing_tuple;
+CREATE TABLE t_nullable_nothing_tuple (x Nullable(Tuple(Nothing, UInt64))) ENGINE = Memory;
+SELECT [x <=> (toInt64(-1), toInt64(1)), 1] FROM t_nullable_nothing_tuple;
+INSERT INTO t_nullable_nothing_tuple SELECT NULL;
+SELECT x <=> NULL, x IS DISTINCT FROM NULL FROM t_nullable_nothing_tuple;
+1	0
+DROP TABLE t_nullable_nothing_tuple;
