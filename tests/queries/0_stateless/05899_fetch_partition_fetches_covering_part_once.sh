@@ -22,10 +22,11 @@ for i in {0..7}; do
 done
 ${CLICKHOUSE_CLIENT} -q "SELECT 'parts on the source', count() FROM system.parts WHERE database = currentDatabase() AND table = 'src' AND active"
 
-# wait_for <query>: polls until the query returns 1, for at most 60 seconds.
+# wait_for <query>: polls until the query returns 1, for at most 120 seconds.
 function wait_for()
 {
-    for _ in {1..600}; do
+    local deadline=$((SECONDS + 120))
+    while [ $SECONDS -lt $deadline ]; do
         [ "$(${CLICKHOUSE_CLIENT} -q "$1")" = 1 ] && return 0
         sleep 0.1
     done
@@ -39,15 +40,19 @@ ${CLICKHOUSE_CLIENT} --query_id "$qid" --max_fetch_partition_retries_count 10000
     -q "ALTER TABLE dst FETCH PARTITION 1 FROM '/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src'" &
 pid=$!
 
-# The first attempt has failed for all 8 parts.
-wait_for "SYSTEM FLUSH LOGS text_log; SELECT count() > 0 FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$qid' AND message LIKE 'Some of parts (8) are missing%'"
+# Each fetch of a part sends one HTTP request to the source.
+requests="SELECT ProfileEvents['ReadWriteBufferFromHTTPRequestsSent'] FROM system.processes WHERE query_id = '$qid'"
+
+# The first attempt has requested all 8 parts.
+wait_for "SELECT ($requests) >= 8"
 
 ${CLICKHOUSE_CLIENT} -q "SYSTEM START MERGES src; OPTIMIZE TABLE src PARTITION 1 FINAL SETTINGS optimize_throw_if_noop = 0"
 wait_for "SELECT count() = 1 FROM system.parts WHERE database = currentDatabase() AND table = 'src' AND active"
-merged_at=$(${CLICKHOUSE_CLIENT} -q "SELECT toUnixTimestamp64Micro(now64(6))")
+requests_at_merge=$(${CLICKHOUSE_CLIENT} -q "$requests")
 
-# An attempt has started after the merge, so it retries the covering part.
-wait_for "SYSTEM FLUSH LOGS text_log; SELECT count() > 0 FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$qid' AND message LIKE 'Some of parts % are missing%' AND toUnixTimestamp64Micro(event_time_microseconds) > $merged_at"
+# The attempt running at the merge sends at most 8 more requests, so the next request comes from an attempt
+# that started after the merge and retries the covering part.
+wait_for "SELECT ($requests) > $requests_at_merge + 8"
 
 ${CLICKHOUSE_CLIENT} -q "SYSTEM START REPLICATED SENDS src"
 wait $pid
