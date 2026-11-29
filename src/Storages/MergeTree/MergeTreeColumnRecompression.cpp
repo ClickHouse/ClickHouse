@@ -14,13 +14,14 @@
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
-#include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseQuery.h>
 #include <Common/PODArray.h>
 #include <Common/ProfileEvents.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 
 #include <city.h>
@@ -28,7 +29,6 @@
 
 #include <algorithm>
 #include <functional>
-#include <unordered_map>
 #include <unordered_set>
 
 namespace ProfileEvents
@@ -61,10 +61,10 @@ struct BlockPositions
 {
     /// Offset of the start of every compressed block in the source file (and of the end of the
     /// file, for marks that point there) -> position of that block start in the decompressed stream.
-    std::unordered_map<UInt64, UInt64> source_block_starts;
+    UnorderedMapWithMemoryTracking<UInt64, UInt64> source_block_starts;
     /// (position in the decompressed stream, offset in the recompressed file) of the start of every
     /// block of the recompressed file, in ascending order.
-    std::vector<std::pair<UInt64, UInt64>> new_block_starts;
+    VectorWithMemoryTracking<std::pair<UInt64, UInt64>> new_block_starts;
     /// Size of the decompressed stream.
     UInt64 decompressed_size = 0;
     /// Size of the recompressed file.
@@ -247,45 +247,50 @@ MergeTreeDataPartChecksum rewriteMarksFile(
     const WriteSettings & write_settings,
     bool need_sync)
 {
-    /// Read the (decompressed) marks.
-    String old_marks;
-    {
-        auto file = source_storage.readFile(mrk_name, read_settings, std::nullopt);
-        if (compressed_marks)
-        {
-            CompressedReadBufferFromFile marks_reader(std::move(file));
-            readStringUntilEOF(old_marks, marks_reader);
-        }
-        else
-        {
-            readStringUntilEOF(old_marks, *file);
-        }
-    }
-
-    if (mark_size == 0 || old_marks.size() % mark_size != 0)
-        throw Exception(
-            ErrorCodes::CORRUPTED_DATA,
-            "Marks file {} has size {} which is not a multiple of the mark size {}",
-            mrk_name, old_marks.size(), mark_size);
-
-    const size_t num_marks = old_marks.size() / mark_size;
     /// The rest of the mark after the compressed and the decompressed offsets: the row count of
     /// the granule, for adaptive granularity.
-    if (mark_size < sizeof(UInt64) * 2)
+    char tail[sizeof(UInt64)];
+    if (mark_size < sizeof(UInt64) * 2 || mark_size > sizeof(UInt64) * 2 + sizeof(tail))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected mark size {} of {}", mark_size, mrk_name);
     const size_t tail_size = mark_size - sizeof(UInt64) * 2;
 
-    /// Build the new (uncompressed) marks with remapped offsets.
-    WriteBufferFromOwnString new_marks_buf;
-    ReadBufferFromMemory marks_in(old_marks.data(), old_marks.size());
-    char tail[sizeof(UInt64)];
-    for (size_t i = 0; i < num_marks; ++i)
+    /// The marks are remapped one by one while they are read from the source file and written to the
+    /// new one, so the memory usage does not depend on the number of marks.
+    auto file = source_storage.readFile(mrk_name, read_settings, std::nullopt);
+    std::unique_ptr<ReadBuffer> compressed_marks_in;
+    if (compressed_marks)
+        compressed_marks_in = std::make_unique<CompressedReadBufferFromFile>(std::move(file));
+    ReadBuffer & marks_in = compressed_marks ? *compressed_marks_in : *file;
+
+    auto out = new_storage.writeFile(mrk_name, 4096, write_settings);
+    HashingWriteBuffer file_hashing(*out);
+    std::unique_ptr<CompressedWriteBuffer> compressor;
+    std::unique_ptr<HashingWriteBuffer> uncompressed_hashing;
+    if (compressed_marks)
     {
+        compressor = std::make_unique<CompressedWriteBuffer>(file_hashing, marks_codec, marks_compress_block_size);
+        uncompressed_hashing = std::make_unique<HashingWriteBuffer>(*compressor);
+    }
+    WriteBuffer & marks_out = compressed_marks ? static_cast<WriteBuffer &>(*uncompressed_hashing) : file_hashing;
+
+    char mark[sizeof(UInt64) * 2 + sizeof(tail)];
+    for (size_t i = 0;; ++i)
+    {
+        const size_t read_size = marks_in.read(mark, mark_size);
+        if (read_size == 0)
+            break;
+        if (read_size != mark_size)
+            throw Exception(
+                ErrorCodes::CORRUPTED_DATA,
+                "Marks file {} has a size which is not a multiple of the mark size {}: mark #{} has only {} bytes",
+                mrk_name, mark_size, i, read_size);
+
+        ReadBufferFromMemory mark_in(mark, mark_size);
         UInt64 source_offset_in_compressed_file = 0;
         UInt64 source_offset_in_decompressed_block = 0;
-        readBinaryLittleEndian(source_offset_in_compressed_file, marks_in);
-        readBinaryLittleEndian(source_offset_in_decompressed_block, marks_in);
-        marks_in.readStrict(tail, tail_size);
+        readBinaryLittleEndian(source_offset_in_compressed_file, mark_in);
+        readBinaryLittleEndian(source_offset_in_decompressed_block, mark_in);
+        mark_in.readStrict(tail, tail_size);
 
         auto it = positions.source_block_starts.find(source_offset_in_compressed_file);
         if (it == positions.source_block_starts.end())
@@ -313,34 +318,24 @@ MergeTreeDataPartChecksum rewriteMarksFile(
                 "Mark #{} in {} points at position {} past the end of the decompressed data of size {}",
                 i, mrk_name, position, positions.decompressed_size);
 
-        writeBinaryLittleEndian(offset_in_compressed_file, new_marks_buf);
-        writeBinaryLittleEndian(offset_in_decompressed_block, new_marks_buf);
-        new_marks_buf.write(tail, tail_size);
+        writeBinaryLittleEndian(offset_in_compressed_file, marks_out);
+        writeBinaryLittleEndian(offset_in_decompressed_block, marks_out);
+        marks_out.write(tail, tail_size);
     }
-    new_marks_buf.finalize();
-    const String & new_marks = new_marks_buf.str();
-
-    auto out = new_storage.writeFile(mrk_name, 4096, write_settings);
-    HashingWriteBuffer file_hashing(*out);
 
     MergeTreeDataPartChecksum checksum;
     if (compressed_marks)
     {
-        CompressedWriteBuffer compressor(file_hashing, marks_codec, marks_compress_block_size);
-        HashingWriteBuffer uncompressed_hashing(compressor);
-        uncompressed_hashing.write(new_marks.data(), new_marks.size());
-
-        uncompressed_hashing.finalize();
-        compressor.finalize();
+        uncompressed_hashing->finalize();
+        compressor->finalize();
         file_hashing.finalize();
 
         checksum.is_compressed = true;
-        checksum.uncompressed_size = uncompressed_hashing.count();
-        checksum.uncompressed_hash = uncompressed_hashing.getHash();
+        checksum.uncompressed_size = uncompressed_hashing->count();
+        checksum.uncompressed_hash = uncompressed_hashing->getHash();
     }
     else
     {
-        file_hashing.write(new_marks.data(), new_marks.size());
         file_hashing.finalize();
     }
     out->finalize();
