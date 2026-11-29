@@ -9,6 +9,7 @@ import traceback
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from ci.jobs.ci_utils import SANITIZERS
 from ci.jobs.scripts import log_export
 from ci.jobs.scripts.bugfix_validation import (
     bugfix_build_types,
@@ -1653,6 +1654,7 @@ def main():
     is_sequential = False
     is_targeted_check = False
     is_llvm_coverage = False
+    is_sanitizer_build = False
     is_per_test_coverage = False
     llvm_profdata_cmd = None
 
@@ -1700,6 +1702,8 @@ tar -czf ./ci/tmp/logs.tar.gz \
         elif any(build in to for build in ("amd_", "arm_")):
             if "amd_llvm_coverage" in to:
                 is_llvm_coverage = True
+            if any(san in to for san in SANITIZERS):
+                is_sanitizer_build = True
         elif to == "distributed plan":
             use_distributed_plan = True
         elif to == "db disk":
@@ -2068,7 +2072,15 @@ tar -czf ./ci/tmp/logs.tar.gz \
     # budget for `/docker` once `helpers/cluster.py` made it run about 1000
     # tests. The regular shards already cover every test, so the logs are not
     # lost.
-    if not info.is_local_run and not is_targeted_check and not is_flaky_check:
+    # The sanitizer and LLVM coverage builds are left out too: there the export
+    # overruns the `/docker` budget and the timeout of fixtures that start many servers.
+    if (
+        not info.is_local_run
+        and not is_targeted_check
+        and not is_flaky_check
+        and not is_sanitizer_build
+        and not is_llvm_coverage
+    ):
         setup_ci_logs_export_env(sw.start_time)
 
     # Setup environment variables for tests
