@@ -1243,6 +1243,16 @@ void Connection::publish(const String & exchange, const String & routing_key, st
     if (flags & Property::MESSAGE_ID)
         writeShortString(header, properties.message_id);
 
+    /// Only the body can be split into several frames: the method and the content header (with the headers of the
+    /// message) must fit into one, otherwise the broker closes the connection, and publishing again would fail the same way.
+    const size_t max_frame_payload = frame_max - FRAME_OVERHEAD;
+    if (args.size() + 4 > max_frame_payload || header.size() > max_frame_payload)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The properties of the message ({} bytes, e.g. its headers) or the routing arguments ({} bytes) do not fit into "
+            "the maximum frame size {} of the connection to RabbitMQ",
+            header.size(), args.size(), frame_max);
+
     try
     {
         sendMethod(CHANNEL, Class::BASIC, BasicMethod::PUBLISH, args);
