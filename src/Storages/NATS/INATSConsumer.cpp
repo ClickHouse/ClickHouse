@@ -15,6 +15,8 @@ namespace ErrorCodes
 
 /// Waiting for messages is done in slices of this length, to notice that the consumer is stopped.
 static constexpr UInt64 WAIT_SLICE_MS = 100;
+/// A consumer that nobody reads from requests more messages only while it buffers fewer than this.
+static constexpr size_t MAX_BUFFERED_WHILE_IDLE = 10000;
 
 INATSConsumer::INATSConsumer(
     const NATSConfiguration & configuration,
@@ -112,10 +114,12 @@ bool INATSConsumer::maintainConnection(String & error)
     if (connection.isConnected())
     {
         /// Takes what the connection received while idle: control messages of JetStream (e.g. the end of a pull request)
-        /// are processed, and data is buffered. Only with an empty buffer, so that it stays bounded.
-        if (buffered.empty())
+        /// are processed, and data is buffered. A JetStream consumer keeps pulling while the buffer is below the limit,
+        /// so that the backlog is delivered as with the previous client, which a pull request that expired before it
+        /// was filled would otherwise stop. Each pull request adds at most one batch above the limit.
+        if (buffered.size() < MAX_BUFFERED_WHILE_IDLE)
             salvageReceived();
-        if (subscribed && buffered.empty() && !getConnection().hasReceived())
+        if (subscribed && buffered.size() < MAX_BUFFERED_WHILE_IDLE && !getConnection().hasReceived())
         {
             try
             {
