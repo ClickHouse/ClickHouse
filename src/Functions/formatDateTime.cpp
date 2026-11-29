@@ -30,6 +30,7 @@
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
 
+#include <limits>
 #include <type_traits>
 #include <concepts>
 
@@ -72,18 +73,40 @@ enum class FormatSyntax : uint8_t
 constexpr size_t MAX_JODA_TIMEZONE_NAME_LENGTH = 32;
 
 template <typename DataType> struct InstructionValueTypeMap {};
-template <> struct InstructionValueTypeMap<DataTypeInt8>       { using InstructionValueType = UInt32; };
-template <> struct InstructionValueTypeMap<DataTypeUInt8>      { using InstructionValueType = UInt32; };
-template <> struct InstructionValueTypeMap<DataTypeInt16>      { using InstructionValueType = UInt32; };
-template <> struct InstructionValueTypeMap<DataTypeUInt16>     { using InstructionValueType = UInt32; };
-template <> struct InstructionValueTypeMap<DataTypeInt32>      { using InstructionValueType = UInt32; };
-template <> struct InstructionValueTypeMap<DataTypeUInt32>     { using InstructionValueType = UInt32; };
+/// Integer arguments of fromUnixTimestamp / FROM_UNIXTIME are Unix times and must use DateLUTImpl::Time
+/// (Int64). Mapping narrower signed integers to UInt32 reinterpreted negatives as large positives, and
+/// mapping UInt64 to itself made values >= 2^63 look negative after the cast into Time; values still
+/// inside Int64 but past the LUT year range also skipped the out-of-LUT escape path. Date / DateTime
+/// column types keep their native storage widths.
+template <> struct InstructionValueTypeMap<DataTypeInt8>       { using InstructionValueType = Int64; };
+template <> struct InstructionValueTypeMap<DataTypeUInt8>      { using InstructionValueType = Int64; };
+template <> struct InstructionValueTypeMap<DataTypeInt16>      { using InstructionValueType = Int64; };
+template <> struct InstructionValueTypeMap<DataTypeUInt16>     { using InstructionValueType = Int64; };
+template <> struct InstructionValueTypeMap<DataTypeInt32>      { using InstructionValueType = Int64; };
+template <> struct InstructionValueTypeMap<DataTypeUInt32>     { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeInt64>      { using InstructionValueType = Int64; };
-template <> struct InstructionValueTypeMap<DataTypeUInt64>     { using InstructionValueType = UInt64; };
+template <> struct InstructionValueTypeMap<DataTypeUInt64>     { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeDate>       { using InstructionValueType = UInt16; };
 template <> struct InstructionValueTypeMap<DataTypeDate32>     { using InstructionValueType = Int32; };
 template <> struct InstructionValueTypeMap<DataTypeDateTime>   { using InstructionValueType = UInt32; };
 template <> struct InstructionValueTypeMap<DataTypeDateTime64> { using InstructionValueType = Int64; };
+
+/// Narrow a column value to the instruction time type. A UInt64 above Int64::max is saturated so it is
+/// not reinterpreted as a negative Unix time (see #135386).
+template <typename To, typename From>
+To toInstructionValue(From value)
+{
+    if constexpr (std::is_same_v<To, From>)
+        return value;
+    else if constexpr (std::is_unsigned_v<From> && std::is_signed_v<To> && sizeof(From) >= sizeof(To))
+    {
+        if (value > static_cast<From>(std::numeric_limits<To>::max()))
+            return std::numeric_limits<To>::max();
+        return static_cast<To>(value);
+    }
+    else
+        return static_cast<To>(value);
+}
 
 /// Cast value from integer to string, making sure digits number in result string is no less than total_digits by padding leading '0'.
 String padValue(UInt32 val, size_t min_digits)
@@ -1228,7 +1251,7 @@ public:
             else
             {
                 for (auto & instruction : instructions)
-                    instruction.perform(pos, static_cast<T>(vec[i]), 0, 0, *time_zone);
+                    instruction.perform(pos, toInstructionValue<T>(vec[i]), 0, 0, *time_zone);
             }
             res_offsets[i] = pos - begin;
         }
