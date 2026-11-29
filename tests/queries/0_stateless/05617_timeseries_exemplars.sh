@@ -82,6 +82,7 @@ CREATE ROW POLICY policy_05617 ON ${CLICKHOUSE_DATABASE}.ts_policy USING metric_
 "
 
 BEFORE=$($CLIENT -q "SELECT value FROM system.events WHERE event = 'PrometheusRemoteWriteOutOfOrderExemplars'")
+DROPPED_BEFORE=$($CLIENT -q "SELECT value FROM system.events WHERE event = 'PrometheusRemoteWriteDroppedExemplars'")
 
 # Writes remote-write requests with exemplars and prints the answers of /api/v1/query_exemplars, one line per request.
 # The expected answers were taken from Prometheus 3.5.0 (--enable-feature=exemplar-storage) fed with the same requests.
@@ -229,6 +230,8 @@ PYTHON
 
 AFTER=$($CLIENT -q "SELECT value FROM system.events WHERE event = 'PrometheusRemoteWriteOutOfOrderExemplars'")
 echo "-- out-of-order exemplars counted: $(( ${AFTER:-0} - ${BEFORE:-0} ))"
+DROPPED_AFTER=$($CLIENT -q "SELECT value FROM system.events WHERE event = 'PrometheusRemoteWriteDroppedExemplars'")
+echo "-- exemplars counted as dropped, only those written to ts_plain: $(( ${DROPPED_AFTER:-0} - ${DROPPED_BEFORE:-0} ))"
 
 echo "-- the inner exemplars table keeps the duplicate written by the second request, the reads return it once"
 EXEMPLARS_TABLE=$($CLIENT -q "SELECT '.inner_id.exemplars.' || toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = 'ts'")

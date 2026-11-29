@@ -58,6 +58,7 @@ write ts_ns 400
 403 forbidden
 404 not_found
 -- out-of-order exemplars counted: 8
+-- exemplars counted as dropped, only those written to ts_plain: 15
 -- the inner exemplars table keeps the duplicate written by the second request, the reads return it once
 2024-08-20 00:00:00.001	1	{'trace_id':'t1'}
 2024-08-20 00:00:00.002	2	{'trace_id':'t2'}
