@@ -239,8 +239,11 @@ UInt64 calculateHashFromStep(const ITransformingStep & transform)
 
     /// An expression that changes the byte layout, too: its serialized form has the names of its columns, so the same
     /// expression would get another key with a rename merged into it. A rename is merged into it in one plan and not in
-    /// another when a step between them, such as `DelayedCreatingSets`, keeps them apart in one plan only.
-    if (const auto * expression = typeid_cast<const ExpressionStep *>(&transform))
+    /// another when a step between them, such as `DelayedCreatingSets`, keeps them apart in one plan only. Not an expression
+    /// with an `arrayJoin`: it multiplies the rows even with no output depending on it, and what its outputs compute does not
+    /// say by how much.
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(&transform);
+        expression && expression->getTransformTraits().preserves_number_of_rows)
         return computedOutputsHash(*expression);
 
     /// This serialized form is only ever hash input - nothing reads the bytes back - so it is
