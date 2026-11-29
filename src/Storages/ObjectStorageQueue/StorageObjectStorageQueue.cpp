@@ -976,7 +976,7 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
     /// Keeper path, while the destination belongs to each table: an `ALTER` of another table can turn this one to `MOVE`
     /// while its own destination is missing or incomplete, which is valid for the action it was created with. Such a batch
     /// would read and insert its files and then fail to move them, before the commit, so that the rows are inserted again
-    /// on every poll. It is not started, and no file is claimed, until this table gets a complete destination of its own.
+    /// on every poll. It is not started, and no file is claimed, until this table gets a usable destination of its own.
     if (after_processing == ObjectStorageQueueAction::MOVE)
     {
         try
@@ -996,12 +996,25 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Move of processed objects requires specifying target bucket/container or prefix");
+            /// The rest of what the move checks of its destination before it copies anything. `CREATE` checks the Azure
+            /// credentials only for `after_processing = 'move'`, so a table created with another action can have a destination
+            /// without them, and the list of allowed hosts can be tightened after the table is created.
+            if (type == ObjectStorageType::Azure && !after_processing_settings_copy.after_processing_move_container.empty())
+                ObjectStorageQueuePostProcessor::checkAzureMoveDestination(
+                    after_processing_settings_copy.after_processing_move_connection_string,
+                    after_processing_settings_copy.after_processing_move_container);
+            checkMoveDestinationHost(
+                type,
+                after_processing_settings_copy.after_processing_move_uri,
+                after_processing_settings_copy.after_processing_move_connection_string,
+                after_processing_settings_copy.after_processing_move_container,
+                local_context->getRemoteHostFilter());
         }
         catch (Exception & e)
         {
             e.addMessage(
                 "The queue has `after_processing = 'move'`, which is shared by all tables of its Keeper path, but the move "
-                "destination of table {} is not complete, so no file is processed. Set it with `ALTER TABLE ... MODIFY SETTING`",
+                "destination of table {} is not usable, so no file is processed. Set it with `ALTER TABLE ... MODIFY SETTING`",
                 getStorageID().getNameForLogs());
             throw;
         }

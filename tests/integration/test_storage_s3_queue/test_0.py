@@ -1904,10 +1904,12 @@ def test_after_processing_change_keeps_the_move_destination_of_a_batch_in_flight
     )
 
 
-def test_move_action_set_through_another_table_of_the_keeper_path(started_cluster):
+@pytest.mark.parametrize("engine_name", ["S3Queue", "AzureQueue"])
+def test_move_action_set_through_another_table_of_the_keeper_path(started_cluster, engine_name):
     """The action is shared by every table of a Keeper path, the move destination is not. A table whose own
-    destination is incomplete, which is valid for `keep`, must not read a file once another table switches the
-    queue to `move`: it would insert the rows, fail to move the file before the commit and insert them again."""
+    destination is not usable (incomplete, or an Azure one without credentials), which is valid for `keep`, must
+    not read a file once another table switches the queue to `move`: it would insert the rows, fail to move the
+    file before the commit and insert them again."""
     node = started_cluster.instances["instance"]
     token = generate_random_string().lower()
     altered_table = f"shared_action_altered_{token}"
@@ -1915,32 +1917,61 @@ def test_move_action_set_through_another_table_of_the_keeper_path(started_cluste
     files_path = f"{table_name}_data"
     processed_prefix = f"{token}_moved"
     destination = f"{token}-destination"
-    recreate_minio_bucket(started_cluster, destination)
-    move_uri = f"http://{started_cluster.minio_host}:{started_cluster.minio_port}/{destination}"
     shared_settings = {
         "keeper_path": f"/clickhouse/{table_name}",
         "use_persistent_processing_nodes": 1,
         "processing_threads_num": 1,
     }
+    if engine_name == "S3Queue":
+        recreate_minio_bucket(started_cluster, destination)
+        move_uri = f"http://{started_cluster.minio_host}:{started_cluster.minio_port}/{destination}"
+        # Only the URI of an external destination, without its keys.
+        unusable_destination = {"after_processing_move_uri": move_uri}
+        usable_destination = (
+            f"after_processing_move_access_key_id = '{started_cluster.minio_access_key}', "
+            f"after_processing_move_secret_access_key = '{started_cluster.minio_secret_key}'"
+        )
+    else:
+        recreate_azurite_container(started_cluster, destination)
+        # A bare endpoint: the destination is given in full, but it carries no credentials of its own.
+        unusable_destination = {
+            "after_processing_move_connection_string": started_cluster.env_variables[
+                "AZURITE_STORAGE_ACCOUNT_URL"
+            ],
+            "after_processing_move_container": destination,
+        }
+        usable_destination = (
+            "after_processing_move_connection_string = "
+            f"'{started_cluster.env_variables['AZURITE_CONNECTION_STRING']}'"
+        )
 
     create_table(
-        started_cluster, node, altered_table, "unordered", files_path, additional_settings=shared_settings
+        started_cluster,
+        node,
+        altered_table,
+        "unordered",
+        files_path,
+        additional_settings=shared_settings,
+        engine_name=engine_name,
     )
-    # Only the URI of an external destination, without its keys.
     create_table(
         started_cluster,
         node,
         table_name,
         "unordered",
         files_path,
-        additional_settings={**shared_settings, "after_processing_move_uri": move_uri},
+        additional_settings={**shared_settings, **unusable_destination},
+        engine_name=engine_name,
     )
     node.query(
         f"ALTER TABLE {altered_table} MODIFY SETTING after_processing = 'move', "
         f"after_processing_move_prefix = '{processed_prefix}'"
     )
 
-    put_s3_file_content(started_cluster, f"{files_path}/part.csv", b"1,2,3\n")
+    if engine_name == "S3Queue":
+        put_s3_file_content(started_cluster, f"{files_path}/part.csv", b"1,2,3\n")
+    else:
+        put_azure_file_content(started_cluster, f"{files_path}/part.csv", b"1,2,3\n")
     create_mv(node, table_name, f"{table_name}_dst")
 
     wait_until(
@@ -1951,12 +1982,10 @@ def test_move_action_set_through_another_table_of_the_keeper_path(started_cluste
     assert node.query(f"SELECT count() FROM {table_name}_dst") == "0\n"
 
     node.query(
-        f"ALTER TABLE {table_name} MODIFY SETTING after_processing = 'move', "
-        f"after_processing_move_access_key_id = '{started_cluster.minio_access_key}', "
-        f"after_processing_move_secret_access_key = '{started_cluster.minio_secret_key}'"
+        f"ALTER TABLE {table_name} MODIFY SETTING after_processing = 'move', {usable_destination}"
     )
     wait_until(
-        lambda: move_counts(started_cluster, "S3Queue", destination, files_path, "")
+        lambda: move_counts(started_cluster, engine_name, destination, files_path, "")
         == (1, 0)
     )
     assert (
