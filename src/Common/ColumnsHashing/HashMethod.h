@@ -682,7 +682,10 @@ private:
         auto & offsets = copy->getOffsets();
         auto & chars = copy->getChars();
         offsets.resize(end - begin);
-        chars.resize(src_offsets[end - 1] - src_offsets[begin - 1]);
+        size_t retained = 0;
+        for (ssize_t i = begin; i < end; ++i)
+            retained += null_map[i] ? 0 : src_offsets[i] - src_offsets[i - 1];
+        chars.resize_exact(retained);
         size_t pos = 0;
         for (ssize_t i = begin; i < end; ++i)
         {
@@ -692,7 +695,6 @@ private:
             pos += size;
             offsets[i - begin] = pos;
         }
-        chars.resize(pos);
         return copy;
     }
 

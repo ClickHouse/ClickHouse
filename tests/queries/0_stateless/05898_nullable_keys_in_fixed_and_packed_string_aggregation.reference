@@ -70,3 +70,5 @@ in order	k,sn	in order	4720	14635816691181829689
 in order	k,sn	hash	4720	14635816691181829689
 in order	k,kl,sn	in order	7840	9665626359707206859
 in order	k,kl,sn	hash	7840	9665626359707206859
+long strings under NULL	default	14	20000
+long strings under NULL	off	14	20000
