@@ -1,4 +1,4 @@
--- Every SYSTEM statement checked under SYSTEM VIEWS can be named in GRANT.
+-- WAIT, TEST and START/STOP REPLICATED VIEW are aliases of SYSTEM VIEWS.
 SELECT formatQuery('GRANT SYSTEM WAIT VIEW ON db.mv TO u');
 SELECT formatQuery('GRANT SYSTEM START REPLICATED VIEW ON db.mv TO u');
 SELECT formatQuery('GRANT SYSTEM STOP REPLICATED VIEW ON db.mv TO u');
