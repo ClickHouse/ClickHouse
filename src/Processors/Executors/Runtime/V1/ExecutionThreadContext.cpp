@@ -178,15 +178,15 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
     catch (Exception & exception)
     {
         /// The same exception can be rethrown by several threads, so it must not be modified in
-        /// place: copy it before adding anything. The copy slices the exception to `Exception`, so
-        /// rethrow the original when there is nothing to add - the callers which recognize an
-        /// exception of their own by its type, such as `StorageURLSource::generate`, then still can.
+        /// place: copy it before adding anything. The copy is made with the virtual `clone` and thrown with
+        /// the virtual `rethrow`, so a subclass that overrides both keeps its type: the pipeline executor
+        /// recognizes `QueryTimeLimitBreakException` by it. Rethrow the original when there is nothing to add.
         if (!checkCanAddAdditionalInfoToException(exception))
             throw;
 
-        Exception annotated = exception; /// NOLINT
-        annotated.addMessage("While executing " + processor.getName());
-        throw annotated; /// NOLINT
+        std::unique_ptr<Exception> annotated(exception.clone());
+        annotated->addMessage("While executing " + processor.getName());
+        annotated->rethrow();
     }
 }
 

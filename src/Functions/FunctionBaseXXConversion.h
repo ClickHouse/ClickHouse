@@ -8,6 +8,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Common/QueryTimeLimitBreakException.h>
 #include <fmt/format.h>
 #include <Common/Base58.h>
 #include <Common/CurrentThread.h>
@@ -28,7 +29,6 @@ namespace ErrorCodes
 extern const int ILLEGAL_COLUMN;
 extern const int INCORRECT_DATA;
 extern const int TOO_LARGE_STRING_SIZE;
-extern const int TIMEOUT_EXCEEDED;
 }
 
 template <typename Traits, typename Name>
@@ -358,7 +358,7 @@ public:
             check_cancellation = [&query_status]
             {
                 if (!query_status->checkTimeLimit())
-                    throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", name);
+                    throw QueryTimeLimitBreakException("Timeout exceeded: elapsed time limit reached in function {}", name);
             };
 
         size_t expected_size = 0;

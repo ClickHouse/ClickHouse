@@ -15,6 +15,7 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Common/QueryTimeLimitBreakException.h>
 
 namespace DB
 {
@@ -24,7 +25,6 @@ namespace ErrorCodes
 extern const int LOGICAL_ERROR;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int NO_COMMON_TYPE;
-extern const int TIMEOUT_EXCEEDED;
 }
 
 /// `checkTimeLimit` throws for `KILL QUERY` and the 'throw' overflow mode and returns false under
@@ -33,7 +33,7 @@ extern const int TIMEOUT_EXCEEDED;
 static void checkQueryTimeLimit(const QueryStatusPtr & process_list_element, const String & function_name)
 {
     if (process_list_element && !process_list_element->checkTimeLimit())
-        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", function_name);
+        throw QueryTimeLimitBreakException("Timeout exceeded: elapsed time limit reached in function {}", function_name);
 }
 
 /// Resolved from the executing thread rather than captured: an adaptor instance can be reused by a

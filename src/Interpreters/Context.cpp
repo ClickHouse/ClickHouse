@@ -36,6 +36,7 @@
 #include <Common/callOnce.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/PageCache.h>
+#include <Common/QueryTimeLimitBreakException.h>
 #if USE_GPU
 #include <GPU/GPUDevice.h>
 #include <GPU/GPUKernelCache.h>
@@ -7252,7 +7253,7 @@ private:
         /// `checkTimeLimit` throws on `KILL QUERY` and in the `throw` overflow mode, and returns false in the `break`
         /// mode; a Keeper getter has no partial result, so it stops there too.
         if (query_status && !query_status->checkTimeLimit())
-            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached while {} {}", action, what);
+            throw QueryTimeLimitBreakException("Timeout exceeded: elapsed time limit reached while {} {}", action, what);
         if (deadline && std::chrono::steady_clock::now() >= *deadline)
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded while {} {} ({} ms)", action, what, timeout_ms);
     }

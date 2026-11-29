@@ -2,17 +2,13 @@
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Common/QueryTimeLimitBreakException.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int TIMEOUT_EXCEEDED;
-}
 
 std::function<void()> makeCancellationCheck(std::string function_name)
 {
@@ -30,8 +26,7 @@ std::function<void()> makeCancellationCheck(std::string function_name)
     return [process_list_element, name = std::move(function_name)]
     {
         if (!process_list_element->checkTimeLimit())
-            throw Exception(
-                ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", name);
+            throw QueryTimeLimitBreakException("Timeout exceeded: elapsed time limit reached in function {}", name);
     };
 }
 

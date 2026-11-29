@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Common/QueryTimeLimitBreakException.h>
 #include <Common/CurrentThread.h>
 
 #include <memory>
@@ -21,7 +22,6 @@ namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
 extern const int TOO_LARGE_ARRAY_SIZE;
-extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace
@@ -200,7 +200,7 @@ private:
     static void checkQueryTimeLimit(const QueryStatusPtr & process_list_element)
     {
         if (process_list_element && !process_list_element->checkTimeLimit())
-            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", name);
+            throw QueryTimeLimitBreakException("Timeout exceeded: elapsed time limit reached in function {}", name);
     }
 };
 
