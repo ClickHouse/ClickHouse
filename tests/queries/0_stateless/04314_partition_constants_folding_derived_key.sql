@@ -1,11 +1,12 @@
 -- Tags: no-parallel-replicas
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 
 -- Constant folding must work for derived partition keys (PARTITION BY toYYYYMM(d)): within a
 -- partition toYYYYMM(d) is constant, so per-partition specialization eliminates non-matching OR
 -- branches and lets the primary key prune extra granules. Skip indexes / partition pruning are
 -- disabled below so the EXPLAIN reflects only the primary key effect.
 
-SET enable_analyzer = 1;
 SET use_statistics_for_part_pruning=0;
 SET explain_query_plan_default = 'legacy';
 

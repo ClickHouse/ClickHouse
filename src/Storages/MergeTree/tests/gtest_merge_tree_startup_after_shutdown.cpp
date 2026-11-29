@@ -66,7 +66,7 @@ std::shared_ptr<DB::StorageMergeTree> createStorage(DB::ContextMutablePtr contex
     auto minmax_columns = metadata.getColumnsRequiredForPartitionKey();
     auto partition_key = metadata.partition_key.expression_list_ast->clone();
     metadata.minmax_count_projection.emplace(
-        ProjectionDescription::getMinMaxCountProjection(columns, partition_key, minmax_columns, metadata.primary_key, &metadata.partition_key, context));
+        ProjectionDescription::getMinMaxCountProjection(columns, partition_key, minmax_columns, metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
     return std::make_shared<StorageMergeTree>(
         storage_id,
@@ -112,9 +112,7 @@ TEST(StorageMergeTree, StartupAfterShutdownArmsNoBackgroundTasks)
     EXPECT_EQ(countLiveTasks(context, storage_id), 0u);
 }
 
-/// `startup` and `shutdown` running concurrently, in any interleaving, must leave no task armed. This also
-/// covers `startStatisticsCache` reassigning the `refresh_stats_task` holder while `shutdown` deactivates it,
-/// which is a data race without `refresh_stats_task_mutex` (visible under TSan).
+/// `startup` and `shutdown` running concurrently, in any interleaving, must leave no task armed.
 TEST(StorageMergeTree, ConcurrentStartupAndShutdownArmNoBackgroundTasks)
 {
     using namespace DB;

@@ -1038,6 +1038,29 @@ bool PostgreSQLHandler::startup()
 
     std::unique_ptr<PostgreSQLProtocol::Messaging::StartupMessage> start_up_msg = receiveStartupMessage(payload_size);
 
+    if (const auto client_encoding_it = start_up_msg->parameters.find("client_encoding");
+        client_encoding_it != start_up_msg->parameters.end())
+    {
+        /// PostgreSQLWire serializes text as UTF8 without transcoding. Accepting another client encoding
+        /// would tell clients to decode those UTF8 bytes using a different encoding.
+        /// Normalize the name like PostgreSQL does: ignore non-alphanumeric characters and case,
+        /// so `UTF8`, `utf-8`, `UTF_8` and the documented alias `UNICODE` are all accepted.
+        String normalized_encoding;
+        for (char c : client_encoding_it->second)
+            if (isAlphaNumericASCII(c))
+                normalized_encoding += toUpperASCII(c);
+        if (normalized_encoding != "UTF8" && normalized_encoding != "UNICODE")
+        {
+            message_transport->send(
+                PostgreSQLProtocol::Messaging::ErrorOrNoticeResponse(
+                    PostgreSQLProtocol::Messaging::ErrorOrNoticeResponse::ERROR,
+                    "0A000",
+                    "Only UTF8 client_encoding is supported."),
+                true);
+            return false;
+        }
+    }
+
     /// An empty user name means the default session user: the `default_session_user`
     /// server setting, possibly overridden for this listener in the `protocols` section.
     /// If the resolved name is empty too (explicitly configured to prohibit connections
@@ -1237,8 +1260,8 @@ void PostgreSQLHandler::cancelRequest()
 inline std::unique_ptr<PostgreSQLProtocol::Messaging::StartupMessage> PostgreSQLHandler::receiveStartupMessage(int payload_size)
 {
     /// The declared size is read from the wire before any authentication, and the message is read
-    /// into memory in full, so it has to be bounded. PostgreSQL uses the same limit.
-    static constexpr Int32 max_startup_message_size = 10000;
+    /// into memory in full, so it has to be bounded (`max_unauthenticated_message_size`).
+    static constexpr Int32 max_startup_message_size = PostgreSQLProtocol::Messaging::max_unauthenticated_message_size;
 
     std::unique_ptr<PostgreSQLProtocol::Messaging::StartupMessage> message;
     try
@@ -2137,8 +2160,8 @@ namespace
 /// a comment or a dollar-quoted string does not split. The statements are not parsed - unlike
 /// `splitMultipartQuery`, this accepts the statements only the PostgreSQL handler understands
 /// (`PREPARE`, `EXECUTE`, `COPY`, transaction control, driver no-ops), which the ClickHouse parser
-/// would reject. Fragments of whitespace and comments only (a trailing semicolon, `;;`, a trailing
-/// `-- comment`) are dropped.
+/// would reject. Fragments of whitespace and complete comments only (a trailing semicolon, `;;`, a
+/// trailing `-- comment`) are dropped; an unterminated block comment is kept for the parser to reject.
 std::vector<String> splitPostgreSQLStatements(const String & text)
 {
     std::vector<String> statements;
@@ -2163,12 +2186,15 @@ std::vector<String> splitPostgreSQLStatements(const String & text)
             }
             const bool is_comment = (c == '-' && k + 1 < fragment.size() && fragment[k + 1] == '-')
                 || (c == '/' && k + 1 < fragment.size() && fragment[k + 1] == '*');
-            if (!is_comment)
+            const size_t comment_end = is_comment ? PostgreSQLProtocol::PostgresPreparedStatements::skipOpaqueSQLToken(fragment, k) : k;
+            if (!is_comment
+                || Lexer(fragment.data() + k, fragment.data() + comment_end).nextToken().type
+                    == TokenType::ErrorMultilineCommentIsNotClosed)
             {
                 statements.push_back(std::move(fragment));
                 return;
             }
-            k = PostgreSQLProtocol::PostgresPreparedStatements::skipOpaqueSQLToken(fragment, k);
+            k = comment_end;
         }
     };
 
@@ -2203,12 +2229,6 @@ void PostgreSQLHandler::processQuery()
         std::unique_ptr<PostgreSQLProtocol::Messaging::Query> query =
             message_transport->receive<PostgreSQLProtocol::Messaging::Query>();
 
-        if (isEmptyQuery(query->query))
-        {
-            message_transport->send(PostgreSQLProtocol::Messaging::EmptyQueryResponse());
-            return;
-        }
-
         /// PostgreSQL clients qualify catalog objects with the `pg_catalog` schema; the emulated
         /// catalog lives in per-session temporary views instead, so the qualifier is stripped here.
         String query_text = rewritePgTableIsVisible(removePgCatalogQualifier(query->query));
@@ -2219,6 +2239,13 @@ void PostgreSQLHandler::processQuery()
         /// ClickHouse parser - would reject as a syntax error before the per-statement dispatch
         /// below could see them.
         std::vector<String> queries = splitPostgreSQLStatements(query_text);
+
+        /// PostgreSQL answers a message without statements with `EmptyQueryResponse`.
+        if (queries.empty())
+        {
+            message_transport->send(PostgreSQLProtocol::Messaging::EmptyQueryResponse());
+            return;
+        }
 
         for (auto & sql_query : queries)
         {
@@ -2653,18 +2680,6 @@ void PostgreSQLHandler::sendErrorResponseOrRethrow(const Exception & e)
         true);
 }
 
-bool PostgreSQLHandler::isEmptyQuery(const String & query)
-{
-    if (query.empty())
-        return true;
-    /// golang driver pgx sends ";"
-    if (query == ";")
-        return true;
-
-    Poco::RegularExpression regex(R"(\A\s*\z)");
-    return regex.match(query);
-}
-
 bool PostgreSQLHandler::isTransactionControlQuery(const String & query)
 {
     String normalized = query;
@@ -2876,16 +2891,16 @@ SELECT * FROM VALUES(
     (2951, 11, '_uuid',       0, 0, 'b', 0, 2950, 0, 'A'),
     (3904, 11, 'int4range',      0, 0, 'r', 0, 0, 0, 'R'),
     (3906, 11, 'numrange',       0, 0, 'r', 0, 0, 0, 'R'),
-    (3910, 11, 'tsrange',        0, 0, 'r', 0, 0, 0, 'R'),
-    (3912, 11, 'tstzrange',      0, 0, 'r', 0, 0, 0, 'R'),
-    (3914, 11, 'daterange',      0, 0, 'r', 0, 0, 0, 'R'),
+    (3908, 11, 'tsrange',        0, 0, 'r', 0, 0, 0, 'R'),
+    (3910, 11, 'tstzrange',      0, 0, 'r', 0, 0, 0, 'R'),
+    (3912, 11, 'daterange',      0, 0, 'r', 0, 0, 0, 'R'),
     (3926, 11, 'int8range',      0, 0, 'r', 0, 0, 0, 'R'),
-    (3905, 11, 'int4multirange', 0, 0, 'm', 0, 0, 0, 'R'),
-    (3907, 11, 'nummultirange',  0, 0, 'm', 0, 0, 0, 'R'),
-    (3911, 11, 'tsmultirange',   0, 0, 'm', 0, 0, 0, 'R'),
-    (3913, 11, 'tstzmultirange', 0, 0, 'm', 0, 0, 0, 'R'),
-    (3915, 11, 'datemultirange', 0, 0, 'm', 0, 0, 0, 'R'),
-    (3927, 11, 'int8multirange', 0, 0, 'm', 0, 0, 0, 'R'),
+    (4451, 11, 'int4multirange', 0, 0, 'm', 0, 0, 0, 'R'),
+    (4532, 11, 'nummultirange',  0, 0, 'm', 0, 0, 0, 'R'),
+    (4533, 11, 'tsmultirange',   0, 0, 'm', 0, 0, 0, 'R'),
+    (4534, 11, 'tstzmultirange', 0, 0, 'm', 0, 0, 0, 'R'),
+    (4535, 11, 'datemultirange', 0, 0, 'm', 0, 0, 0, 'R'),
+    (4536, 11, 'int8multirange', 0, 0, 'm', 0, 0, 0, 'R'),
     (40000, 11, 'mood',          0, 0, 'e', 0, 0, 0, 'E')
 ))");
 
@@ -3112,12 +3127,12 @@ SELECT * FROM VALUES(
     execute_query(R"(CREATE TEMPORARY VIEW IF NOT EXISTS pg_range SQL SECURITY INVOKER AS
 SELECT * FROM VALUES(
     'rngtypid UInt32, rngsubtype UInt32, rngmultitypid UInt32',
-    (3904, 23,   3905),
-    (3906, 1700, 3907),
-    (3910, 1114, 3911),
-    (3912, 1184, 3913),
-    (3914, 1082, 3915),
-    (3926, 20,   3927)
+    (3904, 23,   4451),
+    (3906, 1700, 4532),
+    (3908, 1114, 4533),
+    (3910, 1184, 4534),
+    (3912, 1082, 4535),
+    (3926, 20,   4536)
 ))");
 
     /// The built-in rows describe each emulated catalog view with exactly the columns, order and types the
