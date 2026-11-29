@@ -15,11 +15,11 @@ namespace Setting
     extern const SettingsBool use_uncompressed_cache;
 }
 
-TEST(PartsRemoteFSInfo, EmptyPartsAreLocalAndNonRemote)
+TEST(PartsRemoteFSInfo, EmptyPartsAreVacuouslyAllRemoteAndNotAnyRemote)
 {
     const auto result = analyzePartsOnRemoteFS(RangesInDataParts{});
 
-    EXPECT_FALSE(result.all_parts_on_remote_disk);
+    EXPECT_TRUE(result.all_parts_on_remote_disk);
     EXPECT_FALSE(result.any_parts_on_remote_disk);
 }
 

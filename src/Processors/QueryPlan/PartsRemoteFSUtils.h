@@ -8,18 +8,16 @@ namespace DB
 
 struct PartsRemoteFSInfo
 {
-    bool all_parts_on_remote_disk = false;
+    /// True for an empty set of parts, like `std::all_of`. `ReadFromMergeTree::read` relies on it: reading a
+    /// layer of key ranges that has no parts still has to return a stream, so that the streams of the tables
+    /// of a join sharded by primary-key ranges stay paired one to one.
+    bool all_parts_on_remote_disk = true;
     bool any_parts_on_remote_disk = false;
 };
 
 inline PartsRemoteFSInfo analyzePartsOnRemoteFS(const RangesInDataParts & parts)
 {
     PartsRemoteFSInfo result;
-
-    if (parts.empty())
-        return result;
-
-    result.all_parts_on_remote_disk = true;
 
     for (const auto & part : parts)
     {
