@@ -1278,7 +1278,6 @@ public:
         }
         else if (have > 0)
         {
-            /// Checks the rows as training decodes them.
             VectorWithMemoryTracking<Float> decoded(state.dim);
             for (UInt64 row = 0; row < have; ++row)
             {
