@@ -64,9 +64,14 @@ struct PatchJoinReadResult : public PatchReadResult
 struct PatchMergeOnKeyReadResult : public PatchReadResult
 {
     Block block;
+    /// Rows with equal sorting keys are sorted by identity; may be false if the key was narrowed by MODIFY ORDER BY.
+    bool sorted_by_identity_within_keys = false;
 
     [[nodiscard]] bool empty() const override { return block.rows() == 0; }
 };
+
+/// Returns true if the rows of `block` with equal values of `sorting_key` are sorted by `(_block_number, _block_offset)`.
+bool isSortedByIdentityWithinKeys(const Block & block, const KeyDescription & sorting_key);
 
 /// A read result of a patch part with the set of result-block columns updated from it.
 struct PatchReadResultToApply

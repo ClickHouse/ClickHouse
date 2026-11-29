@@ -298,6 +298,7 @@ PatchReadResultPtr MergeTreePatchReaderMergeOnKey::readPatch(const MarkRange & r
         column.type = recursiveRemoveLowCardinality(column.type);
     }
 
+    patch_read_result->sorted_by_identity_within_keys = isSortedByIdentityWithinKeys(patch_read_result->block, *patch_part.sorting_key);
     return patch_read_result;
 }
 
