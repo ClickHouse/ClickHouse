@@ -60,6 +60,10 @@ SELECT * FROM eval('SELECT number FROM numbers(6) SETTINGS filter = ''number / 2
 SELECT sum(q) FROM eval('WITH 5 / 2 AS q SELECT q SETTINGS sql_compatible_division_for_integers = 1 UNION ALL SELECT q');
 SELECT count() FROM eval('WITH 5 / 2 AS q SELECT q SETTINGS sql_compatible_division_for_integers = 1 INTERSECT ALL SELECT q');
 SELECT count() FROM eval('WITH 5 / 2 AS q SELECT q SETTINGS sql_compatible_division_for_integers = 1 EXCEPT ALL SELECT q');
+-- The settings of an enclosing `SETTINGS` clause are not used, so identical `eval` calls under different such
+-- clauses agree, whichever of them is analyzed first.
+SELECT a.q, b.q FROM (SELECT q FROM view(SELECT q FROM eval('SELECT 5 / 2 AS q')) SETTINGS sql_compatible_division_for_integers = 1) AS a CROSS JOIN (SELECT q FROM view(SELECT q FROM eval('SELECT 5 / 2 AS q')) SETTINGS sql_compatible_division_for_integers = 0) AS b;
+SELECT a.q, b.q FROM (SELECT q FROM view(SELECT q FROM eval('SELECT 5 / 2 AS q')) SETTINGS sql_compatible_division_for_integers = 0) AS a CROSS JOIN (SELECT q FROM view(SELECT q FROM eval('SELECT 5 / 2 AS q')) SETTINGS sql_compatible_division_for_integers = 1) AS b;
 
 -- The construction settings are materialized before the set operations are normalized, same as in a direct query.
 SELECT count() FROM eval('SELECT number AS n FROM numbers(5) EXCEPT SELECT 1 AS n SETTINGS filter = ''n > 2''');
@@ -73,7 +77,11 @@ SELECT * FROM eval('SELECT {y:UInt64} AS n');
 SELECT * FROM eval('SELECT number FROM numbers(10) SETTINGS filter = ''number = {y:UInt64}''');
 SELECT * FROM eval('SELECT {unknown_parameter:UInt64} AS n'); -- { serverError UNKNOWN_QUERY_PARAMETER }
 -- Only the parameters bound for the whole query are substituted, so identical `eval` calls cannot mix up the
--- bindings that enclosing `SETTINGS` clauses add or change: such a placeholder stays unbound.
+-- bindings that enclosing `SETTINGS` clauses add or change: such a placeholder is rejected, also when its type
+-- is `Nullable`, which an unbound placeholder of the generated query alone would substitute with `NULL`.
 SELECT n FROM (SELECT n FROM eval('SELECT {y:UInt64} AS n') SETTINGS param_other = '1');
 SELECT n FROM (SELECT n FROM eval('SELECT {z:UInt64} AS n') SETTINGS param_z = '1'); -- { serverError UNKNOWN_QUERY_PARAMETER }
 SELECT n FROM (SELECT n FROM eval('SELECT {y:UInt64} AS n') SETTINGS param_y = '5'); -- { serverError UNKNOWN_QUERY_PARAMETER }
+SELECT n FROM (SELECT n FROM eval('SELECT {z:Nullable(UInt64)} AS n') SETTINGS param_z = '1'); -- { serverError UNKNOWN_QUERY_PARAMETER }
+SELECT n FROM (SELECT n FROM eval('SELECT {y:Nullable(UInt64)} AS n') SETTINGS param_y = '5'); -- { serverError UNKNOWN_QUERY_PARAMETER }
+SELECT n FROM eval('SELECT {z:Nullable(UInt64)} AS n');
