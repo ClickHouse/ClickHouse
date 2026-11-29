@@ -1452,9 +1452,7 @@ Query id: b047d459-a1d2-4016-bcf9-3e97e30e49c2
 
 <SelfManaged />
 
-<div id="description">
-  ### Description {#description-1}
-</div>
+### Description {#description-1}
 
 ClickHouse Keeper prend en charge partiellement la commande ZooKeeper [`reconfig`](https://zookeeper.apache.org/doc/r3.5.3-beta/zookeeperReconfig.html#sc_reconfig_modifying)
 pour la reconfiguration dynamique du cluster si `keeper_server.enable_reconfiguration` est activé.
@@ -1465,7 +1463,7 @@ pour la reconfiguration dynamique du cluster si `keeper_server.enable_reconfigur
   Vous pouvez également envoyer une requête `reconfig` via n’importe quel client compatible avec ZooKeeper.
 </Note>
 
-Un nœud virtuel `/keeper/config` contient la dernière configuration du cluster validée au format suivant :
+Un nœud virtuel `/keeper/config` contient la dernière configuration du cluster validée au format suivant :
 
 ```text
 server.id = server_host:server_port[;server_type][;server_priority]
@@ -1478,7 +1476,7 @@ server.id2 = ...
 * `server_priority` est un entier positif ou nul indiquant [quels nœuds doivent être prioritaires lors de l’élection du leader](https://github.com/eBay/NuRaft/blob/master/docs/leader_election_priority.md).
   Une priorité de 0 signifie qu’un serveur ne sera jamais leader.
 
-Exemple :
+Exemple :
 
 ```sql
 :) get /keeper/config
@@ -1487,7 +1485,7 @@ server.2=zoo2:9234;participant;1
 server.3=zoo3:9234;participant;1
 ```
 
-Vous pouvez utiliser la commande `reconfig` pour ajouter de nouveaux serveurs, supprimer des serveurs existants et modifier la priorité de serveurs existants. Voici quelques exemples (avec `clickhouse-keeper-client`) :
+Vous pouvez utiliser la commande `reconfig` pour ajouter de nouveaux serveurs, supprimer des serveurs existants et modifier la priorité de serveurs existants. Voici quelques exemples (avec `clickhouse-keeper-client`) :
 
 ```bash
 # Add two new servers
@@ -1498,7 +1496,7 @@ reconfig remove "3,4"
 reconfig add "server.5=localhost:5123;participant;8"
 ```
 
-Et voici des exemples pour `kazoo` :
+Et voici des exemples pour `kazoo` :
 
 ```python
 # Add two new servers, remove two other servers
@@ -1518,7 +1516,16 @@ L&#39;hôte, le port et le type du serveur doivent correspondre à ceux de la co
 Les serveurs sont ajoutés et supprimés dans l&#39;ordre d&#39;apparition dans `joining` et `leaving`.
 Toutes les mises à jour de `joining` sont traitées avant celles de `leaving`.
 
-Il existe quelques points à connaître concernant l&#39;implémentation de la reconfiguration de Keeper :
+Une requête est refusée si elle mentionne le même serveur à la fois dans `joining` et dans `leaving`, ou si elle aboutissait à supprimer :
+
+* tous les serveurs actuels
+* tous les participants actuels
+* le dernier participant actuel ayant une priorité non nulle
+
+Les serveurs dans `joining` ne sont pas considérés comme actuels, car ils pourraient ne jamais rejoindre le cluster.
+Pour remplacer le dernier participant ayant une priorité non nulle, ajoutez le nouveau serveur dans une requête, puis supprimez l&#39;ancien dans la suivante.
+
+Il existe quelques points à connaître concernant l&#39;implémentation de la reconfiguration de Keeper :
 
 * Seule la reconfiguration incrémentielle est prise en charge. Les requêtes avec un `new_members` non vide sont refusées.
 

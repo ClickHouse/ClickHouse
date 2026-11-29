@@ -1418,10 +1418,10 @@ server.id2 = ...
 ...
 ```
 
-* Каждая запись о server отделяется новой строкой.
+* Каждая запись о сервере отделяется новой строкой.
 * `server_type` — либо `participant`, либо `learner` ([learner](https://github.com/eBay/NuRaft/blob/master/docs/readonly_member.md) не участвует в выборах лидера).
 * `server_priority` — неотрицательное целое число, указывающее, [каким узлам следует отдавать приоритет при выборе лидера](https://github.com/eBay/NuRaft/blob/master/docs/leader_election_priority.md).
-  Приоритет 0 означает, что server никогда не станет лидером.
+  Приоритет 0 означает, что сервер никогда не станет лидером.
 
 Пример:
 
@@ -1435,25 +1435,25 @@ server.3=zoo3:9234;participant;1
 Вы можете использовать команду `reconfig`, чтобы добавлять новые серверы, удалять существующие и изменять их приоритеты. Ниже приведены примеры (с использованием `clickhouse-keeper-client`):
 
 ```bash
-# Добавить два новых сервера
+# Add two new servers
 reconfig add "server.5=localhost:123,server.6=localhost:234;learner"
-# Удалить два других сервера
+# Remove two other servers
 reconfig remove "3,4"
-# Изменить приоритет существующего сервера на 8
+# Change existing server priority to 8
 reconfig add "server.5=localhost:5123;participant;8"
 ```
 
 Вот примеры для `kazoo`:
 
 ```python
-# Добавить два новых сервера, удалить два других
+# Add two new servers, remove two other servers
 reconfig(joining="server.5=localhost:123,server.6=localhost:234;learner", leaving="3,4")
 
-# Изменить приоритет существующего сервера на 8
+# Change existing server priority to 8
 reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 ```
 
-Серверы в `joining` должны быть указаны в описанном выше формате server. Записи серверов должны разделяться запятыми.
+Серверы в `joining` должны быть указаны в описанном выше формате сервера. Записи серверов должны разделяться запятыми.
 При добавлении новых серверов можно не указывать `server_priority` (значение по умолчанию — 1) и `server_type` (значение по умолчанию
 — `participant`).
 
@@ -1462,6 +1462,15 @@ reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 
 Серверы добавляются и удаляются в порядке их появления в `joining` и `leaving`.
 Все обновления из `joining` обрабатываются раньше обновлений из `leaving`.
+
+Запрос отклоняется, если в нём один и тот же сервер указан одновременно в `joining` и `leaving`, либо если его выполнение привело бы к удалению:
+
+* всех текущих серверов
+* всех текущих участников (participant)
+* последнего текущего участника с ненулевым приоритетом
+
+Серверы в `joining` не считаются текущими, поскольку они могут так и не присоединиться.
+Чтобы заменить последнего участника с ненулевым приоритетом, добавьте новый сервер одним запросом, а удалите старый — следующим.
 
 В реализации реконфигурации Keeper есть несколько особенностей:
 

@@ -1455,9 +1455,7 @@ Query id: b047d459-a1d2-4016-bcf9-3e97e30e49c2
 
 <SelfManaged />
 
-<div id="description">
-  ### Descrição {#description-1}
-</div>
+### Descrição {#description-1}
 
 O ClickHouse Keeper oferece suporte parcial ao comando [`reconfig`](https://zookeeper.apache.org/doc/r3.5.3-beta/zookeeperReconfig.html#sc_reconfig_modifying)
 do ZooKeeper para reconfiguração dinâmica do cluster se `keeper_server.enable_reconfiguration` estiver ativado.
@@ -1494,21 +1492,21 @@ Você pode usar o comando `reconfig` para adicionar novos servidores, remover os
 prioridades dos servidores atuais. Veja alguns exemplos (usando `clickhouse-keeper-client`):
 
 ```bash
-# Adicionar dois novos servidores
+# Add two new servers
 reconfig add "server.5=localhost:123,server.6=localhost:234;learner"
-# Remover outros dois servidores
+# Remove two other servers
 reconfig remove "3,4"
-# Alterar a prioridade do servidor existente para 8
+# Change existing server priority to 8
 reconfig add "server.5=localhost:5123;participant;8"
 ```
 
 E aqui estão exemplos de `kazoo`:
 
 ```python
-# Adicionar dois novos servidores, remover dois outros servidores
+# Add two new servers, remove two other servers
 reconfig(joining="server.5=localhost:123,server.6=localhost:234;learner", leaving="3,4")
 
-# Alterar a prioridade do servidor existente para 8
+# Change existing server priority to 8
 reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 ```
 
@@ -1521,6 +1519,15 @@ O host, a porta e o tipo do servidor devem ser iguais aos da configuração exis
 
 Os servidores são adicionados e removidos na ordem em que aparecem em `joining` e `leaving`.
 Todas as atualizações de `joining` são processadas antes das atualizações de `leaving`.
+
+Uma requisição é recusada se listar o mesmo servidor tanto em `joining` quanto em `leaving` ou se acabar removendo:
+
+* todos os servidores atuais
+* todos os participantes atuais
+* o último participante atual com prioridade diferente de zero
+
+Os servidores em `joining` não contam como atuais, pois podem nunca chegar a ingressar.
+Para substituir o último participante com prioridade diferente de zero, adicione o novo servidor em uma requisição e remova o antigo na requisição seguinte.
 
 Há algumas ressalvas na implementação da reconfiguração do Keeper:
 

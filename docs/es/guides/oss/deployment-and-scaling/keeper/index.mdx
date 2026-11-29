@@ -1453,9 +1453,7 @@ Query id: b047d459-a1d2-4016-bcf9-3e97e30e49c2
 
 <SelfManaged />
 
-<div id="description">
-  ### Descripción {#description-1}
-</div>
+### Descripción {#description-1}
 
 ClickHouse Keeper admite parcialmente el comando [`reconfig`](https://zookeeper.apache.org/doc/r3.5.3-beta/zookeeperReconfig.html#sc_reconfig_modifying) de ZooKeeper
 para la reconfiguración dinámica del clúster si `keeper_server.enable_reconfiguration` está habilitado.
@@ -1492,21 +1490,21 @@ Puede utilizar el comando `reconfig` para añadir nuevos servidores, eliminar lo
 prioridad de los servidores existentes; a continuación se muestran algunos ejemplos (con `clickhouse-keeper-client`):
 
 ```bash
-# Agregar dos nuevos servidores
+# Add two new servers
 reconfig add "server.5=localhost:123,server.6=localhost:234;learner"
-# Eliminar otros dos servidores
+# Remove two other servers
 reconfig remove "3,4"
-# Cambiar la prioridad del servidor existente a 8
+# Change existing server priority to 8
 reconfig add "server.5=localhost:5123;participant;8"
 ```
 
 Y aquí tienes ejemplos de `kazoo`:
 
 ```python
-# Agregar dos nuevos servidores, eliminar otros dos servidores
+# Add two new servers, remove two other servers
 reconfig(joining="server.5=localhost:123,server.6=localhost:234;learner", leaving="3,4")
 
-# Cambiar la prioridad del servidor existente a 8
+# Change existing server priority to 8
 reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 ```
 
@@ -1519,6 +1517,15 @@ El host, el puerto y el tipo del servidor deben coincidir con la configuración 
 
 Los servidores se añaden y se eliminan en el orden en que aparecen en `joining` y `leaving`.
 Todas las actualizaciones de `joining` se procesan antes que las actualizaciones de `leaving`.
+
+Se rechaza una solicitud si incluye el mismo servidor tanto en `joining` como en `leaving`, o si con ella se eliminarían:
+
+* todos los servidores actuales
+* todos los participantes actuales
+* el último participante actual con una prioridad distinta de cero
+
+Los servidores en `joining` no cuentan como actuales, ya que es posible que nunca lleguen a unirse.
+Para reemplazar al último participante con una prioridad distinta de cero, añada el nuevo servidor en una solicitud y elimine el antiguo en la siguiente.
 
 Hay algunas consideraciones que tener en cuenta en la implementación de la reconfiguración de Keeper:
 

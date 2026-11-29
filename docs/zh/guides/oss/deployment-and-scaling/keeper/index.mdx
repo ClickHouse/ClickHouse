@@ -1416,10 +1416,10 @@ server.id2 = ...
 ...
 ```
 
-* 每个 server 条目以换行符分隔。
+* 每个服务端条目以换行符分隔。
 * `server_type` 的值可以是 `participant` 或 `learner` ([learner](https://github.com/eBay/NuRaft/blob/master/docs/readonly_member.md) 不参与 leader 选举) 。
 * `server_priority` 是一个非负整数，用于指定[在 leader 选举中应优先选择哪些节点](https://github.com/eBay/NuRaft/blob/master/docs/leader_election_priority.md)。
-  优先级为 0 表示该 server 永远不会成为 leader。
+  优先级为 0 表示该服务端永远不会成为 leader。
 
 示例：
 
@@ -1430,48 +1430,57 @@ server.2=zoo2:9234;participant;1
 server.3=zoo3:9234;participant;1
 ```
 
-你可以使用 `reconfig` 命令来添加新服务器、移除现有服务器，以及调整现有服务器的优先级。以下是一些示例 (使用 `clickhouse-keeper-client`) ：
+你可以使用 `reconfig` 命令来添加新服务端、移除现有服务端，以及调整现有服务端的优先级。以下是一些示例 (使用 `clickhouse-keeper-client`) ：
 
 ```bash
-# 添加两个新服务器
+# Add two new servers
 reconfig add "server.5=localhost:123,server.6=localhost:234;learner"
-# 移除另外两个服务器
+# Remove two other servers
 reconfig remove "3,4"
-# 将现有服务器的优先级更改为 8
+# Change existing server priority to 8
 reconfig add "server.5=localhost:5123;participant;8"
 ```
 
 以下是 `kazoo` 的示例：
 
 ```python
-# 添加两台新服务器，移除另外两台服务器
+# Add two new servers, remove two other servers
 reconfig(joining="server.5=localhost:123,server.6=localhost:234;learner", leaving="3,4")
 
-# 将现有服务器的优先级更改为 8
+# Change existing server priority to 8
 reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 ```
 
-`joining` 中的服务器应采用上文所述的 server 格式。各服务器条目之间应以逗号分隔。
-添加新服务器时，可以省略 `server_priority` (默认值为 1) 和 `server_type` (默认值
+`joining` 中的服务端应采用上文所述的服务端格式。各服务端条目之间应以逗号分隔。
+添加新服务端时，可以省略 `server_priority` (默认值为 1) 和 `server_type` (默认值
 为 `participant`) 。
 
-如果要更改现有服务器的优先级，请将该服务器及目标优先级一起添加到 `joining` 中。
-服务器主机、端口和类型必须与现有服务器配置相同。
+如果要更改现有服务端的优先级，请将该服务端及目标优先级一起添加到 `joining` 中。
+服务端主机、端口和类型必须与现有服务端配置相同。
 
-服务器会按照它们在 `joining` 和 `leaving` 中出现的顺序添加和移除。
+服务端会按照它们在 `joining` 和 `leaving` 中出现的顺序添加和移除。
 `joining` 中的所有更新都会先于 `leaving` 中的更新处理。
+
+如果请求在 `joining` 和 `leaving` 中同时列出了同一台服务端，或者执行后会移除以下任一项，该请求将被拒绝：
+
+* 所有当前服务端
+* 所有当前 participant
+* 最后一个优先级非零的当前 participant
+
+`joining` 中的服务端不算作当前服务端，因为它们未必能成功加入。
+若要替换最后一个优先级非零的 participant，请先在一个请求中添加新服务端，再在下一个请求中移除旧服务端。
 
 Keeper 重新配置的实现有一些注意事项：
 
 * 仅支持增量重新配置。带有非空 `new_members` 的请求会被拒绝。
 
   ClickHouse Keeper 的实现依赖 NuRaft API 动态更改成员关系。NuRaft 只能一次
-  添加一台服务器或移除一台服务器，每次只能处理一个。这意味着对配置的每次更改
+  添加一台服务端或移除一台服务端，每次只能处理一个。这意味着对配置的每次更改
   (`joining` 中的每一项、`leaving` 中的每一项) 都必须单独决定。因此不提供批量
   重新配置，因为这会对最终用户造成误导。
 
-  同样也无法更改服务器类型 (participant/learner) ，因为 NuRaft 不支持这一点，而
-  唯一的办法是先移除再添加服务器，这同样会造成误导。
+  同样也无法更改服务端类型 (participant/learner) ，因为 NuRaft 不支持这一点，而
+  唯一的办法是先移除再添加服务端，这同样会造成误导。
 
 * 不能使用返回的 `znodestat` 值。
 
@@ -1481,7 +1490,7 @@ Keeper 重新配置的实现有一些注意事项：
   作出这一决定是为了避免数据重复，因为 NuRaft 已经存储了该配置。
 
 * 与 ZooKeeper 不同，无法通过提交 `sync` 命令来等待集群重新配置完成。
-  新配置最终会生效，但不保证具体时间。
+  新配置*最终*会生效，但不保证具体时间。
 
 * `reconfig` 命令可能会因各种原因失败。你可以检查集群的状态，查看更新
   是否已应用。

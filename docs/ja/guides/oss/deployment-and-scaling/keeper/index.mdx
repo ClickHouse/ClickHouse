@@ -1450,9 +1450,7 @@ Query id: b047d459-a1d2-4016-bcf9-3e97e30e49c2
 
 <SelfManaged />
 
-<div id="description">
-  ### 説明 {#description-1}
-</div>
+### 説明 {#description-1}
 
 `keeper_server.enable_reconfiguration` が有効な場合、ClickHouse Keeper はクラスターを動的に再構成するための ZooKeeper の [`reconfig`](https://zookeeper.apache.org/doc/r3.5.3-beta/zookeeperReconfig.html#sc_reconfig_modifying)
 コマンドを部分的にサポートします。
@@ -1490,21 +1488,21 @@ server.3=zoo3:9234;participant;1
 優先度の変更ができます。以下はその例です (`clickhouse-keeper-client` を使用) :
 
 ```bash
-# 新しいサーバーを2台追加する
+# Add two new servers
 reconfig add "server.5=localhost:123,server.6=localhost:234;learner"
-# 他の2台のサーバーを削除する
+# Remove two other servers
 reconfig remove "3,4"
-# 既存のサーバーの優先度を8に変更する
+# Change existing server priority to 8
 reconfig add "server.5=localhost:5123;participant;8"
 ```
 
 `kazoo` の例を以下に示します。
 
 ```python
-# 2つの新しいサーバーを追加し、他の2つのサーバーを削除する
+# Add two new servers, remove two other servers
 reconfig(joining="server.5=localhost:123,server.6=localhost:234;learner", leaving="3,4")
 
-# 既存のサーバーの優先度を8に変更する
+# Change existing server priority to 8
 reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 ```
 
@@ -1517,6 +1515,15 @@ reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 
 サーバーの追加と削除は、`joining` と `leaving` に記載された順序で行われます。
 `joining` の更新はすべて、`leaving` の更新より先に処理されます。
+
+同じサーバーが `joining` と `leaving` の両方に含まれている場合、または次のいずれかを削除することになる場合、リクエストは拒否されます。
+
+* 現在のすべてのサーバー
+* 現在のすべての participant
+* 優先度が 0 以外の、現在の最後の participant
+
+`joining` 内のサーバーは、実際には参加しない可能性があるため、現在のサーバーとしてはカウントされません。
+優先度が 0 以外の最後の participant を置き換えるには、まず 1 つのリクエストで新しいサーバーを追加し、次のリクエストで古いサーバーを削除してください。
 
 Keeper の再構成実装には、いくつかの注意点があります。
 
@@ -1538,7 +1545,7 @@ Keeper の再構成実装には、いくつかの注意点があります。
   このような設計になっているのは、NuRaft がすでにこの設定を保存しているため、データの重複を避けるためです。
 
 * ZooKeeper とは異なり、`sync` コマンドを送信してクラスターの再構成が完了するまで待機する方法はありません。
-  新しい設定はいずれ適用されますが、適用時期は保証されません。
+  新しい設定は*いずれ*適用されますが、適用時期は保証されません。
 
 * `reconfig` コマンドは、さまざまな理由で失敗する可能性があります。クラスターの状態を確認して、更新が
   適用されたかどうかを確認できます。
