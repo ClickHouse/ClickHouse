@@ -1,0 +1,12 @@
+<test>
+    <!-- 16 groups of 1.6 million distinct values: every thread holds a large set of each group. -->
+    <create_query>CREATE TABLE uniq_exact_merge_many_threads (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <fill_query>INSERT INTO uniq_exact_merge_many_threads SELECT number, number % 16 FROM numbers_mt(25600000)</fill_query>
+
+    <!-- About 100000 values per thread and group: the sets of a group have mixed levels. -->
+    <query>SELECT b, uniqExact(a) FROM uniq_exact_merge_many_threads GROUP BY b FORMAT Null SETTINGS max_threads = 16</query>
+    <query>SELECT b, uniqExact(a) FROM uniq_exact_merge_many_threads GROUP BY b FORMAT Null SETTINGS max_threads = 32</query>
+    <query>SELECT b, uniqExact(a) FROM uniq_exact_merge_many_threads GROUP BY b FORMAT Null SETTINGS max_threads = 64</query>
+
+    <drop_query>DROP TABLE IF EXISTS uniq_exact_merge_many_threads</drop_query>
+</test>
