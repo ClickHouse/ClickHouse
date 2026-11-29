@@ -22,6 +22,8 @@ SET optimize_aggregation_in_order = 0, enable_memory_bound_merging_of_aggregatio
 -- nor spilling change the conversion.
 SET enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold = 0;
 SET collect_hash_table_stats_during_aggregation = 0, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+-- The initiator does not select under a group limit in `throw` mode, which the test server profile sets.
+SET max_rows_to_group_by = 0;
 
 SELECT 'parallel replicas', groupArray((k, r)) FROM (
     SELECT k, sum(v) AS r FROM t_bucket_top_k_result_parallel_replicas GROUP BY k ORDER BY r DESC LIMIT 10)
@@ -31,7 +33,8 @@ SELECT 'one replica', groupArray((k, r)) FROM (
 SETTINGS enable_parallel_replicas = 0;
 
 SYSTEM FLUSH LOGS query_log;
-SELECT 'selected', ProfileEvents['AggregationBucketTopKConversions'] > 0
+-- A fallback to a local aggregation selects too, so the query must also have used the replicas.
+SELECT 'selected', ProfileEvents['AggregationBucketTopKConversions'] > 0, ProfileEvents['ParallelReplicasUsedCount'] > 0
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
     AND log_comment = '05911_aggregation_bucket_top_k_by_result_parallel_replicas_on';
