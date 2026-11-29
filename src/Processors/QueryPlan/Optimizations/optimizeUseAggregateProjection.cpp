@@ -306,8 +306,10 @@ struct AggregateProjectionInfo
     /// the keys under the names of the columns of the projection part, they are not outputs of before_aggregation
     ActionsDAG::NodeRawConstPtrs keys;
     AggregateDescriptions aggregates;
-    /// `isNull(c)` / `isNotNull(c)` over a physical column `c` of a non-nullable type, mapped to `c`.
-    NameToNameMap context_independent_null_checks;
+    /// For a function of the projection query (keyed by its column name, which is the name of the aggregate),
+    /// the physical column `c` of each argument which is `isNull(c)` or `isNotNull(c)` for a non-nullable `c`,
+    /// or an empty string for other arguments. The analyzer folds such an argument into a constant.
+    UnorderedMapWithMemoryTracking<String, Names> null_check_arguments;
 
     /// A context copy from interpreter which was used for analysis.
     /// Just in case it is used by some function.
@@ -345,21 +347,32 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
             auto ast = std::move(pending.back());
             pending.pop_back();
             const auto * function = ast->as<ASTFunction>();
-            if (!function || function->name == "lambda" || function->isWindowFunction())
+            if (!function || function->name == "lambda" || function->isWindowFunction() || !function->arguments)
                 continue;
-            if ((function->name == "isNull" || function->name == "isNotNull")
-                && function->arguments && function->arguments->children.size() == 1)
+
+            const auto & arguments = function->arguments->children;
+            Names columns(arguments.size());
+            bool has_null_check = false;
+            for (size_t i = 0; i < arguments.size(); ++i)
             {
-                const auto * identifier = function->arguments->children.front()->as<ASTIdentifier>();
-                if (identifier)
+                const auto * argument = arguments[i]->as<ASTFunction>();
+                if (!argument || (argument->name != "isNull" && argument->name != "isNotNull")
+                    || !argument->arguments || argument->arguments->children.size() != 1)
+                    continue;
+                const auto * identifier = argument->arguments->children.front()->as<ASTIdentifier>();
+                if (!identifier)
+                    continue;
+                const auto column = metadata_snapshot->getColumns().tryGetPhysical(identifier->name());
+                if (column && !canContainNull(*column->type))
                 {
-                    const auto column = metadata_snapshot->getColumns().tryGetPhysical(identifier->name());
-                    if (column && !canContainNull(*column->type))
-                        info.context_independent_null_checks.emplace(function->getColumnName(), identifier->name());
+                    columns[i] = identifier->name();
+                    has_null_check = true;
                 }
             }
-            if (function->arguments)
-                pending.insert(pending.end(), function->arguments->children.begin(), function->arguments->children.end());
+            if (has_null_check)
+                info.null_check_arguments.emplace(function->getColumnName(), std::move(columns));
+
+            pending.insert(pending.end(), arguments.begin(), arguments.end());
         }
     }
 
@@ -468,27 +481,30 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
                 auto mt = matches.find(query_node);
                 if (mt == matches.end() || mt->second.node == nullptr)
                 {
-                    /// Folding `isNull` on a non-nullable column can produce differently named constants.
-                    /// Only match null checks directly over physical columns with non-nullable schema types.
-                    /// Their results are independent of materialization settings. Require `UInt8` to preserve types.
+                    /// The analyzer folds `isNull` on a non-nullable column into a constant, which `matchTrees` does not match.
+                    /// Only match arguments which are null checks directly over physical columns with non-nullable schema types
+                    /// in the projection declaration: their results are independent of settings. Other folded constants can
+                    /// depend on the schema or settings the stored states were computed with. Require `UInt8` to preserve types.
                     /// See https://github.com/ClickHouse/ClickHouse/issues/68949
                     /// The current schema does not prove the nullability of the column the stored states were computed from,
                     /// so the column is recorded and each projection part is used only if its parent part stores it as non-nullable.
-                    const auto null_check_it = info.context_independent_null_checks.find(proj_name);
-                    if (allow_constant_null_check_match
+                    const String * null_check_column = nullptr;
+                    if (auto null_check_it = info.null_check_arguments.find(candidate.column_name);
+                        null_check_it != info.null_check_arguments.end() && next_arg < null_check_it->second.size()
+                        && !null_check_it->second[next_arg].empty())
+                        null_check_column = &null_check_it->second[next_arg];
+
+                    if (allow_constant_null_check_match && null_check_column
                         && query_node->type == ActionsDAG::ActionType::COLUMN && query_node->column
                         && isColumnConst(*query_node->column) && query_node->isDeterministic()
                         && proj_node->type == ActionsDAG::ActionType::COLUMN && proj_node->column
                         && isColumnConst(*proj_node->column) && proj_node->isDeterministic()
-                        && proj_node->function_base
-                        && (proj_node->function_base->getName() == "isNull" || proj_node->function_base->getName() == "isNotNull")
-                        && null_check_it != info.context_independent_null_checks.end()
                         && WhichDataType(proj_node->result_type).isUInt8()
                         && proj_node->result_type->equals(*query_node->result_type)
                         && assert_cast<const ColumnConst &>(*proj_node->column).getField()
                             == assert_cast<const ColumnConst &>(*query_node->column).getField())
                     {
-                        candidate_non_nullable_part_columns.insert(null_check_it->second);
+                        candidate_non_nullable_part_columns.insert(*null_check_column);
                         argument_types.push_back(query_node->result_type);
                         ++next_arg;
                         continue;
