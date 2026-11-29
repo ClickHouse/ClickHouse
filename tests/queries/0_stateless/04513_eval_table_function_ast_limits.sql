@@ -56,6 +56,14 @@ SELECT * FROM eval('SELECT 5 / 2 AS q, toTypeName(q) SETTINGS sql_compatible_div
 SELECT `divide(5, 2)` FROM eval('SELECT 5 / 2') SETTINGS sql_compatible_division_for_integers = 1;
 -- It also applies to an expression that only the generated query's own `filter` introduces.
 SELECT * FROM eval('SELECT number FROM numbers(6) SETTINGS filter = ''number / 2 = 1''') ORDER BY number SETTINGS sql_compatible_division_for_integers = 1;
+-- Division is resolved before the global `WITH` expansion, so every branch gets the division of the `WITH` scope.
+SELECT sum(q) FROM eval('WITH 5 / 2 AS q SELECT q SETTINGS sql_compatible_division_for_integers = 1 UNION ALL SELECT q');
+SELECT count() FROM eval('WITH 5 / 2 AS q SELECT q SETTINGS sql_compatible_division_for_integers = 1 INTERSECT ALL SELECT q');
+SELECT count() FROM eval('WITH 5 / 2 AS q SELECT q SETTINGS sql_compatible_division_for_integers = 1 EXCEPT ALL SELECT q');
+
+-- The construction settings are materialized before the set operations are normalized, same as in a direct query.
+SELECT count() FROM eval('SELECT number AS n FROM numbers(5) EXCEPT SELECT 1 AS n SETTINGS filter = ''n > 2''');
+SELECT count() FROM eval('SELECT number FROM numbers(5) SETTINGS filter = ''number IN (SELECT 1 UNION ALL SELECT 2)''');
 
 -- Query parameters inside the generated query are substituted, same as when it is executed directly:
 -- both a parameter bound by the generated query's own SETTINGS and a parameter of the session.
@@ -64,3 +72,5 @@ SET param_y = '4';
 SELECT * FROM eval('SELECT {y:UInt64} AS n');
 SELECT * FROM eval('SELECT number FROM numbers(10) SETTINGS filter = ''number = {y:UInt64}''');
 SELECT * FROM eval('SELECT {unknown_parameter:UInt64} AS n'); -- { serverError UNKNOWN_QUERY_PARAMETER }
+-- Identical `eval` calls with different scoped bindings do not share the cached storage.
+SELECT arraySort(groupArray(n)) FROM (SELECT n FROM (SELECT n FROM eval('SELECT {z:UInt64} AS n') SETTINGS param_z = '1') UNION ALL SELECT n FROM (SELECT n FROM eval('SELECT {z:UInt64} AS n') SETTINGS param_z = '2'));

@@ -122,6 +122,9 @@ public:
     /// (e.g. `generateRandom`). Counterpart of `IFunction::isDeterministicInScopeOfQuery`.
     virtual bool isDeterministicInScopeOfQuery() const { return true; }
 
+    /// Whether the returned storage depends on the query parameters of the context it is executed in (e.g. `eval`).
+    virtual bool dependsOnQueryParameters() const { return false; }
+
     /// Whether this is a `*Cluster` table function (e.g. `s3Cluster`, `urlCluster`). Overridden by `ITableFunctionCluster`.
     [[nodiscard]] virtual bool isClusterFunction() const { return false; }
 

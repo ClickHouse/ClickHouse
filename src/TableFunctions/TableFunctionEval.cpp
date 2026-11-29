@@ -77,6 +77,8 @@ public:
     /// parameters, settings, or time. There is no stable persisted representation, so forbid it.
     bool canBeUsedToCreateTable() const override { return false; }
 
+    bool dependsOnQueryParameters() const override { return true; }
+
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -184,24 +186,6 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
     InterpreterSetQuery::applySettingsFromQuery(query, limits_context);
     const auto & inner_settings = limits_context->getSettingsRef();
 
-    /// Expand global `WITH` aliases ahead of the prechecks below, same as `executeQueryImpl` does, so
-    /// they see the post-expansion AST that the analyzer will receive.
-    if (inner_settings[Setting::enable_global_with_statement])
-        ApplyWithGlobalVisitor::visit(query, inner_settings[Setting::max_expanded_ast_elements]);
-
-    /// The generated query does not go through `executeQuery`, so resolve the INTERSECT/EXCEPT
-    /// operator precedence and the implicit UNION mode here, same as `executeQueryImpl` does
-    /// for a usual query, from the generated query's own modes rather than the outer defaults.
-    {
-        SelectIntersectExceptQueryVisitor::Data data{
-            inner_settings[Setting::intersect_default_mode], inner_settings[Setting::except_default_mode]};
-        SelectIntersectExceptQueryVisitor{data}.visit(query);
-    }
-    {
-        NormalizeSelectWithUnionQueryVisitor::Data data{inner_settings[Setting::union_default_mode]};
-        NormalizeSelectWithUnionQueryVisitor{data}.visit(query);
-    }
-
     /// The generated query does not go through `executeQuery`, so materialize the query-construction
     /// settings (`limit` / `offset` / `page` / `select` / `filter` / `order` / `sort`) it carries in
     /// its own `SETTINGS` clause here, same as `executeQueryImpl` does for a usual query. Without this
@@ -236,8 +220,27 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
     /// `executeQueryImpl` does for a usual query: the analyzer does not read this setting, a parsed
     /// `divide` has to become `divideExact` before the analysis. It runs after the wrapping above, to
     /// cover the construction settings snippets, and after the identifier format check, because it
-    /// pins the automatic column names with aliases that are not subject to that check.
+    /// pins the automatic column names with aliases that are not subject to that check. It runs before
+    /// the global `WITH` expansion, so every branch gets the division resolved in the scope of `WITH`.
     normalizeDivision(*query, limits_context);
+
+    /// Expand global `WITH` aliases ahead of the prechecks below, same as `executeQueryImpl` does, so
+    /// they see the post-expansion AST that the analyzer will receive.
+    if (inner_settings[Setting::enable_global_with_statement])
+        ApplyWithGlobalVisitor::visit(query, inner_settings[Setting::max_expanded_ast_elements]);
+
+    /// The generated query does not go through `executeQuery`, so resolve the INTERSECT/EXCEPT
+    /// operator precedence and the implicit UNION mode here, same as `executeQueryImpl` does
+    /// for a usual query, from the generated query's own modes rather than the outer defaults.
+    {
+        SelectIntersectExceptQueryVisitor::Data data{
+            inner_settings[Setting::intersect_default_mode], inner_settings[Setting::except_default_mode]};
+        SelectIntersectExceptQueryVisitor{data}.visit(query);
+    }
+    {
+        NormalizeSelectWithUnionQueryVisitor::Data data{inner_settings[Setting::union_default_mode]};
+        NormalizeSelectWithUnionQueryVisitor{data}.visit(query);
+    }
 
     if (inner_settings[Setting::max_ast_depth])
         query->checkDepth(inner_settings[Setting::max_ast_depth]);
