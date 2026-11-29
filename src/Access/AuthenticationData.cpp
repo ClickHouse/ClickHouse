@@ -96,6 +96,10 @@ AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_vi
             ErrorCodes::BAD_ARGUMENTS,
             "bcrypt does not support passwords with a length of more than 72 bytes");
 
+    /// bcrypt_hashpw takes a C string, so it would hash only the bytes before a zero byte.
+    if (text.contains('\0'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "bcrypt does not support passwords containing a zero byte");
+
     char salt[BCRYPT_HASHSIZE];
     Digest hash;
     hash.resize(64);
