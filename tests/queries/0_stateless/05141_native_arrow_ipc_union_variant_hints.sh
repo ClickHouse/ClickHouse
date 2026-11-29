@@ -172,6 +172,20 @@ do
             SELECT ${column%% *} FROM file('${DATA}/rt_null_valid.${format}', ${format}, '${column}')
             SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
     done
+    ${CLICKHOUSE_CLIENT} --query "
+        INSERT INTO FUNCTION file('${DATA}/rt_null_struct_table.${format}', ${format},
+                't Variant(Tuple(x Nullable(Tuple(a Int32))), String), a Variant(Array(Nullable(Tuple(a Int32))), String), m Variant(Map(String, Nullable(Tuple(a Int32))), String)')
+            SETTINGS engine_file_truncate_on_insert = 1, enable_nullable_tuple_type = 1
+            SELECT CAST(tuple(x), 'Tuple(x Nullable(Tuple(a Int32)))'), [x], map('k', x)
+            FROM (SELECT if(number = 0, NULL, CAST(tuple(7), 'Tuple(a Int32)')) AS x FROM numbers(2))"
+    echo "${format}, a nullable struct in the branch requested as Nullable(Tuple) by a table created with enable_nullable_tuple_type = 1"
+    ${CLICKHOUSE_CLIENT} --enable_nullable_tuple_type=1 --query "
+        CREATE TABLE null_struct_${format} (t Variant(Tuple(x Nullable(Tuple(a Int32))), String), a Variant(Array(Nullable(Tuple(a Int32))), String), m Variant(Map(String, Nullable(Tuple(a Int32))), String)) ENGINE = Memory"
+    for column in t a m
+    do
+        ${CLICKHOUSE_CLIENT} --enable_nullable_tuple_type=0 --query "
+            INSERT INTO null_struct_${format} (${column}) SELECT ${column} FROM file('${DATA}/rt_null_struct_table.${format}', ${format})" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
+    done
 done
 
 # usage: round_trip <format> <type> <value>...; writes the values with the native writer and reads them back

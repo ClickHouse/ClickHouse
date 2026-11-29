@@ -440,6 +440,9 @@ bool variantElementCompositeMatchesType(
         /// An Arrow `null` child holds only NULLs, which the cast converts as in a plain column.
         if (isNothing(from_leaf))
             return true;
+        /// A struct below the element has no null map left to fill a requested `Nullable` struct.
+        if (child_nulls != DroppedStructNulls::Impossible && isTuple(from_leaf) && to_child->isNullable())
+            return false;
         if (child_nulls == DroppedStructNulls::Above && !decodedDefaultConverts(from_child, to_child))
             return false;
         return variantElementMatchesType(from_leaf, to_child, case_insensitive, child_nulls);
