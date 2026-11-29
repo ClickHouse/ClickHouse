@@ -1,10 +1,12 @@
-#include <Disks/DiskObjectStorage/DiskObjectStorage.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/Cache/MetadataStorageFromCacheObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
 #include <Disks/DiskLocal.h>
+#include <Disks/DiskRoot.h>
 #include <Disks/DiskSelector.h>
+#include <Disks/getUnderlyingDisk.h>
 
 #include <IO/WriteHelpers.h>
+#include <Common/StringUtils.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 #include <Common/logger_useful.h>
@@ -25,24 +27,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-MetadataStoragePtr unwrapEncryptedAndCacheLayers(DiskPtr disk)
-{
-    if (disk->getDataSourceDescription().is_encrypted)
-        return unwrapEncryptedAndCacheLayers(disk->getDelegateDiskIfExists());
-
-    DiskObjectStoragePtr object_storage_disk = std::dynamic_pointer_cast<DiskObjectStorage>(disk);
-    if (!object_storage_disk)
-        return nullptr;
-
-    MetadataStoragePtr metadata_storage = object_storage_disk->getMetadataStorage();
-
-    while (auto * cache_metadata = dynamic_cast<MetadataStorageFromCacheObjectStorage *>(metadata_storage.get()))
-        metadata_storage = cache_metadata->getUnderlying();
-
-    chassert(metadata_storage);
-    return metadata_storage;
-}
-
 void DiskSelector::assertInitialized() const
 {
     if (!is_initialized)
@@ -57,20 +41,6 @@ bool isWritablePlainDisk(const DiskPtr & disk)
     return disk->isPlain() && !disk->isReadOnly() && !disk->isWriteOnce();
 }
 
-/// Same endpoint, same bucket, and nested common key prefixes.
-bool areObjectStoragePrefixesOverlapping(const ObjectStoragePtr & object_storage, const ObjectStoragePtr & other_object_storage)
-{
-    if (object_storage->getDescription() != other_object_storage->getDescription())
-        return false;
-
-    if (object_storage->getObjectsNamespace() != other_object_storage->getObjectsNamespace())
-        return false;
-
-    const auto prefix = object_storage->getCommonKeyPrefix();
-    const auto other_prefix = other_object_storage->getCommonKeyPrefix();
-    return prefix.starts_with(other_prefix) || other_prefix.starts_with(prefix);
-}
-
 }
 
 bool DiskSelector::arePlainRewritableDisksOverlapping(const DiskPtr & disk, const DiskPtr & other_disk)
@@ -78,15 +48,9 @@ bool DiskSelector::arePlainRewritableDisksOverlapping(const DiskPtr & disk, cons
     if (!isWritablePlainDisk(disk) || !isWritablePlainDisk(other_disk))
         return false;
 
-    LOG_TEST(getLogger("recordDisk"), "Validating plain disk: {}-{}-{}-{}-{} vs {}-{}-{}-{}-{}",
-        disk->getName(), disk->isReadOnly(), disk->isWriteOnce(), disk->getObjectStorage()->getDescription(), disk->getObjectStorage()->getObjectsNamespace(),
-        other_disk->getName(), other_disk->isReadOnly(), other_disk->isWriteOnce(), other_disk->getObjectStorage()->getDescription(), other_disk->getObjectStorage()->getObjectsNamespace());
-
-    if (!areObjectStoragePrefixesOverlapping(disk->getObjectStorage(), other_disk->getObjectStorage()))
-        return false;
-
-    /// The same metadata storage under the `cache` and `encrypted` layers is the same disk.
-    return unwrapEncryptedAndCacheLayers(other_disk).get() != unwrapEncryptedAndCacheLayers(disk).get();
+    /// The same rule as in `recordDisk`: layers over one disk are the same disk.
+    const auto root = getDiskRoot(disk);
+    return root && getDiskRoot(other_disk) == root && getUnderlyingDisk(other_disk) != getUnderlyingDisk(disk);
 }
 
 std::vector<String> DiskSelector::findPlainRewritableDisksOverlappingNewDisk(
@@ -147,10 +111,13 @@ std::vector<String> DiskSelector::findPlainRewritableDisksOverlappingNewDisk(
         if (object_storage->isReadOnly())
             continue;
 
+        /// The new disk has no layers yet, so its root is the root of its object storage.
+        const std::optional<DiskRoot> root = getPlainObjectStorageRoot(object_storage);
+
         for (const auto & [other_disk_name, other_disk] : disks)
         {
             if (isWritablePlainDisk(other_disk)
-                && areObjectStoragePrefixesOverlapping(object_storage, other_disk->getObjectStorage())
+                && getDiskRoot(other_disk) == root
                 && std::ranges::find(result, other_disk_name) == result.end())
                 result.push_back(other_disk_name);
         }
@@ -161,12 +128,20 @@ std::vector<String> DiskSelector::findPlainRewritableDisksOverlappingNewDisk(
 
 void DiskSelector::recordDisk(const std::string & disk_name, DiskPtr disk)
 {
-    for (const auto & [saved_disk_name, saved_disk] : disks)
+    const auto root = getDiskRoot(disk);
+    if (root && !disk->isReadOnly() && !disk->isWriteOnce())
     {
-        if (arePlainRewritableDisksOverlapping(disk, saved_disk))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "It is not possible to register multiple plain-rewritable disks with the same object storage prefix. Disks '{}' and '{}'",
-                disk_name, saved_disk_name);
+        const auto underlying_disk = getUnderlyingDisk(disk);
+        for (const auto & [saved_disk_name, saved_disk] : disks)
+        {
+            if (saved_disk->isReadOnly() || saved_disk->isWriteOnce())
+                continue;
+
+            if (getDiskRoot(saved_disk) == root && getUnderlyingDisk(saved_disk) != underlying_disk)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Disks {} and {} store data in the same place ({})",
+                    backQuote(saved_disk_name), backQuote(disk_name), root->path);
+        }
     }
 
     const auto [_, inserted] = disks.emplace(disk_name, std::move(disk));

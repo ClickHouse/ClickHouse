@@ -18,9 +18,6 @@ class DiskSelector;
 enum class RemoteHostFilterCheck : uint8_t;
 using DiskSelectorPtr = std::shared_ptr<const DiskSelector>;
 
-/// The metadata storage below the `encrypted` and `cache` layers of `disk`, or nullptr if `disk` is not over an object storage disk.
-MetadataStoragePtr unwrapEncryptedAndCacheLayers(DiskPtr disk);
-
 /// Parse .xml configuration and store information about disks
 /// Mostly used for introspection.
 class DiskSelector
@@ -61,8 +58,9 @@ public:
     inline static const String DEFAULT_DISK_NAME = "default";
     inline static const String LOCAL_DISK_NAME = "local";
 
-    /// Whether `disk` and `other_disk` are different writable `plain_rewritable` disks over the same object storage
-    /// prefix (or nested prefixes). Two such disks would overwrite the metadata of each other.
+    /// Whether `disk` and `other_disk` are different writable `plain_rewritable` disks with the same root (see
+    /// `getDiskRoot`), as checked for the disks of the selector in `recordDisk`. Two such disks would overwrite the
+    /// metadata of each other.
     static bool arePlainRewritableDisksOverlapping(const DiskPtr & disk, const DiskPtr & other_disk);
 
     /// The names of the disks in `disks` that a disk not created yet, described by the configuration at `config_prefix`,
