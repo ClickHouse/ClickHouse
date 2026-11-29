@@ -59,6 +59,17 @@ const char * findMatchingParenthesis(const char * begin, const char * end);
   */
 const char * findStatementEnd(const char * begin, const char * end);
 
+/** The absolute value of a signed number, which Mongo takes of a negative `limit`. The magnitude
+  * of the smallest `Int64` is one larger than the largest `Int64`, so `value + 1`, which always
+  * fits, is negated, and the one is added back in the unsigned domain. Negating the unsigned
+  * value itself gives the same result, but it wraps around, and the build with UBSan
+  * (`-fsanitize=unsigned-integer-overflow`) reports that.
+  */
+inline UInt64 magnitudeOf(Int64 value)
+{
+    return value < 0 ? static_cast<UInt64>(-(value + 1)) + 1 : static_cast<UInt64>(value);
+}
+
 /** The scale of the `Decimal128` column that holds a Mongo `$numberDecimal` value exactly, or
   * nothing when no such scale exists. Mongo's `Decimal128` is a 34 digit decimal floating point
   * number with an exponent of its own, so a single fixed scale cannot hold all of them: the scale

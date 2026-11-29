@@ -81,10 +81,9 @@ QueryMetadata::QueryMetadata(
     , order_by(order_by_)
 {
     /// A negative Mongo `limit` requests one batch with the absolute number of documents. This
-    /// dialect has no cursor-batch state, so retain the observable row bound. Negate in the
-    /// unsigned domain because the magnitude of `Int64::min` is one larger than `Int64::max`.
+    /// dialect has no cursor-batch state, so retain the observable row bound.
     if (limit_)
-        limit = *limit_ < 0 ? -static_cast<UInt64>(*limit_) : static_cast<UInt64>(*limit_);
+        limit = magnitudeOf(*limit_);
 
     if (offset_)
     {

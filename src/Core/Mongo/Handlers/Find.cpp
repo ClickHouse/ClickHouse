@@ -3,6 +3,7 @@
 #include <Core/Mongo/Handlers/Find.h>
 #include <Core/Mongo/Handlers/HandlerRegistry.h>
 #include <Parsers/Mongo/ParserMongoFilter.h>
+#include <Parsers/Mongo/Utils.h>
 #include <Parsers/Mongo/parseMongoQuery.h>
 
 #include <IO/WriteBufferFromString.h>
@@ -89,11 +90,10 @@ std::vector<Document> FindHandler::handle(const std::vector<OpMessageSection> & 
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'skip' of a 'find' command must not be negative");
 
     /// Mongo reads `limit: 0` as no limit at all and a negative limit as its absolute
-    /// value, the same way `count` does. The magnitude is taken in the unsigned domain,
-    /// where negating the smallest `Int64` is well-defined. Zero means no limit.
+    /// value, the same way `count` does. Zero means no limit.
     UInt64 limit_magnitude = 0;
     if (limit)
-        limit_magnitude = *limit < 0 ? -static_cast<UInt64>(*limit) : static_cast<UInt64>(*limit);
+        limit_magnitude = Mongo::magnitudeOf(*limit);
 
     /// The reply always holds the whole result in its first batch and closes the cursor (see
     /// `executeSelectIntoCursor`). Without `singleBatch`, `batchSize` only says how the result is
