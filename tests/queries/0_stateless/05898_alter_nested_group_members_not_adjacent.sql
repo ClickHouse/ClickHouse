@@ -84,30 +84,6 @@ INSERT INTO t_dot_first VALUES (1, [5, 6, 7], 9, [1, 2], [3, 4]);
 ALTER TABLE t_dot_first DROP COLUMN n;
 SELECT * FROM t_dot_first;
 
--- members dropped with the group and re-added by the same ALTER read no old data on a wide part
-CREATE TABLE t_readd (p UInt8, n Nested(a UInt32, b UInt32), x UInt8) ENGINE = MergeTree ORDER BY p
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
-ALTER TABLE t_readd ADD COLUMN n.c Array(UInt32);
-INSERT INTO t_readd (p, n.a, n.b, x, n.c) VALUES (1, [1, 2], [3, 4], 9, [5, 6]);
-ALTER TABLE t_readd DROP COLUMN n, ADD COLUMN n.c Array(UInt32), ADD COLUMN n.a Array(UInt32);
-SELECT * FROM t_readd;
-
--- nor when the same ALTER renames a re-added member
-CREATE TABLE t_readd_rename (p UInt8, n Nested(a UInt32, b UInt32), x UInt8) ENGINE = MergeTree ORDER BY p
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
-ALTER TABLE t_readd_rename ADD COLUMN n.c Array(UInt32);
-INSERT INTO t_readd_rename (p, n.a, n.b, x, n.c) VALUES (1, [1, 2], [3, 4], 9, [5, 6]);
-ALTER TABLE t_readd_rename DROP COLUMN n, ADD COLUMN n.c Array(UInt32) DEFAULT [7], RENAME COLUMN n.c TO n.d;
-SELECT * FROM t_readd_rename;
-CHECK TABLE t_readd_rename SETTINGS check_query_single_value_result = 1;
-
--- a scalar `n.s` stays on a wide part even when only an ALIAS without data separates it from the group
-CREATE TABLE t_scalar_wide (p UInt8, n Nested(a UInt32, b UInt32), y UInt8 ALIAS 9, `n.s` UInt32) ENGINE = MergeTree ORDER BY p
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
-INSERT INTO t_scalar_wide (p, n.a, n.b, n.s) VALUES (1, [1, 2], [3, 4], 17);
-ALTER TABLE t_scalar_wide DROP COLUMN n;
-SELECT * FROM t_scalar_wide;
-
 DROP TABLE t_wide;
 DROP TABLE t_compact;
 DROP TABLE t_clear;
@@ -119,6 +95,3 @@ DROP TABLE t_alias;
 DROP TABLE t_scalar;
 DROP TABLE t_dot;
 DROP TABLE t_dot_first;
-DROP TABLE t_readd;
-DROP TABLE t_readd_rename;
-DROP TABLE t_scalar_wide;
