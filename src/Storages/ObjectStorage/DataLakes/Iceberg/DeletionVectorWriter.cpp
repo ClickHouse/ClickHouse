@@ -72,6 +72,9 @@ Int64 writeNewObject(
     }
 }
 
+/// NOLINTBEGIN(clang-analyzer-core.uninitialized.UndefReturn)
+/// A false positive on the `*std::any_cast` of `avro::GenericDatum::value`.
+
 std::optional<Int64> getOptionalLong(const avro::GenericRecord & record, const String & name, const String & manifest_path)
 {
     if (!record.hasField(name))
@@ -275,6 +278,8 @@ RewrittenDeleteManifest rewriteDeleteManifest(
 
     return result;
 }
+
+/// NOLINTEND(clang-analyzer-core.uninitialized.UndefReturn)
 
 }
 
