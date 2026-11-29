@@ -1,20 +1,20 @@
 -- Tags: no-parallel
--- Tag no-parallel: creates a user with a server-global name, so it cannot run in parallel with itself.
+-- Tag no-parallel: creates users with server-global names, so it cannot run in parallel with itself.
 
-DROP USER IF EXISTS test_user_04951;
+-- `access_control_improvements.functions_requiring_grant` is empty in this configuration. Then the `FUNCTION`
+-- privilege cannot be granted or revoked: servers which do not support it cannot read users and roles which
+-- have it.
+
+DROP USER IF EXISTS test_user_04951, test_user_04951_token;
 
 CREATE USER test_user_04951;
 
-GRANT FUNCTION ON hex TO test_user_04951;
-GRANT EXECUTE FUNCTION ON decrypt TO test_user_04951; -- An alias of `FUNCTION`.
+GRANT FUNCTION ON hex TO test_user_04951; -- { serverError SUPPORT_IS_DISABLED }
+GRANT EXECUTE FUNCTION ON * TO test_user_04951; -- { serverError SUPPORT_IS_DISABLED }
+REVOKE FUNCTION ON hex FROM test_user_04951; -- { serverError SUPPORT_IS_DISABLED }
+CREATE USER test_user_04951_token IDENTIFIED WITH sha256_password BY 'p' GRANTS (FUNCTION ON hex); -- { serverError SUPPORT_IS_DISABLED }
 
 SHOW GRANTS FOR test_user_04951;
-SELECT access_type, access_object FROM system.grants WHERE user_name = 'test_user_04951' ORDER BY access_type, access_object;
-
-GRANT FUNCTION ON * TO test_user_04951;
-SHOW GRANTS FOR test_user_04951;
-
-REVOKE FUNCTION ON decrypt FROM test_user_04951;
-SHOW GRANTS FOR test_user_04951;
+SELECT count() FROM system.users WHERE name = 'test_user_04951_token';
 
 DROP USER test_user_04951;

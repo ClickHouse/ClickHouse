@@ -313,6 +313,13 @@ def test_grant_by_other_spelling_or_alias():
         ["GRANT FUNCTION ON isValidASCII TO A"]
     )
 
+    # `EXECUTE FUNCTION` is an alias of the privilege.
+    instance.query("REVOKE FUNCTION ON isValidASCII FROM A")
+    instance.query("GRANT EXECUTE FUNCTION ON hex TO A")
+    assert instance.query(
+        "SELECT access_type, access_object FROM system.grants WHERE user_name = 'A'"
+    ) == TSV([["FUNCTION", "hex"]])
+
 
 def test_wildcard_grant_is_not_resolved():
     """A wildcard is a prefix of registered names: resolving `LCASE*` to `lower*` would grant

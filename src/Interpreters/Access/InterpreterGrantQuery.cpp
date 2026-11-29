@@ -456,6 +456,8 @@ BlockIO InterpreterGrantQuery::execute()
         }
     }
 
+    AccessControl::checkFunctionGrantsAreEnabled(query.access_rights_elements);
+
     /// `GRANT FUNCTION ON HEX` must match the check for `hex`, and an alias must match its function.
     /// Done before replication, so every host of `ON CLUSTER` stores the same name.
     AccessControl::canonicalizeFunctionNames(query.access_rights_elements);

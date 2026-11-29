@@ -68,6 +68,7 @@ namespace ErrorCodes
     extern const int WRONG_PASSWORD;
     extern const int CANNOT_COMPILE_REGEXP;
     extern const int BAD_ARGUMENTS;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace FailPoints
@@ -1310,6 +1311,24 @@ void AccessControl::canonicalizeFunctionNames(AccessRightsElements & elements)
         {
             element.parameter = FunctionFactory::instance().resolveNameOrAlias(element.parameter);
         }
+    }
+}
+
+void AccessControl::checkFunctionGrantsAreEnabled(const AccessRightsElements & elements)
+{
+    if (hasFunctionsRequiringGrant())
+        return;
+
+    for (const auto & element : elements)
+    {
+        /// `ALL` includes `FUNCTION`, but it is stored as `ALL`, which every server can read.
+        if ((element.access_flags & AccessFlags::allFunctionFlags()) && element.access_flags != AccessFlags::allFlags())
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "The FUNCTION privilege can be granted or revoked only when "
+                "access_control_improvements.functions_requiring_grant lists at least one function. "
+                "Servers which do not support this privilege cannot read users and roles which have it, "
+                "so list the functions once every server of the cluster is upgraded");
     }
 }
 

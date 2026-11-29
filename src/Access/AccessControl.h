@@ -229,6 +229,12 @@ public:
     /// `hex` or `isValidASCII`. Unknown names, e.g. of a user defined function created later, are kept,
     /// and so are wildcards (`FUNCTION ON he*`), which match registered names as written.
     static void canonicalizeFunctionNames(AccessRightsElements & elements);
+    /// Throws if `elements` grant or revoke `FUNCTION` while `functions_requiring_grant` is empty. A server
+    /// which does not know this privilege cannot read `ATTACH GRANT FUNCTION ...` and may skip the whole user
+    /// or role, so the privilege is usable only after the administrator has enabled the feature, which is to
+    /// be done once every server of the cluster supports it. Only for the statements which change access
+    /// rights: what is already stored is loaded whatever the setting.
+    static void checkFunctionGrantsAreEnabled(const AccessRightsElements & elements);
     /// Read once at server start; `SYSTEM RELOAD CONFIG` does not re-read it, as for every other
     /// setting of the `access_control_improvements` section.
     void setFunctionsRequiringGrant(const Strings & function_names);

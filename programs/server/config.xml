@@ -922,7 +922,9 @@
              Aggregate, window and table functions are not covered. The name of an aggregate function is
              an error here, and so is `arrayJoin`, because the ARRAY JOIN clause does the same without calling it.
              The list is read at server start only. Empty by default for backward compatibility.
-             GRANT ALL includes FUNCTION ON *. Example:
+             While it is empty, GRANT and REVOKE of FUNCTION are rejected, because servers without this
+             privilege cannot read users and roles which have it: in a cluster, list the functions after
+             every server is upgraded. GRANT ALL includes FUNCTION ON *. Example:
              <functions_requiring_grant>
                  <function>decrypt</function>
                  <function>tryDecrypt</function>

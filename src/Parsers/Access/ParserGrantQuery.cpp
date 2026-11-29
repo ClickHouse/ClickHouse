@@ -1057,6 +1057,10 @@ A wildcard, `GRANT FUNCTION ON he*`, is a prefix of the registered names and is 
 The setting is read when the server starts. Like the other `access_control_improvements` settings,
 it is not re-read by `SYSTEM RELOAD CONFIG`, so changing the list requires a restart.
 
+While the list is empty, `GRANT` and `REVOKE` of `FUNCTION`, and the `GRANTS` clause with it, are rejected:
+servers which do not support this privilege cannot read users and roles which have it. So in a cluster, list
+the functions after every server is upgraded. `GRANT ALL` is not affected.
+
 Aliases: `EXECUTE FUNCTION`, `USE FUNCTION`.
 
 **Examples**
