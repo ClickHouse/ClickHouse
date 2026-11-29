@@ -739,7 +739,6 @@ struct ContextSharedPart : boost::noncopyable
     mutable std::shared_ptr<IWorkloadEntityStorage> workload_entity_storage;
 
     mutable std::unique_ptr<WasmModuleManager> wasm_module_manager;
-    mutable std::once_flag llm_registry_once;
     mutable std::shared_ptr<LLMDeploymentRegistry> llm_deployment_registry;
 
 #if USE_NLP
@@ -8355,12 +8354,13 @@ std::shared_ptr<LLMDeploymentRegistry> Context::getLLMDeploymentRegistry() const
     const auto & server_settings = getServerSettings();
     if (!server_settings[ServerSetting::allow_experimental_llm_query])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Enable `allow_experimental_llm_query` to use `llmQuery`");
-    std::call_once(shared->llm_registry_once, [&]
+    std::lock_guard lock(shared->mutex);
+    if (!shared->llm_deployment_registry)
     {
         MemoryTrackerSwitcher switcher(&total_memory_tracker);
         String keeper_path = server_settings[ServerSetting::llm_query_keeper_path];
         shared->llm_deployment_registry = std::make_shared<LLMDeploymentRegistry>(std::move(keeper_path));
-    });
+    }
     return shared->llm_deployment_registry;
 }
 

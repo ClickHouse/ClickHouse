@@ -2174,6 +2174,7 @@ that no disk of this type reads is reported as `UNKNOWN_ELEMENT_IN_CONFIG` inste
     DECLARE(String, llm_query_keeper_path, "", R"(
 Keeper node containing the deployment snapshot used by `llmQuery`.
 Servers sharing this path share deployment configuration; runtime request limits remain per server.
+Changing this path requires a server restart.
 )", EXPERIMENTAL, "llm_query.keeper_path") \
     DECLARE(String, named_collections_storage_type, "local", R"(
 The storage type for named collections. Possible values are `local`, `local_encrypted`, `keeper`,

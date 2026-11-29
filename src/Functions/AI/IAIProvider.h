@@ -8,6 +8,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/Net/HTTPResponse.h>
+#include <functional>
 #include <memory>
 #include <string_view>
 
@@ -110,6 +111,10 @@ struct AIResponse
 
     /// The provider's raw native reason string, kept verbatim for diagnostics in error messages.
     String raw_finish_reason;
+
+    UInt16 http_status = 0;
+    /// Complete reported input/output usage; explicit zero is distinct from missing usage.
+    bool usage_known = false;
 };
 
 /** Parameters for a single AI embedding request.
@@ -152,11 +157,15 @@ struct AIEmbeddingResponse
 class IAIProvider
 {
 public:
+    using RequestCallback = std::function<void(const String &)>;
     virtual ~IAIProvider() = default;
 
     /// Send a chat completion request. Replaces the contents of `response`, filling the token counts
     /// before the payload is validated: so a failed request can still update token counts.
-    virtual void call(const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response) = 0;
+    /// The optional callback observes the serialized body after connecting and before sending, without authentication headers.
+    virtual void call(
+        const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response,
+        const RequestCallback & on_request = {}) = 0;
 
     /// Provider-specific headers (credentials, API version) sent with every request.
     [[nodiscard]] virtual HTTPHeaderEntries getHeaders() const = 0;
@@ -179,6 +188,9 @@ AIProviderPtr createAIProvider(
 
 /// Build an error message from a provider's non-200 HTTP response, for use in an exception that is logged.
 String formatProviderError(int status_code, const String & response_body);
+
+void readAIResponseUsage(const Poco::JSON::Object::Ptr & object, AIResponse & response, bool anthropic);
+void readAIErrorResponseUsage(const String & body, AIResponse & response, bool anthropic);
 
 /// Replace control characters (including `\t \n \r`) with spaces.
 /// Needed to block provider-controlled text from forging log lines or corrupt a terminal when embedded in a logged exception.

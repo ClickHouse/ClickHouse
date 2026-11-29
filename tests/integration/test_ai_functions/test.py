@@ -9,6 +9,7 @@ import json
 import os
 import typing
 import uuid
+from contextlib import contextmanager
 
 import pytest
 
@@ -3163,65 +3164,293 @@ def test_shutdown_after_cancelling_query_with_request_in_flight(started_cluster)
     assert instance.query("SELECT aiGenerate('x', map('credentials', 'ai_slow'))").strip() != ""
 
 
-def test_llm_query_routes_and_records_results(started_cluster):
-    deployment = unique_query_id("llm_deployment")
-    query_id = unique_query_id("llm_request")
+
+@contextmanager
+def llm_deployment(protocol="openai", path="chat/completions", *, rpm=0, tpm=0, concurrent=1, host="localhost", port=MOCK_PORT):
+    name = unique_query_id("llm")
     instance.query(
-        f"INSERT INTO system.llm_deployments VALUES "
-        f"('{deployment}', '{deployment}', 'ai_mock', 'test-model', 1, 0, 2)"
+        f"CREATE NAMED COLLECTION {name} AS provider='{protocol}', "
+        f"endpoint='http://{host}:{port}/v1/{path}', api_key='test-key'"
     )
     try:
+        instance.query(
+            "INSERT INTO system.llm_deployments "
+            "(name,route,credentials,model,weight,max_requests_per_minute,max_concurrent_requests,max_tokens_per_minute) "
+            f"VALUES ('{name}','{name}','{name}','test-model',1,{rpm},{concurrent},{tpm})"
+        )
+        yield name
+    finally:
+        instance.query(f"DELETE FROM system.llm_deployments WHERE name='{name}'")
+        instance.query(f"DROP NAMED COLLECTION {name}")
+
+
+def test_llm_query_routes_and_records_results(started_cluster):
+    name = unique_query_id("llm_result")
+    query_id = unique_query_id("llm_request")
+    instance.query(
+        "INSERT INTO system.llm_deployments (name,route,credentials,model,weight,max_requests_per_minute,max_concurrent_requests) "
+        f"VALUES ('{name}', '{name}', 'ai_mock', 'test-model', 1, 0, 2)"
+    )
+    try:
+        results = [json.loads(row) for row in instance.query(
+            f"SELECT llmQuery('{name}', 'question ' || toString(number)) AS result FROM numbers(3) "
+            "SETTINGS output_format_json_named_tuples_as_objects = 1 FORMAT JSONEachRow", query_id=query_id
+        ).splitlines()]
+        for index, row in enumerate(results):
+            result = row["result"]
+            assert result["query_id"] == query_id
+            assert result["model"] == name
+            assert result["upstream_model"] == "test-model"
+            assert result["status"] == "success" and result["http_status"] == 200
+            assert result["error_code"] == 0 and result["error_message"] == ""
+            assert result["response"] == f"question {index}"
+            assert result["start_time"] <= result["end_time"]
+            assert result["duration_microseconds"] > 0
+        assert len({row["result"]["request_id"] for row in results}) == 3
         assert instance.query(
-            f"SELECT llmQuery('{deployment}', 'question ' || toString(number)) "
-            "FROM numbers(3)", query_id=query_id
-        ) == "question 0\nquestion 1\nquestion 2\n"
+            f"SELECT (llmQuery('{name}','no retry policy')).response",
+            settings={"ai_function_max_retries": 6, "ai_function_retry_initial_delay_ms": 10001},
+        ) == "no retry policy\n"
+        assert instance.query(
+            f"SELECT (llmQuery('{name}','invalid timeout')).error_code",
+            settings={"ai_function_request_timeout_sec": 2**64 - 1},
+        ) == "36\n"
         instance.query("SYSTEM FLUSH LOGS llm_query_log")
         events = instance.query(
             "SELECT type, count(), sum(input_tokens), sum(output_tokens) "
-            f"FROM system.llm_query_log WHERE query_id = '{query_id}' "
-            "GROUP BY type ORDER BY type"
+            f"FROM system.llm_query_log WHERE query_id = '{query_id}' GROUP BY type ORDER BY type"
         )
         assert events == "RequestStart\t3\t0\t0\nRequestFinish\t3\t30\t15\n"
-        assert instance.query(
-            "SELECT count() FROM (SELECT request_id FROM system.llm_query_log "
-            f"WHERE query_id = '{query_id}' GROUP BY request_id HAVING count() = 2)"
-        ) == "3\n"
-        assert instance.query(
-            f"SELECT llmQuery('{deployment}', NULL::Nullable(String))"
-        ) == "\\N\n"
+        requests = [json.loads(row) for row in instance.query(
+            "SELECT request_id, request FROM system.llm_query_log "
+            f"WHERE query_id = '{query_id}' AND type = 'RequestStart' FORMAT JSONEachRow"
+        ).splitlines()]
+        assert {row["request_id"] for row in requests} == {row["result"]["request_id"] for row in results}
+        assert {json.loads(row["request"])["prompt"] for row in requests} == {f"question {i}" for i in range(3)}
         params_id = unique_query_id("llm_params")
         assert instance.query(
-            f"SELECT llmQuery('{deployment}', 'options', "
-            "map('system_prompt', 'be concise', 'max_tokens', '64', 'temperature', '0.2'))",
-            query_id=params_id,
+            f"SELECT (llmQuery('{name}', 'options', "
+            "map('system_prompt','be concise','max_tokens','64','temperature','0.2'))).response", query_id=params_id
         ) == "options\n"
         instance.query("SYSTEM FLUSH LOGS llm_query_log")
-        assert instance.query(
-            "SELECT system_prompt, max_tokens, round(temperature, 1) "
-            f"FROM system.llm_query_log WHERE query_id = '{params_id}' AND type = 'RequestStart'"
-        ) == "be concise\t64\t0.2\n"
+        wire = json.loads(instance.query(
+            f"SELECT provider_request FROM system.llm_query_log WHERE query_id='{params_id}' AND type='RequestFinish'"
+        ))
+        assert wire["model"] == "test-model" and wire["max_tokens"] == 64
+        assert wire["messages"][0] == {"role": "system", "content": "be concise"}
         user = unique_query_id("llm_user")
         instance.query(f"CREATE USER {user}")
         try:
-            sql = f"SELECT llmQuery('{deployment}', 'authorized')"
-            assert "ACCESS_DENIED" in instance.query_and_get_error(sql, user=user)
+            sql = f"SELECT (llmQuery('{name}', 'authorized')).error_code"
+            assert instance.query(sql, user=user) == "497\n"
             instance.query(f"GRANT llmQuery ON *.* TO {user}")
-            assert "ACCESS_DENIED" in instance.query_and_get_error(sql, user=user)
+            assert instance.query(sql, user=user) == "497\n"
             instance.query(f"GRANT NAMED COLLECTION ON ai_mock TO {user}")
-            assert instance.query(sql, user=user) == "authorized\n"
-            assert "ACCESS_DENIED" in instance.query_and_get_error(
-                "SELECT prompt, response FROM system.llm_query_log", user=user
-            )
+            assert instance.query(sql, user=user) == "0\n"
+            assert "ACCESS_DENIED" in instance.query_and_get_error("SELECT request FROM system.llm_query_log", user=user)
         finally:
             instance.query(f"DROP USER {user}")
         explain_id = unique_query_id("llm_explain")
-        instance.query(f"EXPLAIN SELECT llmQuery('{deployment}', 'no dispatch')", query_id=explain_id)
+        instance.query(f"EXPLAIN SELECT llmQuery('{name}', 'no dispatch')", query_id=explain_id)
+        instance.query("SYSTEM FLUSH LOGS llm_query_log")
+        assert instance.query(f"SELECT count() FROM system.llm_query_log WHERE query_id='{explain_id}'") == "0\n"
+    finally:
+        instance.query(f"DELETE FROM system.llm_deployments WHERE name='{name}'")
+
+
+def test_llm_query_rejections_do_not_consume_rpm(started_cluster):
+    name = unique_query_id("llm_rpm_refund")
+    instance.query(
+        "INSERT INTO system.llm_deployments (name,route,credentials,model,weight,max_requests_per_minute,max_concurrent_requests) "
+        f"VALUES ('{name}', '{name}', 'ai_mock', 'test-model', 1, 2, 1)"
+    )
+    try:
+        assert instance.query(
+            f"SELECT (llmQuery('{name}', toString(number))).status FROM numbers(4)",
+            settings={"ai_function_max_api_calls_per_query": 1, "max_threads": 1, "max_block_size": 1},
+        ) == "success\nerror\nerror\nerror\n"
+        assert instance.query(f"SELECT (llmQuery('{name}', 'remaining RPM')).status") == "success\n"
+        assert instance.query(f"SELECT (llmQuery('{name}', 'exhausted RPM')).error_code") == "290\n"
+    finally:
+        instance.query(f"DELETE FROM system.llm_deployments WHERE name='{name}'")
+
+
+def test_llm_connection_failures_do_not_consume_deployment_quotas(started_cluster):
+    for protocol in ("openai", "anthropic"):
+        with llm_deployment(protocol, rpm=1, tpm=30, port=1) as name:
+            for _ in range(2):
+                query_id = unique_query_id("llm_not_dispatched")
+                result = json.loads(instance.query(
+                    f"SELECT llmQuery('{name}','connection refused') AS result FORMAT JSONEachRow", query_id=query_id,
+                ))["result"]
+                assert result["status"] == "error" and result["error_code"] not in (0, 290)
+                assert result["http_status"] == 0
+                instance.query("SYSTEM FLUSH LOGS llm_query_log")
+                assert instance.query(
+                    "SELECT empty(provider_request),usage_known FROM system.llm_query_log "
+                    f"WHERE query_id='{query_id}' AND type='RequestException'"
+                ) == "1\t0\n"
+            endpoint = f"http://localhost:{MOCK_PORT}/v1/metrics/{protocol}?mode=cached"
+            instance.query(f"ALTER NAMED COLLECTION {name} SET endpoint='{endpoint}'")
+            assert instance.query(f"SELECT (llmQuery('{name}','capacity still available')).status") == "success\n"
+            assert instance.query(f"SELECT (llmQuery('{name}','capacity exhausted')).error_code") == "290\n"
+
+
+def test_llm_query_token_quotas_cannot_wrap(started_cluster):
+    maximum = 2**64 - 1
+    for protocol in ("openai", "anthropic"):
+        with llm_deployment(protocol, f"metrics/{protocol}?mode=large_usage") as name:
+            for kind in ("input", "output"):
+                results = [json.loads(row)["result"] for row in instance.query(
+                    f"SELECT llmQuery('{name}',toString(number)) AS result FROM numbers(3) FORMAT JSONEachRow",
+                    settings={f"ai_function_max_{kind}_tokens_per_query": maximum, "max_threads": 1, "max_block_size": 1},
+                ).splitlines()]
+                assert [result["status"] for result in results] == ["success", "success", "error"]
+                assert all(result[f"{kind}_tokens"] == maximum - 1 for result in results[:2])
+                assert results[2]["error_code"] == 290
+                assert results[2]["input_tokens"] == results[2]["output_tokens"] == 0
+
+
+def test_llm_query_memory_exception_records_terminal_event(started_cluster):
+    with llm_deployment(path="metrics/openai?mode=large_response", tpm=30) as name:
+        query_id = unique_query_id("llm_memory_request")
+        assert "MEMORY_LIMIT_EXCEEDED" in instance.query_and_get_error(
+            f"SELECT (llmQuery('{name}','large answer')).status", query_id=query_id,
+            settings={"max_memory_usage": 1048576, "max_untracked_memory": 0},
+        )
         instance.query("SYSTEM FLUSH LOGS llm_query_log")
         assert instance.query(
-            f"SELECT count() FROM system.llm_query_log WHERE query_id = '{explain_id}'"
-        ) == "0\n"
+            "SELECT type,exception_code,usage_known,notEmpty(provider_request) FROM system.llm_query_log "
+            f"WHERE query_id='{query_id}' ORDER BY type"
+        ) == "RequestStart\t0\t0\t0\nRequestException\t241\t0\t1\n"
+        assert instance.query(f"SELECT (llmQuery('{name}','blocked unknown usage')).error_code") == "290\n"
+
+
+def test_llm_deployment_edits_are_atomic(started_cluster):
+    name = unique_query_id("llm_atomic")
+    candidate = name + "_candidate"
+    insert = "INSERT INTO system.llm_deployments (max_tokens_per_minute,name,route,credentials,model,weight) VALUES "
+
+    def row(deployment):
+        return f"(0,'{deployment}','{name}','ai_mock','test-model',1)"
+
+    def version():
+        request_id = instance.query(f"SELECT (llmQuery('{name}','version')).request_id").strip()
+        instance.query("SYSTEM FLUSH LOGS llm_query_log")
+        return int(instance.query(
+            f"SELECT config_version FROM system.llm_query_log WHERE request_id='{request_id}' AND type='RequestFinish'"
+        ))
+
+    try:
+        instance.query(insert + row(name))
+        before = version()
+        assert "BAD_ARGUMENTS" in instance.query_and_get_error(insert + row(candidate) + "," + row(name))
+        for node in (instance, llm_replica):
+            assert node.query(f"SELECT name FROM system.llm_deployments WHERE route='{name}'") == name + "\n"
+        assert version() == before
+        instance.query(insert + row(candidate))
+        assert version() > before
+        instance.query(f"DELETE FROM system.llm_deployments WHERE name='{name}'")
+        instance.query(f"DELETE FROM system.llm_deployments WHERE name='{name}'")
+        assert llm_replica.query(f"SELECT name FROM system.llm_deployments WHERE route='{name}'") == candidate + "\n"
     finally:
-        instance.query(f"DELETE FROM system.llm_deployments WHERE name = '{deployment}'")
+        for deployment in (name, candidate):
+            instance.query(f"DELETE FROM system.llm_deployments WHERE name='{deployment}'")
+
+
+def test_llm_deployment_management_privileges(started_cluster):
+    name = unique_query_id("llm_acl")
+    user = unique_query_id("llm_admin")
+    instance.query(f"CREATE USER {user}")
+    try:
+        select = "SELECT count() FROM system.llm_deployments"
+        insert = (
+            "INSERT INTO system.llm_deployments "
+            "(name,route,credentials,model,weight,max_requests_per_minute,max_concurrent_requests) "
+            f"VALUES ('{name}','{name}','ai_mock','test-model',1,0,1)"
+        )
+        delete = f"DELETE FROM system.llm_deployments WHERE name='{name}'"
+        assert "ACCESS_DENIED" in instance.query_and_get_error(select, user=user)
+        instance.query(f"GRANT SELECT ON system.llm_deployments TO {user}")
+        instance.query(select, user=user)
+        assert "ACCESS_DENIED" in instance.query_and_get_error(insert, user=user)
+        instance.query(f"GRANT INSERT ON system.llm_deployments TO {user}")
+        instance.query(insert, user=user)
+        assert "ACCESS_DENIED" in instance.query_and_get_error(delete, user=user)
+        instance.query(f"GRANT ALTER DELETE ON system.llm_deployments TO {user}")
+        instance.query(delete, user=user)
+        assert "ACCESS_DENIED" in instance.query_and_get_error("SELECT request FROM system.llm_query_log", user=user)
+    finally:
+        instance.query(f"DELETE FROM system.llm_deployments WHERE name='{name}'")
+        instance.query(f"DROP USER {user}")
+
+
+def test_llm_deployment_tpm_counts_usage_on_success_and_failure(started_cluster):
+    for protocol in ("openai", "anthropic"):
+        for mode in ("cached", "malformed", "http_error"):
+            with llm_deployment(protocol, f"metrics/{protocol}?mode={mode}", tpm=105, host="node") as name:
+                nodes = (instance, llm_replica) if mode == "cached" else (instance,)
+                for node in nodes:
+                    wait_condition(
+                        lambda: node.query(f"SELECT count() FROM system.named_collections WHERE name='{name}'"),
+                        lambda result: result == "1\n", max_attempts=30, delay=0.1,
+                    )
+                    settings = {"ai_function_allow_insecure_endpoint": 1}
+                    query_id = unique_query_id("llm_tpm_usage")
+                    result = json.loads(node.query(
+                        f"SELECT llmQuery('{name}','question') AS result FORMAT JSONEachRow",
+                        settings=settings, query_id=query_id,
+                    ))["result"]
+                    assert result["status"] == ("success" if mode == "cached" else "error")
+                    assert (result["input_tokens"], result["output_tokens"]) == (100, 5)
+                    assert result["cache_read_tokens"] == 60
+                    assert result["cache_write_tokens"] == (30 if protocol == "anthropic" else 0)
+                    assert node.query(
+                        f"SELECT (llmQuery('{name}','over TPM')).error_code", settings=settings
+                    ) == "290\n"
+                    node.query("SYSTEM FLUSH LOGS llm_query_log")
+                    assert node.query(
+                        "SELECT usage_known FROM system.llm_query_log "
+                        f"WHERE query_id='{query_id}' AND type!='RequestStart'"
+                    ) == "1\n"
+
+
+def test_llm_deployment_tpm_blocks_unknown_usage(started_cluster):
+    cases = (("openai", "metrics/openai?mode=no_usage"), ("anthropic", "metrics/anthropic?mode=no_usage"), ("openai", "rate_limited"))
+    for protocol, path in cases:
+        with llm_deployment(protocol, path, tpm=30) as name:
+            query_id = unique_query_id("llm_unknown_request")
+            first = json.loads(instance.query(
+                f"SELECT llmQuery('{name}','first') AS result FORMAT JSONEachRow", query_id=query_id,
+            ))["result"]
+            assert first["status"] == ("error" if path == "rate_limited" else "success")
+            assert instance.query(f"SELECT (llmQuery('{name}','blocked')).error_code") == "290\n"
+            instance.query("SYSTEM FLUSH LOGS llm_query_log")
+            assert instance.query(
+                "SELECT usage_known, notEmpty(provider_request) FROM system.llm_query_log "
+                f"WHERE query_id='{query_id}' AND type!='RequestStart'"
+            ) == "0\t1\n"
+
+
+def test_llm_original_request_and_provider_body(started_cluster):
+    for protocol in ("openai", "anthropic"):
+        with llm_deployment(protocol, f"metrics/{protocol}?mode=cached") as name:
+            query_id = unique_query_id("llm_original_request")
+            row = json.loads(instance.query(
+                f"SELECT llmQuery('{name}', concat('a',char(1),'b'), map('system_prompt','instruction')) AS result FORMAT JSONEachRow",
+                query_id=query_id,
+            ))["result"]
+            sent = json.loads(instance.exec_in_container(["curl", "-s", f"http://localhost:{MOCK_PORT}/last-request"]))
+            instance.query("SYSTEM FLUSH LOGS llm_query_log")
+            events = [json.loads(line) for line in instance.query(
+                "SELECT request_id, request, provider_request FROM system.llm_query_log "
+                f"WHERE query_id='{query_id}' ORDER BY type FORMAT JSONEachRow"
+            ).splitlines()]
+            assert len(events) == 2 and events[0]["request_id"] == events[1]["request_id"] == row["request_id"]
+            original = json.loads(events[0]["request"])
+            assert original == {"model": name, "prompt": "a\x01b", "params": {"system_prompt": "instruction"}}
+            assert json.loads(events[1]["provider_request"]) == json.loads(sent["body"])
+            assert "test-key" not in json.dumps(events)
 
 
 def test_llm_configuration_is_shared_and_limits_are_local(started_cluster):
@@ -3231,136 +3460,91 @@ def test_llm_configuration_is_shared_and_limits_are_local(started_cluster):
     name = unique_query_id("llm_shared")
     credential = unique_query_id("llm_credentials")
     instance.query(
-        f"CREATE NAMED COLLECTION {credential} AS provider = 'openai', "
-        f"endpoint = 'http://node:{MOCK_PORT}/v1/chat/completions', api_key = 'test-key'"
+        f"CREATE NAMED COLLECTION {credential} AS provider='openai', "
+        f"endpoint='http://node:{MOCK_PORT}/v1/chat/completions', api_key='test-key'"
     )
     barrier = Barrier(2)
 
     def insert_deployment(node, suffix):
         barrier.wait(timeout=10)
         node.query(
-            f"INSERT INTO system.llm_deployments VALUES "
-            f"('{name}_{suffix}', '{name}', '{credential}', 'test-model', 1, 1, 1)"
+            "INSERT INTO system.llm_deployments (name,route,credentials,model,weight,max_requests_per_minute,max_concurrent_requests) "
+            f"VALUES ('{name}_{suffix}', '{name}', '{credential}', 'test-model', 1, 1, 1)"
         )
 
     try:
         with ThreadPoolExecutor(max_workers=2) as executor:
-            futures = [
-                executor.submit(insert_deployment, instance, "a"),
-                executor.submit(insert_deployment, llm_replica, "b"),
-            ]
+            futures = [executor.submit(insert_deployment, instance, "a"), executor.submit(insert_deployment, llm_replica, "b")]
             for future in futures:
                 future.result(timeout=30)
         for node in (instance, llm_replica):
             wait_condition(
-                lambda: node.query(f"SELECT count() FROM system.named_collections WHERE name = '{credential}'"),
-                lambda result: result == "1\n",
-                max_attempts=30,
-                delay=0.1,
+                lambda: node.query(f"SELECT count() FROM system.named_collections WHERE name='{credential}'"),
+                lambda result: result == "1\n", max_attempts=30, delay=0.1,
             )
-            assert node.query(
-                f"SELECT count() FROM system.llm_deployments WHERE route = '{name}'"
-            ) == "2\n"
-            # Each server can independently use both deployments once.
             for _ in range(2):
-                assert node.query(
-                    f"SELECT llmQuery('{name}', 'shared model')",
-                    settings={"ai_function_allow_insecure_endpoint": 1},
-                ) == "shared model\n"
-            assert "LIMIT_EXCEEDED" in node.query_and_get_error(
-                f"SELECT llmQuery('{name}', 'over limit')",
-                settings={"ai_function_allow_insecure_endpoint": 1},
-            )
+                assert node.query(f"SELECT (llmQuery('{name}', 'shared model')).response", settings={"ai_function_allow_insecure_endpoint": 1}) == "shared model\n"
+            assert node.query(f"SELECT (llmQuery('{name}', 'over limit')).error_code", settings={"ai_function_allow_insecure_endpoint": 1}) == "290\n"
         llm_replica.restart_clickhouse()
-        assert llm_replica.query(
-            f"SELECT count() FROM system.llm_deployments WHERE route = '{name}'"
-        ) == "2\n"
-        # A restarted server recovers configuration; local admission counters reset.
-        assert llm_replica.query(
-            f"SELECT llmQuery('{name}', 'after restart')",
-            settings={"ai_function_allow_insecure_endpoint": 1},
-        ) == "after restart\n"
+        assert llm_replica.query(f"SELECT count() FROM system.llm_deployments WHERE route='{name}'") == "2\n"
+        assert llm_replica.query(f"SELECT (llmQuery('{name}', 'after restart')).response", settings={"ai_function_allow_insecure_endpoint": 1}) == "after restart\n"
     finally:
-        instance.query(f"DELETE FROM system.llm_deployments WHERE name = '{name}_a'")
-        instance.query(f"DELETE FROM system.llm_deployments WHERE name = '{name}_b'")
+        instance.query(f"DELETE FROM system.llm_deployments WHERE name='{name}_a'")
+        instance.query(f"DELETE FROM system.llm_deployments WHERE name='{name}_b'")
         instance.query(f"DROP NAMED COLLECTION {credential}")
 
 
 def test_llm_provider_exception_records_terminal_event(started_cluster):
-    name = unique_query_id("llm_exception")
-    query_id = unique_query_id("llm_exception_query")
-    instance.query(
-        f"CREATE NAMED COLLECTION {name} AS provider = 'openai', "
-        f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/content_filter', api_key = 'test-key'"
-    )
-    instance.query(
-        f"INSERT INTO system.llm_deployments VALUES "
-        f"('{name}', '{name}', '{name}', 'test-model', 1, 0, 1)"
-    )
-    try:
-        error = instance.query_and_get_error(
-            f"SELECT llmQuery('{name}', 'question')", query_id=query_id
-        )
-        assert "AI_PROVIDER_RESPONSE_INCOMPLETE" in error
+    with llm_deployment(path="chat/content_filter") as name:
+        query_id = unique_query_id("llm_exception_query")
+        for _ in range(2):
+            assert instance.query(f"SELECT (llmQuery('{name}', 'question')).error_code", query_id=query_id) == "782\n"
         instance.query("SYSTEM FLUSH LOGS llm_query_log")
         assert instance.query(
-            "SELECT type FROM system.llm_query_log "
-            f"WHERE query_id = '{query_id}' ORDER BY type"
-        ) == "RequestStart\nRequestException\n"
-        # An exception releases capacity for a subsequent request.
-        assert "AI_PROVIDER_RESPONSE_INCOMPLETE" in instance.query_and_get_error(
-            f"SELECT llmQuery('{name}', 'another question')"
-        )
-    finally:
-        instance.query(f"DELETE FROM system.llm_deployments WHERE name = '{name}'")
-        instance.query(f"DROP NAMED COLLECTION {name}")
+            f"SELECT type,count() FROM system.llm_query_log WHERE query_id='{query_id}' GROUP BY type ORDER BY type"
+        ) == "RequestStart\t2\nRequestException\t2\n"
 
 
-def test_llm_concurrency_limit_and_start_event_before_response(started_cluster):
+def test_llm_concurrent_settlement_and_cancellation(started_cluster):
     from concurrent.futures import ThreadPoolExecutor
 
-    name = unique_query_id("llm_concurrent")
-    query_id = unique_query_id("llm_gated_query")
-
     def control(operation):
-        return instance.exec_in_container(
-            ["curl", "-s", f"http://localhost:{MOCK_PORT}/llm-gate/{operation}"]
-        )
+        return instance.exec_in_container(["curl", "-s", f"http://localhost:{MOCK_PORT}/llm-gate/{operation}"])
 
     control("reset")
-    instance.query(
-        f"CREATE NAMED COLLECTION {name} AS provider = 'openai', "
-        f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/gated', api_key = 'test-key'"
-    )
-    instance.query(
-        f"INSERT INTO system.llm_deployments VALUES "
-        f"('{name}', '{name}', '{name}', 'test-model', 1, 0, 1)"
-    )
-    try:
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            request = executor.submit(
-                instance.query, f"SELECT llmQuery('{name}', 'first')", query_id=query_id
+    with llm_deployment(path="chat/gated", tpm=15, concurrent=2) as name:
+        query_id = unique_query_id("llm_cancelled")
+        other_id = unique_query_id("llm_completed")
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                sql = f"SELECT (llmQuery('{name}','held request')).response"
+                settings = {"ai_function_request_timeout_sec": 60}
+                cancelled = executor.submit(instance.query_and_get_error, sql, settings=settings, query_id=query_id)
+                completed = executor.submit(instance.query, sql, settings=settings, query_id=other_id)
+                try:
+                    wait_condition(lambda: json.loads(control("state")), lambda state: state["started"] == 2, max_attempts=100, delay=0.1)
+                    instance.query("SYSTEM FLUSH LOGS llm_query_log")
+                    assert instance.query(
+                        f"SELECT type,count() FROM system.llm_query_log WHERE query_id IN ('{query_id}','{other_id}') GROUP BY type"
+                    ) == "RequestStart\t2\n"
+                    instance.query(f"KILL QUERY WHERE query_id='{query_id}' ASYNC")
+                    assert instance.query(f"SELECT (llmQuery('{name}','concurrency full')).error_code") == "290\n"
+                finally:
+                    control("release")
+                assert "QUERY_WAS_CANCELLED" in cancelled.result(timeout=30)
+                assert completed.result(timeout=30) == "held request\n"
+            instance.query("SYSTEM FLUSH LOGS llm_query_log")
+            assert instance.query(
+                "SELECT count(),sum(input_tokens+output_tokens) FROM system.llm_query_log "
+                f"WHERE query_id IN ('{query_id}','{other_id}') AND type='RequestFinish'"
+            ) == "2\t30\n"
+            assert instance.query(f"SELECT (llmQuery('{name}','TPM full')).error_code") == "290\n"
+            instance.query(f"DELETE FROM system.llm_deployments WHERE name='{name}'")
+            instance.query(
+                "INSERT INTO system.llm_deployments (name,route,credentials,model,weight,max_concurrent_requests,max_tokens_per_minute) "
+                f"VALUES ('{name}','{name}','{name}','test-model',1,2,45)"
             )
-            try:
-                wait_condition(
-                    lambda: json.loads(control("state")),
-                    lambda state: state["started"],
-                    max_attempts=30,
-                    delay=0.1,
-                )
-                instance.query("SYSTEM FLUSH LOGS llm_query_log")
-                assert instance.query(
-                    "SELECT type FROM system.llm_query_log "
-                    f"WHERE query_id = '{query_id}'"
-                ) == "RequestStart\n"
-                assert "LIMIT_EXCEEDED" in instance.query_and_get_error(
-                    f"SELECT llmQuery('{name}', 'second')"
-                )
-            finally:
-                control("release")
-            assert request.result(timeout=15) == "first\n"
-        assert instance.query(f"SELECT llmQuery('{name}', 'third')") == "third\n"
-    finally:
-        control("release")
-        instance.query(f"DELETE FROM system.llm_deployments WHERE name = '{name}'")
-        instance.query(f"DROP NAMED COLLECTION {name}")
+            assert instance.query(f"SELECT (llmQuery('{name}','raised TPM')).status") == "success\n"
+            assert instance.query(f"SELECT (llmQuery('{name}','TPM full again')).error_code") == "290\n"
+        finally:
+            control("release")

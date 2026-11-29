@@ -137,6 +137,7 @@ public:
 
     /// Read the `ai_function_*` settings that govern how one provider request runs. The same policy
     /// applies to every request the query issues.
+    static ConnectionTimeouts getRequestTimeouts(const ContextPtr & context);
     static AIRequestPolicy makeRequestPolicy(const ContextPtr & context);
 
     /// Parameters accepted by the embedding functions (`aiEmbed`, `aiSimilarity`) in their optional trailing
@@ -152,6 +153,8 @@ public:
     /// Throws if `allow_ai_functions` is disabled, or if the context analyzes expressions that are executed in the
     /// background (mutations, expressions stored in a table definition), where `checkHasUser` throws.
     static void throwIfNotAllowed(const ContextPtr & context);
+    /// Reject expressions that may run later without the querying user's context.
+    static void throwIfNotAllowedInBackground(const ContextPtr & context);
 
     /// Result of `embedTexts`. `embeddings` is aligned 1:1 with the `inputs` argument of `embedTexts`. An
     /// entry is empty when that input was not embedded (quota exceeded, or a failed request with

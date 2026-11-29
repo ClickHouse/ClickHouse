@@ -71,7 +71,8 @@ public:
                  String(columns[3]->getDataAt(row)),
                  columns[4]->getUInt(row),
                  columns[5]->getUInt(row),
-                 columns[6]->getUInt(row)});
+                 columns[6]->getUInt(row),
+                 columns[7]->getUInt(row)});
         }
         context->getLLMDeploymentRegistry()->insert(context, deployments);
     }
@@ -94,12 +95,10 @@ ColumnsDescription StorageSystemLLMDeployments::getColumnsDescription()
          std::make_shared<DataTypeUInt64>(),
          "Per-server request limit in a fixed 60-second window; zero means unlimited."},
         {"max_concurrent_requests", std::make_shared<DataTypeUInt64>(), "Per-server concurrent request limit; zero means unlimited."},
+        {"max_tokens_per_minute",
+         std::make_shared<DataTypeUInt64>(),
+         "Per-server input plus output token limit in a fixed 60-second window; zero means unlimited."},
     };
-}
-
-StorageSystemLLMDeployments::StorageSystemLLMDeployments(const StorageID & table_id, ColumnsDescription columns_description)
-    : IStorageSystemOneBlock(table_id, std::move(columns_description))
-{
 }
 
 void StorageSystemLLMDeployments::fillData(MutableColumns & columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
@@ -114,15 +113,13 @@ void StorageSystemLLMDeployments::fillData(MutableColumns & columns, ContextPtr 
         columns[4]->insert(deployment.weight);
         columns[5]->insert(deployment.max_requests_per_minute);
         columns[6]->insert(deployment.max_concurrent_requests);
+        columns[7]->insert(deployment.max_tokens_per_minute);
     }
 }
 
-SinkToStoragePtr StorageSystemLLMDeployments::write(const ASTPtr &, const StorageMetadataPtr &, ContextPtr context, bool)
+SinkToStoragePtr StorageSystemLLMDeployments::write(const ASTPtr &, const StorageMetadataPtr & metadata, ContextPtr context, bool)
 {
-    auto header = std::make_shared<Block>();
-    for (const auto & [name, type] : getColumnsDescription().getInsertable())
-        header->insert(ColumnWithTypeAndName(type, name));
-    return std::make_shared<LLMDeploymentsSink>(std::move(header), std::move(context));
+    return std::make_shared<LLMDeploymentsSink>(std::make_shared<const Block>(metadata->getSampleBlock()), std::move(context));
 }
 
 void StorageSystemLLMDeployments::checkMutationIsPossible(const MutationCommands & commands, const Settings &) const

@@ -365,14 +365,25 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
     return params;
 }
 
+ConnectionTimeouts FunctionBaseAI::getRequestTimeouts(const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    const auto seconds = settings[Setting::ai_function_request_timeout_sec].value;
+    const auto maximum = static_cast<UInt64>(std::numeric_limits<Poco::Timespan::TimeDiff>::max() / Poco::Timespan::SECONDS);
+    if (seconds > maximum)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting 'ai_function_request_timeout_sec' must not exceed {}", maximum);
+
+    auto timeouts = ConnectionTimeouts::getHTTPTimeouts(settings, context->getServerSettings());
+    timeouts.receive_timeout = Poco::Timespan(static_cast<Int64>(seconds) /*s*/, 0 /*us*/);
+    return timeouts;
+}
+
 AIRequestPolicy FunctionBaseAI::makeRequestPolicy(const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
 
     AIRequestPolicy policy;
-    policy.timeouts = ConnectionTimeouts::getHTTPTimeouts(settings, context->getServerSettings());
-    policy.timeouts.receive_timeout
-        = Poco::Timespan(static_cast<int64_t>(settings[Setting::ai_function_request_timeout_sec].value) /*s*/, 0 /*us*/);
+    policy.timeouts = getRequestTimeouts(context);
     policy.max_retries = settings[Setting::ai_function_max_retries].value;
     policy.retry_initial_delay_ms = settings[Setting::ai_function_retry_initial_delay_ms].value;
     policy.throw_on_error = settings[Setting::ai_function_throw_on_error].value;
@@ -417,6 +428,11 @@ void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context)
     if (!context->getSettingsRef()[Setting::allow_ai_functions])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "AI functions are disabled. Set `allow_ai_functions` to enable them");
 
+    throwIfNotAllowedInBackground(context);
+}
+
+void FunctionBaseAI::throwIfNotAllowedInBackground(const ContextPtr & context)
+{
     if (context->isAnalyzingBackgroundExpressions())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "AI functions cannot be used in expressions executed in the background: mutations, keys, TTL, skip indexes "

@@ -8,7 +8,7 @@ namespace DB
 class StorageSystemLLMDeployments final : public IStorageSystemOneBlock
 {
 public:
-    StorageSystemLLMDeployments(const StorageID & table_id, ColumnsDescription columns_description);
+    using IStorageSystemOneBlock::IStorageSystemOneBlock;
 
     String getName() const override
     {

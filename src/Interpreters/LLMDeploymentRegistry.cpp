@@ -51,7 +51,7 @@ String serialize(const VectorWithMemoryTracking<LLMDeployment> & deployments)
 
     WriteBufferFromOwnString out;
     FormatSettings format_settings;
-    writeCString("{\"format_version\":1,\"deployments\":[", out);
+    writeCString("{\"format_version\":2,\"deployments\":[", out);
     bool first = true;
     for (const auto & deployment : deployments)
     {
@@ -73,6 +73,8 @@ String serialize(const VectorWithMemoryTracking<LLMDeployment> & deployments)
         writeIntText(deployment.max_requests_per_minute, out);
         writeCString(",\"max_concurrent_requests\":", out);
         writeIntText(deployment.max_concurrent_requests, out);
+        writeCString(",\"max_tokens_per_minute\":", out);
+        writeIntText(deployment.max_tokens_per_minute, out);
         writeChar('}', out);
         if (out.count() > max_snapshot_bytes)
             throw Exception(ErrorCodes::LIMIT_EXCEEDED, "LLM deployment configuration exceeds {} bytes", max_snapshot_bytes);
@@ -89,7 +91,10 @@ LLMDeploymentSnapshot deserialize(const String & data, Int32 version)
     if (data.size() > max_snapshot_bytes)
         throw Exception(ErrorCodes::LIMIT_EXCEEDED, "LLM deployment configuration exceeds {} bytes", max_snapshot_bytes);
     auto root = Poco::JSON::Parser().parse(data).extract<Poco::JSON::Object::Ptr>();
-    if (!root || root->getValue<UInt64>("format_version") != 1)
+    if (!root)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid LLM deployment configuration");
+    const auto format_version = root->getValue<UInt64>("format_version");
+    if (format_version != 1 && format_version != 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported LLM deployment configuration version");
     auto rows = root->getArray("deployments");
     if (!rows || rows->size() > max_deployments)
@@ -110,13 +115,35 @@ LLMDeploymentSnapshot deserialize(const String & data, Int32 version)
             row->getValue<String>("model"),
             row->getValue<UInt64>("weight"),
             row->getValue<UInt64>("max_requests_per_minute"),
-            row->getValue<UInt64>("max_concurrent_requests")};
+            row->getValue<UInt64>("max_concurrent_requests"),
+            format_version == 1 ? 0 : row->getValue<UInt64>("max_tokens_per_minute")};
         validate(deployment);
         if (!names.insert(deployment.name).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate LLM deployment '{}'", deployment.name);
         snapshot.deployments.push_back(std::move(deployment));
     }
     return snapshot;
+}
+
+template <typename Update>
+void updateSnapshot(const zkutil::ZooKeeperPtr & keeper, const String & path, Update && update)
+{
+    for (size_t attempt = 0; attempt < 10; ++attempt)
+    {
+        Coordination::Stat stat;
+        String data;
+        bool exists = keeper->tryGet(path, data, &stat);
+        auto snapshot = exists ? deserialize(data, stat.version) : LLMDeploymentSnapshot{};
+        if (!update(snapshot.deployments))
+            return;
+        data = serialize(snapshot.deployments);
+        auto code = exists ? keeper->trySet(path, data, stat.version) : keeper->tryCreate(path, data, zkutil::CreateMode::Persistent);
+        if (code == Coordination::Error::ZOK)
+            return;
+        if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNODEEXISTS)
+            throw Coordination::Exception::fromPath(code, path);
+    }
+    throw Exception(ErrorCodes::KEEPER_EXCEPTION, "Concurrent LLM deployment updates exceeded the retry limit");
 }
 
 }
@@ -146,74 +173,66 @@ void LLMDeploymentRegistry::insert(ContextPtr context, const VectorWithMemoryTra
         validate(deployment);
     auto keeper = context->getZooKeeper();
     keeper->createAncestors(keeper_path);
-    for (size_t attempt = 0; attempt < 10; ++attempt)
-    {
-        Coordination::Stat stat;
-        String data;
-        bool exists = keeper->tryGet(keeper_path, data, &stat);
-        auto snapshot = exists ? deserialize(data, stat.version) : LLMDeploymentSnapshot{};
-        UnorderedSetWithMemoryTracking<String> names;
-        for (const auto & deployment : snapshot.deployments)
-            names.insert(deployment.name);
-        for (const auto & deployment : deployments)
+    updateSnapshot(
+        keeper,
+        keeper_path,
+        [&](auto & current)
         {
-            if (!names.insert(deployment.name).second)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "LLM deployment '{}' already exists", deployment.name);
-            snapshot.deployments.push_back(deployment);
-        }
-        data = serialize(snapshot.deployments);
-        auto code = exists ? keeper->trySet(keeper_path, data, stat.version)
-                           : keeper->tryCreate(keeper_path, data, zkutil::CreateMode::Persistent);
-        if (code == Coordination::Error::ZOK)
-            return;
-        if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNODEEXISTS)
-            throw Coordination::Exception::fromPath(code, keeper_path);
-    }
-    throw Exception(ErrorCodes::KEEPER_EXCEPTION, "Concurrent LLM deployment updates exceeded the retry limit");
+            UnorderedSetWithMemoryTracking<String> names;
+            for (const auto & deployment : current)
+                names.insert(deployment.name);
+            for (const auto & deployment : deployments)
+            {
+                if (!names.insert(deployment.name).second)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "LLM deployment '{}' already exists", deployment.name);
+                current.push_back(deployment);
+            }
+            return true;
+        });
 }
 
 void LLMDeploymentRegistry::remove(ContextPtr context, const String & name)
 {
     auto component_guard = Coordination::setCurrentComponent("LLMDeploymentRegistry::remove");
-    auto keeper = context->getZooKeeper();
-    for (size_t attempt = 0; attempt < 10; ++attempt)
-    {
-        Coordination::Stat stat;
-        String data;
-        if (!keeper->tryGet(keeper_path, data, &stat))
-            return;
-        auto snapshot = deserialize(data, stat.version);
-        auto removed = std::erase_if(
-            snapshot.deployments,
-            [&](const auto & deployment)
-            {
-                return deployment.name == name;
-            });
-        if (!removed)
-            return;
-        auto code = keeper->trySet(keeper_path, serialize(snapshot.deployments), stat.version);
-        if (code == Coordination::Error::ZOK)
-            return;
-        if (code != Coordination::Error::ZBADVERSION)
-            throw Coordination::Exception::fromPath(code, keeper_path);
-    }
-    throw Exception(ErrorCodes::KEEPER_EXCEPTION, "Concurrent LLM deployment updates exceeded the retry limit");
+    updateSnapshot(
+        context->getZooKeeper(),
+        keeper_path,
+        [&](auto & current)
+        {
+            return std::erase_if(
+                current,
+                [&](const auto & deployment)
+                {
+                    return deployment.name == name;
+                });
+        });
 }
 
-LLMDeploymentRegistry::Reservation::Reservation(std::shared_ptr<AdmissionState> state_, LLMDeployment deployment_, UInt64 version_)
-    : deployment(std::move(deployment_))
-    , version(version_)
+LLMDeploymentRegistry::Reservation::Reservation(
+    std::shared_ptr<AdmissionState> state_, const LLMDeployment & deployment_, AdmissionState::Counters & counters)
+    : deployment(deployment_)
     , state(std::move(state_))
+    , window_start(counters.window_start)
 {
+    /// Called under the admission mutex; allocation and copying finish before capacity is consumed.
+    ++counters.requests;
+    ++counters.in_flight;
 }
 
 LLMDeploymentRegistry::Reservation::~Reservation()
 {
-    if (acquired)
+    std::lock_guard lock(state->mutex);
+    auto & counters = state->counters.at(deployment.name);
+    if (dispatched)
     {
-        std::lock_guard lock(state->mutex);
-        --state->counters.at(deployment.name).in_flight;
+        /// Charge the window in which usage becomes known, including requests crossing a window boundary.
+        counters.refreshTokensWindow(std::chrono::steady_clock::now());
+        counters.tokens += reported_tokens;
+        counters.unknown_usage |= !usage_known;
     }
+    --counters.in_flight;
+    if (!dispatched && counters.window_start == window_start)
+        --counters.requests;
 }
 
 std::unique_ptr<LLMDeploymentRegistry::Reservation>
@@ -231,6 +250,7 @@ LLMDeploymentRegistry::reserve(const LLMDeploymentSnapshot & snapshot, const Str
             {
                 const auto & [name, counters] = item;
                 return !counters.in_flight && now - counters.window_start >= std::chrono::minutes(1)
+                    && now - counters.tokens_window_start >= std::chrono::minutes(1)
                     && std::none_of(
                         snapshot.deployments.begin(),
                         snapshot.deployments.end(),
@@ -262,8 +282,10 @@ LLMDeploymentRegistry::reserve(const LLMDeploymentSnapshot & snapshot, const Str
             counters.window_start = now;
             counters.requests = 0;
         }
+        counters.refreshTokensWindow(now);
         if ((deployment.max_concurrent_requests && counters.in_flight >= deployment.max_concurrent_requests)
-            || (deployment.max_requests_per_minute && counters.requests >= deployment.max_requests_per_minute))
+            || (deployment.max_requests_per_minute && counters.requests >= deployment.max_requests_per_minute)
+            || (deployment.max_tokens_per_minute && (counters.unknown_usage || counters.tokens >= deployment.max_tokens_per_minute)))
             continue;
         eligible.push_back(&deployment);
         total_weight += deployment.weight;
@@ -278,13 +300,8 @@ LLMDeploymentRegistry::reserve(const LLMDeploymentSnapshot & snapshot, const Str
     {
         if (pick < deployment->weight)
         {
-            /// Allocate before consuming admission capacity.
-            auto reservation = std::make_unique<Reservation>(admission, *deployment, snapshot.version);
             auto & counters = admission->counters.at(deployment->name);
-            ++counters.requests;
-            ++counters.in_flight;
-            reservation->acquired = true;
-            return reservation;
+            return std::unique_ptr<Reservation>(new Reservation(admission, *deployment, counters));
         }
         pick -= deployment->weight;
     }

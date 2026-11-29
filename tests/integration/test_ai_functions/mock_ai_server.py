@@ -92,7 +92,7 @@ DEFAULT_EMBED_DIM = 4
 # multi-threaded query issues. `_LOCK` guards the shared mutable state against those concurrent handlers.
 _LOCK = threading.Lock()
 LAST_REQUEST = {"path": None, "body": None, "headers": {}}
-LLM_REQUEST_STARTED = threading.Event()
+LLM_REQUESTS = {"started": 0}
 LLM_REQUEST_RELEASE = threading.Event()
 
 # Number of upcoming requests to the flaky endpoints (`/v1/chat/flaky`, `/v1/embeddings_flaky`)
@@ -273,12 +273,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
 
         if parsed.path == "/llm-gate/reset":
-            LLM_REQUEST_STARTED.clear()
+            with _LOCK:
+                LLM_REQUESTS["started"] = 0
             LLM_REQUEST_RELEASE.clear()
             self._send_json(200, {})
             return
         if parsed.path == "/llm-gate/state":
-            self._send_json(200, {"started": LLM_REQUEST_STARTED.is_set()})
+            with _LOCK:
+                state = dict(LLM_REQUESTS)
+            self._send_json(200, state)
             return
         if parsed.path == "/llm-gate/release":
             LLM_REQUEST_RELEASE.set()
@@ -340,7 +343,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             LAST_REQUEST["headers"] = {k.lower(): v for k, v in self.headers.items()}
 
         if parsed.path == "/v1/chat/gated":
-            LLM_REQUEST_STARTED.set()
+            with _LOCK:
+                LLM_REQUESTS["started"] += 1
             if LLM_REQUEST_RELEASE.wait(timeout=60):
                 self._send_json(200, make_success_response(extract_user_message(body)))
             else:
@@ -377,7 +381,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     response["choices"][0]["finish_reason"] = "length"
             if mode == "no_usage":
                 del response["usage"]
-            self._send_json(200, response)
+            elif mode == "large_response":
+                if parsed.path.endswith("anthropic"):
+                    response["content"][0]["text"] = "x" * (8 * 1024 * 1024)
+                else:
+                    response["choices"][0]["message"]["content"] = "x" * (8 * 1024 * 1024)
+            elif mode == "large_usage":
+                response["usage"] = (
+                    {"input_tokens": 2**64 - 2, "output_tokens": 2**64 - 2}
+                    if parsed.path.endswith("anthropic")
+                    else {"prompt_tokens": 2**64 - 2, "completion_tokens": 2**64 - 2}
+                )
+            if mode == "http_error":
+                self._send_json(429, {"error": {"message": "mock rate limit"}, "usage": response["usage"]})
+            else:
+                self._send_json(200, response)
             return
 
         if parsed.path == "/v1/chat/slow":
@@ -624,7 +642,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # Cancellation and resource-limit failures can close the client before the reply is written.
+            pass
 
     def _send_raw(self, status, body_bytes, content_type="text/plain"):
         self.send_response(status)
