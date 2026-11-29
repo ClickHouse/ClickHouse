@@ -211,7 +211,8 @@ ${CLICKHOUSE_CLIENT} --query "
     SETTINGS allow_experimental_correlated_subqueries = 1, correlated_subqueries_use_in_memory_buffer = 0"
 
 # The plan of the view is optimized after it is cloned: once optimized, a join, a set, a lazy read or a sort in it cannot be cloned.
-${CLICKHOUSE_CLIENT} <<EOF
+# Disable force_primary_key_reverse_order: with a descending key `order_view` reads in reverse order.
+${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0 <<EOF
 CREATE TABLE $db.t_left (k UInt64, s String) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE $db.t_right (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO $db.t_left VALUES (1, 'a'), (2, 'b'), (3, 'c');
@@ -224,12 +225,12 @@ CREATE VIEW $db.top_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT k FRO
 CREATE VIEW $db.order_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT k FROM $db.t_left ORDER BY k;
 GRANT SELECT ON $db.in_view TO $user;
 EOF
-for arm in "correlated_subqueries_use_in_memory_buffer = 0" "correlated_subqueries_default_join_kind = 'left'"; do
+for variant in "correlated_subqueries_use_in_memory_buffer = 0" "correlated_subqueries_default_join_kind = 'left'"; do
     for view in join_view in_view top_view order_view; do
         echo "$view"
         ${CLICKHOUSE_CLIENT} --query "
             SELECT k, (SELECT count() FROM numbers(5) WHERE number < x.k) FROM $db.$view AS x ORDER BY k
-            SETTINGS allow_experimental_correlated_subqueries = 1, $arm, optimize_read_in_order = 1, query_plan_read_in_order = 1,
+            SETTINGS allow_experimental_correlated_subqueries = 1, $variant, optimize_read_in_order = 1, query_plan_read_in_order = 1,
                 query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10" 2>&1
     done
 done
