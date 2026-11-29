@@ -2049,7 +2049,7 @@ Chunk ArrowIPCBlockInputFormat::generateChunkFromBatch()
     {
         decoded.reserve(decoded_batch.size());
         for (const auto & column : decoded_batch)
-            decoded.push_back({column.name, column.type, column.column->cut(batch_offset, num_rows)});
+            decoded.push_back({column.name, column.type, column.column->cut(batch_offset, num_rows), column.field});
     }
     batch_offset += num_rows;
     if (batch_offset == batch_rows)
