@@ -919,3 +919,27 @@ SELECT countIf(explain LIKE '%\_\_text_index%') > 0 FROM
 );
 
 DROP TABLE tab;
+
+SELECT 'Nullable(String) named with the virtual column prefix';
+-- Direct read must still read its null map, though the name looks like one of its virtual columns.
+
+CREATE TABLE tab
+(
+    id  UInt32,
+    __text_index_str Nullable(String),
+    INDEX idx(__text_index_str) TYPE text(tokenizer = 'splitByNonAlpha')
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO tab VALUES (1, 'hello'), (2, NULL), (3, 'foo');
+
+SELECT id FROM tab WHERE NOT hasToken(__text_index_str, 'hello') ORDER BY id SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+SELECT id FROM tab WHERE NOT hasToken(__text_index_str, 'hello') ORDER BY id SETTINGS query_plan_direct_read_from_text_index = 0;
+SELECT countIf(explain LIKE '%INPUT%\_\_text\_index\_idx\_hasToken%') > 0, countIf(explain LIKE '%INPUT%\_\_text\_index\_str.null%') > 0 FROM
+(
+    EXPLAIN actions = 1 SELECT id FROM tab WHERE NOT hasToken(__text_index_str, 'hello')
+    SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, explain_query_plan_default = 'legacy'
+);
+
+DROP TABLE tab;

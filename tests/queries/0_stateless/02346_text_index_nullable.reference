@@ -335,3 +335,7 @@ A null-producing preprocessor with a string-like tokenizer
 0
 -- ngrams: hasAnyTokens still uses the index
 1
+Nullable(String) named with the virtual column prefix
+3
+3
+1	1

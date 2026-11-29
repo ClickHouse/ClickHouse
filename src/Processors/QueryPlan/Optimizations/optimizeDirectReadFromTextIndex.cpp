@@ -560,14 +560,19 @@ public:
         auto used_inputs = getUsedInputs(actions_dag);
         NameSet used_columns;
 
+        /// Virtual columns are reported separately in `index_read_tasks`. Not by name: a physical column may have their prefix.
+        NameSet virtual_columns;
+        for (const auto & [_, index_read_task] : index_read_tasks)
+            for (const auto & column : index_read_task.columns)
+                virtual_columns.insert(column.name);
+
         for (const auto * input : actions_dag.getInputs())
         {
             if (used_inputs.contains(input))
             {
                 used_columns.insert(input->result_name);
 
-                /// Virtual columns are reported separately in `index_read_tasks`.
-                if (!original_inputs.contains(input) && !isTextIndexVirtualColumn(input->result_name))
+                if (!original_inputs.contains(input) && !virtual_columns.contains(input->result_name))
                     result.added_physical_columns.push_back(input->result_name);
             }
             else if (original_inputs.contains(input))
