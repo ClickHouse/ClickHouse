@@ -994,12 +994,16 @@ void StorageNATS::threadFunc()
 
     if (num_views != 0)
     {
+        /// Evaluated again: a consumer may have lost its connection, or the last view may have gone, during the cycle.
+        const bool is_connected_now = consumers_connected;
+        const bool deps_ready_now = checkDependencies(table_id);
+
         if (stream_control.isBlocked())
         {
             /// Also if a consumer failed meanwhile: a stopped or paused table drops what was received but not read.
             unsubscribeConsumers(/* discard_unread */ true);
         }
-        else if (!is_connected || !deps_ready)
+        else if (!is_connected_now || !deps_ready_now)
         {
             /// Nothing streams until all consumers are connected and the views are ready: the consumers that are still
             /// subscribed would take messages (with core NATS, also from the other members of a queue group) meanwhile.
@@ -1009,7 +1013,7 @@ void StorageNATS::threadFunc()
 
         /// While paused/stopped/views unready/disconnected the loop above does no work, so reschedule with a delay to avoid
         /// busy-looping; SYSTEM START reschedules it promptly via `scheduleStreamingTasks`.
-        if (consumers_queues_are_empty || stream_control.isBlocked() || !deps_ready || !is_connected)
+        if (consumers_queues_are_empty || stream_control.isBlocked() || !deps_ready_now || !is_connected_now)
             streaming_task->scheduleAfter(RESCHEDULE_MS);
         else
             streaming_task->schedule();

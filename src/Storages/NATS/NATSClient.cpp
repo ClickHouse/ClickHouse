@@ -562,8 +562,13 @@ void Connection::handshake(const ServerAddress & server)
 
 void Connection::updateDiscoveredServers(const Poco::JSON::Object & info)
 {
+    /// The server omits an empty list (`omitempty`), also in the `INFO` that it sends when the cluster changes: no field
+    /// means that there are no other servers.
     if (!info.has("connect_urls"))
+    {
+        discovered_servers.clear();
         return;
+    }
 
     std::vector<ServerAddress> servers;
     if (const auto urls = info.getArray("connect_urls"))
