@@ -489,6 +489,14 @@ function(clickhouse_postprocess_rust_lib target_name)
     ")
 endfunction()
 
+# The build script of `prqlc` takes its version from `git describe --tags --dirty` of the repository around it, which is ours:
+# the binary would depend on the commit, the tags that the clone has and the changes in the working tree, and `prqlc` would
+# report a version derived from ours. With `VERGEN_GIT_DESCRIBE` set, it is the version of the crate.
+file(READ "${ClickHouse_SOURCE_DIR}/contrib/Cargo.lock" _cargo_lock)
+string(REGEX MATCH "name = \"prqlc\"\nversion = \"([^\"]+)\"" _prqlc_version_match "${_cargo_lock}")
+set(RUST_PRQLC_VERSION "${CMAKE_MATCH_1}" CACHE INTERNAL "Rust config")
+unset(_cargo_lock)
+
 # Not the target directory of cargo (corrosion passes `--target-dir`): only build scripts read it, the one of
 # `delta_kernel_ffi` writes its headers there.
 set(RUST_BUILD_SCRIPT_TARGET_DIR "${CMAKE_BINARY_DIR}/contrib/delta-kernel-rs/include" CACHE INTERNAL "Rust config")
@@ -536,6 +544,9 @@ function(clickhouse_config_crate_env target_name)
     #
     # Refs: https://github.com/rust-lang/cargo/issues/15099#issuecomment-2732847355
     corrosion_set_env_vars(${target_name} "CARGO_NET_OFFLINE=true")
+    if (RUST_PRQLC_VERSION)
+        corrosion_set_env_vars(${target_name} "VERGEN_GIT_DESCRIBE=${RUST_PRQLC_VERSION}")
+    endif()
     # The build script of `delta_kernel_ffi` runs `cargo metadata` (cbindgen), which finds the vendored sources only through this.
     corrosion_set_env_vars(${target_name} "CARGO_HOME=${CMAKE_BINARY_DIR}/contrib/corrosion-cmake/")
     # Empty, so that `openssl-sys` does not bundle a copy of OpenSSL into the archive:
