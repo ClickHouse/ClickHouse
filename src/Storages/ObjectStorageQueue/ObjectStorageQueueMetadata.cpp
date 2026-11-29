@@ -616,7 +616,7 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
             }
             if (metadata_from_zk.has_value())
             {
-                table_metadata.adjustFromKeeper(metadata_from_zk.value());
+                table_metadata.adjustFromKeeper(metadata_from_zk.value(), strict);
                 /// A named collection can change without an `ALTER` of the table, so its source is always checked.
                 if (!strict && !source.from_named_collection && !metadata_from_zk->source_hash.empty()
                     && table_metadata.source_hash != metadata_from_zk->source_hash)

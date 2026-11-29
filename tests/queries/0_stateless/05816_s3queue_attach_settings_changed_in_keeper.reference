@@ -1,0 +1,5 @@
+attached	2
+persisted	2
+after_processing	delete
+tracked_file_ttl_sec	60
+tracked_files_limit	7
