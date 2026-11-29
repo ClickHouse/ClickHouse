@@ -452,8 +452,53 @@ Chunk convertToChunk(const Block & block)
     return chunk;
 }
 
+/// Aggregation by dictionary index (see `AggregationMethodSingleLowCardinalityDictionaryIndex`) inserts the keys
+/// into a column that shares the dictionary of the whole `MergeTree` part. That dictionary also holds the values
+/// of the rows that did not reach the aggregation, e.g. of the rows that `WHERE` filtered out. The consumers of
+/// the result must not see them: a function over the key is evaluated on the whole dictionary, so it would also be
+/// evaluated on (and could throw for) values that are not in the result. Leave only the referenced values, as the
+/// aggregation by value does. If the result references every value, the dictionary is kept as is.
+static void compactSharedDictionaries(Chunk & chunk)
+{
+    auto references_whole_dictionary = [](const ColumnLowCardinality & column)
+    {
+        const auto & dictionary = column.getDictionary();
+        const size_t dictionary_size = dictionary.size();
+        /// The default value (and `NULL`) is a part of every dictionary.
+        const size_t num_special_values = dictionary.getNestedTypeDefaultValueIndex() + 1;
+        const size_t rows = column.size();
+        if (rows + num_special_values < dictionary_size)
+            return false;
+
+        PaddedPODArray<UInt8> is_referenced(dictionary_size, 0);
+        size_t num_referenced = 0;
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const size_t index = column.getIndexAt(row);
+            if (index >= num_special_values && !is_referenced[index])
+            {
+                is_referenced[index] = 1;
+                ++num_referenced;
+            }
+        }
+        return num_referenced + num_special_values >= dictionary_size;
+    };
+
+    const size_t rows = chunk.getNumRows();
+    auto columns = chunk.detachColumns();
+    for (auto & column : columns)
+    {
+        const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get());
+        if (low_cardinality && low_cardinality->isSharedDictionary() && !references_whole_dictionary(*low_cardinality))
+            column = low_cardinality->cutAndCompact(0, low_cardinality->size());
+    }
+    chunk.setColumns(std::move(columns), rows);
+}
+
 static Chunk convertToChunk(Aggregator::AggregatedChunk && agg_chunk)
 {
+    compactSharedDictionaries(agg_chunk.chunk);
+
     auto info = std::make_shared<AggregatedChunkInfo>();
     info->bucket_num = agg_chunk.bucket_num;
     info->is_overflows = agg_chunk.is_overflows;
