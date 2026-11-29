@@ -1020,7 +1020,7 @@ The wire format and rules are different for these two categories.
 | **Typed paths** | Always (even if NULL) | Type-specific binary format | Yes |
 | **Dynamic paths** | Only if non-null | Dynamic | No |
 
-Paths are serialized in three groups, written sequentially: typed paths, dynamic paths, then shared data (overflow) paths. Typed and dynamic paths are written in an implementation-defined order (determined by internal hash-map iteration), while shared data paths are written in alphabetical order. Readers should not rely on any specific path ordering. The deserializer dispatches each path by name, not by position.
+Paths are written in a single sequence sorted by path name, with typed, dynamic and shared data (overflow) paths interleaved. The deserializer dispatches each path by name, not by position, so it accepts the paths in any order.
 
 Each JSON row in RowBinary format is serialized as:
 
