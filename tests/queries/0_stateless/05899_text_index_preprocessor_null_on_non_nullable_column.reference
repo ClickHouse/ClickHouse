@@ -1,0 +1,26 @@
+-- String
+[2,3]
+[2,3]
+[2,3]
+[2,3]
+[2,3]
+[2,3]
+[2,3]
+1	1	1	1	1
+2	0	0	0	0
+3	0	0	0	0
+-- LowCardinality(String)
+[2,3]
+[2,3]
+[2,3]
+-- FixedString
+[2,3]
+[2,3]
+-- Partially materialized
+[2,3,5,6]
+[2,3,5,6]
+-- Nullable(String)
+1	1
+2	\N
+3	0
+4	\N

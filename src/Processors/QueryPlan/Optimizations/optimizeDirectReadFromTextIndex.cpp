@@ -910,6 +910,16 @@ private:
         FunctionOverloadResolverPtr new_function_base = FunctionFactory::instance().get(function_name, context);
         const ActionsDAG::Node * new_function_node = &actions_dag.addFunction(new_function_base, new_children, "");
 
+        /// A preprocessor like `nullIf(s, '')` can make a non-Nullable value NULL. The index has no tokens for it, so it is 0.
+        if (isNullableOrLowCardinalityNullable(new_function_node->result_type)
+            && !isNullableOrLowCardinalityNullable(function_node.result_type))
+        {
+            auto uint8_type = std::make_shared<DataTypeUInt8>();
+            const auto & false_node = actions_dag.addColumn(uint8_type->createColumnConst(0, 0), uint8_type, "false");
+            FunctionOverloadResolverPtr if_null = FunctionFactory::instance().get("ifNull", context);
+            new_function_node = &actions_dag.addFunction(if_null, {new_function_node, &false_node}, "");
+        }
+
         if (!new_function_node->result_type->equals(*function_node.result_type))
             new_function_node = &actions_dag.addCast(*new_function_node, function_node.result_type, "", context);
 
