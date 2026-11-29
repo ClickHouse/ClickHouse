@@ -54,7 +54,7 @@ SETTINGS merge_tree_min_rows_for_concurrent_read = 1,
 
 # The outer values are raised so that under the leak one stream covers the whole part; the wide branch
 # lowers them so its part splits into all 4 planned streams.
-SETTINGS="--enable_analyzer=1 --automatic_parallel_replicas_mode=0 --enable_parallel_replicas=1 \
+SETTINGS="--automatic_parallel_replicas_mode=0 --enable_parallel_replicas=1 \
 --parallel_replicas_for_non_replicated_merge_tree=1 --max_parallel_replicas=3 \
 --cluster_for_parallel_replicas=test_cluster_one_shard_three_replicas_localhost \
 --parallel_replicas_local_plan=1 --parallel_replicas_plan_based=0 --parallel_replicas_allow_view_over_mergetree=1 \

@@ -27,7 +27,7 @@ INSERT INTO t_soft_limit SELECT number, number FROM numbers(20000);
 INSERT INTO t_soft_limit SELECT number, number FROM numbers(20000, 20000);
 "
 
-SETTINGS="--enable_analyzer=1 --make_distributed_plan=1 --distributed_plan_execute_locally=1 \
+SETTINGS="--make_distributed_plan=1 --distributed_plan_execute_locally=1 \
 --serialize_query_plan=1 --distributed_plan_read_in_order=1 --enable_parallel_replicas=0 \
 --automatic_parallel_replicas_mode=0 --optimize_read_in_order=1 --max_threads=4"
 

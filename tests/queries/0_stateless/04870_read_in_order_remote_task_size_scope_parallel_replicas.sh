@@ -43,7 +43,7 @@ SELECT key FROM t_remote_task_size
 SETTINGS merge_tree_min_bytes_per_task_for_remote_reading = 1;
 "
 
-SETTINGS="--enable_analyzer=1 --automatic_parallel_replicas_mode=0 --enable_parallel_replicas=1 \
+SETTINGS="--automatic_parallel_replicas_mode=0 --enable_parallel_replicas=1 \
 --parallel_replicas_for_non_replicated_merge_tree=1 --max_parallel_replicas=3 \
 --cluster_for_parallel_replicas=test_cluster_one_shard_three_replicas_localhost \
 --parallel_replicas_local_plan=1 --parallel_replicas_allow_view_over_mergetree=1 \
