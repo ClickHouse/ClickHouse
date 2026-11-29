@@ -23,6 +23,7 @@
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/randomSeed.h>
 #include <Common/DNSResolver.h>
+#include <Common/FailPoint.h>
 #include <Interpreters/DDLTask.h>
 #include <shared_mutex>
 #include <Core/ServerUUID.h>
@@ -48,6 +49,11 @@ namespace DimensionalMetrics
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char object_storage_queue_pause_after_create_ancestors[];
+}
 
 namespace ErrorCodes
 {
@@ -596,6 +602,9 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
     bool warned = false;
 
     zk_retries.retryLoop([&] { getZooKeeper(log, zookeeper_name)->createAncestors(zookeeper_path); });
+
+    /// Lets a test remove the parent node concurrently, between creating it and creating the table nodes under it.
+    FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_after_create_ancestors);
 
     for (size_t i = 0; i < 1000; ++i)
     {

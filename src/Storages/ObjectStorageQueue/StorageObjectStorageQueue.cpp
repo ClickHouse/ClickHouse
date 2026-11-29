@@ -110,6 +110,7 @@ namespace ServerSetting
 {
     extern const ServerSettingsUInt64 keeper_multiread_batch_size;
     extern const ServerSettingsBool s3queue_disable_streaming;
+    extern const ServerSettingsBool s3queue_remove_empty_database_node;
 }
 
 namespace ObjectStorageQueueSetting
@@ -675,7 +676,10 @@ void StorageObjectStorageQueue::shutdown(bool is_drop)
 
         /// The default `keeper_path` is `<s3queue_default_zookeeper_path>/<database UUID>/<table UUID>`.
         /// Remove the per-database node once the last table under it is dropped, otherwise it stays in Keeper forever.
-        if (is_drop && !keep_data_in_keeper && !can_be_moved_between_databases)
+        /// It is guarded by a server setting, because older servers fail to create a table under the node if it is removed
+        /// at the same moment: they create it only once, before the retries in `ObjectStorageQueueMetadata::syncWithKeeper`.
+        if (is_drop && !keep_data_in_keeper && !can_be_moved_between_databases
+            && getContext()->getServerSettings()[ServerSetting::s3queue_remove_empty_database_node])
             tryRemoveEmptyDatabaseNode();
     }
 
