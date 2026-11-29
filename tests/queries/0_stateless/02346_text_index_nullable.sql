@@ -541,6 +541,15 @@ SELECT id FROM tab WHERE NOT hasToken(str, 'hello') ORDER BY id;
 SELECT '-- LowCardinality(Nullable): isNull(hasToken) is rows 2 and 4';
 SELECT id FROM tab WHERE isNull(hasToken(str, 'hello')) ORDER BY id;
 
+-- No `.null` subcolumn here, so direct read takes the NULLs from the column itself.
+SELECT '-- LowCardinality(Nullable): direct read restores the NULL rows';
+SELECT id FROM tab WHERE NOT hasToken(str, 'hello') ORDER BY id SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+SELECT countIf(explain LIKE '%INPUT%\_\_text_index%') > 0, countIf(explain LIKE '%isNull(str)%') > 0 FROM
+(
+    EXPLAIN actions = 1 SELECT id FROM tab WHERE NOT hasToken(str, 'hello')
+    SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, explain_query_plan_default = 'legacy'
+);
+
 SELECT '-- has[Any|All]Token on NULL should not match anything';
 SELECT count() FROM tab WHERE hasToken(str, NULL);
 SELECT count() FROM tab WHERE hasAllToken(str, NULL);
@@ -729,6 +738,77 @@ SELECT countIf(explain LIKE '%INPUT%\_\_text_index%') > 0, countIf(explain LIKE 
     SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, explain_query_plan_default = 'legacy'
 );
 SELECT id FROM tab WHERE startsWith(str, '1234') ORDER BY id SETTINGS use_skip_indexes = 1;
+
+DROP TABLE tab;
+
+CREATE TABLE tab
+(
+    id  UInt32,
+    str Nullable(String),
+    INDEX idx(str) TYPE text(tokenizer = ngrams(3), preprocessor = hex(toUInt64OrNull(toNullable(str))))
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO tab VALUES (1, '1234x'), (2, '4567');
+
+-- Nullable only through `toNullable`, which does not make `toUInt64OrNull` NULL-propagating.
+SELECT '-- hex(toUInt64OrNull(toNullable(str))) is null-producing';
+SELECT id FROM tab WHERE NOT hasAnyTokens(str, '1234') ORDER BY id SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+SELECT id FROM tab WHERE NOT hasAnyTokens(str, '1234') ORDER BY id SETTINGS query_plan_direct_read_from_text_index = 0;
+SELECT countIf(explain LIKE '%INPUT%\_\_text_index%') > 0, countIf(explain LIKE '%isNull(hex(toUInt64OrNull(toNullable(str))))%') > 0 FROM
+(
+    EXPLAIN actions = 1 SELECT id FROM tab WHERE NOT hasAnyTokens(str, '1234')
+    SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, explain_query_plan_default = 'legacy'
+);
+SELECT id FROM tab WHERE startsWith(str, '1234') ORDER BY id SETTINGS use_skip_indexes = 1;
+
+DROP TABLE tab;
+
+CREATE TABLE tab
+(
+    id  UInt32,
+    str Nullable(String),
+    INDEX idx(str) TYPE text(tokenizer = ngrams(3), preprocessor = hex(CAST(str, 'Nullable(UInt64)')))
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO tab VALUES (1, '1234x'), (2, '4567');
+
+-- Unlike a CAST that only adds nullability, this one is NULL where the value does not parse.
+SELECT '-- hex(CAST(str, Nullable(UInt64))) is null-producing';
+SELECT id FROM tab WHERE NOT hasAnyTokens(str, '1234') ORDER BY id SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+SELECT id FROM tab WHERE NOT hasAnyTokens(str, '1234') ORDER BY id SETTINGS query_plan_direct_read_from_text_index = 0;
+SELECT countIf(explain LIKE '%INPUT%\_\_text_index%') > 0, countIf(explain LIKE '%isNull(hex(CAST(str, %') > 0 FROM
+(
+    EXPLAIN actions = 1 SELECT id FROM tab WHERE NOT hasAnyTokens(str, '1234')
+    SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, explain_query_plan_default = 'legacy'
+);
+SELECT id FROM tab WHERE startsWith(str, '1234') ORDER BY id SETTINGS use_skip_indexes = 1;
+
+DROP TABLE tab;
+
+CREATE TABLE tab
+(
+    id  UInt32,
+    str Nullable(String),
+    INDEX idx(str) TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = arrayStringConcat(splitByChar(',', str), ' '))
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO tab VALUES (1, 'hello,world'), (2, NULL), (3, 'foo');
+
+-- `splitByChar` cannot return a Nullable, so the NULL of row 2 becomes an empty array.
+SELECT '-- arrayStringConcat(splitByChar(...)) is null-removing';
+SELECT id FROM tab WHERE NOT hasToken(str, 'hello') ORDER BY id SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+SELECT id FROM tab WHERE NOT hasToken(str, 'hello') ORDER BY id SETTINGS query_plan_direct_read_from_text_index = 0;
+SELECT countIf(explain LIKE '%INPUT%\_\_text_index%') > 0, countIf(explain LIKE '%str.null%' OR explain LIKE '%isNull(str)%') = 0 FROM
+(
+    EXPLAIN actions = 1 SELECT id FROM tab WHERE NOT hasToken(str, 'hello')
+    SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, explain_query_plan_default = 'legacy'
+);
 
 DROP TABLE tab;
 

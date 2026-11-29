@@ -224,6 +224,9 @@ LowCardinality(Nullable(String))
 -- LowCardinality(Nullable): isNull(hasToken) is rows 2 and 4
 2
 4
+-- LowCardinality(Nullable): direct read restores the NULL rows
+3
+1	1
 -- has[Any|All]Token on NULL should not match anything
 0
 0
@@ -284,6 +287,22 @@ Nullable(String) with a null-producing preprocessor
 2
 1	1
 1
+-- hex(toUInt64OrNull(toNullable(str))) is null-producing
+2
+2
+1	1
+1
+-- hex(CAST(str, Nullable(UInt64))) is null-producing
+2
+2
+1	1
+1
+-- arrayStringConcat(splitByChar(...)) is null-removing
+2
+3
+2
+3
+1	1
 -- lower(toNullable(str)) neither produces nor removes NULLs
 3
 3

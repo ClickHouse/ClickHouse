@@ -124,7 +124,8 @@ ActionsDAG createActionsDAGForPreprocessor(
     return actions_dag;
 }
 
-/// `CAST` and `toNullable` widen to Nullable but never nullify a value, so look underneath them.
+/// `toNullable` and a `CAST` that only adds nullability never nullify a value, so look underneath them.
+/// A `CAST` of a String to `Nullable(UInt64)` does: it is NULL where the value does not parse.
 bool isWideningWrapper(const ActionsDAG::Node & node)
 {
     if (node.type == ActionsDAG::ActionType::ALIAS)
@@ -134,23 +135,11 @@ bool isWideningWrapper(const ActionsDAG::Node & node)
         return false;
 
     const auto & name = node.function_base->getName();
-    return name == "CAST" || name == "_CAST" || name == "toNullable";
-}
+    if (name == "toNullable")
+        return true;
 
-/// With the default Nullable handling a function is NULL exactly where an argument is; the ones that opt
-/// out (`nullIf`, `ifNull`, ...) manage NULLs themselves and may synthesize or remove them, and so may one
-/// that is Nullable over non-Nullable arguments, e.g. `toUInt64OrNull(str)`.
-bool isNullPropagating(const ActionsDAG::Node & node)
-{
-    if (node.type != ActionsDAG::ActionType::FUNCTION)
-        return false;
-
-    const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(node.function_base.get());
-    if (!adaptor || !adaptor->getFunction()->useDefaultImplementationForNulls())
-        return false;
-
-    return !isNullableOrLowCardinalityNullable(node.result_type)
-        || std::ranges::any_of(node.children, [](const auto * child) { return isNullableOrLowCardinalityNullable(child->result_type); });
+    return (name == "CAST" || name == "_CAST")
+        && removeLowCardinalityAndNullable(node.result_type)->equals(*removeLowCardinalityAndNullable(node.children.front()->result_type));
 }
 
 const ActionsDAG::Node & peelWideningWrappers(const ActionsDAG::Node & node)
@@ -160,6 +149,24 @@ const ActionsDAG::Node & peelWideningWrappers(const ActionsDAG::Node & node)
         result = result->children.front();
 
     return *result;
+}
+
+/// With the default Nullable handling a function is NULL exactly where an argument is. The ones that opt out (`nullIf`,
+/// `ifNull`, ...) may synthesize or remove NULLs, and so may one that is Nullable over arguments that are not, but for a
+/// widening wrapper (`toUInt64OrNull(toNullable(str))`), or one whose result cannot be Nullable (`splitByChar`).
+bool isNullPropagating(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION)
+        return false;
+
+    const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(node.function_base.get());
+    if (!adaptor || !adaptor->getFunction()->useDefaultImplementationForNulls())
+        return false;
+
+    if (!isNullableOrLowCardinalityNullable(node.result_type))
+        return std::ranges::none_of(node.children, [](const auto * child) { return isNullableOrLowCardinalityNullable(child->result_type); });
+
+    return std::ranges::any_of(node.children, [](const auto * child) { return isNullableOrLowCardinalityNullable(peelWideningWrappers(*child).result_type); });
 }
 
 /// True when the expression can produce NULL from arguments that are all non-NULL, e.g. `nullIf(str, '')`.
