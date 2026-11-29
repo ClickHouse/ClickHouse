@@ -1954,6 +1954,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
     QueryProcessingStage::Enum till_stage = QueryProcessingStage::Enum::FetchColumns;
 
+    bool cluster_prewhere_moved_to_wrap_where = false;
     if (wrap_read_columns_in_subquery)
     {
         auto original_table_expression = table_expression;
@@ -2001,6 +2002,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
           * expression may throw on rows that `PREWHERE` excludes (`PREWHERE n != 0 WHERE intDiv(1, n) > 0`),
           * and a single `and` does not keep that evaluation order when short-circuit evaluation
           * is disabled. The outer `WHERE` is still applied on the initiator, after the wrap.
+          * For the same reason the outer `WHERE` must not reach the wrapped read through the plan-level
+          * filter push-down either (see `ReadFromCluster::ignorePushedDownFilters`): there it would be
+          * evaluated together with the moved `PREWHERE` on the list of files, or before it on the replicas.
           */
         QueryTreeNodePtr wrap_prewhere;
         if (query_prewhere && table_expression_data.getPrewhereFilterActions())
@@ -2013,6 +2017,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             {
                 wrap_where = std::move(wrap_prewhere);
                 wrap_prewhere = {};
+                cluster_prewhere_moved_to_wrap_where = true;
             }
         }
 
@@ -3282,6 +3287,19 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             const auto & mapping = subquery_planner.getQueryNodeToPlanStepMapping();
             query_node_to_plan_step_mapping.insert(mapping.begin(), mapping.end());
             query_plan = std::move(subquery_planner).extractQueryPlan();
+
+            if (cluster_prewhere_moved_to_wrap_where)
+            {
+                std::vector<QueryPlan::Node *> nodes_to_visit{query_plan.getRootNode()};
+                while (!nodes_to_visit.empty())
+                {
+                    auto * node = nodes_to_visit.back();
+                    nodes_to_visit.pop_back();
+                    if (auto * read_from_cluster = typeid_cast<ReadFromCluster *>(node->step.get()))
+                        read_from_cluster->ignorePushedDownFilters();
+                    nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
+                }
+            }
         }
 
         auto & alias_column_expressions = table_expression_data.getAliasColumnExpressions();

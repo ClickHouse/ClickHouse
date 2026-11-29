@@ -232,6 +232,11 @@ String serializeFilterForReplicas(const ActionsDAG::Node & predicate, const Unor
 
 void ReadFromCluster::applyFilters(ActionDAGNodes added_filter_nodes)
 {
+    /// See `ignorePushedDownFilters`. `filter_actions_dag` stays empty, so the listing of files
+    /// uses only the filter of the query itself (`query_info.filter_actions_dag`).
+    if (ignore_pushed_down_filters)
+        return;
+
     SourceStepWithFilter::applyFilters(std::move(added_filter_nodes));
 
     pushed_down_filter.clear();

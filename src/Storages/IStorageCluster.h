@@ -111,6 +111,12 @@ public:
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
 
+    /// The query of this step has a filter that the filters pushed down later must not precede:
+    /// the `PREWHERE` of a JOIN that the planner moved into `WHERE` of the subquery that wraps this table.
+    /// The outer `WHERE` may throw on the rows (or on the files) that this `PREWHERE` excludes, so it is
+    /// used neither for the listing of files on the initiator nor as the filter sent to the replicas.
+    void ignorePushedDownFilters() { ignore_pushed_down_filters = true; }
+
     ReadFromCluster(
         const Names & column_names_,
         const SelectQueryInfo & query_info_,
@@ -143,6 +149,7 @@ private:
     QueryProcessingStage::Enum processed_stage;
     ClusterPtr cluster;
     LoggerPtr log;
+    bool ignore_pushed_down_filters = false;
 
     std::optional<RemoteQueryExecutor::Extension> extension;
     /// Listing DAG after wrap `WHERE` is ANDed with a later optimizer filter
