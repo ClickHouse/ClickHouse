@@ -22,7 +22,9 @@ JEMALLOC_SOURCE_DIR = f"{TEMP}/jemalloc-{JEMALLOC_VERSION}"
 JEMALLOC_LIBRARY = f"{JEMALLOC_SOURCE_DIR}/lib/libjemalloc_pic.a"
 
 # The toolchain executables are linked statically against musl, so that they run on any Linux
-# regardless of its libc. Their dependencies (the C++ runtime, compiler-rt, zlib, zstd) are built
+# regardless of its libc. They are static position-independent executables (`-static-pie`), which
+# keeps ASLR and a read-only `PT_GNU_RELRO`: musl's `rcrt1.o` relocates the executable at startup
+# and then protects that segment. Their dependencies (the C++ runtime, compiler-rt, zlib, zstd) are built
 # against musl into a sysroot of their own. musl is ClickHouse's patched fork, at the tip of its
 # release branch.
 MUSL_REPO = "https://github.com/ClickHouse/musl.git"
@@ -170,8 +172,10 @@ def musl_cxx_flags():
 
 
 def musl_exe_linker_flags():
+    # Everything linked in is position-independent: clang compiles for the musl target with
+    # `-fPIE` by default, and LLVM, the runtimes, zlib, zstd and jemalloc are built with `-fPIC`.
     return (
-        f"-static --rtlib=compiler-rt --unwindlib=libunwind"
+        f"-static-pie --rtlib=compiler-rt --unwindlib=libunwind"
         f" -Wl,-z,stack-size={MUSL_THREAD_STACK_SIZE}"
     )
 
@@ -201,12 +205,14 @@ def shell_is_elf(path):
     return f'[ "$(head -c 4 "{path}" | tail -c 3)" = ELF ]'
 
 
-def shell_is_static(path):
-    """A shell condition that is true if :param path: is a static (non-PIE) executable: one
-    without a program interpreter or a dynamic section."""
+def shell_is_static_pie(path):
+    """A shell condition that is true if :param path: is a static position-independent
+    executable: an `ET_DYN` file without a program interpreter and without needed libraries."""
+    readelf = f"llvm-readelf-{LLVM_VERSION}"
     return (
-        f'! llvm-readelf-{LLVM_VERSION} --program-headers "{path}"'
-        f" | grep -qE '^ +(INTERP|DYNAMIC) '"
+        f'{readelf} --file-header "{path}" | grep -qE \'^ +Type: +DYN \''
+        f' && ! {readelf} --program-headers "{path}" | grep -qE \'^ +INTERP \''
+        f' && ! {readelf} --dynamic-table "{path}" | grep -q NEEDED'
     )
 
 
@@ -487,7 +493,7 @@ def main():
                         f"clang++-{LLVM_VERSION} {musl_cxx_flags()} {musl_exe_linker_flags()}"
                         f" -fuse-ld=lld -O2 {test_source} -o {test_binary}",
                         f"{test_binary}",
-                        shell_is_static(test_binary),
+                        shell_is_static_pie(test_binary),
                     ],
                 )
             )
@@ -1098,9 +1104,10 @@ def main():
         # Clean up BOLT intermediates
         print("Cleaning BOLT intermediate files")
         clean_dirs(CH_BOLT_BUILD_DIR, BOLT_PROFILES_DIR)
+        # `lexists`: `clang++.inst` is a symlink to `clang_instrumented`, which is removed first
         for f in [clang_instrumented, clangpp_inst, BOLT_FDATA_PATH, clang_bolted]:
             try:
-                if f and os.path.exists(f):
+                if f and os.path.lexists(f):
                     os.remove(f)
             except OSError:
                 pass
@@ -1134,12 +1141,12 @@ def main():
 
         results.append(
             Result.from_commands_run(
-                name="Check that executables are static",
+                name="Check that executables are static PIE",
                 command=(
                     f"for f in {STAGE2_INSTALL_DIR}/bin/*; do"
                     f' [ -L "$f" ] && continue;'
                     f" {shell_is_elf('$f')} || continue;"
-                    f" {shell_is_static('$f')} || {{ echo \"$f is not statically linked\"; exit 1; }};"
+                    f" {{ {shell_is_static_pie('$f')}; }} || {{ echo \"$f is not a static position-independent executable\"; exit 1; }};"
                     f" {shell_has_thread_stack_size('$f')} || {{ echo \"$f has no {MUSL_THREAD_STACK_SIZE} byte PT_GNU_STACK\"; exit 1; }};"
                     f" done"
                 ),
