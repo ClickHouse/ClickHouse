@@ -776,12 +776,11 @@ void DistributedSink::onFinish()
                 {
                     if (job.executor)
                     {
-                        pool->scheduleOrThrowOnError([&job, thread_group = CurrentThread::getGroup()]()
+                        pool->scheduleOrThrowOnError(attachedJob(ThreadName::DISTRIBUTED_SINK, [&job]()
                         {
-                            ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_SINK);
 
                             job.executor->finish();
-                        });
+                        }));
 
                         /// `writeSync` only pushes blocks into the local nested pipelines; the
                         /// quorum part is committed by `finish`. Therefore the local jobs must be
