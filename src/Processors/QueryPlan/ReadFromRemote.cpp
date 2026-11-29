@@ -168,6 +168,7 @@ static void enforceAggregationInOrder(
     QueryProcessingStage::Enum stage,
     const ClusterProxy::SelectStreamFactory::Shards * shards,
     const SortDescription & sort_description,
+    bool use_explicit_sorting,
     Context & context)
 {
     if (stage != QueryProcessingStage::WithMergeableState)
@@ -176,7 +177,8 @@ static void enforceAggregationInOrder(
             "Cannot enforce aggregation in order for ReadFromRemote step up to stage {}",
             QueryProcessingStage::toString(stage));
 
-    context.setSetting("optimize_aggregation_in_order", true);
+    /// An explicitly sorted local plan is ordered by the keys ascending; only a shard that sorts explicitly too matches it.
+    context.setSetting("optimize_aggregation_in_order", !use_explicit_sorting);
     context.setSetting("force_aggregation_in_order", true);
 
     if (!shards)
@@ -244,9 +246,9 @@ void ReadFromRemote::enableMemoryBoundMerging()
     DB::enableMemoryBoundMerging(stage, &shards, *context);
 }
 
-void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_description)
+void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting)
 {
-    DB::enforceAggregationInOrder(stage, &shards, sort_description, *context);
+    DB::enforceAggregationInOrder(stage, &shards, sort_description, use_explicit_sorting, *context);
 }
 
 static ASTSelectQuery & getSelectQuery(ASTPtr ast)
@@ -1236,9 +1238,9 @@ void ReadFromParallelRemoteReplicasStep::enableMemoryBoundMerging()
     DB::enableMemoryBoundMerging(stage, nullptr, *context);
 }
 
-void ReadFromParallelRemoteReplicasStep::enforceAggregationInOrder(const SortDescription & sort_description)
+void ReadFromParallelRemoteReplicasStep::enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting)
 {
-    DB::enforceAggregationInOrder(stage, nullptr, sort_description, *context);
+    DB::enforceAggregationInOrder(stage, nullptr, sort_description, use_explicit_sorting, *context);
 }
 
 void ReadFromParallelRemoteReplicasStep::enableGroupByTopK(size_t top_k_limit)
