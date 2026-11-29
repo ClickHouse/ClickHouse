@@ -1569,6 +1569,24 @@ static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
     removeSettingsFromQuery(ast, limit_settings);
 }
 
+/// PARALLEL WITH and EXECUTE AS run each nested statement with its own ON CLUSTER clause, so clear it on every node.
+static void removeOnClusterFromFuzzedQuery(const ASTPtr & ast)
+{
+    std::vector<ASTPtr> nodes_to_process{ast};
+    while (!nodes_to_process.empty())
+    {
+        auto node = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        if (auto * on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(node.get()))
+            on_cluster->cluster.clear();
+
+        for (const auto & child : node->children)
+            if (child)
+                nodes_to_process.push_back(child);
+    }
+}
+
 class ImplicitTransactionControlExecutor
 {
 public:
@@ -4212,8 +4230,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         stripFuzzerSafetyLimitSettings(fuzzed_ast);
 
         /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
-        if (auto * on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(fuzzed_ast.get()))
-            on_cluster->cluster.clear();
+        removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
