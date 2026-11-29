@@ -858,6 +858,20 @@ bool clauseDefinesAliasUsedElsewhere(const ASTSelectQuery & select, const ASTPtr
     return false;
 }
 
+/// True if any of `parts` references an alias defined in the SELECT list. NoREC and TLP Aggregate replace
+/// the SELECT list but keep these parts, where such a reference would rebind to a table column.
+bool referencesSelectAlias(const ASTSelectQuery & select, const ASTs & parts, const NameToNameMap & query_parameters)
+{
+    std::unordered_set<String> select_aliases;
+    collectAliases(select.select(), select_aliases);
+    if (select_aliases.empty())
+        return false;
+    for (const auto & part : parts)
+        if (referencesAnyAlias(part, select_aliases, query_parameters))
+            return true;
+    return false;
+}
+
 /// PASTE JOIN pairs rows by position — WHERE filtering changes positions, breaking the invariant.
 bool hasPasteJoin(const ASTSelectQuery & select)
 {
@@ -1944,15 +1958,8 @@ bool QueryOracleChecker::checkNoREC(const ASTSelectQuery & select, const Context
     /// `SELECT indexOf([1025 AS x, ...], ...) ... WHERE x = 1`), the
     /// reference silently rebinds to the table column in the rewritten
     /// query — different semantics, false mismatch.
-    {
-        std::unordered_set<String> select_aliases;
-        collectAliases(select.select(), select_aliases);
-        const auto & query_parameters = context->getQueryParameters();
-        if (!select_aliases.empty()
-            && (referencesAnyAlias(select.where(), select_aliases, query_parameters)
-                || referencesAnyAlias(select.tables(), select_aliases, query_parameters)))
-            return false;
-    }
+    if (referencesSelectAlias(select, {select.where(), select.tables()}, context->getQueryParameters()))
+        return false;
 
     /// The rewrite also drops the WITH clause; an alias defined there can be
     /// referenced by the predicate even invisibly (through `*` expansion), so
@@ -2429,6 +2436,15 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
                 continue;
             return false;
         }
+    }
+
+    /// The partition queries replace the SELECT list but keep FROM, GROUP BY and the aggregate arguments.
+    /// WHERE is not checked: the three partitions cover every row whatever the predicate binds to.
+    {
+        ASTs kept_parts = {select.tables(), select.groupBy()};
+        kept_parts.insert(kept_parts.end(), agg_data.aggregates.begin(), agg_data.aggregates.end());
+        if (referencesSelectAlias(select, kept_parts, context->getQueryParameters()))
+            return false;
     }
 
     ASTPtr predicate = select.where()->clone();
