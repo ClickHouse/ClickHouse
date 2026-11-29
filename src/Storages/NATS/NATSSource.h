@@ -51,7 +51,8 @@ public:
     bool wasConsumptionAborted() const { return consumption_aborted; }
 
 private:
-    Chunk generateImpl();
+    /// `consumer_lock` is released while the format parses a message.
+    Chunk generateImpl(std::unique_lock<std::mutex> & consumer_lock);
     bool checkTimeLimit() const;
     /// Waits `nats_reconnect_wait` before the next attempt to connect, unless the query is cancelled or its time is up.
     void waitBeforeReconnect();

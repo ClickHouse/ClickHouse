@@ -20,9 +20,9 @@ static constexpr UInt64 WAIT_SLICE_MS = 100;
 /// A consumer that nobody reads from requests more messages only while it buffers fewer than this.
 static constexpr size_t MAX_BUFFERED_WHILE_IDLE = 10000;
 /// The limit of the messages that a consumer keeps, also across reconnects: each connection buffers at most as many too.
-static constexpr size_t MAX_BUFFERED_MESSAGES = 100000;
+static constexpr size_t MAX_BUFFERED_MESSAGES = 1000000;
 /// And of their size.
-static constexpr size_t MAX_BUFFERED_BYTES = 256 * 1024 * 1024;
+static constexpr size_t MAX_BUFFERED_BYTES = 512 * 1024 * 1024;
 
 INATSConsumer::INATSConsumer(
     const NATSConfiguration & configuration,

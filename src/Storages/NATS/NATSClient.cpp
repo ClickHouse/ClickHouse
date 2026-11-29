@@ -60,9 +60,9 @@ constexpr UInt64 MAX_PAYLOAD_LIMIT = 64 * 1024 * 1024;
 constexpr size_t OUTPUT_BUFFER_SIZE = 1024 * 1024;
 
 /// A connection stops reading messages once it has buffered this many: the server is back-pressured through TCP.
-constexpr size_t MAX_BUFFERED_MESSAGES = 100000;
+constexpr size_t MAX_BUFFERED_MESSAGES = 1000000;
 /// And at most this many bytes of their data: a few large messages must not take gigabytes.
-constexpr size_t MAX_BUFFERED_BYTES = 256 * 1024 * 1024;
+constexpr size_t MAX_BUFFERED_BYTES = 512 * 1024 * 1024;
 
 /// How many operations `processIncoming` reads at most in one call.
 constexpr size_t MAX_OPERATIONS_PER_PROCESSING = 100000;

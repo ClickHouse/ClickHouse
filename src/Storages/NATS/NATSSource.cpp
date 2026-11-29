@@ -158,7 +158,7 @@ Chunk NATSSource::generate()
 
     /// Between the calls (e.g. while the rest of the pipeline processes the block), the storage keeps the connection alive.
     auto consumer_lock = consumer->lockForUse();
-    auto chunk = generateImpl();
+    auto chunk = generateImpl(consumer_lock);
 
     if (!chunk && commit_on_select && !consumption_aborted && consumer)
         consumer->ackConsumed();
@@ -166,7 +166,7 @@ Chunk NATSSource::generate()
     return chunk;
 }
 
-Chunk NATSSource::generateImpl()
+Chunk NATSSource::generateImpl(std::unique_lock<std::mutex> & consumer_lock)
 {
     if (is_finished)
         return {};
@@ -297,7 +297,19 @@ Chunk NATSSource::generateImpl()
 
         if (buf)
         {
-            new_rows = executor.execute(*buf);
+            /// Parsing can take long (e.g. a slow schema registry, a large message), and it uses only the message that
+            /// `consume` returned, which the storage does not touch: meanwhile it keeps the connection alive.
+            consumer_lock.unlock();
+            try
+            {
+                new_rows = executor.execute(*buf);
+            }
+            catch (...)
+            {
+                consumer_lock.lock();
+                throw;
+            }
+            consumer_lock.lock();
 
             /// Passed over by `nats_skip_broken_messages`.
             if (new_rows == 0)
