@@ -1,0 +1,61 @@
+--- a SQL function called on a column whose body loads a dictionary on constants is refused ---
+structure_function: dump rc=210
+would run when the table is loaded
+structure_function: table dumped: 0
+structure_function: no command ran
+structure_function_constant_argument: dump rc=210
+would run when the table is loaded
+structure_function_constant_argument: table dumped: 0
+structure_function_constant_argument: no command ran
+structure_function_nested: dump rc=210
+would run when the table is loaded
+structure_function_nested: table dumped: 0
+structure_function_nested: no command ran
+ttl_function: dump rc=210
+would run when the table is loaded
+ttl_function: table dumped: 0
+ttl_function: no command ran
+projection_function: dump rc=210
+would run when the table is loaded
+projection_function: table dumped: 0
+projection_function: no command ran
+index_function: dump rc=210
+would run when the table is loaded
+index_function: table dumped: 0
+index_function: no command ran
+--- a structure read from a named collection is checked as one in the statement ---
+named_collection_structure: dump rc=210
+would run when the table is loaded
+named_collection_structure: table dumped: 0
+named_collection_structure: no command ran
+named_collection_function: dump rc=210
+would run when the table is loaded
+named_collection_function: table dumped: 0
+named_collection_function: no command ran
+--- a table named by IN in a structure is refused before it infers its schema from a FIFO ---
+structure_in_table: dump rc=210
+would be resolved when the table is loaded
+structure_in_table: table dumped: 0
+structure_in_table: no command ran
+--- a function whose lookup reads its column argument, a structure the statement overrides, or IN a column, is dumped ---
+structure_function_lookup: dump rc=0
+structure_function_lookup: table dumped: 1
+structure_function_lookup: no command ran
+structure_function_column_argument: dump rc=0
+structure_function_column_argument: table dumped: 1
+structure_function_column_argument: no command ran
+structure_function_plain: dump rc=0
+structure_function_plain: table dumped: 1
+structure_function_plain: no command ran
+ttl_function_lookup: dump rc=0
+ttl_function_lookup: table dumped: 1
+ttl_function_lookup: no command ran
+named_collection_lookup: dump rc=0
+named_collection_lookup: table dumped: 1
+named_collection_lookup: no command ran
+named_collection_overridden: dump rc=0
+named_collection_overridden: table dumped: 1
+named_collection_overridden: no command ran
+structure_in_column: dump rc=0
+structure_in_column: table dumped: 1
+structure_in_column: no command ran

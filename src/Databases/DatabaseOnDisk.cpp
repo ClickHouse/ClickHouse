@@ -29,6 +29,8 @@
 #include <Interpreters/misc.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -60,6 +62,7 @@
 #include <Poco/String.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Common/ThreadPool.h>
 
 
@@ -182,6 +185,26 @@ bool runsWhenFolded(const ASTFunction & call, const ContextPtr & context)
         || UserDefinedSQLFunctionFactory::instance().has(call.name) || UserDefinedExecutableFunctionFactory::has(call.name, context);
 }
 
+/// The table `t` of a call `x IN t`, which the analysis resolves, or null.
+const ASTIdentifier * tableInIn(const ASTFunction & call)
+{
+    if (!functionIsInOrGlobalInOperator(call.name) || !call.arguments || call.arguments->children.size() != 2)
+        return nullptr;
+    return call.arguments->children[1]->as<ASTIdentifier>();
+}
+
+/// The body of a SQL user-defined function with the call's arguments in place of its parameters, as the analysis inlines it.
+ASTPtr inlineSQLFunction(const ASTFunction & call, const ContextPtr & context)
+{
+    const auto definition = UserDefinedSQLFunctionFactory::instance().tryGet(call.name);
+    if (!definition || !definition->as<ASTCreateSQLFunctionQuery>())
+        return nullptr;
+    ASTPtr inlined = make_intrusive<ASTExpressionList>();
+    inlined->children.push_back(call.clone());
+    UserDefinedSQLFunctionVisitor::visit(inlined, context);
+    return inlined;
+}
+
 /// Refuses a structure string whose column defaults would run, since a table function parses it with the parser and limits
 /// of `parseColumnsListFromString` and folds them (a string that does not parse fails the table function first).
 void checkStructureLoadsPassively(const String & structure, const ASTCreateQuery & create, const ASTFunction & function, const ContextPtr & context)
@@ -195,10 +218,15 @@ void checkStructureLoadsPassively(const String & structure, const ASTCreateQuery
     if (!columns)
         return;
     AliasColumns aliases;
+    NameSet column_names;
+    std::vector<ASTPtr> inlined;
     std::vector<const IAST *> stack;
     for (const auto & column : columns->children)
-        if (const auto * declaration = column->as<ASTColumnDeclaration>(); declaration && declaration->getDefaultExpression())
+        if (const auto * declaration = column->as<ASTColumnDeclaration>())
         {
+            column_names.insert(declaration->name);
+            if (!declaration->getDefaultExpression())
+                continue;
             stack.push_back(declaration->getDefaultExpression().get());
             if (declaration->default_specifier == ColumnDefaultSpecifier::Alias)
                 aliases.emplace(declaration->name, declaration->getDefaultExpression().get());
@@ -215,6 +243,16 @@ void checkStructureLoadsPassively(const String & structure, const ASTCreateQuery
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Cannot load {} with `load_tables_readonly`: the subquery {} in the structure of {} would run when the table is loaded",
                 backQuote(create.getTable()), node->formatForErrorMessage(), function.name);
+        if (const auto * call = node->as<ASTFunction>())
+        {
+            /// Resolving the table `t` of `x IN t` may create the storage of a table function, which infers its schema from a file.
+            if (const auto * table = tableInIn(*call); table && !column_names.contains(table->name()))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Cannot load {} with `load_tables_readonly`: the table in {} in the structure of {} would be resolved when the table is loaded",
+                    backQuote(create.getTable()), call->formatForErrorMessage(), function.name);
+            if (auto body = inlineSQLFunction(*call, context))
+                stack.push_back(inlined.emplace_back(std::move(body)).get());
+        }
         for (const auto & child : node->children)
             stack.push_back(child.get());
     }
@@ -230,6 +268,20 @@ void checkArgumentsLoadPassively(const ASTFunction * function, const ASTCreateQu
     const bool reads_through_table_function = remote_names.contains(function->name);
     /// A table created `AS` a table function reads a structure from a string, also a folded one, when it is loaded.
     const bool reads_structure = create.as_table_function && create.as_table_function->as<ASTFunction>() == function;
+    /// It reads it also from the named collection the first argument names, unless an argument overrides it.
+    if (const auto * name = reads_structure && !arguments.empty() ? arguments[0]->as<ASTIdentifier>() : nullptr;
+        name && std::none_of(arguments.begin() + 1, arguments.end(), [](const ASTPtr & argument)
+        {
+            const auto * equals = argument->as<ASTFunction>();
+            return equals && equals->name == "equals" && equals->arguments && equals->arguments->children.size() == 2
+                && tryGetIdentifierName(equals->arguments->children[0]) == "structure";
+        }))
+    {
+        NamedCollectionFactory::instance().loadIfNot();
+        if (const auto collection = NamedCollectionFactory::instance().tryGet(name->name()); collection && collection->has("structure"))
+            checkStructureLoadsPassively(collection->get<String>("structure"), create, *function, context);
+    }
+    std::vector<ASTPtr> inlined;
     for (size_t i = 0; i < arguments.size(); ++i)
     {
         /// The sharding key of `Distributed` runs per row, so only its calls on constants are folded at load.
@@ -253,6 +305,9 @@ void checkArgumentsLoadPassively(const ASTFunction * function, const ASTCreateQu
                     backQuote(create.getTable()), node->formatForErrorMessage(), function->name);
             if (const auto * literal = node->as<ASTLiteral>(); reads_structure && literal && literal->value.getType() == Field::Types::String)
                 checkStructureLoadsPassively(literal->value.safeGet<String>(), create, *function, context);
+            if (const auto * call = node->as<ASTFunction>())
+                if (auto body = inlineSQLFunction(*call, context))
+                    stack.emplace_back(inlined.emplace_back(std::move(body)).get(), in_not_run);
             const bool child_not_run = in_not_run || node->as<ASTSelectWithUnionQuery>() || node->as<ASTSelectQuery>();
             for (const auto & child : node->children)
                 stack.emplace_back(child.get(), child_not_run);
@@ -299,6 +354,7 @@ void checkExpressionsLoadPassively(const ASTCreateQuery & create, const ContextP
                 stack.push_back(declaration->getExpression().get());
     const auto aliases = getAliasColumns(create);
     std::unordered_set<String> expanded;
+    std::vector<ASTPtr> inlined;
     while (!stack.empty())
     {
         const IAST * node = stack.back();
@@ -308,8 +364,7 @@ void checkExpressionsLoadPassively(const ASTCreateQuery & create, const ContextP
                 "Cannot load {} with `load_tables_readonly`: {} would run when the table is loaded",
                 backQuote(create.getTable()), call->formatForErrorMessage());
         /// `x IN t` reads the table `t` when the expression is analyzed.
-        if (const auto * call = node->as<ASTFunction>(); call && functionIsInOrGlobalInOperator(call->name) && call->arguments
-            && call->arguments->children.size() == 2 && call->arguments->children[1]->as<ASTIdentifier>())
+        if (const auto * call = node->as<ASTFunction>(); call && tableInIn(*call))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Cannot load {} with `load_tables_readonly`: the read of the table in {} would run when the table is loaded",
                 backQuote(create.getTable()), call->formatForErrorMessage());
@@ -320,6 +375,9 @@ void checkExpressionsLoadPassively(const ASTCreateQuery & create, const ContextP
         if (const auto * identifier = node->as<ASTIdentifier>())
             if (const auto alias = aliases.find(identifier->name()); alias != aliases.end() && expanded.insert(alias->first).second)
                 stack.push_back(alias->second);
+        if (const auto * call = node->as<ASTFunction>())
+            if (auto body = inlineSQLFunction(*call, context))
+                stack.push_back(inlined.emplace_back(std::move(body)).get());
         for (const auto & child : node->children)
             stack.push_back(child.get());
         /// The key and the assignments of `GROUP BY ... SET` are kept apart from the children.
