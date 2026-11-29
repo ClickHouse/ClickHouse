@@ -11,25 +11,25 @@ SELECT '-- Decimal % Int';
 SELECT toDecimal32(7.25, 2) % 2 AS x, toTypeName(x), materialize(toDecimal32(7.25, 2)) % 2, toDecimal32(7.25, 2) % materialize(2), materialize(toDecimal32(7.25, 2)) % materialize(2);
 SELECT toDecimal64(7.25, 4) % 3 AS x, toTypeName(x), materialize(toDecimal64(7.25, 4)) % 3, toDecimal64(7.25, 4) % materialize(3), materialize(toDecimal64(7.25, 4)) % materialize(3);
 SELECT toDecimal128(7.25, 10) % toInt64(2) AS x, toTypeName(x), materialize(toDecimal128(7.25, 10)) % toInt64(2), toDecimal128(7.25, 10) % materialize(toInt64(2)), materialize(toDecimal128(7.25, 10)) % materialize(toInt64(2));
-SELECT toDecimal256(7.25, 30) % toUInt8(3) AS x, toTypeName(x), materialize(toDecimal256(7.25, 30)) % toUInt8(3), toDecimal256(7.25, 30) % materialize(toUInt8(3)), materialize(toDecimal256(7.25, 30)) % materialize(toUInt8(3));
+SELECT toDecimal256('7.25', 30) % toUInt8(3) AS x, toTypeName(x), materialize(toDecimal256('7.25', 30)) % toUInt8(3), toDecimal256('7.25', 30) % materialize(toUInt8(3)), materialize(toDecimal256('7.25', 30)) % materialize(toUInt8(3));
 
 SELECT '-- Int % Decimal';
 SELECT 7 % toDecimal32(2.5, 1) AS x, toTypeName(x), materialize(7) % toDecimal32(2.5, 1), 7 % materialize(toDecimal32(2.5, 1)), materialize(7) % materialize(toDecimal32(2.5, 1));
 SELECT 7 % toDecimal64(2.5, 6) AS x, toTypeName(x), materialize(7) % toDecimal64(2.5, 6), 7 % materialize(toDecimal64(2.5, 6)), materialize(7) % materialize(toDecimal64(2.5, 6));
-SELECT 7 % toDecimal128(2.5, 20) AS x, toTypeName(x), materialize(7) % toDecimal128(2.5, 20), 7 % materialize(toDecimal128(2.5, 20)), materialize(7) % materialize(toDecimal128(2.5, 20));
-SELECT 7 % toDecimal256(2.5, 40) AS x, toTypeName(x), materialize(7) % toDecimal256(2.5, 40), 7 % materialize(toDecimal256(2.5, 40)), materialize(7) % materialize(toDecimal256(2.5, 40));
+SELECT 7 % toDecimal128('2.5', 20) AS x, toTypeName(x), materialize(7) % toDecimal128('2.5', 20), 7 % materialize(toDecimal128('2.5', 20)), materialize(7) % materialize(toDecimal128('2.5', 20));
+SELECT 7 % toDecimal256('2.5', 40) AS x, toTypeName(x), materialize(7) % toDecimal256('2.5', 40), 7 % materialize(toDecimal256('2.5', 40)), materialize(7) % materialize(toDecimal256('2.5', 40));
 
 SELECT '-- Decimal % Decimal with different scales';
 SELECT toDecimal64(10.125, 3) % toDecimal32(1.5, 1) AS x, toTypeName(x), materialize(toDecimal64(10.125, 3)) % toDecimal32(1.5, 1), toDecimal64(10.125, 3) % materialize(toDecimal32(1.5, 1)), materialize(toDecimal64(10.125, 3)) % materialize(toDecimal32(1.5, 1));
 SELECT toDecimal32(5, 2) % toDecimal128(3, 1) AS x, toTypeName(x), materialize(toDecimal32(5, 2)) % toDecimal128(3, 1), toDecimal32(5, 2) % materialize(toDecimal128(3, 1)), materialize(toDecimal32(5, 2)) % materialize(toDecimal128(3, 1));
-SELECT toDecimal256(100.5, 20) % toDecimal64(7.25, 2) AS x, toTypeName(x), materialize(toDecimal256(100.5, 20)) % toDecimal64(7.25, 2), toDecimal256(100.5, 20) % materialize(toDecimal64(7.25, 2)), materialize(toDecimal256(100.5, 20)) % materialize(toDecimal64(7.25, 2));
+SELECT toDecimal256('100.5', 20) % toDecimal64(7.25, 2) AS x, toTypeName(x), materialize(toDecimal256('100.5', 20)) % toDecimal64(7.25, 2), toDecimal256('100.5', 20) % materialize(toDecimal64(7.25, 2)), materialize(toDecimal256('100.5', 20)) % materialize(toDecimal64(7.25, 2));
 
 SELECT '-- negative operands take the sign of the dividend';
 SELECT toDecimal32(-7.25, 2) % 2, toDecimal32(7.25, 2) % -2, toDecimal32(-7.25, 2) % -2, -7 % toDecimal32(2.5, 1), toDecimal32(-5.5, 1) % toDecimal32(2, 0), materialize(toDecimal64(-10.125, 3)) % materialize(toDecimal32(-1.5, 1));
 
 SELECT '-- positiveModulo';
 SELECT positiveModulo(toDecimal32(-5, 2), 3) AS x, toTypeName(x), positiveModulo(materialize(toDecimal32(-5, 2)), 3), positiveModulo(toDecimal32(-5, 2), materialize(3)), positiveModulo(materialize(toDecimal32(-5, 2)), materialize(3));
-SELECT pmod(toDecimal32(-5, 2), toDecimal32(3, 1)), pmod(toDecimal64(-7.25, 2), 2), pmod(-7, toDecimal128(2.5, 1)), pmod(toDecimal256(-7.25, 30), -2), pmod(materialize(toDecimal64(7.25, 4)), materialize(toDecimal32(-2, 0)));
+SELECT pmod(toDecimal32(-5, 2), toDecimal32(3, 1)), pmod(toDecimal64(-7.25, 2), 2), pmod(-7, toDecimal128(2.5, 1)), pmod(toDecimal256('-7.25', 30), -2), pmod(materialize(toDecimal64(7.25, 4)), materialize(toDecimal32(-2, 0)));
 SELECT mod(toDecimal32(5, 2), 2), positive_modulo(toDecimal32(-5, 2), 3);
 
 SELECT '-- Nullable divisor';
