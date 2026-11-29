@@ -5,7 +5,6 @@
 #include <Common/RegexpUtils.h>
 #include <Common/likePatternToRegexp.h>
 #include <Common/quoteString.h>
-#include <Common/StringUtils.h>
 #include <Functions/Regexps.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
