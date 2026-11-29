@@ -825,6 +825,9 @@ def compare_eval(case: EvalCase, tsv: str, error: Optional[str]) -> tuple[str, s
     """Return (status, reason) status in passed/failed/unsupported."""
     if error:
         if case.expect_fail:
+            # Upstream evals always parse, so a PromQL parse error is not the failure they expect.
+            if "CANNOT_PARSE_PROMQL_QUERY" in error or "antlr4::" in error:
+                return "unsupported", error
             return "passed", ""
         err_l = error.lower()
         if (
