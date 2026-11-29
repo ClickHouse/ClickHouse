@@ -79,8 +79,8 @@ using TextIndexReadInfos = absl::flat_hash_map<String, TextIndexReadInfo>;
 using ExpandedSizes = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t>;
 
 /// The size of `node` expanded into a tree, as index analysis expands it to match it (`ActionsDAGWithInversionPushDown`):
-/// one per node plus the bytes of its constant or input name, aliases excluded. A lambda counts its body, in which a captured
-/// expression counts once per reference.
+/// one per node plus the bytes of its input name or the bytes and values of its constant (empty tuples take no bytes), aliases
+/// excluded. A lambda counts its body, in which a captured expression counts once per reference.
 size_t getExpandedSize(const ActionsDAG::Node * node, ExpandedSizes & sizes, const UnorderedMapWithMemoryTracking<String, size_t> & captured_sizes)
 {
     if (auto it = sizes.find(node); it != sizes.end())
@@ -116,7 +116,10 @@ size_t getExpandedSize(const ActionsDAG::Node * node, ExpandedSizes & sizes, con
     else
     {
         if (node->column)
-            size = add(size, node->column->byteSize());
+        {
+            size = add(size, node->column->byteSize() + node->column->size());
+            node->column->forEachSubcolumnRecursively([&](const IColumn & subcolumn) { size = add(size, subcolumn.size()); });
+        }
 
         for (const auto * child : node->children)
             size = add(size, getExpandedSize(child, sizes, captured_sizes));
