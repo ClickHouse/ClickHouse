@@ -1901,7 +1901,8 @@ static std::optional<size_t> estimateReadBytes(
             {
                 const auto & requested_name = *requested_names.begin();
                 const auto col = data_part.tryGetColumn(requested_name);
-                if (col && col->isSubcolumn() && use_subcolumn_sizes)
+                /// A Compact part charges a subcolumn its whole column, which the branch below scales by the column's type.
+                if (col && col->isSubcolumn() && use_subcolumn_sizes && !isCompactPart(part.data_part))
                     col_bytes = size_of(data_part.getSubcolumnSize(requested_name));
             }
 

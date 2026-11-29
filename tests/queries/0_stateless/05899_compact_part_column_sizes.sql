@@ -1,5 +1,5 @@
 -- Tags: no-parallel-replicas
--- Tag no-parallel-replicas: the last case checks a query plan, which parallel replicas change
+-- Tag no-parallel-replicas: the PREWHERE cases check query plans and the last case sets up parallel replicas itself
 -- Compact parts know the compressed size of each column from their marks, so PREWHERE orders their conditions by bytes.
 -- https://github.com/ClickHouse/ClickHouse/issues/93976
 
@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS t_compact_sizes_shared;
 DROP TABLE IF EXISTS t_compact_sizes_prewhere;
 DROP TABLE IF EXISTS t_compact_sizes_subcolumn;
 DROP TABLE IF EXISTS t_compact_sizes_heavy_path;
+DROP TABLE IF EXISTS t_compact_sizes_autopr;
 
 CREATE TABLE t_compact_sizes (id UInt64, n Int64, s String, j JSON, d DateTime)
 ENGINE = MergeTree ORDER BY id
@@ -128,6 +129,31 @@ SELECT 0 < position(prewhere_line, 'equals(__table1.s,') AND position(prewhere_l
     ) WHERE explain LIKE '%Prewhere filter column%'
 );
 DROP TABLE t_compact_sizes_heavy_path;
+
+SELECT 'The early estimate of automatic parallel replicas does not under-count a subcolumn of a Compact part';
+CREATE TABLE t_compact_sizes_autopr (key UInt64, t Tuple(a UInt32, s String))
+ENGINE = MergeTree ORDER BY key
+SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, compress_per_column_in_compact_parts = 1,
+    write_marks_for_substreams_in_compact_parts = 0, index_granularity = 8192, index_granularity_bytes = '10M',
+    auto_statistics_types = '';
+-- All the String data is in the first granule, which the query selects.
+INSERT INTO t_compact_sizes_autopr SELECT number, (number, if(number < 8192, hex(randomString(150)), '')) FROM numbers(81920);
+SELECT sum(t.a) FROM t_compact_sizes_autopr WHERE key < 8192 FORMAT Null
+SETTINGS enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel_replicas_local_plan = 1,
+    parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    automatic_parallel_replicas_min_bytes_per_replica = 1000000000000,
+    merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0,
+    optimize_functions_to_subcolumns = 1, allow_calculating_subcolumns_sizes_for_merge_tree_reading = 1,
+    optimize_use_implicit_projections = 0, use_uncompressed_cache = 0, use_columns_cache = 0, use_query_condition_cache = 0,
+    log_comment = '05899_compact_sizes_autopr';
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['AutoParallelReplicasSkippedEarly'],
+    ProfileEvents['AutoParallelReplicasBytesPerReplica'] * 6 >= ProfileEvents['ReadCompressedBytes']
+FROM system.query_log
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+    AND log_comment = '05899_compact_sizes_autopr' AND type = 'QueryFinish' AND is_initial_query;
+DROP TABLE t_compact_sizes_autopr;
 
 DROP TABLE t_compact_sizes;
 DROP TABLE t_compact_sizes_before;

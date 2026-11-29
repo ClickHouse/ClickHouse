@@ -23,3 +23,5 @@ A subcolumn costs its column when statistics are not loaded
 1
 A String path heavier than its type estimate runs after a cheaper measured column
 1
+The early estimate of automatic parallel replicas does not under-count a subcolumn of a Compact part
+1	1
