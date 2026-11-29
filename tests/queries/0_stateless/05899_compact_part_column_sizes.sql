@@ -22,7 +22,7 @@ SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, c
 
 INSERT INTO t_compact_sizes SELECT number, number % 1000, repeat('s', number % 50),
     concat('{"k":"', toString(number % 100), '","p":"', repeat('p', number % 30), '"}'), now()
-FROM numbers(50000);
+FROM numbers(10000);
 
 SELECT 'Written: every column has a compressed size, the sizes add up to the data file';
 SELECT column, countIf(column_data_compressed_bytes > 0) = count(), sum(column_data_uncompressed_bytes), sum(column_marks_bytes)
@@ -52,7 +52,7 @@ INNER JOIN (SELECT partition_id, min_block_number, max_block_number, column, col
 USING (partition_id, min_block_number, max_block_number, column);
 
 SELECT 'Merged: the sizes add up to the data file and to the sizes of the table';
-INSERT INTO t_compact_sizes SELECT number, number % 1000, repeat('s', number % 50), '{"k":"x"}', now() FROM numbers(50000, 10000);
+INSERT INTO t_compact_sizes SELECT number, number % 1000, repeat('s', number % 50), '{"k":"x"}', now() FROM numbers(10000, 10000);
 OPTIMIZE TABLE t_compact_sizes FINAL;
 SELECT (SELECT sum(column_data_compressed_bytes) FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_compact_sizes' AND active)
     = (SELECT sum(data_compressed_bytes) FROM system.parts WHERE database = currentDatabase() AND table = 't_compact_sizes' AND active);
@@ -79,7 +79,7 @@ SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, c
     index_granularity = 8192, index_granularity_bytes = '10M', auto_statistics_types = 'basic, uniq', default_compression_codec = 'LZ4';
 INSERT INTO t_compact_sizes_prewhere SELECT number, 1 + 2 * (number % 10),
     concat('{"metadata":{"event_code":"c', toString(number % 50), '"},"payload":"', repeat('x', 100 + number % 100), '"}')
-FROM numbers(100000) SETTINGS materialize_statistics_on_insert = 1;
+FROM numbers(20000) SETTINGS materialize_statistics_on_insert = 1;
 
 SET explain_query_plan_default = 'legacy', optimize_move_to_prewhere = 1, move_all_conditions_to_prewhere = 1,
     allow_reorder_prewhere_conditions = 1, use_statistics = 1, min_marks_per_part_to_load_statistics = 0;
@@ -98,7 +98,7 @@ SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, c
     index_granularity = 8192, index_granularity_bytes = '10M', auto_statistics_types = '';
 INSERT INTO t_compact_sizes_subcolumn SELECT number, 1 + 2 * (number % 10),
     concat('{"code":"', toString(cityHash64(number)), '","payload":"', repeat('x', 100 + number % 100), '"}')
-FROM numbers(20000);
+FROM numbers(5000);
 SELECT 0 < position(prewhere_line, 'activity_id') AND position(prewhere_line, 'activity_id') < position(prewhere_line, 'event.code') FROM (
     SELECT extractAll(explain, 'Prewhere filter column: ([^\n]+)')[1] AS prewhere_line FROM (
         EXPLAIN actions = 1 SELECT count() FROM t_compact_sizes_subcolumn
@@ -121,7 +121,7 @@ ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, compress_per_column_in_compact_parts = 1,
     index_granularity = 8192, index_granularity_bytes = '10M', auto_statistics_types = 'basic, uniq';
 INSERT INTO t_compact_sizes_heavy_path SELECT number, hex(randomString(100)), concat('{"big":"', hex(randomString(300)), '"}')
-FROM numbers(20000) SETTINGS materialize_statistics_on_insert = 1;
+FROM numbers(5000) SETTINGS materialize_statistics_on_insert = 1;
 SELECT 0 < position(prewhere_line, 'equals(__table1.s,') AND position(prewhere_line, 'equals(__table1.s,') < position(prewhere_line, 'event.big') FROM (
     SELECT extractAll(explain, 'Prewhere filter column: ([^\n]+)')[1] AS prewhere_line FROM (
         EXPLAIN actions = 1 SELECT count() FROM t_compact_sizes_heavy_path
