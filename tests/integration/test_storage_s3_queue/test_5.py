@@ -2710,6 +2710,49 @@ def test_committing_select_reading_ordered_queue_twice(started_cluster):
     node.query(f"DROP TABLE {table_name} SYNC")
 
 
+def test_committing_select_with_global_in_over_ordered_queue(started_cluster):
+    """
+    The initiator plans a `GLOBAL IN` subquery over a `remote` table more than
+    once (also to collect filters for analysis), but reads it once, so a
+    committing read of an unbucketed ordered queue there is allowed. A query
+    that really reads the queue twice is still rejected before it reads anything.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    table_name = f"test_global_in_ordered_{generate_random_string()}"
+    files_path = f"{table_name}_data"
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        additional_settings={
+            "s3queue_processing_threads_num": 1,
+            "commit_on_select": 1,
+            "enable_hash_ring_filtering": 0,
+            # Squashing the `GLOBAL IN` rows cannot handle the deduplication info `deduplication_v2` attaches.
+            "deduplication_v2": 0,
+        },
+    )
+    generate_random_files(started_cluster, files_path, 2, start_ind=0, row_num=10)
+
+    error = node.query_and_get_error(
+        f"SELECT count() FROM {table_name} WHERE column1 GLOBAL IN (SELECT column1 FROM {table_name})"
+    )
+    assert "QUERY_NOT_ALLOWED" in error and "more than once" in error, error
+
+    assert 20 == int(
+        node.query(
+            f"SELECT number FROM remote('127.0.0.1', numbers(100)) "
+            f"WHERE number GLOBAL IN (SELECT count() FROM {table_name})"
+        )
+    )
+    assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
+
+    node.query(f"DROP TABLE {table_name} SYNC")
+
+
 def test_committing_select_lock_released_after_failure(started_cluster):
     """
     A committing SELECT which fails right after locking an unbucketed ordered
