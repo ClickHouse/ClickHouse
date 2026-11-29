@@ -129,7 +129,7 @@ static ColumnPtr recursiveRemoveLowCardinalityImpl(const ColumnPtr & column, boo
         /// this is called for every column of every chunk on some paths (for example, in `PullingOutputFormat`),
         /// and rebuilding every level of a deeply nested `Tuple` that has nothing to convert is expensive for small chunks.
         const auto & elements = column_tuple->getColumns();
-        TupleColumns converted_elements;
+        std::remove_cvref_t<decltype(elements)> converted_elements;
         for (size_t i = 0; i < elements.size(); ++i)
         {
             auto element_no_lc = recursiveRemoveLowCardinalityImpl(elements[i], remove_native);

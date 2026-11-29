@@ -183,11 +183,20 @@ void Chunk::append(const Chunk & chunk, size_t from, size_t length)
         /// Keep the generic concatenation boundary representation-independent.
         /// Release the original reference before mutating: an unchanged destination must stay uniquely owned,
         /// otherwise `IColumn::mutate` would clone the whole accumulated column on every append.
-        ColumnPtr destination_column = std::move(mutable_columns[position]);
-        destination_column = recursiveRemoveNonNativeLowCardinality(destination_column);
-        mutable_columns[position] = IColumn::mutate(std::move(destination_column));
-        auto column = recursiveRemoveNonNativeLowCardinality(chunk.getColumns()[position]);
-        mutable_columns[position]->insertRangeFrom(*column, from, length);
+        /// The check is cheap and does not allocate, unlike the conversion, which walks the column
+        /// with reference counting: it matters for small chunks of deeply nested columns.
+        if (hasNonNativeLowCardinality(*mutable_columns[position]))
+        {
+            ColumnPtr destination_column = std::move(mutable_columns[position]);
+            destination_column = recursiveRemoveNonNativeLowCardinality(destination_column);
+            mutable_columns[position] = IColumn::mutate(std::move(destination_column));
+        }
+
+        const auto & source_column = chunk.getColumns()[position];
+        if (hasNonNativeLowCardinality(*source_column))
+            mutable_columns[position]->insertRangeFrom(*recursiveRemoveNonNativeLowCardinality(source_column), from, length);
+        else
+            mutable_columns[position]->insertRangeFrom(*source_column, from, length);
     }
     setColumns(std::move(mutable_columns), rows);
 }
@@ -224,7 +233,8 @@ void convertToFullIfNonNativeLowCardinality(Chunk & chunk)
     size_t num_rows = chunk.getNumRows();
     auto columns = chunk.detachColumns();
     for (auto & column : columns)
-        column = recursiveRemoveNonNativeLowCardinality(column);
+        if (hasNonNativeLowCardinality(*column))
+            column = recursiveRemoveNonNativeLowCardinality(column);
     chunk.setColumns(std::move(columns), num_rows);
 }
 
