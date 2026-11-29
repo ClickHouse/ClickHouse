@@ -29,8 +29,8 @@ namespace
 
 std::string headerOrEmpty(const Aws::Http::HeaderValueCollection & headers, const std::string & name)
 {
-    auto it = headers.find(name);
-    return it == headers.end() ? "" : it->second;
+    auto it = headers.find(Aws::String(name));
+    return it == headers.end() ? "" : std::string(it->second);
 }
 
 }
@@ -154,7 +154,7 @@ TEST(GCSHeaderTranslation, NormalizesHeaderNames)
     for (const auto & header : headers)
     {
         names.push_back(header.name);
-        values.push_back(header.value);
+        values.emplace_back(header.value);
     }
 
     EXPECT_EQ(names, (std::vector<std::string>{"x-amz-meta-owner", "x-amz-storage-class", "custom-auth-token"}));
@@ -234,7 +234,7 @@ class MockGCSServer
 public:
     MockGCSServer()
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
-        , server(std::make_unique<Poco::Net::HTTPServer>(
+        , server(std::make_unique<DB::TestHTTPServer>(
               new MockGCSHandlerFactory(mutex, last_request_header), *server_socket, makeMockServerParams()))
     {
         server->start();
@@ -254,7 +254,7 @@ private:
     std::mutex mutex;
     Poco::Net::MessageHeader last_request_header;
     std::unique_ptr<Poco::Net::ServerSocket> server_socket;
-    std::unique_ptr<Poco::Net::HTTPServer> server;
+    std::unique_ptr<DB::TestHTTPServer> server;
 };
 
 struct ScriptedGCSRequest
@@ -272,7 +272,7 @@ public:
     explicit ScriptedGCSServer(Script script_)
         : script(std::move(script_))
         , server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
-        , server(std::make_unique<Poco::Net::HTTPServer>(new Factory(*this), *server_socket, makeMockServerParams()))
+        , server(std::make_unique<DB::TestHTTPServer>(new Factory(*this), *server_socket, makeMockServerParams()))
     {
         server->start();
     }
@@ -325,7 +325,7 @@ private:
     std::mutex mutex;
     std::vector<ScriptedGCSRequest> requests;
     std::unique_ptr<Poco::Net::ServerSocket> server_socket;
-    std::unique_ptr<Poco::Net::HTTPServer> server;
+    std::unique_ptr<DB::TestHTTPServer> server;
 };
 
 void respond(Poco::Net::HTTPServerResponse & response, Poco::Net::HTTPResponse::HTTPStatus status, const std::string & body = "")
@@ -345,7 +345,7 @@ DB::S3::PutObjectRequest makeCreateIfAbsentRequest(const std::string & idempoten
     DB::S3::PutObjectRequest request;
     request.SetBucket("test-bucket");
     request.SetKey("table(1)/metadata/v2.metadata.json");
-    request.SetMetadata({{"owner", "analytics"}, {DB::S3::IDEMPOTENCY_ID_METADATA_KEY, idempotency_id}});
+    request.SetMetadata({{"owner", "analytics"}, {DB::S3::IDEMPOTENCY_ID_METADATA_KEY, Aws::String(idempotency_id)}});
     request.setIdempotencyId(idempotency_id);
     request.SetIfNoneMatch("*");
     request.SetContentType("binary/octet-stream");
