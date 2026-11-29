@@ -3,7 +3,7 @@
 # Tag no-fasttest: needs Parquet and MinIO
 # Tag no-parallel: asserts `QueryConditionCacheHits` on the instance-wide query condition cache, which a parallel test
 # can wipe at any moment (see 04498_query_condition_cache_local_files).
-# Random settings limits: input_format_parquet_preserve_order=(0, 0); output_format_parquet_max_dictionary_size=(1048576, None)
+# Random settings limits: input_format_parquet_preserve_order=(0, 0); output_format_parquet_max_dictionary_size=(1048576, None); output_format_parquet_data_page_size=(65536, None)
 
 # The query condition cache for a single Parquet object read from S3 by several sources: the entry is written once for
 # the whole object, a split read uses it, and an object it fully prunes is skipped with one cache hit.
@@ -19,8 +19,9 @@ AUTH="'test', 'testtest'"
 ${CLICKHOUSE_CLIENT} --query "
     INSERT INTO FUNCTION s3('${OBJECT}', ${AUTH}, 'Parquet')
     SELECT number AS id, toString(number % 1000) AS s, [number, number + 1] AS arr, (number, toString(number)) AS t
-    FROM numbers(2000000)
-    SETTINGS s3_truncate_on_insert = 1, output_format_parquet_row_group_size = 100000, output_format_parquet_use_custom_encoder = 1"
+    FROM numbers(400000)
+    SETTINGS s3_truncate_on_insert = 1, output_format_parquet_row_group_size = 20000, output_format_parquet_use_custom_encoder = 1,
+        output_format_parquet_compression_method = 'none'"
 
 echo "-- the object is large enough to be split"
 ${CLICKHOUSE_CLIENT} --query "SELECT _size >= 8388608 FROM s3('${OBJECT}', ${AUTH}, 'One')"
@@ -35,11 +36,11 @@ function read_object()
 }
 
 echo "-- written once for the whole object, then used by a split read"
-read_object 1 1234567
-read_object 2 1234567
+read_object 1 123456
+read_object 2 123456
 echo "-- no row group matches: written once, then the object is skipped"
-read_object 3 2000001
-read_object 4 2000001
+read_object 3 400001
+read_object 4 400001
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
 echo "-- runs 1 and 2"
