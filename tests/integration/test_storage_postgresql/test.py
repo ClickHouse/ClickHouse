@@ -1252,6 +1252,37 @@ def test_postgres_datetime_malformed_suffix(started_cluster):
             == "2025-01-02 03:04:05"
         ), f"{value} rejected"
 
+    # `DateTime64` reads the fractional seconds itself, so a second fractional tail is garbage,
+    # both in a scalar and in an array element.
+    for value in ["1234.5.6", "2025-01-02 03:04:05.5.6"]:
+        attach(value, "DateTime64(3, 'UTC')")
+        assert "Cannot parse PostgreSQL value" in node1.query_and_get_error(
+            "SELECT ts FROM test_datetime_suffix"
+        ), f"{value} accepted for DateTime64(3, 'UTC')"
+
+    cursor.execute("DROP TABLE IF EXISTS test_datetime_suffix_array")
+    cursor.execute("CREATE TABLE test_datetime_suffix_array (ts text[])")
+    node1.query("DROP TABLE IF EXISTS test_datetime_suffix_array")
+    node1.query(
+        f"CREATE TABLE test_datetime_suffix_array (ts Array(DateTime64(3, 'UTC'))) ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_datetime_suffix_array', 'postgres', '{pg_pass}')"
+    )
+    cursor.execute(
+        "INSERT INTO test_datetime_suffix_array VALUES (%s)",
+        (["2025-01-02 03:04:05.5+00", "1234.5"],),
+    )
+    assert (
+        node1.query("SELECT ts FROM test_datetime_suffix_array").strip()
+        == "['2025-01-02 03:04:05.500','1970-01-01 00:20:34.500']"
+    )
+    for value in ["1234.5.6", "2025-01-02 03:04:05.5.6"]:
+        cursor.execute("TRUNCATE test_datetime_suffix_array")
+        cursor.execute("INSERT INTO test_datetime_suffix_array VALUES (%s)", ([value],))
+        assert "Cannot parse" in node1.query_and_get_error(
+            "SELECT ts FROM test_datetime_suffix_array"
+        ), f"{value} accepted for Array(DateTime64(3, 'UTC'))"
+    node1.query("DROP TABLE IF EXISTS test_datetime_suffix_array")
+    cursor.execute("DROP TABLE test_datetime_suffix_array")
+
     node1.query("DROP TABLE IF EXISTS test_datetime_suffix")
     cursor.execute("DROP TABLE test_datetime_suffix")
 

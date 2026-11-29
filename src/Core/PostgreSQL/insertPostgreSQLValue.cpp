@@ -56,9 +56,13 @@ namespace
 /// The offset is matched exactly as PostgreSQL renders it - two-digit hours, then optionally minutes and
 /// seconds, each separated by a colon - so that a malformed tail such as `+0:` or `+::30` is rejected
 /// rather than waved through as "digits and colons in some order".
-void assertPostgreSQLDateTimeFullyParsed(ReadBuffer & in)
+///
+/// `readDateTime64Text` consumes the fractional seconds itself, so after it only the offset may follow:
+/// skipping a fraction there would silently drop the tail of a value such as `1234.5.6`.
+void assertPostgreSQLDateTimeFullyParsed(ReadBuffer & in, bool skip_fractional_seconds)
 {
-    skipDateTimeFractionalSeconds(in);
+    if (skip_fractional_seconds)
+        skipDateTimeFractionalSeconds(in);
 
     if (!in.eof() && (*in.position() == '+' || *in.position() == '-'))
     {
@@ -176,7 +180,7 @@ try
             ReadBufferFromString in(value);
             time_t time = 0;
             readDateTimeText(time, in, assert_cast<const DataTypeDateTime *>(data_type.get())->getTimeZone());
-            assertPostgreSQLDateTimeFullyParsed(in);
+            assertPostgreSQLDateTimeFullyParsed(in, /*skip_fractional_seconds=*/true);
             time = std::max<time_t>(time, 0);
             assert_cast<ColumnUInt32 &>(column).insertValue(static_cast<UInt32>(time));
             break;
@@ -189,7 +193,7 @@ try
             /// (a `timestamp(p)` carries its precision), and the stored value is in units of 10^-scale.
             const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*data_type);
             readDateTime64Text(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone());
-            assertPostgreSQLDateTimeFullyParsed(in);
+            assertPostgreSQLDateTimeFullyParsed(in, /*skip_fractional_seconds=*/false);
             assert_cast<DataTypeDateTime64::ColumnType &>(column).insertValue(time);
             break;
         }
@@ -350,7 +354,7 @@ void preparePostgreSQLArrayInfo(
             ReadBufferFromString in(field);
             time_t time = 0;
             readDateTimeText(time, in, assert_cast<const DataTypeDateTime *>(nested.get())->getTimeZone());
-            assertPostgreSQLDateTimeFullyParsed(in);
+            assertPostgreSQLDateTimeFullyParsed(in, /*skip_fractional_seconds=*/true);
             time = std::max<time_t>(time, 0);
             return time;
         };
@@ -364,7 +368,7 @@ void preparePostgreSQLArrayInfo(
             /// units of 10^-scale.
             const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*nested);
             readDateTime64Text(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone());
-            assertPostgreSQLDateTimeFullyParsed(in);
+            assertPostgreSQLDateTimeFullyParsed(in, /*skip_fractional_seconds=*/false);
             /// No non-negative clamp here: unlike 32-bit `DateTime`, `DateTime64` has a valid
             /// pre-epoch range, so negative values must be preserved (same as the scalar parser).
             return time;
