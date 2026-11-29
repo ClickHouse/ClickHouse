@@ -128,6 +128,33 @@ do
     done
 done
 
+echo "--- there a NULL struct holds the decoded default, so a field reads only where it converts to the requested default, and the branch is refused otherwise ---"
+for format in Arrow ArrowStream
+do
+    ${CLICKHOUSE_CLIENT} --query "
+        INSERT INTO FUNCTION file('${DATA}/rt_null_default.${format}', ${format},
+                'p Tuple(x Int32, s Nullable(Tuple(a Int32, e Int8))), t Variant(Tuple(x Int32, s Nullable(Tuple(a Int32, e Int8))), String), a Variant(Array(Nullable(Tuple(a Int32, e Int8))), String), m Variant(Map(String, Nullable(Tuple(a Int32, e Int8))), String)')
+            SETTINGS engine_file_truncate_on_insert = 1, enable_nullable_tuple_type = 1
+            SELECT CAST(tuple(number, if(number = 0, NULL, tuple(1, 1))), 'Tuple(x Int32, s Nullable(Tuple(a Int32, e Int8)))') AS p, p, [p.s], map('k', p.s)
+            FROM numbers(2)"
+    fields="a Int64, e Enum8('z' = 0, 'b' = 1)"
+    echo "${format}, ${fields}, and the branch's own field x as Nullable(Int32)"
+    ${CLICKHOUSE_CLIENT} --query "
+        SELECT * FROM file('${DATA}/rt_null_default.${format}', ${format},
+            \$\$p Tuple(x Nullable(Int32), s Tuple(${fields})), t Variant(Tuple(x Nullable(Int32), s Tuple(${fields})), String), a Variant(Array(Tuple(${fields})), String), m Variant(Map(String, Tuple(${fields})), String)\$\$)
+        SETTINGS enable_nullable_tuple_type = 0"
+    for fields in "a Nullable(Int32), e Int8" "a Int32, e Enum8('b' = 1)"
+    do
+        echo "${format}, ${fields}"
+        for column in "t Variant(Tuple(x Int32, s Tuple(${fields})), String)" "a Variant(Array(Tuple(${fields})), String)" "m Variant(Map(String, Tuple(${fields})), String)"
+        do
+            ${CLICKHOUSE_CLIENT} --query "
+                SELECT ${column%% *} FROM file('${DATA}/rt_null_default.${format}', ${format}, \$\$${column}\$\$)
+                SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
+        done
+    done
+done
+
 # usage: round_trip <format> <type> <value>...; writes the values with the native writer and reads them back
 round_trip()
 {

@@ -37,6 +37,7 @@
 #include <DataTypes/NestedUtils.h>
 #include <Core/UUID.h>
 #include <Formats/castColumnToRequestedType.h>
+#include <Interpreters/convertFieldToType.h>
 #include <algorithm>
 #include <Common/assert_cast.h>
 #include <boost/algorithm/string/case_conv.hpp>
@@ -382,35 +383,83 @@ bool variantElementPrefersType(const DataTypePtr & decoded, const DataTypePtr & 
     return ArrowIPC::stripHint(alternative)->getName() == decoded->getName();
 }
 
-std::optional<DataTypes> variantElementTargets(const DataTypeVariant & from, const DataTypeVariant & to, bool case_insensitive);
-bool variantElementMatchesType(const DataTypePtr & decoded, const DataTypePtr & alternative, bool case_insensitive);
+/// Whether the rows of a column can be undefined with no null map left to say so. A union is decoded with
+/// no requested type, so with `enable_nullable_tuple_type = 0` a nullable struct below it drops its null map
+/// and the values of its fields under a NULL struct are the defaults the decoder left there: an empty value
+/// in a variable binary field. Outside a union the decoder converts such a field itself, under its
+/// invisible-rows mask.
+enum class DroppedStructNulls : uint8_t
+{
+    Impossible, /// Not inside a `Variant` element, or structs keep their null maps.
+    Element,    /// A `Variant` element itself: the union keeps the null map of its child.
+    Possible,   /// Inside a `Variant` element, in rows no struct covers: an Array or Map empties the range of an undefined row.
+    Above,      /// In the rows of a struct inside a `Variant` element.
+};
+
+DroppedStructNulls belowStruct(DroppedStructNulls state)
+{
+    if (state == DroppedStructNulls::Element)
+        return DroppedStructNulls::Possible;
+    return state == DroppedStructNulls::Possible ? DroppedStructNulls::Above : state;
+}
+
+DroppedStructNulls belowArray(DroppedStructNulls state)
+{
+    return state == DroppedStructNulls::Impossible ? state : DroppedStructNulls::Possible;
+}
+
+/// A NULL struct with a dropped null map holds the decoded default, while a plain column reads it as the requested default.
+bool decodedDefaultConverts(const DataTypePtr & from, const DataTypePtr & to)
+{
+    const DataTypePtr from_leaf = ArrowIPC::stripHint(from);
+    const Field from_default = from->getDefault();
+    /// A NULL converts as in a plain column, a struct is checked field by field, and an Array or Map default is empty.
+    if (from_default.isNull() || isTuple(from_leaf) || isArray(from_leaf) || isMap(from_leaf))
+        return true;
+    const DataTypePtr to_leaf = ArrowIPC::stripHint(to);
+    const WhichDataType which(to_leaf);
+    /// A raw-byte field is re-declared, and its empty or zero value reads as the default.
+    const bool raw = WhichDataType(from_leaf).isStringOrFixedString() && (which.isUUID() || ArrowIPC::rawByteWidth(which) != 0);
+    return tryConvertFieldToType(raw ? to_leaf->getDefault() : from_default, *to) == to->getDefault();
+}
+
+std::optional<DataTypes> variantElementTargets(
+    const DataTypeVariant & from, const DataTypeVariant & to, bool case_insensitive, DroppedStructNulls nulls);
+bool variantElementMatchesType(
+    const DataTypePtr & decoded, const DataTypePtr & alternative, bool case_insensitive, DroppedStructNulls nulls);
 
 /// The tuple cast defaults a target field the source lacks, so each field of a named target tuple must be
 /// found in a named decoded struct the way the cast matches it.
-bool variantElementCompositeMatchesType(const DataTypePtr & decoded, const DataTypePtr & to, bool case_insensitive)
+bool variantElementCompositeMatchesType(
+    const DataTypePtr & decoded, const DataTypePtr & to, bool case_insensitive, DroppedStructNulls nulls)
 {
-    const auto child_matches = [&](const DataTypePtr & from_child, const DataTypePtr & to_child)
+    const auto child_matches = [&](const DataTypePtr & from_child, const DataTypePtr & to_child, DroppedStructNulls child_nulls)
     {
         const DataTypePtr from_leaf = ArrowIPC::stripHint(from_child);
         /// An Arrow `null` child holds only NULLs, which the cast converts as in a plain column.
-        return isNothing(from_leaf) || variantElementMatchesType(from_leaf, to_child, case_insensitive);
+        if (isNothing(from_leaf))
+            return true;
+        if (child_nulls == DroppedStructNulls::Above && !decodedDefaultConverts(from_child, to_child))
+            return false;
+        return variantElementMatchesType(from_leaf, to_child, case_insensitive, child_nulls);
     };
 
     if (const auto * from_arr = typeid_cast<const DataTypeArray *>(decoded.get()))
     {
         const auto * to_arr = typeid_cast<const DataTypeArray *>(to.get());
-        return to_arr && child_matches(from_arr->getNestedType(), to_arr->getNestedType());
+        return to_arr && child_matches(from_arr->getNestedType(), to_arr->getNestedType(), belowArray(nulls));
     }
     if (const auto * from_map = typeid_cast<const DataTypeMap *>(decoded.get()))
     {
         const auto * to_map = typeid_cast<const DataTypeMap *>(to.get());
-        return to_map && child_matches(from_map->getKeyType(), to_map->getKeyType())
-            && child_matches(from_map->getValueType(), to_map->getValueType());
+        return to_map && child_matches(from_map->getKeyType(), to_map->getKeyType(), belowArray(nulls))
+            && child_matches(from_map->getValueType(), to_map->getValueType(), belowArray(nulls));
     }
     if (const auto * from_nested = typeid_cast<const DataTypeVariant *>(decoded.get()))
     {
         const auto * to_nested = typeid_cast<const DataTypeVariant *>(to.get());
-        return to_nested && variantElementTargets(*from_nested, *to_nested, case_insensitive).has_value();
+        const DroppedStructNulls nested_nulls = nulls == DroppedStructNulls::Impossible ? nulls : DroppedStructNulls::Element;
+        return to_nested && variantElementTargets(*from_nested, *to_nested, case_insensitive, nested_nulls).has_value();
     }
 
     const auto * from_tup = typeid_cast<const DataTypeTuple *>(decoded.get());
@@ -429,14 +478,14 @@ bool variantElementCompositeMatchesType(const DataTypePtr & decoded, const DataT
         if (ambiguous)
             return false;
         for (size_t i = 0; i < to_elements.size(); ++i)
-            if (!positions[i] || !child_matches(from_elements[*positions[i]], to_elements[i]))
+            if (!positions[i] || !child_matches(from_elements[*positions[i]], to_elements[i], belowStruct(nulls)))
                 return false;
         return true;
     }
     if (from_elements.size() != to_elements.size())
         return false;
     for (size_t i = 0; i < to_elements.size(); ++i)
-        if (!child_matches(from_elements[i], to_elements[i]))
+        if (!child_matches(from_elements[i], to_elements[i], belowStruct(nulls)))
             return false;
     return true;
 }
@@ -447,7 +496,8 @@ bool variantElementCompositeMatchesType(const DataTypePtr & decoded, const DataT
 /// `true` under the equal-comparing `Bool`; and `Date32` decoding is
 /// hint-dependent (range-checked, saturated or verbatim) while this layer supplies no hint, whereas the
 /// admitted widenings read no hint and are in range at every scale.
-bool variantElementMatchesType(const DataTypePtr & decoded, const DataTypePtr & alternative, bool case_insensitive)
+bool variantElementMatchesType(
+    const DataTypePtr & decoded, const DataTypePtr & alternative, bool case_insensitive, DroppedStructNulls nulls)
 {
     const DataTypePtr to = ArrowIPC::stripHint(alternative);
     const WhichDataType from(decoded);
@@ -457,7 +507,7 @@ bool variantElementMatchesType(const DataTypePtr & decoded, const DataTypePtr & 
     if (variantElementPrefersType(decoded, alternative))
         return true;
     if (from.isTuple() || from.isArray() || from.isMap() || from.isVariant())
-        return variantElementCompositeMatchesType(decoded, to, case_insensitive);
+        return variantElementCompositeMatchesType(decoded, to, case_insensitive, nulls);
     if (isBool(decoded))
         return which.isUInt8() || which.isEnum8() || variantElementWidensTo(to, 0);
     if (from.isInt8() || from.isUInt8())
@@ -506,7 +556,8 @@ bool variantElementMatchesType(const DataTypePtr & decoded, const DataTypePtr & 
 /// keeps one element per union child, so a shared name would describe a column whose layout contradicts its
 /// type.
 /// `std::nullopt` when an element would end up under a type the request does not name.
-std::optional<DataTypes> variantElementTargets(const DataTypeVariant & from, const DataTypeVariant & to, bool case_insensitive)
+std::optional<DataTypes> variantElementTargets(
+    const DataTypeVariant & from, const DataTypeVariant & to, bool case_insensitive, DroppedStructNulls nulls)
 {
     const DataTypes & elements = from.getVariants();
     const DataTypes & alternatives = to.getVariants();
@@ -515,7 +566,7 @@ std::optional<DataTypes> variantElementTargets(const DataTypeVariant & from, con
     VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> candidates(elements.size());
     for (size_t e = 0; e < elements.size(); ++e)
         for (size_t a = 0; a < alternatives.size(); ++a)
-            if (variantElementMatchesType(elements[e], alternatives[a], case_insensitive))
+            if (variantElementMatchesType(elements[e], alternatives[a], case_insensitive, nulls))
                 candidates[e].push_back(a);
 
     const auto preferred_candidates = [&](size_t e)
@@ -599,18 +650,6 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
     const ColumnPtr & col, const DataTypePtr & from_type, const DataTypeVariant & from_variant,
     const DataTypeVariant & to_variant, bool case_insensitive, const FormatSettings & format_settings);
 
-/// Whether the rows of a column can be undefined with no null map left to say so. A union is decoded with
-/// no requested type, so with `enable_nullable_tuple_type = 0` a nullable struct below it drops its null map
-/// and the values of its fields under a NULL struct are the defaults the decoder left there: an empty value
-/// in a variable binary field. Outside a union the decoder converts such a field itself, under its
-/// invisible-rows mask.
-enum class DroppedStructNulls : uint8_t
-{
-    Impossible, /// Not inside a `Variant` element, or structs keep their null maps.
-    Possible,   /// Inside a `Variant` element, in rows no struct covers: an Array or Map empties the range of an undefined row.
-    Above,      /// In the rows of a struct inside a `Variant` element.
-};
-
 /// The schema field of the `i`-th child, or null when the field is unknown or does not have that child.
 /// Walking the fields alongside the types lets a leaf read its own metadata; a null field simply means no
 /// metadata is available and the leaf behaves as it did before.
@@ -691,8 +730,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         const auto & col_arr = assert_cast<const ColumnArray &>(*col);
         auto [new_data, new_data_type] = reinterpretRawBytes(
             col_arr.getDataPtr(), from_arr->getNestedType(), elem_target, /*ancestor_nulls=*/nullptr, case_insensitive,
-            childField(field, 0), format_settings, repair_variants,
-            dropped_struct_nulls == DroppedStructNulls::Above ? DroppedStructNulls::Possible : dropped_struct_nulls);
+            childField(field, 0), format_settings, repair_variants, belowArray(dropped_struct_nulls));
         if (new_data.get() == col_arr.getDataPtr().get() && new_data_type.get() == from_arr->getNestedType().get())
             return {col, from_type};
         /// The immutable factory shares both children; `IColumn::mutate` here would deep-clone the
@@ -722,8 +760,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             {
                 auto [c, t] = reinterpretRawBytes(
                     col_tup.getColumnPtr(i), from_elems[i], elem_target, ancestor_nulls, case_insensitive,
-                    childField(field, i), format_settings, repair_variants,
-                    dropped_struct_nulls == DroppedStructNulls::Possible ? DroppedStructNulls::Above : dropped_struct_nulls);
+                    childField(field, i), format_settings, repair_variants, belowStruct(dropped_struct_nulls));
                 changed |= c.get() != col_tup.getColumnPtr(i).get() || t.get() != from_elems[i].get();
                 new_cols[i] = std::move(c);
                 new_types[i] = std::move(t);
@@ -872,7 +909,9 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
     const DataTypeVariant & to_variant, bool case_insensitive, const FormatSettings & format_settings)
 {
     const DataTypes & elements = from_variant.getVariants();
-    const std::optional<DataTypes> maybe_targets = variantElementTargets(from_variant, to_variant, case_insensitive);
+    const DroppedStructNulls dropped_struct_nulls = format_settings.schema_inference_allow_nullable_tuple_type
+        ? DroppedStructNulls::Impossible : DroppedStructNulls::Element;
+    const std::optional<DataTypes> maybe_targets = variantElementTargets(from_variant, to_variant, case_insensitive, dropped_struct_nulls);
     if (!maybe_targets)
         return {col, from_type};
     const DataTypes & targets = *maybe_targets;
@@ -885,8 +924,6 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
     const auto & variant_col = assert_cast<const ColumnVariant &>(*col);
     const size_t num_elements = variant_col.getNumVariants();
     const RequestedTypeCastSettings cast_settings = requestedTypeCastSettings(format_settings);
-    const DroppedStructNulls dropped_struct_nulls = format_settings.schema_inference_allow_nullable_tuple_type
-        ? DroppedStructNulls::Impossible : DroppedStructNulls::Possible;
 
     Columns new_elements(num_elements);
     DataTypes new_types(num_elements);
