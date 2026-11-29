@@ -168,6 +168,11 @@ private:
     template<typename T>
     PostgreSQLTableStructurePtr fetchTableStructure(T & tx, const String & table_name) const;
 
+    /// The identifier (`pg_class.oid`) of the PostgreSQL relation a table name resolves to now. The name is resolved by
+    /// the latest state of the system catalogs even in a transaction with an imported snapshot, the same way as in the
+    /// query that loads the table from the snapshot.
+    Int32 fetchRelationId(pqxx::transaction_base & tx, const String & table_name) const;
+
     String doubleQuoteWithSchema(const String & table_name) const;
 
     std::pair<String, String> getSchemaAndTableName(const String & table_name) const;

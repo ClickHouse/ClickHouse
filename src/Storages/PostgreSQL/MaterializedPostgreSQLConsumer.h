@@ -20,12 +20,15 @@ struct StorageInfo
 {
     StoragePtr storage;
     PostgreSQLTableStructure::Attributes attributes;
+    /// The identifier (`pg_class.oid`) of the PostgreSQL relation the table replicates. The replication stream
+    /// identifies relations by it, see `MaterializedPostgreSQLConsumer::table_to_relation_id`.
+    Int32 relation_id;
 
-    StorageInfo(StoragePtr storage_, const PostgreSQLTableStructure::Attributes & attributes_)
-        : storage(storage_), attributes(attributes_) {}
+    StorageInfo(StoragePtr storage_, const PostgreSQLTableStructure::Attributes & attributes_, Int32 relation_id_)
+        : storage(storage_), attributes(attributes_), relation_id(relation_id_) {}
 
-    StorageInfo(StoragePtr storage_, PostgreSQLTableStructure::Attributes && attributes_)
-        : storage(storage_), attributes(std::move(attributes_)) {}
+    StorageInfo(StoragePtr storage_, PostgreSQLTableStructure::Attributes && attributes_, Int32 relation_id_)
+        : storage(storage_), attributes(std::move(attributes_)), relation_id(relation_id_) {}
 };
 using StorageInfos = std::unordered_map<String, StorageInfo>;
 
@@ -163,6 +166,9 @@ private:
     static Int16 readInt16(const char * message, size_t & pos, size_t size);
     static Int8 readInt8(const char * message, size_t & pos, size_t size);
 
+    /// See `table_to_relation_id`.
+    void setSourceRelation(const String & table_name, Int32 relation_id);
+
     void markTableAsSkipped(
         Int32 relation_id,
         const String & relation_name,
@@ -228,6 +234,24 @@ private:
     /// a schema change, so the changes after the start lsn may come without one and need this layout. It is processed when
     /// the table reaches its start lsn, unless a newer `Relation` message arrives by then.
     std::unordered_map<String, String> pending_relation_messages;
+
+    /// `postgres_table_name` -> the identifier (`pg_class.oid`) of the PostgreSQL relation the table replicates, and the
+    /// reverse mapping. An entry outlives the storage of the table (a skipped or detached table), and is replaced when the
+    /// table is added again.
+    /// A `Relation` message carries the name the relation had at that position of WAL, which is not necessarily the name
+    /// it had when the table was loaded: a relation can be renamed and renamed back, and another published relation can
+    /// carry the name of a replicated table for a while (or permanently, in another schema, as the schema is not a part of
+    /// the table name in the single-schema modes). So a relation is matched to a table by its identifier, not by its name:
+    /// - a message of the relation of a table under another name belongs to that table. Before the start lsn of the table
+    ///   (see `waiting_list`) it is a historical name, and the snapshot already contains its changes. Otherwise the relation
+    ///   was renamed, and the table is skipped, as its changes cannot be told from the ones of the table that has its name now;
+    /// - a message of another relation under the name of a table is foreign to it (see `foreign_relation_ids`).
+    std::unordered_map<String, Int32> table_to_relation_id;
+    std::unordered_map<Int32, String> relation_id_to_table;
+
+    /// The relations whose latest `Relation` message had the name of a replicated table, but not its identifier.
+    /// Their changes are ignored: applying them to the table would add rows that its source never had.
+    std::unordered_set<Int32> foreign_relation_ids;
 
     /// Since replication may be some time behind, we need to ensure that replication messages for deleted tables are ignored.
     std::unordered_set<String> deleted_tables;

@@ -4233,6 +4233,84 @@ def test_fresh_attach_table_refuses_schema_renamed_after_snapshot(started_cluste
     cursor.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
 
 
+def test_fresh_attach_table_ignores_other_published_table_renamed_after_snapshot(
+    started_cluster,
+):
+    # The publication also publishes a table from another schema. After the snapshot is exported for a user-managed
+    # replication slot, that table gets the name of the replicated table for a while. No catalog row of the publication
+    # or of the replicated table changes, and the current publication has no table with a colliding name, so the attach
+    # is accepted. But a row inserted into the other table in between is decoded under the name of the replicated table,
+    # and the schema is not a part of the table name in the single-schema mode. The relation is matched by its
+    # identifier, so the row must not be applied to the replicated table.
+    table = "fresh_attach_foreign_rename_table"
+    other_schema = "fresh_attach_foreign_rename_schema"
+    other_table = "fresh_attach_foreign_rename_other"
+    table_uuid = "00000000-0000-0000-0000-000000125969"
+    slot_name = "fresh_attach_foreign_rename_slot"
+    publication = f"postgres_database_{table}_ch_publication"
+    pg_manager.create_postgres_table(table)
+    cursor = pg_manager.get_db_cursor()
+    cursor.execute(f"DROP SCHEMA IF EXISTS {other_schema} CASCADE")
+    cursor.execute(f"CREATE SCHEMA {other_schema}")
+    cursor.execute(
+        f"CREATE TABLE {other_schema}.{other_table} (key integer NOT NULL, value integer, PRIMARY KEY (key))"
+    )
+    cursor.execute(f"INSERT INTO {table} VALUES (1, 10)")
+    cursor.execute(
+        f"CREATE PUBLICATION \"{publication}\" FOR TABLE ONLY {table}, ONLY {other_schema}.{other_table}"
+    )
+
+    replication_connection = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        database=True,
+        replication=True,
+        auto_commit=True,
+    )
+    snapshot = create_replication_slot(replication_connection, slot_name=slot_name)
+    cursor.execute(f"ALTER TABLE {other_schema}.{other_table} RENAME TO {table}")
+    cursor.execute(f"INSERT INTO {other_schema}.{table} VALUES (2, 200)")
+    cursor.execute(f"ALTER TABLE {other_schema}.{table} RENAME TO {other_table}")
+    cursor.execute(f"INSERT INTO {table} VALUES (3, 30)")
+
+    instance.query(
+        f"""
+        SET allow_experimental_materialized_postgresql_table=1;
+        ATTACH TABLE default.{table} UUID '{table_uuid}' (key Int32, value Int32)
+        ENGINE=MaterializedPostgreSQL('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}')
+        ORDER BY key
+        SETTINGS materialized_postgresql_replication_slot = '{slot_name}',
+                 materialized_postgresql_snapshot = '{snapshot}',
+                 materialized_postgresql_backoff_min_ms = 100,
+                 materialized_postgresql_backoff_max_ms = 100
+        """
+    )
+    # The row of the replicated table is committed after the row of the other table, so the latter is consumed by now.
+    assert_eq_with_retry(
+        instance,
+        f"SELECT key, value FROM {table} ORDER BY key",
+        "1\t10\n3\t30\n",
+        retry_count=60,
+        sleep_time=1,
+    )
+    assert_logs_contain_with_retry(
+        instance,
+        f"Relation {other_schema}.{table} .* is not the source of the replicated table {table}",
+        retry_count=60,
+        sleep_time=1,
+    )
+
+    cursor.execute(f"INSERT INTO {table} VALUES (4, 40)")
+    check_tables_are_synchronized(instance, table, materialized_database="default")
+    assert 3 == int(instance.query(f"SELECT count() FROM {table}"))
+
+    instance.query(f"DROP TABLE {table} SYNC")
+    drop_replication_slot(replication_connection, slot_name)
+    replication_connection.close()
+    cursor.execute(f"DROP PUBLICATION IF EXISTS \"{publication}\"")
+    cursor.execute(f"DROP SCHEMA IF EXISTS {other_schema} CASCADE")
+
+
 def test_database_initial_snapshot_retried_after_connection_loss(started_cluster):
     # The connection is lost while the second table of `CREATE DATABASE ... ENGINE = MaterializedPostgreSQL` is loaded
     # from the snapshot, after the first table was loaded. The startup is retried with a new replication slot, which does
@@ -4409,6 +4487,11 @@ def test_attach_bootstraps_listed_table_whose_first_snapshot_failed(started_clus
     assert 0 == int(instance.query(f"EXISTS TABLE {mat_db}.{bad}"))
 
     instance.stop_clickhouse()
+    # This insert is streamed under another name of the table, which it had before the new snapshot. The table is
+    # matched by its relation identifier: the insert must not make the table skipped after the snapshot position.
+    cursor.execute(f"ALTER TABLE {bad} RENAME TO {bad}_away")
+    cursor.execute(f"INSERT INTO {bad}_away SELECT i, i FROM generate_series(60, 64) AS i")
+    cursor.execute(f"ALTER TABLE {bad}_away RENAME TO {bad}")
     # This insert is streamed with the column layout before `extra` is added, which differs from the new
     # snapshot of the table. It must not make the table skipped.
     cursor.execute(f"INSERT INTO {bad} SELECT i, i FROM generate_series(30, 39) AS i")
@@ -4425,10 +4508,11 @@ def test_attach_bootstraps_listed_table_whose_first_snapshot_failed(started_clus
     check_tables_are_synchronized(instance, good, materialized_database=mat_db)
     check_tables_are_synchronized(instance, bad, materialized_database=mat_db)
     assert 50 == int(instance.query(f"SELECT count() FROM {mat_db}.{good}"))
-    assert 49 == int(instance.query(f"SELECT count() FROM {mat_db}.{bad}"))
+    assert 54 == int(instance.query(f"SELECT count() FROM {mat_db}.{bad}"))
 
     cursor.execute(f"UPDATE {bad} SET value = value + 1000 WHERE key < 10")
     cursor.execute(f"DELETE FROM {bad} WHERE key >= 45")
+    cursor.execute(f"INSERT INTO {bad} SELECT i, i FROM generate_series(70, 79) AS i")
     check_tables_are_synchronized(instance, bad, materialized_database=mat_db)
 
     pg_manager.drop_materialized_db(mat_db)

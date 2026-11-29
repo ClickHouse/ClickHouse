@@ -79,6 +79,7 @@ namespace ErrorCodes
     extern const int POSTGRESQL_REPLICATION_INTERNAL_ERROR;
     extern const int QUERY_NOT_ALLOWED;
     extern const int FAULT_INJECTED;
+    extern const int UNKNOWN_TABLE;
 }
 
 namespace FailPoints
@@ -1526,7 +1527,8 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
                 auto table_structure = fetchTableStructure(tx, table_name);
                 if (!table_structure->physical_columns)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "No columns");
-                auto storage_info = StorageInfo(materialized_storage->getNested(), table_structure->physical_columns->attributes);
+                auto storage_info = StorageInfo(
+                    materialized_storage->getNested(), table_structure->physical_columns->attributes, fetchRelationId(tx, table_name));
                 if (auto position = snapshot_positions.find(table_name); position != snapshot_positions.end())
                 {
                     LOG_INFO(log, "Table {}.{} was loaded from a snapshot at position {}, which replication slot {} has not "
@@ -1711,6 +1713,7 @@ StorageInfo PostgreSQLReplicationHandler::loadFromSnapshot(postgres::Connection 
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No table attributes");
 
     auto table_attributes = table_structure->physical_columns->attributes;
+    const Int32 relation_id = fetchRelationId(*tx, table_name);
     auto columns = getTableAllowedColumns(table_name);
 
     /// Load from snapshot, which will show table state before creation of replication slot.
@@ -1767,7 +1770,7 @@ StorageInfo PostgreSQLReplicationHandler::loadFromSnapshot(postgres::Connection 
     LOG_DEBUG(log, "Loaded table {}.{} (uuid: {})",
               nested_table_id.database_name, nested_table_id.table_name, toString(nested_table_id.uuid));
 
-    return StorageInfo(nested_storage, std::move(table_attributes));
+    return StorageInfo(nested_storage, std::move(table_attributes), relation_id);
 }
 
 
@@ -2731,6 +2734,21 @@ namespace
     }
 }
 
+Int32 PostgreSQLReplicationHandler::fetchRelationId(pqxx::transaction_base & tx, const String & table_name) const
+{
+    pqxx::result result{tx.exec(fmt::format(
+        "SELECT to_regclass({})::oid", quoteStringPostgreSQL(doubleQuoteWithSchema(table_name))))};
+
+    if (result.empty() || result[0][0].is_null())
+        throw Exception(
+            ErrorCodes::UNKNOWN_TABLE,
+            "PostgreSQL table {}.{} does not exist", postgres_database, doubleQuoteWithSchema(table_name));
+
+    /// The replication protocol transfers the identifier as a 32-bit integer, which the consumer reads as signed.
+    return static_cast<Int32>(result[0][0].as<UInt32>());
+}
+
+
 template<typename T>
 PostgreSQLTableStructurePtr PostgreSQLReplicationHandler::fetchTableStructure(
         T & tx, const std::string & table_name) const
@@ -2777,7 +2795,7 @@ bool PostgreSQLReplicationHandler::addTableToReplication(StorageMaterializedPost
         postgres::Connection replication_connection(connection_info, /* replication */true);
         String snapshot_name;
         String start_lsn;
-        StorageInfo nested_storage_info{ nullptr, {} };
+        StorageInfo nested_storage_info{ nullptr, {}, 0 };
 
         /// The snapshot of the table was marked incomplete by markSnapshotIncomplete before its nested table was created.
         auto snapshot_positions = loadSnapshotPositions();

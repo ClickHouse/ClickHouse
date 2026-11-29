@@ -84,6 +84,7 @@ MaterializedPostgreSQLConsumer::MaterializedPostgreSQLConsumer(
 
     for (const auto & [table_name, storage_info] : storages_info_)
     {
+        setSourceRelation(table_name, storage_info.relation_id);
         try
         {
             storages.emplace(table_name, StorageData(storage_info, log));
@@ -941,8 +942,49 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             else
                 table_name = relation_name;
 
-            if (!relation_id_to_name.contains(relation_id))
-                relation_id_to_name[relation_id] = table_name;
+            /// A relation is matched to a replicated table by its identifier, see `table_to_relation_id`.
+            if (const auto owner_it = relation_id_to_table.find(relation_id); owner_it == relation_id_to_table.end())
+            {
+                const auto named_it = table_to_relation_id.find(table_name);
+                if (named_it != table_to_relation_id.end() && named_it->second != relation_id)
+                {
+                    relation_id_to_name[relation_id] = table_name;
+                    if (foreign_relation_ids.insert(relation_id).second)
+                        LOG_WARNING(
+                            log,
+                            "Relation {} (relation id: {}) is not the source of the replicated table {} (relation id: {}), "
+                            "although it has its name in the replication stream: its changes are ignored. If the source "
+                            "table was recreated, detach this table and reattach it to resume the replication",
+                            relation_namespace.empty() ? relation_name : relation_namespace + '.' + relation_name,
+                            relation_id, table_name, named_it->second);
+                    return;
+                }
+                foreign_relation_ids.erase(relation_id);
+            }
+            else if (owner_it->second != table_name)
+            {
+                const String replicated_table_name = owner_it->second;
+                relation_id_to_name[relation_id] = replicated_table_name;
+                /// A layout stored under the name of the table is older than this message.
+                pending_relation_messages.erase(replicated_table_name);
+
+                /// A name the relation had before the snapshot of the table. The snapshot contains the changes made under
+                /// it, and they are skipped by `waiting_list`.
+                if (auto waiting_it = waiting_list.find(replicated_table_name);
+                    waiting_it != waiting_list.end() && transaction_commit_lsn < getLSNValue(waiting_it->second))
+                    return;
+
+                waiting_list.erase(replicated_table_name);
+                /// Not for each `Relation` message of the renamed relation.
+                if (!skip_list.contains(relation_id))
+                    markTableAsSkipped(
+                        relation_id,
+                        replicated_table_name,
+                        fmt::format("because its source table was renamed to {} in PostgreSQL", table_name));
+                return;
+            }
+
+            relation_id_to_name[relation_id] = table_name;
 
             /// See `pending_relation_messages`.
             if (auto waiting_it = waiting_list.find(table_name);
@@ -1239,6 +1281,9 @@ bool MaterializedPostgreSQLConsumer::isSyncAllowed(Int32 relation_id, const Stri
     if (deleted_tables.contains(relation_name))
         return false;
 
+    if (foreign_relation_ids.contains(relation_id))
+        return false;
+
     auto new_table_with_lsn = waiting_list.find(relation_name);
 
     if (new_table_with_lsn != waiting_list.end())
@@ -1319,11 +1364,25 @@ void MaterializedPostgreSQLConsumer::markTableAsSkipped(
         relation_name, skip_reason, relation_id);
 }
 
+void MaterializedPostgreSQLConsumer::setSourceRelation(const String & table_name, Int32 relation_id)
+{
+    if (auto it = table_to_relation_id.find(table_name); it != table_to_relation_id.end())
+        relation_id_to_table.erase(it->second);
+    if (auto it = relation_id_to_table.find(relation_id); it != relation_id_to_table.end())
+        table_to_relation_id.erase(it->second);
+
+    table_to_relation_id[table_name] = relation_id;
+    relation_id_to_table[relation_id] = table_name;
+    /// The relation might have been seen under this name while another relation was the source of the table.
+    foreign_relation_ids.erase(relation_id);
+}
+
 void MaterializedPostgreSQLConsumer::addNested(
     const String & postgres_table_name, StorageInfo nested_storage_info, const String & table_start_lsn)
 {
     chassert(!storages.contains(postgres_table_name));
     storages.emplace(postgres_table_name, StorageData(nested_storage_info, log));
+    setSourceRelation(postgres_table_name, nested_storage_info.relation_id);
 
     auto it = deleted_tables.find(postgres_table_name);
     if (it != deleted_tables.end())
@@ -1356,6 +1415,7 @@ void MaterializedPostgreSQLConsumer::updateNested(const String & table_name, Sto
 {
     chassert(!storages.contains(table_name));
     storages.emplace(table_name, StorageData(nested_storage_info, log));
+    setSourceRelation(table_name, nested_storage_info.relation_id);
 
     /// Set start position to valid lsn. Before it was an empty string. Further read for table allowed, if it has a valid lsn.
     skip_list[table_id] = table_start_lsn;
