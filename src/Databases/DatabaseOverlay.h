@@ -145,6 +145,7 @@ public:
     bool shouldBeEmptyOnDetach() const override { return false; }
     bool empty() const override { return true; }
     bool isReadOnly() const override { return true; }
+    bool ownsTables() const override { return false; }
     void shutdown() override {}
 
     /// The tables belong to the source databases, so there is nothing to detach here. Opting out also
