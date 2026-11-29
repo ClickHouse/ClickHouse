@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <new>
 
 
 namespace DB::LZMA
@@ -233,6 +234,31 @@ ALWAYS_INLINE inline void skipInBinaryTree(
     }
 }
 
+/** The search in a binary tree is a chain of dependent memory accesses, and with a large dictionary
+  * almost every one of them is a cache miss. But the first accesses of the searches for the next positions
+  * do not depend on the search for the current position, so they are started in advance:
+  * the bucket of the hash table for the position after the next one, and, as the bucket for the next position
+  * was requested one position earlier, the root of its tree and the data at the root.
+  * These are only hints: the results of the searches do not change.
+  */
+template <typename Hash, UInt32 fixed_hash_size>
+ALWAYS_INLINE inline void prefetchForNextPositions(
+    const UInt8 * cur, UInt32 pos, const UInt32 * hash, UInt32 hash_mask, const UInt32 * son, UInt32 cyclic_pos, UInt32 cyclic_size)
+{
+    /// If the data ends earlier, there are zero bytes after it, see `MATCH_FINDER_PADDING`.
+    const Hash after_next(cur + 2, hash_mask);
+    __builtin_prefetch(hash + fixed_hash_size + after_next.hash_value);
+
+    const Hash next(cur + 1, hash_mask);
+    const UInt32 delta = pos + 1 - hash[fixed_hash_size + next.hash_value];
+    if (delta < cyclic_size)
+    {
+        const UInt32 next_cyclic_pos = cyclic_pos + 1 == cyclic_size ? 0 : cyclic_pos + 1;
+        __builtin_prefetch(son + ((next_cyclic_pos - delta + (delta > next_cyclic_pos ? cyclic_size : 0)) << 1));
+        __builtin_prefetch(cur + 1 - delta);
+    }
+}
+
 bool isBinaryTree(MatchFinderType type)
 {
     return (static_cast<UInt32>(type) & 0x10) != 0;
@@ -381,7 +407,9 @@ bool MatchFinder::init(const Options & options)
         hash.reset();
         son.reset();
         /// The hash table is zeroed, the other table does not have to be: its elements are written before they are read.
-        hash = std::make_unique<UInt32[]>(sizes.hash_count);
+        hash.reset(static_cast<UInt32 *>(calloc(sizes.hash_count, sizeof(UInt32)))); /// NOLINT(cppcoreguidelines-no-malloc)
+        if (!hash)
+            throw std::bad_alloc();
         son = std::make_unique_for_overwrite<UInt32[]>(sizes.sons_count);
     }
     else
@@ -953,6 +981,8 @@ UInt32 MatchFinder::findBT3(Match * matches)
     hash[h.hash_2_value] = pos;
     hash[FIX_3_HASH_SIZE + h.hash_value] = pos;
 
+    prefetchForNextPositions<Hash3, FIX_3_HASH_SIZE>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
+
     UInt32 len_best = 2;
 
     if (delta2 < cyclic_size && *(cur - delta2) == *cur)
@@ -990,6 +1020,8 @@ void MatchFinder::skipBT3(UInt32 amount)
         hash[h.hash_2_value] = pos;
         hash[FIX_3_HASH_SIZE + h.hash_value] = pos;
 
+        prefetchForNextPositions<Hash3, FIX_3_HASH_SIZE>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
+
         skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
         movePos();
     } while (--amount != 0);
@@ -1009,6 +1041,8 @@ UInt32 MatchFinder::findBT4(Match * matches)
     hash[h.hash_2_value] = pos;
     hash[FIX_3_HASH_SIZE + h.hash_3_value] = pos;
     hash[FIX_4_HASH_SIZE + h.hash_value] = pos;
+
+    prefetchForNextPositions<Hash4, FIX_4_HASH_SIZE>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
 
     UInt32 len_best = 1;
 
@@ -1062,6 +1096,8 @@ void MatchFinder::skipBT4(UInt32 amount)
         hash[h.hash_2_value] = pos;
         hash[FIX_3_HASH_SIZE + h.hash_3_value] = pos;
         hash[FIX_4_HASH_SIZE + h.hash_value] = pos;
+
+        prefetchForNextPositions<Hash4, FIX_4_HASH_SIZE>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
 
         skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
         movePos();

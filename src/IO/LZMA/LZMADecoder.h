@@ -39,7 +39,7 @@ struct Dictionary
 inline constexpr UInt64 LZMA_DECODER_MEMORY_USAGE = 28352;
 
 /// The decoder of the raw LZMA stream: the range decoder and the model.
-class LZMADecoder
+class LZMADecoder /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 {
 public:
     /// Resets the model and the range decoder for a new stream (or for a new LZMA2 chunk that requires it).
@@ -62,7 +62,7 @@ private:
     /// 22 bits coded with probabilities and 26 direct bits.
     static constexpr size_t MAX_SYMBOL_INPUT = 20;
 
-    Probabilities probs{};
+    Probabilities probs;
 
     UInt32 range = 0xFFFFFFFF;
     UInt32 code = 0;

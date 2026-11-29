@@ -23,7 +23,8 @@ inline constexpr UInt32 LZMA2_HEADER_UNCOMPRESSED = 3;
   *
   * The decisions are exactly the same as in liblzma.
   */
-class LZMAEncoder
+/// The large tables are filled before they are used, so they are not cleared when the object is created.
+class LZMAEncoder /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 {
 public:
     enum class Result : UInt8
@@ -145,7 +146,7 @@ private:
     UInt32 reps[REPS] = {};
 
     /// The matches for the current position, and for the next position if the match finder has run ahead.
-    Match matches[MATCH_LEN_MAX + 1]{};
+    Match matches[MATCH_LEN_MAX + 1];
     UInt32 matches_count = 0;
     UInt32 longest_match_length = 0;
 
@@ -157,22 +158,22 @@ private:
     UInt32 literal_context_bits = 0;
     UInt32 literal_mask = 0;
 
-    Probabilities probs{};
+    Probabilities probs;
 
-    LengthPrices match_len_prices{};
-    LengthPrices rep_len_prices{};
+    LengthPrices match_len_prices;
+    LengthPrices rep_len_prices;
 
-    UInt32 dist_slot_prices[DIST_STATES][DIST_SLOTS]{};
-    UInt32 dist_prices[DIST_STATES][FULL_DISTANCES]{};
+    UInt32 dist_slot_prices[DIST_STATES][DIST_SLOTS];
+    UInt32 dist_prices[DIST_STATES][FULL_DISTANCES];
     UInt32 dist_table_size = 0;
     UInt32 match_price_count = 0;
 
-    UInt32 align_prices[ALIGN_SIZE]{};
+    UInt32 align_prices[ALIGN_SIZE];
     UInt32 align_price_count = 0;
 
     UInt32 opts_end_index = 0;
     UInt32 opts_current_index = 0;
-    Optimal opts[OPTS]{};
+    Optimal opts[OPTS];
 };
 
 }
