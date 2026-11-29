@@ -1,3 +1,4 @@
+#include <Common/AsyncTaskExecutor.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/convertColumnToType.h>
@@ -2027,7 +2028,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
          * threads are not blocked waiting for data from remote servers.
          *
          */
-        bool is_sync_remote = table_expression_data.isRemote() && !settings[Setting::async_socket_for_remote];
+        bool is_sync_remote = table_expression_data.isRemote()
+            && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote]);
         if (is_sync_remote)
         {
             max_streams = settings[Setting::max_distributed_connections];
