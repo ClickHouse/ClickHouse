@@ -103,8 +103,15 @@ number comparison	1	2
 number comparison	1	2
 comparison in an aggregate	1	1
 comparison in an aggregate	1	1
-count of a drifted key	1	1
-count of a drifted key	1	1
+skip index	2
+Decimal bound	1001
+Decimal bound	1001
+Decimal bound unchecked	1001
+Decimal bound unchecked	1001
+alias in GROUP BY	1	2
+alias in GROUP BY	1	2
+alias in an aggregate	1	2
+alias in an aggregate	1	2
 _CAST	1	1	3
 _CAST	1	1	3
 _CAST rows	1	1

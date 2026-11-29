@@ -42,6 +42,10 @@ SELECT 'serialize_query_plan', min(n), count() FROM merge(currentDatabase(), '^r
 SELECT 'prefer_localhost_replica = 0', min(n), count() FROM merge(currentDatabase(), '^r_(a|dist_b)$') SETTINGS prefer_localhost_replica = 0;
 SELECT 'prefer_localhost_replica = 0', min(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^r_(a|dist_b)$')) SETTINGS prefer_localhost_replica = 0;
 
+DROP TABLE IF EXISTS s_m;
+DROP TABLE IF EXISTS s_dist_b;
+DROP TABLE IF EXISTS s_b;
+DROP TABLE IF EXISTS s_a;
 DROP TABLE IF EXISTS p_m;
 DROP TABLE IF EXISTS p_dist_b;
 DROP TABLE IF EXISTS p_b;
@@ -86,6 +90,12 @@ INSERT INTO p_a SELECT number / 100 FROM numbers(1000);
 INSERT INTO p_b VALUES (0.05);
 CREATE TABLE p_dist_b AS p_b ENGINE = Distributed(test_shard_localhost, currentDatabase(), p_b);
 CREATE TABLE p_m (d Decimal(18, 2)) ENGINE = Merge(currentDatabase(), '^p_(a|dist_b)$');
+CREATE TABLE s_a (n UInt16, INDEX i n TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8;
+CREATE TABLE s_b (n UInt8, INDEX i n TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8;
+INSERT INTO s_a SELECT number FROM numbers(100);
+INSERT INTO s_b SELECT number FROM numbers(100);
+CREATE TABLE s_dist_b AS s_b ENGINE = Distributed(test_shard_localhost, currentDatabase(), s_b);
+CREATE TABLE s_m (n UInt16) ENGINE = Merge(currentDatabase(), '^s_(a|dist_b)$');
 
 SELECT 'UInt16', min(n), max(n), sum(n), count() FROM merge(currentDatabase(), '^q_(a|dist_b)$');
 SELECT 'UInt16', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|dist_b)$'));
@@ -133,9 +143,18 @@ SELECT 'number comparison', min(n), countIf(bitNot(n) > 65300) FROM q_mc WHERE n
 SELECT 'number comparison', min(n), countIf(bitNot(n) > 65300) FROM (SELECT n FROM q_mc) WHERE n < 1000 SETTINGS query_plan_filter_push_down = 0;
 SELECT 'comparison in an aggregate', max(n = 1), countIf(n > 5) FROM r_m;
 SELECT 'comparison in an aggregate', max(n = 1), countIf(n > 5) FROM (SELECT n FROM r_m);
--- A comparison of numbers keeps the child query, and with it the primary key analysis.
-SELECT 'count of a drifted key', count(d), count() FROM p_m WHERE d = toDecimal64('7.77', 2) SETTINGS force_primary_key = 1;
-SELECT 'count of a drifted key', countIf(d, d > 0), count() FROM p_m WHERE d = toDecimal64('7.77', 2) SETTINGS force_primary_key = 1;
+-- A comparison of integers keeps the child query, and with it the skip index analysis.
+SELECT 'skip index', count() FROM s_m WHERE n = 7 SETTINGS force_data_skipping_indices = 'i', use_skip_indexes = 1;
+-- A `Decimal` compares with an integer in its own width, which the narrower child type overflows.
+SELECT 'Decimal bound', count() FROM p_m WHERE d < 3000000000;
+SELECT 'Decimal bound', count() FROM (SELECT d FROM p_m) WHERE d < 3000000000 SETTINGS query_plan_filter_push_down = 0;
+SELECT 'Decimal bound unchecked', count() FROM p_m WHERE d < 3000000000 SETTINGS decimal_check_overflow = 0;
+SELECT 'Decimal bound unchecked', count() FROM (SELECT d FROM p_m) WHERE d < 3000000000 SETTINGS query_plan_filter_push_down = 0, decimal_check_overflow = 0;
+-- A filter comparison that an alias shares with another clause is computed in the `Merge` type there.
+SELECT 'alias in GROUP BY', n > 1 AS p, count() FROM q_mc WHERE p GROUP BY p;
+SELECT 'alias in GROUP BY', n > 1 AS p, count() FROM (SELECT n FROM q_mc) WHERE p GROUP BY p SETTINGS query_plan_filter_push_down = 0;
+WITH n > 1 AS p SELECT 'alias in an aggregate', min(p), count() FROM r_m WHERE p;
+WITH n > 1 AS p SELECT 'alias in an aggregate', min(p), count() FROM (SELECT n FROM r_m) WHERE p SETTINGS query_plan_filter_push_down = 0;
 
 -- A query that passes a drifted column to the internal `_CAST` to its `Merge` type reads the columns first.
 SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mc;
@@ -151,6 +170,10 @@ SELECT '_CAST local rows', n, _CAST(n, 'UInt16') FROM (SELECT n FROM q_mcl) ORDE
 SELECT '_CAST and expression', _CAST(n, 'UInt16'), bitNot(n) FROM q_mc ORDER BY 2;
 SELECT '_CAST and expression', _CAST(n, 'UInt16'), bitNot(n) FROM (SELECT n FROM q_mc) ORDER BY 2;
 
+DROP TABLE s_m;
+DROP TABLE s_dist_b;
+DROP TABLE s_b;
+DROP TABLE s_a;
 DROP TABLE p_m;
 DROP TABLE p_dist_b;
 DROP TABLE p_b;

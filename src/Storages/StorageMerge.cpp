@@ -718,7 +718,8 @@ const ActionsDAG::Node & addCastWithTupleElementsByPosition(
 
 using MergeColumnTypes = UnorderedMapWithMemoryTracking<String, std::pair<DataTypePtr, DataTypePtr>>;
 
-/// Numbers, decimals and their tuples and arrays: an exact widening keeps how they compare with each other.
+/// Integers, floats and their tuples and arrays: an exact widening keeps how they compare with each other. Not a `Decimal`: it
+/// compares with an integer in its own native width, so a bound can overflow in the child type only.
 bool isNumberValueType(const DataTypePtr & type)
 {
     const auto value_type = removeNullable(recursiveRemoveLowCardinality(type));
@@ -726,7 +727,8 @@ bool isNumberValueType(const DataTypePtr & type)
         return !tuple->getElements().empty() && std::ranges::all_of(tuple->getElements(), isNumberValueType);
     if (const auto * array = typeid_cast<const DataTypeArray *>(value_type.get()))
         return isNumberValueType(array->getNestedType());
-    return WhichDataType(value_type).isNumber();
+    const WhichDataType which(value_type);
+    return which.isInteger() || which.isFloat();
 }
 
 /// Whether `node` compares columns and constants of number types, which gives the same values over the child and the `Merge` types.
@@ -757,13 +759,29 @@ bool isNumberComparison(const QueryTreeNodePtr & node, const QueryTreeNodePtr & 
     return true;
 }
 
-/// Marks the number comparisons of a filter condition, which select the same rows over the child types.
+/// Adds the nodes of the tree to `nodes`. Subqueries are other scopes.
+void collectNodes(const QueryTreeNodePtr & node, UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & nodes)
+{
+    if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION
+        || !nodes.insert(node.get()).second)
+        return;
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectNodes(child, nodes);
+}
+
+/// Marks the number comparisons of a filter condition, which select the same rows over the child types. A node in `shared`
+/// is also used by another clause (an alias), which needs it in the `Merge` types.
 void keepNumberComparisons(
     const QueryTreeNodePtr & condition,
     const QueryTreeNodePtr & table_expression,
     const MergeColumnTypes & types,
+    const UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & shared,
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & kept)
 {
+    if (shared.contains(condition.get()))
+        return;
+
     if (isNumberComparison(condition, table_expression, types))
     {
         kept.insert(condition.get());
@@ -773,7 +791,7 @@ void keepNumberComparisons(
     if (const auto * function = condition->as<FunctionNode>(); function
         && (function->getFunctionName() == "and" || function->getFunctionName() == "or" || function->getFunctionName() == "not"))
         for (const auto & argument : function->getArguments().getNodes())
-            keepNumberComparisons(argument, table_expression, types, kept);
+            keepNumberComparisons(argument, table_expression, types, shared, kept);
 }
 
 /// The physical child columns, only `names` when given, whose type differs from the physical `Merge` column beyond `LowCardinality`.
@@ -2233,10 +2251,14 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
                 if (const auto * query_node = modified_query_info.query_tree->as<QueryNode>())
                 {
+                    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> outside_filters;
+                    for (const auto & child : query_node->getChildren())
+                        if (child && &child != &query_node->getWhere() && &child != &query_node->getPrewhere())
+                            collectNodes(child, outside_filters);
                     if (query_node->hasWhere())
-                        keepNumberComparisons(query_node->getWhere(), replacement_table_expression, types, casts);
+                        keepNumberComparisons(query_node->getWhere(), replacement_table_expression, types, outside_filters, casts);
                     if (query_node->hasPrewhere())
-                        keepNumberComparisons(query_node->getPrewhere(), replacement_table_expression, types, casts);
+                        keepNumberComparisons(query_node->getPrewhere(), replacement_table_expression, types, outside_filters, casts);
                 }
                 castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
             }
