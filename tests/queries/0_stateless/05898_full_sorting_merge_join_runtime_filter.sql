@@ -138,6 +138,8 @@ SELECT 'partial_merge first', count() FROM (EXPLAIN actions = 1 SELECT count() F
 SELECT 'hash after full_sorting_merge', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge,hash') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'hash after full_sorting_merge', trim(explain) FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge,hash') WHERE explain ILIKE '%Algorithm:%';
 SELECT 'memory right side', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN r300 AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
+SELECT 'direct first', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'direct,full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
+SELECT 'memory left side', count() FROM (EXPLAIN actions = 1 SELECT count() FROM r300 AS m INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON m.k = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'no row count', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT number AS k FROM numbers(2)) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'more rows than the limit', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN r20k AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'at the limit', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', join_runtime_filter_exact_values_limit = 2) WHERE explain ILIKE '%BuildRuntimeFilter%';
@@ -159,11 +161,13 @@ OPTIMIZE TABLE l FINAL;
 -- The query of issue #55058 without its `WHERE`. Without virtual rows the left side reads ahead before the filter is complete.
 SELECT * FROM l INNER JOIN (SELECT id AS id2, t FROM Values('id UInt64, t UInt64', (4, 1), (1, 2), (1, 3), (1, 4), (1, 5))) AS t2 ON l.id = t2.id2 ORDER BY t SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 2, read_in_order_use_virtual_row = 1, log_comment = '05898_issue';
 SELECT count() FROM l INNER JOIN (SELECT k FROM Values('k UInt64', (1), (222223), (444445), (666667), (888889), (1111111), (1333333), (1555555), (1777777), (1999999))) AS r ON l.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 2, read_in_order_use_virtual_row = 1, log_comment = '05898_spread';
+-- The right side completes after the index of the left part is read, and the left side is not read ahead of the merge: only the deferred pruning prunes it.
+SELECT count() FROM l INNER JOIN (SELECT k + 0 * sleepEachRow(0.1) AS k FROM Values('k UInt64', (1), (999999), (1999999))) AS r ON l.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 2, read_in_order_use_virtual_row = 1, prefer_external_sort_block_bytes = 1, log_comment = '05898_deferred';
 
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['RuntimeFilterGranulesDropped'] > 0, read_rows < 1000000
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05898_issue', '05898_spread')
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05898_deferred', '05898_issue', '05898_spread')
 ORDER BY log_comment;
 
 DROP TABLE c;
