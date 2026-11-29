@@ -16,7 +16,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DB="zzz_${CLICKHOUSE_DATABASE}_lazy"
 USER="user_${CLICKHOUSE_DATABASE}"
 
-$CLICKHOUSE_CLIENT --allow_experimental_alias_table_engine 1 -q "
+$CLICKHOUSE_CLIENT -q "
     DROP DATABASE IF EXISTS \`$DB\` SYNC;
     DROP USER IF EXISTS \`$USER\`;
     CREATE USER \`$USER\` IDENTIFIED WITH no_password;

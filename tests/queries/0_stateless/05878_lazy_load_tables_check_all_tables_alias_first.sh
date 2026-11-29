@@ -17,7 +17,7 @@ DB_ALIASES="zzzz_${CLICKHOUSE_DATABASE}_aliases"
 DB="aaa_${CLICKHOUSE_DATABASE}_lazy"
 USER="user_${CLICKHOUSE_DATABASE}"
 
-$CLICKHOUSE_CLIENT --allow_experimental_alias_table_engine 1 -q "
+$CLICKHOUSE_CLIENT -q "
     DROP DATABASE IF EXISTS \`$DB_ALIASES\` SYNC;
     DROP DATABASE IF EXISTS \`$DB\` SYNC;
     DROP USER IF EXISTS \`$USER\`;
@@ -46,14 +46,14 @@ function check_all_tables()
 for target in broken valid a_log
 do
     echo "alias to $target"
-    $CLICKHOUSE_CLIENT --allow_experimental_alias_table_engine 1 -q "CREATE TABLE \`$DB_ALIASES\`.alias ENGINE = Alias(\`$DB\`, $target)"
+    $CLICKHOUSE_CLIENT -q "CREATE TABLE \`$DB_ALIASES\`.alias ENGINE = Alias(\`$DB\`, $target)"
     check_all_tables
     $CLICKHOUSE_CLIENT -q "DROP TABLE \`$DB_ALIASES\`.alias SYNC"
 done
 
 # With the right on the target, the table is loaded through the alias and checked.
 echo "with the right on the target"
-$CLICKHOUSE_CLIENT --allow_experimental_alias_table_engine 1 -q "CREATE TABLE \`$DB_ALIASES\`.alias ENGINE = Alias(\`$DB\`, valid)"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE \`$DB_ALIASES\`.alias ENGINE = Alias(\`$DB\`, valid)"
 $CLICKHOUSE_CLIENT -q "GRANT CHECK ON \`$DB\`.valid TO \`$USER\`"
 $CLICKHOUSE_CLIENT --user "$USER" -q "CHECK TABLE \`$DB_ALIASES\`.alias SETTINGS check_query_single_value_result = 1"
 $CLICKHOUSE_CLIENT -q "SELECT name, is_loaded FROM system.tables WHERE database = '$DB' ORDER BY name"
