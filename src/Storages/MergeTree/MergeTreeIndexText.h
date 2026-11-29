@@ -119,6 +119,7 @@ struct PostingListBuildContext
 
 /// Builds one token's posting list during the index build.
 /// Up to inline_capacity row ids live inline (no heap allocation for the many rare tokens).
+/// With positions, up to inline_positions_capacity occurrences of a token live inline as (row id, position) pairs.
 /// Frequent tokens spill to `Large`, whose raw values flush to an encoder every `append_granularity` row ids.
 /// `Large` is also the extension point for optional per-token payloads that cannot live inline: positions, scoring data.
 struct PostingListBuilder
@@ -126,10 +127,20 @@ struct PostingListBuilder
 public:
     /// The maximal capacity that keeps the variant (with its index) within 56 bytes.
     static constexpr size_t inline_capacity = 11;
+    /// The same for the (row id, position) pairs of a token with positions.
+    static constexpr size_t inline_positions_capacity = 5;
 
     struct Inline
     {
         std::array<UInt32, inline_capacity> values;
+        UInt8 size;
+    };
+
+    /// Every occurrence of a token with positions, in-row repeats included.
+    struct InlineWithPositions
+    {
+        std::array<UInt32, inline_positions_capacity> rows;
+        std::array<UInt32, inline_positions_capacity> positions;
         UInt8 size;
     };
 
@@ -138,8 +149,8 @@ public:
         /// Spills a token from the inline storage to the heap.
         Large(std::array<UInt32, inline_capacity> values_, UInt8 inline_size_, UInt32 added_value_);
 
-        /// Starts a token on the heap from its first occurrence, with position tracking enabled.
-        Large(UInt32 first_value, UInt32 first_position);
+        /// Spills a token with positions from the inline storage to the heap.
+        explicit Large(const InlineWithPositions & occurrences);
 
         /// Raw row ids of the current (possibly incomplete) segment.
         PODArray<UInt32, 64> values;
@@ -165,7 +176,7 @@ public:
     explicit PostingListBuilder(Filtered) : state(Filtered{}) {}
 
     /// The builder is constructed with the first value of a token.
-    /// With positions enabled it starts in the `Large` state right away.
+    /// With positions enabled it starts in the `InlineWithPositions` state.
     PostingListBuilder(UInt32 first_value, UInt32 first_position, const PostingListBuildContext & context);
 
     /// Adds a value to the inline array or to the large (heap) buffer.
@@ -175,14 +186,15 @@ public:
 
     [[nodiscard]] bool isLarge() const { return std::holds_alternative<Large>(state); }
     [[nodiscard]] bool isInline() const { return std::holds_alternative<Inline>(state); }
+    [[nodiscard]] bool isInlineWithPositions() const { return std::holds_alternative<InlineWithPositions>(state); }
     [[nodiscard]] bool isFiltered() const { return std::holds_alternative<Filtered>(state); }
 
     Large & getLarge() { return std::get<Large>(state); }
     Inline & getInline() { return std::get<Inline>(state); }
-    PositionListBuilder * getPositions();
+    InlineWithPositions & getInlineWithPositions() { return std::get<InlineWithPositions>(state); }
 
 private:
-    std::variant<Inline, Large, Filtered> state;
+    std::variant<Inline, Large, Filtered, InlineWithPositions> state;
 };
 
 using TokenToPostingsBuilderMap = HashMap<PackedStringRef, PostingListBuilder>;

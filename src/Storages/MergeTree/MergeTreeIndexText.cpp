@@ -1296,6 +1296,9 @@ void TextIndexSerialization::serializePostingsAndTokenInfo(
 
     TokenPostingsInfo info;
     std::span<const UInt32> raw_values;
+    std::array<UInt32, PostingListBuilder::inline_positions_capacity> inline_rows{};
+    std::optional<PositionListBuilder> inline_positions;
+    PositionListBuilder * positions = nullptr;
 
     if (postings.isInline())
     {
@@ -1303,9 +1306,28 @@ void TextIndexSerialization::serializePostingsAndTokenInfo(
         info.cardinality = inline_state.size;
         raw_values = {inline_state.values.data(), inline_state.size};
     }
+    else if (postings.isInlineWithPositions())
+    {
+        const auto & occurrences = postings.getInlineWithPositions();
+        auto & builder = inline_positions.emplace();
+
+        size_t num_rows = 0;
+        for (size_t i = 0; i < occurrences.size; ++i)
+        {
+            /// An in-row repeat adds a position but no row id.
+            if (num_rows == 0 || occurrences.rows[i] != inline_rows[num_rows - 1])
+                inline_rows[num_rows++] = occurrences.rows[i];
+            builder.add(occurrences.rows[i], occurrences.positions[i]);
+        }
+
+        info.cardinality = static_cast<UInt32>(num_rows);
+        raw_values = {inline_rows.data(), num_rows};
+        positions = &builder;
+    }
     else
     {
         auto & large = postings.getLarge();
+        positions = large.positions.get();
 
         /// Do not flush if we can write raw postings.
         if (large.encoder || large.values.size() > MAX_CARDINALITY_FOR_RAW_POSTINGS)
@@ -1328,7 +1350,6 @@ void TextIndexSerialization::serializePostingsAndTokenInfo(
 
     if (positions_stream)
     {
-        auto * positions = postings.getPositions();
         chassert(positions);
 
         TextIndexSerialization::serializePositions(info, positions_stream->plain_hashing, [&](WriteBuffer & out) { positions->finalize(out); });
@@ -1947,7 +1968,10 @@ PostingListBuilder::PostingListBuilder(UInt32 first_value, UInt32 first_position
 {
     if (context.enable_positions)
     {
-        state.emplace<Large>(first_value, first_position);
+        auto & occurrences = state.emplace<InlineWithPositions>();
+        occurrences.rows[0] = first_value;
+        occurrences.positions[0] = first_position;
+        occurrences.size = 1;
     }
     else
     {
@@ -1982,6 +2006,26 @@ void PostingListBuilder::add(UInt32 value, UInt32 position, const PostingListBui
         return;
     }
 
+    if (auto * occurrences = std::get_if<InlineWithPositions>(&state))
+    {
+        /// Values are added in non-descending order.
+        chassert(occurrences->size != 0);
+        chassert(value >= occurrences->rows[occurrences->size - 1]);
+        chassert(context.enable_positions);
+
+        if (occurrences->size < inline_positions_capacity)
+        {
+            occurrences->rows[occurrences->size] = value;
+            occurrences->positions[occurrences->size] = position;
+            ++occurrences->size;
+            return;
+        }
+
+        /// Copied first: `emplace` destroys the inline pairs. This occurrence is then added to `Large` below.
+        const InlineWithPositions spilled = *occurrences;
+        state.emplace<Large>(spilled);
+    }
+
     auto & large = std::get<Large>(state);
     chassert(!large.values.empty() && value >= large.values.back());
 
@@ -2002,23 +2046,21 @@ void PostingListBuilder::add(UInt32 value, UInt32 position, const PostingListBui
     large.values.push_back(value);
 }
 
-PositionListBuilder * PostingListBuilder::getPositions()
-{
-    auto * large = std::get_if<Large>(&state);
-    return large ? large->positions.get() : nullptr;
-}
-
 PostingListBuilder::Large::Large(std::array<UInt32, inline_capacity> values_, UInt8 inline_size_, UInt32 added_value_)
 {
     values.insert(values_.begin(), values_.begin() + inline_size_);
     values.push_back(added_value_);
 }
 
-PostingListBuilder::Large::Large(UInt32 first_value, UInt32 first_position)
+PostingListBuilder::Large::Large(const InlineWithPositions & occurrences)
     : positions(std::make_unique<PositionListBuilder>())
 {
-    values.push_back(first_value);
-    positions->add(first_value, first_position);
+    for (size_t i = 0; i < occurrences.size; ++i)
+    {
+        if (values.empty() || occurrences.rows[i] != values.back())
+            values.push_back(occurrences.rows[i]);
+        positions->add(occurrences.rows[i], occurrences.positions[i]);
+    }
 }
 
 void PostingListBuilder::Large::flush(const PostingListBuildContext & context)
