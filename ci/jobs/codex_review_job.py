@@ -14,6 +14,9 @@ on GitHub (needed for compliance); any other verdict dismisses the app's earlier
 approvals of the PR. A review whose sessions the provider stopped as a cybersecurity risk does not
 approve: its summary comes from the fallback model and can miss a finding.
 
+An approved PR that is small and changes only tests is also put into the merge queue, see
+`_update_auto_merge`.
+
 The agent occasionally hits transient GitHub authorization errors mid-run
 ("Authorization error, you may need to run /login"). The whole attempt is
 wrapped in a retry loop with exponential backoff so a single transient API
@@ -22,6 +25,7 @@ failures do not always surface as a Python exception — they show up as a
 non-zero exit code and a missing/empty review file — so both are checked here.
 """
 
+import configparser
 import os
 import re
 import shlex
@@ -49,6 +53,16 @@ MAX_ATTEMPTS = 3
 
 # Attempts at recording the verdict as a GitHub review, see `_update_approval`.
 APPROVAL_ATTEMPTS = 7
+
+# Limit for putting an approved PR into the merge queue, see `_update_auto_merge`.
+AUTO_MERGE_MAX_CHANGED_LINES = 100
+# Test files: functional, integration, performance and unit tests.
+_AUTO_MERGE_TEST_PATHS = re.compile(
+    r"tests/queries/.+"
+    r"|tests/integration/test_[^/]+/.+"
+    r"|tests/performance/.+"
+    r"|src/(?:.+/)?tests/.+"
+)
 
 # OpenAI API key for the Codex CLI, written into `$CODEX_HOME/auth.json`
 # via `codex login --with-api-key`.
@@ -290,6 +304,140 @@ def _review_approves():
     return True
 
 
+_AUTO_MERGE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      id
+      state
+      isDraft
+      headRefOid
+      baseRefName
+      additions
+      deletions
+      changedFiles
+      mergeQueueEntry { enqueuer { login } }
+      autoMergeRequest { enabledBy { login } }
+      latestOpinionatedReviews(first: 100) {
+        totalCount
+        nodes { state viewerDidAuthor author { login } }
+      }
+    }
+  }
+}
+"""
+
+
+def _submodule_paths():
+    """Paths of the submodules in the checkout, from `.gitmodules`."""
+    config = configparser.ConfigParser()
+    with open(".gitmodules", encoding="utf-8") as f:
+        config.read_file(f)
+    return [config[section]["path"] for section in config.sections() if "path" in config[section]]
+
+
+def _auto_merge_blockers(repo, info, pr, default_branch):
+    """The reasons why the approved PR must not go into the merge queue automatically, empty if it may.
+    It may when it targets the default branch, nobody else requests changes, the diff has at most
+    `AUTO_MERGE_MAX_CHANGED_LINES` changed lines, and every file it touches (including the old path of a
+    renamed file) is a test and is not a submodule."""
+    blockers = []
+    if pr["state"] != "OPEN" or pr["isDraft"]:
+        blockers.append(f"the PR is not an open ready-for-review PR (state {pr['state']}, draft {pr['isDraft']})")
+    if pr["baseRefName"] != default_branch:
+        blockers.append(f"the base branch {pr['baseRefName']} is not the default branch {default_branch}")
+
+    reviews = pr["latestOpinionatedReviews"]
+    if reviews["totalCount"] > len(reviews["nodes"]):
+        blockers.append(f"the PR has {reviews['totalCount']} reviewers, too many to check")
+    negative = sorted(
+        (r.get("author") or {}).get("login", "<deleted user>")
+        for r in reviews["nodes"]
+        if r["state"] == "CHANGES_REQUESTED" and not r["viewerDidAuthor"]
+    )
+    if negative:
+        blockers.append(f"changes are requested by {', '.join(negative)}")
+
+    changed_lines = pr["additions"] + pr["deletions"]
+    if changed_lines > AUTO_MERGE_MAX_CHANGED_LINES:
+        blockers.append(f"the diff has {changed_lines} changed lines, more than {AUTO_MERGE_MAX_CHANGED_LINES}")
+    # A PR this small cannot touch many files, and the files API lists at most 3000.
+    if pr["changedFiles"] > AUTO_MERGE_MAX_CHANGED_LINES:
+        blockers.append(f"the PR changes {pr['changedFiles']} files")
+    if blockers:
+        return blockers
+
+    files = GH.api_json(f"/repos/{repo}/pulls/{info.pr_number}/files?per_page=100", paginate=True) or []
+    if len(files) != pr["changedFiles"]:
+        return [f"the files API lists {len(files)} files instead of {pr['changedFiles']}"]
+    paths = set()
+    for f in files:
+        paths.add(f["filename"])
+        if f.get("previous_filename"):
+            paths.add(f["previous_filename"])
+    submodules = _submodule_paths()
+    for path in sorted(paths):
+        if path == ".gitmodules" or any(path == s or path.startswith(s + "/") for s in submodules):
+            blockers.append(f"`{path}` is a submodule change")
+        elif not _AUTO_MERGE_TEST_PATHS.fullmatch(path):
+            blockers.append(f"`{path}` is not a test")
+    return blockers
+
+
+def _update_auto_merge(info, approved):
+    """Put the PR into the merge queue when the app approved its head commit and `_auto_merge_blockers` finds
+    nothing, by enabling auto-merge for that commit: GitHub adds the PR to the merge queue once the required
+    checks pass. Otherwise undo what the app did earlier: a later commit that is not approved, or is no longer
+    small and test-only, must not be merged by an auto-merge that the app enabled. Auto-merge enabled by
+    somebody else is never touched. Called while the app's approval of an earlier commit is still in place,
+    so the app's login is known from its review."""
+    repo = _pr_repository(info)
+    owner, name = repo.split("/")
+    variables = {"owner": owner, "name": name, "number": int(info.pr_number)}
+    data = GH._gh_graphql_json(_AUTO_MERGE_QUERY, variables)["data"]["repository"]
+    pr = data["pullRequest"]
+    if pr["headRefOid"] != info.sha:
+        print(f"Commit {info.sha} is superseded by the PR head {pr['headRefOid']}, keeping the auto-merge state")
+        return
+
+    own_logins = {
+        r["author"]["login"]
+        for r in pr["latestOpinionatedReviews"]["nodes"]
+        if r["viewerDidAuthor"] and r.get("author")
+    }
+    auto_merge_by = ((pr.get("autoMergeRequest") or {}).get("enabledBy") or {}).get("login")
+    enqueued_by = ((pr.get("mergeQueueEntry") or {}).get("enqueuer") or {}).get("login")
+
+    if approved:
+        blockers = _auto_merge_blockers(repo, info, pr, data["defaultBranchRef"]["name"])
+        if not blockers:
+            if auto_merge_by or enqueued_by:
+                print(f"Auto-merge is already enabled by {auto_merge_by or enqueued_by}")
+                return
+            print(f"Enabling auto-merge for commit {info.sha}: the PR is small and changes only tests")
+            GH.do_command_with_retries(
+                shlex.join(
+                    ["gh", "pr", "merge", str(info.pr_number), "--repo", repo, "--auto", "--match-head-commit", info.sha]
+                ),
+                strict=True,
+            )
+            return
+        print("Not adding the PR to the merge queue automatically:\n" + "\n".join(f"- {b}" for b in blockers))
+
+    if enqueued_by and enqueued_by in own_logins:
+        print(f"Removing the PR from the merge queue, it was added by {enqueued_by}")
+        GH._gh_graphql_json(
+            "mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }", {"id": pr["id"]}
+        )
+    if auto_merge_by and auto_merge_by in own_logins:
+        print(f"Disabling auto-merge, it was enabled by {auto_merge_by}")
+        GH.do_command_with_retries(
+            shlex.join(["gh", "pr", "merge", str(info.pr_number), "--repo", repo, "--disable-auto"]),
+            strict=True,
+        )
+
+
 def _update_approval_once(info, cyber_risk_flagged):
     """Record the verdict as a GitHub review of the app: approve the reviewed commit on `✅ Approve`,
     otherwise dismiss the app's approvals left by earlier runs, so that a PR which needs changes does not
@@ -320,19 +468,23 @@ def _update_approval_once(info, cyber_risk_flagged):
     elif _review_approves():
         if any((r.get("commit") or {}).get("oid") == info.sha for r in own_approvals):
             print(f"Commit {info.sha} is already approved")
-            return
-        print(f"Approving commit {info.sha}")
-        GH.api(
-            f"/repos/{repo}/pulls/{info.pr_number}/reviews",
-            method="POST",
-            payload={
-                "commit_id": info.sha,
-                "event": "APPROVE",
-            },
-            strict=True,
-            retries=1,
-        )
+        else:
+            print(f"Approving commit {info.sha}")
+            GH.api(
+                f"/repos/{repo}/pulls/{info.pr_number}/reviews",
+                method="POST",
+                payload={
+                    "commit_id": info.sha,
+                    "event": "APPROVE",
+                },
+                strict=True,
+                retries=1,
+            )
+        _update_auto_merge(info, approved=True)
         return
+
+    # Before the dismissals below, while the app's login is still known from its approval.
+    _update_auto_merge(info, approved=False)
 
     for r in own_approvals:
         print(f"Dismissing approval {r['databaseId']}: the review no longer approves the PR")
