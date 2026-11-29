@@ -1704,6 +1704,8 @@ String transformMutationPredicateForExternalDatabase(
                     usage = ExternalDatabaseMutationColumnUsage::Ordering;
                 else if (name == "like" || name == "notLike")
                     usage = ExternalDatabaseMutationColumnUsage::Pattern;
+                else if (name == "isNull" || name == "isNotNull")
+                    usage = ExternalDatabaseMutationColumnUsage::IsNull;
 
                 if (usage && function->arguments)
                 {

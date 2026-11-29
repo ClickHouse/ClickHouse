@@ -121,6 +121,7 @@ enum class ExternalDatabaseMutationColumnUsage
     Equality,   /// =, !=, IN, NOT IN
     Ordering,   /// <, >, <=, >=
     Pattern,    /// LIKE, NOT LIKE
+    IsNull,     /// IS NULL, IS NOT NULL
 };
 
 using ExternalDatabaseMutationColumnChecker

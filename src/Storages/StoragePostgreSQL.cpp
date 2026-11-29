@@ -119,13 +119,13 @@ constexpr int PG_TYPE_OID_INT2 = 21;
 constexpr int PG_TYPE_OID_INT4 = 23;
 constexpr int PG_TYPE_OID_TEXT = 25;
 constexpr int PG_TYPE_OID_VARCHAR = 1043;
-constexpr int PG_TYPE_OID_DATE = 1082;
 constexpr int PG_TYPE_OID_UUID = 2950;
 
 struct RemoteColumnForMutation
 {
     int type_oid = 0;
     bool collation_is_deterministic = true;
+    bool is_nullable = true;
 };
 
 /// Read, in the caller's transaction (so it is the same snapshot the delete runs against), the type OID
@@ -143,7 +143,7 @@ fetchRemoteColumnsForMutation(pqxx::work & tx, const String & quoted_table)
     const String determinism = has_collation_determinism ? "COALESCE(c.collisdeterministic, true)" : "true";
 
     const String query = fmt::format(
-        "SELECT a.attname, a.atttypid, {} "
+        "SELECT a.attname, a.atttypid, {}, a.attnotnull "
         "FROM pg_attribute a "
         "LEFT JOIN pg_collation c ON c.oid = a.attcollation "
         "WHERE a.attrelid = {}::regclass AND NOT a.attisdropped AND a.attnum > 0",
@@ -156,17 +156,21 @@ fetchRemoteColumnsForMutation(pqxx::work & tx, const String & quoted_table)
     for (const auto row : rows)
         columns.emplace(
             row[0].as<std::string>(),
-            RemoteColumnForMutation{.type_oid = row[1].as<int>(), .collation_is_deterministic = row[2].as<bool>()});
+            RemoteColumnForMutation{
+                .type_oid = row[1].as<int>(),
+                .collation_is_deterministic = row[2].as<bool>(),
+                .is_nullable = !row[3].as<bool>()});
     return columns;
 }
 
 /// Throw unless the remote column's comparison semantics are provably identical to the ClickHouse
 /// column's for this usage, so a pushed-down DELETE removes exactly the rows the query selected. This is
-/// a deliberately small v1 allowlist (fail-closed): integer, date and uuid columns, and text/varchar
-/// columns used only with equality under a deterministic collation. Everything else — decimals, floats,
-/// booleans, timestamps, char(n), enums, text ordering/LIKE, non-deterministic collations — is rejected
-/// and left to a follow-up. See `transformMutationPredicateForExternalDatabase` for why a mutation
-/// (unlike a SELECT) cannot re-filter the remote's match locally.
+/// a deliberately small v1 allowlist (fail-closed): integer and uuid columns, and text/varchar columns
+/// used only with equality under a deterministic collation; and a nullable remote column requires a
+/// Nullable ClickHouse column. Everything else — decimals, floats, booleans, dates, timestamps, char(n),
+/// enums, text ordering/LIKE, non-deterministic collations — is rejected and left to a follow-up. See
+/// `transformMutationPredicateForExternalDatabase` for why a mutation (unlike a SELECT) cannot re-filter
+/// the remote's match locally.
 void checkRemoteColumnEquivalenceForDelete(
     const String & column,
     ExternalDatabaseMutationColumnUsage usage,
@@ -190,8 +194,9 @@ void checkRemoteColumnEquivalenceForDelete(
             "The DELETE predicate '{}' cannot be pushed down to PostgreSQL: column '{}' {}. A mutation "
             "applies whatever rows the remote matches and cannot re-check them locally, so it is pushed "
             "down only when the remote column's comparison semantics are provably identical to "
-            "ClickHouse's. Supported for delete: integer, date and uuid columns, and text/varchar columns "
-            "compared only with =, != or IN under a deterministic collation.",
+            "ClickHouse's. Supported for delete: integer and uuid columns, and text/varchar columns "
+            "compared only with =, != or IN under a deterministic collation; a nullable remote column "
+            "requires a Nullable ClickHouse column.",
             predicate_for_message, column, reason);
     };
 
@@ -202,6 +207,20 @@ void checkRemoteColumnEquivalenceForDelete(
     }
 
     const auto & remote = remote_it->second;
+
+    /// A remote NULL is materialized into the column's default for a non-Nullable ClickHouse type
+    /// (see PostgreSQLSource), so a predicate on such a column — `isNull`, or a comparison whose result
+    /// differs between NULL and the default — matches different rows in the two engines. Require a
+    /// Nullable ClickHouse column whenever the remote column is nullable. Applies to every usage.
+    if (remote.is_nullable && !isNullableOrLowCardinalityNullable(clickhouse_type))
+        reject("is nullable in PostgreSQL but the ClickHouse column is not Nullable, so a remote NULL is "
+               "read as the column default and the predicate can match different rows");
+
+    /// An `IS NULL` / `IS NOT NULL` test compares no values, so once nullability matches (above) it is
+    /// equivalent regardless of the column's data type.
+    if (usage == ExternalDatabaseMutationColumnUsage::IsNull)
+        return;
+
     const WhichDataType which(removeLowCardinalityAndNullable(clickhouse_type));
 
     if (usage == ExternalDatabaseMutationColumnUsage::Pattern)
@@ -246,10 +265,6 @@ void checkRemoteColumnEquivalenceForDelete(
                     remote_bits, remote_bits));
             return;
         }
-        case PG_TYPE_OID_DATE:
-            if (!(which.isDate() || which.isDate32()))
-                reject("is a date in PostgreSQL but not a Date/Date32 in ClickHouse");
-            return;
         case PG_TYPE_OID_UUID:
             if (!which.isUUID())
                 reject("is a uuid in PostgreSQL but not a UUID in ClickHouse");
@@ -1480,7 +1495,7 @@ All joins, aggregations, sorting, and `IN [ array ]` conditions are executed in 
 
 The `WHERE` predicate must be translated into PostgreSQL SQL in full: unlike `SELECT`, a predicate is never split into a remote and a local part, because weakening it would delete rows the query did not ask to delete. A query whose predicate contains expressions with no PostgreSQL form fails with `INCORRECT_QUERY` (constant expressions are folded into literals first, so they are fine). A table backed by a query (see below) cannot be mutated. `UPDATE` is not supported yet.
 
-A `SELECT` re-checks the pushed-down predicate locally, so it can push a comparison optimistically; a `DELETE` cannot, so it is pushed down only when every column it compares is provably equivalent between ClickHouse and PostgreSQL. The predicate's remote column types and collations are read inside the delete's own transaction and checked against the ClickHouse columns. The initial version supports integer, `date` and `uuid` columns, and `text`/`varchar` columns compared only with `=`, `!=` or `IN` under a deterministic collation; any other column or comparison (decimals, floats, booleans, timestamps, `char(n)`, text ordering or `LIKE`, non-deterministic collations) fails with `INCORRECT_QUERY` rather than risk deleting rows ClickHouse would not have matched.
+A `SELECT` re-checks the pushed-down predicate locally, so it can push a comparison optimistically; a `DELETE` cannot, so it is pushed down only when every column it compares is provably equivalent between ClickHouse and PostgreSQL. The predicate's remote column types and collations are read inside the delete's own transaction and checked against the ClickHouse columns. The initial version supports integer and `uuid` columns, and `text`/`varchar` columns compared only with `=`, `!=` or `IN` under a deterministic collation; a nullable remote column additionally requires a `Nullable` ClickHouse column (a remote `NULL` is otherwise read as the column default, which changes which rows a predicate matches). Any other column or comparison (decimals, floats, booleans, dates, timestamps, `char(n)`, text ordering or `LIKE`, non-deterministic collations) fails with `INCORRECT_QUERY` rather than risk deleting rows ClickHouse would not have matched.
 
 ## Passing a query instead of a table name {#passing-a-query}
 

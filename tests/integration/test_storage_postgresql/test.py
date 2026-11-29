@@ -1942,7 +1942,7 @@ def test_postgres_delete(started_cluster):
     host = f"{started_cluster.postgres_ip}:{started_cluster.postgres_port}"
     table_name = "test_delete"
     cursor.execute(f"DROP TABLE IF EXISTS {table_name}")
-    cursor.execute(f"CREATE TABLE {table_name} (id integer, value text)")
+    cursor.execute(f"CREATE TABLE {table_name} (id integer NOT NULL, value text NOT NULL)")
 
     node1.query(
         f"CREATE TABLE test.pg_delete (id Int32, value String) "
@@ -1992,7 +1992,7 @@ def test_postgres_delete_errors(started_cluster):
     host = f"{started_cluster.postgres_ip}:{started_cluster.postgres_port}"
     table_name = "test_delete_errors"
     cursor.execute(f"DROP TABLE IF EXISTS {table_name}")
-    cursor.execute(f"CREATE TABLE {table_name} (id integer, value text)")
+    cursor.execute(f"CREATE TABLE {table_name} (id integer NOT NULL, value text NOT NULL)")
     cursor.execute(
         f"INSERT INTO {table_name} SELECT i, 'name_' || i FROM generate_series(0, 9) AS i"
     )
@@ -2064,7 +2064,7 @@ def test_postgres_delete_schema_and_quoted_identifiers(started_cluster):
     cursor.execute("DROP SCHEMA IF EXISTS delete_schema CASCADE")
     cursor.execute("CREATE SCHEMA delete_schema")
     # Mixed-case table and column names force PostgreSQL identifier quoting in the pushed-down DELETE.
-    cursor.execute('CREATE TABLE delete_schema."MyTable" ("Id" integer, "Value" text)')
+    cursor.execute('CREATE TABLE delete_schema."MyTable" ("Id" integer NOT NULL, "Value" text NOT NULL)')
     cursor.execute(
         "INSERT INTO delete_schema.\"MyTable\" SELECT i, 'name_' || i FROM generate_series(0, 9) AS i"
     )
@@ -2090,7 +2090,7 @@ def test_postgres_delete_schema_and_quoted_identifiers(started_cluster):
 def test_postgres_delete_named_collection(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_nc")
-    cursor.execute("CREATE TABLE test_delete_nc (a integer, b integer)")
+    cursor.execute("CREATE TABLE test_delete_nc (a integer NOT NULL, b integer NOT NULL)")
     cursor.execute("INSERT INTO test_delete_nc SELECT i, i FROM generate_series(0, 9) AS i")
 
     # The `postgres1` named collection carries host/user/password/db; the table name is overridden.
@@ -2134,7 +2134,7 @@ def test_postgres_delete_in_partition_rejected(started_cluster):
 def test_postgres_delete_float_predicate_rejected(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_float")
-    cursor.execute("CREATE TABLE test_delete_float (id integer, f double precision)")
+    cursor.execute("CREATE TABLE test_delete_float (id integer NOT NULL, f double precision)")
     # PostgreSQL orders NaN above every value, so `f > 0` matches the stored NaN there, while
     # ClickHouse's comparison does not. A delete commits what PostgreSQL matched and cannot
     # re-filter locally, so the float predicate is rejected and the NaN row must survive.
@@ -2162,24 +2162,24 @@ def test_postgres_delete_supported_type_predicates(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_types")
     cursor.execute(
-        "CREATE TABLE test_delete_types (id integer, d date, u uuid, name text)"
+        "CREATE TABLE test_delete_types (id integer NOT NULL, u uuid NOT NULL, name text NOT NULL)"
     )
     cursor.execute(
         "INSERT INTO test_delete_types VALUES "
-        "(1, '2019-01-01', '11111111-1111-1111-1111-111111111111', 'alpha'), "
-        "(2, '2020-06-01', '22222222-2222-2222-2222-222222222222', 'beta'), "
-        "(3, '2021-06-01', '33333333-3333-3333-3333-333333333333', 'gamma'), "
-        "(4, '2022-06-01', '44444444-4444-4444-4444-444444444444', 'delta')"
+        "(1, '11111111-1111-1111-1111-111111111111', 'alpha'), "
+        "(2, '22222222-2222-2222-2222-222222222222', 'beta'), "
+        "(3, '33333333-3333-3333-3333-333333333333', 'gamma'), "
+        "(4, '44444444-4444-4444-4444-444444444444', 'delta')"
     )
     node1.query(
-        f"CREATE TABLE test.pg_delete_types (id Int32, d Date, u UUID, name String) "
+        f"CREATE TABLE test.pg_delete_types (id Int32, u UUID, name String) "
         f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_types', 'postgres', '{pg_pass}')"
     )
 
-    # Every supported type/operator pair: integer, date (ordering), uuid (equality) and text
-    # (equality / IN under the default, deterministic collation) all have identical comparison
-    # semantics in both engines, so each predicate is pushed down and applied on the remote.
-    node1.query("DELETE FROM test.pg_delete_types WHERE d < '2020-01-01'")  # removes id 1
+    # Every supported type/operator pair: integer (ordering), uuid (equality) and text (equality / IN
+    # under the default, deterministic collation) have identical comparison semantics in both engines,
+    # so each predicate is pushed down and applied on the remote.
+    node1.query("DELETE FROM test.pg_delete_types WHERE id < 2")  # removes id 1
     node1.query(
         "DELETE FROM test.pg_delete_types WHERE u = '22222222-2222-2222-2222-222222222222'"
     )  # removes id 2
@@ -2200,7 +2200,7 @@ def test_postgres_delete_type_mismatch_rejected(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_mismatch")
     # `id` is really an integer and `price` a numeric; `name` is text.
-    cursor.execute("CREATE TABLE test_delete_mismatch (id integer, price numeric(10,2), name text)")
+    cursor.execute("CREATE TABLE test_delete_mismatch (id integer NOT NULL, price numeric(10,2) NOT NULL, name text NOT NULL)")
     cursor.execute(
         "INSERT INTO test_delete_mismatch VALUES (1, 9.99, 'a'), (10, 1.50, 'b'), (11, 2.50, 'c')"
     )
@@ -2273,6 +2273,62 @@ def test_postgres_delete_integer_narrowing_rejected(started_cluster):
     cursor.execute("DROP TABLE test_delete_narrow")
 
 
+def test_postgres_delete_nullable_mismatch_rejected(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_nullable")
+    cursor.execute("CREATE TABLE test_delete_nullable (id integer NOT NULL, name text)")  # name is nullable
+    cursor.execute("INSERT INTO test_delete_nullable VALUES (1, 'a'), (2, NULL)")
+
+    # A remote NULL is read into a non-Nullable ClickHouse column as the column default, so a predicate
+    # on that column matches different rows in the two engines. With the ClickHouse column non-Nullable,
+    # both isNull and a value comparison on the nullable remote column are rejected.
+    node1.query(
+        f"CREATE TABLE test.pg_delete_nullable (id Int32, name String) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_nullable', 'postgres', '{pg_pass}')"
+    )
+    for query in (
+        "DELETE FROM test.pg_delete_nullable WHERE name = 'a'",
+        "DELETE FROM test.pg_delete_nullable WHERE isNull(name)",
+    ):
+        error = node1.query_and_get_error(query)
+        assert "cannot be pushed down" in error and "not Nullable" in error
+    cursor.execute("SELECT count(*) FROM test_delete_nullable")
+    assert cursor.fetchall() == [(2,)]
+    node1.query("DROP TABLE test.pg_delete_nullable")
+
+    # A Nullable ClickHouse column matches the remote NULL semantics, so the deletes are pushed down.
+    node1.query(
+        f"CREATE TABLE test.pg_delete_nullable2 (id Int32, name Nullable(String)) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_nullable', 'postgres', '{pg_pass}')"
+    )
+    node1.query("DELETE FROM test.pg_delete_nullable2 WHERE isNull(name)")  # removes id 2
+    node1.query("DELETE FROM test.pg_delete_nullable2 WHERE name = 'a'")  # removes id 1
+    cursor.execute("SELECT count(*) FROM test_delete_nullable")
+    assert cursor.fetchall() == [(0,)]
+    node1.query("DROP TABLE test.pg_delete_nullable2")
+    cursor.execute("DROP TABLE test_delete_nullable")
+
+
+def test_postgres_delete_date_rejected(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_date")
+    cursor.execute("CREATE TABLE test_delete_date (d date NOT NULL)")
+    cursor.execute("INSERT INTO test_delete_date VALUES ('2020-01-01'), ('1900-01-01')")
+
+    # PostgreSQL's date range exceeds ClickHouse Date/Date32, so a remote date can wrap when read
+    # (1900-01-01 -> 2079-06-07) and the pushed predicate would refer to different rows. Rejected in v1.
+    node1.query(
+        f"CREATE TABLE test.pg_delete_date (d Date) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_date', 'postgres', '{pg_pass}')"
+    )
+    error = node1.query_and_get_error("DELETE FROM test.pg_delete_date WHERE d < '2021-01-01'")
+    assert "cannot be pushed down" in error
+    cursor.execute("SELECT count(*) FROM test_delete_date")
+    assert cursor.fetchall() == [(2,)]
+    node1.query("DROP TABLE test.pg_delete_date")
+    cursor.execute("DROP TABLE test_delete_date")
+
+
 def test_postgres_delete_non_deterministic_collation_rejected(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_ci")
@@ -2284,7 +2340,7 @@ def test_postgres_delete_non_deterministic_collation_rejected(started_cluster):
     cursor.execute(
         "CREATE COLLATION test_delete_ci_coll (provider = icu, locale = 'und-u-ks-level2', deterministic = false)"
     )
-    cursor.execute("CREATE TABLE test_delete_ci (name text COLLATE test_delete_ci_coll)")
+    cursor.execute("CREATE TABLE test_delete_ci (name text COLLATE test_delete_ci_coll NOT NULL)")
     cursor.execute("INSERT INTO test_delete_ci VALUES ('alpha'), ('beta')")
 
     node1.query(
@@ -2344,7 +2400,7 @@ def test_postgres_delete_on_cluster_rejected(started_cluster):
 def test_postgres_delete_experimental_flag(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_flag")
-    cursor.execute("CREATE TABLE test_delete_flag (id integer)")
+    cursor.execute("CREATE TABLE test_delete_flag (id integer NOT NULL)")
     cursor.execute("INSERT INTO test_delete_flag SELECT i FROM generate_series(0, 9) AS i")
 
     node1.query(
@@ -2377,7 +2433,7 @@ def test_postgres_delete_experimental_flag(started_cluster):
 def test_postgres_delete_replicated_database_runs_once(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_repl")
-    cursor.execute("CREATE TABLE test_delete_repl (id integer, value text)")
+    cursor.execute("CREATE TABLE test_delete_repl (id integer NOT NULL, value text NOT NULL)")
     cursor.execute(
         "INSERT INTO test_delete_repl SELECT i, 'name_' || i FROM generate_series(0, 9) AS i"
     )
