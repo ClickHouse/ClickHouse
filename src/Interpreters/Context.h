@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Access/QueryPrivilegesInfo.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
@@ -72,6 +73,7 @@ namespace DB
 {
 
 struct FormatSettings;
+struct CollectedStatistics;
 class ASTSelectQuery;
 
 class SystemLogs;
@@ -517,6 +519,8 @@ protected:
     std::unordered_map<UUID, StorageSnapshotPtr> pinned_storage_snapshots;
 
 public:
+    struct SQLSecurityOverriddenBody;
+
     /// Record entities accessed by current query, and store this information in system.query_log.
     struct QueryAccessInfo
     {
@@ -530,6 +534,7 @@ public:
             columns = rhs.columns;
             partitions = rhs.partitions;
             projections = rhs.projections;
+            data_skipping_indices = rhs.data_skipping_indices;
             views = rhs.views;
             row_policies = rhs.row_policies;
         }
@@ -551,8 +556,10 @@ public:
             std::swap(columns, rhs.columns);
             std::swap(partitions, rhs.partitions);
             std::swap(projections, rhs.projections);
+            std::swap(data_skipping_indices, rhs.data_skipping_indices);
             std::swap(views, rhs.views);
             std::swap(row_policies, rhs.row_policies);
+            std::swap(sql_security_overridden_bodies, rhs.sql_security_overridden_bodies);
         }
 
         /// To prevent a race between copy-constructor and other uses of this structure.
@@ -562,10 +569,23 @@ public:
         std::set<std::string> columns TSA_GUARDED_BY(mutex){};
         std::set<std::string> partitions TSA_GUARDED_BY(mutex){};
         std::set<std::string> projections TSA_GUARDED_BY(mutex){};
+        std::set<std::string> data_skipping_indices TSA_GUARDED_BY(mutex){};
         std::set<std::string> views TSA_GUARDED_BY(mutex){};
         std::set<std::string> row_policies TSA_GUARDED_BY(mutex){};
+        /// Child rows of the query, see `Context::addSQLSecurityOverriddenBody`. Not copied by the copy constructor.
+        std::vector<std::shared_ptr<const SQLSecurityOverriddenBody>> sql_security_overridden_bodies TSA_GUARDED_BY(mutex){};
     };
     using QueryAccessInfoPtr = std::shared_ptr<QueryAccessInfo>;
+
+    struct SQLSecurityOverriddenBody
+    {
+        StorageID view = StorageID::createEmpty();
+        std::pair<UInt64, UInt64> query_hash;
+        String user;
+        String current_database;
+        ASTPtr query;
+        QueryAccessInfoPtr access_info;
+    };
 
 protected:
     /// In some situations, we want to be able to transfer the access info from children back to parents (e.g. definers context).
@@ -611,26 +631,8 @@ public:
         mutable std::mutex mutex;
     };
 
-    struct QueryPrivilegesInfo
-    {
-        QueryPrivilegesInfo() = default;
-
-        QueryPrivilegesInfo(const QueryPrivilegesInfo & rhs)
-        {
-            std::lock_guard<std::mutex> lock(rhs.mutex);
-            used_privileges = rhs.used_privileges;
-            missing_privileges = rhs.missing_privileges;
-        }
-
-        QueryPrivilegesInfo(QueryPrivilegesInfo && rhs) = delete;
-
-        std::unordered_set<std::string> used_privileges TSA_GUARDED_BY(mutex);
-        std::unordered_set<std::string> missing_privileges TSA_GUARDED_BY(mutex);
-
-        mutable std::mutex mutex;
-    };
-
-    using QueryPrivilegesInfoPtr = std::shared_ptr<QueryPrivilegesInfo>;
+    using QueryPrivilegesInfo = DB::QueryPrivilegesInfo;
+    using QueryPrivilegesInfoPtr = DB::QueryPrivilegesInfoPtr;
 
 protected:
     /// Needs to be changed while having const context in factories methods
@@ -935,6 +937,7 @@ public:
         JEMALLOC_PERCPU_ARENA_DISABLED,
         OBSOLETE_MONGO_TABLE_DEFINITION,
         OBSOLETE_SETTINGS,
+        OBSOLETE_SETTINGS_USED,
         PROCESS_USER_MATCHES_DATA_OWNER,
         RABBITMQ_UNSUPPORTED_COLUMNS,
         REPLICATED_DB_WITH_ALL_GROUPS_CLUSTER_PREFIX,
@@ -974,7 +977,8 @@ public:
     void setUserScriptsPath(const String & path);
     void setDynamicUserDefinedExecutableFunctionsPath(const String & path);
 
-    void enablePlanLogCapture();
+    /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for.
+    void enablePlanLogCapture(const CollectedStatistics & collected);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
 
     void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size);
@@ -1238,7 +1242,11 @@ public:
     void removeQueryAccessInfoTable(const String & full_quoted_table_name);
 
     void addQueryAccessInfo(const Names & partition_names);
+    void addUsedDataSkippingIndex(const StorageID & storage_id, const String & index_name);
     void addViewAccessInfo(const String & view_name);
+    /// The body `body_query` of the view `view_id`, run in `body_context` under the view's identity, is logged as a child row of this query.
+    /// No-op unless `body_context` has a query context other than this one.
+    void addSQLSecurityOverriddenBody(const StorageID & view_id, const ContextPtr & body_context, const ASTPtr & body_query);
     void addUsedRowPolicy(const String & policy_name);
 
     struct QualifiedProjectionName
@@ -1415,6 +1423,11 @@ public:
 
     /// Reset settings to the default in effect for them, which under an active `compatibility` is the value of that version.
     void resetSettingsToDefaultValue(const std::vector<String> & names);
+
+    /// Reports the obsolete settings among the ones a query reset to the default (e.g. `SET name = DEFAULT`),
+    /// as `applySettingChange` does for the changed ones. Not done by `resetSettingsToDefaultValue` itself,
+    /// because it is also used for internal resets, such as on scratch copies during constraint checks.
+    void reportObsoleteSettingsReset(const std::vector<String> & names) const;
 
     /// Returns the current constraints (can return null).
     std::shared_ptr<const SettingsConstraintsAndProfileIDs> getSettingsConstraintsAndCurrentProfiles() const;
@@ -1828,7 +1841,7 @@ public:
     void setVectorSimilarityIndexCache(const String & cache_policy, size_t max_size_in_bytes, size_t max_entries, double size_ratio);
     void updateVectorSimilarityIndexCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<VectorSimilarityIndexCache> getVectorSimilarityIndexCache() const;
-    void clearVectorSimilarityIndexCache() const;
+    void clearVectorSimilarityIndexCache(const StorageID & table_id = StorageID::createEmpty()) const;
 
     void setTextIndexTokensCache(const String & cache_policy, size_t max_size_in_bytes, size_t max_entries, double size_ratio);
     void updateTextIndexTokensCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
@@ -2370,6 +2383,10 @@ private:
     void setSettingWithLock(std::string_view name, const Field & value, const std::lock_guard<ContextSharedMutex> & lock);
 
     void applySettingChangeWithLock(const SettingChange & change, const std::lock_guard<ContextSharedMutex> & lock);
+
+    /// Remembers an obsolete setting changed by a query or a settings profile for `system.warnings`, and logs a warning.
+    void reportObsoleteSettingChange(const SettingChange & change) const;
+    void reportObsoleteSettingUse(const String & name, const String & new_value) const;
 
     void applySettingsChangesWithLock(const SettingsChanges & changes, const std::lock_guard<ContextSharedMutex> & lock);
 
