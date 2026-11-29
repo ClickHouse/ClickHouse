@@ -1,3 +1,5 @@
+-- Tags: no-fasttest
+-- no-fasttest: COLLATE needs ICU, which the Fast test build does not have
 -- The bucket-local Top-K by the result of a rank aggregate that is not a count (`result_bucket_top_k`) keeps only each
 -- two-level bucket's best groups by the sort's own comparison. It must return what the plain conversion and sort return.
 -- The EXPLAIN block checks the cap on n, the limit plus the offset (50). The last block checks that the selection ran
@@ -26,6 +28,8 @@ FROM numbers(200000);
 
 SET max_threads = 4, max_block_size = 4096, group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 1;
 SET query_plan_enable_optimizations = 1, query_plan_push_down_limit = 1, automatic_parallel_replicas_mode = 0, exact_rows_before_limit = 0;
+-- A spilled aggregation merges through `mergeBlocks`, which has no selection.
+SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 
 SELECT 'explain';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K by result: 10 descending%';

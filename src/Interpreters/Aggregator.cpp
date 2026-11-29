@@ -3497,7 +3497,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
         AggregateDataPtr * mapped = nullptr;
     };
 
-    std::vector<size_t> nontrivial_destructors;
+    VectorWithMemoryTracking<size_t> nontrivial_destructors;
     for (size_t i = 0; i < params.aggregates_size; ++i)
         if (!aggregate_functions[i]->hasTrivialDestructor())
             nontrivial_destructors.push_back(i);
@@ -3522,7 +3522,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
     /// stays, which is exact for `LIMIT`: any correct top set is valid, and the sort above orders it.
     auto kept_ranks = rank_function.getResultType()->createColumn();
     kept_ranks->reserve(2 * limit);
-    std::vector<Candidate> kept;
+    VectorWithMemoryTracking<Candidate> kept;
     kept.reserve(2 * limit);
     bool has_threshold = false;
 
@@ -3540,7 +3540,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
 
         auto ranks = kept_ranks->cloneEmpty();
         ranks->reserve(2 * limit);
-        std::vector<Candidate> candidates;
+        VectorWithMemoryTracking<Candidate> candidates;
         candidates.reserve(2 * limit);
         for (size_t i = 0; i < keep; ++i)
         {
