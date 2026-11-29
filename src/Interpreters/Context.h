@@ -2128,7 +2128,7 @@ public:
     bool isAnalyzingBackgroundExpressions() const { return is_analyzing_background_expressions; }
     void setAnalyzingBackgroundExpressions(bool value) { is_analyzing_background_expressions = value; }
 
-    bool isInsertContinuation() const { return is_insert_continuation; }
+    [[nodiscard]] bool isInsertContinuation() const { return is_insert_continuation; }
     void setInsertContinuation() { is_insert_continuation = true; }
 
     bool isViewInnerQuery() const { return is_view_inner_query; }
