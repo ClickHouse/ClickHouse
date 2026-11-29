@@ -19,6 +19,9 @@ struct Match
     UInt32 dist;
 };
 
+/// The maximum length of a match that the encoder can ask for.
+inline constexpr UInt32 MATCH_LEN_MAX_FOR_SEARCH = 273;
+
 /// The comparison of the data can read this number of bytes past the end.
 inline constexpr size_t MATCH_FINDER_PADDING = 8;
 
@@ -138,10 +141,12 @@ private:
     ALWAYS_INLINE void movePending();
     void normalize();
 
+    struct ChainSearch;
+    ALWAYS_INLINE bool isBatchSearchEnabled(UInt32 pos) const;
+    ALWAYS_INLINE bool stepChainSearch(ChainSearch & search);
     template <UInt32 hash_bytes>
-    ALWAYS_INLINE void startWalkers(UInt32 first_pos);
-    ALWAYS_INLINE void stepWalkers(UInt32 pos);
-    ALWAYS_INLINE bool isLookAheadEnabled(UInt32 pos) const;
+    ALWAYS_INLINE UInt32 findInHashChainBatch(
+        UInt32 len_limit, UInt32 pos, const UInt8 * cur, UInt32 cur_match, Match * matches, UInt32 matches_count, UInt32 len_best);
 
     UInt32 findHC3(Match * matches);
     UInt32 findHC4(Match * matches);
@@ -169,39 +174,60 @@ private:
     UInt32 hash_count = 0;
     UInt32 sons_count = 0;
 
-    /** The search is a walk over a linked structure that is much larger than the CPU cache,
+    /** The search in the hash chains is a walk over a linked list that is much larger than the CPU cache,
       * so almost every step is a cache miss, and the steps cannot overlap, because every next address
-      * is known only after the previous step. But the walks for the different positions are independent.
-      * So while one position is being processed, the walks for the positions that are going to be searched next
-      * are done in advance: they only read the links and request the data to be loaded into the cache.
-      * Several such walks are in flight at any moment, and their cache misses overlap.
-      * These walks do not change anything, so the results of the search are the same.
+      * is known only after the previous step. But the searches for the different positions are independent.
+      * So when a position is searched, the next few positions are searched at the same time, with the steps
+      * of the searches interleaved, so the CPU waits for the cache misses of several searches at once.
+      * The results for the next positions are saved, and when the encoder asks for one of these positions,
+      * the saved result is returned without walking again.
       *
-      * Which positions are going to be searched: while a position is searched, these are the next ones
-      * (the encoder looks at the next position before taking a match); while the inside of a match is skipped,
-      * these are the positions right after the match.
+      * A saved result is valid if the head of the chain did not change since it was calculated
+      * (the positions that were added to the chains in between had other hash values): the rest of the chain
+      * cannot change. The result of the search is exactly the same as it would be without all this.
+      *
+      * The encoder does not ask for every position: the positions inside a match are skipped.
+      * Then the work for the next positions is wasted. It was done in parallel with the useful work,
+      * but it is not free. In the fast mode the encoder almost always looks at the next position
+      * (to check if delaying a match is better), so two positions are always searched together.
+      * Whether the third one is worth it depends on the data, so this is decided by how often
+      * its result was used recently.
       */
-    static constexpr UInt32 LOOK_AHEAD = 3;
-    /// It makes sense only when the data structures do not fit in the cache.
-    static constexpr UInt32 LOOK_AHEAD_MIN_DICT_SIZE = 1U << 21;
-    static constexpr UInt32 LOOK_AHEAD_MIN_PROCESSED = 1U << 19;
-    /// And when the walks are long: otherwise the overhead is larger than the gain.
-    static constexpr UInt32 LOOK_AHEAD_MIN_DEPTH = 16;
-    /// The number of the steps of every walk per one skipped position.
-    static constexpr UInt32 LOOK_AHEAD_STEPS_PER_SKIP = 4;
+    static constexpr UInt32 BATCH_SIZE_MAX = 3;
+    /// It makes sense only when the data structures do not fit in the cache and the walks are long:
+    /// otherwise the wasted work costs more than the cache misses.
+    static constexpr UInt32 BATCH_MIN_DICT_SIZE = 1U << 21;
+    static constexpr UInt32 BATCH_MIN_DEPTH = 16;
+    static constexpr UInt32 BATCH_MIN_PROCESSED = 1U << 19;
 
-    struct Walker
+    struct SavedSearch
     {
-        /// The position that the walk is for.
+        /// The position that the result is for, zero if there is no result.
         UInt32 pos = 0;
-        /// The next element to visit.
-        UInt32 cur_match = 0;
-        /// Zero if the walk is finished.
-        UInt32 depth_left = 0;
+        /// The head of the chain and the limit of the length of the matches at the time of the search.
+        UInt32 start_match = 0;
+        UInt32 len_limit = 0;
+        UInt32 count = 0;
+        /// The lengths are increasing, and they start from the minimum possible initial best length,
+        /// so they have to be filtered by the actual one.
+        Match found[MATCH_LEN_MAX_FOR_SEARCH + 1];
     };
 
-    Walker walkers[LOOK_AHEAD];
-    bool look_ahead_possible = false;
+    std::unique_ptr<SavedSearch[]> saved_searches;
+    bool batch_search_possible = false;
+    /// The average number of the steps of a search, multiplied by 16. If the walks are short,
+    /// there is not much to wait for, and the searches in advance are not worth it.
+    UInt32 average_steps = 0;
+    static constexpr UInt32 BATCH_MIN_AVERAGE_STEPS = 16;
+
+    /// Grows when the result for the third position of a batch is used, and decreases when it is wasted.
+    /// The third position is searched if it is positive, and from time to time to refresh it.
+    Int32 third_position_score = 0;
+    UInt32 batches_without_third = 0;
+    /// Whether the latest batch has saved the result for the third position, and whether it was used.
+    bool third_position_saved = false;
+    bool third_position_used = false;
+    UInt32 third_position = 0;
 };
 
 }

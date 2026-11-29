@@ -73,20 +73,23 @@ struct Hash4
 /** Walks the chain of the previous positions with the same hash.
   * Every found match is longer than the previous one.
   */
-template <typename OnStep>
 ALWAYS_INLINE inline Match * findInHashChain(
-    const UInt32 len_limit, const UInt32 pos, const UInt8 * const cur, UInt32 cur_match, UInt32 depth,
-    UInt32 * const son, const UInt32 cyclic_pos, const UInt32 cyclic_size, Match * matches, UInt32 len_best, OnStep && on_step)
+    const UInt32 len_limit, const UInt32 pos, const UInt8 * const cur, UInt32 cur_match, UInt32 & depth_left,
+    UInt32 * const son, const UInt32 cyclic_pos, const UInt32 cyclic_size, Match * matches, UInt32 len_best)
 {
     son[cyclic_pos] = cur_match;
 
+    /// The number of the remaining steps is returned to the caller.
+    UInt32 depth = depth_left;
     while (true)
     {
         const UInt32 delta = pos - cur_match;
-        if (depth-- == 0 || delta >= cyclic_size)
+        if (depth == 0 || delta >= cyclic_size)
+        {
+            depth_left = depth;
             return matches;
-
-        on_step();
+        }
+        --depth;
 
         const UInt8 * const pb = cur - delta;
         cur_match = son[cyclic_pos - delta + (delta > cyclic_pos ? cyclic_size : 0)];
@@ -102,7 +105,10 @@ ALWAYS_INLINE inline Match * findInHashChain(
                 ++matches;
 
                 if (len == len_limit)
+                {
+                    depth_left = depth;
                     return matches;
+                }
             }
         }
     }
@@ -394,9 +400,20 @@ bool MatchFinder::init(const Options & options)
     cyclic_pos = 0;
     finishing = false;
 
-    for (Walker & walker : walkers)
-        walker = Walker();
-    look_ahead_possible = !isBinaryTree(type) && options.dict_size >= LOOK_AHEAD_MIN_DICT_SIZE && depth >= LOOK_AHEAD_MIN_DEPTH;
+    batch_search_possible = !isBinaryTree(type) && options.dict_size >= BATCH_MIN_DICT_SIZE && depth >= BATCH_MIN_DEPTH;
+    if (batch_search_possible)
+    {
+        if (!saved_searches)
+            saved_searches = std::make_unique_for_overwrite<SavedSearch[]>(BATCH_SIZE_MAX);
+        for (UInt32 i = 0; i < BATCH_SIZE_MAX; ++i)
+            saved_searches[i].pos = 0;
+        average_steps = depth * 16;
+        third_position_score = 0;
+        batches_without_third = 0;
+        third_position_saved = false;
+        third_position_used = false;
+        third_position = 0;
+    }
 
     return true;
 }
@@ -439,8 +456,9 @@ void MatchFinder::normalize()
     offset -= subvalue;
 
     /// The positions have changed.
-    for (Walker & walker : walkers)
-        walker = Walker();
+    if (saved_searches)
+        for (UInt32 i = 0; i < BATCH_SIZE_MAX; ++i)
+            saved_searches[i].pos = 0;
 }
 
 void MatchFinder::movePos()
@@ -529,63 +547,208 @@ void MatchFinder::skipImpl(UInt32 amount)
     const UInt8 * cur = ptr(); \
     const UInt32 pos = read_pos + offset
 
-bool MatchFinder::isLookAheadEnabled(UInt32 pos) const
+/// The state of a search in a hash chain that can be advanced step by step.
+struct MatchFinder::ChainSearch
+{
+    UInt32 pos;
+    UInt32 cyclic_pos;
+    UInt32 cur_match;
+    UInt32 depth_left;
+    UInt32 len_best;
+    UInt32 len_limit;
+    const UInt8 * cur;
+    Match * out;
+};
+
+bool MatchFinder::isBatchSearchEnabled(UInt32 pos) const
 {
     /// The positions start from `cyclic_size`.
-    return look_ahead_possible && pos - cyclic_size >= LOOK_AHEAD_MIN_PROCESSED;
+    return batch_search_possible && pos - cyclic_size >= BATCH_MIN_PROCESSED;
 }
 
-template <UInt32 hash_bytes>
-void MatchFinder::startWalkers(UInt32 first_pos)
+/// Does the same as one iteration of `findInHashChain`. Returns false when the search is finished.
+bool MatchFinder::stepChainSearch(ChainSearch & search)
 {
-    for (UInt32 i = 0; i < LOOK_AHEAD; ++i)
+    const UInt32 delta = search.pos - search.cur_match;
+    if (search.depth_left == 0 || delta >= cyclic_size)
+        return false;
+    --search.depth_left;
+
+    const UInt8 * const cur = search.cur;
+    const UInt8 * const pb = cur - delta;
+    const UInt32 next_match = son[search.cyclic_pos - delta + (delta > search.cyclic_pos ? cyclic_size : 0)];
+    search.cur_match = next_match;
+
+    /// What the next step is going to read. By the time this search gets its turn again, it will be closer.
+    const UInt32 next_delta = search.pos - next_match;
+    if (next_delta < cyclic_size)
     {
-        const UInt32 walker_pos = first_pos + i;
-        Walker & walker = walkers[walker_pos % LOOK_AHEAD];
-
-        /// The walk for this position is already going on, or it is finished.
-        if (walker.pos == walker_pos)
-            continue;
-
-        walker.pos = walker_pos;
-        walker.depth_left = 0;
-
-        const UInt32 index = walker_pos - offset;
-        if (index + hash_bytes > write_pos)
-            continue;
-
-        const UInt8 * const data = buffer + index;
-        if constexpr (hash_bytes == 3)
-            walker.cur_match = hash[FIX_3_HASH_SIZE + Hash3(data, hash_mask).hash_value];
-        else
-            walker.cur_match = hash[FIX_4_HASH_SIZE + Hash4(data, hash_mask).hash_value];
-        walker.depth_left = depth;
+        __builtin_prefetch(&son[search.cyclic_pos - next_delta + (next_delta > search.cyclic_pos ? cyclic_size : 0)]);
+        __builtin_prefetch(cur - next_delta + search.len_best);
     }
-}
 
-void MatchFinder::stepWalkers(UInt32 pos)
-{
-    const UInt8 * const cur = buffer + read_pos;
-    const UInt32 * const chain = son.get();
-
-    /// The steps of the different walks are independent, so the CPU waits for their cache misses at the same time.
-    for (Walker & walker : walkers)
+    const UInt32 len_best = search.len_best;
+    if (pb[len_best] == cur[len_best] && pb[0] == cur[0])
     {
-        if (!walker.depth_left)
-            continue;
-
-        /// The distance from the current position, not from the position of the walk.
-        const UInt32 back = pos - walker.cur_match;
-        if (walker.pos - walker.cur_match >= cyclic_size || back >= cyclic_size)
+        const UInt32 len = commonPrefixLength(pb, cur, 1, search.len_limit);
+        if (len_best < len)
         {
-            walker.depth_left = 0;
-            continue;
-        }
+            search.len_best = len;
+            search.out->len = len;
+            search.out->dist = delta - 1;
+            ++search.out;
 
-        --walker.depth_left;
-        __builtin_prefetch(cur - back);
-        walker.cur_match = chain[cyclic_pos - back + (back > cyclic_pos ? cyclic_size : 0)];
+            if (len == search.len_limit)
+                return false;
+        }
     }
+
+    return true;
+}
+
+/** The replacement of `findInHashChain` that searches for several positions at once, see the comment in the header.
+  * The hash tables are already updated for the current position. Returns the new number of the matches.
+  */
+template <UInt32 hash_bytes>
+UInt32 MatchFinder::findInHashChainBatch(
+    UInt32 len_limit, UInt32 pos, const UInt8 * cur, UInt32 cur_match, Match * matches, UInt32 matches_count, UInt32 len_best)
+{
+    /// The next positions can have this position in their chains.
+    son[cyclic_pos] = cur_match;
+
+    SavedSearch & own = saved_searches[pos % BATCH_SIZE_MAX];
+    if (own.pos == pos && own.start_match == cur_match && own.len_limit == len_limit)
+    {
+        /// The search for this position was already done. It has started from the minimum best length.
+        const UInt32 count = own.count;
+        for (UInt32 i = 0; i < count; ++i)
+        {
+            if (own.found[i].len > len_best)
+            {
+                matches[matches_count] = own.found[i];
+                ++matches_count;
+            }
+        }
+        own.pos = 0;
+        if (pos == third_position)
+            third_position_used = true;
+        return matches_count;
+    }
+    own.pos = 0;
+
+    /// Choose the size of the batch, see the comment in the header.
+    /// A used result saves a whole walk, and a wasted one costs less than that, so they have different weights.
+    if (third_position_saved)
+    {
+        if (third_position_used)
+            third_position_score = std::min(third_position_score + 2, 16);
+        else
+            third_position_score = std::max(third_position_score - 1, -16);
+    }
+
+    if (average_steps < BATCH_MIN_AVERAGE_STEPS * 16)
+    {
+        /// The walks are short: do the plain search, and keep watching.
+        for (UInt32 i = 1; i < BATCH_SIZE_MAX; ++i)
+            saved_searches[(pos + i) % BATCH_SIZE_MAX].pos = 0;
+        third_position_saved = false;
+
+        UInt32 depth_left = depth;
+        const UInt32 result = static_cast<UInt32>(
+            findInHashChain(len_limit, pos, cur, cur_match, depth_left, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best)
+            - matches);
+        average_steps = average_steps - average_steps / 16 + (depth - depth_left);
+        return result;
+    }
+
+    UInt32 batch_size = 2;
+    if (third_position_score > 0 || ++batches_without_third >= 16)
+    {
+        batch_size = 3;
+        batches_without_third = 0;
+    }
+
+    ChainSearch searches[BATCH_SIZE_MAX];
+    searches[0] = ChainSearch{
+        .pos = pos,
+        .cyclic_pos = cyclic_pos,
+        .cur_match = cur_match,
+        .depth_left = depth,
+        .len_best = len_best,
+        .len_limit = len_limit,
+        .cur = cur,
+        .out = matches + matches_count};
+    UInt32 count = 1;
+
+    const UInt32 available = avail();
+    for (UInt32 i = 1; i < BATCH_SIZE_MAX; ++i)
+        saved_searches[(pos + i) % BATCH_SIZE_MAX].pos = 0;
+
+    for (UInt32 i = 1; i < batch_size; ++i)
+    {
+        SavedSearch & saved = saved_searches[(pos + i) % BATCH_SIZE_MAX];
+
+        /// The same conditions as at the beginning of the search for a position.
+        if (available < i + hash_bytes)
+            break;
+        const UInt32 next_len_limit = std::min(available - i, nice_len);
+        if (next_len_limit < hash_bytes)
+            break;
+
+        const UInt8 * const next_cur = cur + i;
+        UInt32 next_match;
+        if constexpr (hash_bytes == 3)
+            next_match = hash[FIX_3_HASH_SIZE + Hash3(next_cur, hash_mask).hash_value];
+        else
+            next_match = hash[FIX_4_HASH_SIZE + Hash4(next_cur, hash_mask).hash_value];
+
+        UInt32 next_cyclic_pos = cyclic_pos + i;
+        if (next_cyclic_pos >= cyclic_size)
+            next_cyclic_pos -= cyclic_size;
+
+        saved.pos = pos + i;
+        saved.start_match = next_match;
+        saved.len_limit = next_len_limit;
+
+        searches[count] = ChainSearch{
+            .pos = pos + i,
+            .cyclic_pos = next_cyclic_pos,
+            .cur_match = next_match,
+            .depth_left = depth,
+            /// The search for a position starts from the best length that is at least this.
+            .len_best = hash_bytes - 1,
+            .len_limit = next_len_limit,
+            .cur = next_cur,
+            .out = saved.found};
+        ++count;
+    }
+
+    /// The steps of the searches are interleaved, so the CPU waits for their cache misses at the same time.
+    UInt32 alive = (1U << count) - 1;
+    while (alive)
+    {
+        for (UInt32 i = 0; i < count; ++i)
+        {
+            if ((alive >> i) & 1)
+                if (!stepChainSearch(searches[i]))
+                    alive &= ~(1U << i);
+        }
+    }
+
+    for (UInt32 i = 1; i < count; ++i)
+    {
+        SavedSearch & saved = saved_searches[(pos + i) % BATCH_SIZE_MAX];
+        saved.count = static_cast<UInt32>(searches[i].out - saved.found);
+    }
+
+    third_position_saved = count == 3;
+    third_position_used = false;
+    third_position = pos + 2;
+
+    /// An exponential moving average.
+    average_steps = average_steps - average_steps / 16 + (depth - searches[0].depth_left);
+
+    return static_cast<UInt32>(searches[0].out - matches);
 }
 
 UInt32 MatchFinder::findHC3(Match * matches)
@@ -619,25 +782,16 @@ UInt32 MatchFinder::findHC3(Match * matches)
         }
     }
 
-    if (isLookAheadEnabled(pos))
+    if (isBatchSearchEnabled(pos))
     {
-        /** The next position is going to be searched too, unless a long match is found right now.
-          * If its walk was not started yet, start it together with the walks for a few more positions,
-          * so they overlap with each other and with the search for the current position.
-          * Otherwise do not start anything new: every started walk has to be waited for.
-          */
-        walkers[pos % LOOK_AHEAD].depth_left = 0;
-        if (walkers[(pos + 1) % LOOK_AHEAD].pos != pos + 1)
-            startWalkers<3>(pos + 1);
-        matches_count = static_cast<UInt32>(
-            findInHashChain(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best,
-                [&] { stepWalkers(pos); }) - matches);
+        matches_count = findInHashChainBatch<3>(len_limit, pos, cur, cur_match, matches, matches_count, len_best);
     }
     else
     {
+        UInt32 depth_left = depth;
         matches_count = static_cast<UInt32>(
-            findInHashChain(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best,
-                [] {}) - matches);
+            findInHashChain(len_limit, pos, cur, cur_match, depth_left, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best)
+            - matches);
     }
     movePos();
     return matches_count;
@@ -645,11 +799,6 @@ UInt32 MatchFinder::findHC3(Match * matches)
 
 void MatchFinder::skipHC3(UInt32 amount)
 {
-    /// The search will continue from the position after the skipped ones.
-    const bool look_ahead = isLookAheadEnabled(read_pos + offset);
-    if (look_ahead)
-        startWalkers<3>(read_pos + offset + amount);
-
     do
     {
         if (avail() < 3)
@@ -660,10 +809,6 @@ void MatchFinder::skipHC3(UInt32 amount)
 
         const UInt8 * cur = ptr();
         const UInt32 pos = read_pos + offset;
-
-        if (look_ahead)
-            for (UInt32 step = 0; step < LOOK_AHEAD_STEPS_PER_SKIP; ++step)
-                stepWalkers(pos);
 
         const Hash3 h(cur, hash_mask);
 
@@ -726,25 +871,16 @@ UInt32 MatchFinder::findHC4(Match * matches)
     if (len_best < 3)
         len_best = 3;
 
-    if (isLookAheadEnabled(pos))
+    if (isBatchSearchEnabled(pos))
     {
-        /** The next position is going to be searched too, unless a long match is found right now.
-          * If its walk was not started yet, start it together with the walks for a few more positions,
-          * so they overlap with each other and with the search for the current position.
-          * Otherwise do not start anything new: every started walk has to be waited for.
-          */
-        walkers[pos % LOOK_AHEAD].depth_left = 0;
-        if (walkers[(pos + 1) % LOOK_AHEAD].pos != pos + 1)
-            startWalkers<4>(pos + 1);
-        matches_count = static_cast<UInt32>(
-            findInHashChain(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best,
-                [&] { stepWalkers(pos); }) - matches);
+        matches_count = findInHashChainBatch<4>(len_limit, pos, cur, cur_match, matches, matches_count, len_best);
     }
     else
     {
+        UInt32 depth_left = depth;
         matches_count = static_cast<UInt32>(
-            findInHashChain(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best,
-                [] {}) - matches);
+            findInHashChain(len_limit, pos, cur, cur_match, depth_left, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best)
+            - matches);
     }
     movePos();
     return matches_count;
@@ -752,11 +888,6 @@ UInt32 MatchFinder::findHC4(Match * matches)
 
 void MatchFinder::skipHC4(UInt32 amount)
 {
-    /// The search will continue from the position after the skipped ones.
-    const bool look_ahead = isLookAheadEnabled(read_pos + offset);
-    if (look_ahead)
-        startWalkers<4>(read_pos + offset + amount);
-
     do
     {
         if (avail() < 4)
@@ -767,10 +898,6 @@ void MatchFinder::skipHC4(UInt32 amount)
 
         const UInt8 * cur = ptr();
         const UInt32 pos = read_pos + offset;
-
-        if (look_ahead)
-            for (UInt32 step = 0; step < LOOK_AHEAD_STEPS_PER_SKIP; ++step)
-                stepWalkers(pos);
 
         const Hash4 h(cur, hash_mask);
 
