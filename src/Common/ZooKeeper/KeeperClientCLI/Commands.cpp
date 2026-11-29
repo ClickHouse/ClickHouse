@@ -180,9 +180,15 @@ void CDCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client)
 
     auto new_path = client->getAbsolutePath(query->args[0].safeGet<String>());
     if (!client->zookeeper->exists(new_path))
-        client->cerr << "Path " << new_path << " does not exist\n";
+    {
+        /// The quotes match what streaming an `fs::path` printed before the Windows port
+        /// turned these paths into plain strings; the tests pin this output.
+        client->cerr << "Path \"" << new_path << "\" does not exist\n";
+    }
     else
+    {
         client->cwd = new_path;
+    }
 }
 
 bool SetCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
