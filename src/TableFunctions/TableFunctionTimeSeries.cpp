@@ -1,7 +1,6 @@
 #include <TableFunctions/TableFunctionTimeSeries.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Access/ContextAccess.h>
 #include <Common/quoteString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -81,9 +80,8 @@ void TableFunctionTimeSeriesTarget<target_kind>::parseArguments(const ASTPtr & a
 template <ViewTarget::Kind target_kind>
 StoragePtr TableFunctionTimeSeriesTarget<target_kind>::getTargetTable(const ContextPtr & context) const
 {
-    /// Reading needs SELECT and writing needs INSERT (see `executeImpl`), so finding the target needs one of them.
-    if (!context->getAccess()->isGranted(AccessType::INSERT, time_series_storage_id.database_name, time_series_storage_id.table_name))
-        context->checkAccess(AccessType::SELECT, time_series_storage_id);
+    /// Finding the target reads the definition of the `TimeSeries` table, as `DESCRIBE` does; `executeImpl` checks reads and writes.
+    context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
     return time_series_storage->getTargetTable(target_kind, context);
 }
