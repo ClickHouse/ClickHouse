@@ -3369,7 +3369,12 @@ DictionaryUse RecordBatchDecoder::dictionaryUse(const DataTypePtr & target_hint,
 DataTypePtr RecordBatchDecoder::rawByteTarget(const DataTypePtr & parent_hint, const String & path, size_t list_depth) const
 {
     DataTypePtr raw_target = rawByteTargetType(resolveTargetHint(parent_hint, path, list_depth));
-    if (!raw_target || isDecodedForSeveralRequests(path, decoding_below_union ? nullptr : target_types))
+    if (!raw_target)
+        return nullptr;
+    /// A subcolumn derived from the leaf itself (`t.size` next to `t IPv6`, or `t.s.size` next to `t.s IPv6`
+    /// or `t Tuple(s IPv6)`) is one more column taken from it, and it reads the bytes as they are stored.
+    const RequestedTypes * types = decoding_below_union ? nullptr : target_types;
+    if (isDecodedForSeveralRequests(path, types) || carriesNestedRequests(path, types))
         return nullptr;
     return raw_target;
 }

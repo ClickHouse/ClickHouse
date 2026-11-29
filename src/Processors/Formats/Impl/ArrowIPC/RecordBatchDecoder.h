@@ -453,7 +453,8 @@ private:
     /// The `IPv6` / big-integer type a variable binary field is converted to while decoding, or null to keep
     /// its bytes: `rawByteTargetType` of the requested type, unless the field is decoded for several requested
     /// columns (the field's own dotted name and an enclosing field, e.g. `t.s` and `t`, or `t` and `t.u` for
-    /// the field `t.u.s`). Their types can ask for different values of the same bytes, and each of these
+    /// the field `t.u.s`, or the field and a subcolumn derived from it, e.g. `t` and `t.size`). Their types
+    /// can ask for different values of the same bytes, and each of these
     /// columns is taken from the one decoded column, so the field keeps its bytes and the post-decode rewrite
     /// converts every requested column by its own type. Other hints (e.g. `Date`) do not change the layout
     /// and apply regardless.
