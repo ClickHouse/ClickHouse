@@ -5,12 +5,13 @@ DROP TABLE IF EXISTS kmeans_float;
 DROP TABLE IF EXISTS kmeans_states;
 DROP TABLE IF EXISTS kmeans_blobs;
 
--- `x` holds floats that LVQ8 encodes exactly: integers in [0, 255] with min 0 and max 255, so bias = 0 and scale = 1.
+-- `x` holds floats that LVQ8 encodes exactly, with a bias and scale that vary by row: x = m + s * c with an integer m,
+-- s in {1, 2, 4} and codes c in [0, 255] that include 0 and 255, so bias = m and scale = s.
 CREATE TABLE kmeans_bytes (id UInt32, g UInt8, u Array(UInt8), s Array(Int8), x Array(Float32)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO kmeans_bytes SELECT number, number % 4,
     arrayMap(i -> toUInt8(sipHash64(number, i) % 256), range(16)),
     arrayMap(i -> toInt8(toInt16(sipHash64(number, i + 100) % 256) - 128), range(16)),
-    arrayMap(i -> toFloat32(multiIf(i = 0, 0, i = 1, 255, sipHash64(number, i + 300) % 256)), range(16))
+    arrayMap(i -> toFloat32(number % 7 + intExp2(number % 3) * multiIf(i = 0, 0, i = 1, 255, sipHash64(number, i + 300) % 256)), range(16))
 FROM numbers(3000);
 
 CREATE TABLE kmeans_float (id UInt32, v Array(Float32)) ENGINE = MergeTree ORDER BY id;
@@ -35,6 +36,11 @@ INSERT INTO kmeans_states SELECT g, hierarchicalKMeansState(32, 4, 20, 500, 7)(s
     hierarchicalKMeansState(32, 4, 20, 500, 7, 0, 'lvq8')(s),
     hierarchicalKMeansState(32, 4, 20, 500, 7)(x),
     hierarchicalKMeansState(32, 4, 20, 500, 7, 0, 'lvq8')(x) FROM kmeans_bytes GROUP BY g;
+-- plus one state that kept all its rows, so the merge also replays rows into a full reservoir
+INSERT INTO kmeans_states SELECT 4, hierarchicalKMeansState(32, 4, 20, 500, 7)(s),
+    hierarchicalKMeansState(32, 4, 20, 500, 7, 0, 'lvq8')(s),
+    hierarchicalKMeansState(32, 4, 20, 500, 7)(x),
+    hierarchicalKMeansState(32, 4, 20, 500, 7, 0, 'lvq8')(x) FROM (SELECT s, x FROM kmeans_bytes ORDER BY id LIMIT 100);
 SELECT hierarchicalKMeansMerge(32, 4, 20, 500, 7)(f) = hierarchicalKMeansMerge(32, 4, 20, 500, 7, 0, 'lvq8')(b),
        hierarchicalKMeansMerge(32, 4, 20, 500, 7)(xf) = hierarchicalKMeansMerge(32, 4, 20, 500, 7, 0, 'lvq8')(xb)
 FROM kmeans_states;
