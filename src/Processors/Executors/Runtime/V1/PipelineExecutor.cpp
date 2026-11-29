@@ -7,10 +7,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ConcurrencyControl.h>
-#include <Common/Scheduler/CPULeaseAllocation.h>
 #include <Common/Scheduler/CurrentCPULease.h>
-#include <Common/Scheduler/IResourceManager.h>
-#include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Common/Stopwatch.h>
 #include <Common/setThreadName.h>
 #include <Common/ThreadGroupSwitcher.h>
@@ -26,6 +23,7 @@
 #include <Processors/ISource.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/allocateCPUSlots.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/Exception.h>
 #include <Common/OpenTelemetryTraceContext.h>
@@ -45,9 +43,7 @@ namespace Setting
 {
     extern const SettingsBool log_processors_profiles;
     extern const SettingsBool opentelemetry_trace_processors;
-    extern const SettingsBool opentelemetry_trace_cpu_scheduling;
     extern const SettingsSeconds max_execution_time;
-    extern const SettingsString workload;
 }
 
 namespace ErrorCodes
@@ -160,7 +156,6 @@ PipelineExecutor::PipelineExecutor(std::shared_ptr<Processors> processors, Query
         profile_processors = process_list_element->getContext()->getSettingsRef()[Setting::log_processors_profiles]
             && process_list_element->getContext()->getProcessorsProfileLog();
         trace_processors = process_list_element->getContext()->getSettingsRef()[Setting::opentelemetry_trace_processors];
-        trace_cpu_scheduling = process_list_element->getContext()->getSettingsRef()[Setting::opentelemetry_trace_cpu_scheduling];
     }
     try
     {
@@ -597,71 +592,13 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
 /// Properly allocate CPU slots or lease for the thread pool
 SlotAllocationPtr PipelineExecutor::allocateCPU(size_t num_threads, bool concurrency_control, bool lazy_allocation)
 {
-    // The first thread is called master thread.
-    // It is NOT the thread that handles async tasks (unless query has max_threads=1).
-    // It spawns the other (worker) threads and is never downscaled, although it can be preempted.
-    const auto master_threads = 1uz;
-
-    // If a CPU resource is declared, all threads are scheduled by the workload scheduler through a CPU lease.
-    // Otherwise `ConcurrencyControl` is used, and the master thread is granted immediately.
     if (concurrency_control)
     {
-        auto query_context = CurrentThread::tryGetQueryContext();
-        ResourceLink cpu_link;
-        bool workload_cpu_scheduling_is_enabled = false;
-
-        if (query_context)
-        {
-            /// Hold a shared_ptr to keep the storage alive for the duration of this call.
-            /// The storage can be destroyed during server shutdown while a query is still
-            /// in pipeline initialization, causing a use-after-free of the internal mutex.
-            auto workload_storage = query_context->getWorkloadEntityStoragePtr();
-            if (workload_storage)
+        return allocateCPUSlots(num_threads, lazy_allocation, /*blocking=*/ true,
             {
-                String cpu_resource_name = workload_storage->getCPUResourceName();
-                if (!cpu_resource_name.empty())
-                {
-                    cpu_link = query_context->getWorkloadClassifier()->get(cpu_resource_name);
-                    workload_cpu_scheduling_is_enabled = true;
-                }
-            }
-        }
-
-        if (workload_cpu_scheduling_is_enabled)
-        {
-            if (cpu_link) // Only use resource scheduler if the resource link is specified, otherwise unlimited
-            {
-                auto quantum_ns = std::max<UInt64>(10, query_context->getCPUSlotQuantum());
-                // Mirror the ConcurrencyControl branch: under lazy allocation, request only
-                // `master_threads` from the workload scheduler at startup and let the
-                // PipelineExecutor upscaling block grow the ceiling via `setMax` as the
-                // pipeline actually pushes parallelizable work.
-                SlotCount initial_max = lazy_allocation ? master_threads : num_threads;
-                return std::make_shared<CPULeaseAllocation>(num_threads, cpu_link,
-                    CPULeaseSettings
-                    {
-                        .quantum_ns = static_cast<ResourceCost>(quantum_ns),
-                        .report_ns = static_cast<ResourceCost>(quantum_ns / 10),
-                        .preemption_timeout = std::chrono::milliseconds(query_context->getCPUSlotPreemptionTimeout()),
-                        .on_preempt = [this](size_t slot_id) { tasks.preempt(slot_id); },
-                        .on_resume = [this](size_t slot_id) { tasks.resume(slot_id); },
-                        .workload = query_context->getSettingsRef()[Setting::workload],
-                        .parking_enabled = query_context->getCPUSlotParking(),
-                        .trace_cpu_scheduling = trace_cpu_scheduling,
-                    },
-                    initial_max);
-            }
-        }
-        else
-        {
-            /// Allocate CPU slots from concurrency control with guaranteed master thread slot.
-            /// Default path (lazy_allocation=true): start at max=master_threads and grow on
-            /// demand via setMax from the upscaling block. Zero-waste per idle pipeline.
-            /// Rollback (lazy_allocation=false): pre-branch eager allocation — request the
-            /// full ceiling upfront and never call setMax.
-            SlotCount initial_max = lazy_allocation ? master_threads : num_threads;
-            return ConcurrencyControl::instance().allocate(master_threads, initial_max);
-        }
+                .on_preempt = [this](size_t slot_id) { tasks.preempt(slot_id); },
+                .on_resume = [this](size_t slot_id) { tasks.resume(slot_id); },
+            });
     }
 
     /// If concurrency control is not used we should not even count threads as competing.
@@ -704,8 +641,15 @@ void PipelineExecutor::initializeExecution(size_t num_threads, bool concurrency_
     /// The eager path spawns a thread for every granted slot, as many as the pipeline width allows.
     tasks.requestThreads(lazy_allocation ? std::max<size_t>(initial_parallel, 1) : num_threads);
 
+    /// A thread runs one job until the execution ends or it is downscaled, so no thread is kept for reuse.
     if (num_threads > 1)
-        pool = std::make_unique<ThreadPool>(CurrentMetrics::QueryPipelineExecutorThreads, CurrentMetrics::QueryPipelineExecutorThreadsActive, CurrentMetrics::QueryPipelineExecutorThreadsScheduled, num_threads);
+        pool = std::make_unique<ThreadPool>(
+            CurrentMetrics::QueryPipelineExecutorThreads,
+            CurrentMetrics::QueryPipelineExecutorThreadsActive,
+            CurrentMetrics::QueryPipelineExecutorThreadsScheduled,
+            num_threads,
+            /*max_free_threads=*/ 0,
+            /*queue_size=*/ num_threads);
 }
 
 void PipelineExecutor::spawnThreads(AcquiredSlotPtr slot)
