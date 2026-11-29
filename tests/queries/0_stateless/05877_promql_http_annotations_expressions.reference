@@ -42,3 +42,14 @@ success 2 ,"infos":["PromQL info: metric might not be a counter, name does not e
 --- no annotations in an error
 query: quantile(2, foo) + rate(foo)
 error - 
+--- a call with a wrong argument fails with its type error before an annotation probe is built
+query: quantile(2, foo) + rate(foo)
+error bad_data False False Function 'rate' expects argument #1 of type RANGE_VECTOR, but expression foo has type INSTANT_VECTOR
+query: quantile(2, foo) + increase(foo)
+error bad_data False False Function 'increase' expects argument #1 of type RANGE_VECTOR, but expression foo has type INSTANT_VECTOR
+query: quantile(2, foo) + rate("x")
+error bad_data False False Function 'rate' expects argument #1 of type RANGE_VECTOR, but expression "x" has type STRING
+query: quantile(2, foo) + quantile_over_time(2, foo)
+error bad_data False False Function 'quantile_over_time' expects argument #2 of type RANGE_VECTOR, but expression foo has type INSTANT_VECTOR
+query: quantile(2, foo) + quantile_over_time(2, "x")
+error bad_data False False Function 'quantile_over_time' expects argument #2 of type RANGE_VECTOR, but expression "x" has type STRING

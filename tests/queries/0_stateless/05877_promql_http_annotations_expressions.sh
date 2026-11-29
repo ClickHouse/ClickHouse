@@ -46,4 +46,21 @@ range 'rate(foo[5m])'
 echo "--- no annotations in an error"
 instant $T 'quantile(2, foo) + rate(foo)'
 
+# Prints the error of a request and whether its response has the `warnings` or `infos` key.
+instant_error()
+{
+    echo "query: $1"
+    ${CLICKHOUSE_CURL} -sS --get "${BASE}/query" --data-urlencode "query=$1" --data-urlencode "time=$T" \
+        --data-urlencode "database=${CLICKHOUSE_DATABASE}" --data-urlencode "table=ts" \
+        --data-urlencode "enable_time_series_aggregate_functions=1" \
+        | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["status"], d["errorType"], "warnings" in d, "infos" in d, d["error"])'
+}
+
+echo "--- a call with a wrong argument fails with its type error before an annotation probe is built"
+instant_error 'quantile(2, foo) + rate(foo)'
+instant_error 'quantile(2, foo) + increase(foo)'
+instant_error 'quantile(2, foo) + rate("x")'
+instant_error 'quantile(2, foo) + quantile_over_time(2, foo)'
+instant_error 'quantile(2, foo) + quantile_over_time(2, "x")'
+
 $CLICKHOUSE_CLIENT -q "DROP TABLE ts"

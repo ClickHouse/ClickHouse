@@ -8,6 +8,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <base/scope_guard.h>
 
 #include <unordered_map>
@@ -276,6 +277,9 @@ void collectAnnotations(
     else if ((function_name == "quantile_over_time") && (arguments.size() == 2) && isInvalidQuantile(arguments[0]))
     {
         /// Prometheus: promql/functions.go:935-943, only if some window has a sample.
+        /// The probe applies a function to the argument, so the call is checked first as `applyFunction` does.
+        checkArgumentType(function_node, arguments, 0, ResultType::SCALAR, context);
+        checkArgumentType(function_node, arguments, 1, ResultType::RANGE_VECTOR, context);
         auto probe = makeProbe(
             function_node, "count_over_time", function_node->getArguments().at(1), /* by_metric_name = */ false, context, convert_node);
         if (probe)
@@ -283,6 +287,7 @@ void collectAnnotations(
     }
     else if (((function_name == "rate") || (function_name == "increase")) && (arguments.size() == 1))
     {
+        checkArgumentType(function_node, arguments, 0, ResultType::RANGE_VECTOR, context);
         addPossibleNonCounterInfo(function_node, arguments[0], context, convert_node);
     }
 }
