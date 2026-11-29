@@ -1,4 +1,5 @@
 import io
+import threading
 import time
 
 import pytest
@@ -243,13 +244,24 @@ def test_readonly_replica_follows_moved_part(start_cluster):
     table_uuid = writer.query("SELECT uuid FROM system.tables WHERE database = 'default' AND table = 't_move'").strip()
 
     reader.query("DROP TABLE IF EXISTS t_move SYNC")
-    reader.query(f"ATTACH TABLE t_move UUID '{table_uuid}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'two_disks_readonly', refresh_parts_interval = 1")
+    reader.query(f"ATTACH TABLE t_move UUID '{table_uuid}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'two_disks_readonly'")
     active_disk = "SELECT disk_name FROM system.parts WHERE database = 'default' AND table = 't_move' AND active"
     assert reader.query(active_disk) == "disk_move_1_readonly\n"
 
-    # Once the writer removes the moved part from the first disk, the reader loads it from the second one.
     writer.query("ALTER TABLE t_move MOVE PART 'all_1_1_0' TO DISK 'disk_move_2'")
-    wait_for(lambda: reader.query(active_disk) == "disk_move_2_readonly\n")
+    wait_for(lambda: writer.query("SELECT count() FROM system.parts WHERE database = 'default' AND table = 't_move'") == "1\n")
+
+    # The refresh loads the part from the second disk, and its rows stay visible meanwhile. A failed first attempt to load it
+    # makes the loading last at least the retry backoff, so that the queries run while it is loaded.
+    reader.query("SYSTEM ENABLE FAILPOINT merge_tree_load_part_io_error")
+    refresh = threading.Thread(target=reader.query, args=("SYSTEM RESTART DISK disk_move_1_readonly",))
+    refresh.start()
+    counts = []
+    while refresh.is_alive():
+        counts.append(reader.http_query("SELECT count() FROM t_move"))
+    refresh.join()
+    assert set(counts) == {"10\n"}
+    assert reader.query(active_disk) == "disk_move_2_readonly\n"
     assert reader.query("SELECT groupArray(id) FROM (SELECT id FROM t_move ORDER BY id)") == "[0,1,2,3,4,5,6,7,8,9]\n"
 
     reader.query("DROP TABLE t_move SYNC")
