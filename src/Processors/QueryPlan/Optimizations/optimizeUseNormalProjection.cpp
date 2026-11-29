@@ -485,6 +485,10 @@ UseProjectionsResult optimizeUseNormalProjections(
     if (!relax_projection_checks && helps_nothing)
         return reject_all("the query has neither a filter nor an ORDER BY a projection could serve");
 
+    /// The projection read applies the filter in PREWHERE, and the reader fills the defaults of missing columns after it.
+    if (has_filter && QueryPlanOptimizations::hasStatefulDefaultOfMissingColumns(*reading, required_columns))
+        return reject_all("a column with a stateful default is missing in some part, and the filter would run before the default");
+
     ListWithMemoryTracking<NormalProjectionCandidate> candidates;
     NormalProjectionCandidate * best_candidate = nullptr;
 

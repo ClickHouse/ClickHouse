@@ -121,3 +121,25 @@ SELECT p, n, b FROM t_prewhere_stateful_excluded WHERE p = 1 ORDER BY n SETTINGS
 SELECT p, n, b FROM t_prewhere_stateful_excluded WHERE p = 1 ORDER BY n SETTINGS apply_mutations_on_fly = 1, optimize_move_to_prewhere = 0;
 
 DROP TABLE t_prewhere_stateful_excluded;
+
+DROP TABLE IF EXISTS t_prewhere_stateful_projection;
+CREATE TABLE t_prewhere_stateful_projection (a UInt64, b String, PROJECTION p (SELECT * ORDER BY a))
+ENGINE = MergeTree ORDER BY tuple() SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_prewhere_stateful_projection SELECT number, toString(number) FROM numbers(10);
+
+SELECT '-- stateful function with a normal projection';
+SELECT * FROM (SELECT rowNumberInAllBlocks() AS n, a, b FROM t_prewhere_stateful_projection) WHERE a > 6 ORDER BY a;
+SELECT * FROM (SELECT rowNumberInAllBlocks() AS n, a, b FROM t_prewhere_stateful_projection) WHERE a > 6 ORDER BY a
+SETTINGS optimize_use_projections = 0;
+SELECT a FROM (SELECT a FROM t_prewhere_stateful_projection WHERE a % 2 = 0) WHERE rowNumberInAllBlocks() < 3 ORDER BY a
+SETTINGS enable_multiple_prewhere_read_steps = 0;
+SELECT a FROM (SELECT a FROM t_prewhere_stateful_projection WHERE a % 2 = 0) WHERE rowNumberInAllBlocks() < 3 ORDER BY a
+SETTINGS enable_multiple_prewhere_read_steps = 0, optimize_use_projections = 0;
+
+ALTER TABLE t_prewhere_stateful_projection ADD COLUMN n UInt64 DEFAULT rowNumberInAllBlocks();
+
+SELECT '-- stateful default of a missing column with a normal projection';
+SELECT a, n FROM t_prewhere_stateful_projection WHERE a >= 5 ORDER BY a;
+SELECT a, n FROM t_prewhere_stateful_projection WHERE a >= 5 ORDER BY a SETTINGS optimize_use_projections = 0;
+
+DROP TABLE t_prewhere_stateful_projection;

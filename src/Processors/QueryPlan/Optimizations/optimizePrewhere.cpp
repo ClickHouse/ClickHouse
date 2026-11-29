@@ -179,8 +179,6 @@ ActionsDAG splitAndFillPrewhereInfo(
     return std::move(split_result.second);
 }
 
-static bool hasRowDependentFunctions(const ActionsDAG & dag);
-
 /// An expensive function like `aiFilter` is stateful only to count its calls, so it may run on the rows that passed PREWHERE.
 /// A lambda is stateful if any function in its body is, and expensive if any is, so it can be both while none of its functions is.
 static bool isRowDependentFunction(const IFunctionBase & function)
@@ -196,7 +194,7 @@ static bool isRowDependentFunction(const IFunctionBase & function)
     return false;
 }
 
-static bool hasRowDependentFunctions(const ActionsDAG & dag)
+bool hasRowDependentFunctions(const ActionsDAG & dag)
 {
     return std::ranges::any_of(dag.getNodes(), [](const ActionsDAG::Node & node)
     {
@@ -279,6 +277,19 @@ static bool hasStatefulDefaultOfMissingColumn(
     return false;
 }
 
+bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const Names & columns)
+{
+    const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
+    ContextMutablePtr defaults_context;
+    NameSet visited_columns;
+    return std::ranges::any_of(columns, [&](const String & column)
+    {
+        return hasStatefulDefaultOfMissingColumn(
+            column, columns_description, reading.getParts(), reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
+            visited_columns);
+    });
+}
+
 void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_columns, const bool suppress_for_vector_search)
 {
     /// Assume that there are at least 2 nodes:
@@ -333,19 +344,8 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
 
     const auto & queried_columns = source_step_with_filter->requiredSourceColumns();
 
-    if (read_from_merge_tree_step)
-    {
-        const auto & columns = storage_snapshot->metadata->getColumns();
-        ContextMutablePtr defaults_context;
-        NameSet visited_columns;
-        for (const auto & column : queried_columns)
-        {
-            if (hasStatefulDefaultOfMissingColumn(
-                    column, columns, read_from_merge_tree_step->getParts(), read_from_merge_tree_step->getMutationsSnapshot(),
-                    context, defaults_context, visited_columns))
-                return;
-        }
-    }
+    if (read_from_merge_tree_step && hasStatefulDefaultOfMissingColumns(*read_from_merge_tree_step, queried_columns))
+        return;
 
     /// Statistics are only used to reorder conditions, so skip if there is just one.
     const auto & filter_root_node = filter_step->getExpression().findInOutputs(filter_step->getFilterColumnName());
