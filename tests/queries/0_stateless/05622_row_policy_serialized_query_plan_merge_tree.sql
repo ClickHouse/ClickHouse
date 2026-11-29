@@ -58,6 +58,12 @@ SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_repli
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', parallel_replicas_local_plan = 1,
     automatic_parallel_replicas_mode = 0;
 
+SELECT 'parallel replicas and a policy with a subquery';
+SELECT x FROM t_in_05622 ORDER BY x
+SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', parallel_replicas_local_plan = 1,
+    automatic_parallel_replicas_mode = 0;
+
 DROP ROW POLICY policy_key_05622 ON t_key_05622;
 DROP ROW POLICY policy_in_05622 ON t_in_05622;
 DROP ROW POLICY policy_final_05622 ON t_final_05622;

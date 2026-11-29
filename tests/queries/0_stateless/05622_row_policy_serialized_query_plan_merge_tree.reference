@@ -16,3 +16,7 @@ the policy has a subquery
 6
 2
 parallel replicas choose the same reading mode
+parallel replicas and a policy with a subquery
+0
+3
+6
