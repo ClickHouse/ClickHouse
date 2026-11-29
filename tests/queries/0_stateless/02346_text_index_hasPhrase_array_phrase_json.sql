@@ -79,7 +79,7 @@ SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(d
 SELECT 'splitByString, index condition';
 SELECT trim(explain) FROM (
   EXPLAIN indexes = 1
-  SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key::String, ['quick', 'brown'])
+  SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key.:String, ['quick', 'brown'])
 )
 WHERE explain LIKE '%tokens:%'
 SETTINGS enable_parallel_replicas = 0;
