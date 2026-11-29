@@ -1234,9 +1234,12 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
             const std::string_view child_name = useColumnMapperIfNeeded(file_metadata.schema.at(child_idx), node.getColumnMapperPath(), not_in_schema);
             if (!not_in_schema)
             {
-                child_names.emplace_back(child_name);
-                child_positions.push_back(i);
-                if (!seen_names.insert(child_name).second)
+                if (seen_names.insert(child_name).second)
+                {
+                    child_names.emplace_back(child_name);
+                    child_positions.push_back(i);
+                }
+                else
                     duplicate_names.insert(child_name);
             }
             child_idx = subtreeEnd(file_metadata.schema, child_idx).value();
