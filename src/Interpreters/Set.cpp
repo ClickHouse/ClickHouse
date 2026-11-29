@@ -313,10 +313,11 @@ void Set::finishInsert()
 
 std::unique_ptr<Set::CuckooLookup> Set::createCuckooLookup() const
 {
-    /// The build takes at most 1/8 of the memory the query can still use and of the memory left before the set spills.
-    size_t memory_budget = std::numeric_limits<size_t>::max();
+    /// The build takes at most 1/8 of the memory the query can still use and of the memory left before the set spills,
+    /// and no more than the byte limit of the set.
+    size_t memory_budget = limits.max_bytes ? limits.max_bytes : std::numeric_limits<size_t>::max();
     if (const auto available = getCurrentQueryAvailableMemory())
-        memory_budget = *available / 8;
+        memory_budget = std::min(memory_budget, *available / 8);
     if (const size_t threshold = spill_settings.max_bytes_before_external_set)
     {
         const size_t used = static_cast<size_t>(std::max<Int64>(0, getCurrentQueryMemoryUsage()));
