@@ -659,7 +659,9 @@ void KeeperTCPHandler::runImpl()
             {
                 /// Requests after `Close` are not processed. Drop them, so that the next poll sees the end of the stream.
                 /// `eof` is called only when nothing is buffered, so it does not block on a socket without new data.
-                if (in->available())
+                if (getReadBuffer().available())
+                    getReadBuffer().ignore(getReadBuffer().available());
+                else if (in->available())
                     in->ignore(in->available());
                 else if (in->eof())
                 {
