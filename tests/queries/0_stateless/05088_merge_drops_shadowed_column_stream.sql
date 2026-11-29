@@ -47,6 +47,27 @@ OPTIMIZE TABLE t_nested_sizes_and_column FINAL;
 SELECT length(n.x), length(n.y), empty(n.x), `n.size0` FROM t_nested_sizes_and_column ORDER BY ALL SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT n.x.size0, `n.size0` FROM t_nested_sizes_and_column PREWHERE n.y.size0 > 0 ORDER BY ALL;
 
+
+-- The sizes are shared by the arrays of the `Nested` column, so they are read from their stream once for all
+-- the columns of a query: a second read would continue from where the first one stopped. A read with a prefetch does
+-- not seek to the mark, and neither does a read that continues over the granules.
+SELECT 'the sizes are read once';
+SELECT n.x.size0, n.y.size0, `n.size0` FROM t_nested_sizes_and_column ORDER BY ALL SETTINGS local_filesystem_read_prefetch = 1;
+SELECT n.y, n.x.size0, `n.size0` FROM t_nested_sizes_and_column ORDER BY ALL SETTINGS local_filesystem_read_prefetch = 1;
+SELECT n.x.size0, n.y, n.x, n.y.size0 FROM t_nested_sizes_and_column ORDER BY ALL SETTINGS local_filesystem_read_prefetch = 1;
+SELECT n.x.size0, n.y, n.x, n.y.size0 FROM t_nested_sizes_and_column ORDER BY ALL SETTINGS local_filesystem_read_prefetch = 0;
+
+DROP TABLE IF EXISTS t_nested_sizes_many_granules;
+CREATE TABLE t_nested_sizes_many_granules (n Nested(x UInt64, y UInt64), `n.size0` UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, skip_empty_columns_on_insert = 1, index_granularity = 3;
+INSERT INTO t_nested_sizes_many_granules (n.x, n.y) SELECT range(number % 5), range(number % 5) FROM numbers(100);
+
+SELECT sum(n.x.size0), sum(n.y.size0), sum(length(n.y)), sum(arraySum(n.y)), sum(`n.size0`) FROM t_nested_sizes_many_granules
+SETTINGS max_block_size = 7, local_filesystem_read_prefetch = 0;
+SELECT sum(n.x.size0), sum(n.y.size0), sum(length(n.y)), sum(arraySum(n.y)), sum(`n.size0`) FROM t_nested_sizes_many_granules
+SETTINGS max_block_size = 7, local_filesystem_read_prefetch = 1;
+
+DROP TABLE t_nested_sizes_many_granules;
 DROP TABLE t_nested_sizes_and_column;
 
 DROP TABLE t_merge_drops_nested_offsets;

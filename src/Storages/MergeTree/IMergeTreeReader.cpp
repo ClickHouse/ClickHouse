@@ -495,16 +495,26 @@ bool IMergeTreeReader::isSubcolumnOffsetsOfNested(const String & name_in_storage
         return false;
 
     auto nested_column = part_columns.tryGetColumn(GetColumnsOptions::All, split.first);
-    if (!nested_column || !isNested(nested_column->type))
-        return false;
+    return nested_column && isNested(nested_column->type);
+}
 
-    /// The shared sizes are read under the name `n.size0`, which a column of the table can have as well (a column
-    /// `n.size0` next to the flattened columns `n.x` and `n.y`). The reader tells the columns it reads apart by name,
-    /// so the sizes would be answered with that column: `length(n.x)`, rewritten into the subcolumn `n.x.size0`,
-    /// returned the values of the column `n.size0`. The sizes are then read as the subcolumn of `n.x` itself,
-    /// from the same stream.
-    auto shared_offsets_name = Nested::concatenateName(split.first, subcolumn_name);
-    return !part_columns.has(shared_offsets_name) && !storage_snapshot->metadata->getColumns().has(shared_offsets_name);
+bool IMergeTreeReader::isNameOfNestedOffsetsTaken(const String & nested_name, const String & subcolumn_name) const
+{
+    auto shared_offsets_name = Nested::concatenateName(nested_name, subcolumn_name);
+    return part_columns.has(shared_offsets_name) || storage_snapshot->metadata->getColumns().has(shared_offsets_name);
+}
+
+String IMergeTreeReader::getNameOfSubstreamsCache(const NameAndTypePair & column_in_part) const
+{
+    if (column_in_part.isSubcolumn())
+    {
+        auto name_in_storage = column_in_part.getNameInStorage();
+        if (isSubcolumnOffsetsOfNested(name_in_storage, column_in_part.getSubcolumnName()))
+            return Nested::splitName(name_in_storage).first;
+        return name_in_storage;
+    }
+
+    return column_in_part.getNameInStorage();
 }
 
 String IMergeTreeReader::getColumnNameInPart(const NameAndTypePair & required_column) const
@@ -592,8 +602,18 @@ std::pair<String, String> IMergeTreeReader::getStorageAndSubcolumnNameInPart(
 
     /// A special case when we read subcolumn of shared offsets of Nested.
     /// E.g. instead of requested column "n.arr1.size0" we must read column "n.size0" from disk.
+    ///
+    /// The shared sizes are read under the name `n.size0`, which a column of the table can have as well (a column
+    /// `n.size0` next to the flattened columns `n.x` and `n.y`). The reader tells the columns it reads apart by name,
+    /// so the sizes would be answered with that column: `length(n.x)`, rewritten into the subcolumn `n.x.size0`,
+    /// returned the values of the column `n.size0`. The sizes are then read as the subcolumn of `n.x` itself.
+    /// It is the same stream, read once for all the columns of `n`, see `getNameOfSubstreamsCache`.
     if (isSubcolumnOffsetsOfNested(name_in_storage, subcolumn_name))
-        name_in_storage = Nested::splitName(name_in_storage).first;
+    {
+        auto nested_name = Nested::splitName(name_in_storage).first;
+        if (!isNameOfNestedOffsetsTaken(nested_name, subcolumn_name))
+            name_in_storage = nested_name;
+    }
 
     return {name_in_storage, subcolumn_name};
 }

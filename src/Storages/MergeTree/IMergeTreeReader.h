@@ -174,6 +174,15 @@ protected:
     /// Returns true if requested column is a subcolumn with offsets of Array which is part of Nested column.
     [[nodiscard]] bool isSubcolumnOffsetsOfNested(const String & name_in_storage, const String & subcolumn_name) const;
 
+    /// Returns true if the table or the part has a column named like the shared offsets of the Nested column (`n.size0`).
+    [[nodiscard]] bool isNameOfNestedOffsetsTaken(const String & nested_name, const String & subcolumn_name) const;
+
+    /// The substreams read for a column are cached under this name, so that a substream shared by several columns is
+    /// read from its stream once. It is the name of the column in the storage, and the name of the Nested column for
+    /// the subcolumn with the offsets of its array (`n` for `n.x.size0`): the offsets are shared with the other arrays
+    /// of the Nested column, which are read as its subcolumns.
+    [[nodiscard]] String getNameOfSubstreamsCache(const NameAndTypePair & column_in_part) const;
+
     /// Returns the string value filter to apply during deserialization of the column, or nullptr.
     /// Takes the column as it is named in the part (an element of `columns_to_read`).
     /// See `MergeTreeReaderSettings::string_value_filters`.
