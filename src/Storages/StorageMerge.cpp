@@ -2509,6 +2509,9 @@ StorageMetadataPtr ReadFromMerge::getChildMetadataSnapshot(const StoragePtr & st
 
 StorageMetadataPtr StorageMerge::getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const
 {
+    /// `inferred_source_metadata` is filled only when the constructor infers the columns, which is the query-local
+    /// `merge` table function. A table stored by `CREATE TABLE ... AS merge(...)` and the `Merge` engine get their
+    /// columns from the definition, so they keep nothing here and refresh every child for the query below.
     if (auto it = inferred_source_metadata.find(storage->getStorageID());
         it != inferred_source_metadata.end() && (it->first.hasUUID() || it->second.storage.lock() == storage))
     {
