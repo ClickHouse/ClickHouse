@@ -563,8 +563,12 @@ void IMergeTreeReader::evaluateMissingDefaults(
                 if (inserted && current_step_columns.contains(column_name))
                 {
                     const auto & storage_columns_description = storage_snapshot->metadata->getColumns();
-                    cached->second = isStoredMaterializedColumnRecomputable(
-                        column_name, storage_columns_description, *storage_snapshot->metadata, context_copy);
+                    /// The merging algorithm of the table engine decides which stored columns keep their
+                    /// values; without the part there is no engine to ask, and the stored value is kept.
+                    const auto * loaded_part_info = typeid_cast<const LoadedMergeTreeDataPartInfoForReader *>(data_part_info_for_read.get());
+                    cached->second = loaded_part_info && isStoredMaterializedColumnRecomputable(
+                        column_name, storage_columns_description, *storage_snapshot->metadata,
+                        loaded_part_info->getDataPart()->storage.merging_params, context_copy);
 
                     /// The expression is evaluated again as a whole, so every column it reads that the
                     /// part stores must be in the block: an input that this step did not read would

@@ -186,6 +186,7 @@ bool isStoredMaterializedColumnRecomputable(
     const String & column_name,
     const ColumnsDescription & columns_desc,
     const StorageInMemoryMetadata & metadata,
+    const MergeTreeData::MergingParams & merging_params,
     const ContextPtr & context)
 {
     auto column_default = columns_desc.getDefault(column_name);
@@ -195,11 +196,71 @@ bool isStoredMaterializedColumnRecomputable(
     if (metadata.getStorageColumnsRequiredForKeys().contains(column_name))
         return false;
 
+    switch (merging_params.mode)
+    {
+        case MergeTreeData::MergingParams::Ordinary:
+            break;
+        case MergeTreeData::MergingParams::Replacing:
+        case MergeTreeData::MergingParams::Collapsing:
+        case MergeTreeData::MergingParams::VersionedCollapsing:
+            /// The columns that decide which rows survive a merge.
+            if (column_name == merging_params.version_column
+                || column_name == merging_params.is_deleted_column
+                || column_name == merging_params.sign_column)
+                return false;
+            break;
+        case MergeTreeData::MergingParams::Summing:
+        case MergeTreeData::MergingParams::Aggregating:
+        case MergeTreeData::MergingParams::Coalescing:
+        case MergeTreeData::MergingParams::Graphite:
+            /// A stored value may be combined from several rows by an earlier merge.
+            return false;
+    }
+
     /// The node holds the expression with the `ALIAS` references expanded, so a non-deterministic
     /// function behind an alias is seen as well.
     MaterializedColumnDependencies dependencies(columns_desc, context);
     const auto * node = dependencies.findNode(column_name);
     return node && !node->reads_ephemeral && hasOnlyDeterministicFunctions(node->expression, context);
+}
+
+Names getColumnsReadByTTLExpressions(const StorageInMemoryMetadata & metadata)
+{
+    NameSet names;
+    auto add_columns = [&](const TTLDescription & ttl)
+    {
+        for (const auto & column : ttl.expression_columns)
+            names.insert(column.name);
+        for (const auto & column : ttl.where_expression_columns)
+            names.insert(column.name);
+    };
+
+    if (metadata.hasRowsTTL())
+        add_columns(metadata.getRowsTTL());
+    for (const auto & [_, ttl] : metadata.getColumnTTLs())
+        add_columns(ttl);
+    for (const auto & ttl : metadata.getRowsWhereTTLs())
+        add_columns(ttl);
+    for (const auto & ttl : metadata.getGroupByTTLs())
+        add_columns(ttl);
+    for (const auto & ttl : metadata.getMoveTTLs())
+        add_columns(ttl);
+    for (const auto & ttl : metadata.getRecompressionTTLs())
+        add_columns(ttl);
+
+    return Names(names.begin(), names.end());
+}
+
+bool mayTTLReadReconciledNestedDefault(
+    const StorageInMemoryMetadata & metadata,
+    const NameSet & reconciled_columns,
+    const NameSet & storage_column_names)
+{
+    if (reconciled_columns.empty() || !metadata.hasAnyTTL())
+        return false;
+
+    return mayReadReconciledNestedDefault(
+        getColumnsReadByTTLExpressions(metadata), reconciled_columns, metadata.getColumns(), storage_column_names);
 }
 
 }

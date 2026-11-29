@@ -70,10 +70,34 @@ bool mayReadReconciledNestedDefault(
 /// `r ALIAS rand64()` is not), it reads no `EPHEMERAL` column, and the column takes no part in the
 /// partition, sorting or primary key: a new value would not move the row to another partition or
 /// to another position in the part.
+///
+/// The stored value must also mean nothing to the merging algorithm of the table engine:
+/// - A column that controls which rows survive a merge is kept as stored: the version and the
+///   deletion marker of `ReplacingMergeTree`, the sign of `CollapsingMergeTree`, the sign and the
+///   version of `VersionedCollapsingMergeTree`. A new value would change the row that wins.
+/// - In the engines that combine the values of several rows (`SummingMergeTree`,
+///   `AggregatingMergeTree`, `CoalescingMergeTree`, `GraphiteMergeTree`) a stored value may already
+///   be the result of an earlier merge, which the expression cannot produce from the surviving row,
+///   so no stored column is computed again there.
 bool isStoredMaterializedColumnRecomputable(
     const String & column_name,
     const ColumnsDescription & columns_desc,
     const StorageInMemoryMetadata & metadata,
+    const MergeTreeData::MergingParams & merging_params,
     const ContextPtr & context);
+
+/// The columns that the TTL expressions of the table read (of the rows, of a column, `GROUP BY`, move
+/// or recompression TTL, including the `WHERE` conditions).
+Names getColumnsReadByTTLExpressions(const StorageInMemoryMetadata & metadata);
+
+/// Whether some TTL expression of the table (of the rows, of a column, `GROUP BY`, move or
+/// recompression TTL, including the `WHERE` conditions) may read a column of @reconciled_columns,
+/// directly or through the default expression of a column it reads. The TTL bounds that the source
+/// parts store were computed from the values before the reconciliation, so the writer that
+/// reconciles the column has to compute them again.
+bool mayTTLReadReconciledNestedDefault(
+    const StorageInMemoryMetadata & metadata,
+    const NameSet & reconciled_columns,
+    const NameSet & storage_column_names);
 
 }

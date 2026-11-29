@@ -5795,6 +5795,40 @@ bool MutateTask::prepare()
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
 
+    /// A mutation that rewrites every column reconciles a missing `Nested` default it reads with the
+    /// shared offsets of the source part and stores it, as a merge does. The TTL bounds of the source
+    /// part were computed from the values before the reconciliation, so they are calculated again
+    /// when a TTL expression reads such a column.
+    if (rewrites_all_columns
+        && ctx->mutating_pipeline_builder.initialized()
+        && ctx->execute_ttl_type == ExecuteTTLType::NONE
+        && ctx->metadata_snapshot->hasAnyTTL()
+        && (*ctx->data->getSettings())[MergeTreeSetting::share_nested_offsets])
+    {
+        const auto & header = ctx->mutating_pipeline_builder.getHeader();
+
+        NameSet reconciled_columns;
+        for (const auto & name : getNestedColumnsReconciledInSomePart(ctx->storage_columns, {ctx->source_part}))
+            if (header.has(name))
+                reconciled_columns.insert(name);
+
+        if (mayTTLReadReconciledNestedDefault(*ctx->metadata_snapshot, reconciled_columns, ctx->storage_columns.getNameSet()))
+        {
+            const auto ttl_columns = getColumnsReadByTTLExpressions(*ctx->metadata_snapshot);
+            if (std::ranges::all_of(ttl_columns, [&](const String & name) { return header.has(name); }))
+            {
+                ctx->execute_ttl_type = ExecuteTTLType::RECALCULATE;
+            }
+            else
+            {
+                /// The mutation does not read every input of the TTL expressions. Leave the TTL of the
+                /// new part not calculated, so that a merge calculates it (see
+                /// `IMergeTreeDataPart::checkAllTTLCalculated`).
+                ctx->new_data_part->ttl_infos = {};
+            }
+        }
+    }
+
     if ((*ctx->data->getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge] && lightweight_delete_mode)
     {
         /// This mutation contains lightweight delete and we need to count the deleted rows,

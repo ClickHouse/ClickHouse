@@ -525,7 +525,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
             {
                 if (!recomputed_where_stored)
                     recomputed_where_stored = isStoredMaterializedColumnRecomputable(
-                        storage_column.name, columns_desc, *global_ctx->metadata_snapshot, global_ctx->context);
+                        storage_column.name, columns_desc, *global_ctx->metadata_snapshot, global_ctx->merging_params, global_ctx->context);
                 return *recomputed_where_stored;
             };
 
@@ -765,6 +765,27 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         }
     }
 
+    /// The merge may reconcile a `Nested` default with the shared offsets of a source part (see
+    /// `reconcileEvaluatedDefaultWithSharedOffsets`), and the TTL bounds of the source parts were
+    /// computed from the values before the reconciliation. If a TTL expression reads such a column,
+    /// the bounds are calculated again from the values the merged part stores.
+    bool ttl_reads_reconciled_column = false;
+    if (global_ctx->metadata_snapshot->hasAnyTTL() && (*global_ctx->data_settings)[MergeTreeSetting::share_nested_offsets])
+    {
+        ttl_reads_reconciled_column = mayTTLReadReconciledNestedDefault(
+            *global_ctx->metadata_snapshot,
+            getNestedColumnsReconciledInSomePart(global_ctx->storage_columns, global_ctx->future_part->parts),
+            global_ctx->storage_columns.getNameSet());
+
+        if (ttl_reads_reconciled_column)
+        {
+            LOG_INFO(ctx->log,
+                "TTL values will be calculated forcefully during merge because a TTL expression reads a `Nested` column the merge may reconcile with the shared offsets");
+            ctx->need_remove_expired_values = true;
+            ctx->force_ttl = true;
+        }
+    }
+
     /// A part with rows but without a calculated rows TTL adds nothing to the aggregated bound,
     /// so that bound must not decide that all merged rows have expired.
     if (global_ctx->metadata_snapshot->hasRowsTTL()
@@ -782,6 +803,12 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     {
         LOG_INFO(ctx->log, "Part {} has values with expired TTL, but merges with TTL are cancelled.", global_ctx->new_data_part->name);
         ctx->need_remove_expired_values = false;
+
+        /// The TTL step will not calculate the bounds, and the ones taken from the source parts may
+        /// not describe the reconciled values. Leave the TTL of the merged part not calculated, so
+        /// that a later merge calculates it (see `IMergeTreeDataPart::checkAllTTLCalculated`).
+        if (ttl_reads_reconciled_column)
+            global_ctx->new_data_part->ttl_infos = {};
     }
 
     global_ctx->merge_list_element_ptr->is_removing_expired_values.store(
