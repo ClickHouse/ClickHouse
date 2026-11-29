@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
 
 # --dump-schema orders an eager dictionary after what its local `CLICKHOUSE` source reads: with a quoted `SECURE` flag,
 # with a repeated `QUERY`, of which the source runs the first, and when only a setting of the dictionary reads it.

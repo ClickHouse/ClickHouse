@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Tags: long
 
 # --dump-schema cases from review: a view the analyzer inlines into a probed query, a table created AS a table function,
 # a parameterized view, named-collection override keys written as strings, and structures of the table function that a

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Tags: long
 
 # --dump-schema reads the catalog with its own queries, which must return every row as is. The settings that reshape the
 # result of a SELECT apply to every query of the session: the query-construction settings (`filter`, `select`, `order`,

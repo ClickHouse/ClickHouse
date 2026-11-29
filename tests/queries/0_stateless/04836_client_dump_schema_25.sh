@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
 
 # --dump-schema picks the typing settings of a CREATE as one combination that analyzes all its expressions together,
 # and warns when its storage expressions also need non-default values in the server's profile.

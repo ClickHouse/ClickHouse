@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-darwin
+# Tags: long, no-fasttest, no-darwin
 # Tag no-fasttest: Kafka is not in the fast test build.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

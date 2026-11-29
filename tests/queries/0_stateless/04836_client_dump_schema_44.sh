@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
 
 # --dump-schema finds the typing settings that an index needs for a type its validator accepts, whatever the index type.
 

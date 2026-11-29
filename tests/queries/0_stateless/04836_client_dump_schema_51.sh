@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
 
 # --dump-schema of a data path dumps a table whose TTL or projection holds a subquery of literals only, and refuses one whose
 # subquery reads a table or names a column or an alias, or that names a table on the right of IN, before a command runs.

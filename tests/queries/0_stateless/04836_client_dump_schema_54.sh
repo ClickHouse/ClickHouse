@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
 
 # --dump-schema of a data path runs no command through a SQL user-defined function called on a column, nor through a structure
 # read from a named collection, and does not resolve a table named by `IN` in a table-function structure.

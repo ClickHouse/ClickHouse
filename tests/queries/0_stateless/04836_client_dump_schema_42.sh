@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: long, no-fasttest, no-replicated-database
 # Tag no-replicated-database: the dump of a `Replicated` database names macros that the replaying `clickhouse-local` does not have.
 
 # --dump-schema replays objects that need a typing or analyzer setting, eager dictionaries whose source

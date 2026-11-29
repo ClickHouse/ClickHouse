@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
 
 # --dump-schema orders an eager dictionary after what its local `CLICKHOUSE` source reads when the source takes its keys
 # from a named collection (`NAME`), and when a source string names a table without a database: such a name resolves in

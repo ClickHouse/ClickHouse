@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
 
 # --dump-schema of a data path runs no command through a table-function structure: a table created `AS` a table function whose
 # structure string, literal or computed, has a column default that would load a dictionary is refused, and a materialized view

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, use-rocksdb
+# Tags: long, no-fasttest, use-rocksdb
 # Tag no-fasttest: the XGBoost contrib is not built in the fast test.
 
 # --dump-schema in clickhouse-local leaves the data path as it was, also where loading repairs or cleans up files.

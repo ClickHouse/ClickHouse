@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
 # Tag no-fasttest: the XGBoost contrib is not built in the fast test.
 
 # --dump-schema of a data path refuses a table whose TTL, projection or secondary index would load a model dictionary through

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
 
 # --dump-schema of a data path runs no stored command: a table whose secondary index, or a projection or an index through
 # an ALIAS column, would load a dictionary, or whose TTL or projection holds a subquery, is refused before the command runs.

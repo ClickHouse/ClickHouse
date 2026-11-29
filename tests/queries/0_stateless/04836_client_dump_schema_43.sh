@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: long, no-fasttest
 
 # --dump-schema of a data path runs no stored command: a subquery of a constraint is not run, and a table whose arguments
 # hold a subquery, or whose TTL `GROUP BY ... SET` would load a dictionary, is refused.
