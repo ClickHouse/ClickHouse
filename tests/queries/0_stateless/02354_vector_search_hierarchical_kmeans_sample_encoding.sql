@@ -4,6 +4,7 @@ DROP TABLE IF EXISTS kmeans_bytes;
 DROP TABLE IF EXISTS kmeans_float;
 DROP TABLE IF EXISTS kmeans_states;
 DROP TABLE IF EXISTS kmeans_blobs;
+DROP TABLE IF EXISTS kmeans_large;
 
 -- `x` holds floats that LVQ8 encodes exactly, with a bias and scale that vary by row: x = m + s * c with an integer m,
 -- s in {1, 2, 4} and codes c in [0, 255] that include 0 and 255, so bias = m and scale = s.
@@ -25,6 +26,15 @@ SELECT hierarchicalKMeans(32, 4, 20, 1000, 7)(u) = hierarchicalKMeans(32, 4, 20,
        hierarchicalKMeans(32, 4, 20, 1000, 7)(u) = hierarchicalKMeans(32, 4, 20, 1000, 7, 0, 'f32')(u),
        hierarchicalKMeans(32, 4, 20, 1000, 7)(x) = hierarchicalKMeans(32, 4, 20, 1000, 7, 0, 'lvq8')(x)
 FROM kmeans_bytes;
+
+SELECT '-- the same when training decodes the rows of a node in several chunks';
+SELECT hierarchicalKMeans(4, 2, 20, 100000, 7)(u) = hierarchicalKMeans(4, 2, 20, 100000, 7, 0, 'lvq8')(u),
+       hierarchicalKMeans(4, 2, 20, 100000, 7)(s) = hierarchicalKMeans(4, 2, 20, 100000, 7, 0, 'lvq8')(s),
+       hierarchicalKMeans(4, 2, 20, 100000, 7)(x) = hierarchicalKMeans(4, 2, 20, 100000, 7, 0, 'lvq8')(x)
+FROM (SELECT arrayMap(i -> toUInt8(sipHash64(number, i) % 256), range(8)) AS u,
+             arrayMap(i -> toInt8(toInt16(sipHash64(number, i + 100) % 256) - 128), range(8)) AS s,
+             arrayMap(i -> toFloat32(number % 7 + intExp2(number % 3) * multiIf(i = 0, 0, i = 1, 255, sipHash64(number, i + 300) % 256)), range(8)) AS x
+      FROM numbers(40000));
 
 SELECT '-- the same through stored states that overflowed the reservoir';
 CREATE TABLE kmeans_states (g UInt8,
@@ -52,6 +62,16 @@ FROM (SELECT u FROM kmeans_bytes ORDER BY id LIMIT 100);
 SELECT length(hex(hierarchicalKMeansState(4, 16, 20, 100)(v))) / 2
      - length(hex(hierarchicalKMeansState(4, 16, 20, 100, 0, 0, 'lvq8')(v))) / 2
 FROM kmeans_float;
+
+SELECT '-- lvq8 training decodes rows in chunks, so its peak memory stays well below f32';
+CREATE TABLE kmeans_large (v Array(UInt8)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO kmeans_large SELECT arrayMap(i -> toUInt8((number * 37 + i * 101) % 256), range(64)) FROM numbers(400000);
+SELECT length(hierarchicalKMeans(2, 16, 2)(v)) FROM kmeans_large SETTINGS max_threads = 1, log_comment = '02354_kmeans_large_f32';
+SELECT length(hierarchicalKMeans(2, 16, 2, 1000000, 0, 0, 'lvq8')(v)) FROM kmeans_large SETTINGS max_threads = 1, log_comment = '02354_kmeans_large_lvq8';
+SYSTEM FLUSH LOGS query_log;
+SELECT maxIf(memory_usage, log_comment = '02354_kmeans_large_lvq8') < 0.6 * maxIf(memory_usage, log_comment = '02354_kmeans_large_f32')
+FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND log_comment LIKE '02354_kmeans_large_%';
 
 SELECT '-- LVQ8 decodes every float coordinate within half a quantization step';
 SELECT arrayAll((c, x) -> arrayMax(arrayMap((a, b) -> abs(a - b), c, x)) <= (arrayMax(x) - arrayMin(x)) / 510 * 1.001, cs, xs),
@@ -97,3 +117,4 @@ DROP TABLE kmeans_bytes;
 DROP TABLE kmeans_float;
 DROP TABLE kmeans_states;
 DROP TABLE kmeans_blobs;
+DROP TABLE kmeans_large;

@@ -319,6 +319,112 @@ struct KMeansParams
     size_t num_threads = 1;
 };
 
+Float decodeLVQ8(Float bias, Float scale, UInt8 code)
+{
+    return bias + scale * static_cast<Float>(code);
+}
+
+/// Rows of an 'lvq8' sample: Int8/UInt8 input keeps its bytes; float input is `dim` codes, then bias, then scale.
+void decodeRow(const UInt8 * row, size_t dim, TypeIndex nested_type, Float * out)
+{
+    if (nested_type == TypeIndex::Int8)
+    {
+        for (size_t coord = 0; coord < dim; ++coord)
+            out[coord] = static_cast<Float>(std::bit_cast<Int8>(row[coord]));
+    }
+    else if (nested_type == TypeIndex::UInt8)
+    {
+        for (size_t coord = 0; coord < dim; ++coord)
+            out[coord] = static_cast<Float>(row[coord]);
+    }
+    else
+    {
+        const Float bias = unalignedLoad<Float>(row + dim);
+        const Float scale = unalignedLoad<Float>(row + dim + sizeof(Float));
+        for (size_t coord = 0; coord < dim; ++coord)
+            out[coord] = decodeLVQ8(bias, scale, row[coord]);
+    }
+}
+
+/// Contiguous rows in the sample's encoding: `dim` floats ('f32') or `row_size` bytes ('lvq8').
+struct TrainingSample
+{
+    const Float * floats = nullptr;
+    const UInt8 * bytes = nullptr;
+    size_t rows = 0;
+    size_t dim = 0;
+    size_t row_size = 0;
+    TypeIndex nested_type{};
+
+    void readRow(size_t row, Float * out) const
+    {
+        if (floats)
+            memcpy(out, floats + row * dim, dim * sizeof(Float));
+        else
+            decodeRow(bytes + row * row_size, dim, nested_type, out);
+    }
+
+    /// Copies the rows `indices` into `float_rows` or `byte_rows`, keeping the encoding.
+    TrainingSample gather(
+        const VectorWithMemoryTracking<UInt32> & indices, VectorWithMemoryTracking<Float> & float_rows,
+        VectorWithMemoryTracking<UInt8> & byte_rows) const
+    {
+        auto copy = [&]<typename Element>(const Element * from, size_t stride, VectorWithMemoryTracking<Element> & to)
+        {
+            to.resize(indices.size() * stride);
+            for (size_t row = 0; row < indices.size(); ++row)
+                memcpy(&to[row * stride], from + static_cast<size_t>(indices[row]) * stride, stride * sizeof(Element));
+            return to.data();
+        };
+        TrainingSample result = *this;
+        result.rows = indices.size();
+        if (floats)
+            result.floats = copy(floats, dim, float_rows);
+        else
+            result.bytes = copy(bytes, row_size, byte_rows);
+        return result;
+    }
+};
+
+/// Float32 rows for the kernels: 'f32' rows in place, 'lvq8' rows decoded at most `CHUNK_ROWS` at a time per thread.
+class FloatRows
+{
+public:
+    FloatRows(const TrainingSample & sample_, size_t num_threads)
+        : sample(sample_)
+        , chunk_rows(std::clamp<size_t>((sample.rows + num_threads - 1) / num_threads, 1, CHUNK_ROWS))
+    {
+        if (!sample.floats)
+            buffers.resize(num_threads * chunk_rows * sample.dim);
+    }
+
+    /// Calls `body(first_row, num_rows, rows)` over the rows `[begin, end)`, using the buffer of `thread`.
+    template <typename Body>
+    void forEachChunk(size_t begin, size_t end, size_t thread, Body && body)
+    {
+        if (sample.floats)
+        {
+            body(begin, end - begin, sample.floats + begin * sample.dim);
+            return;
+        }
+        Float * buffer = buffers.data() + thread * chunk_rows * sample.dim;
+        for (size_t first_row = begin; first_row < end; first_row += chunk_rows)
+        {
+            const size_t num_rows = std::min(chunk_rows, end - first_row);
+            for (size_t row = 0; row < num_rows; ++row)
+                sample.readRow(first_row + row, buffer + row * sample.dim);
+            body(first_row, num_rows, buffer);
+        }
+    }
+
+private:
+    static constexpr size_t CHUNK_ROWS = 1024;
+
+    const TrainingSample & sample;
+    const size_t chunk_rows;
+    VectorWithMemoryTracking<Float> buffers;
+};
+
 /// Renormalize centroids to unit length, which turns the L2 argmin into an exact cosine argmin. The
 /// guarantee must be absolute or `assignCentroid` ends up ranking against a direction-less centroid.
 /// Zero-norm inputs are rejected at `add`, so a zero here is an exactly cancelling mean - substitute e0.
@@ -364,21 +470,24 @@ void transposeCentroids(const Float * row_major, size_t num_centroids, size_t di
 /// Flat Lloyd k-means: `num_points` points of dimension `dim` in, `num_centroids` row-major centroids out.
 /// k-means++ seeding, nearest-centroid assignment via `assignRows`, and reseeding of empty clusters.
 VectorWithMemoryTracking<Float> kMeansLloyd(
-    const Float * points, size_t num_points, size_t dim, size_t num_centroids, const KMeansParams & params, pcg64 & rng)
+    const TrainingSample & points, size_t num_centroids, const KMeansParams & params, pcg64 & rng)
 {
+    const size_t num_points = points.rows;
+    const size_t dim = points.dim;
     num_centroids = std::min(num_centroids, num_points);
     VectorWithMemoryTracking<Float> centroids(num_centroids * dim);
     if (num_centroids == 0)
         return centroids;
 
     const size_t num_threads = std::max<size_t>(params.num_threads, 1);
+    FloatRows float_rows(points, num_threads);
 
     /// --- k-means++ initialization ---
     VectorWithMemoryTracking<Float> best_sq_dist(num_points, std::numeric_limits<Float>::max());
     VectorWithMemoryTracking<double> partial_sums(num_threads, 0.0);
     {
         const size_t first_row = rng() % num_points;
-        std::copy(points + first_row * dim, points + (first_row + 1) * dim, centroids.begin());
+        points.readRow(first_row, centroids.data());
     }
     for (size_t cluster = 1; cluster < num_centroids; ++cluster)
     {
@@ -386,7 +495,15 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
         std::fill(partial_sums.begin(), partial_sums.end(), 0.0);
         parallelRanges(num_points, num_threads, [&](size_t begin, size_t end, size_t thread)
         {
-            partial_sums[thread] = updateMinSqDist(points + begin * dim, end - begin, dim, previous_centroid, best_sq_dist.data() + begin);
+            float_rows.forEachChunk(begin, end, thread, [&](size_t first_row, size_t num_rows, const Float * rows)
+            {
+                updateMinSqDist(rows, num_rows, dim, previous_centroid, best_sq_dist.data() + first_row);
+            });
+            /// Summed over the whole range, as the kernel sums it, so the threshold does not depend on the chunking.
+            double total = 0;
+            for (size_t row = begin; row < end; ++row)
+                total += static_cast<double>(best_sq_dist[row]);
+            partial_sums[thread] = total;
         });
 
         /// Reduced in thread order, not completion order, so the sampling threshold is bit-reproducible.
@@ -406,7 +523,7 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
                 break;
             }
         }
-        std::copy(points + picked_row * dim, points + (picked_row + 1) * dim, &centroids[cluster * dim]);
+        points.readRow(picked_row, &centroids[cluster * dim]);
     }
 
     if (params.spherical)
@@ -442,9 +559,12 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
         std::fill(changed_flags.begin(), changed_flags.end(), 0);
         parallelRanges(num_points, num_threads, [&](size_t begin, size_t end, size_t thread)
         {
-            assignRows(
-                points + begin * dim, end - begin, dim, centroids_transposed.data(), centroid_sq_norms.data(), num_centroids,
-                next_assignment.data() + begin, best_score.data() + begin);
+            float_rows.forEachChunk(begin, end, thread, [&](size_t first_row, size_t num_rows, const Float * rows)
+            {
+                assignRows(
+                    rows, num_rows, dim, centroids_transposed.data(), centroid_sq_norms.data(), num_centroids,
+                    next_assignment.data() + first_row, best_score.data() + first_row);
+            });
 
             for (size_t row = begin; row < end; ++row)
             {
@@ -465,9 +585,12 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
         std::fill(thread_counts.begin(), thread_counts.end(), 0);
         parallelRanges(num_points, accum_threads, [&](size_t begin, size_t end, size_t thread)
         {
-            accumulateSums(
-                points + begin * dim, end - begin, dim, assignment.data() + begin,
-                thread_sums.data() + thread * num_centroids * dim, thread_counts.data() + thread * num_centroids);
+            float_rows.forEachChunk(begin, end, thread, [&](size_t first_row, size_t num_rows, const Float * rows)
+            {
+                accumulateSums(
+                    rows, num_rows, dim, assignment.data() + first_row,
+                    thread_sums.data() + thread * num_centroids * dim, thread_counts.data() + thread * num_centroids);
+            });
         });
 
         /// Reduced in thread order for reproducibility.
@@ -488,7 +611,7 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
             if (counts[cluster] == 0)
             {
                 const size_t random_row = rng() % num_points; /// reseed an empty cluster with a random point
-                std::copy(points + random_row * dim, points + (random_row + 1) * dim, &centroids[cluster * dim]);
+                points.readRow(random_row, &centroids[cluster * dim]);
                 continue;
             }
             for (size_t coord = 0; coord < dim; ++coord)
@@ -590,52 +713,6 @@ struct TrainTask
 
 using TaskList = VectorWithMemoryTracking<TrainTask>;
 
-Float decodeLVQ8(Float bias, Float scale, UInt8 code)
-{
-    return bias + scale * static_cast<Float>(code);
-}
-
-/// Rows of an 'lvq8' sample: Int8/UInt8 input keeps its bytes; float input is `dim` codes, then bias, then scale.
-void decodeRow(const UInt8 * row, size_t dim, TypeIndex nested_type, Float * out)
-{
-    if (nested_type == TypeIndex::Int8)
-    {
-        for (size_t coord = 0; coord < dim; ++coord)
-            out[coord] = static_cast<Float>(std::bit_cast<Int8>(row[coord]));
-    }
-    else if (nested_type == TypeIndex::UInt8)
-    {
-        for (size_t coord = 0; coord < dim; ++coord)
-            out[coord] = static_cast<Float>(row[coord]);
-    }
-    else
-    {
-        const Float bias = unalignedLoad<Float>(row + dim);
-        const Float scale = unalignedLoad<Float>(row + dim + sizeof(Float));
-        for (size_t coord = 0; coord < dim; ++coord)
-            out[coord] = decodeLVQ8(bias, scale, row[coord]);
-    }
-}
-
-/// The sample as training reads it: Float32 rows in place, or encoded rows decoded by `gather`.
-struct TrainingSample
-{
-    const Float * floats = nullptr; /// 'f32': rows of `dim` floats, read in place
-    const UInt8 * bytes = nullptr; /// 'lvq8': rows of `row_size` bytes
-    size_t rows = 0;
-    size_t dim = 0;
-    size_t row_size = 0;
-    TypeIndex nested_type{};
-
-    void gather(size_t row, Float * out) const
-    {
-        if (floats)
-            memcpy(out, floats + row * dim, dim * sizeof(Float));
-        else
-            decodeRow(bytes + row * row_size, dim, nested_type, out);
-    }
-};
-
 /// splitmix64. Each node derives its seed from its parent's seed and its child index, so a node's RNG stream
 /// depends only on its position in the tree - never on the order nodes happen to be visited. That is what
 /// makes the parallel tree walk produce the same centroids as a serial one.
@@ -658,34 +735,31 @@ void processTask(
     if (num_leaves == 0 || num_points == 0)
         return;
 
-    /// The kernels take a contiguous row-major buffer, so gather this node's rows into one. The root covers
-    /// the whole sample and can read a Float32 sample in place.
-    VectorWithMemoryTracking<Float> gathered;
-    const Float * points = sample.floats;
-    if (!task.all_rows || !sample.floats)
-    {
-        gathered.resize(num_points * dim);
-        for (size_t row = 0; row < num_points; ++row)
-            sample.gather(task.all_rows ? row : static_cast<size_t>(task.rows[row]), &gathered[row * dim]);
-        points = gathered.data();
-    }
+    /// The kernels take contiguous rows, so a child copies its rows into one block, in the sample's encoding.
+    /// The root covers the whole sample and reads it in place.
+    VectorWithMemoryTracking<Float> gathered_floats;
+    VectorWithMemoryTracking<UInt8> gathered_bytes;
+    const TrainingSample points = task.all_rows ? sample : sample.gather(task.rows, gathered_floats, gathered_bytes);
 
     pcg64 rng(task.seed);
 
     if (num_leaves >= num_points) /// fewer points than requested leaves: every point becomes a centroid
     {
-        out_centroids.insert(out_centroids.end(), points, points + num_points * dim);
+        const size_t offset = out_centroids.size();
+        out_centroids.resize(offset + num_points * dim);
+        for (size_t row = 0; row < num_points; ++row)
+            points.readRow(row, &out_centroids[offset + row * dim]);
         return;
     }
 
     if (num_leaves <= branching) /// base case: a single flat_centroids num_leaves-means with `num_leaves` clusters
     {
-        auto centroids = kMeansLloyd(points, num_points, dim, num_leaves, params, rng);
+        auto centroids = kMeansLloyd(points, num_leaves, params, rng);
         out_centroids.insert(out_centroids.end(), centroids.begin(), centroids.end());
         return;
     }
 
-    auto node_centroids = kMeansLloyd(points, num_points, dim, branching, params, rng);
+    auto node_centroids = kMeansLloyd(points, branching, params, rng);
 
     VectorWithMemoryTracking<Float> centroids_transposed(dim * branching);
     VectorWithMemoryTracking<Float> centroid_sq_norms(branching);
@@ -693,11 +767,16 @@ void processTask(
 
     VectorWithMemoryTracking<UInt32> assignment(num_points);
     VectorWithMemoryTracking<Float> best_score(num_points);
-    parallelRanges(num_points, std::max<size_t>(params.num_threads, 1), [&](size_t begin, size_t end, size_t)
+    const size_t num_threads = std::max<size_t>(params.num_threads, 1);
+    FloatRows float_rows(points, num_threads);
+    parallelRanges(num_points, num_threads, [&](size_t begin, size_t end, size_t thread)
     {
-        assignRows(
-            points + begin * dim, end - begin, dim, centroids_transposed.data(), centroid_sq_norms.data(), branching,
-            assignment.data() + begin, best_score.data() + begin);
+        float_rows.forEachChunk(begin, end, thread, [&](size_t first_row, size_t num_rows, const Float * rows)
+        {
+            assignRows(
+                rows, num_rows, dim, centroids_transposed.data(), centroid_sq_norms.data(), branching,
+                assignment.data() + first_row, best_score.data() + first_row);
+        });
     });
 
     VectorWithMemoryTracking<size_t> population(branching, 0);
@@ -712,7 +791,7 @@ void processTask(
         non_empty += (population[cluster] > 0);
     if (non_empty <= 1)
     {
-        auto flat_centroids = kMeansLloyd(points, num_points, dim, num_leaves, params, rng);
+        auto flat_centroids = kMeansLloyd(points, num_leaves, params, rng);
         out_centroids.insert(out_centroids.end(), flat_centroids.begin(), flat_centroids.end());
         return;
     }

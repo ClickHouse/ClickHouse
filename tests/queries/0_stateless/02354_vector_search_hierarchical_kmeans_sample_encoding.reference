@@ -1,10 +1,16 @@
 -- Int8 and UInt8 input: lvq8 keeps the bytes, so the centroids are the same as with f32 (and for exactly encoded floats)
 1	1	1	1	1
+-- the same when training decodes the rows of a node in several chunks
+1	1	1
 -- the same through stored states that overflowed the reservoir
 1	1
 -- lvq8 states store one byte per coordinate (float rows add a Float32 bias and scale)
 4800
 4000
+-- lvq8 training decodes rows in chunks, so its peak memory stays well below f32
+2
+2
+1
 -- LVQ8 decodes every float coordinate within half a quantization step
 1	1
 -- LVQ8 still finds well-separated clusters
