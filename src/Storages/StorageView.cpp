@@ -163,11 +163,11 @@ bool hasSubquery(const ASTPtr & expr)
     return false;
 }
 
-/// The condition on which `Planner` turns parallel replicas off for this (sub)query.
+/// If true, a replica reads this (sub)query without parallel replicas: `Planner` turns them off unless they are off already.
 bool disablesParallelReplicasForInWithSubquery(const QueryNode & query_node)
 {
     const auto & context = query_node.getContext();
-    if (!context->canUseTaskBasedParallelReplicas() || context->getSettingsRef()[Setting::parallel_replicas_allow_in_with_subquery])
+    if (context->getSettingsRef()[Setting::parallel_replicas_allow_in_with_subquery])
         return false;
 
     auto global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});

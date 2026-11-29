@@ -13,6 +13,9 @@ DROP VIEW IF EXISTS v_pr_view_in_union;
 DROP VIEW IF EXISTS v_pr_view_in_outer;
 DROP VIEW IF EXISTS v_pr_view_in_set;
 DROP VIEW IF EXISTS v_pr_view_in_tuple;
+DROP VIEW IF EXISTS v_pr_view_in_auto;
+DROP VIEW IF EXISTS v_pr_view_in_off;
+DROP VIEW IF EXISTS v_pr_view_in_mpr1;
 DROP VIEW IF EXISTS v_pr_view_plain;
 DROP TABLE IF EXISTS t_pr_view;
 DROP TABLE IF EXISTS t_pr_view_2;
@@ -41,6 +44,12 @@ CREATE VIEW v_pr_view_in_union AS
 CREATE VIEW v_pr_view_in_outer AS SELECT a FROM (SELECT a FROM t_pr_view) WHERE a IN (SELECT number FROM numbers(10)) SETTINGS parallel_replicas_allow_in_with_subquery = 0;
 CREATE VIEW v_pr_view_in_set AS SELECT a FROM t_pr_view WHERE a IN t_pr_view_set SETTINGS parallel_replicas_allow_in_with_subquery = 0;
 CREATE VIEW v_pr_view_in_tuple AS SELECT a FROM t_pr_view WHERE a IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) SETTINGS parallel_replicas_allow_in_with_subquery = 0;
+CREATE VIEW v_pr_view_in_auto AS SELECT a FROM t_pr_view WHERE a IN (SELECT number FROM numbers(10))
+    SETTINGS parallel_replicas_allow_in_with_subquery = 0, automatic_parallel_replicas_mode = 1;
+CREATE VIEW v_pr_view_in_off AS SELECT a FROM t_pr_view WHERE a IN (SELECT number FROM numbers(10))
+    SETTINGS parallel_replicas_allow_in_with_subquery = 0, enable_parallel_replicas = 0;
+CREATE VIEW v_pr_view_in_mpr1 AS SELECT a FROM t_pr_view WHERE a IN (SELECT number FROM numbers(10))
+    SETTINGS parallel_replicas_allow_in_with_subquery = 0, max_parallel_replicas = 1;
 
 SET automatic_parallel_replicas_mode = 0, parallel_replicas_plan_based = 0, parallel_replicas_min_number_of_rows_per_replica = 0;
 SET enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
@@ -63,6 +72,9 @@ SELECT count(), sum(a) FROM v_pr_view_in SETTINGS parallel_replicas_local_plan =
 SELECT count(), sum(a) FROM v_pr_view_in_outer SETTINGS parallel_replicas_local_plan = 0;
 SELECT count(), sum(a) FROM v_pr_view_in_set SETTINGS parallel_replicas_local_plan = 0;
 SELECT count(), sum(a) FROM v_pr_view_in_tuple SETTINGS parallel_replicas_local_plan = 0;
+SELECT count(), sum(a) FROM v_pr_view_in_auto SETTINGS parallel_replicas_local_plan = 0;
+SELECT count(), sum(a) FROM v_pr_view_in_off SETTINGS parallel_replicas_local_plan = 0;
+SELECT count(), sum(a) FROM v_pr_view_in_mpr1 SETTINGS parallel_replicas_local_plan = 0;
 
 SELECT '-- shipped to replicas';
 SELECT 'plain', count() > 0 FROM (EXPLAIN SELECT sum(a) FROM v_pr_view_plain SETTINGS parallel_replicas_allow_in_with_subquery = 0)
@@ -88,6 +100,9 @@ DROP VIEW v_pr_view_in_union;
 DROP VIEW v_pr_view_in_outer;
 DROP VIEW v_pr_view_in_set;
 DROP VIEW v_pr_view_in_tuple;
+DROP VIEW v_pr_view_in_auto;
+DROP VIEW v_pr_view_in_off;
+DROP VIEW v_pr_view_in_mpr1;
 DROP VIEW v_pr_view_plain;
 DROP TABLE t_pr_view;
 DROP TABLE t_pr_view_2;
