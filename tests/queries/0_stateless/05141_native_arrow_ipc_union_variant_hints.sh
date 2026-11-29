@@ -108,6 +108,26 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT t FROM file('${DATA}/rt_null.arrow', Arrow, 't Variant(Tuple(a Int32), String)')
     SETTINGS input_format_null_as_default = 0" 2>&1 | grep -oE 'CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN' | head -1
 
+echo "--- a NULL struct inside a composite branch leaves no bytes for its raw-byte field, which reads as the default, as in a plain column ---"
+for format in Arrow ArrowStream
+do
+    ${CLICKHOUSE_CLIENT} --query "
+        INSERT INTO FUNCTION file('${DATA}/rt_null_struct.${format}', ${format},
+                'p Tuple(s Nullable(Tuple(ip String))), t Variant(Tuple(s Nullable(Tuple(ip String))), String), a Variant(Array(Nullable(Tuple(ip String))), String), m Variant(Map(String, Nullable(Tuple(ip String))), String)')
+            SETTINGS engine_file_truncate_on_insert = 1, output_format_arrow_string_as_string = 0, enable_nullable_tuple_type = 1
+            SELECT CAST(tuple(if(number = 0, NULL, tuple(unhex('00000000000000000000000000000001')))), 'Tuple(s Nullable(Tuple(ip String)))') AS p,
+                   p, [p.s], map('k', p.s)
+            FROM numbers(2)"
+    for nullable_tuple in 0 1
+    do
+        echo "${format}, enable_nullable_tuple_type = ${nullable_tuple}"
+        ${CLICKHOUSE_CLIENT} --query "
+            SELECT * FROM file('${DATA}/rt_null_struct.${format}', ${format},
+                'p Tuple(s Tuple(ip IPv6)), t Variant(Tuple(s Tuple(ip IPv6)), String), a Variant(Array(Tuple(ip IPv6)), String), m Variant(Map(String, Tuple(ip IPv6)), String)')
+            SETTINGS enable_nullable_tuple_type = ${nullable_tuple}"
+    done
+done
+
 # usage: round_trip <format> <type> <value>...; writes the values with the native writer and reads them back
 round_trip()
 {

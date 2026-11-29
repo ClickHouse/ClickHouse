@@ -26,6 +26,19 @@ text	Variant(Map(String, IPv6), String)
 (0)	[1,0]	{'k':0}
 --- and is refused with input_format_null_as_default = 0, as in a plain column ---
 CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
+--- a NULL struct inside a composite branch leaves no bytes for its raw-byte field, which reads as the default, as in a plain column ---
+Arrow, enable_nullable_tuple_type = 0
+(('::'))	(('::'))	[('::')]	{'k':('::')}
+(('::1'))	(('::1'))	[('::1')]	{'k':('::1')}
+Arrow, enable_nullable_tuple_type = 1
+(('::'))	(('::'))	[('::')]	{'k':('::')}
+(('::1'))	(('::1'))	[('::1')]	{'k':('::1')}
+ArrowStream, enable_nullable_tuple_type = 0
+(('::'))	(('::'))	[('::')]	{'k':('::')}
+(('::1'))	(('::1'))	[('::1')]	{'k':('::1')}
+ArrowStream, enable_nullable_tuple_type = 1
+(('::'))	(('::'))	[('::')]	{'k':('::')}
+(('::1'))	(('::1'))	[('::1')]	{'k':('::1')}
 --- Arrow: union children the writer stores alike are told apart by their names ---
 v	Variant(IPv6, Int128)					
 ::1	IPv6
