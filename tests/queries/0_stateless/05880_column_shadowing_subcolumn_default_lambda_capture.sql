@@ -24,3 +24,30 @@ INSERT INTO t_shadow_lambda_capture (id, p) VALUES (2, [7]);
 SELECT id, p, d, e, f, g, h FROM t_shadow_lambda_capture ORDER BY id;
 
 DROP TABLE t_shadow_lambda_capture;
+
+-- The column is `p.x`, and a lambda has a parameter with this name. A lambda nested in it has the parameter `p`:
+-- the unquoted `p.x` in its body is an element of that tuple, and renaming the outer parameter leaves it so.
+-- The quoted `p.x` in `k` is one name, so it is the outer parameter.
+
+DROP TABLE IF EXISTS t_shadow_lambda_capture_nested;
+CREATE TABLE t_shadow_lambda_capture_nested
+(
+    id UInt8,
+    `p.x` Array(UInt64) DEFAULT [7],
+    d UInt64 DEFAULT arraySum(arrayMap(`p.x` ->
+        arraySum(arrayMap(p -> p.x + `p.x.size0`,
+            [CAST(tuple(toUInt64(10)), 'Tuple(x UInt64)')])),
+        [toUInt64(99)])),
+    k UInt64 DEFAULT arraySum(arrayMap(`p.x` ->
+        arraySum(arrayMap(p -> p.x + `p.x` + `p.x.size0`,
+            [CAST(tuple(toUInt64(10)), 'Tuple(x UInt64)')])),
+        [toUInt64(99)]))
+)
+ENGINE = MergeTree ORDER BY id SETTINGS share_nested_offsets = 0;
+
+INSERT INTO t_shadow_lambda_capture_nested (id) VALUES (1);
+INSERT INTO t_shadow_lambda_capture_nested (id, `p.x`) VALUES (2, [7]);
+
+SELECT id, `p.x`, d, k FROM t_shadow_lambda_capture_nested ORDER BY id;
+
+DROP TABLE t_shadow_lambda_capture_nested;
