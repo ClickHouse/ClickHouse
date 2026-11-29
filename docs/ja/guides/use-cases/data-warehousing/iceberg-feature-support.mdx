@@ -1,0 +1,238 @@
+---
+title: 'Apache Iceberg の機能サポート'
+sidebarTitle: 'Iceberg の機能サポート'
+slug: /use-cases/data-lake/iceberg-feature-support
+description: 'ClickHouse が読み取りおよび書き込みでサポートする Apache Iceberg 仕様の機能の詳細な概要：フォーマットバージョン、データ型、パーティション化、削除、行リネージ、スナップショット、メンテナンス、統計情報、カタログ。'
+keywords: ['iceberg', 'apache iceberg', 'iceberg v3', 'deletion vectors', 'row lineage', 'variant', 'data lake', 'lakehouse', 'feature support', 'catalog']
+doc_type: 'reference'
+---
+
+このページでは、[Apache Iceberg テーブル仕様](https://iceberg.apache.org/spec/)の各機能について、ClickHouse が Iceberg テーブルの読み取り時と書き込み時にそれぞれサポートしているかどうかを一覧で示します。オープンテーブル形式とカタログをより大まかに比較した[サポートマトリクス](/ja/guides/use-cases/data-warehousing/support-matrix)を補完する内容です。
+
+記載内容は最新の ClickHouse バージョンに基づいています。最近追加された機能については、導入バージョンを注記に記載しています。
+
+**凡例:** ✅ サポート済み | ⚠️ 部分的または実験的 (注記を参照)  | ❌ 非対応 | — 該当なし
+
+## ClickHouse が Iceberg テーブルにアクセスする方法 {#access-methods}
+
+| アクセス方法                                                                         | 読み取り | 書き込み | 注記                                                                                                     |
+| ------------------------------------------------------------------------------ | :--: | :--: | ------------------------------------------------------------------------------------------------------ |
+| [`iceberg` テーブル関数](/ja/reference/functions/table-functions/iceberg)               |   ✅  |   ✅  | `icebergS3` (エイリアス `iceberg`。GCS やその他の S3 互換ストレージにも使用) 、`icebergAzure`、`icebergHDFS`、`icebergLocal`    |
+| [`icebergCluster` テーブル関数](/ja/reference/functions/table-functions/icebergCluster) |   ✅  |   —  | クラスターのノード間で読み取りを分散：`icebergS3Cluster`、`icebergAzureCluster`、`icebergHDFSCluster`、`icebergLocalCluster` |
+| [`Iceberg` テーブルエンジン](/ja/reference/engines/table-engines/integrations/iceberg)    |   ✅  |   ✅  | `IcebergS3`、`IcebergAzure`、`IcebergHDFS`、`IcebergLocal`。並列レプリカによる読み取りに対応                               |
+| [`DataLakeCatalog` データベースエンジン](/ja/reference/engines/database-engines/datalake)   |   ✅  |   ✅  | Iceberg カタログのテーブルを ClickHouse データベースとして公開します。[カタログ](#catalogs)を参照してください。                               |
+| 名前付きコレクション                                                                     |   ✅  |   ✅  | 接続パラメータを[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)に保存できます          |
+
+書き込みはベータ機能です。Iceberg テーブルを変更するすべての操作 (`INSERT`、`ALTER TABLE`、`DELETE`、`UPDATE`、`DROP PARTITION`、メンテナンスコマンド) には、`allow_insert_into_iceberg = 1` の設定が必要です。以下の表では、**書き込み**列の「✅」は、この設定を有効にするとその操作が利用できることを示します。さらに追加の実験的な設定が必要な操作には「⚠️」を付け、該当する設定名を注記に記載しています。
+
+## フォーマットバージョン {#format-versions}
+
+| 機能            | 読み取り | 書き込み | 注記                                                                                                                                                                                                                                             |
+| ------------- | :--: | :--: | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| フォーマットバージョン 1 |   ✅  |  ⚠️  | テーブル設定 `iceberg_format_version = 1` を指定してテーブルを作成し、データを追記できます。`DELETE`、`UPDATE`、`DROP PARTITION`、コンパクションおよびメンテナンスコマンドを使用するには、バージョン 2 以降が必要です。                                                                                                   |
+| フォーマットバージョン 2 |   ✅  |   ✅  | ClickHouse で作成されるテーブルのデフォルトのバージョンです。すべての書き込み操作がサポートされています。                                                                                                                                                                                     |
+| フォーマットバージョン 3 |   ✅  |  ⚠️  | 読み取りは、削除ベクトル、行のデータリネージ、デフォルト値、および新しいデータ型に対応しています。`iceberg_format_version = 3` を指定してテーブルを作成でき、`INSERT` 時には行 ID が割り当てられます。`ALTER TABLE ... DELETE`、`ALTER TABLE ... UPDATE`、`DROP PARTITION`、コンパクション、およびマニフェストのコンパクションは、バージョン 3 ではまだサポートされていません。 |
+| フォーマットバージョン 4 |   ❌  |   ❌  | 非対応：仕様がまだ確定していません。                                                                                                                                                                                                                             |
+
+## データ型 {#data-types}
+
+この表の **書き込み** 列は、ClickHouse が `CREATE TABLE` または `ALTER TABLE` でその型のカラムを作成し、値を書き込めるかどうかを示します。
+
+| Icebergのデータ型                     |  仕様 | 読み取り時の ClickHouse の型                 | 読み取り | 書き込み | 備考                                                                                                                                                     |
+| -------------------------------- | :-: | ------------------------------------ | :--: | :--: | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `boolean`                        |  v1 | `Bool`                               |   ✅  |   ✅  |                                                                                                                                                        |
+| `int`                            |  v1 | `Int32`                              |   ✅  |   ✅  | 書き込み時、`Int8`、`Int16`、`UInt8`、`UInt16` カラムは `int` に拡張されます。                                                                                              |
+| `long`                           |  v1 | `Int64`                              |   ✅  |   ✅  | 書き込み時、`UInt32` カラムは `long` に拡張されます。`UInt64` は書き込めません。                                                                                                  |
+| `float`, `double`                |  v1 | `Float32`, `Float64`                 |   ✅  |   ✅  |                                                                                                                                                        |
+| `decimal(P, S)`                  |  v1 | `Decimal(P, S)`                      |   ✅  |   ✅  |                                                                                                                                                        |
+| `date`                           |  v1 | `Date32`                             |   ✅  |   ✅  | `Date` および `Date32` から書き込まれます。                                                                                                                         |
+| `time`                           |  v1 | `Int64` (午前0時からの経過マイクロ秒数)            |   ✅  |   ❌  | `Time` 型および `Time64` 型のカラムは Iceberg テーブルに作成できません。                                                                                                      |
+| `timestamp`                      |  v1 | `DateTime64(6)`                      |   ✅  |   ✅  | `DateTime` および `DateTime64` からマイクロ秒精度で書き込まれます。                                                                                                         |
+| `timestamptz`                    |  v1 | `DateTime64(6, tz)`                  |   ✅  |   ❌  | タイムゾーンはテーブル設定 `iceberg_timezone_for_timestamptz` (デフォルトは `UTC`) で指定します。タイムゾーン付きの `DateTime64` カラムは `timestamp` として作成されます。                              |
+| `timestamp_ns`, `timestamptz_ns` |  v3 | `DateTime64(9)`, `DateTime64(9, tz)` |   ✅  |   ❌  | `DateTime64(9)` カラムはマイクロ秒精度の `timestamp` として作成されます。                                                                                                    |
+| `string`                         |  v1 | `String`                             |   ✅  |   ✅  |                                                                                                                                                        |
+| `uuid`                           |  v1 | `UUID`                               |   ✅  |   ✅  |                                                                                                                                                        |
+| `fixed(L)`                       |  v1 | `FixedString(L)`                     |   ✅  |   ❌  | `FixedString` カラムは Iceberg テーブルに作成できません。                                                                                                               |
+| `binary`                         |  v1 | `String`                             |   ✅  |   ❌  | `String` カラムは常に `string` として作成されます。                                                                                                                    |
+| `variant`                        |  v3 | `Dynamic`                            |   ✅  |   ✅  | Parquet および Avro のデータファイル内の非シュレッド化バリアントは読み取れますが、シュレッド化バリアント (`typed_value`) はサポートされていません。`Dynamic` および `Variant` カラムからバージョン 3 のテーブルへ書き込めます (26.11 以降)。 |
+| `geometry`, `geography`          |  v3 | `Geometry`                           |   ✅  |  ⚠️  | `allow_geo_types_in_iceberg = 1` が必要です。`Geometry` カラムは `geometry` として書き込まれます。`geography` は書き込めません。                                                     |
+| `unknown`                        |  v3 | `Nullable(Nothing)`                  |   ✅  |   ❌  | 常に `NULL` です。任意のプリミティブ型に型昇格できます (26.11 以降)。                                                                                                            |
+| `struct`                         |  v1 | `Tuple`                              |   ✅  |   ✅  | 名前付きタプル。                                                                                                                                               |
+| `list`                           |  v1 | `Array`                              |   ✅  |   ✅  |                                                                                                                                                        |
+| `map`                            |  v1 | `Map`                                |   ✅  |   ✅  |                                                                                                                                                        |
+| 必須フィールドと任意フィールド                  |  v1 | 任意フィールドのプリミティブ型は `Nullable`          |   ✅  |   ✅  | `Nullable` カラムは任意フィールドとして、その他のカラムは必須フィールドとして書き込まれます。                                                                                                   |
+
+## スキーマ {#schema}
+
+| 機能                                                       | Spec | 読み取り | 書き込み | 注記                                                                                                                                                                                                                                                      |
+| -------------------------------------------------------- | :--: | :--: | :--: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| フィールド ID によるカラムのプロジェクション                                 |  v1  |   ✅  |   ✅  | Parquet、ORC、Avro のデータファイルは、フィールド ID によってスキーマと照合されます。ClickHouse が書き込んだデータファイルにはフィールド ID が付与されます。フィールド ID を持たないファイルは列名で照合されます。                                                                                                                            |
+| 名前マッピング (`schema.name-mapping.default`)                  |  v1  |   ❌  |   ❌  |                                                                                                                                                                                                                                                         |
+| カラムの追加、削除、リネーム、並べ替え                                      |  v1  |   ✅  |  ⚠️  | 読み取り: 構造体、リスト、Map のネストされたフィールドを含め、あらゆる変更に対応します。書き込み: top-level のカラムに対する `ALTER TABLE ... ADD COLUMN` (新しいカラムは `Nullable`、`Nullable(Tuple)`、`Variant`、`Dynamic` のいずれかである必要があります)、`DROP COLUMN`、`RENAME COLUMN` に対応します。書き込みでは、ネストされたフィールドの変更はサポートされていません。 |
+| 型の昇格: `int` → `long`、`float` → `double`、`decimal` の精度の拡大 |  v1  |   ✅  |   ✅  | top-level のカラムに対する `ALTER TABLE ... MODIFY COLUMN` で書き込まれます。                                                                                                                                                                                            |
+| 型の昇格: required → optional                                |  v1  |   ✅  |   ✅  | 仕様の定めに従い、optional → required への変更は拒否されます。                                                                                                                                                                                                               |
+| 型の昇格: `unknown` → 任意のプリミティブ型                             |  v3  |   ✅  |   —  | 26.11 以降。                                                                                                                                                                                                                                               |
+| 型の昇格: `date` → `timestamp`、`timestamp_ns`                |  v3  |   ❌  |   ❌  |                                                                                                                                                                                                                                                         |
+| デフォルト値: `initial-default`                                |  v3  |   ✅  |   ❌  | 古いデータファイルで欠落している列は、フィールドの `initial-default` で補完されます。これはフィルタ内でも同様です。                                                                                                                                                                                     |
+| デフォルト値: `write-default`                                  |  v3  |   —  |   ❌  |                                                                                                                                                                                                                                                         |
+| 識別子フィールド (`identifier-field-ids`)                        |  v2  |   ✅  |  ⚠️  | 読み取り時に検証されます。ClickHouse は識別子カラムの削除や `Nullable` への変更を拒否しますが、識別子フィールド自体は定義しません。                                                                                                                                                                           |
+| カラムのコメント (`doc`)                                         |  v1  |   ❌  |   ❌  |                                                                                                                                                                                                                                                         |
+| 仕様に基づくメタデータの検証                                           |  v1  |   ✅  |   —  | 仕様に違反するメタデータは `ICEBERG_SPECIFICATION_VIOLATION` エラーで拒否されます。                                                                                                                                                                                             |
+
+## パーティション化 {#partitioning}
+
+| 機能                               | spec |  閲覧 | 書き込み | 注記                                                                                                                                        |
+| -------------------------------- | :--: | :-: | :--: | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `identity` 変換                    |  v1  |  ✅  |   ✅  |                                                                                                                                           |
+| `year`、`month`、`day`、`hour` 変換   |  v1  |  ✅  |   ✅  | 関数 `icebergYear`、`icebergMonth`、`icebergDay`、`icebergHour` で実装されています。                                                                     |
+| `bucket[N]` 変換                   |  v1  |  ✅  |   ✅  | 関数 `icebergBucket` および `icebergHash` で実装されています。                                                                                           |
+| `truncate[W]` 変換                 |  v1  |  ✅  |   ✅  | 関数 `icebergTruncate` で実装されています。                                                                                                           |
+| `void` 変換                        |  v1  |  ✅  |  ⚠️  | `void` パーティションフィールドを持つテーブルへの書き込みは可能ですが、`CREATE TABLE ... PARTITION BY` では宣言できません。                                                         |
+| 複数引数の変換 (`source-ids`)           |  v3  |  ❌  |   ❌  |                                                                                                                                           |
+| 隠しパーティション化                       |  v1  |  ✅  |   ✅  | ソース列に対するフィルタでパーティションが除外されます。                                                                                                              |
+| パーティション分割されたテーブルの作成              |  v1  |  —  |   ✅  | 変換を指定した `CREATE TABLE ... PARTITION BY` に対応 (フィールドごとにソース列は 1 つ)。                                                                          |
+| パーティション分割されたデータの書き込み             |  v1  |  —  |   ✅  | パーティション値は ClickHouse が計算します。1 回の `INSERT` で書き込めるパーティションは最大 `iceberg_insert_max_partitions` 個です (デフォルトは 100)。                              |
+| パーティションの進化                       |  v1  |  ✅  |  ⚠️  | 閲覧: 複数のパーティション spec を持つテーブルに対応。書き込み: 挿入処理では現在のデフォルト spec が使用されます。ClickHouse からのパーティション spec の変更はサポートされていません。                              |
+| パーティションプルーニング                    |  v1  |  ✅  |   —  | デフォルトで有効です (`use_iceberg_partition_pruning`)。                                                                                             |
+| パーティションサマリーを用いたマニフェストリストの枝刈り     |  v1  |  ✅  |   ✅  | デフォルトで有効です (`use_iceberg_manifest_list_partition_pruning`)。ClickHouse はパーティションサマリーを書き込みます。                                                |
+| `ALTER TABLE ... DROP PARTITION` |   —  |  —  |   ✅  | 単一のパーティション spec を持つバージョン 2 のテーブルが対象です。[`DROP PARTITION`](/ja/reference/engines/table-engines/integrations/iceberg#drop-partition) を参照してください。 |
+
+## ソート順 {#sort-orders}
+
+| 機能                | Spec | 読み取り | 書き込み | 注記                                                                                                                           |
+| ----------------- | :--: | :--: | :--: | ---------------------------------------------------------------------------------------------------------------------------- |
+| ソート順メタデータ         |  v1  |   ✅  |   ✅  | テーブルのソート順は、ClickHouse テーブルの sorting key になります。`CREATE TABLE ... ORDER BY` では、トランスフォームを含めてソート順を定義します。                         |
+| 順序に従った読み取り        |  v1  |   ✅  |   —  | `optimize_read_in_order` は、現在の `sort_order_id` を持つ Parquet データファイルのソート順を利用します。                                               |
+| ソート済みデータファイルの書き込み |  v1  |   —  |   ✅  | `INSERT` は、メモリ制限 `iceberg_insert_max_sort_buffer_bytes` の範囲内でデータファイルをテーブルのソート順にソートし、その `sort_order_id` でタグ付けします (26.12 以降) 。 |
+
+## row-level の削除と更新 {#deletes}
+
+| 機能                                     | Spec | 読み取り | 書き込み | 注記                                                                                                                            |
+| -------------------------------------- | :--: | :--: | :--: | ----------------------------------------------------------------------------------------------------------------------------- |
+| position delete ファイル                   |  v2  |   ✅  |   ✅  | `ALTER TABLE ... DELETE`、`ALTER TABLE ... UPDATE`、`DELETE FROM` は position delete ファイルを書き込みます。                                |
+| 等価削除ファイル                               |  v2  |   ✅  |   ❌  |                                                                                                                               |
+| 削除ベクター (Puffin `deletion-vector-v1`)   |  v3  |   ✅  |   ❌  | ClickHouse は `DELETE` や `UPDATE` でバージョン 3 のテーブルを変更しません。                                                                       |
+| Merge-on-read                          |  v2  |   ✅  |   ✅  | ClickHouse が使用する唯一の書き込みモードです。                                                                                                 |
+| copy-on-write                          |  v2  |   ✅  |   ❌  | 他のエンジンが copy-on-write モードで書き込んだテーブルも通常どおり読み取れます。テーブルプロパティ `write.delete.mode`、`write.update.mode`、`write.merge.mode` は無視されます。 |
+| `ALTER TABLE ... DELETE`、`DELETE FROM` |   —  |   —  |   ✅  | Parquet データファイルを使用するバージョン 2 のテーブルが対象です。[データの削除](/ja/reference/functions/table-functions/iceberg#iceberg-writes-delete)を参照してください。 |
+| `ALTER TABLE ... UPDATE`               |   —  |   —  |   ✅  | Parquet データファイルを使用するバージョン 2 のテーブルが対象です。                                                                                       |
+| `MERGE`、upsert                         |   —  |   —  |   ❌  |                                                                                                                               |
+| `INSERT OVERWRITE`、`TRUNCATE`          |   —  |   —  |   ❌  |                                                                                                                               |
+
+## 行のデータリネージ {#row-lineage}
+
+| 機能                              |  仕様 | 読み取り | 書き込み | 注記                                                                                                                                     |
+| ------------------------------- | :-: | :--: | :--: | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `_row_id`                       |  v3 |   ✅  |   ✅  | 仮想カラムとして公開されます。`INSERT` は新しいデータファイルに `first-row-id` を割り当て、テーブルの `next-row-id` を進めます。これは、テーブルがバージョン 3 にアップグレードされる前に書き込まれたファイルに対しても同様です。 |
+| `_last_updated_sequence_number` |  v3 |   ✅  |   ✅  | 仮想カラムとして公開されます。                                                                                                                        |
+
+## 書き込み {#writes}
+
+| 機能                                  |  閲覧 | 書き込み | 注記                                                                                                                                                                                              |
+| ----------------------------------- | :-: | :--: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 空のテーブルの作成                           |  —  |   ✅  | カラムリストと、任意の `PARTITION BY` および `ORDER BY` を指定した `CREATE TABLE`。[テーブルの作成](/ja/reference/functions/table-functions/iceberg#create-iceberg-table)を参照してください。                                           |
+| `INSERT` (追記)                       |  —  |   ✅  | 26.2 以降ベータ版。[データの挿入](/ja/reference/functions/table-functions/iceberg#writes-inserts)を参照してください。                                                                                                     |
+| データファイルフォーマット                       |  ✅  |  ⚠️  | Parquet、ORC、Avro のデータファイルは読み取りに対応しており、`INSERT` による書き込みも可能です。`DELETE` および `UPDATE` を使用するには、すべてのデータファイルが Parquet である必要があります。書き込みフォーマットはテーブルエンジンの引数で決まり、テーブルプロパティ `write.format.default` は反映されません。 |
+| 楽観的同時実行制御                           |  —  |   ✅  | コミットは、次のメタデータファイルの条件付き書き込み、またはカタログのコミットによって行われます。競合した `INSERT` は新しいスナップショット上にリベースされ、書き込み済みのファイルを再利用しつつ、指数バックオフで再試行されます。                                                                         |
+| 複数テーブルにまたがるトランザクション                 |  —  |   ❌  |                                                                                                                                                                                                 |
+| `DROP TABLE`                        |  —  |   ✅  | `iceberg_delete_data_on_drop = 1` が設定されていない限り、データファイルは保持されます。                                                                                                                                   |
+| Iceberg テーブルへ書き込む materialized view |  —  |   ✅  | インクリメンタルリフレッシュを行うリフレッシュ可能なマテリアライズドビューも含みます。                                                                                                                                                     |
+
+## スナップショットとタイムトラベル {#snapshots}
+
+| 機能                                              |  仕様 | 読み取り | 書き込み | 注記                                                                                                                               |
+| ----------------------------------------------- | :-: | :--: | :--: | -------------------------------------------------------------------------------------------------------------------------------- |
+| スナップショット ID によるタイムトラベル                          |  v1 |   ✅  |   —  | `iceberg_snapshot_id` 設定を使用します。詳しくは[タイムトラベル](/ja/reference/engines/table-engines/integrations/iceberg#time-travel)を参照してください。        |
+| タイムスタンプによるタイムトラベル                               |  v1 |   ✅  |   —  | `iceberg_timestamp_ms` 設定を使用します。                                                                                                 |
+| ブランチとタグ                                         |  v2 |  ⚠️  |   ❌  | ブランチやタグを名前で指定して読み取ることはできません。ただし、そのスナップショット ID を `iceberg_snapshot_id` に指定すれば読み取れます。ClickHouse がコミットするのは `main` ブランチのみです。         |
+| スナップショットのサマリー                                   |  v1 |   ✅  |   ✅  | ClickHouse は標準のサマリーフィールド (`added-records`、`total-records`、`added-data-files` など) を書き込みます。サマリーは `system.iceberg_history` で確認できます。 |
+| メタデータログと `write.metadata.previous-versions-max` |  v1 |   ✅  |   ✅  | メタデータログの長さは、テーブルプロパティまたは `iceberg_metadata_previous_versions_max` 設定 (26.12 以降) で制限されます。                                         |
+| 圧縮済みメタデータファイル                                   |  v1 |   ✅  |  ⚠️  | 圧縮済みの `metadata.json` ファイルの読み取りに対応しています。gzip 圧縮したメタデータの書き込みは実験的機能です (`iceberg_metadata_compression_method`) 。                    |
+
+## テーブルのメンテナンス {#maintenance}
+
+| 機能                      |  閲覧 | 書き込み | 注記                                                                                                                                                                                                                                                                                                                    |
+| ----------------------- | :-: | :--: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| スナップショットの期限切れ処理         |  —  |  ⚠️  | 実験的: `allow_expire_snapshots = 1` を設定したうえで `ALTER TABLE ... EXECUTE expire_snapshots(...)` を使用します。ブランチとタグの保持期間、および `history.expire.*` テーブルプロパティが考慮されます。[スナップショットの期限切れ処理](/ja/reference/functions/table-functions/iceberg#iceberg-expire-snapshots) を参照してください。                                                            |
+| 孤立ファイルの削除               |  —  |  ⚠️  | 実験的: `allow_iceberg_remove_orphan_files = 1` を設定したうえで `ALTER TABLE ... EXECUTE remove_orphan_files(...)` を使用します。[孤立ファイルの削除](/ja/reference/functions/table-functions/iceberg#iceberg-remove-orphan-files) を参照してください。                                                                                                      |
+| マニフェストの書き換え             |  —  |  ⚠️  | 実験的: `allow_experimental_iceberg_compaction = 1` を設定したうえで `OPTIMIZE TABLE ... MANIFEST` を使用します。バージョン 2 のテーブルが対象です。[マニフェストファイルのコンパクション](/ja/reference/engines/table-engines/integrations/iceberg#manifest-compaction) を参照してください。                                                                                          |
+| データファイルの書き換え (コンパクション)  |  —  |  ⚠️  | 実験的: `allow_experimental_iceberg_compaction = 1` を設定して `OPTIMIZE TABLE` を実行すると、position delete がデータファイルに適用されます。バージョン 2 のテーブルが対象で、カタログ内のテーブルでは利用できません。[コンパクション](/ja/reference/functions/table-functions/iceberg#iceberg-writes-compaction) を参照してください。                                                                     |
+| テーブルプロパティ               |  ⚠️ |   ❌  | ClickHouse は `history.expire.*`、`write.data.path`、`write.metadata.previous-versions-max`、`write.metadata.compression-codec` を考慮しますが、Icebergテーブルのプロパティを変更することはありません。`write.target-file-size-bytes`、`write.parquet.compression-codec`、`write.metadata.metrics.*`、`write.metadata.delete-after-commit.enabled` は考慮されません。 |
+
+## 統計情報とクエリ最適化 {#statistics}
+
+| 機能                                         |  仕様 | 読み取り | 書き込み | 備考                                                                                                                                                                                                                                      |
+| ------------------------------------------ | :-: | :--: | :--: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| カラムの上限と下限 (`lower_bounds`, `upper_bounds`) |  v1 |   ✅  |   ✅  | データファイルのスキップに使用されます。                                                                                                                                                                                                                    |
+| Null および NaN の出現回数                         |  v1 |   ✅  |   ✅  |                                                                                                                                                                                                                                         |
+| `value_counts`                             |  v1 |   ✅  |   ❌  |                                                                                                                                                                                                                                         |
+| `split_offsets`                            |  v1 |   ✅  |   ✅  | Parquet のフッターを読み取らずに、データファイルを複数のリーダーに分割して割り当てるために使用されます。                                                                                                                                                                                |
+| テーブル統計情報: Puffin の Thetaスケッチによる NDV        |  v2 |   ✅  |  ⚠️  | `use_iceberg_table_statistics_ndv = 1` と `use_datalake_metadata_statistics = 1` を併せて指定すると読み取られます。書き込みは実験的機能です (`iceberg_write_table_statistics_ndv`、26.12 以降)。                                                                          |
+| Puffin のブルームフィルタ                           |  v2 |   ❌  |   ❌  | Parquet データファイル内のブルームフィルタは読み取り・書き込みともにサポートされています。                                                                                                                                                                                       |
+| パーティション統計ファイル                              |  v2 |   ❌  |   ❌  |                                                                                                                                                                                                                                         |
+| クエリオプティマイザー向けの統計情報                         |  v1 |   ✅  |   —  | `use_datalake_metadata_statistics = 1` を指定すると、マニフェストから取得した行数、異なる値の数、上限と下限、NULL の割合が結合順序の変更に使用されます (26.11 以降)。                                                                                                                           |
+| メタデータからの `count()`                         |  v1 |   ✅  |   —  | 適用される削除ファイルがない場合、スナップショットのサマリーとマニフェストから結果が返されます。                                                                                                                                                                                        |
+| Parquet の行グループ、ページ、ブルームフィルタによる枝刈り          |  —  |   ✅  |   ✅  | ClickHouse は Parquet データファイルにページインデックスとブルームフィルタを書き込みます。                                                                                                                                                                                 |
+| JOINランタイムフィルタによる枝刈り                        |  —  |   ✅  |   —  | 結合条件に一致し得ないデータファイル、行グループ、ページをスキップします (26.11 以降)。                                                                                                                                                                                        |
+| `ORDER BY ... LIMIT` の最適化                  |  —  |   ✅  |   —  | Top-N の動的フィルタリング、遅延マテリアライゼーション、クエリ条件キャッシュ。                                                                                                                                                                                              |
+| 分散読み取り                                     |  —  |   ✅  |   —  | `icebergCluster` テーブル関数と並列レプリカで利用でき、ファイルを行グループ単位で分割することもできます。                                                                                                                                                                           |
+| キャッシュ                                      |  —  |   ✅  |   —  | メタデータキャッシュ、ファイルシステムキャッシュ、ユーザー空間のページキャッシュ、および実験的なカラムキャッシュ。[メタデータキャッシュ](/ja/reference/engines/table-engines/integrations/iceberg#metadata-cache) および [データキャッシュ](/ja/reference/engines/table-engines/integrations/iceberg#data-cache) を参照してください。 |
+
+## 暗号化とビュー {#encryption-and-views}
+
+| 機能                                          |    spec   | 読み取り | 書き込み | 注記 |
+| ------------------------------------------- | :-------: | :--: | :--: | -- |
+| テーブル暗号化 (`encryption-keys`, `key_metadata`) |     v3    |   ❌  |   ❌  |    |
+| Iceberg ビュー                                 | view spec |   ❌  |   ❌  |    |
+
+## メタデータのイントロスペクション {#introspection}
+
+| 機能                                                                                             | 注記                                                                                                                                                           |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`system.iceberg_history`](/ja/reference/system-tables/iceberg_history)                           | 操作内容とサマリーを含むスナップショット履歴。                                                                                                                                      |
+| [`system.iceberg_files`](/ja/reference/system-tables/iceberg_files)                               | 現在のスナップショットのデータファイルおよび削除ファイルとその統計情報。                                                                                                                         |
+| [`system.iceberg_metadata_log_entries`](/ja/reference/system-tables/iceberg_metadata_log_entries) | テーブルのメタデータファイルと、各ファイルに対応するスナップショット、スキーマ、シーケンス番号 (26.11 以降)。                                                                                                  |
+| [`system.iceberg_metadata_log`](/ja/reference/system-tables/iceberg_metadata_log)                 | クエリが読み取ったメタデータエントリおよびマニフェストエントリのログ。`iceberg_metadata_log_level` で有効化できます。                                                                                    |
+| 仮想カラム                                                                                          | `_path`、`_file`、`_size`、`_time`、`_etag`、`_row_number`、`_data_lake_snapshot_version`、`_iceberg_metadata_file_path`、`_row_id`、`_last_updated_sequence_number`。 |
+| メタデータテーブル (`snapshots`、`manifests`、`partitions`、`refs`)                                        | テーブルの接尾辞としてはサポートされていません。代わりに上記のシステムテーブルを使用してください。                                                                                                            |
+
+## カタログ {#catalogs}
+
+[`DataLakeCatalog`](/ja/reference/engines/database-engines/datalake) データベースエンジンは Iceberg カタログに接続します。カタログ経由で書き込むには、カタログ種別を有効にする設定に加えて `allow_insert_into_iceberg = 1` が必要です。
+
+| カタログ                                                                         | `catalog_type`  | 読み取り | 作成、挿入、変更、削除 | 注記                                                                                                                                                                                                                                                             |
+| ---------------------------------------------------------------------------- | --------------- | :--: | :---------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Iceberg REST](/ja/guides/use-cases/data-warehousing/rest-catalog)              | `rest`          |   ✅  |      ✅      | ベータ (`allow_database_iceberg`) 。[Polaris](/ja/guides/use-cases/data-warehousing/polaris-catalog)、[Lakekeeper](/ja/guides/use-cases/data-warehousing/lakekeeper-catalog)、[Nessie](/ja/guides/use-cases/data-warehousing/nessie-catalog) をはじめ、REST 仕様を実装したその他のカタログで動作します。 |
+| [AWS Glue](/ja/guides/use-cases/data-warehousing/glue-catalog)                  | `glue`          |   ✅  |      ✅      | ベータ (`allow_database_glue_catalog`) 。                                                                                                                                                                                                                          |
+| [Databricks Unity Catalog](/ja/guides/use-cases/data-warehousing/unity-catalog) | `unity`         |   ✅  |      ✅      | ベータ (`allow_database_unity_catalog`) 。Delta Lake テーブルと Iceberg テーブルを提供します。                                                                                                                                                                                     |
+| [Microsoft OneLake](/ja/guides/use-cases/data-warehousing/onelake-catalog)      | `onelake`       |   ✅  |      ✅      | ベータ (`allow_database_iceberg`) 。                                                                                                                                                                                                                               |
+| [BigLake Metastore](/ja/guides/use-cases/data-warehousing/biglake-catalog)      | `biglake`       |   ✅  |      ✅      | ベータ (`allow_database_iceberg`) 。                                                                                                                                                                                                                               |
+| [Snowflake Horizon](/ja/guides/use-cases/data-warehousing/horizon-catalog)      | `horizon`       |   ✅  |      ✅      | ベータ (`allow_database_iceberg`) 。Snowflake 管理の Iceberg テーブルが対象です。                                                                                                                                                                                               |
+| Amazon S3 Tables                                                             | `s3tables`      |   ✅  |      ✅      | ベータ (`allow_database_iceberg`) 。AWS SigV4 で認証します。                                                                                                                                                                                                              |
+| [SeaweedFS](/ja/guides/use-cases/data-warehousing/seaweedfs-catalog)            | `rest`          |   ✅  |      ✅      | SeaweedFS の組み込み REST カタログ経由で S3 Table Buckets にアクセスします。                                                                                                                                                                                                        |
+| Delta Sharing                                                                | `delta_sharing` |   ✅  |      ❌      | ベータ (`allow_database_iceberg`) 。フラットな名前空間内の Iceberg テーブルが対象です。                                                                                                                                                                                                 |
+| Hive Metastore                                                               | `hive`          |   ✅  |      ❌      | 実験的 (`enable_database_hms_catalog`) 。                                                                                                                                                                                                                          |
+
+| REST カタログの機能                    | サポート済み | 注記                                                                         |
+| ------------------------------- | :----: | -------------------------------------------------------------------------- |
+| OAuth2 クライアント認証情報               |    ✅   | 設定 `catalog_credential`、`auth_scope`、`oauth_server_uri` を使用します。            |
+| 静的 Bearer トークン                  |    ✅   | 設定 `auth_header` を使用します。                                                   |
+| 払い出された認証情報                      |    ✅   | S3、GCS、Azure 向けに `X-Iceberg-Access-Delegation: vended-credentials` を使用します。 |
+| マルチレベルの名前空間                     |    ✅   | 単一レベルのカタログには `flat_namespaces` を使用します。                                     |
+| ページネーション                        |    ✅   |                                                                            |
+| 参照されているスナップショットのみの読み込み          |    ✅   | データベース設定 `snapshot_loading_mode = 'refs'` (26.11 以降) 。                     |
+| リモート署名、テーブル登録、認証情報リフレッシュエンドポイント |    ❌   |                                                                            |
+| `rest` カタログ種別での AWS SigV4       |    ❌   | SigV4 は `s3tables` カタログ種別で使用されます。                                          |
+
+### 組み込みの Iceberg REST カタログサーバー {#rest-catalog-server}
+
+ClickHouse 自体を、Spark、Trino、PyIceberg などの他のエンジン向けの Iceberg REST カタログとして機能させることができます。これは実験的機能で、サーバー設定 `enable_iceberg_rest_catalog` と、設定キー `iceberg_rest_catalog.port` または `iceberg_rest_catalog.secure_port` によって有効化します (26.10 以降)。
+
+| 機能                                        | サポート済み | 注記                                                     |
+| ----------------------------------------- | :----: | ------------------------------------------------------ |
+| 設定、名前空間、名前空間プロパティ                         |    ✅   | 一覧表示、作成、読み込み、プロパティの更新。                                 |
+| テーブル                                      |    ✅   | 一覧表示、作成 (ステージングによる作成を含む)、読み込み、コミット、名前変更、削除 (26.11 以降)。 |
+| 複数テーブルのコミット                               |    ✅   | 26.11 以降。                                              |
+| ウェアハウス                                    |    ✅   | 26.11 以降。                                              |
+| コミット時のスキーマおよびパーティション spec の進化             |    ❌   |                                                        |
+| 名前空間の削除、テーブルの登録、認証情報の発行、リモート署名、スキャン計画、ビュー |    ❌   |                                                        |

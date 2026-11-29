@@ -224,7 +224,8 @@
                 "pt-BR/guides/use-cases/data-warehousing/biglake-catalog"
               ]
             },
-            "pt-BR/guides/use-cases/data-warehousing/support-matrix"
+            "pt-BR/guides/use-cases/data-warehousing/support-matrix",
+            "pt-BR/guides/use-cases/data-warehousing/iceberg-feature-support"
           ]
         },
         {

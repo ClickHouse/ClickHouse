@@ -1,0 +1,238 @@
+---
+title: 'Apache Iceberg 기능 지원'
+sidebarTitle: 'Iceberg 기능 지원'
+slug: /use-cases/data-lake/iceberg-feature-support
+description: 'ClickHouse가 읽기와 쓰기에서 지원하는 Apache Iceberg 명세 기능을 자세히 정리한 개요입니다. 형식 버전, 데이터 타입, 파티셔닝, 삭제, 행 데이터 계보(lineage), 스냅샷, 유지 관리, 통계, 카탈로그를 다룹니다.'
+keywords: ['iceberg', 'apache iceberg', 'iceberg v3', 'deletion vectors', 'row lineage', 'variant', 'data lake', 'lakehouse', 'feature support', 'catalog']
+doc_type: 'reference'
+---
+
+이 페이지에서는 [Apache Iceberg 테이블 명세](https://iceberg.apache.org/spec/)의 기능을 나열하고, ClickHouse가 Iceberg 테이블(Iceberg tables)을 읽고 쓸 때 각 기능을 지원하는지 여부를 보여 줍니다. 이 페이지는 오픈 테이블 포맷과 카탈로그(catalogs)를 상위 수준에서 비교하는 [지원 현황표](/ko/guides/use-cases/data-warehousing/support-matrix)를 보완합니다.
+
+이 정보는 최신 ClickHouse 버전을 기준으로 합니다. 최근에 추가된 기능은 해당 기능이 도입된 버전을 참고 항목에 표시합니다.
+
+**범례:** ✅ 지원됨 | ⚠️ 부분 지원 또는 실험적(참고 사항을 참조하세요) | ❌ 지원되지 않음 | — 해당 없음
+
+## ClickHouse가 Iceberg 테이블에 액세스하는 방법 {#access-methods}
+
+| 액세스 방법                                                                                  |  읽기 |  쓰기 | 참고                                                                                                            |
+| --------------------------------------------------------------------------------------- | :-: | :-: | ------------------------------------------------------------------------------------------------------------- |
+| [`iceberg` 테이블 함수](/ko/reference/functions/table-functions/iceberg)                        |  ✅  |  ✅  | `icebergS3`(별칭 `iceberg`, GCS 및 기타 S3 호환 스토리지에도 사용), `icebergAzure`, `icebergHDFS`, `icebergLocal`            |
+| [`icebergCluster` 테이블 함수](/ko/reference/functions/table-functions/icebergCluster)          |  ✅  |  —  | 클러스터의 여러 노드에 걸친 분산 읽기: `icebergS3Cluster`, `icebergAzureCluster`, `icebergHDFSCluster`, `icebergLocalCluster` |
+| [`Iceberg` 테이블 엔진(Table Engine)](/ko/reference/engines/table-engines/integrations/iceberg) |  ✅  |  ✅  | `IcebergS3`, `IcebergAzure`, `IcebergHDFS`, `IcebergLocal`; 병렬 레플리카를 통한 읽기 지원                                 |
+| [`DataLakeCatalog` 데이터베이스 엔진](/ko/reference/engines/database-engines/datalake)             |  ✅  |  ✅  | Iceberg 카탈로그의 테이블을 ClickHouse 데이터베이스로 노출합니다. [카탈로그](#catalogs)를 참고하십시오.                                       |
+| 이름이 지정된 컬렉션                                                                             |  ✅  |  ✅  | 연결 매개변수를 [이름이 지정된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections)에 저장할 수 있습니다.         |
+
+쓰기는 베타 기능입니다. Iceberg 테이블을 수정하는 모든 작업(`INSERT`, `ALTER TABLE`, `DELETE`, `UPDATE`, `DROP PARTITION`, 유지 관리 명령어)을 수행하려면 `allow_insert_into_iceberg = 1` 설정이 필요합니다. 아래 표에서 **쓰기** 열의 &quot;✅&quot;는 이 설정을 활성화했을 때 해당 작업을 사용할 수 있음을 의미합니다. 추가로 실험적 설정이 필요한 작업은 &quot;⚠️&quot;로 표시하고, 해당 설정 이름을 참고 열에 명시합니다.
+
+## 형식 버전 {#format-versions}
+
+| 기능      |  읽기 |  쓰기 | 참고                                                                                                                                                                                                                                                            |
+| ------- | :-: | :-: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 형식 버전 1 |  ✅  |  ⚠️ | 테이블 설정(table setting) `iceberg_format_version = 1`을 사용해 테이블을 생성하고 데이터를 추가할 수 있습니다. `DELETE`, `UPDATE`, `DROP PARTITION`, 컴팩션 및 유지 관리 명령어는 버전 2 이상에서만 사용할 수 있습니다.                                                                                              |
+| 형식 버전 2 |  ✅  |  ✅  | ClickHouse에서 생성하는 테이블의 기본 버전입니다. 모든 쓰기 작업을 지원합니다.                                                                                                                                                                                                             |
+| 형식 버전 3 |  ✅  |  ⚠️ | 읽기 시 삭제 벡터(deletion vectors), 행 데이터 계보(lineage), 기본값 및 새로운 데이터 타입을 지원합니다. `iceberg_format_version = 3`으로 테이블을 생성할 수 있으며, `INSERT` 시 행 ID가 할당됩니다. 버전 3에서는 `ALTER TABLE ... DELETE`, `ALTER TABLE ... UPDATE`, `DROP PARTITION`, 컴팩션 및 매니페스트 컴팩션을 아직 지원하지 않습니다. |
+| 형식 버전 4 |  ❌  |  ❌  | 지원되지 않음: 명세가 아직 확정되지 않았습니다.                                                                                                                                                                                                                                   |
+
+## 데이터 타입 {#data-types}
+
+이 표의 **쓰기** 열은 ClickHouse가 `CREATE TABLE` 또는 `ALTER TABLE`로 해당 타입의 컬럼을 생성하고 그 값을 쓸 수 있는지 여부를 나타냅니다.
+
+| Iceberg 타입                       |  명세 | 읽기 시 ClickHouse 타입                   |  읽기 |  쓰기 | 비고                                                                                                                                                                  |
+| -------------------------------- | :-: | ------------------------------------ | :-: | :-: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `boolean`                        |  v1 | `Bool`                               |  ✅  |  ✅  |                                                                                                                                                                     |
+| `int`                            |  v1 | `Int32`                              |  ✅  |  ✅  | 쓰기 시 `Int8`, `Int16`, `UInt8`, `UInt16` 컬럼은 `int`로 확장됩니다.                                                                                                           |
+| `long`                           |  v1 | `Int64`                              |  ✅  |  ✅  | 쓰기 시 `UInt32` 컬럼은 `long`으로 확장됩니다. `UInt64`는 쓸 수 없습니다.                                                                                                               |
+| `float`, `double`                |  v1 | `Float32`, `Float64`                 |  ✅  |  ✅  |                                                                                                                                                                     |
+| `decimal(P, S)`                  |  v1 | `Decimal(P, S)`                      |  ✅  |  ✅  |                                                                                                                                                                     |
+| `date`                           |  v1 | `Date32`                             |  ✅  |  ✅  | `Date` 및 `Date32` 컬럼에서 기록됩니다.                                                                                                                                       |
+| `time`                           |  v1 | `Int64` (자정부터 경과한 마이크로초)             |  ✅  |  ❌  | Iceberg 테이블에서는 `Time` 및 `Time64` 타입의 컬럼을 생성할 수 없습니다.                                                                                                                |
+| `timestamp`                      |  v1 | `DateTime64(6)`                      |  ✅  |  ✅  | `DateTime` 및 `DateTime64` 컬럼에서 마이크로초 정밀도로 기록됩니다.                                                                                                                    |
+| `timestamptz`                    |  v1 | `DateTime64(6, tz)`                  |  ✅  |  ❌  | 시간대는 테이블 설정(table setting) `iceberg_timezone_for_timestamptz`(기본값 `UTC`)로 지정됩니다. 시간대가 지정된 `DateTime64` 컬럼은 `timestamp`로 생성됩니다.                                      |
+| `timestamp_ns`, `timestamptz_ns` |  v3 | `DateTime64(9)`, `DateTime64(9, tz)` |  ✅  |  ❌  | `DateTime64(9)` 컬럼은 마이크로초 정밀도의 `timestamp`로 생성됩니다.                                                                                                                  |
+| `string`                         |  v1 | `String`                             |  ✅  |  ✅  |                                                                                                                                                                     |
+| `uuid`                           |  v1 | `UUID`                               |  ✅  |  ✅  |                                                                                                                                                                     |
+| `fixed(L)`                       |  v1 | `FixedString(L)`                     |  ✅  |  ❌  | Iceberg 테이블에서는 `FixedString` 컬럼을 생성할 수 없습니다.                                                                                                                        |
+| `binary`                         |  v1 | `String`                             |  ✅  |  ❌  | `String` 컬럼은 항상 `string`으로 생성됩니다.                                                                                                                                   |
+| `variant`                        |  v3 | `Dynamic`                            |  ✅  |  ✅  | Parquet 및 Avro 데이터 파일의 비분할(unshredded) variant는 읽을 수 있지만, 분할된(shredded) variant(`typed_value`)는 지원되지 않습니다. `Dynamic` 및 `Variant` 컬럼을 버전 3 테이블에 기록할 수 있습니다(26.11부터). |
+| `geometry`, `geography`          |  v3 | `Geometry`                           |  ✅  |  ⚠️ | `allow_geo_types_in_iceberg = 1` 설정이 필요합니다. `Geometry` 컬럼은 `geometry`로 기록되며, `geography`는 쓸 수 없습니다.                                                                 |
+| `unknown`                        |  v3 | `Nullable(Nothing)`                  |  ✅  |  ❌  | 항상 `NULL`입니다. 모든 기본형 타입으로 형 승격될 수 있습니다(26.11부터).                                                                                                                    |
+| `struct`                         |  v1 | `Tuple`                              |  ✅  |  ✅  | named tuple입니다.                                                                                                                                                     |
+| `list`                           |  v1 | `Array`                              |  ✅  |  ✅  |                                                                                                                                                                     |
+| `map`                            |  v1 | `Map`                                |  ✅  |  ✅  |                                                                                                                                                                     |
+| 필수 및 선택 필드                       |  v1 | 선택 기본 타입은 `Nullable`                 |  ✅  |  ✅  | `Nullable` 컬럼은 선택 필드로, 그 외 컬럼은 필수 필드로 기록됩니다.                                                                                                                        |
+
+## 스키마(schema) {#schema}
+
+| 기능                                                          |  명세 |  읽기 |  쓰기 | 참고                                                                                                                                                                                                                                  |
+| ----------------------------------------------------------- | :-: | :-: | :-: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 필드 ID 기반 컬럼 프로젝션(projection)                                |  v1 |  ✅  |  ✅  | Parquet, ORC 및 Avro 데이터 파일은 필드 ID를 기준으로 스키마와 매칭됩니다. ClickHouse가 기록한 데이터 파일에는 필드 ID가 포함됩니다. 필드 ID가 없는 파일은 컬럼명으로 매칭됩니다.                                                                                                               |
+| 이름 매핑(`schema.name-mapping.default`)                        |  v1 |  ❌  |  ❌  |                                                                                                                                                                                                                                     |
+| 컬럼 추가, 삭제, 이름 변경 및 순서 변경                                    |  v1 |  ✅  |  ⚠️ | 읽기: struct, 리스트, 맵(Map)의 중첩된 필드를 포함한 모든 변경을 지원합니다. 쓰기: 최상위 컬럼에 대한 `ALTER TABLE ... ADD COLUMN`(새 컬럼은 `Nullable`, `Nullable(Tuple)`, `Variant` 또는 `Dynamic`이어야 함), `DROP COLUMN`, `RENAME COLUMN`을 지원합니다. 중첩된 필드 변경은 쓰기에서 지원되지 않습니다. |
+| 타입 승격: `int` → `long`, `float` → `double`, `decimal` 정밀도 확장 |  v1 |  ✅  |  ✅  | 최상위 컬럼에 대해 `ALTER TABLE ... MODIFY COLUMN`으로 기록됩니다.                                                                                                                                                                                 |
+| 타입 승격: required → optional                                  |  v1 |  ✅  |  ✅  | 명세에 따라 optional → required 변경은 거부됩니다.                                                                                                                                                                                               |
+| 타입 승격: `unknown` → 모든 기본형 타입                                |  v3 |  ✅  |  —  | 26.11부터 지원됩니다.                                                                                                                                                                                                                      |
+| 타입 승격: `date` → `timestamp`, `timestamp_ns`                 |  v3 |  ❌  |  ❌  |                                                                                                                                                                                                                                     |
+| 기본값: `initial-default`                                      |  v3 |  ✅  |  ❌  | 이전 데이터 파일의 누락된 컬럼(missing columns)은 해당 필드의 `initial-default` 값으로 채워지며, 필터에서도 마찬가지입니다.                                                                                                                                               |
+| 기본값: `write-default`                                        |  v3 |  —  |  ❌  |                                                                                                                                                                                                                                     |
+| 식별자 필드(`identifier-field-ids`)                              |  v2 |  ✅  |  ⚠️ | 읽기 시 유효성 검사를 수행합니다. ClickHouse는 식별자 컬럼을 삭제하거나 `Nullable`로 변경하는 작업을 거부하지만, 식별자 필드를 정의하지는 않습니다.                                                                                                                                       |
+| 컬럼 주석(Comment)(`doc`)                                       |  v1 |  ❌  |  ❌  |                                                                                                                                                                                                                                     |
+| 명세 기준 메타데이터 유효성 검사                                          |  v1 |  ✅  |  —  | 명세를 위반하는 메타데이터는 `ICEBERG_SPECIFICATION_VIOLATION` 오류와 함께 거부됩니다.                                                                                                                                                                     |
+
+## 파티셔닝 {#partitioning}
+
+| 기능                                |  명세 |  읽기 |  쓰기 | 참고                                                                                                                               |
+| --------------------------------- | :-: | :-: | :-: | -------------------------------------------------------------------------------------------------------------------------------- |
+| `identity` 변환                     |  v1 |  ✅  |  ✅  |                                                                                                                                  |
+| `year`, `month`, `day`, `hour` 변환 |  v1 |  ✅  |  ✅  | `icebergYear`, `icebergMonth`, `icebergDay`, `icebergHour` 함수로 구현됩니다.                                                            |
+| `bucket[N]` 변환                    |  v1 |  ✅  |  ✅  | `icebergBucket` 및 `icebergHash` 함수로 구현됩니다.                                                                                       |
+| `truncate[W]` 변환                  |  v1 |  ✅  |  ✅  | `icebergTruncate` 함수로 구현됩니다.                                                                                                     |
+| `void` 변환                         |  v1 |  ✅  |  ⚠️ | `void` 파티션 필드가 있는 테이블에 쓸 수는 있지만, `CREATE TABLE ... PARTITION BY`로 이를 선언할 수는 없습니다.                                                |
+| 다중 인수 변환(`source-ids`)            |  v3 |  ❌  |  ❌  |                                                                                                                                  |
+| 숨겨진 파티셔닝(Hidden Partitioning)     |  v1 |  ✅  |  ✅  | 원본 컬럼에 필터를 적용하면 파티션이 프루닝됩니다.                                                                                                     |
+| 파티션으로 구분된 테이블 생성                  |  v1 |  —  |  ✅  | 변환을 사용한 `CREATE TABLE ... PARTITION BY`를 지원하며, 필드당 원본 컬럼은 1개만 사용할 수 있습니다.                                                        |
+| 파티션으로 구분된 데이터 쓰기                  |  v1 |  —  |  ✅  | 파티션 값은 ClickHouse가 계산합니다. `INSERT` 1회당 최대 `iceberg_insert_max_partitions`개의 파티션(기본값 100)에 쓸 수 있습니다.                              |
+| 파티션 진화(Partition evolution)       |  v1 |  ✅  |  ⚠️ | 읽기: 파티션 명세가 여러 개인 테이블을 지원합니다. 쓰기: 삽입 시 현재 기본 명세를 사용합니다. ClickHouse에서 파티션 명세를 변경하는 기능은 지원되지 않습니다.                                 |
+| 파티션 프루닝                           |  v1 |  ✅  |  —  | 기본적으로 활성화되어 있습니다(`use_iceberg_partition_pruning`).                                                                               |
+| 파티션 요약을 사용한 manifest 목록 프루닝       |  v1 |  ✅  |  ✅  | 기본적으로 활성화되어 있으며(`use_iceberg_manifest_list_partition_pruning`), ClickHouse가 파티션 요약을 기록합니다.                                       |
+| `ALTER TABLE ... DROP PARTITION`  |  —  |  —  |  ✅  | 파티션 명세가 하나뿐인 버전 2 테이블에서 지원됩니다. [`DROP PARTITION`](/ko/reference/engines/table-engines/integrations/iceberg#drop-partition)을 참고하십시오. |
+
+## 정렬 순서 {#sort-orders}
+
+| 기능            |  명세 |  읽기 |  쓰기 | 참고                                                                                                                                     |
+| ------------- | :-: | :-: | :-: | -------------------------------------------------------------------------------------------------------------------------------------- |
+| 정렬 순서 메타데이터   |  v1 |  ✅  |  ✅  | 테이블의 정렬 순서(sort order)가 ClickHouse 테이블의 정렬 키가 됩니다. `CREATE TABLE ... ORDER BY`는 변환을 포함한 정렬 순서를 정의합니다.                                  |
+| 순서대로 읽기       |  v1 |  ✅  |  —  | `optimize_read_in_order`는 현재 `sort_order_id`가 지정된 Parquet 데이터 파일의 정렬 순서를 활용합니다.                                                        |
+| 정렬된 데이터 파일 쓰기 |  v1 |  —  |  ✅  | `INSERT`는 메모리 제한 `iceberg_insert_max_sort_buffer_bytes` 범위 내에서 테이블의 정렬 순서에 따라 데이터 파일을 정렬하고, 해당 `sort_order_id`로 태그를 지정합니다(26.12부터 지원). |
+
+## 행 수준(row-level) 삭제(deletes) 및 갱신(updates) {#deletes}
+
+| 기능                                                    |  명세 |  읽기 |  쓰기 | 참고                                                                                                                                 |
+| ----------------------------------------------------- | :-: | :-: | :-: | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 포지션 삭제 파일                                             |  v2 |  ✅  |  ✅  | `ALTER TABLE ... DELETE`, `ALTER TABLE ... UPDATE`, `DELETE FROM`은 포지션 삭제 파일을 기록합니다.                                               |
+| 동등성 기반 삭제 파일(equality-delete files)                   |  v2 |  ✅  |  ❌  |                                                                                                                                    |
+| 삭제 벡터(deletion vectors) (Puffin `deletion-vector-v1`) |  v3 |  ✅  |  ❌  | ClickHouse는 `DELETE` 또는 `UPDATE`로 버전 3 테이블을 수정하지 않습니다.                                                                             |
+| Merge-on-read                                         |  v2 |  ✅  |  ✅  | ClickHouse가 사용하는 유일한 쓰기 모드입니다.                                                                                                     |
+| Copy-on-write                                         |  v2 |  ✅  |  ❌  | 다른 엔진이 copy-on-write 모드로 기록한 테이블도 정상적으로 읽을 수 있습니다. 테이블 속성 `write.delete.mode`, `write.update.mode`, `write.merge.mode`는 반영되지 않습니다. |
+| `ALTER TABLE ... DELETE`, `DELETE FROM`               |  —  |  —  |  ✅  | Parquet 데이터 파일을 사용하는 버전 2 테이블에서 지원됩니다. [데이터 삭제](/ko/reference/functions/table-functions/iceberg#iceberg-writes-delete)를 참고하십시오.       |
+| `ALTER TABLE ... UPDATE`                              |  —  |  —  |  ✅  | Parquet 데이터 파일을 사용하는 버전 2 테이블에서 지원됩니다.                                                                                             |
+| `MERGE`, 업서트                                          |  —  |  —  |  ❌  |                                                                                                                                    |
+| `INSERT OVERWRITE`, `TRUNCATE`                        |  —  |  —  |  ❌  |                                                                                                                                    |
+
+## 행 데이터 계보(lineage) {#row-lineage}
+
+| 기능                              |  명세 |  읽기 |  쓰기 | 참고                                                                                                                              |
+| ------------------------------- | :-: | :-: | :-: | ------------------------------------------------------------------------------------------------------------------------------- |
+| `_row_id`                       |  v3 |  ✅  |  ✅  | 가상 컬럼으로 제공됩니다. `INSERT`는 새 데이터 파일에 `first-row-id`를 할당하고 테이블의 `next-row-id`를 증가시킵니다. 테이블이 버전 3으로 업그레이드되기 전에 기록된 파일에도 동일하게 적용됩니다. |
+| `_last_updated_sequence_number` |  v3 |  ✅  |  ✅  | 가상 컬럼으로 제공됩니다.                                                                                                                  |
+
+## 쓰기 작업 {#writes}
+
+| 기능                                |  읽기 |  쓰기 | 참고                                                                                                                                                                               |
+| --------------------------------- | :-: | :-: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 빈 테이블 생성                          |  —  |  ✅  | 열 목록(column list)과 선택적으로 `PARTITION BY` 및 `ORDER BY`를 지정한 `CREATE TABLE`을 사용합니다. [테이블 생성](/ko/reference/functions/table-functions/iceberg#create-iceberg-table)을 참조하십시오.            |
+| `INSERT` (추가)                     |  —  |  ✅  | 26.2부터 베타로 제공됩니다. [데이터 삽입](/ko/reference/functions/table-functions/iceberg#writes-inserts)을 참조하십시오.                                                                                 |
+| 데이터 파일 형식                         |  ✅  |  ⚠️ | Parquet, ORC, Avro 데이터 파일을 읽을 수 있으며 `INSERT`로 쓸 수도 있습니다. `DELETE` 및 `UPDATE`를 사용하려면 모든 데이터 파일이 Parquet이어야 합니다. 쓰기 포맷은 테이블 엔진 인수로 결정되며, 테이블 속성 `write.format.default`는 적용되지 않습니다. |
+| 낙관적 동시성                           |  —  |  ✅  | 커밋은 다음 메타데이터 파일에 대한 조건부 쓰기 또는 카탈로그(Catalog) 커밋 방식으로 수행됩니다. 충돌이 발생한 `INSERT`는 새 스냅샷을 기준으로 리베이스된 뒤, 이미 기록한 파일을 재사용하여 지수 백오프 방식으로 재시도됩니다.                                           |
+| 다중 테이블 트랜잭션                       |  —  |  ❌  |                                                                                                                                                                                  |
+| `DROP TABLE`                      |  —  |  ✅  | `iceberg_delete_data_on_drop = 1`로 설정하지 않으면 데이터 파일은 유지됩니다.                                                                                                                       |
+| Iceberg 테이블에 쓰는 materialized view |  —  |  ✅  | 증분 갱신을 사용하는 갱신 가능 구체화 뷰도 지원합니다.                                                                                                                                                  |
+
+## 스냅샷과 시점 조회 {#snapshots}
+
+| 기능                                                |  명세 |  읽기 |  쓰기 | 참고                                                                                                                              |
+| ------------------------------------------------- | :-: | :-: | :-: | ------------------------------------------------------------------------------------------------------------------------------- |
+| 스냅샷 ID 기반 시점 조회                                   |  v1 |  ✅  |  —  | `iceberg_snapshot_id` 설정을 사용합니다. [시점 조회](/ko/reference/engines/table-engines/integrations/iceberg#time-travel)를 참고하십시오.            |
+| 타임스탬프 기반 시점 조회                                    |  v1 |  ✅  |  —  | `iceberg_timestamp_ms` 설정을 사용합니다.                                                                                               |
+| 브랜치와 태그                                           |  v2 |  ⚠️ |  ❌  | 브랜치나 태그를 이름으로 읽는 기능은 지원되지 않습니다. 대신 `iceberg_snapshot_id`로 해당 참조의 스냅샷 ID를 지정하여 읽을 수 있습니다. ClickHouse는 `main` 브랜치에만 커밋합니다.        |
+| 스냅샷 요약                                            |  v1 |  ✅  |  ✅  | ClickHouse는 표준 요약 필드(`added-records`, `total-records`, `added-data-files` 등)를 기록합니다. 요약은 `system.iceberg_history`에서 확인할 수 있습니다. |
+| 메타데이터 로그 및 `write.metadata.previous-versions-max` |  v1 |  ✅  |  ✅  | 메타데이터 로그의 길이는 테이블 속성 또는 `iceberg_metadata_previous_versions_max` 설정(26.12부터)으로 제한됩니다.                                           |
+| 압축된 메타데이터 파일                                      |  v1 |  ✅  |  ⚠️ | 압축된 `metadata.json` 파일을 읽을 수 있습니다. gzip으로 압축된 메타데이터 쓰기는 실험적 기능입니다(`iceberg_metadata_compression_method`).                       |
+
+## 테이블 유지 관리 {#maintenance}
+
+| 기능              |  읽기 |  쓰기 | 참고                                                                                                                                                                                                                                                                                                                       |
+| --------------- | :-: | :-: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 스냅샷 만료          |  —  |  ⚠️ | 실험적 기능: `allow_expire_snapshots = 1` 설정과 함께 `ALTER TABLE ... EXECUTE expire_snapshots(...)`를 사용합니다. 브랜치 및 태그의 보존 기간과 `history.expire.*` 테이블 속성을 따릅니다. [스냅샷 만료](/ko/reference/functions/table-functions/iceberg#iceberg-expire-snapshots)를 참조하십시오.                                                                           |
+| 고아 파일 제거        |  —  |  ⚠️ | 실험적 기능: `allow_iceberg_remove_orphan_files = 1` 설정과 함께 `ALTER TABLE ... EXECUTE remove_orphan_files(...)`를 사용합니다. [고아 파일 제거](/ko/reference/functions/table-functions/iceberg#iceberg-remove-orphan-files)를 참조하십시오.                                                                                                          |
+| 매니페스트 재작성       |  —  |  ⚠️ | 실험적 기능: `allow_experimental_iceberg_compaction = 1` 설정과 함께 `OPTIMIZE TABLE ... MANIFEST`를 사용합니다. 버전 2 테이블에서 지원됩니다. [manifest 파일 컴팩션](/ko/reference/engines/table-engines/integrations/iceberg#manifest-compaction)을 참조하십시오.                                                                                                 |
+| 데이터 파일 재작성(컴팩션) |  —  |  ⚠️ | 실험적 기능: `allow_experimental_iceberg_compaction = 1` 설정과 함께 `OPTIMIZE TABLE`을 실행하면 위치 삭제(position deletes)가 데이터 파일에 반영됩니다. 버전 2 테이블에서 지원되며, 카탈로그(Catalog)에 속한 테이블에는 사용할 수 없습니다. [컴팩션](/ko/reference/functions/table-functions/iceberg#iceberg-writes-compaction)을 참조하십시오.                                                    |
+| 테이블 속성          |  ⚠️ |  ❌  | ClickHouse는 `history.expire.*`, `write.data.path`, `write.metadata.previous-versions-max`, `write.metadata.compression-codec`를 따르지만, Iceberg 테이블 속성을 변경하지는 않습니다. `write.target-file-size-bytes`, `write.parquet.compression-codec`, `write.metadata.metrics.*`, `write.metadata.delete-after-commit.enabled`는 반영되지 않습니다. |
+
+## 통계 및 쿼리 최적화(query optimization) {#statistics}
+
+| 기능                                          |  명세 |  읽기 |  쓰기 | 참고 사항                                                                                                                                                                                                                                                           |
+| ------------------------------------------- | :-: | :-: | :-: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 컬럼 최솟값과 최댓값(`lower_bounds`, `upper_bounds`) |  v1 |  ✅  |  ✅  | 데이터 파일을 건너뛰는 데 사용됩니다.                                                                                                                                                                                                                                           |
+| Null 및 NaN 발생 횟수                            |  v1 |  ✅  |  ✅  |                                                                                                                                                                                                                                                                 |
+| `value_counts`                              |  v1 |  ✅  |  ❌  |                                                                                                                                                                                                                                                                 |
+| `split_offsets`                             |  v1 |  ✅  |  ✅  | Parquet 푸터를 읽지 않고도 여러 리더에 데이터 파일을 분할하는 데 사용됩니다.                                                                                                                                                                                                                 |
+| 테이블 통계: Puffin 세타 스케치 기반 NDV                |  v2 |  ✅  |  ⚠️ | `use_iceberg_table_statistics_ndv = 1`과 `use_datalake_metadata_statistics = 1`을 함께 설정하면 읽을 수 있습니다. 쓰기는 실험적 기능입니다(`iceberg_write_table_statistics_ndv`, 26.12부터).                                                                                                |
+| Puffin 블룸 필터(Bloom filter)                  |  v2 |  ❌  |  ❌  | Parquet 데이터 파일 내부의 블룸 필터는 읽기와 쓰기 모두 지원됩니다.                                                                                                                                                                                                                      |
+| 파티션 통계 파일                                   |  v2 |  ❌  |  ❌  |                                                                                                                                                                                                                                                                 |
+| 쿼리 최적화 도구(Query Optimizer)용 통계              |  v1 |  ✅  |  —  | `use_datalake_metadata_statistics = 1`(26.11부터)을 설정하면 매니페스트의 행 수, 고유 값(distinct values), 최솟값과 최댓값, NULL 비율이 JOIN 재정렬에 사용됩니다.                                                                                                                                    |
+| 메타데이터 기반 `count()`                          |  v1 |  ✅  |  —  | 적용되는 삭제 파일(delete file)이 없으면 스냅샷 요약과 매니페스트에서 결과를 반환합니다.                                                                                                                                                                                                         |
+| Parquet 행 그룹, 페이지 및 블룸 필터 프루닝               |  —  |  ✅  |  ✅  | ClickHouse는 Parquet 데이터 파일에 페이지 인덱스와 블룸 필터를 기록합니다.                                                                                                                                                                                                              |
+| JOIN 런타임 필터를 사용한 프루닝                        |  —  |  ✅  |  —  | 조인 조건과 일치할 수 없는 데이터 파일, 행 그룹(row groups) 및 페이지를 건너뜁니다(26.11부터).                                                                                                                                                                                                 |
+| `ORDER BY ... LIMIT` 최적화                    |  —  |  ✅  |  —  | Top-N 동적 필터링(dynamic filtering), 지연 구체화(lazy materialization) 및 쿼리 조건 캐시를 지원합니다.                                                                                                                                                                                |
+| 분산 읽기                                       |  —  |  ✅  |  —  | `icebergCluster` 테이블 함수(table functions)와 병렬 레플리카를 사용하며, 행 그룹 단위로 파일을 분할하기도 합니다.                                                                                                                                                                                |
+| 캐싱                                          |  —  |  ✅  |  —  | 메타데이터 캐시(metadata cache), 파일 시스템 캐시, 사용자 공간 페이지 캐시 및 실험적 기능인 열 캐시(columns cache)를 지원합니다. [메타데이터 캐시](/ko/reference/engines/table-engines/integrations/iceberg#metadata-cache) 및 [데이터 캐시](/ko/reference/engines/table-engines/integrations/iceberg#data-cache)를 참조하십시오. |
+
+## 암호화 및 뷰 {#encryption-and-views}
+
+| 기능                                         |  명세  |  읽기 |  쓰기 | 참고 |
+| ------------------------------------------ | :--: | :-: | :-: | -- |
+| 테이블 암호화(`encryption-keys`, `key_metadata`) |  v3  |  ❌  |  ❌  |    |
+| Iceberg 뷰(view)                            | 뷰 명세 |  ❌  |  ❌  |    |
+
+## 메타데이터 내부 검사 {#introspection}
+
+| 기능                                                                                             | 참고                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`system.iceberg_history`](/ko/reference/system-tables/iceberg_history)                           | 연산(Operations) 및 요약 정보를 포함한 스냅샷 이력입니다.                                                                                                                                |
+| [`system.iceberg_files`](/ko/reference/system-tables/iceberg_files)                               | 현재 스냅샷의 데이터 파일 및 삭제 파일(delete file)과 각 파일의 통계입니다.                                                                                                                     |
+| [`system.iceberg_metadata_log_entries`](/ko/reference/system-tables/iceberg_metadata_log_entries) | 테이블의 메타데이터 파일과 각 파일의 스냅샷, 스키마(schema), 시퀀스 번호입니다(26.11부터 제공).                                                                                                         |
+| [`system.iceberg_metadata_log`](/ko/reference/system-tables/iceberg_metadata_log)                 | 쿼리가 읽은 메타데이터 및 매니페스트 엔트리의 로그로, `iceberg_metadata_log_level`로 활성화합니다.                                                                                                  |
+| 가상 컬럼(virtual columns)                                                                         | `_path`, `_file`, `_size`, `_time`, `_etag`, `_row_number`, `_data_lake_snapshot_version`, `_iceberg_metadata_file_path`, `_row_id`, `_last_updated_sequence_number`. |
+| 메타데이터 테이블(`snapshots`, `manifests`, `partitions`, `refs`)                                      | 테이블 접미사 방식은 지원되지 않습니다. 대신 위의 시스템 테이블을 사용하십시오.                                                                                                                         |
+
+## 카탈로그(catalogs) {#catalogs}
+
+[`DataLakeCatalog`](/ko/reference/engines/database-engines/datalake) 데이터베이스 엔진은 Iceberg 카탈로그에 연결됩니다. 카탈로그를 통해 쓰기를 수행하려면 해당 카탈로그 유형을 활성화하는 설정과 함께 `allow_insert_into_iceberg = 1`도 지정해야 합니다.
+
+| 카탈로그                                                                         | `catalog_type`  |  읽기 | 생성, 삽입, 변경, 삭제 | 참고                                                                                                                                                                                                                                                                   |
+| ---------------------------------------------------------------------------- | --------------- | :-: | :------------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Iceberg REST](/ko/guides/use-cases/data-warehousing/rest-catalog)              | `rest`          |  ✅  |        ✅       | 베타(`allow_database_iceberg`). [Polaris](/ko/guides/use-cases/data-warehousing/polaris-catalog), [Lakekeeper](/ko/guides/use-cases/data-warehousing/lakekeeper-catalog), [Nessie](/ko/guides/use-cases/data-warehousing/nessie-catalog) 등 REST 명세를 구현한 다른 구현체와도 함께 사용할 수 있습니다. |
+| [AWS Glue](/ko/guides/use-cases/data-warehousing/glue-catalog)                  | `glue`          |  ✅  |        ✅       | 베타(`allow_database_glue_catalog`).                                                                                                                                                                                                                                   |
+| [Databricks Unity Catalog](/ko/guides/use-cases/data-warehousing/unity-catalog) | `unity`         |  ✅  |        ✅       | 베타(`allow_database_unity_catalog`). Delta Lake 및 Iceberg 테이블을 제공합니다.                                                                                                                                                                                                 |
+| [Microsoft OneLake](/ko/guides/use-cases/data-warehousing/onelake-catalog)      | `onelake`       |  ✅  |        ✅       | 베타(`allow_database_iceberg`).                                                                                                                                                                                                                                        |
+| [BigLake 메타스토어](/ko/guides/use-cases/data-warehousing/biglake-catalog)          | `biglake`       |  ✅  |        ✅       | 베타(`allow_database_iceberg`).                                                                                                                                                                                                                                        |
+| [Snowflake Horizon](/ko/guides/use-cases/data-warehousing/horizon-catalog)      | `horizon`       |  ✅  |        ✅       | 베타(`allow_database_iceberg`). Snowflake 관리형 Iceberg 테이블을 지원합니다.                                                                                                                                                                                                      |
+| Amazon S3 Tables                                                             | `s3tables`      |  ✅  |        ✅       | 베타(`allow_database_iceberg`). AWS SigV4로 인증합니다.                                                                                                                                                                                                                      |
+| [SeaweedFS](/ko/guides/use-cases/data-warehousing/seaweedfs-catalog)            | `rest`          |  ✅  |        ✅       | SeaweedFS의 내장 REST 카탈로그를 통해 S3 Table Buckets를 사용합니다.                                                                                                                                                                                                                 |
+| Delta Sharing                                                                | `delta_sharing` |  ✅  |        ❌       | 베타(`allow_database_iceberg`). 1차원 네임스페이스의 Iceberg 테이블을 지원합니다.                                                                                                                                                                                                        |
+| Hive Metastore                                                               | `hive`          |  ✅  |        ❌       | 실험적(`enable_database_hms_catalog`).                                                                                                                                                                                                                                  |
+
+| REST 카탈로그 기능                  | 지원됨 | 참고                                                                         |
+| ----------------------------- | :-: | -------------------------------------------------------------------------- |
+| OAuth2 클라이언트 자격 증명            |  ✅  | `catalog_credential`, `auth_scope`, `oauth_server_uri` 설정을 사용합니다.          |
+| 정적 Bearer 토큰                  |  ✅  | `auth_header` 설정을 사용합니다.                                                   |
+| 제공된 자격 증명(Vended credentials) |  ✅  | S3, GCS, Azure에서 `X-Iceberg-Access-Delegation: vended-credentials`를 사용합니다. |
+| 다중 수준 네임스페이스                  |  ✅  | 단일 수준 카탈로그에는 `flat_namespaces`를 사용하세요.                                     |
+| 페이지 나누기                       |  ✅  |                                                                            |
+| 참조된 스냅샷만 로딩                   |  ✅  | 데이터베이스 설정 `snapshot_loading_mode = 'refs'`(26.11부터 지원).                    |
+| 원격 서명, 테이블 등록, 자격 증명 갱신 엔드포인트 |  ❌  |                                                                            |
+| `rest` 카탈로그 유형의 AWS SigV4     |  ❌  | SigV4는 `s3tables` 카탈로그 유형에서 사용됩니다.                                         |
+
+### 내장 Iceberg REST 카탈로그 서버 {#rest-catalog-server}
+
+ClickHouse는 Spark, Trino, PyIceberg 등 다른 엔진을 위한 Iceberg REST 카탈로그(REST catalog) 역할을 직접 수행할 수 있습니다. 이 기능은 실험적 기능이며, 서버 설정 `enable_iceberg_rest_catalog`와 구성 키 `iceberg_rest_catalog.port` 또는 `iceberg_rest_catalog.secure_port`(26.10부터)로 활성화합니다.
+
+| 기능                                                               | 지원됨 | 참고                                                     |
+| ---------------------------------------------------------------- | :-: | ------------------------------------------------------ |
+| 구성, 네임스페이스 및 네임스페이스 속성                                           |  ✅  | 목록 조회, 생성, 로딩 및 속성 갱신                                  |
+| 테이블                                                              |  ✅  | 목록 조회, 생성(임시 저장 방식 생성 포함), 로딩, 커밋, 이름 변경 및 삭제(26.11부터) |
+| 다중 테이블 커밋                                                        |  ✅  | 26.11부터                                                |
+| 웨어하우스                                                            |  ✅  | 26.11부터                                                |
+| 커밋 시 스키마 및 파티션 명세 변경                                             |  ❌  |                                                        |
+| 네임스페이스 삭제, 테이블 등록, 인증 정보 발급(credential vending), 원격 서명, 스캔 계획, 뷰 |  ❌  |                                                        |
