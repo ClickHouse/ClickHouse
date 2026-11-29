@@ -76,12 +76,12 @@ struct TextIndexReadInfo
 
 using TextIndexReadInfos = absl::flat_hash_map<String, TextIndexReadInfo>;
 
-using ExpandedSizes = std::unordered_map<const ActionsDAG::Node *, size_t>;
+using ExpandedSizes = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t>;
 
 /// The size of `node` expanded into a tree, as index analysis expands it to match it (`ActionsDAGWithInversionPushDown`):
 /// one per node plus the bytes of its constant, aliases excluded. A lambda counts its body, in which a captured expression
 /// counts once per reference.
-size_t getExpandedSize(const ActionsDAG::Node * node, ExpandedSizes & sizes, const std::unordered_map<String, size_t> & captured_sizes)
+size_t getExpandedSize(const ActionsDAG::Node * node, ExpandedSizes & sizes, const UnorderedMapWithMemoryTracking<String, size_t> & captured_sizes)
 {
     if (auto it = sizes.find(node); it != sizes.end())
         return it->second;
@@ -102,7 +102,7 @@ size_t getExpandedSize(const ActionsDAG::Node * node, ExpandedSizes & sizes, con
     else if (const auto * capture = typeid_cast<const ExecutableFunctionCapture *>(node->function.get()))
     {
         const auto & captured_names = capture->getCapture()->captured_names;
-        std::unordered_map<String, size_t> body_captured_sizes;
+        UnorderedMapWithMemoryTracking<String, size_t> body_captured_sizes;
         for (size_t i = 0; i < captured_names.size() && i < node->children.size(); ++i)
             body_captured_sizes[captured_names[i]] = getExpandedSize(node->children[i], sizes, captured_sizes);
 
