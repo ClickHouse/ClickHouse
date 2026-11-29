@@ -27,6 +27,32 @@ SETTINGS prefer_optimize_projection = 1;
 SYSTEM START MERGES projection_null_check_drop_readd;
 DROP TABLE projection_null_check_drop_readd;
 
+-- Killing the mutation keeps the old nullable states, so they must still be rejected afterwards.
+CREATE TABLE projection_null_check_drop_readd
+(
+    id UInt64,
+    x Nullable(UInt8),
+    PROJECTION p_null (SELECT countIf(isNull(x)), countIf(isNotNull(x)))
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO projection_null_check_drop_readd VALUES (1, NULL), (2, 1);
+SYSTEM STOP MERGES projection_null_check_drop_readd;
+ALTER TABLE projection_null_check_drop_readd DROP COLUMN x, ADD COLUMN x UInt8
+SETTINGS alter_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 'projection_null_check_drop_readd' SYNC FORMAT Null;
+SELECT count() FROM system.mutations
+WHERE database = currentDatabase() AND table = 'projection_null_check_drop_readd' AND NOT is_done;
+SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_drop_readd
+SETTINGS optimize_use_projections = 0;
+SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_drop_readd
+SETTINGS prefer_optimize_projection = 1;
+-- A part written with the new non-nullable column can use its projection.
+INSERT INTO projection_null_check_drop_readd VALUES (3, 7);
+SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_drop_readd
+SETTINGS prefer_optimize_projection = 1;
+SYSTEM START MERGES projection_null_check_drop_readd;
+DROP TABLE projection_null_check_drop_readd;
+
 -- After synchronous completion the old states must be gone, not just rejected while the mutation is pending.
 CREATE TABLE projection_null_check_drop_readd
 (

@@ -416,6 +416,20 @@ static bool partHasPendingMetadataMutationsOnColumns(
     return false;
 }
 
+/// The projection part of `part` stores states computed together with the columns of `part`,
+/// so they are computed from non-nullable columns if `part` stores the columns with non-nullable types.
+/// A part lacking a column (dropped, or added after the part was written) cannot prove it.
+static bool partHasNonNullableColumns(const IMergeTreeDataPart & part, const Names & column_names)
+{
+    for (const auto & name : column_names)
+    {
+        auto column = part.tryGetColumn(name);
+        if (!column || canContainNull(*column->type))
+            return false;
+    }
+    return true;
+}
+
 /// Projection candidate analysis is an optional optimization: when the filter does not constrain
 /// a projection's primary key, the candidate is rejected, not the query. The `force_primary_key`
 /// and `force_index_by_date` guardrails apply to the main table read, which is analyzed with the
@@ -472,7 +486,8 @@ bool analyzeProjectionCandidate(
             && projectionPartHasRequiredColumns(
                 *projection_part, *part_with_ranges.data_part, *candidate.projection, parent_metadata, part_column_names)
             && !partHasPendingMetadataMutationsOnColumns(
-                parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, part_column_names))
+                parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, part_column_names)
+            && partHasNonNullableColumns(*part_with_ranges.data_part, candidate.non_nullable_parent_part_columns))
         {
             projection_parts.push_back(RangesInDataPart(
                 projection_part,
