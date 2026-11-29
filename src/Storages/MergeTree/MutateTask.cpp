@@ -1295,6 +1295,7 @@ static void splitAndModifyMutationCommands(
     {
         NameSet mutated_columns;
         NameSet extra_columns_for_indices;
+        NameSet dropped_nested_members;
 
 
         for (const auto & command : commands)
@@ -1411,9 +1412,16 @@ static void splitAndModifyMutationCommands(
                      && (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets]
                      && part_columns.hasNested(command.column_name))
             {
-                /// A member that is in the metadata again (re-added after the group drop) must not keep the part's streams.
+                /// An array member re-added after the group drop must not keep the part's streams, not even under a name a
+                /// later RENAME gives it. A scalar `n.x` next to the group in the part can be outside it in the metadata.
                 for (const auto & nested_column : part_columns.getNested(command.column_name))
+                {
+                    if (!isArray(nested_column.type))
+                        continue;
                     for_file_renames.push_back({.type = MutationCommand::Type::DROP_COLUMN, .column_name = nested_column.name});
+                    part_columns.remove(nested_column.name);
+                    dropped_nested_members.insert(nested_column.name);
+                }
             }
             else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
@@ -1489,6 +1497,8 @@ static void splitAndModifyMutationCommands(
 
         for (const auto & [rename_to, rename_from] : alter_conversions->getRenameMap())
         {
+            if (dropped_nested_members.contains(rename_from))
+                continue;
             for_file_renames.push_back({.type = MutationCommand::Type::RENAME_COLUMN, .column_name = rename_from, .rename_to = rename_to});
         }
     }
