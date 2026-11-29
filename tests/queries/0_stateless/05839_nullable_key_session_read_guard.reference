@@ -41,3 +41,9 @@
 NULL
 -- arguments that cannot be NULL keep the index usable
 2
+-- use_variant_as_common_type = 0: the session cannot resolve the key, a query that does not read it keeps the implicit projection
+1
+1	1
+2	1
+1
+1

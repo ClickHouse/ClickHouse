@@ -909,7 +909,8 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     if (can_use_minmax_projection)
     {
         const auto * projection = &*(metadata->minmax_count_projection);
-        auto info = getAggregatingProjectionInfo(*projection, context, metadata, key_virtual_columns);
+        /// Built from the stored keys, so analyzed under the same baseline as they are.
+        auto info = getAggregatingProjectionInfo(*projection, createKeyExpressionContext(context), metadata, key_virtual_columns);
         auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match);
         if (proj_dag && minMaxCountProjectionReadsSessionDependentValues(proj_dag->getRequiredColumnsNames(), metadata, context))
         {

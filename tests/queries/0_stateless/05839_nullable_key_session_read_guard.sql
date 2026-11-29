@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS t_null_json;
 DROP TABLE IF EXISTS t_null_sample;
 DROP TABLE IF EXISTS t_null_sample_prune;
 DROP TABLE IF EXISTS t_null_greatest;
+DROP TABLE IF EXISTS t_variant_key;
 
 CREATE TABLE t_null_plain (x Nullable(UInt32), v UInt32) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_null_plain VALUES (5, 1);
@@ -46,6 +47,9 @@ INSERT INTO t_null_sample_prune SELECT if(number % 4 = 0, NULL, number), number 
 CREATE TABLE t_null_greatest (x Nullable(UInt32), y Nullable(UInt32), a UInt32, v UInt32, INDEX i_a greatest(a, v) TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY greatest(x, y) SETTINGS allow_nullable_key = 1, index_granularity = 1;
 INSERT INTO t_null_greatest VALUES (NULL, 1, 7, 2), (5, 1, 8, 1);
+
+CREATE TABLE t_variant_key (p UInt8, c UInt8, d Decimal64(3), f Float64) ENGINE = MergeTree PARTITION BY p ORDER BY toString(if(c, d, f));
+INSERT INTO t_variant_key VALUES (1, 1, 1.5, 2.5), (2, 0, 3.5, 4.5);
 
 SELECT '-- baseline session: the key and the skip indexes are used';
 SELECT v FROM t_null_pk WHERE toUInt32OrDefault(x) = 5 SETTINGS force_primary_key = 1;
@@ -105,6 +109,15 @@ SELECT '-- arguments that cannot be NULL keep the index usable';
 SELECT v FROM t_null_greatest WHERE greatest(a, v) = 7 SETTINGS force_data_skipping_indices = 'i_a', use_query_condition_cache = 0;
 SET least_greatest_legacy_null_behavior = 0;
 
+SELECT '-- use_variant_as_common_type = 0: the session cannot resolve the key, a query that does not read it keeps the implicit projection';
+SELECT count() FROM (EXPLAIN SELECT p, count() FROM t_variant_key GROUP BY p SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
+SET use_variant_as_common_type = 0;
+SELECT p, count() FROM t_variant_key GROUP BY p ORDER BY p SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+SELECT count() FROM t_variant_key WHERE p = 1 SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+SELECT count() FROM (EXPLAIN SELECT p, count() FROM t_variant_key GROUP BY p SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
+SELECT min(toString(if(c, d, f))) FROM t_variant_key; -- { serverError NO_COMMON_TYPE }
+SET use_variant_as_common_type = 1;
+
 DROP TABLE t_null_plain;
 DROP TABLE t_null_pk;
 DROP TABLE t_null_minmax;
@@ -113,3 +126,4 @@ DROP TABLE t_null_json;
 DROP TABLE t_null_sample;
 DROP TABLE t_null_sample_prune;
 DROP TABLE t_null_greatest;
+DROP TABLE t_variant_key;
