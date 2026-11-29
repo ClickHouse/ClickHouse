@@ -348,7 +348,21 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
         metadata_object->getObject(Iceberg::f_refs)->getObject(Iceberg::f_main)->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
 
     if (!previous_metadata_file_path.empty())
-        appendToMetadataLog(metadata_object, previous_metadata_file_path.serialize(), previous_last_updated_ms, metadata_previous_versions_max);
+    {
+        /// Some writers, including the commits here that add no snapshot, log the metadata file they write,
+        /// so the previous file may already be the last entry.
+        const String previous_metadata_file = previous_metadata_file_path.serialize();
+        bool already_logged = false;
+        if (metadata_object->has(Iceberg::f_metadata_log))
+        {
+            const auto metadata_log = metadata_object->getArray(Iceberg::f_metadata_log);
+            if (metadata_log && metadata_log->size() > 0)
+                already_logged = metadata_log->getObject(static_cast<UInt32>(metadata_log->size() - 1))->getValue<String>(Iceberg::f_metadata_file)
+                    == previous_metadata_file;
+        }
+        if (!already_logged)
+            appendToMetadataLog(metadata_object, previous_metadata_file, previous_last_updated_ms, metadata_previous_versions_max);
+    }
     {
         Poco::JSON::Object::Ptr new_snapshot_item = new Poco::JSON::Object;
         new_snapshot_item->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
