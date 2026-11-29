@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Functions/CancellationBudget.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Functions/PositionImpl.h>
 
 #include <functional>
@@ -90,7 +90,7 @@ struct CountSubstringsImpl
                 const size_t start = start_pos->getUInt(i);
                 if (start > 1)
                 {
-                    const auto * row_begin = reinterpret_cast<const char *>(begin + haystack_offsets[i - 1]);
+                    const auto * row_begin = reinterpret_cast<const char *>(begin + haystack_offsets[static_cast<ssize_t>(i) - 1]);
                     const auto * row_end = reinterpret_cast<const char *>(begin + haystack_offsets[i]);
                     const auto * from = reinterpret_cast<const UInt8 *>(Impl::advancePos(row_begin, row_end, start - 1));
                     if (pos < from)
