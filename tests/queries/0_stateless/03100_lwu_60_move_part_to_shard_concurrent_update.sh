@@ -33,6 +33,8 @@ SETTINGS="PARTITION BY part_key ORDER BY (part_key, id) SETTINGS assign_part_uui
     part_moves_between_shards_delay_seconds = 0, enable_block_number_column = 1, enable_block_offset_column = 1,
     always_fetch_merged_part = 0"
 CLIENT="$CLICKHOUSE_CLIENT --enable_lightweight_update=1 --apply_patch_parts=1 --insert_keeper_fault_injection_probability=0"
+# The query that rewrites Keeper nodes must run as written (the stress profile fuzzes every query).
+ZK_WRITER="$CLIENT --ast_fuzzer_runs=0 --ast_fuzzer_any_query=0"
 LOCKED="grep -o -m1 PART_IS_TEMPORARILY_LOCKED"
 
 function part_of()
@@ -177,11 +179,13 @@ $CLIENT -q "
 SELECT ($(move_state "$PART")), (SELECT count() FROM system.zookeeper WHERE path IN ('$SRC', '$DST')
     AND name = 'pinned_part_uuids' AND position(value, (SELECT toString(uuid) FROM system.parts
         WHERE database = currentDatabase() AND table = 'src' AND name = '$PART')) > 0);
+"
+$ZK_WRITER -q "
 INSERT INTO system.zookeeper (path, name, value)
     SELECT path, name, concat(substring(value, 1, position(value, '[')), substring(value, position(value, ']')))
     FROM system.zookeeper WHERE path IN ('$SRC', '$DST') AND name = 'pinned_part_uuids';
-SYSTEM START REPLICATION QUEUES src_r2;
 "
+$CLIENT -q "SYSTEM START REPLICATION QUEUES src_r2"
 wait_for "SELECT state IN ('DONE', 'CANCELLED') FROM system.part_moves_between_shards
     WHERE database = currentDatabase() AND table = 'src' AND part_name = '$PART'" 1
 $CLIENT -q "

@@ -10,8 +10,6 @@
 #include <Poco/JSON/Parser.h>
 #include <Interpreters/Context.h>
 
-#include <fmt/ranges.h>
-
 namespace DB
 {
 
@@ -298,9 +296,9 @@ PartMovesBetweenShardsOrchestrator::Entry PartMovesBetweenShardsOrchestrator::st
                         "The move is cancelled, because part {} is not pinned anymore. Move the part again", entry.part_name);
                 else
                     entry.last_exception_msg = fmt::format(
-                        "The move is cancelled, because partition {} has unapplied patch parts ({}) that part {} does not carry. "
+                        "The move is cancelled, because partition {} has {} unapplied patch part(s) that part {} does not carry. "
                         "Run ALTER TABLE {} APPLY PATCHES IN PARTITION ID '{}', then move the part again",
-                        part_info.getPartitionId(), fmt::join(patch_parts, ", "), entry.part_name,
+                        part_info.getPartitionId(), patch_parts.size(), entry.part_name,
                         storage.getStorageID().getFullTableName(), part_info.getPartitionId());
                 return entry;
             }

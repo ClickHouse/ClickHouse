@@ -1207,7 +1207,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
         if (multi_code == Coordination::Error::ZBADVERSION && expected_pinned_part_uuids_version && failed_op_idx == pinned_part_uuids_check_op_idx)
             throw Exception(ErrorCodes::PART_IS_TEMPORARILY_LOCKED,
-                            "The parts moving between shards changed while the lightweight update ran; retry it");
+                            "The parts moving between shards changed while the lightweight update ran, so it is cancelled. Patch parts it has already committed are kept");
 
         if (shared_lock_ops_id_begin <= failed_op_idx && failed_op_idx < shared_lock_op_id_end)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
