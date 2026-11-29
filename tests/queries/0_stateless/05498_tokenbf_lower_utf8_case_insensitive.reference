@@ -28,3 +28,11 @@ Granules: 1/10
 idx not used
 1
 idx not used
+-- tokenbf_v1 on (mapKeys(m), lower(m[k]))
+1
+1
+Granules: 1/3
+-- tokenbf_v1 on (mapKeys(m), lowerUTF8(m[k]))
+1
+1
+Granules: 1/3

@@ -73,7 +73,30 @@ SELECT if(i = 0, 'idx not used', arrayFirst(x -> startsWith(x, 'Granules:'), arr
 SELECT count() FROM t_ngram_lower_utf8 WHERE hasTokenCaseInsensitive(v, 'ÄBC');
 SELECT if(i = 0, 'idx not used', arrayFirst(x -> startsWith(x, 'Granules:'), arraySlice(e, i))) FROM (SELECT groupArray(trimBoth(explain)) AS e, indexOf(e, 'Name: idx') AS i FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ngram_lower_utf8 WHERE hasTokenCaseInsensitive(v, 'ÄBC')));
 
+
+-- With `mapKeys(m)` in the same index, the map element is probed with the needle, not with the map key 'k'.
+DROP TABLE IF EXISTS t_map_lower;
+DROP TABLE IF EXISTS t_map_lower_utf8;
+CREATE TABLE t_map_lower (id UInt64, m Map(String, String), INDEX idx (mapKeys(m), lower(m['k'])) TYPE tokenbf_v1(512, 3, 0) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
+CREATE TABLE t_map_lower_utf8 (id UInt64, m Map(String, String), INDEX idx (mapKeys(m), lowerUTF8(m['k'])) TYPE tokenbf_v1(512, 3, 0) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
+INSERT INTO t_map_lower VALUES (1, map('k', 'Hello')), (2, map('k', 'other')), (3, map('j', 'Hello'));
+INSERT INTO t_map_lower_utf8 SELECT * FROM t_map_lower;
+
+SELECT '-- tokenbf_v1 on (mapKeys(m), lower(m[k]))';
+SELECT count() FROM t_map_lower WHERE hasTokenCaseInsensitive(m['k'], 'hello') SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_map_lower WHERE hasTokenCaseInsensitive(m['k'], 'hello');
+SELECT if(i = 0, 'idx not used', arrayFirst(x -> startsWith(x, 'Granules:'), arraySlice(e, i))) FROM (SELECT groupArray(trimBoth(explain)) AS e, indexOf(e, 'Name: idx') AS i FROM (EXPLAIN indexes = 1 SELECT count() FROM t_map_lower WHERE hasTokenCaseInsensitive(m['k'], 'hello')));
+
+SELECT '-- tokenbf_v1 on (mapKeys(m), lowerUTF8(m[k]))';
+SELECT count() FROM t_map_lower_utf8 WHERE hasTokenCaseInsensitive(m['k'], 'hello') SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_map_lower_utf8 WHERE hasTokenCaseInsensitive(m['k'], 'hello');
+SELECT if(i = 0, 'idx not used', arrayFirst(x -> startsWith(x, 'Granules:'), arraySlice(e, i))) FROM (SELECT groupArray(trimBoth(explain)) AS e, indexOf(e, 'Name: idx') AS i FROM (EXPLAIN indexes = 1 SELECT count() FROM t_map_lower_utf8 WHERE hasTokenCaseInsensitive(m['k'], 'hello')));
+
 DROP TABLE t_tok_lower;
 DROP TABLE t_tok_lower_utf8;
 DROP TABLE t_ngram_lower;
 DROP TABLE t_ngram_lower_utf8;
+DROP TABLE t_map_lower;
+DROP TABLE t_map_lower_utf8;
