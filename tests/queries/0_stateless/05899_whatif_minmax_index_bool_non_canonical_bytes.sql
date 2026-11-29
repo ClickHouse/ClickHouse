@@ -16,7 +16,8 @@ DROP TABLE IF EXISTS t_whatif_bool_real;
 
 CREATE TABLE t_whatif_bool (k UInt8, b Bool, nb Nullable(Bool), n Tuple(x Nullable(Bool), y UInt8))
 ENGINE = MergeTree ORDER BY k
-SETTINGS add_minmax_index_for_numeric_columns = 0, index_granularity = 1, index_granularity_bytes = 0, auto_statistics_types = '';
+SETTINGS add_minmax_index_for_numeric_columns = 0, index_granularity = 1, index_granularity_bytes = 0, auto_statistics_types = '',
+    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 CREATE TABLE t_whatif_bool_real
 (
@@ -26,7 +27,8 @@ CREATE TABLE t_whatif_bool_real
     INDEX i_n n TYPE minmax GRANULARITY 2
 )
 ENGINE = MergeTree ORDER BY k
-SETTINGS add_minmax_index_for_numeric_columns = 0, index_granularity = 1, index_granularity_bytes = 0, auto_statistics_types = '';
+SETTINGS add_minmax_index_for_numeric_columns = 0, index_granularity = 1, index_granularity_bytes = 0, auto_statistics_types = '',
+    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 -- One part of four marks. The `Tuple` for `n` has the names and the `Nullable` of the column: otherwise it is converted
 -- element by element, which turns the byte into 1. The index of `n` has two marks in a granule: the bounds of the first
