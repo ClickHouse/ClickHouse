@@ -2171,13 +2171,18 @@ bool StorageReplicatedMergeTree::checkPartsImpl(bool skip_sanity_checks)
 
     /// `makeCloneInDetached` hard-links a part into detached/<reason>_<name>[_tryN] and outdates it in memory only, so a
     /// restart before cleanup loads it again; such a part has exactly the files of its copy, each the same inode.
-    static constexpr std::array<std::string_view, 4> clone_reasons = {"broken", "covered-by-broken", "unexpected", "clone"};
+    [[maybe_unused]] static constexpr std::array<std::string_view, 4> clone_reasons = {"broken", "covered-by-broken", "unexpected", "clone"};
     std::map<std::pair<String, MergeTreePartInfo>, std::vector<String>> detached_copies;
+    /// Not on Windows: `IDisk::stat` gives the CRT's `struct stat` there, whose `st_ino` is zero for every file and
+    /// whose `st_dev` is the drive, so two independent parts with the same file names would look like hard links of
+    /// each other, and the unexpected one would be removed instead of being kept as `detached/ignored_*`.
+#if !defined(OS_WINDOWS)
     if (!unexpected_data_parts.empty())
         for (const auto & detached : getDetachedParts())
             if (detached.valid_name && detached.disk->supportsStat()
                 && std::ranges::find(clone_reasons, detached.prefix) != clone_reasons.end())
                 detached_copies[{detached.disk->getName(), static_cast<const MergeTreePartInfo &>(detached)}].push_back(detached.dir_name);
+#endif
     std::unordered_set<const IMergeTreeDataPart *> parts_already_detached;
 
     for (const auto & load_state : unexpected_data_parts)
