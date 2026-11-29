@@ -766,10 +766,17 @@ def test_promql_extended_support():
 
 def test_promqltest_label_escapes_round_trip(tmp_path):
     path = tmp_path / "label_escapes.test"
-    labels = r"""{src="a\\b", end="c\\", q="x'y", nl="l1\nl2"}"""
-    path.write_text(f"load 1m\n  m{labels} 1\n\neval instant at 0m m\n  m{labels} 1\n")
+    labels = r"""{src="a\\b", end="c\\", q="x'y", nl="l1\nl2", bn="a\\nb", tab="a\tb", dq="a\"b", plain="ab"}"""
+    path.write_text(f"load 1m\n  m{labels} 1\n\neval instant at 0m m{labels}\n  m{labels} 1\n")
     [scenario] = promqltest.parse_test_file(path)
     load, case = scenario.commands
+    assert load.series[0].labels == {
+        "src": "a\\b", "end": "c\\", "q": "x'y", "nl": "l1\nl2",
+        "bn": "a\\nb", "tab": "a\tb", "dq": 'a"b', "plain": "ab",
+    }
+    for bad in (r"\q", r"\'", r"\xff"):
+        with pytest.raises(promqltest.PromqltestParseError):
+            promqltest.parse_series_line(f'm{{src="{bad}"}} 1')
     table = "promqltest_label_escapes"
     node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
     try:

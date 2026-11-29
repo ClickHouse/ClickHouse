@@ -198,8 +198,28 @@ def parse_duration(text: str) -> float:
     return parse_duration_ns(text) / NS_PER_SECOND
 
 
+_LABEL_ESCAPE_RE = re.compile(r"\\(x[0-9a-fA-F]{2}|[0-7]{3}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.?)")
+_LABEL_ESCAPES = {
+    "a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\", '"': '"'
+}
+
+
+def _unescape_label_escape(m: re.Match) -> str:
+    esc = m.group(1)
+    if esc in _LABEL_ESCAPES:
+        return _LABEL_ESCAPES[esc]
+    if len(esc) < 3:
+        raise PromqltestParseError(f"invalid escape sequence {m.group(0)!r}")
+    code = int(esc, 8) if esc[0].isdigit() else int(esc[1:], 16)
+    # \x and octal escapes are raw bytes, so only ASCII ones are text.
+    if (esc[0] not in "uU" and code >= 0x80) or code > 0x10FFFF or 0xD800 <= code < 0xE000:
+        raise PromqltestParseError(f"invalid escape sequence {m.group(0)!r}")
+    return chr(code)
+
+
 def _unescape_label(value: str) -> str:
-    return value.replace(r"\\", "\\").replace(r"\"", '"').replace(r"\n", "\n")
+    # Decode a double-quoted PromQL string in one pass, as Prometheus does (strutil.Unquote).
+    return _LABEL_ESCAPE_RE.sub(_unescape_label_escape, value)
 
 
 def _skip_quoted_braces(s: str, start: int) -> int:
