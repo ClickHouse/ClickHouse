@@ -1407,6 +1407,14 @@ static void splitAndModifyMutationCommands(
 
                 for_file_renames.push_back(command);
             }
+            else if (command.type == MutationCommand::Type::DROP_COLUMN && !command.clear
+                     && (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets]
+                     && part_columns.hasNested(command.column_name))
+            {
+                /// A member that is in the metadata again (re-added after the group drop) must not keep the part's streams.
+                for (const auto & nested_column : part_columns.getNested(command.column_name))
+                    for_file_renames.push_back({.type = MutationCommand::Type::DROP_COLUMN, .column_name = nested_column.name});
+            }
             else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
                 /// Marker-only DROP/CLEAR has the same logical effect as physical data.

@@ -70,6 +70,28 @@ ALTER TABLE t_scalar ADD COLUMN n.s UInt8;
 ALTER TABLE t_scalar DROP COLUMN n;
 SELECT groupArray(name) FROM (SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_scalar' ORDER BY position);
 
+-- neither is an array named `n.` declared apart
+CREATE TABLE t_dot (p UInt8, n Nested(a UInt32, b UInt32), x UInt8, `n.` Array(UInt32)) ENGINE = MergeTree ORDER BY p
+SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
+INSERT INTO t_dot VALUES (1, [1, 2], [3, 4], 9, [5, 6, 7]);
+ALTER TABLE t_dot DROP COLUMN n;
+SELECT * FROM t_dot;
+
+-- nor when it is declared before the members
+CREATE TABLE t_dot_first (p UInt8, `n.` Array(UInt32), x UInt8, `n.a` Array(UInt32), `n.b` Array(UInt32)) ENGINE = MergeTree ORDER BY p
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_dot_first VALUES (1, [5, 6, 7], 9, [1, 2], [3, 4]);
+ALTER TABLE t_dot_first DROP COLUMN n;
+SELECT * FROM t_dot_first;
+
+-- members dropped with the group and re-added by the same ALTER read no old data on a wide part
+CREATE TABLE t_readd (p UInt8, n Nested(a UInt32, b UInt32), x UInt8) ENGINE = MergeTree ORDER BY p
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+ALTER TABLE t_readd ADD COLUMN n.c Array(UInt32);
+INSERT INTO t_readd (p, n.a, n.b, x, n.c) VALUES (1, [1, 2], [3, 4], 9, [5, 6]);
+ALTER TABLE t_readd DROP COLUMN n, ADD COLUMN n.c Array(UInt32), ADD COLUMN n.a Array(UInt32);
+SELECT * FROM t_readd;
+
 DROP TABLE t_wide;
 DROP TABLE t_compact;
 DROP TABLE t_clear;
@@ -79,3 +101,6 @@ DROP TABLE t_key;
 DROP TABLE t_dep;
 DROP TABLE t_alias;
 DROP TABLE t_scalar;
+DROP TABLE t_dot;
+DROP TABLE t_dot_first;
+DROP TABLE t_readd;

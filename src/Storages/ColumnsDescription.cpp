@@ -390,22 +390,26 @@ static auto getNameRange(const ColumnsDescription::ColumnsContainer & columns, c
     return std::make_pair(begin, end);
 }
 
-/// The column `name`, or the Nested group `name`: the first run of `name.*` columns and the arrays `name.*` declared
-/// after it, which share the group's offsets wherever they are (a non-array column outside the run is not a member).
+/// The column `name`, or the Nested group `name`: the columns `name.x` of the first run of `name.*` and the arrays
+/// `name.x` declared after it, which share the group's offsets wherever they are (`name.` is never a member).
 static VectorWithMemoryTracking<ColumnsDescription::ColumnsContainer::const_iterator> getColumnOrNestedGroup(
     const ColumnsDescription::ColumnsContainer & columns, const String & name)
 {
     auto [begin, end] = getNameRange(columns, name);
     VectorWithMemoryTracking<ColumnsDescription::ColumnsContainer::const_iterator> group;
-    for (auto it = begin; it != end; ++it)
-        group.push_back(it);
-
-    if (begin != end && begin->name != name)
+    if (begin != end && begin->name == name)
     {
-        const String name_with_dot = name + ".";
-        for (auto it = end; it != columns.end(); ++it)
-            if (startsWith(it->name, name_with_dot) && isArray(it->type))
-                group.push_back(it);
+        group.push_back(begin);
+        return group;
+    }
+
+    const String name_with_dot = name + ".";
+    bool in_run = true;
+    for (auto it = begin; it != columns.end(); ++it)
+    {
+        in_run = in_run && it != end;
+        if (it->name.size() > name_with_dot.size() && startsWith(it->name, name_with_dot) && (in_run || isArray(it->type)))
+            group.push_back(it);
     }
     return group;
 }
@@ -840,8 +844,8 @@ bool ColumnsDescription::has(const String & column_name) const
 
 bool ColumnsDescription::hasNested(const String & column_name) const
 {
-    auto range = getNameRange(columns, column_name);
-    return range.first != range.second && range.first->name.length() > column_name.length();
+    auto group = getColumnOrNestedGroup(columns, column_name);
+    return !group.empty() && group.front()->name != column_name;
 }
 
 bool ColumnsDescription::hasSubcolumn(GetColumnsOptions::Kind kind, const String & column_name) const
