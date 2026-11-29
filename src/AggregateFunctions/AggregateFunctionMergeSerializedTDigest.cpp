@@ -50,14 +50,14 @@ public:
         , base64_encoded(false)
     {}
 
-    String getName() const override { return "mergeSerializedTDigest"; }
+    [[nodiscard]] String getName() const override { return "mergeSerializedTDigest"; }
 
     static DataTypePtr createResultType()
     {
         return std::make_shared<DataTypeString>();
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void NO_SANITIZE_UNDEFINED ALWAYS_INLINE add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

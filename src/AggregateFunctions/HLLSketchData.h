@@ -97,7 +97,7 @@ private:
 
     /// Result of the union with the target type, downsampled to the smallest input lg_k
     /// when lg_k was not given explicitly.
-    datasketches::hll_sketch getUnionResult(datasketches::target_hll_type result_type) const
+    [[nodiscard]] datasketches::hll_sketch getUnionResult(datasketches::target_hll_type result_type) const
     {
         if (!lg_k_explicit && sk_union->get_lg_config_k() > min_input_lg_k)
         {
@@ -127,7 +127,7 @@ private:
 
     /// Serialized result of the union: an empty union fed with empty input sketches
     /// reproduces their configuration for the parameters that were not given explicitly.
-    datasketches::hll_sketch::vector_bytes serializeUnionResult() const
+    [[nodiscard]] datasketches::hll_sketch::vector_bytes serializeUnionResult() const
     {
         if (has_empty_input && sk_union->is_empty())
         {
@@ -199,7 +199,7 @@ public:
         }
     }
 
-    UInt64 size() const
+    [[nodiscard]] UInt64 size() const
     {
         if (sk_union)
             return static_cast<UInt64>(getUnionResult(type).get_estimate());

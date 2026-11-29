@@ -42,14 +42,14 @@ public:
         : IAggregateFunctionDataHelper<TDigestSketchData<T>, AggregationFunctionSerializedTDigest<T>>{}
     {}
 
-    String getName() const override { return "serializedTDigest"; }
+    [[nodiscard]] String getName() const override { return "serializedTDigest"; }
 
     static DataTypePtr createResultType()
     {
         return std::make_shared<DataTypeString>();
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void NO_SANITIZE_UNDEFINED ALWAYS_INLINE add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

@@ -56,11 +56,11 @@ public:
         , type_explicit(false)
     {}
 
-    String getName() const override { return "mergeSerializedHLL"; }
+    [[nodiscard]] String getName() const override { return "mergeSerializedHLL"; }
 
     static DataTypePtr createResultType() { return std::make_shared<DataTypeString>(); }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void create(AggregateDataPtr __restrict place) const override // NOLINT(readability-non-const-parameter)
     {

@@ -51,11 +51,11 @@ public:
         , type(DEFAULT_HLL_TYPE)
     {}
 
-    String getName() const override { return "serializedHLL"; }
+    [[nodiscard]] String getName() const override { return "serializedHLL"; }
 
     static DataTypePtr createResultType() { return std::make_shared<DataTypeString>(); }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void create(AggregateDataPtr __restrict place) const override // NOLINT(readability-non-const-parameter)
     {
