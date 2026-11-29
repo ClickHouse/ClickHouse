@@ -596,7 +596,7 @@ case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
             {
                 /// The range is checked up front, and only `Ignore` converts every value in range exactly.
                 using Convert = ConvertImpl<LeftDataType, RightDataType, FunctionCastName, FormatSettings::DateTimeOverflowBehavior::Ignore>;
-                if (cast_type == CastType::accurate)
+                if (!reports_failures)
                     result_column = Convert::execute(
                         arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings,
                         DateTimeAccurateConvertStrategyAdditions());

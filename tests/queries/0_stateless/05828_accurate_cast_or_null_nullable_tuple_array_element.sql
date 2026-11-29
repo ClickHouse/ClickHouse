@@ -74,3 +74,9 @@ SELECT accurateCastOrNull(tuple(materialize([CAST('300', 'Variant(String)')])), 
 SELECT accurateCastOrNull(tuple(materialize([CAST('300', 'String')::Dynamic])), 'Nullable(Tuple(Array(UInt8)))'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT accurateCastOrDefault(tuple(materialize(['1', '300'])), 'Nullable(Tuple(Array(UInt8)))'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT accurateCastOrNull(tuple(materialize(['30'])), 'Nullable(Tuple(Array(UInt8)))');
+
+-- A Date or DateTime element converted from another date or time type follows the same rule.
+SELECT accurateCastOrNull(tuple(materialize([toDate32('2020-01-01')])), 'Nullable(Tuple(Array(Date)))');
+SELECT accurateCastOrNull(tuple(materialize(map(1, toDateTime64('2020-01-01 00:00:00', 3, 'UTC')))), 'Nullable(Tuple(Map(UInt8, DateTime(\'UTC\'))))');
+SELECT accurateCastOrNull(tuple(materialize([toDate32('2200-01-01')])), 'Nullable(Tuple(Array(Date)))'); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT accurateCastOrNull(tuple(materialize([toDate32('2200-01-01')])), 'Nullable(Tuple(Array(Nullable(Date))))');
