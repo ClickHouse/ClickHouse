@@ -1,7 +1,11 @@
--- Tags: zookeeper, no-replicated-database
+-- Tags: zookeeper, no-replicated-database, no-shared-merge-tree
 -- zookeeper: most sources below are `ReplicatedMergeTree`, which needs Keeper.
 -- no-replicated-database: the oracles below count parts and sum columns per table, which the extra
 -- shard perturbs (same reason as 03100_lwu_51_replace_partition_pending_patch on this code path).
+-- no-shared-merge-tree: the setup relies on a re-attached detached part keeping its older metadata
+-- version, so that the `RENAME COLUMN` / `DROP COLUMN` stays an unapplied metadata mutation for it, and
+-- the refusal is implemented in `StorageMergeTree` and `StorageReplicatedMergeTree`. With the engine
+-- replaced, the re-attached part carries no such pending mutation and there is nothing to refuse.
 
 -- A part whose data is at an older schema version than its own table reads correctly in that table:
 -- the pending RENAME COLUMN / DROP COLUMN is applied on the fly as an alter conversion derived from
