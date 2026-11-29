@@ -27,17 +27,28 @@
 #include <Processors/Transforms/AggregatingInOrderTransform.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Processors/Transforms/ArrayJoinTransform.h>
+#include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
 #include <Processors/Transforms/CountingTransform.h>
 #include <Processors/Transforms/CreatingSetsTransform.h>
+#include <Processors/Transforms/DistinctSortedStreamTransform.h>
+#include <Processors/Transforms/DistinctTransform.h>
 #include <Processors/Transforms/DroppingTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
+#include <Processors/Transforms/ExternalDistinctTransform.h>
+#include <Processors/Transforms/FilterTransform.h>
+#include <Processors/Transforms/InequalityJoinTransform.h>
+#include <Processors/Transforms/IntersectOrExceptTransform.h>
+#include <Processors/Transforms/JoiningTransform.h>
 #include <Processors/Transforms/LimitByTransform.h>
 #include <Processors/Transforms/LimitsCheckingTransform.h>
 #include <Processors/Transforms/MaterializingTransform.h>
 #include <Processors/Transforms/MemoryBoundMerging.h>
+#include <Processors/Transforms/MergeJoinTransform.h>
 #include <Processors/Transforms/MergingAggregatedTransform.h>
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
+#include <Processors/Transforms/NegativeLimitByTransform.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
+#include <Processors/Transforms/PasteJoinTransform.h>
 #include <Processors/Transforms/RadixUniqExactTransform.h>
 #include <Processors/Transforms/ShuffleTransform.h>
 #include <Processors/Transforms/StreamInQueryResultCacheTransform.h>
@@ -147,6 +158,20 @@ static void checkPulling(
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Cannot create pulling QueryPipeline because its extremes port does not belong to any processor");
+}
+
+/// Processors that can output fewer rows than they read. A counter below one of them can count rows that do not reach the limit.
+static bool canDropRows(IProcessor * processor)
+{
+    return typeid_cast<ArrayJoinTransform *>(processor) || typeid_cast<FilterTransform *>(processor)
+        || typeid_cast<AggregatingTransform *>(processor) || typeid_cast<AggregatingInOrderTransform *>(processor)
+        || typeid_cast<RadixUniqExactRouteTransform *>(processor)
+        || typeid_cast<JoiningTransform *>(processor) || typeid_cast<MergeJoinTransform *>(processor)
+        || typeid_cast<MultiwayMergeJoinTransform *>(processor) || typeid_cast<PasteJoinTransform *>(processor)
+        || typeid_cast<InequalityJoinTransform *>(processor) || typeid_cast<BlockNestedLoopProbeTransform *>(processor)
+        || typeid_cast<DistinctTransform *>(processor) || typeid_cast<ExternalDistinctTransform *>(processor)
+        || typeid_cast<DistinctSortedStreamTransform *>(processor) || typeid_cast<IntersectOrExceptTransform *>(processor)
+        || typeid_cast<NegativeLimitByTransform *>(processor) || typeid_cast<NegativeLimitBySortedStreamTransform *>(processor);
 }
 
 static void checkCompleted(Processors & processors)
@@ -260,8 +285,8 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
         }
         else if (limit_being_counted)
         {
-            /// a sort below `ARRAY JOIN` sees the rows before the expansion, so count at the limit (Case 7)
-            if (typeid_cast<ArrayJoinTransform *>(processor))
+            /// Count at the limit (Case 7).
+            if (canDropRows(processor))
                 continue;
 
             /// Case 2.
