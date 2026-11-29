@@ -10,7 +10,13 @@ from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
-node = cluster.add_instance("node", main_configs=["configs/config.xml", "configs/keeper.xml"], stay_alive=True)
+# The remote database disk keeps its own Keeper session open, which would take one of the connection threads.
+node = cluster.add_instance(
+    "node",
+    main_configs=["configs/config.xml", "configs/keeper.xml"],
+    stay_alive=True,
+    with_remote_database_disk=False,
+)
 
 INTROSPECTION_PORT = 9010
 
