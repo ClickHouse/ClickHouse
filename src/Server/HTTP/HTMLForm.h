@@ -111,7 +111,7 @@ public:
     /// that exceed them. Names and values are checked after percent-decoding, i.e. as the server
     /// holds them. A zero `http_max_fields` disables the check of the number of fields.
     /// Returns the number of fields that were checked.
-    size_t checkFieldLimits(const Settings & settings) const;
+    [[nodiscard]] size_t checkFieldLimits(const Settings & settings) const;
 
     /// Sets the number of fields that have already been counted against `http_max_fields` outside of
     /// this form (the non-exempt parameters of the URL query string, see `checkFieldLimits`), so that
