@@ -104,6 +104,11 @@ static bool memoryBoundMergingWillBeUsed(
     return should_produce_results_in_order_of_bucket_number && memory_bound_merging_of_aggregation_results_enabled && !sort_description_for_merging.empty();
 }
 
+static bool spillKeepsSingleLevel(const Aggregator::Params & params, bool final)
+{
+    return !final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0;
+}
+
 static ITransformingStep::Traits getTraits(bool should_produce_results_in_order_of_bucket_number)
 {
     return ITransformingStep::Traits
@@ -639,6 +644,8 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
         params.aggregation_in_order = true;
     }
 
+    /// Reads the thresholds of the settings, before the zeroing below.
+    params.spill_keeps_single_level = spillKeepsSingleLevel(params, final);
     if (!allow_to_use_two_level_group_by)
     {
         params.group_by_two_level_threshold = 0;
@@ -1279,6 +1286,8 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
         params.shared_kept_keys_control = std::make_shared<Aggregator::Params::SharedKeptKeysControl>();
         many_data->enableSharedKeptKeys();
     }
+
+    params.spill_keeps_single_level = spillKeepsSingleLevel(params, final);
 
     AggregatorListPtr aggregator_list_ptr = std::make_shared<AggregatorList>();
 

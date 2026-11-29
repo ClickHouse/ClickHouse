@@ -148,6 +148,9 @@ public:
         /// 0 - the corresponding threshold is not specified.
         size_t group_by_two_level_threshold = 0;
         size_t group_by_two_level_threshold_bytes = 0;
+        /// A partial aggregation whose settings disable two-level aggregation: another server merges the partial results
+        /// by bucket number and may number buckets differently, so a memory scheduler does not spill a single-level table.
+        bool spill_keeps_single_level = false;
 
         /// Settings to flush temporary data to the filesystem (external aggregation).
         /// 0 - do not use external aggregation.
@@ -760,8 +763,11 @@ public:
     /// writes out, for the caller to put back into the emptied table (see `keepsKeysAcrossSpills`).
     void writeToTemporaryFile(AggregatedDataVariants & data_variants, size_t max_temp_file_size = 0, bool capture_kept_keys_seed = false) const;
 
+    /// Whether `spill` may write out the table: a two-level one, or a convertible one unless `spill_keeps_single_level`.
+    bool canSpill(const AggregatedDataVariants & variants) const;
+
     /// Flushes the table on request of the memory scheduler; returns the released bytes.
-    /// Requires a two-level or convertible table and temporary data storage.
+    /// Releases nothing from a table that `canSpill` rejects. Requires temporary data storage.
     size_t spill(AggregatedDataVariants & data_variants, bool no_more_keys) const;
 
     bool hasTemporaryData() const;

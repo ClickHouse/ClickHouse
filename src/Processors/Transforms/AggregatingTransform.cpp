@@ -1908,7 +1908,7 @@ ProcessorMemoryStats AggregatingTransform::getMemoryStats() const
     if (is_consume_finished || !params->params.tmp_data_scope)
         return {};
     ProcessorMemoryStats res;
-    if (variants.hasData() && (variants.isTwoLevel() || variants.isConvertibleToTwoLevel()))
+    if (variants.hasData() && params->aggregator.canSpill(variants))
     {
         res.spillable_memory_bytes = variants.memoryUsage();
         res.need_reserved_memory_bytes = variants.isTwoLevel() ? /* negligible */ 0 : res.spillable_memory_bytes;
