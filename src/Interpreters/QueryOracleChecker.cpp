@@ -858,8 +858,7 @@ bool clauseDefinesAliasUsedElsewhere(const ASTSelectQuery & select, const ASTPtr
     return false;
 }
 
-/// True if any of `parts` references an alias defined in the SELECT list. NoREC and TLP Aggregate replace
-/// the SELECT list but keep these parts, where such a reference would rebind to a table column.
+/// True if any of `parts` references a SELECT-list alias, which rebinds to a table column once the SELECT list is replaced.
 bool referencesSelectAlias(const ASTSelectQuery & select, const ASTs & parts, const NameToNameMap & query_parameters)
 {
     std::unordered_set<String> select_aliases;
@@ -2438,8 +2437,7 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
         }
     }
 
-    /// The partition queries replace the SELECT list but keep WITH, FROM, GROUP BY and the aggregate arguments.
-    /// WHERE is not checked: the three partitions cover every row whatever the predicate binds to.
+    /// The partition queries replace the SELECT list and keep these parts. WHERE is safe: the partitions cover every row.
     {
         ASTs kept_parts = {select.with(), select.tables(), select.groupBy()};
         kept_parts.insert(kept_parts.end(), agg_data.aggregates.begin(), agg_data.aggregates.end());
