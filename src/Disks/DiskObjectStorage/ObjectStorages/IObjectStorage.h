@@ -582,7 +582,7 @@ public:
     }
     virtual std::shared_ptr<const S3::Client> tryGetS3StorageClient() { return nullptr; }
 
-    virtual std::shared_ptr<const S3Settings> tryGetS3StorageSettings() const { return nullptr; }
+    [[nodiscard]] virtual std::shared_ptr<const S3Settings> tryGetS3StorageSettings() const { return nullptr; }
 #endif
 
     /// Invokes the catalog-vended credentials refresh callback (e.g. for Glue / Unity / REST
