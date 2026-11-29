@@ -125,3 +125,9 @@ mixed groups	a	1	1
 mixed groups, table	Obj	0	0
 mixed groups, table	a	1	1
 large const object	256
+LowCardinality result	x	x	x	\N		x	LowCardinality(String)
+Enum result	b	b	a	a	a	a	b	a	\N
+Enum result, rows	0	b	b
+Enum result, rows	1	a	a
+Enum result, rows	2	b	b
+Enum result, rows	3	a	a

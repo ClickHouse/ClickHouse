@@ -357,3 +357,21 @@ FROM (SELECT materialize('{"a": {"flag": true}, "Obj": {"flag": true}}')::JSON(O
 -- A constant `JSON` object is not expanded to one copy per row, also when all the rows have the same non-constant key.
 SELECT 'large const object', sum(JSONExtractInt(CAST(concat('{"blob": "', repeat('x', 1000000), '", "a": 1}'), 'JSON'), materialize('a')))
 FROM numbers(256) SETTINGS max_memory_usage = 134217728;
+
+-- A `LowCardinality` result is produced from its dictionary type, and an `Enum` result gets the default of the `Enum`
+-- (not a zero, which may be not one of its values) where the key is absent or the value is not one of its names.
+SELECT 'LowCardinality result',
+    JSONExtract(j, 's', 'LowCardinality(String)'), JSONExtract(toString(j), 's', 'LowCardinality(String)'),
+    JSONExtract(j, 's', 'LowCardinality(Nullable(String))'), JSONExtract(j, 'absent', 'LowCardinality(Nullable(String))'),
+    JSONExtract(j, 'absent', 'LowCardinality(String)'), JSONExtractCaseInsensitive(j, 'S', 'LowCardinality(String)'),
+    toTypeName(JSONExtract(j, 's', 'LowCardinality(String)'))
+FROM (SELECT materialize('{"s": "x"}')::JSON AS j);
+SELECT 'Enum result',
+    JSONExtract(j, 'e', 'Enum8(''a'' = 1, ''b'' = 2)'), JSONExtract(toString(j), 'e', 'Enum8(''a'' = 1, ''b'' = 2)'),
+    JSONExtract(j, 'absent', 'Enum8(''a'' = 1, ''b'' = 2)'), JSONExtract(toString(j), 'absent', 'Enum8(''a'' = 1, ''b'' = 2)'),
+    JSONExtract(j, 'x', 'Enum8(''a'' = 1, ''b'' = 2)'), JSONExtract(toString(j), 'x', 'Enum8(''a'' = 1, ''b'' = 2)'),
+    JSONExtractCaseInsensitive(j, 'E', 'Enum8(''a'' = 1, ''b'' = 2)'), JSONExtractCaseInsensitive(j, 'ABSENT', 'Enum8(''a'' = 1, ''b'' = 2)'),
+    JSONExtract(j, 'absent', 'Nullable(Enum8(''a'' = 1, ''b'' = 2))')
+FROM (SELECT materialize('{"e": "b", "x": "zzz"}')::JSON AS j);
+SELECT 'Enum result, rows', id, JSONExtract(j, 'e', 'Enum8(''a'' = 1, ''b'' = 2)'), JSONExtract(j, k, 'Enum8(''a'' = 1, ''b'' = 2)')
+FROM (SELECT number AS id, if(number % 2 = 0, '{"e": "b"}', '{"f": 1}')::JSON AS j, materialize('e') AS k FROM numbers(4)) ORDER BY id;

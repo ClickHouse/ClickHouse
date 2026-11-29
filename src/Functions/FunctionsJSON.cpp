@@ -312,6 +312,45 @@ public:
             return !isTuple(nested) && nested->canBeInsideNullable();
         }
 
+        /// Casts the value stored at a path to the result type of the function, giving the default of the
+        /// result type where the value is absent or cannot be converted - the same as for a JSON string.
+        /// `accurateCastOrNull` cannot produce a `LowCardinality` type, so the cast is done to its dictionary
+        /// type and the result is converted afterwards. And the default of a type such as `Enum` is not the
+        /// zero that `removeNullable` would expose (it may be not a value of the `Enum` at all), so it is
+        /// inserted explicitly.
+        static ColumnPtr castObjectSubcolumnTo(const ColumnPtr & column, const DataTypePtr & type, const DataTypePtr & result_type)
+        {
+            const DataTypePtr target = removeLowCardinality(result_type);
+            ColumnPtr casted = castColumnAccurateOrNull({column, type, ""}, target);
+
+            if (!target->isNullable())
+            {
+                casted = casted->convertToFullColumnIfConst();
+                const auto * nullable = typeid_cast<const ColumnNullable *>(casted.get());
+                if (nullable && !target->isDefaultInsertTrivial())
+                {
+                    const auto & null_map = nullable->getNullMapData();
+                    const IColumn & nested = nullable->getNestedColumn();
+                    auto with_defaults = target->createColumn();
+                    with_defaults->reserve(null_map.size());
+                    for (size_t i = 0; i < null_map.size(); ++i)
+                    {
+                        if (null_map[i])
+                            target->insertDefaultInto(*with_defaults);
+                        else
+                            with_defaults->insertFrom(nested, i);
+                    }
+                    casted = std::move(with_defaults);
+                }
+                else
+                    casted = removeNullable(casted);
+            }
+
+            if (!target->equals(*result_type))
+                casted = castColumn({casted, target, ""}, result_type);
+            return casted;
+        }
+
         static bool arePathArgumentsStrings(const ColumnsWithTypeAndName & arguments, size_t num_path_arguments)
         {
             for (size_t i = 1; i <= num_path_arguments; ++i)
@@ -846,10 +885,7 @@ public:
 
                         VectorWithMemoryTracking<ColumnPtr> per_path_casted(num_paths);
                         for (size_t k = 0; k < num_paths; ++k)
-                        {
-                            auto casted = castColumnAccurateOrNull({per_path_merged[k], per_path_merged_type[k], ""}, cast_target);
-                            per_path_casted[k] = cast_target->isNullable() ? casted : removeNullable(casted);
-                        }
+                            per_path_casted[k] = castObjectSubcolumnTo(per_path_merged[k], per_path_merged_type[k], cast_target);
 
                         auto result_column = result_type->createColumn();
                         result_column->reserve(input_rows_count);
@@ -857,7 +893,7 @@ public:
                         {
                             size_t pick = pick_path_for_row(i);
                             if (pick == num_paths)
-                                result_column->insertDefault();
+                                result_type->insertDefaultInto(*result_column);
                             else
                                 result_column->insertFrom(*per_path_casted[pick], i);
                         }
@@ -902,8 +938,7 @@ public:
             }
             else
             {
-                auto casted = castColumnAccurateOrNull({merged, merged_type, ""}, result_type);
-                return result_type->isNullable() ? casted : removeNullable(casted);
+                return castObjectSubcolumnTo(merged, merged_type, result_type);
             }
         }
     };
