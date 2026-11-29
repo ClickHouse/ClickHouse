@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -15,7 +16,6 @@
 #include <Columns/ColumnNullable.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
 
 
@@ -58,7 +58,7 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
         return {"intercept", "slope"};
     }
 
-    using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+    using Sample = std::pair<TimestampType, ValueType>;
 
     /// Per-bucket regression data, kept as numerically stable centered moments (Welford's algorithm with Chan's
     /// parallel merge). `mean_x`/`mean_y` are the running means; `m2_x = sum of (x - mean_x)^2` and
@@ -147,14 +147,12 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
                 return TimestampType(base);
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(std::span<const Sample> samples, GridScaleTimestampType bucket_end_timestamp)
         {
             /// Preaggregate the bucket's samples into centered moments; the accumulation is order-independent, so any iteration order would do.
             Summary summary;
-            samples.forEachSample([&summary, this](TimestampType timestamp, ValueType value)
-            {
+            for (const auto & [timestamp, value] : samples)
                 summary.add(timestamp, value, base);
-            });
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -211,10 +209,10 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
         }
     };
 
-    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`.
-    using Bucket = Samples;
+    /// The state keeps all samples in one sorted buffer, and the aggregator preaggregates each bucket's run of it into a `Summary`.
+    using Bucket = std::span<const Sample>;
 
-    static constexpr UInt16 FORMAT_VERSION = 4;
+    static constexpr UInt16 FORMAT_VERSION = 5;
 
     /// `getStackSizeForTwoStacks` switches to the two-stack queue once the average number of populated buckets
     /// in a window reaches this value; below it, recomputing the window each grid point is cheaper. The

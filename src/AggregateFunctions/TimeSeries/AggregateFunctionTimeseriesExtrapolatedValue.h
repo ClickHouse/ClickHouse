@@ -10,11 +10,11 @@
 #include <DataTypes/DataTypesDecimal.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
 
 #include <optional>
 #include <span>
+#include <utility>
 
 namespace DB
 {
@@ -42,7 +42,7 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
             return "timeSeriesDeltaToGrid";
     }
 
-    using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+    using Sample = std::pair<TimestampType, ValueType>;
 
     /// Summary of a bucket or of the whole window: first/last sample, count and reset adjustment.
     /// The timestamps keep the type of the input columns, they are converted to the grid in `getResult`.
@@ -112,7 +112,7 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         {
         }
 
-        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(std::span<const Sample> samples, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
             for (const auto & [timestamp, value] : samples)
@@ -223,8 +223,7 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
     };
 
     /// The state keeps all samples in one sorted buffer, and the aggregator preaggregates each bucket's run of it into a `Summary`.
-    static constexpr bool flat_samples = true;
-    using Bucket = Samples;
+    using Bucket = std::span<const Sample>;
 
     static constexpr UInt16 FORMAT_VERSION = 6;
 };

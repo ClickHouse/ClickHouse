@@ -2,13 +2,13 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <utility>
 
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesQuantileHelpers.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSortedValues.h>
 
@@ -33,10 +33,10 @@ struct AggregateFunctionTimeseriesMadToGridTraits
         return "timeSeriesMadToGrid";
     }
 
-    using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+    using Sample = std::pair<TimestampType, ValueType>;
 
-    /// The bucket stores raw samples: the timestamps are needed to collapse duplicate timestamps into one sample.
-    using Bucket = Samples;
+    /// The state keeps all samples in one sorted buffer with duplicate timestamps collapsed, and the aggregator takes each bucket's run of it.
+    using Bucket = std::span<const Sample>;
 
     /// The sorted values of the window, so the median is read from them without sorting.
     using Summary = AggregateFunctionTimeseriesSortedValues<ValueType>;
@@ -61,16 +61,15 @@ struct AggregateFunctionTimeseriesMadToGridTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(std::span<const Sample> samples, GridScaleTimestampType bucket_end_timestamp)
         {
-            VectorWithMemoryTracking<ValueType> values;
-            samples.forEachSample([&values](TimestampType /*timestamp*/, ValueType value)
-            {
-                values.push_back(value);
-            });
-
-            if (values.empty())
+            if (samples.empty())
                 return;
+
+            VectorWithMemoryTracking<ValueType> values;
+            values.reserve(samples.size());
+            for (const auto & sample : samples)
+                values.push_back(sample.second);
 
             if (one_bucket_windows)
             {
@@ -108,7 +107,7 @@ struct AggregateFunctionTimeseriesMadToGridTraits
         }
     };
 
-    static constexpr UInt16 FORMAT_VERSION = 1;
+    static constexpr UInt16 FORMAT_VERSION = 2;
 };
 
 

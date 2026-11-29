@@ -69,14 +69,15 @@ using Dataset = std::vector<Buckets>;  /// one Buckets map per series; STYLE_CHE
 struct IndexedBucket
 {
     size_t index;
-    const Bucket * bucket;
+    Bucket * bucket;
 };
 
 /// The common per-bucket work: read the bucket's sample(s), as the real `addBucket` does.
-Float64 processBucket(const Bucket & bucket)
+Float64 processBucket(Bucket & bucket)
 {
     Float64 sum = 0;
-    bucket.forEachSample([&sum](DateTime64, Float64 value) { sum += value; });
+    for (const auto & sample : bucket.getSortedSamples())
+        sum += sample.second;
     return sum;
 }
 
@@ -114,19 +115,19 @@ Dataset buildDataset(Float64 density)
 enum class Strategy { RangeScan, Sort };
 
 /// Best (minimum over REPEATS) ns per populated bucket for one strategy over the whole dataset.
-Float64 measureNanoseconds(Strategy strategy, size_t bucket_count, const Dataset & dataset, Float64 & checksum)
+Float64 measureNanoseconds(Strategy strategy, size_t bucket_count, Dataset & dataset, Float64 & checksum)
 {
     Float64 best = 1e30;
     for (int r = 0; r < REPEATS; ++r)
     {
         Stopwatch stopwatch;
-        for (const auto & buckets : dataset)
+        for (auto & buckets : dataset)
         {
             if (strategy == Strategy::RangeScan)
             {
                 for (size_t i = 0; i < bucket_count; ++i)
                 {
-                    const auto * it = buckets.find(i);
+                    auto * it = buckets.find(i);
                     if (it)
                         checksum += processBucket(it->getMapped());
                 }
@@ -136,7 +137,7 @@ Float64 measureNanoseconds(Strategy strategy, size_t bucket_count, const Dataset
                 /// Collect the populated buckets (a fresh vector per finalize, as production does), sort, process.
                 VectorWithMemoryTracking<IndexedBucket> ordered;
                 ordered.reserve(buckets.size());
-                for (const auto & entry : buckets)
+                for (auto & entry : buckets)
                     ordered.push_back({entry.getKey(), &entry.getMapped()});
                 ::sort(ordered.begin(), ordered.end(),
                     [](const IndexedBucket & lhs, const IndexedBucket & rhs) { return lhs.index < rhs.index; });
@@ -166,7 +167,7 @@ int mainEntryExampleTimeSeriesToGridRangeScanVsStdSort(int, char **)
     bool range_still_winning = true;
     for (Float64 density : {1.0, 0.9, 0.8, 0.7, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1})
     {
-        const Dataset dataset = buildDataset(density);
+        Dataset dataset = buildDataset(density);
         const size_t bucket_count = bucketCountForDensity(density);
         const Float64 range_scan_ns = measureNanoseconds(Strategy::RangeScan, bucket_count, dataset, checksum);
         const Float64 sort_ns = measureNanoseconds(Strategy::Sort, bucket_count, dataset, checksum);

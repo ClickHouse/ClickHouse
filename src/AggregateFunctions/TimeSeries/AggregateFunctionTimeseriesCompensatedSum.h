@@ -3,10 +3,10 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <utility>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
 
 
@@ -24,7 +24,7 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
     using ValueType = ValueType_;
     using TimestampType = TimestampType_;
 
-    using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+    using Sample = std::pair<TimestampType, ValueType>;
 
     using ResultType = Float64;
 
@@ -83,13 +83,11 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(std::span<const Sample> samples, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            samples.forEachSample([&summary](TimestampType timestamp, ValueType value)
-            {
+            for (const auto & [timestamp, value] : samples)
                 summary.add(timestamp, value);
-            });
 
             if (summary.count == 0)
                 return;
@@ -116,9 +114,10 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
         }
     };
 
-    using Bucket = Samples;
+    /// The state keeps all samples in one sorted buffer, and the aggregator preaggregates each bucket's run of it into a `Summary`.
+    using Bucket = std::span<const Sample>;
 
-    static constexpr UInt16 FORMAT_VERSION = 2;
+    static constexpr UInt16 FORMAT_VERSION = 3;
 
     /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
     /// two-stacks first wins at 6 buckets per window and is 2x faster from 18.

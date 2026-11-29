@@ -3,10 +3,11 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <span>
+#include <utility>
 
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
 
 
@@ -30,7 +31,7 @@ struct AggregateFunctionTimeseriesVarianceTraits
         return is_stddev ? "timeSeriesStddevToGrid" : "timeSeriesStdvarToGrid";
     }
 
-    using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+    using Sample = std::pair<TimestampType, ValueType>;
 
     /// Welford/Chan centered moments, as in `varPopStable`: no cancellation like in the naive `sum2 - sum * sum / n`
     /// formula, and `merge` is commutative and associative up to rounding. There is no `unmerge` because subtracting
@@ -86,13 +87,11 @@ struct AggregateFunctionTimeseriesVarianceTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(std::span<const Sample> samples, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            samples.forEachSample([&summary](TimestampType, ValueType value)
-            {
-                summary.add(value);
-            });
+            for (const auto & sample : samples)
+                summary.add(sample.second);
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -124,11 +123,11 @@ struct AggregateFunctionTimeseriesVarianceTraits
         }
     };
 
-    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`,
-    /// so samples sharing a timestamp collapse to one before they contribute to the moments.
-    using Bucket = Samples;
+    /// The state keeps all samples in one sorted buffer with duplicate timestamps collapsed, and the aggregator
+    /// preaggregates each bucket's run of it into a `Summary`.
+    using Bucket = std::span<const Sample>;
 
-    static constexpr UInt16 FORMAT_VERSION = 1;
+    static constexpr UInt16 FORMAT_VERSION = 2;
 
     /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
     /// two-stacks first wins at 4 buckets per window and is 2x faster from 10.
