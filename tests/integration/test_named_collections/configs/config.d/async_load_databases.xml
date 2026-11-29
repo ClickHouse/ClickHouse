@@ -1,0 +1,5 @@
+<clickhouse>
+  <!-- A failed table load must report itself on access instead of refusing the start,
+       whatever the default of the `config.xml` the tested build ships. -->
+  <async_load_databases>true</async_load_databases>
+</clickhouse>

@@ -28,6 +28,7 @@ def cluster():
             "node",
             main_configs=[
                 "configs/config.d/named_collections.xml",
+                "configs/config.d/async_load_databases.xml",
             ],
             user_configs=[
                 "configs/users.d/users.xml",
@@ -1269,8 +1270,9 @@ def test_missing_collection_still_fails_a_push_source(cluster):
     rename veto and streaming controls that a stand-in cannot forward, so a missing collection
     must keep failing its load. A `URL` table in the same database still gets its stand-in.
 
-    The instance loads databases asynchronously, so a failed load reports itself on access
-    (`ASYNC_LOAD_WAIT_FAILED`) rather than refusing the start.
+    The instance loads databases asynchronously (`configs/config.d/async_load_databases.xml`
+    pins it, as a build may ship a `config.xml` with `async_load_databases = false`), so a failed
+    load reports itself on access (`ASYNC_LOAD_WAIT_FAILED`) rather than refusing the start.
     """
     node = cluster.instances["node"]
 
