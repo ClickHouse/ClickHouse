@@ -117,6 +117,36 @@ ALTER TABLE t_alter_previous_commands_readd RENAME COLUMN q TO r, DROP COLUMN r,
 SELECT id, q FROM t_alter_previous_commands_readd;
 DROP TABLE t_alter_previous_commands_readd;
 
+-- And when the renamed column is cleared instead of dropped: the column computed from it is computed again.
+CREATE TABLE t_alter_previous_commands_readd (id UInt64, q UInt32, c UInt32 MATERIALIZED q + 1) ENGINE = MergeTree ORDER BY id SETTINGS min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+INSERT INTO t_alter_previous_commands_readd (id, q) VALUES (1, 0);
+ALTER TABLE t_alter_previous_commands_readd MODIFY COLUMN q UInt32 DEFAULT 99;
+ALTER TABLE t_alter_previous_commands_readd RENAME COLUMN q TO r, CLEAR COLUMN r, ADD COLUMN IF NOT EXISTS q UInt32 DEFAULT 7;
+SELECT id, r, q, c FROM t_alter_previous_commands_readd;
+DROP TABLE t_alter_previous_commands_readd;
+
+CREATE TABLE t_alter_previous_commands_readd (id UInt64, q UInt32, c UInt32 MATERIALIZED q + 1) ENGINE = MergeTree ORDER BY id SETTINGS min_rows_for_wide_part = 1000000000, min_bytes_for_wide_part = 1000000000, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+INSERT INTO t_alter_previous_commands_readd (id, q) VALUES (1, 0);
+ALTER TABLE t_alter_previous_commands_readd MODIFY COLUMN q UInt32 DEFAULT 99;
+ALTER TABLE t_alter_previous_commands_readd RENAME COLUMN q TO r, CLEAR COLUMN r, ADD COLUMN IF NOT EXISTS q UInt32 DEFAULT 7;
+SELECT id, r, q, c FROM t_alter_previous_commands_readd;
+DROP TABLE t_alter_previous_commands_readd;
+
+-- And when a later command renames another column with the mark to the old name of the cleared one.
+CREATE TABLE t_alter_previous_commands_readd (id UInt64, q UInt32, x UInt32) ENGINE = MergeTree ORDER BY id SETTINGS min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+INSERT INTO t_alter_previous_commands_readd VALUES (1, 0, 0);
+ALTER TABLE t_alter_previous_commands_readd MODIFY COLUMN q UInt32 DEFAULT 99;
+ALTER TABLE t_alter_previous_commands_readd RENAME COLUMN q TO r, CLEAR COLUMN r, RENAME COLUMN x TO q;
+SELECT id, r, q FROM t_alter_previous_commands_readd;
+DROP TABLE t_alter_previous_commands_readd;
+
+CREATE TABLE t_alter_previous_commands_readd (id UInt64, q UInt32, x UInt32) ENGINE = MergeTree ORDER BY id SETTINGS min_rows_for_wide_part = 1000000000, min_bytes_for_wide_part = 1000000000, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+INSERT INTO t_alter_previous_commands_readd VALUES (1, 0, 0);
+ALTER TABLE t_alter_previous_commands_readd MODIFY COLUMN q UInt32 DEFAULT 99;
+ALTER TABLE t_alter_previous_commands_readd RENAME COLUMN q TO r, CLEAR COLUMN r, RENAME COLUMN x TO q;
+SELECT id, r, q FROM t_alter_previous_commands_readd;
+DROP TABLE t_alter_previous_commands_readd;
+
 CREATE TABLE t_alter_previous_commands_readd (id UInt64, n Nested(a UInt32)) ENGINE = MergeTree ORDER BY id SETTINGS min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_alter_previous_commands_readd VALUES (1, [42]);
 ALTER TABLE t_alter_previous_commands_readd DROP COLUMN n, ADD COLUMN n Nested(a UInt32), RENAME COLUMN `n.a` TO `n.c`;

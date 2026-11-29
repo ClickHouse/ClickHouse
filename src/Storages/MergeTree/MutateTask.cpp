@@ -944,7 +944,7 @@ static void splitAndModifyMutationCommands(
         }
     }
 
-    /// The stored missing-column marker that each drop of the batch removes, following the earlier renames of the batch.
+    /// The stored missing-column marker that each drop or clear of the batch removes, following the earlier renames of the batch.
     std::unordered_map<const MutationCommand *, String> marker_dropped_by;
     {
         std::unordered_map<String, String> markers; /// name in the batch -> stored name
@@ -963,7 +963,7 @@ static void splitAndModifyMutationCommands(
                 markers.erase(it);
                 markers[command.rename_to] = std::move(stored_name);
             }
-            else if (command.type == MutationCommand::Type::DROP_COLUMN && !command.clear)
+            else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
                 marker_dropped_by.emplace(&command, it->second);
                 markers.erase(it);
@@ -1117,6 +1117,11 @@ static void splitAndModifyMutationCommands(
             /// `part_columns` keeps the names of the dropped stored columns, and a marker can be renamed to one of them.
             else if (auto it = marker_dropped_by.find(&command); it != marker_dropped_by.end())
             {
+                if (command.clear)
+                {
+                    for_interpreter.push_back(command);
+                    mutated_columns.emplace(command.column_name);
+                }
                 for_file_renames.push_back({.type = MutationCommand::Type::DROP_COLUMN, .column_name = it->second});
             }
             else if (bool share_nested = (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets],
@@ -1506,6 +1511,8 @@ static void splitAndModifyMutationCommands(
                 /// Marker-only DROP/CLEAR has the same logical effect as physical data.
                 if (auto it = marker_dropped_by.find(&command); it != marker_dropped_by.end())
                 {
+                    if (command.clear)
+                        for_interpreter.push_back(command);
                     for_file_renames.push_back({.type = MutationCommand::Type::DROP_COLUMN, .column_name = it->second});
                 }
                 else if (command.clear && part->getSerializationInfos().isMissingColumn(nameInPart(command.column_name)))
