@@ -2007,6 +2007,11 @@ void MutationsInterpreter::prepare(bool dry_run)
             /// producing a stale index. (A plain-column index over the same target is still allowed and
             /// rebuilt; `MATERIALIZE INDEX` / `OPTIMIZE FINAL` rebuild the stale shapes correctly
             /// afterwards, as they run over the already-reset part.)
+            ///
+            /// Only a column TTL resets its target, so the refusals look at `column_ttl_targets`. A row
+            /// TTL marks every physical column as `TTL_TARGET` too, but it only deletes rows: all the
+            /// columns are rewritten and the index is rebuilt from consistent values, the same as
+            /// `MATERIALIZE TTL` does, so an index over an unrelated column must not be refused.
             if (!ttl_target_columns.empty())
             {
                 for (const auto & index : indices_desc)
@@ -2014,8 +2019,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                     for (const auto & required_column : index.expression->getRequiredColumns())
                     {
                         auto resolved = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::All, required_column);
-                        if (resolved && resolved->isSubcolumn()
-                            && std::ranges::find(ttl_target_columns, resolved->getNameInStorage()) != ttl_target_columns.end())
+                        if (resolved && resolved->isSubcolumn() && column_ttl_targets.contains(resolved->getNameInStorage()))
                             throw Exception(ErrorCodes::CANNOT_UPDATE_COLUMN,
                                 "Refused to materialize column {} because it drives a TTL that resets column {}, whose "
                                 "subcolumn {} is read by skip index {}. Recomputing the column would require rebuilding "
@@ -2042,7 +2046,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                     {
                         for (const auto & required_column : index.expression->getRequiredColumns())
                         {
-                            if (std::ranges::find(ttl_target_columns, required_column) != ttl_target_columns.end())
+                            if (column_ttl_targets.contains(required_column))
                                 throw Exception(ErrorCodes::CANNOT_UPDATE_COLUMN,
                                     "Refused to materialize column {} because it drives a TTL that resets column {}, "
                                     "which is read by skip index {} inside a computed expression. Recomputing the column "
