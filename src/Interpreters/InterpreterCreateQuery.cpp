@@ -2079,6 +2079,14 @@ AccessType getDropAccessType(const IStorage & table)
     return AccessType::DROP_TABLE;
 }
 
+/// `CREATE OR REPLACE VIEW` refuses to replace a table and its data, as `DROP VIEW` does.
+/// A dictionary keeps no data of its own and may still be replaced by a view.
+void checkCanBeReplacedByView(const IStorage & table)
+{
+    if (!table.isView() && !table.isDictionary())
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a View", table.getStorageID().getNameForLogs());
+}
+
 }
 
 BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
@@ -2461,15 +2469,6 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 "CREATE CLONE AS is not supported with Replicated databases. Consider using separate CREATE and INSERT queries.");
     }
 
-    /// Both replace paths below silently drop whatever has this name, so refuse to replace a table and its data,
-    /// as `DROP VIEW` does. A dictionary keeps no data of its own and may still be replaced by a view.
-    if (create.replace_view && database)
-    {
-        if (auto existing = database->tryGetTable(create.getTable(), getContext());
-            existing && !existing->isView() && !existing->isDictionary())
-            throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a View", existing->getStorageID().getNameForLogs());
-    }
-
     if (database && database->shouldReplicateQuery(getContext(), query_ptr))
     {
         chassert(!ddl_guard);
@@ -2789,6 +2788,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             return false;
         if (create.replace_view)
         {
+            checkCanBeReplacedByView(*database->getTable(create.getTable(), getContext()));
+
             /// when executing CREATE OR REPLACE VIEW, drop current existing view
             auto drop_ast = make_intrusive<ASTDropQuery>();
             drop_ast->setDatabase(create.getDatabase());
@@ -3420,10 +3421,12 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         InterpreterRenameQuery interpreter_rename{ast_rename, rename_context};
         interpreter_rename.setSkipAccessCheck(true);
         interpreter_rename.setPreSwapCheck(
-            [&current_context](const StorageID & to_drop_id)
+            [&current_context, &create](const StorageID & to_drop_id)
             {
                 if (auto to_drop = DatabaseCatalog::instance().tryGetTable(to_drop_id, current_context))
                 {
+                    if (create.replace_view)
+                        checkCanBeReplacedByView(*to_drop);
                     /// The replaced table is dropped after the swap, under an internal temporary name that
                     /// grants cannot cover, so check the drop privilege for its kind here, on its real name.
                     current_context->checkAccess(getDropAccessType(*to_drop), to_drop_id);
