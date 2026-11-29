@@ -341,6 +341,237 @@ SELECT 'Int64 key', count() FROM tab WHERE hasTokenPrefix(m[-1], 'env:prod') SET
 
 DROP TABLE tab;
 
+-- An index on the subcolumn itself is found by the element function too,
+-- so optimize_functions_to_subcolumns does not change the result.
+CREATE TABLE tab
+(
+    id UInt32,
+    m Map(String, String),
+    t Tuple(k String),
+    INDEX idx_m(m.key_k) TYPE text(tokenizer = array) GRANULARITY 1,
+    INDEX idx_t(t.k) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', text_index_posting_list_block_size = 1048576,
+    map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets';
+
+INSERT INTO tab SELECT number, if(number < 16, map('k', 'env:prod-eu'), map('x', 'env:prod-eu')), tuple(if(number < 16, 'env:prod-eu', 'other')) FROM numbers(64);
+
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenPrefix(m['k'], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenPrefix(m['k'], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenPrefix(m['k'], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenPrefix(m['k'], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenLike(m['k'], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenLike(m['k'], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenLike(m['k'], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenLike(m['k'], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenMatch(m['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenMatch(m['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenMatch(m['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'subcolumn index map', count() FROM tab WHERE hasTokenMatch(m['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'subcolumn index tuple', count() FROM tab WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'subcolumn index tuple position', count() FROM tab WHERE hasTokenLike(t.1, 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'subcolumn index tuple position', count() FROM tab WHERE hasTokenLike(t.1, 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'subcolumn index tuple position', count() FROM tab WHERE hasTokenLike(tupleElement(t, -1), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'subcolumn index tuple position', count() FROM tab WHERE hasTokenLike(tupleElement(t, -1), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'subcolumn index tuple position', count() FROM tab WHERE hasTokenLike(tupleElement(t, toInt64(1)), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'subcolumn index tuple position', count() FROM tab WHERE hasTokenLike(tupleElement(t, toInt64(1)), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+
+DROP TABLE tab;
+
+-- An index on the element function is found by the subcolumn too, e.g. t.k for tupleElement(t, 'k'),
+-- which optimize_functions_to_subcolumns reads through a Merge table.
+CREATE TABLE tab
+(
+    id UInt32,
+    t Tuple(k String),
+    INDEX idx_t(tupleElement(t, 'k')) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', text_index_posting_list_block_size = 1048576;
+
+CREATE TABLE tab_position
+(
+    id UInt32,
+    t Tuple(k String),
+    INDEX idx_t(tupleElement(t, 1)) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', text_index_posting_list_block_size = 1048576;
+
+CREATE TABLE tab_merge AS tab ENGINE = Merge(currentDatabase(), '^tab$');
+CREATE TABLE tab_position_merge AS tab_position ENGINE = Merge(currentDatabase(), '^tab_position$');
+
+INSERT INTO tab SELECT number, tuple(if(number < 16, 'env:prod-eu', 'other')) FROM numbers(64);
+INSERT INTO tab_position SELECT * FROM tab;
+
+SELECT 'element index', count() FROM tab WHERE hasTokenPrefix(t.k, 'env:prod') SETTINGS use_skip_indexes = 1;
+SELECT 'element index', count() FROM tab WHERE hasTokenPrefix(t.k, 'env:prod') SETTINGS use_skip_indexes = 0;
+SELECT 'element index', count() FROM tab WHERE hasTokenLike(t.k, 'env:prod-%') SETTINGS use_skip_indexes = 1;
+SELECT 'element index', count() FROM tab WHERE hasTokenLike(t.k, 'env:prod-%') SETTINGS use_skip_indexes = 0;
+SELECT 'element index', count() FROM tab WHERE hasTokenMatch(t.k, '^env:prod-(eu|us)$') SETTINGS use_skip_indexes = 1;
+SELECT 'element index', count() FROM tab WHERE hasTokenMatch(t.k, '^env:prod-(eu|us)$') SETTINGS use_skip_indexes = 0;
+SELECT 'element index', count() FROM tab WHERE hasTokenPrefix(t.1, 'env:prod');
+SELECT 'element index', count() FROM tab WHERE hasTokenLike(t.1, 'env:prod-%');
+SELECT 'element index', count() FROM tab WHERE hasTokenMatch(t.1, '^env:prod-(eu|us)$');
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'element index', count() FROM tab_merge WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'element position index', count() FROM tab_position WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod');
+SELECT 'element position index', count() FROM tab_position WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%');
+SELECT 'element position index', count() FROM tab_position WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$');
+SELECT 'element position index', count() FROM tab_position WHERE hasTokenPrefix(t.k, 'env:prod') SETTINGS use_skip_indexes = 1;
+SELECT 'element position index', count() FROM tab_position WHERE hasTokenPrefix(t.k, 'env:prod') SETTINGS use_skip_indexes = 0;
+SELECT 'element position index', count() FROM tab_position WHERE hasTokenLike(t.k, 'env:prod-%') SETTINGS use_skip_indexes = 1;
+SELECT 'element position index', count() FROM tab_position WHERE hasTokenLike(t.k, 'env:prod-%') SETTINGS use_skip_indexes = 0;
+SELECT 'element position index', count() FROM tab_position WHERE hasTokenMatch(t.k, '^env:prod-(eu|us)$') SETTINGS use_skip_indexes = 1;
+SELECT 'element position index', count() FROM tab_position WHERE hasTokenMatch(t.k, '^env:prod-(eu|us)$') SETTINGS use_skip_indexes = 0;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenPrefix(tupleElement(t, 1), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenPrefix(tupleElement(t, 1), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenPrefix(tupleElement(t, 1), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenPrefix(tupleElement(t, 1), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenLike(tupleElement(t, 1), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenLike(tupleElement(t, 1), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenLike(tupleElement(t, 1), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenLike(tupleElement(t, 1), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenMatch(tupleElement(t, 1), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenMatch(tupleElement(t, 1), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenMatch(tupleElement(t, 1), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'element position index', count() FROM tab_position_merge WHERE hasTokenMatch(tupleElement(t, 1), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+
+DROP TABLE tab_merge;
+DROP TABLE tab_position_merge;
+DROP TABLE tab;
+DROP TABLE tab_position;
+
+-- The same for a Nullable tuple, whose subcolumn t.k reads tupleElement(t, 'k') only if the element can be NULL.
+SET enable_nullable_tuple_type = 1;
+
+CREATE TABLE tab
+(
+    id UInt32,
+    t Nullable(Tuple(k String)),
+    INDEX idx_t(tupleElement(t, 'k')) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', text_index_posting_list_block_size = 1048576;
+
+CREATE TABLE tab_merge AS tab ENGINE = Merge(currentDatabase(), '^tab$');
+
+INSERT INTO tab SELECT number, if(number < 16, tuple('env:prod-eu'), NULL) FROM numbers(64);
+
+SELECT 'nullable tuple', count() FROM tab WHERE hasTokenPrefix(t.k, 'env:prod');
+SELECT 'nullable tuple', count() FROM tab WHERE hasTokenLike(t.k, 'env:prod-%');
+SELECT 'nullable tuple', count() FROM tab WHERE hasTokenMatch(t.k, '^env:prod-(eu|us)$');
+SELECT 'nullable tuple', count() FROM tab_merge WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT 'nullable tuple', count() FROM tab_merge WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT 'nullable tuple', count() FROM tab_merge WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT 'nullable tuple', count() FROM tab_merge WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT 'nullable tuple', count() FROM tab_merge WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT 'nullable tuple', count() FROM tab_merge WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1;
+
+DROP TABLE tab_merge;
+DROP TABLE tab;
+
+-- An Array element of a Nullable tuple is not NULL under a NULL tuple, so t.k is another expression and keeps the default tokenizer.
+CREATE TABLE tab
+(
+    id UInt32,
+    t Nullable(Tuple(k Array(String))),
+    INDEX idx_t(tupleElement(t, 'k')) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', text_index_posting_list_block_size = 1048576;
+
+CREATE TABLE tab_merge AS tab ENGINE = Merge(currentDatabase(), '^tab$');
+
+INSERT INTO tab SELECT number, if(number < 16, tuple(['env:prod-eu']), NULL) FROM numbers(64);
+
+SELECT 'nullable tuple array', count() FROM tab WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod');
+SELECT 'nullable tuple array', count() FROM tab WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%');
+SELECT 'nullable tuple array', count() FROM tab WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$');
+SELECT 'nullable tuple array', count() FROM tab WHERE hasTokenPrefix(t.k, 'env:prod') SETTINGS use_skip_indexes = 1;
+SELECT 'nullable tuple array', count() FROM tab WHERE hasTokenPrefix(t.k, 'env:prod') SETTINGS use_skip_indexes = 0;
+SELECT 'nullable tuple array', count() FROM tab WHERE hasTokenLike(t.k, 'env:prod-%') SETTINGS use_skip_indexes = 1;
+SELECT 'nullable tuple array', count() FROM tab WHERE hasTokenLike(t.k, 'env:prod-%') SETTINGS use_skip_indexes = 0;
+SELECT 'nullable tuple array', count() FROM tab WHERE hasTokenMatch(t.k, '^env:prod-(eu|us)$') SETTINGS use_skip_indexes = 1;
+SELECT 'nullable tuple array', count() FROM tab WHERE hasTokenMatch(t.k, '^env:prod-(eu|us)$') SETTINGS use_skip_indexes = 0;
+SELECT 'nullable tuple array', count() FROM tab_merge WHERE hasTokenPrefix(tupleElement(t, 'k'), 'env:prod') SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT 'nullable tuple array', count() FROM tab_merge WHERE hasTokenLike(tupleElement(t, 'k'), 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT 'nullable tuple array', count() FROM tab_merge WHERE hasTokenMatch(tupleElement(t, 'k'), '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 1;
+
+DROP TABLE tab_merge;
+DROP TABLE tab;
+
+SET enable_nullable_tuple_type = DEFAULT;
+
+-- Before the subcolumn rewrite, m['k'] finds the index on m[1] of an Enum key, and m[1] the index on m['k'].
+CREATE TABLE tab
+(
+    id UInt32,
+    m Map(Enum8('k' = 1, 'x' = 2), String),
+    INDEX idx_1(m[1]) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', text_index_posting_list_block_size = 1048576,
+    map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets';
+
+CREATE TABLE tab_name
+(
+    id UInt32,
+    m Map(Enum8('k' = 1, 'x' = 2), String),
+    INDEX idx_k(m['k']) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', text_index_posting_list_block_size = 1048576,
+    map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets';
+
+INSERT INTO tab SELECT number, if(number < 16, map('k', 'env:prod-eu'), map('x', 'env:prod-eu')) FROM numbers(64);
+INSERT INTO tab_name SELECT * FROM tab;
+
+SELECT 'Enum key other spelling', count() FROM tab WHERE hasTokenPrefix(m['k'], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'Enum key other spelling', count() FROM tab WHERE hasTokenPrefix(m['k'], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'Enum key other spelling', count() FROM tab WHERE hasTokenLike(m['k'], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'Enum key other spelling', count() FROM tab WHERE hasTokenLike(m['k'], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'Enum key other spelling', count() FROM tab WHERE hasTokenMatch(m['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'Enum key other spelling', count() FROM tab WHERE hasTokenMatch(m['k'], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'Enum key other spelling', count() FROM tab_name WHERE hasTokenPrefix(m[1], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'Enum key other spelling', count() FROM tab_name WHERE hasTokenPrefix(m[1], 'env:prod') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'Enum key other spelling', count() FROM tab_name WHERE hasTokenLike(m[1], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'Enum key other spelling', count() FROM tab_name WHERE hasTokenLike(m[1], 'env:prod-%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'Enum key other spelling', count() FROM tab_name WHERE hasTokenMatch(m[1], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'Enum key other spelling', count() FROM tab_name WHERE hasTokenMatch(m[1], '^env:prod-(eu|us)$') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+
+DROP TABLE tab;
+DROP TABLE tab_name;
+
 SET optimize_functions_to_subcolumns = DEFAULT;
 
 SELECT '-- LowCardinality(String): direct read';

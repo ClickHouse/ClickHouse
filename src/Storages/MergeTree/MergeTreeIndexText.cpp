@@ -24,6 +24,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
@@ -2716,6 +2717,34 @@ std::optional<String> getNormalizedIndexColumnName(const IndexDescription & inde
     return name;
 }
 
+/// Returns the subcolumn `t.<element>` that `optimize_functions_to_subcolumns` reads instead of the index expression
+/// `tupleElement(t, element)`, named as on the query side, or `std::nullopt` for another expression.
+std::optional<String> getIndexTupleElementSubcolumnName(const IndexDescription & index)
+{
+    if (!index.expression_list_ast || index.expression_list_ast->children.size() != 1)
+        return {};
+
+    const auto * function = index.expression_list_ast->children.front()->as<ASTFunction>();
+    if (!function || function->name != "tupleElement" || !function->arguments || function->arguments->children.size() != 2)
+        return {};
+
+    const auto * tuple_identifier = function->arguments->children[0]->as<ASTIdentifier>();
+    const auto * element_literal = function->arguments->children[1]->as<ASTLiteral>();
+    if (!tuple_identifier || !element_literal)
+        return {};
+
+    const auto tuple_column = index.expression->getRequiredColumnsWithTypes().tryGetByName(tuple_identifier->name());
+    if (!tuple_column)
+        return {};
+
+    /// The subcolumn of a `Nullable` tuple keeps the values under NULL, `tupleElement` replaces them if it cannot return NULL.
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(tuple_column->type).get());
+    if (!tuple_type || (tuple_column->type->isNullable() && !canContainNull(*index.data_types.front())))
+        return {};
+
+    return getTupleElementSubcolumnName(tuple_column->name, *tuple_type, element_literal->value);
+}
+
 }
 
 MergeTreeIndexText::MergeTreeIndexText(
@@ -2731,6 +2760,7 @@ MergeTreeIndexText::MergeTreeIndexText(
     , preprocessor(std::make_shared<MergeTreeIndexTextPreprocessor>(params.preprocessor, index_))
     , postprocessor(std::make_shared<MergeTreeIndexTextPostprocessor>(params.postprocessor, index_))
     , normalized_index_column_name(getNormalizedIndexColumnName(index_))
+    , tuple_element_subcolumn_name(getIndexTupleElementSubcolumnName(index_))
 {
 }
 
@@ -2798,7 +2828,7 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexText::createIndexAggregator() const
 MergeTreeIndexConditionPtr MergeTreeIndexText::createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const
 {
     return std::make_shared<MergeTreeIndexConditionText>(
-        predicate, context, index.sample_block, normalized_index_column_name, tokenizer.get(),
+        predicate, context, index.sample_block, normalized_index_column_name, tuple_element_subcolumn_name, tokenizer.get(),
         preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(),
         index.expression->getRequiredColumnsWithTypes(), collectJSONIndexArgumentTypes(*index.expression),
         automaton_budget);

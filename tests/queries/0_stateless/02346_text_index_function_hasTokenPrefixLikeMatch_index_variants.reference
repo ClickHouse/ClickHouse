@@ -125,6 +125,111 @@ UInt64 key	16
 Int64 key	16
 Int64 key	16
 Int64 key	16
+subcolumn index map	16
+subcolumn index map	16
+subcolumn index map	16
+subcolumn index map	16
+subcolumn index map	16
+subcolumn index map	16
+subcolumn index map	16
+subcolumn index map	16
+subcolumn index map	16
+subcolumn index map	16
+subcolumn index map	16
+subcolumn index map	16
+subcolumn index tuple	16
+subcolumn index tuple	16
+subcolumn index tuple	16
+subcolumn index tuple	16
+subcolumn index tuple	16
+subcolumn index tuple	16
+subcolumn index tuple	16
+subcolumn index tuple	16
+subcolumn index tuple	16
+subcolumn index tuple	16
+subcolumn index tuple	16
+subcolumn index tuple	16
+subcolumn index tuple position	16
+subcolumn index tuple position	16
+subcolumn index tuple position	16
+subcolumn index tuple position	16
+subcolumn index tuple position	16
+subcolumn index tuple position	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+element position index	16
+nullable tuple	16
+nullable tuple	16
+nullable tuple	16
+nullable tuple	16
+nullable tuple	16
+nullable tuple	16
+nullable tuple	16
+nullable tuple	16
+nullable tuple	16
+nullable tuple array	16
+nullable tuple array	16
+nullable tuple array	16
+nullable tuple array	0
+nullable tuple array	0
+nullable tuple array	0
+nullable tuple array	0
+nullable tuple array	0
+nullable tuple array	0
+nullable tuple array	16
+nullable tuple array	16
+nullable tuple array	16
+Enum key other spelling	16
+Enum key other spelling	16
+Enum key other spelling	16
+Enum key other spelling	16
+Enum key other spelling	16
+Enum key other spelling	16
+Enum key other spelling	16
+Enum key other spelling	16
+Enum key other spelling	16
+Enum key other spelling	16
+Enum key other spelling	16
+Enum key other spelling	16
 -- LowCardinality(String): direct read
 8
 8
