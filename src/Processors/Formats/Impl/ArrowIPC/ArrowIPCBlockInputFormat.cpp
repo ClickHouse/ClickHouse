@@ -421,7 +421,9 @@ bool decodedDefaultConverts(const DataTypePtr & from, const DataTypePtr & to)
     const WhichDataType which(to_leaf);
     /// A raw-byte field is re-declared, and its empty or zero value reads as the default.
     const bool raw = WhichDataType(from_leaf).isStringOrFixedString() && (which.isUUID() || ArrowIPC::rawByteWidth(which) != 0);
-    return tryConvertFieldToType(raw ? to_leaf->getDefault() : from_default, *to) == to->getDefault();
+    const Field converted = tryConvertFieldToType(raw ? to_leaf->getDefault() : from_default, *to);
+    /// No null map is left to read NULL from, and NULL is also what an unimplemented conversion returns.
+    return !converted.isNull() && converted == to->getDefault();
 }
 
 std::optional<DataTypes> variantElementTargets(

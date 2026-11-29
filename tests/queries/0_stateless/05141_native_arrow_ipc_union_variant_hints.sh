@@ -188,6 +188,19 @@ do
             SELECT ${column%% *} FROM file('${DATA}/rt_null_valid.${format}', ${format}, '${column}')
             SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
     done
+    ${CLICKHOUSE_CLIENT} --query "
+        INSERT INTO FUNCTION file('${DATA}/rt_null_interval.${format}', ${format},
+                't Variant(Tuple(s Nullable(Tuple(a Int64))), String), a Variant(Array(Nullable(Tuple(a Int64))), String), m Variant(Map(String, Nullable(Tuple(a Int64))), String)')
+            SETTINGS engine_file_truncate_on_insert = 1, enable_nullable_tuple_type = 1
+            SELECT p, [p.s], map('k', p.s)
+            FROM (SELECT CAST(tuple(if(number = 0, NULL, tuple(toInt64(7)))), 'Tuple(s Nullable(Tuple(a Int64)))') AS p FROM numbers(2))"
+    echo "${format}, an Int64 field as Nullable(IntervalDay), a conversion only the column cast implements"
+    for column in "t Variant(Tuple(s Tuple(a Nullable(IntervalDay))), String)" "a Variant(Array(Tuple(a Nullable(IntervalDay))), String)" "m Variant(Map(String, Tuple(a Nullable(IntervalDay))), String)"
+    do
+        ${CLICKHOUSE_CLIENT} --query "
+            SELECT ${column%% *} FROM file('${DATA}/rt_null_interval.${format}', ${format}, '${column}')
+            SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
+    done
     echo "${format}, a struct the request leaves unchanged beside a widened field is checked as well: it reads as in a plain column"
     ${CLICKHOUSE_CLIENT} --query "
         SELECT p, t FROM file('${DATA}/rt_null_default.${format}', ${format},

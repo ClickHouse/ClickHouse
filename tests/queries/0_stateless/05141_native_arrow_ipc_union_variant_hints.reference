@@ -63,6 +63,10 @@ Arrow, the same field as Nullable(Int64)
 CANNOT_CONVERT_TYPE
 CANNOT_CONVERT_TYPE
 CANNOT_CONVERT_TYPE
+Arrow, an Int64 field as Nullable(IntervalDay), a conversion only the column cast implements
+CANNOT_CONVERT_TYPE
+CANNOT_CONVERT_TYPE
+CANNOT_CONVERT_TYPE
 Arrow, a struct the request leaves unchanged beside a widened field is checked as well: it reads as in a plain column
 (0,(0,0))	(0,(0,0))
 (1,(1,1))	(1,(1,1))
@@ -89,6 +93,10 @@ ArrowStream, a Nullable(Int32) field whose slot under the NULL struct is valid, 
 ((0))	((0))	[(0)]	{'k':(0)}
 ((7))	((7))	[(7)]	{'k':(7)}
 ArrowStream, the same field as Nullable(Int64)
+CANNOT_CONVERT_TYPE
+CANNOT_CONVERT_TYPE
+CANNOT_CONVERT_TYPE
+ArrowStream, an Int64 field as Nullable(IntervalDay), a conversion only the column cast implements
 CANNOT_CONVERT_TYPE
 CANNOT_CONVERT_TYPE
 CANNOT_CONVERT_TYPE
