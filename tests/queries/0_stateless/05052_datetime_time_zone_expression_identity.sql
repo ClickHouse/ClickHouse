@@ -233,11 +233,12 @@ SELECT 'Dynamic sorting key read in another zone', toHour(toDateTime(0, 'Asia/To
 FROM tz_dynamic ORDER BY h LIMIT 1
 SETTINGS optimize_read_in_order = 1;
 
+-- A sorting key that CI creates in descending order (`force_primary_key_reverse_order`) is read `InReverseOrder`.
 SELECT 'Dynamic sorting key is still read in order in its own zone', count() FROM (
     EXPLAIN actions = 1
     SELECT toHour(toDateTime(0, 'UTC')::Dynamic + x) AS h FROM tz_dynamic ORDER BY h LIMIT 1
     SETTINGS optimize_read_in_order = 1
-) WHERE explain ILIKE '%Read type: InOrder%';
+) WHERE explain ILIKE '%Read type: In%Order%';
 
 DROP TABLE tz_dynamic;
 
@@ -275,7 +276,7 @@ SELECT 'Variant sorting key is still read in order for its own members', count()
     ORDER BY variantType(arrayElement([toDateTime(0, 'UTC')::Variant(DateTime('UTC'), Bool), false::Variant(DateTime('UTC'), Bool)], x))
     LIMIT 2
     SETTINGS optimize_read_in_order = 1
-) WHERE explain ILIKE '%Read type: InOrder%';
+) WHERE explain ILIKE '%Read type: In%Order%';
 
 DROP TABLE tz_variant;
 
@@ -312,7 +313,7 @@ SELECT 'JSON sorting key is still read in order for its own types', count() FROM
     ORDER BY toString(arrayElement(['{"a":"2020-01-01"}'::JSON, '{"a":"1970-01-01 05:04:22"}'::JSON], x))
     LIMIT 2
     SETTINGS optimize_read_in_order = 1
-) WHERE explain ILIKE '%Read type: InOrder%'
+) WHERE explain ILIKE '%Read type: In%Order%'
 SETTINGS session_timezone = '';
 
 DROP TABLE tz_json;
