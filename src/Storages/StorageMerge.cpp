@@ -815,8 +815,8 @@ DataTypePtr getChildResultType(
     return resolver->build(arguments)->getResultType();
 }
 
-/// Whether an aggregate function over a column of `table_expression` named in `types` has a state over the child types that does
-/// not convert to its state over the `Merge` types (see `FunctionCast::createAggregateFunctionWrapper`). An aggregate with an
+/// Whether an aggregate function over a column of `table_expression` named in `types` has no state over the child types, or one that
+/// does not convert to its state over the `Merge` types (see `FunctionCast::createAggregateFunctionWrapper`). An aggregate with an
 /// argument `getChildResultType` cannot resolve is not probed.
 bool hasUnconvertibleAggregateState(
     const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types, const ContextPtr & context)
@@ -824,18 +824,26 @@ bool hasUnconvertibleAggregateState(
     if (const auto * function = node->as<FunctionNode>();
         function && function->isAggregationCall() && readsColumn(function->getArgumentsNode(), table_expression, types))
     {
-        DataTypes child_types;
-        for (const auto & argument : function->getArguments().getNodes())
-            if (auto type = getChildResultType(argument, table_expression, types, context))
-                child_types.push_back(std::move(type));
-        if (child_types.size() == function->getArguments().getNodes().size())
+        try
         {
-            const auto aggregate = function->getAggregateFunction();
-            AggregateFunctionProperties properties;
-            const auto child_aggregate = AggregateFunctionFactory::instance().get(
-                function->getFunctionName(), function->getNullsAction(), child_types, aggregate->getParameters(), properties);
-            if (!child_aggregate->haveSameStateRepresentation(*aggregate))
-                return true;
+            DataTypes child_types;
+            for (const auto & argument : function->getArguments().getNodes())
+                if (auto type = getChildResultType(argument, table_expression, types, context))
+                    child_types.push_back(std::move(type));
+            if (child_types.size() == function->getArguments().getNodes().size())
+            {
+                const auto aggregate = function->getAggregateFunction();
+                AggregateFunctionProperties properties;
+                const auto child_aggregate = AggregateFunctionFactory::instance().get(
+                    function->getFunctionName(), function->getNullsAction(), child_types, aggregate->getParameters(), properties);
+                if (!child_aggregate->haveSameStateRepresentation(*aggregate))
+                    return true;
+            }
+        }
+        catch (const Exception &)
+        {
+            /// The child cannot build the aggregate or an argument over its own types, so it runs only with the casts.
+            return true;
         }
     }
 

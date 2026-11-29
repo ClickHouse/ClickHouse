@@ -103,6 +103,11 @@ SELECT 'conditional', minIf(n, n > 1) FROM q_mc;
 SELECT 'conditional', minIf(n, n > 1) FROM (SELECT n FROM q_mc);
 SELECT 'expression only', max(bitNot(n)) FROM q_mc;
 SELECT 'expression only', max(bitNot(n)) FROM (SELECT n FROM q_mc);
+SELECT 'argument of another type', maxIntersections(n, toUInt16(400)), min(n) FROM q_mc;
+SELECT 'argument of another type', min(n), maxIntersections(n, toUInt16(400)) FROM q_mc;
+SELECT 'argument of another type', maxIntersections(n, toUInt16(400)), min(n) FROM (SELECT n FROM q_mc);
+SELECT 'argument of another type alone', maxIntersections(n, toUInt16(400)) FROM q_mc;
+SELECT 'argument of another type alone', maxIntersections(n, toUInt16(400)) FROM (SELECT n FROM q_mc);
 -- A filter pushed into a Distributed child is computed in the child type even in the subquery form, so the oracle keeps it after the conversion.
 SELECT 'type-dependent filter', min(n), count() FROM q_mc WHERE bitNot(n) > 65000;
 SELECT 'type-dependent filter', min(n), count() FROM (SELECT n FROM q_mc) WHERE bitNot(n) > 65000 SETTINGS query_plan_filter_push_down = 0;
