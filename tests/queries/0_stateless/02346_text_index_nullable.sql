@@ -712,6 +712,30 @@ CREATE TABLE tab
 (
     id  UInt32,
     str Nullable(String),
+    INDEX idx(str) TYPE text(tokenizer = ngrams(3), preprocessor = hex(toUInt64OrNull(str)))
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO tab VALUES (1, '1234x'), (2, '4567');
+
+-- `toUInt64OrNull` has the default NULL handling, yet makes row 1 NULL. startsWith reads the raw value.
+SELECT '-- hex(toUInt64OrNull(str)) is null-producing';
+SELECT id FROM tab WHERE NOT hasAnyTokens(str, '1234') ORDER BY id SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+SELECT id FROM tab WHERE NOT hasAnyTokens(str, '1234') ORDER BY id SETTINGS query_plan_direct_read_from_text_index = 0;
+SELECT countIf(explain LIKE '%INPUT%\_\_text_index%') > 0, countIf(explain LIKE '%isNull(hex(toUInt64OrNull(str)))%') > 0 FROM
+(
+    EXPLAIN actions = 1 SELECT id FROM tab WHERE NOT hasAnyTokens(str, '1234')
+    SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, explain_query_plan_default = 'legacy'
+);
+SELECT id FROM tab WHERE startsWith(str, '1234') ORDER BY id SETTINGS use_skip_indexes = 1;
+
+DROP TABLE tab;
+
+CREATE TABLE tab
+(
+    id  UInt32,
+    str Nullable(String),
     INDEX idx(str) TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(toNullable(str)))
 )
 ENGINE = MergeTree

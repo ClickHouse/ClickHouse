@@ -279,6 +279,11 @@ Nullable(String) with a null-producing preprocessor
 -- CAST(nullIf(str, ...)) is still null-producing
 3
 3
+-- hex(toUInt64OrNull(str)) is null-producing
+2
+2
+1	1
+1
 -- lower(toNullable(str)) neither produces nor removes NULLs
 3
 3

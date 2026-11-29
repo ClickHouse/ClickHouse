@@ -138,14 +138,19 @@ bool isWideningWrapper(const ActionsDAG::Node & node)
 }
 
 /// With the default Nullable handling a function is NULL exactly where an argument is; the ones that opt
-/// out (`nullIf`, `ifNull`, ...) manage NULLs themselves and may synthesize or remove them.
+/// out (`nullIf`, `ifNull`, ...) manage NULLs themselves and may synthesize or remove them, and so may one
+/// that is Nullable over non-Nullable arguments, e.g. `toUInt64OrNull(str)`.
 bool isNullPropagating(const ActionsDAG::Node & node)
 {
     if (node.type != ActionsDAG::ActionType::FUNCTION)
         return false;
 
     const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(node.function_base.get());
-    return adaptor && adaptor->getFunction()->useDefaultImplementationForNulls();
+    if (!adaptor || !adaptor->getFunction()->useDefaultImplementationForNulls())
+        return false;
+
+    return !isNullableOrLowCardinalityNullable(node.result_type)
+        || std::ranges::any_of(node.children, [](const auto * child) { return isNullableOrLowCardinalityNullable(child->result_type); });
 }
 
 const ActionsDAG::Node & peelWideningWrappers(const ActionsDAG::Node & node)

@@ -110,6 +110,10 @@ SELECT 'tp_if', arraySort(groupArray(id)) FROM tp_if WHERE NOT hasAnyTokens(s, '
 SELECT 'tn_if', arraySort(groupArray(id)) FROM tn_if WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 0;
 SELECT 'tp_if, direct read', arraySort(groupArray(id)) FROM tp_if WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
 SELECT 'tn_if, direct read', arraySort(groupArray(id)) FROM tn_if WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+SELECT 'tp_if direct read', countIf(position(explain, '__text_index_tix_hasAnyTokens_') > 0) > 0
+FROM (EXPLAIN actions = 1 SELECT id FROM tp_if WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1);
+SELECT 'tn_if direct read', countIf(position(explain, '__text_index_tix_hasAnyTokens_') > 0) > 0
+FROM (EXPLAIN actions = 1 SELECT id FROM tn_if WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1);
 
 SELECT '3. String and FixedString with a NULL-producing preprocessor: the predicate is not Nullable.';
 
