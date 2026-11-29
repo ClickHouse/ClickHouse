@@ -518,6 +518,8 @@ namespace FailPoints
     /// transient error (e.g. temporary disk unavailability). Used to test that the refresh task
     /// reschedules itself after such an error instead of stopping permanently.
     extern const char merge_tree_refresh_parts_throw_once[];
+    /// Throws once in the refresh of a read-only table after a new part is added to the commit transaction.
+    extern const char merge_tree_refresh_parts_commit_throw_once[];
     /// Pauses a commit after the covering parts are durable and before the covered parts get their removal TID.
     extern const char merge_tree_commit_pause_before_removing_covered_parts[];
     /// Throws a retryable error (`MEMORY_LIMIT_EXCEEDED`) while loading every outdated part in the
@@ -4328,9 +4330,14 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
             }
 
             {
-                auto part_lock = lockParts();
+                /// Declared before the lock: on an exception its destructor rolls back under `lockParts`.
                 Transaction transaction(*this, nullptr);
+                auto part_lock = lockParts();
                 preparePartForCommit(res.part, transaction, part_lock, false, false);
+                fiu_do_on(FailPoints::merge_tree_refresh_parts_commit_throw_once,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure into the commit of part {} in MergeTreeData::refreshDataPartsOnce", res.part->name);
+                });
                 transaction.commit(part_lock);
             }
 
