@@ -1149,8 +1149,10 @@ void StorageMaterializedView::renameInMemory(const StorageID & new_table_id)
 
 using StorageIDSet = std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
 
-static bool keepsDataOnlyInMemory(StoragePtr table, bool follow_dependent_views, const ContextPtr & context, StorageIDSet & visited)
+/// Whether the rows written to `table` can be gone after a restart. `nullopt` if that cannot be told yet.
+static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_dependent_views, const ContextPtr & context, StorageIDSet & visited)
 {
+    bool unknown = false;
     /// `Alias` and a materialized view keep their rows in the table they point to.
     for (size_t depth = 0; table && depth < max_storage_proxy_depth; ++depth)
     {
@@ -1166,25 +1168,42 @@ static bool keepsDataOnlyInMemory(StoragePtr table, bool follow_dependent_views,
             for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(table->getStorageID()))
             {
                 auto view = castStorage<StorageMaterializedView>(DatabaseCatalog::instance().tryGetTable(view_id, context), DeferredTable::Load);
-                if (view && keepsDataOnlyInMemory(view->tryGetTargetTable(), true, context, visited))
+                if (!view)
+                    continue;
+                auto res = keepsDataOnlyInMemory(view->tryGetTargetTable(), true, context, visited);
+                if (!res)
+                    unknown = true;
+                else if (*res)
                     return true;
             }
         }
         /// For `Set` and `Join` this is `persistent = 0`.
         if (auto set_or_join = castStorage<StorageSetOrJoinBase>(table, DeferredTable::Load))
-            return !set_or_join->hasUnreplicatedTableDataOnDisk();
+        {
+            if (!set_or_join->hasUnreplicatedTableDataOnDisk())
+                return true;
+            break;
+        }
         /// A `Distributed` table inserts into a local shard's table directly and resolves that table only then.
         if (auto distributed = castStorage<StorageDistributed>(table, DeferredTable::Load))
         {
+            /// A cluster from cluster discovery is not known until discovery starts, which is after
+            /// the tables are loaded. The answer is not known until then, and neither can a refresh
+            /// insert into the table.
+            ClusterPtr cluster;
             try
             {
-                return distributed->getCluster()->getLocalShardCount() > 0;
+                cluster = distributed->tryGetCluster();
             }
             catch (...)
             {
-                /// Ok: a cluster that cannot be resolved counts as having a local shard.
-                return true;
+                /// Ok: a cluster that cannot be looked up is not known yet either.
             }
+            if (!cluster)
+                unknown = true;
+            else if (cluster->getLocalShardCount() > 0)
+                return true;
+            break;
         }
         if (auto view = castStorage<StorageMaterializedView>(table, DeferredTable::Load))
         {
@@ -1194,7 +1213,22 @@ static bool keepsDataOnlyInMemory(StoragePtr table, bool follow_dependent_views,
         auto underlying = table->getUnderlyingStorages();
         table = underlying.size() == 1 ? underlying.front() : nullptr;
     }
+    if (unknown)
+        return std::nullopt;
     return false;
+}
+
+std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory() const
+{
+    if (!refresher)
+        return false;
+    /// Only an uncoordinated view persists its schedule itself. A non-APPEND refresh fills a new table
+    /// and exchanges it, so the views over the target never see its rows.
+    auto target = refresher->isCoordinated() ? nullptr : tryGetTargetTable();
+    if (!target)
+        return false;
+    StorageIDSet visited;
+    return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited);
 }
 
 void StorageMaterializedView::startup()
@@ -1208,13 +1242,7 @@ void StorageMaterializedView::startup()
     }
 
     if (refresher)
-    {
-        /// Only an uncoordinated view persists its schedule itself. A non-APPEND refresh fills a new table
-        /// and exchanges it, so the views over the target never see its rows.
-        auto target = refresher->isCoordinated() ? nullptr : tryGetTargetTable();
-        StorageIDSet visited;
-        refresher->startup(target && keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited));
-    }
+        refresher->startup(refreshTargetKeepsDataOnlyInMemory());
 }
 
 void StorageMaterializedView::flushAndPrepareForShutdown()

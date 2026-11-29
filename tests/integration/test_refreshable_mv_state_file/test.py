@@ -18,10 +18,22 @@ cluster = ClickHouseCluster(__file__)
 # DROP returns before the background job has removed the dropped table's directory.
 node = cluster.add_instance(
     "node",
-    main_configs=["configs/database_disk.xml", "configs/remote_servers.xml"],
+    main_configs=[
+        "configs/database_disk.xml",
+        "configs/remote_servers.xml",
+        "configs/cluster_discovery_observer.xml",
+    ],
     user_configs=["configs/settings.xml"],
     with_remote_database_disk=False,
+    with_zookeeper=True,
     stay_alive=True,
+)
+# The only member of the cluster `discovered_shard`, which `node` learns about from cluster discovery.
+discovered_node = cluster.add_instance(
+    "discovered_node",
+    main_configs=["configs/cluster_discovery.xml"],
+    user_configs=["configs/settings.xml"],
+    with_zookeeper=True,
 )
 
 DB_DISK_PATH = "/var/lib/clickhouse/disks/db_meta_disk"
@@ -922,3 +934,77 @@ def test_a_target_that_keeps_data_only_in_memory_is_refilled_after_restart():
     finally:
         for table in tables:
             node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+def test_a_distributed_target_on_a_discovered_cluster_keeps_its_state_across_restart():
+    """Cluster discovery starts after the tables do, so at startup the view cannot tell yet whether
+    the cluster has a local shard. It waits for the cluster instead of refreshing without its
+    persisted state, which would lose the schedule and the incremental cursor.
+    """
+    source = "rmv_discovered_source"
+    remote_target = "rmv_discovered_target"
+    distributed = "rmv_discovered_distributed"
+    view = "rmv_discovered_view"
+
+    def wait_for_discovered_cluster():
+        node.query_with_retry(
+            "SELECT count() FROM system.clusters WHERE cluster = 'discovered_shard'",
+            check_callback=lambda x: x.strip() == "1",
+            retry_count=120,
+            sleep_time=0.5,
+        )
+
+    def remote_rows():
+        node.query(f"SYSTEM FLUSH DISTRIBUTED {distributed}")
+        return discovered_node.query(
+            f"SELECT count(), uniqExact(k) FROM {remote_target}"
+        ).strip()
+
+    try:
+        wait_for_discovered_cluster()
+        discovered_node.query(
+            f"CREATE TABLE {remote_target} (k UInt64) ENGINE = MergeTree ORDER BY k"
+        )
+        node.query(
+            f"CREATE TABLE {source} (k UInt64) ENGINE = MergeTree ORDER BY k "
+            f"SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1"
+        )
+        node.query(
+            f"CREATE TABLE {distributed} (k UInt64) "
+            f"ENGINE = Distributed(discovered_shard, default, {remote_target})"
+        )
+        node.query(
+            f"CREATE MATERIALIZED VIEW {view} REFRESH EVERY 10 YEAR APPEND INCREMENTAL "
+            f"TO {distributed} EMPTY AS SELECT k FROM {source}"
+        )
+        node.query(f"INSERT INTO {source} SELECT number FROM numbers(5)")
+        node.query(f"SYSTEM REFRESH VIEW {view}")
+        node.query(f"SYSTEM WAIT VIEW {view}")
+        assert remote_rows() == "5\t5"
+        before = wait_for_refresh_info(
+            view, "last_success_time", lambda x: x not in ("", "\\N")
+        )
+        view_uuid = node.query(
+            f"SELECT uuid FROM system.tables WHERE database = 'default' AND name = '{view}'"
+        ).strip()
+        assert any(view_uuid in path for path in find_refresh_state_files(DB_DISK_PATH))
+
+        node.restart_clickhouse()
+
+        # The view started up before the cluster was known.
+        assert node.contains_in_log("Refreshes wait until it is")
+        wait_for_discovered_cluster()
+        wait_for_refresh_info(view, "status", lambda x: x == "Scheduled")
+        assert refresh_info(view, "last_success_time") == before
+        assert refresh_info(view, "exception") == ""
+
+        node.query(f"INSERT INTO {source} SELECT number FROM numbers(5, 5)")
+        node.query(f"SYSTEM REFRESH VIEW {view}")
+        node.query(f"SYSTEM WAIT VIEW {view}")
+        # A lost cursor restarts the stream from the beginning and appends rows 0..4 a second time.
+        assert remote_rows() == "10\t10"
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {view} SYNC")
+        node.query(f"DROP TABLE IF EXISTS {distributed} SYNC")
+        node.query(f"DROP TABLE IF EXISTS {source} SYNC")
+        discovered_node.query(f"DROP TABLE IF EXISTS {remote_target} SYNC")

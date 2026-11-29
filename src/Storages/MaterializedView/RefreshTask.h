@@ -160,8 +160,9 @@ public:
         bool is_restore_from_backup);
 
     /// Called at most once. A target that keeps its data only in memory is empty after a restart,
-    /// so the schedule that filled it is not persisted either.
-    void startup(bool target_keeps_data_only_in_memory);
+    /// so the schedule that filled it is not persisted either. `nullopt` if it is not known yet, see
+    /// `StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory`: refreshes then wait until it is.
+    void startup(std::optional<bool> target_keeps_data_only_in_memory);
     void finalizeRestoreFromBackup();
     /// Permanently disable task scheduling and remove this table from RefreshSet.
     /// Ok to call multiple times, including in parallel.
@@ -348,6 +349,9 @@ private:
         std::optional<String> unexpected_error;
         /// The schedule state reached only memory. No refresh until doScheduling saves it.
         bool local_state_save_pending = false;
+        /// Whether to persist the schedule state is not decided yet, so the persisted state is not
+        /// loaded yet either. No refresh until doScheduling decides it.
+        bool target_durability_pending = false;
 
         /// This replica's RANDOMIZE FOR offset, and what it was drawn for.
         /// Redrawn when last_completed_timeslot changes.
@@ -487,6 +491,8 @@ private:
     LocalStateLocation resolveLocalStateLocation(const StorageID & id, const ContextPtr & context) const;
     /// Callers must not hold `mutex`. Neither throws.
     LoadedLocalState loadLocalCoordinationState(const LocalStateLocation & location);
+    /// Starts from what was read from `local_state`: the persisted schedule, or a stopped view if it is unreadable.
+    void applyLoadedLocalState(LoadedLocalState loaded, const std::unique_lock<std::mutex> & lock);
     bool saveLocalCoordinationState(const ContextPtr & context, const LocalStateLocation & location, const String & data);
     /// Update the root znode and create/remove-if-exists the 'running' znode,
     /// atomically, conditionally on the root znode version number.

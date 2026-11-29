@@ -373,7 +373,28 @@ bool RefreshTask::canCreateOrDropOtherTables() const
     return !isAppend();
 }
 
-void RefreshTask::startup(bool target_keeps_data_only_in_memory)
+void RefreshTask::applyLoadedLocalState(LoadedLocalState loaded, const std::unique_lock<std::mutex> &)
+{
+    if (loaded.znode)
+    {
+        coordination.root_znode = std::move(*loaded.znode);
+        coordination.root_znode.version = -1;
+    }
+    else if (loaded.unusable)
+    {
+        scheduling.stop_requested = true;
+        scheduling.unexpected_error = fmt::format(
+            "Could not read the persisted refresh state '{}'. Refreshing now could stampede, so the "
+            "view is stopped; SYSTEM START VIEW resumes it.", local_state.path);
+    }
+    else if (!local_state.path.empty())
+    {
+        /// Nothing is persisted yet. `doScheduling` writes the initial state before any refresh.
+        scheduling.local_state_save_pending = true;
+    }
+}
+
+void RefreshTask::startup(std::optional<bool> target_keeps_data_only_in_memory)
 {
     /// The schedule of an uncoordinated view is kept on the database disk, whose metadata may be in Keeper.
     auto component_guard = Coordination::setCurrentComponent("RefreshTask::startup");
@@ -381,7 +402,7 @@ void RefreshTask::startup(bool target_keeps_data_only_in_memory)
     ContextMutablePtr context;
     StorageID view_id = StorageID::createEmpty();
     {
-        std::lock_guard guard(mutex);
+        std::unique_lock guard(mutex);
 
         /// shutdown() is allowed to run before or during startup() (see its declaration) and nulls `view`.
         if (!view)
@@ -393,27 +414,22 @@ void RefreshTask::startup(bool target_keeps_data_only_in_memory)
         if (start_paused || context->getSettingsRef()[Setting::stop_refreshable_materialized_views_on_startup])
             scheduling.stop_requested = true;
 
-        persist_local_state = !coordination.coordinated && !target_keeps_data_only_in_memory;
-        if (persist_local_state)
-            local_state = resolveLocalStateLocation(view_id, context);
-
-        auto loaded = local_state.path.empty() ? LoadedLocalState{} : loadLocalCoordinationState(local_state);
-
-        if (loaded.znode)
+        if (!coordination.coordinated && !target_keeps_data_only_in_memory.has_value())
         {
-            coordination.root_znode = std::move(*loaded.znode);
-            coordination.root_znode.version = -1;
+            /// Neither load the state nor refresh without it: `doScheduling` retries the decision.
+            scheduling.target_durability_pending = true;
+            LOG_INFO(getLogger(), "Whether the target table keeps its data across a restart is not known yet, "
+                "because a cluster of a Distributed table is not known yet. Refreshes wait until it is.");
         }
-        else if (loaded.unusable)
+        else
         {
-            scheduling.stop_requested = true;
-            scheduling.unexpected_error = fmt::format(
-                "Could not read the persisted refresh state '{}'. Refreshing now could stampede, so the "
-                "view is stopped; SYSTEM START VIEW resumes it.", local_state.path);
-        }
-        else if (!local_state.path.empty())
-        {
-            scheduling.local_state_save_pending = !saveLocalCoordinationState(context, local_state, coordination.root_znode.toString());
+            persist_local_state = !coordination.coordinated && !*target_keeps_data_only_in_memory;
+            if (persist_local_state)
+                local_state = resolveLocalStateLocation(view_id, context);
+
+            applyLoadedLocalState(local_state.path.empty() ? LoadedLocalState{} : loadLocalCoordinationState(local_state), guard);
+            if (scheduling.local_state_save_pending)
+                scheduling.local_state_save_pending = !saveLocalCoordinationState(context, local_state, coordination.root_znode.toString());
         }
 
         auto inner_table_id = isAppend() ? std::nullopt : std::make_optional(view->getTargetTableId());
@@ -421,7 +437,9 @@ void RefreshTask::startup(bool target_keeps_data_only_in_memory)
         /// `set_handle` is not thread safe and shutdown() resets it under `mutex`.
         context->getRefreshSet().emplace(view_id, inner_table_id, initial_dependencies, shared_from_this());
 
-        scheduleRefresh(guard);
+        if (state != RefreshState::Running)
+            state = RefreshState::Scheduling;
+        scheduling_task->schedule();
     }
 
     /// Outside `mutex`: notifying a dependent view locks that view's own task mutex.
@@ -632,7 +650,10 @@ void RefreshTask::alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy
 RefreshTask::Info RefreshTask::getInfo() const
 {
     std::lock_guard guard(mutex);
-    return Info {.view_id = set_handle.getID(), .state = state, .next_refresh_time = next_refresh_time, .znode = coordination.root_znode, .replica_name = coordination.replica_name, .refresh_running = coordination.root_znode.refresh_running, .progress = execution.progress.getValues(), .unexpected_error = scheduling.unexpected_error};
+    return Info {.view_id = set_handle.getID(), .state = state, .next_refresh_time = next_refresh_time, .znode = coordination.root_znode, .replica_name = coordination.replica_name, .refresh_running = coordination.root_znode.refresh_running, .progress = execution.progress.getValues(),
+        .unexpected_error = scheduling.unexpected_error || !scheduling.target_durability_pending
+            ? scheduling.unexpected_error
+            : std::make_optional<String>("Refreshes wait until a cluster of a Distributed table that the view writes to is known.")};
 }
 
 void RefreshTask::start()
@@ -982,6 +1003,46 @@ void RefreshTask::doScheduling(bool is_shutdown)
             /// scheduling thread and the catch-all below would abort the server. Stay Disabled.
             setState(RefreshState::Disabled, lock);
             return;
+        }
+
+        if (scheduling.target_durability_pending && !is_shutdown)
+        {
+            /// The cluster of a `Distributed` table in the target was not known when the view started up,
+            /// which is the case for a cluster from cluster discovery. A refresh cannot insert into such a
+            /// table either, so wait for the cluster instead of refreshing without the persisted state.
+            /// `shutdown` waits for this task before the view is destroyed, so `view_ptr` stays valid
+            /// while `mutex` is released.
+            const StorageMaterializedView * view_ptr = view;
+            auto context = view->getContext();
+            const StorageID view_id = view->getStorageID();
+            lock.unlock();
+            /// These read the database catalog and the disk, so `mutex` is released.
+            const std::optional<bool> keeps_data_only_in_memory = view_ptr->refreshTargetKeepsDataOnlyInMemory();
+            LocalStateLocation location;
+            LoadedLocalState loaded;
+            if (keeps_data_only_in_memory.has_value() && !*keeps_data_only_in_memory)
+            {
+                location = resolveLocalStateLocation(view_id, context);
+                if (!location.path.empty())
+                    loaded = loadLocalCoordinationState(location);
+            }
+            lock.lock();
+            if (!view)
+                return;
+            /// A rename can give the view another UUID, and with it another state file.
+            if (!keeps_data_only_in_memory.has_value() || view->getStorageID().uuid != view_id.uuid)
+            {
+                scheduling_task->scheduleAfter(1000);
+                return;
+            }
+            scheduling.target_durability_pending = false;
+            persist_local_state = !*keeps_data_only_in_memory;
+            local_state = std::move(location);
+            applyLoadedLocalState(std::move(loaded), lock);
+            wait_cv.notify_all();
+            notifyDependentsIfNeeded(lock);
+            if (!view)
+                return;
         }
 
         if (scheduling.local_state_save_pending)
