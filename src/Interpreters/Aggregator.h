@@ -809,8 +809,9 @@ private:
     /// The record layout of the staged aggregate arguments; set when the adaptive aggregation is engaged and the
     /// query has aggregate functions.
     std::unique_ptr<const AdaptiveArgumentLayout> adaptive_argument_layout;
-    /// The sum of `key_sizes`, from which the staged records take the stored width of a packed key (see
-    /// `stagedFixedKeyBytes`), plus the byte of null flags of a packed-string method with a nullable key.
+    /// The sum of `key_sizes`, plus the byte of null flags of the methods of fixed-width keys and one `String` key when
+    /// a key is nullable, from which the staged records take the stored width of a packed key (see
+    /// `stagedFixedKeyBytes`).
     size_t adaptive_packed_key_bytes = 0;
     /// Per-query aggregate metadata used to estimate the cost of retaining states and merging them.
     size_t adaptive_state_bytes_per_distinct_input = 0;
