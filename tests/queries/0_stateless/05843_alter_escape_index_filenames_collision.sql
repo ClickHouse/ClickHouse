@@ -70,8 +70,8 @@ SETTINGS materialize_skip_indexes_on_insert = 1;
 SELECT 'existing indices';
 ALTER TABLE t_policy_collision_enable MODIFY SETTING escape_index_filenames = 1; -- { serverError BAD_ARGUMENTS }
 
--- Dropping the other index in the same batch does not remove its files yet.
-ALTER TABLE t_policy_collision_enable DROP INDEX `a%20b`, MODIFY SETTING escape_index_filenames = 1; -- { serverError BAD_ARGUMENTS }
+-- Dropping the other index in the same batch does not remove its files either, see
+-- `05900_alter_escape_index_filenames_collision_same_batch`.
 
 SELECT count() FROM t_policy_collision_enable WHERE w = 1 SETTINGS use_skip_indexes = 1;
 SELECT count() FROM t_policy_collision_enable WHERE w = 1 SETTINGS use_skip_indexes = 0;
