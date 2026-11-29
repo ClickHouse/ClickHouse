@@ -234,14 +234,15 @@ ALWAYS_INLINE inline void skipInBinaryTree(
     }
 }
 
-/** The search in a binary tree is a chain of dependent memory accesses, and with a large dictionary
+/** The search in a hash chain or in a binary tree is a chain of dependent memory accesses, and with a large dictionary
   * almost every one of them is a cache miss. But the first accesses of the searches for the next positions
   * do not depend on the search for the current position, so they are started in advance:
   * the bucket of the hash table for the position after the next one, and, as the bucket for the next position
-  * was requested one position earlier, the root of its tree and the data at the root.
+  * was requested one position earlier, the head of its chain (or the root of its tree) and the data at that position.
   * These are only hints: the results of the searches do not change.
+  * An element of a hash chain is one number, and a node of a binary tree is two: `son_shift` is 0 or 1.
   */
-template <typename Hash, UInt32 fixed_hash_size>
+template <typename Hash, UInt32 fixed_hash_size, UInt32 son_shift>
 ALWAYS_INLINE inline void prefetchForNextPositions(
     const UInt8 * cur, UInt32 pos, const UInt32 * hash, UInt32 hash_mask, const UInt32 * son, UInt32 cyclic_pos, UInt32 cyclic_size)
 {
@@ -254,7 +255,7 @@ ALWAYS_INLINE inline void prefetchForNextPositions(
     if (delta < cyclic_size)
     {
         const UInt32 next_cyclic_pos = cyclic_pos + 1 == cyclic_size ? 0 : cyclic_pos + 1;
-        __builtin_prefetch(son + ((next_cyclic_pos - delta + (delta > next_cyclic_pos ? cyclic_size : 0)) << 1));
+        __builtin_prefetch(son + ((next_cyclic_pos - delta + (delta > next_cyclic_pos ? cyclic_size : 0)) << son_shift));
         __builtin_prefetch(cur + 1 - delta);
     }
 }
@@ -679,6 +680,12 @@ UInt32 MatchFinder::findInHashChainBatch(
             saved_searches[(pos + i) % BATCH_SIZE_MAX].pos = 0;
         third_position_saved = false;
 
+        /// With short chains, most of the time is the wait for the hash table and for the head of the chain.
+        if constexpr (hash_bytes == 3)
+            prefetchForNextPositions<Hash3, FIX_3_HASH_SIZE, 0>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
+        else
+            prefetchForNextPositions<Hash4, FIX_4_HASH_SIZE, 0>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
+
         UInt32 depth_left = depth;
         const UInt32 result = static_cast<UInt32>(
             findInHashChain(len_limit, pos, cur, cur_match, depth_left, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best)
@@ -981,7 +988,7 @@ UInt32 MatchFinder::findBT3(Match * matches)
     hash[h.hash_2_value] = pos;
     hash[FIX_3_HASH_SIZE + h.hash_value] = pos;
 
-    prefetchForNextPositions<Hash3, FIX_3_HASH_SIZE>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
+    prefetchForNextPositions<Hash3, FIX_3_HASH_SIZE, 1>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
 
     UInt32 len_best = 2;
 
@@ -1020,7 +1027,7 @@ void MatchFinder::skipBT3(UInt32 amount)
         hash[h.hash_2_value] = pos;
         hash[FIX_3_HASH_SIZE + h.hash_value] = pos;
 
-        prefetchForNextPositions<Hash3, FIX_3_HASH_SIZE>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
+        prefetchForNextPositions<Hash3, FIX_3_HASH_SIZE, 1>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
 
         skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
         movePos();
@@ -1042,7 +1049,7 @@ UInt32 MatchFinder::findBT4(Match * matches)
     hash[FIX_3_HASH_SIZE + h.hash_3_value] = pos;
     hash[FIX_4_HASH_SIZE + h.hash_value] = pos;
 
-    prefetchForNextPositions<Hash4, FIX_4_HASH_SIZE>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
+    prefetchForNextPositions<Hash4, FIX_4_HASH_SIZE, 1>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
 
     UInt32 len_best = 1;
 
@@ -1097,7 +1104,7 @@ void MatchFinder::skipBT4(UInt32 amount)
         hash[FIX_3_HASH_SIZE + h.hash_3_value] = pos;
         hash[FIX_4_HASH_SIZE + h.hash_value] = pos;
 
-        prefetchForNextPositions<Hash4, FIX_4_HASH_SIZE>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
+        prefetchForNextPositions<Hash4, FIX_4_HASH_SIZE, 1>(cur, pos, hash.get(), hash_mask, son.get(), cyclic_pos, cyclic_size);
 
         skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
         movePos();
