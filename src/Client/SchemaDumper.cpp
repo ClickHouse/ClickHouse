@@ -2580,6 +2580,8 @@ void prepareCreateForReplay(TableInfo & table, const String & engine, const Cont
     }
 }
 
+std::vector<ASTPtr> tableFunctionStructures(const ASTFunction & function, const ContextPtr & context);
+
 /// Combines server dependency columns with parsed view references and drops implicit storage.
 std::vector<TableInfo> resolveTables(
     std::vector<RawTableRow> rows,
@@ -2846,6 +2848,8 @@ std::vector<TableInfo> resolveTables(
         String unproven_source;
         /// Set for a dictionary source: its query session starts in this database, which its database-less names resolve against.
         String source_database;
+        /// Set for a table created `AS` a table function: the structures it reads, whose defaults its CREATE analyzes.
+        std::vector<ASTPtr> structures;
         if ((row.engine == "Distributed" || row.engine == "Proxy") && !row.create_query.empty()
             && !database_info.at(row.database).is_external)
         {
@@ -2868,7 +2872,11 @@ std::vector<TableInfo> resolveTables(
             auto * create = create_ast->as<ASTCreateQuery>();
             ASTFunction * engine = create && create->storage ? create->storage->engine : nullptr;
             if (create && create->as_table_function)
+            {
                 select_ast = create->as_table_function->ptr();
+                if (const auto * function = create->as_table_function->as<ASTFunction>())
+                    structures = tableFunctionStructures(*function, clusters.context);
+            }
             else if (engine && (equalsCaseInsensitive(engine->name, "Remote") || equalsCaseInsensitive(engine->name, "RemoteSecure")))
                 select_ast = engine->ptr();
             else
@@ -3094,6 +3102,13 @@ std::vector<TableInfo> resolveTables(
             for (auto & candidate : references)
                 candidate.remote_via = unproven_source;
         }
+        /// A structure is stored as written, so replay resolves a database-less name in it under `USE` of the table's database.
+        const size_t structure_references = references.size();
+        for (const auto & structure : structures)
+            visitLocalAST(structure.get(), clusters, {row.database, row.name}, visit);
+        for (size_t i = structure_references; i < references.size(); ++i)
+            if (references[i].database.empty())
+                references[i].database = row.database;
         if (!source_database.empty())
             for (auto & candidate : references)
                 if (candidate.database.empty())
@@ -4152,6 +4167,35 @@ std::optional<Field> tryFoldStructureArgument(const ASTPtr & argument, const Con
         /// Not a constant on this client: the caller keeps every type gate.
     }
     return std::nullopt;
+}
+
+/// The column lists that a table function may read as its structure, whose defaults its CREATE and every ATTACH analyze: each
+/// argument, or value of a `key = value` one, that is a string or folds to one and parses as `parseColumnsListFromString` parses it.
+std::vector<ASTPtr> tableFunctionStructures(const ASTFunction & function, const ContextPtr & context)
+{
+    std::vector<ASTPtr> structures;
+    const ASTs arguments = function.arguments ? function.arguments->children : ASTs{};
+    for (ASTPtr argument : arguments)
+    {
+        if (const auto * equals = argument->as<ASTFunction>(); equals && equals->name == "equals" && equals->arguments
+            && equals->arguments->children.size() == 2 && equals->arguments->children[0]->as<ASTIdentifier>())
+            argument = equals->arguments->children[1];
+        std::optional<Field> value;
+        if (const auto * literal = argument->as<ASTLiteral>())
+            value = literal->value;
+        else if (argument->as<ASTFunction>())
+            value = tryFoldStructureArgument(argument, context);
+        if (!value || value->getType() != Field::Types::String)
+            continue;
+        const String & text = value->safeGet<String>();
+        ParserColumnDeclarationList parser(true, true);
+        String error;
+        const char * begin = text.data();
+        if (ASTPtr columns = tryParseQuery(parser, begin, text.data() + text.size(), error, false, "columns declaration list", false, 0,
+                DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true))
+            structures.push_back(std::move(columns));
+    }
+    return structures;
 }
 
 /// Lowercase function names and type names of `ast`, without the column, table and database names, so that
@@ -6356,7 +6400,15 @@ void markTypingSettings(
             };
             collect_subqueries(*create->columns_list->constraints);
         }
-        const std::set<String> own_carried = typingSettingsCarriedBy(*ast);
+        std::set<String> own_carried = typingSettingsCarriedBy(*ast);
+        std::vector<ASTPtr> structures;
+        if (const auto * function = create->as_table_function ? create->as_table_function->as<ASTFunction>() : nullptr)
+            structures = tableFunctionStructures(*function, catalog.context);
+        for (const auto & structure : structures)
+        {
+            const auto carried = typingSettingsCarriedBy(*structure);
+            own_carried.insert(carried.begin(), carried.end());
+        }
         /// The probes do not inline a view, so the stored queries that such a subquery reads stay unproven.
         std::set<String> read_carried;
         for (const auto * subquery : constraint_subqueries)
@@ -6518,6 +6570,23 @@ void markTypingSettings(
             return res + " FROM " + relation;
         };
         std::vector<String> storage_probes = projection_probes;
+        /// The defaults of a structure are analyzed over its own columns.
+        for (const auto & structure : structures)
+        {
+            String columns;
+            std::vector<String> defaults;
+            for (const auto & child : structure->children)
+                if (const auto * column = child->as<ASTColumnDeclaration>(); column && column->getType())
+                {
+                    const String type = quoteString(column->getType()->formatWithSecretsOneLine());
+                    columns += String(columns.empty() ? "SELECT " : ", ") + "materialize(defaultValueOfTypeName(" + type + ")) AS "
+                        + backQuoteIfNeed(column->name);
+                    if (const auto expression = column->getDefaultExpression())
+                        add(expression.get(), "CAST(" + expression->formatWithSecretsOneLine() + ", " + type + ")", defaults);
+                }
+            if (!defaults.empty())
+                storage_probes.push_back(select_of(defaults, "(" + columns + ")"));
+        }
         if (!storage_expressions.empty())
             storage_probes.push_back(select_of(storage_expressions, storage_relation));
         std::vector<String> session_probes = storage_probes;
