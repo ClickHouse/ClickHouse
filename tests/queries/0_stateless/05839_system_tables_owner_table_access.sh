@@ -14,7 +14,7 @@ other_db="${CLICKHOUSE_DATABASE_1}"
 remote_db="${CLICKHOUSE_DATABASE}_remote"
 user="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
-${CLICKHOUSE_CLIENT} --query "
+${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table=1 --query "
     DROP USER IF EXISTS ${user};
     DROP DATABASE IF EXISTS ${other_db};
     DROP DATABASE IF EXISTS ${remote_db};
@@ -22,27 +22,27 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE ${db}.src (x UInt64) ENGINE = MergeTree ORDER BY x;
     CREATE MATERIALIZED VIEW ${db}.mv ENGINE = MergeTree ORDER BY x AS SELECT x FROM ${db}.src;
     CREATE MATERIALIZED VIEW ${db}.hidden_mv ENGINE = MergeTree ORDER BY x AS SELECT x FROM ${db}.src;
-    CREATE MATERIALIZED VIEW ${other_db}.moved_mv ENGINE = MergeTree ORDER BY x AS SELECT x FROM ${db}.src;
+    CREATE TABLE ${other_db}.moved_metrics ENGINE = TimeSeries;
     CREATE USER ${user} NOT IDENTIFIED;
     GRANT SELECT ON system.tables TO ${user};
     GRANT SHOW TABLES ON ${db}.* TO ${user};
     REVOKE SHOW TABLES ON ${db}.hidden_mv FROM ${user};
 "
 
-# In an Atomic database the inner table of a view is named after the view's UUID.
-inner_table() {
-    ${CLICKHOUSE_CLIENT} --query "SELECT '.inner_id.' || toString(uuid) FROM system.tables WHERE database = '$1' AND name = '$2'"
+# In an Atomic database inner tables are named after the UUIDs of their owners.
+uuid_of() {
+    ${CLICKHOUSE_CLIENT} --query "SELECT uuid FROM system.tables WHERE database = '$1' AND name = '$2'"
 }
-mv_inner=$(inner_table "${db}" mv)
-hidden_inner=$(inner_table "${db}" hidden_mv)
-moved_inner=$(inner_table "${other_db}" moved_mv)
+mv_inner=".inner_id.$(uuid_of "${db}" mv)"
+hidden_inner=".inner_id.$(uuid_of "${db}" hidden_mv)"
+moved_inner=".inner_id.tags.$(uuid_of "${other_db}" moved_metrics)"
 
-# The inner table of `moved_mv` moves to the test database keeping its name.
+# One inner table of `moved_metrics` moves to the test database keeping its name.
 ${CLICKHOUSE_CLIENT} --query "RENAME TABLE ${other_db}.\`${moved_inner}\` TO ${db}.\`${moved_inner}\`"
 
 echo "--- the user sees the owner only for mv ---"
 ${CLICKHOUSE_CLIENT} --user="${user}" --query "
-    SELECT transform(name, ['${mv_inner}', '${hidden_inner}', '${moved_inner}'], ['mv', 'hidden_mv', 'moved_mv'], name) AS inner_table_of, owner_table
+    SELECT transform(name, ['${mv_inner}', '${hidden_inner}', '${moved_inner}'], ['mv', 'hidden_mv', 'moved_metrics'], name) AS inner_table_of, owner_table
     FROM system.tables WHERE database = '${db}' AND startsWith(name, '.inner_id.') ORDER BY inner_table_of"
 
 # `.inner.src` is named like an inner table of `src`; resolving `src` through the `Remote` database
