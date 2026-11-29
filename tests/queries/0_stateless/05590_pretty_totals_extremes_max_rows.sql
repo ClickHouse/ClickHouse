@@ -1,4 +1,3 @@
--- Tags: no-fasttest
 -- Totals and Extremes print below the main output, so they get their own row budget: the main
 -- output exhausting `output_format_pretty_max_rows` used to hide their rows for good.
 
