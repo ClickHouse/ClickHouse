@@ -3,6 +3,7 @@
 #include <map>
 
 #include <Storages/MergeTree/MergeTreeDataPartWriterOnDisk.h>
+#include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/ColumnsSubstreams.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
@@ -39,6 +40,9 @@ public:
     void cancel() noexcept override;
 
     size_t getNumberOfOpenStreams() const override { return 1; }
+
+    /// The compressed size of each written column, empty if unknown or before `fillChecksums`.
+    std::vector<std::pair<String, UInt64>> getColumnCompressedSizes() const;
 
 private:
     /// Finish serialization of the data. Flush rows in buffer to disk, compute checksums.
@@ -114,6 +118,9 @@ private:
     /// then finally to 'marks_file'.
     std::unique_ptr<CompressedWriteBuffer> marks_compressor;
     std::unique_ptr<HashingWriteBuffer> marks_source_hashing;
+
+    CompactPartColumnSizesFromMarks column_sizes_from_marks;
+    std::vector<UInt64> column_compressed_sizes;
 };
 
 }

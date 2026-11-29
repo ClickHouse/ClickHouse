@@ -55,6 +55,7 @@ MergeTreeDataPartWriterCompact::MergeTreeDataPartWriterCompact(
             settings.max_compress_block_size,
             settings_.query_write_settings))
     , plain_hashing(*plain_file)
+    , column_sizes_from_marks(columns_list_.size())
 {
     marks_file = getDataPartStorage().writeFile(
             MergeTreeDataPartCompact::DATA_FILE_NAME + marks_file_extension_,
@@ -372,6 +373,7 @@ void MergeTreeDataPartWriterCompact::writeDataBlock(const Block & block, const G
                     MarkInCompressedFile mark{plain_hashing.count(), result_stream->hashing_buf.offset()};
                     writeBinaryLittleEndian(mark.offset_in_compressed_file, marks_out);
                     writeBinaryLittleEndian(mark.offset_in_decompressed_block, marks_out);
+                    column_sizes_from_marks.addMark(i, mark.offset_in_compressed_file, mark.offset_in_decompressed_block);
 
                     if (!cached_marks.empty())
                         cached_marks.begin()->second->push_back(mark);
@@ -455,6 +457,19 @@ void MergeTreeDataPartWriterCompact::finalizeIndexGranularity()
     }
 }
 
+std::vector<std::pair<String, UInt64>> MergeTreeDataPartWriterCompact::getColumnCompressedSizes() const
+{
+    std::vector<std::pair<String, UInt64>> result;
+    if (column_compressed_sizes.size() != columns_list.size())
+        return result;
+
+    result.reserve(columns_list.size());
+    size_t i = 0;
+    for (const auto & column : columns_list)
+        result.emplace_back(column.name, column_compressed_sizes[i++]);
+    return result;
+}
+
 void MergeTreeDataPartWriterCompact::fillDataChecksums(MergeTreeDataPartChecksums & checksums)
 {
     for (const auto & [_, stream] : streams_by_codec)
@@ -464,6 +479,7 @@ void MergeTreeDataPartWriterCompact::fillDataChecksums(MergeTreeDataPartChecksum
     }
 
     plain_hashing.finalize();
+    column_compressed_sizes = column_sizes_from_marks.finish(plain_hashing.count());
 
     plain_file->next();
 

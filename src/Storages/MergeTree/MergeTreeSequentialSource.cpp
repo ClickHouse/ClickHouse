@@ -642,7 +642,7 @@ bool canPrefetchInMergeOrMutation(
     {
         for (const auto & column : columns_to_read)
         {
-            /// 0 if unknown, e.g. in a Compact part.
+            /// 0 if unknown, e.g. in a Compact part whose columns share compressed blocks.
             const size_t column_size = part->getColumnSize(column).data_compressed;
             estimated_memory += 2 * (column_size ? std::min<size_t>(column_size, buffer_size) : buffer_size);
         }

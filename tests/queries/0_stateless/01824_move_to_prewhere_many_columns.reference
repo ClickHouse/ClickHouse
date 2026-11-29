@@ -14,4 +14,4 @@ SELECT count()\nFROM t_move_to_prewhere\nWHERE and(a, b, c, not(ignore(fat_strin
       Filter column: and(a, b, c, not(ignore(fat_string))) (removed)
         Prewhere info
           Prewhere filter
-          Prewhere filter column: a
+          Prewhere filter column: and(a, b, c) (removed)

@@ -825,7 +825,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 /// Rejects no rows, so it is useless in PREWHERE regardless of its cost: schedule it last.
                 cond.bytes_per_rejected_row = std::numeric_limits<double>::infinity();
             else if (total_size_of_queried_columns == 0)
-                /// Nothing measured (compact parts): the type estimate is too coarse to outrank
+                /// Nothing measured (compact parts whose columns share compressed blocks): the type estimate is too coarse to outrank
                 /// selectivity, e.g. `Nullable(Int64)` would beat `Int64` on the null byte.
                 cond.bytes_per_rejected_row = static_cast<double>(cond.estimated_row_count);
             else
@@ -980,7 +980,7 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
             else
             {
                 /// Otherwise, use number of moved columns as a fallback.
-                /// It can happen, if table has only compact parts. 25% ratio is just a guess.
+                /// It can happen, if table has only compact parts whose columns share compressed blocks. 25% ratio is just a guess.
                 moved_enough = total_number_of_moved_columns > 0
                     && (total_number_of_moved_columns + it->table_columns.size()) * 4 > queried_columns.size();
             }

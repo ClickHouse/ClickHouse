@@ -1,0 +1,31 @@
+<test>
+    <settings>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <create_query>
+        CREATE TABLE prewhere_compact_sizes (id UInt64, activity_id Int64, event JSON)
+        ENGINE = MergeTree ORDER BY id
+        SETTINGS min_bytes_for_wide_part = '100G', min_rows_for_wide_part = 1000000000
+    </create_query>
+    <create_query>
+        CREATE TABLE prewhere_compact_sizes_typed (id UInt64, activity_id Int64, event JSON(metadata.event_code String))
+        ENGINE = MergeTree ORDER BY id
+        SETTINGS min_bytes_for_wide_part = '100G', min_rows_for_wide_part = 1000000000
+    </create_query>
+
+    <fill_query>
+        INSERT INTO prewhere_compact_sizes SELECT number, 1 + 2 * (number % 10),
+            concat('{{"metadata":{{"event_code":"c', toString(cityHash64(number) % 100000), '"}},"payload":"', repeat('x', 100 + number % 100), '"}}')
+        FROM numbers(1000000)
+    </fill_query>
+    <fill_query>INSERT INTO prewhere_compact_sizes_typed SELECT * FROM prewhere_compact_sizes</fill_query>
+    <fill_query>OPTIMIZE TABLE prewhere_compact_sizes FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE prewhere_compact_sizes_typed FINAL</fill_query>
+
+    <query>SELECT count() FROM prewhere_compact_sizes WHERE event.metadata.event_code = 'no-such-code' AND activity_id = 12</query>
+    <query>SELECT count() FROM prewhere_compact_sizes_typed WHERE activity_id = 12 AND event.metadata.event_code = 'no-such-code'</query>
+
+    <drop_query>DROP TABLE IF EXISTS prewhere_compact_sizes</drop_query>
+    <drop_query>DROP TABLE IF EXISTS prewhere_compact_sizes_typed</drop_query>
+</test>

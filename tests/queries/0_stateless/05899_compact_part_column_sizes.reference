@@ -1,0 +1,20 @@
+Written: every column has a compressed size, the sizes add up to the data file
+d	1	0	0
+id	1	0	0
+j	1	0	0
+n	1	0	0
+s	1	0	0
+1
+Loaded: the same sizes
+1	1
+Recalculated TTL: the part with the same data files has the same sizes
+1	1
+Merged: the sizes add up to the data file and to the sizes of the table
+1
+5	1
+Columns sharing compressed blocks: no sizes
+a	0
+b	0
+The cheap condition runs first
+1
+2000

@@ -262,7 +262,7 @@ MergeTreeReadPoolBase::MergeTreeReadPoolBase(
 
 static size_t getSizeOfColumns(const IMergeTreeDataPart & part, const Names & columns_to_read, const Settings & settings)
 {
-    /// For compact parts we don't know individual column sizes, let's use whole part size as approximation
+    /// For compact parts we may not know individual column sizes, let's use whole part size as approximation
     if (part.getType() == MergeTreeDataPartType::Compact)
         return part.getBytesOnDisk();
 

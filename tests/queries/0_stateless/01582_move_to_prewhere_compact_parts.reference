@@ -5,4 +5,4 @@ Filter ((WHERE + Change column names to column identifiers))
 Filter column: and(greater(x1, 100), greater(x2, 100), greater(x3, 100), greater(x4, \'100\')) (removed)
 Prewhere info
 Prewhere filter
-Prewhere filter column: greater(x1, 100)
+Prewhere filter column: and(greater(x1, 100), greater(x2, 100), greater(x3, 100)) (removed)

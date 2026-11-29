@@ -7,6 +7,8 @@
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 
+#include <numeric>
+
 
 namespace DB
 {
@@ -148,6 +150,46 @@ MergeTreeDataPartWriterPtr createMergeTreeDataPartCompactWriter(
 }
 
 
+CompactPartColumnSizesFromMarks::CompactPartColumnSizesFromMarks(size_t num_columns) : sizes(num_columns)
+{
+}
+
+void CompactPartColumnSizesFromMarks::addMark(
+    std::optional<size_t> column, UInt64 offset_in_compressed_file, UInt64 offset_in_decompressed_block)
+{
+    /// Counted with an earlier mark: a stripe of granules may be written column by column.
+    if (has_marks && offset_in_compressed_file < current_offset)
+        return;
+
+    if (has_marks && offset_in_compressed_file == current_offset)
+    {
+        /// At the start of the same block: the previous column wrote nothing.
+        if (offset_in_decompressed_block == 0)
+            current_column = column;
+        else if (column != current_column)
+            shares_blocks = true;
+        return;
+    }
+
+    if (offset_in_decompressed_block != 0 && column != current_column)
+        shares_blocks = true;
+
+    if (current_column && *current_column < sizes.size())
+        sizes[*current_column] += offset_in_compressed_file - current_offset;
+
+    has_marks = true;
+    current_column = column;
+    current_offset = offset_in_compressed_file;
+}
+
+std::vector<UInt64> CompactPartColumnSizesFromMarks::finish(UInt64 data_file_size)
+{
+    addMark(std::nullopt, data_file_size, 0);
+    if (shares_blocks || std::accumulate(sizes.begin(), sizes.end(), UInt64{0}) != data_file_size)
+        return {};
+    return std::move(sizes);
+}
+
 void MergeTreeDataPartCompact::calculateEachColumnSizes(ColumnSizeByName & /*each_columns_size*/, ColumnSize & total_size) const
 {
     auto bin_checksum = checksums.files.find(DATA_FILE_NAME_WITH_EXTENSION);
@@ -162,12 +204,74 @@ void MergeTreeDataPartCompact::calculateEachColumnSizes(ColumnSizeByName & /*eac
         total_size.marks += mrk_checksum->second.file_size;
 }
 
+ColumnSize MergeTreeDataPartCompact::getUnlistedColumnSize(const String & column_name) const
+{
+    auto position = getColumnPosition(column_name);
+    if (!position || *position >= column_compressed_sizes.size())
+        return {};
+    return ColumnSize{.data_compressed = column_compressed_sizes[*position]};
+}
+
+void MergeTreeDataPartCompact::setColumnCompressedSizes(const std::vector<std::pair<String, UInt64>> & sizes)
+{
+    std::vector<UInt64> new_sizes(getColumns().size());
+    size_t columns_with_size = 0;
+    for (const auto & [column_name, size] : sizes)
+    {
+        if (auto position = getColumnPosition(column_name); position && *position < new_sizes.size())
+        {
+            new_sizes[*position] = size;
+            ++columns_with_size;
+        }
+    }
+
+    if (columns_with_size == new_sizes.size())
+        column_compressed_sizes = std::move(new_sizes);
+    else
+        column_compressed_sizes.clear();
+}
+
+void MergeTreeDataPartCompact::copyColumnCompressedSizes(const MergeTreeDataPartCompact & source)
+{
+    if (source.getColumns().size() == getColumns().size())
+        column_compressed_sizes = source.column_compressed_sizes;
+    else
+        column_compressed_sizes.clear();
+}
+
+std::vector<std::optional<size_t>> MergeTreeDataPartCompact::getColumnOfEachMark() const
+{
+    const auto & columns = getColumns();
+    std::vector<std::optional<size_t>> column_of_mark;
+    if (!index_granularity_info.mark_type.with_substreams)
+    {
+        column_of_mark.reserve(columns.size());
+        for (size_t position = 0; position < columns.size(); ++position)
+            column_of_mark.emplace_back(position);
+        return column_of_mark;
+    }
+
+    /// A mark for each substream of each column.
+    const auto & columns_substreams = getColumnsSubstreams();
+    const auto substreams_columns = columns_substreams.getColumnNames();
+    column_of_mark.reserve(columns_substreams.getTotalSubstreams());
+    for (size_t i = 0; i < substreams_columns.size(); ++i)
+        column_of_mark.insert(
+            column_of_mark.end(), columns_substreams.getColumnSubstreams(i).size(), getColumnPosition(substreams_columns[i]));
+
+    if (column_of_mark.size() != columns_substreams.getTotalSubstreams())
+        return {};
+    return column_of_mark;
+}
+
 void MergeTreeDataPartCompact::loadIndexGranularityImpl(
     MergeTreeIndexGranularityPtr & index_granularity_ptr,
     const MergeTreeIndexGranularityInfo & index_granularity_info_,
     size_t marks_per_granule,
     const IDataPartStorage & data_part_storage_,
-    const MergeTreeSettings & storage_settings)
+    const MergeTreeSettings & storage_settings,
+    const std::vector<std::optional<size_t>> * column_of_mark,
+    CompactPartColumnSizesFromMarks * column_sizes)
 {
     if (!index_granularity_info_.mark_type.adaptive)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "MergeTreeDataPartCompact cannot be created with non-adaptive granularity.");
@@ -188,9 +292,24 @@ void MergeTreeDataPartCompact::loadIndexGranularityImpl(
     else
         marks_reader = std::move(buffer);
 
+    chassert(!column_sizes || (column_of_mark && column_of_mark->size() == marks_per_granule));
     while (!marks_reader->eof())
     {
-        marks_reader->ignore(marks_per_granule * sizeof(MarkInCompressedFile));
+        if (column_sizes)
+        {
+            for (size_t i = 0; i < marks_per_granule; ++i)
+            {
+                UInt64 offset_in_compressed_file = 0;
+                UInt64 offset_in_decompressed_block = 0;
+                readBinaryLittleEndian(offset_in_compressed_file, *marks_reader);
+                readBinaryLittleEndian(offset_in_decompressed_block, *marks_reader);
+                column_sizes->addMark((*column_of_mark)[i], offset_in_compressed_file, offset_in_decompressed_block);
+            }
+        }
+        else
+        {
+            marks_reader->ignore(marks_per_granule * sizeof(MarkInCompressedFile));
+        }
         size_t granularity = 0;
         readBinaryLittleEndian(granularity, *marks_reader);
         index_granularity_ptr->appendMark(granularity);
@@ -208,12 +327,26 @@ void MergeTreeDataPartCompact::loadIndexGranularity()
     if (getColumns().empty())
         throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART, "No columns in part {}", name);
 
+    const size_t marks_per_granule
+        = index_granularity_info.mark_type.with_substreams ? getColumnsSubstreams().getTotalSubstreams() : getColumns().size();
+
+    const auto column_of_mark = getColumnOfEachMark();
+    const auto data_checksum = checksums.files.find(DATA_FILE_NAME_WITH_EXTENSION);
+    std::optional<CompactPartColumnSizesFromMarks> column_sizes;
+    if (column_of_mark.size() == marks_per_granule && data_checksum != checksums.files.end())
+        column_sizes.emplace(getColumns().size());
+
     loadIndexGranularityImpl(
         index_granularity,
         index_granularity_info,
-        index_granularity_info.mark_type.with_substreams ? getColumnsSubstreams().getTotalSubstreams() : getColumns().size(),
+        marks_per_granule,
         getDataPartStorage(),
-        *storage.getSettings());
+        *storage.getSettings(),
+        &column_of_mark,
+        column_sizes ? &*column_sizes : nullptr);
+
+    if (column_sizes)
+        column_compressed_sizes = column_sizes->finish(data_checksum->second.file_size);
 }
 
 void MergeTreeDataPartCompact::loadMarksToCache(const Names & column_names, MarkCache * mark_cache) const

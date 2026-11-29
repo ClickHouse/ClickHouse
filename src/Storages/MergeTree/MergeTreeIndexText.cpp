@@ -590,7 +590,7 @@ constexpr size_t MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN = 1_MiB;
 /// Whether the dictionary scan over `block_ranges` reads more compressed bytes than the rows that are still
 /// readable take in the columns the index is built on. Each dictionary block starts a new compressed block,
 /// so the scanned bytes are the differences of the blocks' offsets in the dictionary file. The readable bytes
-/// are estimated from the compressed sizes of the indexed columns, which are known only for wide parts.
+/// are estimated from the compressed sizes of the indexed columns, which a compact part may not know.
 /// Returns false when the rows are not narrowed down or a size is unknown.
 bool isPatternScanCostlierThanReadableRows(
     const DictionarySparseIndex & sparse_index,
