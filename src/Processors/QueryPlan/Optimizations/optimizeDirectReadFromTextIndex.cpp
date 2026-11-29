@@ -1398,7 +1398,7 @@ void processAndOptimizeTextIndexFunctions(
         auto composed_nodes = compose(dag);
         ExpandedSizes step_sizes;
         ActionsDAG::NodeMapping matched_nodes;
-        /// Matching expands the haystack, so its composed parts expanding to more than twice the step's own expression are
+        /// Matching expands the haystack, so its composed parts expanding to more than twice the step's own haystack are
         /// opaque inputs, as the step's inputs are when matching the step alone.
         auto get_composed_node = [&](const ActionsDAG::Node & function_node) -> const ActionsDAG::Node *
         {
@@ -1411,7 +1411,7 @@ void processAndOptimizeTextIndexFunctions(
                 return matched->second;
 
             const auto * haystack = composed->second->children.front();
-            size_t max_size = std::max(min_max_size, 2 * getExpandedSize(&function_node, step_sizes, {}));
+            size_t max_size = std::max(min_max_size, 2 * getExpandedSize(function_node.children.front(), step_sizes, {}));
             ActionsDAG::NodeMapping replaced;
             if (const auto * replacement = replaceLongSubexpressions(haystack, max_size, opaque_name, steps_below, expanded_sizes, replaced);
                 replacement != haystack)
