@@ -8,6 +8,9 @@ l1	TableProxy
 l2	TableProxy
 l3	TableProxy
 udf	2
+udf table	2
 udf dictionary	1
+higher-order udf	4
+udf calling a udf named like its parameter	2
 arr	1
 left	0

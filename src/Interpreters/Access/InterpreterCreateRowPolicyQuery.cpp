@@ -12,12 +12,13 @@
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Core/Settings.h>
 #include <Databases/IDatabase.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/misc.h>
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -49,8 +50,14 @@ namespace ErrorCodes
 
 namespace
 {
-    /// Tables and dictionaries named in a filter, or in an ALIAS column it reads, are resolved against the reader's current database.
-    bool readsOtherObjects(const IAST & ast, const ColumnsDescription & columns, const StorageID & table_id, NameSet & followed_aliases)
+    /// Tables and dictionaries named in a filter, or in an ALIAS column or a SQL UDF it reads, are resolved against the reader's current database.
+    bool readsOtherObjects(
+        const IAST & ast,
+        const ColumnsDescription & columns,
+        const StorageID & table_id,
+        NameSet & followed_aliases,
+        NameSet & followed_functions,
+        const NameSet & parameters)
     {
         if (ast.as<ASTSubquery>() || ast.as<ASTSelectWithUnionQuery>() || ast.as<ASTSelectQuery>())
             return true;
@@ -71,7 +78,7 @@ namespace
                     const auto * column = columns.tryGet(name);
                     if (column && column->default_desc.kind == ColumnDefaultKind::Alias && column->default_desc.expression
                         && followed_aliases.insert(name).second
-                        && readsOtherObjects(*column->default_desc.expression, columns, table_id, followed_aliases))
+                        && readsOtherObjects(*column->default_desc.expression, columns, table_id, followed_aliases, followed_functions, {}))
                         return true;
                 }
             }
@@ -90,13 +97,29 @@ namespace
                 if (const auto * rhs_function = rhs->as<ASTFunction>();
                     rhs_function && TableFunctionFactory::instance().isTableFunctionName(rhs_function->name))
                     return true;
-                if (const auto * rhs_identifier = rhs->as<ASTIdentifier>(); rhs_identifier && !columns.has(rhs_identifier->name()))
+                if (const auto * rhs_identifier = rhs->as<ASTIdentifier>();
+                    rhs_identifier && !columns.has(rhs_identifier->name()) && !parameters.contains(rhs_identifier->name()))
+                    return true;
+            }
+
+            /// Each body is walked at most once, so that a cycle among them cannot make this recurse forever.
+            /// A parameter of a SQL UDF is bound to an expression of the caller, never to a table.
+            const auto udf = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+            const auto * create_function = udf ? udf->as<ASTCreateSQLFunctionQuery>() : nullptr;
+            const auto * lambda = create_function && create_function->function_core ? create_function->function_core->as<ASTFunction>() : nullptr;
+            if (lambda && isASTLambdaFunction(*lambda) && followed_functions.insert(name).second)
+            {
+                NameSet body_parameters;
+                for (const auto & parameter : lambda->arguments->children[0]->as<ASTFunction &>().arguments->children)
+                    if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
+                        body_parameters.insert(parameter_identifier->name());
+                if (readsOtherObjects(*lambda->arguments->children[1], columns, table_id, followed_aliases, followed_functions, body_parameters))
                     return true;
             }
         }
 
         for (const auto & child : ast.children)
-            if (child && readsOtherObjects(*child, columns, table_id, followed_aliases))
+            if (child && readsOtherObjects(*child, columns, table_id, followed_aliases, followed_functions, parameters))
                 return true;
         return false;
     }
@@ -104,7 +127,8 @@ namespace
     bool readsOtherObjects(const IAST & ast, const ColumnsDescription & columns, const StorageID & table_id)
     {
         NameSet followed_aliases;
-        return readsOtherObjects(ast, columns, table_id, followed_aliases);
+        NameSet followed_functions;
+        return readsOtherObjects(ast, columns, table_id, followed_aliases, followed_functions, {});
     }
 
     /// Nothing is disclosed about a table whose columns the user cannot see.
@@ -125,6 +149,8 @@ namespace
     {
         if (const auto * identifier = ast.as<ASTIdentifier>())
             return columns.hasPhysical(identifier->name());
+        if (const auto * function = ast.as<ASTFunction>(); function && UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
+            return false;
 
         for (const auto & child : ast.children)
             if (child && !referencesOnlyDeclaredColumns(*child, columns))
@@ -132,8 +158,7 @@ namespace
         return true;
     }
 
-    void checkFilterResolves(
-        const ASTPtr & filter, const ASTPtr & expanded, const StoragePtr & storage, const String & policy_name, const ContextPtr & context)
+    void checkFilterResolves(const ASTPtr & filter, const StoragePtr & storage, const String & policy_name, const ContextPtr & context)
     {
         try
         {
@@ -143,9 +168,9 @@ namespace
             {
                 const auto metadata = storage->getInMemoryMetadataPtr(context, false);
                 const auto & columns = metadata->getColumns();
-                if (columns.empty() || readsOtherObjects(*expanded, columns, storage->getStorageID()))
+                if (columns.empty() || readsOtherObjects(*filter, columns, storage->getStorageID()))
                     return;
-                if (referencesOnlyDeclaredColumns(*expanded, columns))
+                if (referencesOnlyDeclaredColumns(*filter, columns))
                     table_node = std::make_shared<TableNode>(std::make_shared<StorageDummy>(storage->getStorageID(), columns), context);
             }
 
@@ -161,7 +186,7 @@ namespace
                 storage->updateExternalDynamicMetadataIfExists(context);
                 auto metadata = storage->getInMemoryMetadataPtr(context, false);
                 const auto & columns = metadata->getColumns();
-                if (columns.empty() || readsOtherObjects(*expanded, columns, storage->getStorageID()))
+                if (columns.empty() || readsOtherObjects(*filter, columns, storage->getStorageID()))
                     return;
                 auto snapshot = storage->getStorageSnapshot(metadata, context);
                 table_node = std::make_shared<TableNode>(storage, std::move(lock), std::move(snapshot));
@@ -190,14 +215,11 @@ namespace
         if (!context->getUserID())
             return;
 
-        std::vector<std::pair<ASTPtr, ASTPtr>> filters;
+        ASTs filters;
         for (const auto & [filter_type, filter] : query.filters)
         {
-            if (!filter)
-                continue;
-            ASTPtr expanded = filter->clone();
-            UserDefinedSQLFunctionVisitor::visit(expanded, context);
-            filters.emplace_back(filter, std::move(expanded));
+            if (filter)
+                filters.push_back(filter);
         }
         if (filters.empty())
             return;
@@ -207,8 +229,8 @@ namespace
         {
             if (!canSeeAliasTarget(storage, context))
                 return;
-            for (const auto & [filter, expanded] : filters)
-                checkFilterResolves(filter, expanded, storage, name.toString(), context);
+            for (const auto & filter : filters)
+                checkFilterResolves(filter, storage, name.toString(), context);
         };
 
         for (const auto & name : names)

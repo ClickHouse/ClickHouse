@@ -13,6 +13,10 @@ U="u_${CLICKHOUSE_DATABASE}"
 FIN="fin_${CLICKHOUSE_DATABASE}"
 FDICT="fdict_${CLICKHOUSE_DATABASE}"
 FPART="fpart_${CLICKHOUSE_DATABASE}"
+FPASS="fpass_${CLICKHOUSE_DATABASE}"
+FPRED="fpred_${CLICKHOUSE_DATABASE}"
+FAPPLY="fapply_${CLICKHOUSE_DATABASE}"
+FOUTER="fouter_${CLICKHOUSE_DATABASE}"
 
 $CLICKHOUSE_CLIENT <<EOF
 CREATE TABLE t_src (id UInt64, val String) ENGINE = MergeTree ORDER BY id;
@@ -141,11 +145,18 @@ $CLICKHOUSE_CLIENT <<EOF
 -- The filter must be usable as a filter.
 CREATE ROW POLICY p_t ON t_src USING tuple(id) TO ALL; -- { serverError ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER }
 
--- SQL UDF calls are expanded before deciding whether the filter reads another table.
+-- The body of a SQL UDF is followed to decide whether the filter reads another table. A parameter is not one.
 CREATE FUNCTION ${FIN} AS (a, s) -> a IN s;
 CREATE ROW POLICY p_udf ON t_src USING ${FIN}(nosuch, (1, 2)) TO ALL; -- { serverError UNKNOWN_IDENTIFIER }
 CREATE ROW POLICY p_udf ON t_src USING ${FIN}(id, (1, 2)) TO ALL;
 SELECT 'udf', count() FROM t_src;
+DROP ROW POLICY p_udf ON t_src;
+DROP FUNCTION ${FIN};
+CREATE FUNCTION ${FIN} AS (a) -> a IN t_ids;
+USE default;
+CREATE ROW POLICY p_udf ON ${CLICKHOUSE_DATABASE}.t_src USING ${FIN}(id) AND id < 2 TO ALL;
+USE ${CLICKHOUSE_DATABASE};
+SELECT 'udf table', count() FROM t_src;
 DROP ROW POLICY p_udf ON t_src;
 DROP FUNCTION ${FIN};
 CREATE FUNCTION ${FDICT} AS (d, i) -> dictGet(d, 'val', i);
@@ -155,6 +166,23 @@ USE ${CLICKHOUSE_DATABASE};
 SELECT 'udf dictionary', count() FROM t_src;
 DROP ROW POLICY p_udf ON t_src;
 DROP FUNCTION ${FDICT};
+
+-- A parameter of a SQL UDF called as a function is the lambda passed to it, even if a SQL UDF has its name.
+CREATE FUNCTION ${FPASS} AS (${FPRED}, v) -> ${FPRED}(v);
+CREATE FUNCTION ${FPRED} AS (a, b) -> a = b;
+CREATE ROW POLICY p_hof ON t_src USING ${FPASS}(x -> x > 2, nosuch) TO ALL; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE ROW POLICY p_hof ON t_src USING ${FPASS}(x -> x > 2, id) TO ALL;
+ALTER ROW POLICY p_hof ON t_src USING ${FPASS}(x -> x > 5, id);
+SELECT 'higher-order udf', count() FROM t_src;
+CREATE FUNCTION ${FAPPLY} AS (${FOUTER}, v) -> ${FOUTER}(v);
+CREATE FUNCTION ${FOUTER} AS (v) -> ${FAPPLY}(x -> x > 7, v);
+ALTER ROW POLICY p_hof ON t_src USING ${FOUTER}(id);
+SELECT 'udf calling a udf named like its parameter', count() FROM t_src;
+DROP ROW POLICY p_hof ON t_src;
+DROP FUNCTION ${FPASS};
+DROP FUNCTION ${FPRED};
+DROP FUNCTION ${FAPPLY};
+DROP FUNCTION ${FOUTER};
 
 -- A column on the right of IN belongs to the table.
 CREATE ROW POLICY p_arr ON t_arr USING nosuch IN allowed TO ALL; -- { serverError UNKNOWN_IDENTIFIER }
