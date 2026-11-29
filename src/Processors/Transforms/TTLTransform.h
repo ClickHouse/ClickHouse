@@ -82,7 +82,7 @@ private:
         ExpressionActionsPtr expression;
         String result_column_name;
         Names required_columns;
-        /// Shares its sizes with a member of its `Nested` column that the part stores and that is not recomputed.
+        /// Shares its sizes with another member of its `Nested` column that the part stores.
         bool keeps_nested_sizes = false;
     };
 

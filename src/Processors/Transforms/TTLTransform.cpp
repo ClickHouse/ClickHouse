@@ -149,14 +149,8 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
             {column.name, expression, expression_ast->getColumnName(), expression->getRequiredColumns()});
     }
 
-    NameSet recomputed;
-    for (const auto & level : levels)
-        for (const auto & dependent : level)
-            recomputed.insert(dependent.name);
-
     if (share_nested)
     {
-        /// Only a member the part stores and no TTL recomputes keeps the sizes of a `Nested` column.
         for (auto & level : levels)
         {
             for (auto & dependent : level)
@@ -166,7 +160,7 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
                     continue;
                 dependent.keeps_nested_sizes = std::ranges::any_of(part_columns, [&](const auto & other)
                 {
-                    return !recomputed.contains(other.name) && isArray(other.type) && Nested::extractTableName(other.name) == table_name;
+                    return other.name != dependent.name && isArray(other.type) && Nested::extractTableName(other.name) == table_name;
                 });
             }
         }
