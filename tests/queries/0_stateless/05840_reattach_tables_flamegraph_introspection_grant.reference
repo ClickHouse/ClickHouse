@@ -2,9 +2,16 @@ without the grant: the stored definition
 OK
 0
 0
+without the grant: the stored definition names the function in a string
+OK
+0
+0
 without the grant: the query
 OK
 OK
+OK
 with the grant: the stored definition
+OK
+0
 OK
 0

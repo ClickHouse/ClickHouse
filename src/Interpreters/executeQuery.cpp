@@ -45,6 +45,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -189,6 +190,7 @@
 
 #include <Poco/Logger.h>
 #include <Poco/Net/SocketAddress.h>
+#include <Poco/String.h>
 
 #include <exception>
 #include <memory>
@@ -3899,17 +3901,51 @@ static bool settingsHideSourcesFromCollector(const IAST & ast, const ContextPtr 
 /// the function checks the `INTROSPECTION` grant of the querying user (`createAggregateFunctionFlameGraph`),
 /// both when a query calls it and when a definition with such a type is re-parsed. An unrelated identifier with
 /// this prefix only errs toward skipping.
+///
+/// The name can also be carried by a string: the aggregate function name of `arrayReduce('flameGraph', ...)`,
+/// `arrayReduceInRanges` and `initializeAggregation`, or a type name given to `CAST` (`x::T` is a `CAST` with
+/// a string literal too) and `defaultValueOfTypeName`. So a string literal that mentions the name counts, and
+/// so does one of these functions whose name or type argument is not a literal, because the string it is
+/// going to be folded to is not known here.
 static bool containsFlameGraphAggregateFunction(const IAST & ast)
 {
+    /// The lowercase function name, and the index of the argument with the aggregate function or type name.
+    static const std::unordered_map<String, size_t> functions_taking_name_as_string
+    {
+        {"arrayreduce", 0},
+        {"arrayreduceinranges", 0},
+        {"initializeaggregation", 0},
+        {"defaultvalueoftypename", 0},
+        {"cast", 1},
+        {"_cast", 1},
+        {"accuratecast", 1},
+        {"accuratecastornull", 1},
+        {"accuratecastordefault", 1},
+    };
+
     std::vector<const IAST *> stack{&ast};
     while (!stack.empty())
     {
         const IAST * node = stack.back();
         stack.pop_back();
 
-        if (const auto * function = node->as<ASTFunction>(); function && function->name.starts_with("flameGraph"))
-            return true;
+        if (const auto * function = node->as<ASTFunction>())
+        {
+            if (function->name.starts_with("flameGraph"))
+                return true;
+
+            if (auto it = functions_taking_name_as_string.find(Poco::toLower(function->name));
+                it != functions_taking_name_as_string.end() && function->arguments)
+            {
+                const auto & arguments = function->arguments->children;
+                if (it->second < arguments.size() && !arguments[it->second]->as<ASTLiteral>())
+                    return true;
+            }
+        }
         if (const auto * identifier = node->as<ASTIdentifier>(); identifier && identifier->name().starts_with("flameGraph"))
+            return true;
+        if (const auto * literal = node->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String
+            && Poco::toLower(literal->value.safeGet<String>()).contains("flamegraph"))
             return true;
 
         for (const auto & child : node->children)
