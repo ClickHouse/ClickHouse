@@ -2141,14 +2141,49 @@ void TCPHandler::sendPreviewData(QueryState & state, const Block & block)
 
     initBlockOutput(state, block);
 
-    writeVarUInt(Protocol::Server::PreviewData, *out);
-    writeStringBinary("", *out);
+    const size_t prev_bytes_written_out = out->count();
+    const size_t prev_bytes_written_compressed_out = state.maybe_compressed_out->count();
 
-    state.block_out->write(block);
-    if (state.maybe_compressed_out != out)
-        state.maybe_compressed_out->next();
-    out->finishChunk();
-    /// The caller synchronizes `out` after the packet, the same way as for `Data` packets.
+    try
+    {
+        writeVarUInt(Protocol::Server::PreviewData, *out);
+        writeStringBinary("", *out);
+
+        state.block_out->write(block);
+        if (state.maybe_compressed_out != out)
+            state.maybe_compressed_out->next();
+        out->finishChunk();
+        /// The caller synchronizes `out` after the packet, the same way as for `Data` packets.
+    }
+    catch (...)
+    {
+        /// Serialization of a preview can throw in the middle of the packet, the same way as for `Data` packets:
+        /// e.g. `NativeWriter` materializes constant columns, which can exceed the memory limit.
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+        rollbackUnfinishedPacket(state, prev_bytes_written_out, prev_bytes_written_compressed_out);
+        throw;
+    }
+}
+
+
+void TCPHandler::rollbackUnfinishedPacket(QueryState & state, size_t prev_bytes_written_out, size_t prev_bytes_written_compressed_out)
+{
+    /// In case of unsuccessful write, if the buffer with written data was not flushed,
+    ///  we will rollback write to avoid breaking the protocol.
+    /// (otherwise the client will not be able to receive exception after unfinished data
+    ///  as it will expect the continuation of the data).
+    /// It looks like hangs on client side or a message like "Data compressed with different methods".
+
+    if (state.compression == Protocol::Compression::Enable)
+    {
+        auto extra_bytes_written_compressed = state.maybe_compressed_out->count() - prev_bytes_written_compressed_out;
+        if (state.maybe_compressed_out->offset() >= extra_bytes_written_compressed)
+            state.maybe_compressed_out->position() -= extra_bytes_written_compressed;
+    }
+
+    auto extra_bytes_written_out = out->count() - prev_bytes_written_out;
+    if (out->offset() >= extra_bytes_written_out)
+        out->position() -= extra_bytes_written_out;
 }
 
 
@@ -3555,24 +3590,7 @@ void TCPHandler::sendData(QueryState & state, const Block & block)
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
-
-        /// In case of unsuccessful write, if the buffer with written data was not flushed,
-        ///  we will rollback write to avoid breaking the protocol.
-        /// (otherwise the client will not be able to receive exception after unfinished data
-        ///  as it will expect the continuation of the data).
-        /// It looks like hangs on client side or a message like "Data compressed with different methods".
-
-        if (state.compression == Protocol::Compression::Enable)
-        {
-            auto extra_bytes_written_compressed = state.maybe_compressed_out->count() - prev_bytes_written_compressed_out;
-            if (state.maybe_compressed_out->offset() >= extra_bytes_written_compressed)
-                state.maybe_compressed_out->position() -= extra_bytes_written_compressed;
-        }
-
-        auto extra_bytes_written_out = out->count() - prev_bytes_written_out;
-        if (out->offset() >= extra_bytes_written_out)
-            out->position() -= extra_bytes_written_out;
-
+        rollbackUnfinishedPacket(state, prev_bytes_written_out, prev_bytes_written_compressed_out);
         throw;
     }
 }
