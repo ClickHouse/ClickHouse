@@ -13,6 +13,8 @@
 #include <Poco/DOM/Text.h>
 #include <Poco/DOM/Attr.h>
 #include <Poco/DOM/Comment.h>
+#include <Poco/FileStream.h>
+#include <Poco/SAX/InputSource.h>
 #include <Poco/XML/XMLWriter.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/NumberParser.h>
@@ -25,6 +27,8 @@
 #include <Common/logger_useful.h>
 #include <base/errnoToString.h>
 #include <base/sort.h>
+#include <IO/ReadBufferFromFile.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
@@ -196,6 +200,16 @@ static size_t firstNonWhitespacePos(std::string_view s)
 static bool allWhitespace(std::string_view s)
 {
     return firstNonWhitespacePos(s) == std::string::npos;
+}
+
+/// An empty or whitespace-only file: there is nothing to merge from it.
+/// `ReadBufferFromFile` throws on a read error, which `std::ifstream` would report as a plain end of file.
+static bool isBlankFile(const std::string & path)
+{
+    ReadBufferFromFile in(path);
+    std::string contents;
+    readStringUntilEOF(contents, in);
+    return allWhitespace(contents);
 }
 
 static void deleteAttributesRecursive(Node * root)
@@ -796,23 +810,32 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
     return files;
 }
 
+/// Poco would normalize `..` in the path lexically, which differs from how the kernel resolves it after a symlink.
+static XMLDocumentPtr parseXMLFile(const std::string & config_path, Poco::XML::DOMParser & dom_parser)
+{
+    Poco::FileInputStream stream(config_path);
+    Poco::XML::InputSource source(stream);
+    source.setSystemId(toXMLString(config_path));
+    return dom_parser.parse(&source);
+}
+
 XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poco::XML::DOMParser & dom_parser)
 {
     fs::path p = pathFromString(config_path);
     std::string extension = pathToString(p.extension());
     boost::algorithm::to_lower(extension);
 
-    /// `dom_parser.parse(config_path)` takes the path as a narrow string, but that is fine even on
-    /// Windows: Poco is built with `POCO_WIN32_UTF8`, so its file streams interpret narrow paths
-    /// as UTF-8 and open the file through the wide API.
+    /// `parseXMLFile` hands the path to `Poco::FileInputStream` as a narrow string, but that is fine
+    /// even on Windows: Poco is built with `POCO_WIN32_UTF8`, so its file streams interpret narrow
+    /// paths as UTF-8 and open the file through the wide API.
     if (extension == ".xml")
-        return dom_parser.parse(toXMLString(config_path));
+        return parseXMLFile(config_path, dom_parser);
     if (extension == ".yaml" || extension == ".yml")
         return YAMLParser::parse(config_path);
 
     /// Suppose non regular file parsed as XML, such as pipe: /dev/fd/X (regardless it has .xml extension or not)
     if (!fs::is_regular_file(p))
-        return dom_parser.parse(toXMLString(config_path));
+        return parseXMLFile(config_path, dom_parser);
 
     /// If the regular file begins with < it might be XML, otherwise it might be YAML.
     bool maybe_xml = false;
@@ -836,7 +859,7 @@ XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poc
         }
     }
     if (maybe_xml)
-        return dom_parser.parse(toXMLString(config_path));
+        return parseXMLFile(config_path, dom_parser);
     return YAMLParser::parse(config_path);
 }
 
@@ -875,6 +898,12 @@ XMLDocumentPtr ConfigProcessor::processConfig(
     {
         try
         {
+            if (isBlankFile(merge_file))
+            {
+                LOG_WARNING(log, "Skipping configuration file '{}' because it is empty.", merge_file);
+                continue;
+            }
+
             if (is_config_changed)
                 LOG_DEBUG(log, "Merging configuration file '{}'.", merge_file);
 
@@ -1045,7 +1074,7 @@ ConfigProcessor::LoadedConfig ConfigProcessor::loadConfigWithZooKeeperIncludes(
 
         LOG_WARNING(log, "Error while processing from_zk config includes: {}. Config will be loaded from preprocessed file: {}", zk_exception->message(), preprocessed_path);
 
-        config_xml = dom_parser.parse(toXMLString(preprocessed_path));
+        config_xml = parseXMLFile(preprocessed_path, dom_parser);
     }
 
     ConfigurationPtr configuration(new Poco::Util::XMLConfiguration(config_xml));

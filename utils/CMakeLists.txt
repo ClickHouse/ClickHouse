@@ -16,7 +16,7 @@ if (OS_WINDOWS)
     add_subdirectory (windows-selftest)
 endif ()
 
-if (SYMBOL_SECTIONS STREQUAL "compact")
+if (ADD_COMPACT_SYMBOLS_SECTION)
     add_subdirectory (compact-symbols)
 endif ()
 
