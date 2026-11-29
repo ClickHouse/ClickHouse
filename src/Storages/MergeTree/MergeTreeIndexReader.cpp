@@ -236,9 +236,9 @@ void MergeTreeIndexReader::read(size_t mark, size_t current_granule_num, MergeTr
     stream_mark = mark + 1;
 }
 
-size_t MergeTreeIndexReader::readRange(size_t mark_begin, size_t mark_end, IMergeTreeIndexBulkGranules & granules)
+size_t MergeTreeIndexReader::readRange(size_t mark_begin, size_t max_granules, size_t first_granule_num, IMergeTreeIndexBulkGranules & granules)
 {
-    chassert(mark_begin < mark_end);
+    chassert(max_granules > 0);
 
     initStreamIfNeeded();
     if (streams.size() != 1)
@@ -248,9 +248,9 @@ size_t MergeTreeIndexReader::readRange(size_t mark_begin, size_t mark_end, IMerg
     if (stream_mark != mark_begin)
         stream->seekToMark(mark_begin);
 
-    const size_t granules_read = granules.deserializeBinaryBulk(mark_begin, mark_end - mark_begin, *stream->getDataBuffer(), version);
-    if (granules_read == 0 || granules_read > mark_end - mark_begin)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Bulk range read of index {} returned {} granules for the range [{}, {})", index->getFileName(), granules_read, mark_begin, mark_end);
+    const size_t granules_read = granules.deserializeBinaryBulk(first_granule_num, max_granules, *stream->getDataBuffer(), version);
+    if (granules_read == 0 || granules_read > max_granules)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Bulk range read of index {} returned {} granules, expected from 1 to {} granules starting from mark {}", index->getFileName(), granules_read, max_granules, mark_begin);
 
     stream_mark = mark_begin + granules_read;
     return granules_read;

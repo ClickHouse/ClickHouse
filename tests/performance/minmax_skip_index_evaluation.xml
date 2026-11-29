@@ -1,7 +1,8 @@
 <test>
     <!-- Compare scalar and bulk minmax evaluation for partition-key, non-partition-key,
          and multi-index predicates. The scalar variant omits the new setting so it can run
-         on the reference server. -->
+         on the reference server: until the setting exists on the reference server, only this variant
+         is compared, and the bulk variant runs on the new server only. -->
 
     <substitutions>
         <substitution>
@@ -39,6 +40,22 @@
         ORDER BY t
     </create_query>
 
+    <!-- 100000 granules; `a` alternates between granules, so `idx_a` leaves 50000 separate mark ranges
+         for the index that is applied after it. -->
+    <create_query>
+        CREATE TABLE minmax_bench_fragmented
+        (
+            k UInt64,
+            a UInt64,
+            b UInt64,
+            INDEX idx_a a TYPE minmax GRANULARITY 1,
+            INDEX idx_b b TYPE set(100) GRANULARITY 1
+        )
+        ENGINE = MergeTree
+        ORDER BY k
+        SETTINGS index_granularity = 128, index_granularity_bytes = 0
+    </create_query>
+
     <fill_query>
         INSERT INTO minmax_bench_partitioned
         SELECT toDateTime('2024-01-01 00:00:00') + number, intHash32(number)
@@ -54,6 +71,14 @@
     </fill_query>
 
     <fill_query>OPTIMIZE TABLE minmax_bench_large_part FINAL</fill_query>
+
+    <fill_query>
+        INSERT INTO minmax_bench_fragmented
+        SELECT number, intDiv(number, 128) % 2, intDiv(number, 128) % 7
+        FROM numbers(12800000)
+    </fill_query>
+
+    <fill_query>OPTIMIZE TABLE minmax_bench_fragmented FINAL</fill_query>
 
     <!-- Whole interior partitions: every granule of Feb..Sep is trivially covered. -->
     <query><![CDATA[
@@ -84,6 +109,23 @@
         {bulk_settings}
     ]]></query>
 
+    <!-- Bulk filtering of a set index over the fragmented ranges left by a minmax index: a batch
+         of granules must span the ranges. It does not use the new setting, so that it is compared
+         with the reference server. -->
+    <query><![CDATA[
+        SELECT count() FROM minmax_bench_fragmented
+        WHERE a = 1 AND b = 3
+        SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0
+    ]]></query>
+
+    <!-- The same with both indexes on the scalar or on the bulk path. -->
+    <query><![CDATA[
+        SELECT count() FROM minmax_bench_fragmented
+        WHERE a = 1 AND b = 3
+        {bulk_settings}
+    ]]></query>
+
     <drop_query>DROP TABLE IF EXISTS minmax_bench_partitioned</drop_query>
+    <drop_query>DROP TABLE IF EXISTS minmax_bench_fragmented</drop_query>
     <drop_query>DROP TABLE IF EXISTS minmax_bench_large_part</drop_query>
 </test>

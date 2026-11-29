@@ -13,6 +13,7 @@
 #include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
 #include <Storages/MergeTree/VectorSearchUtils.h>
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -142,8 +143,8 @@ struct IMergeTreeIndexBulkGranules
 {
     virtual ~IMergeTreeIndexBulkGranules() = default;
 
-    /// `granule_num` is the number of the index granule (mark) in the part. The granule numbers
-    /// returned by `IMergeTreeIndexCondition::getPossibleGranules` are the same numbers.
+    /// `granule_num` is the number the caller assigns to the granule; it does not have to be the index mark.
+    /// The numbers must ascend, and `IMergeTreeIndexCondition::getPossibleGranules` returns the same numbers.
     virtual void deserializeBinary(size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion version) = 0;
     /// Number of index values read so far.
     [[nodiscard]] virtual size_t numValues() const = 0;
@@ -167,6 +168,15 @@ struct IMergeTreeIndexBulkGranules
                 break;
         }
         return granules_read;
+    }
+
+    /// How many more granules can be added before the batch has to be evaluated. Zero means the batch is full.
+    /// `max_granules` limits a batch of an index with one fixed-width value per granule (e.g. minmax). The
+    /// default is for indexes like `set`: the batch is bounded only by the number of values, the same way as
+    /// in the default `deserializeBinaryBulk`, so that a small `max_granules` does not split it.
+    [[nodiscard]] virtual size_t batchCapacity(size_t /*max_granules*/) const
+    {
+        return numValues() >= DEFAULT_BLOCK_SIZE ? 0 : std::numeric_limits<size_t>::max();
     }
 };
 

@@ -132,11 +132,12 @@ struct MergeTreeIndexBulkGranulesMinMaxColumnar final : public IMergeTreeIndexBu
     void deserializeBinary(size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion version) override;
     /// Optimized bulk read for fast-kind columns: one virtual call per chunk (instead of per
     /// granule) and a tight inner `readBinaryLittleEndian` loop. For columns whose `fast_kind` is
-    /// `None` (Nullable, Decimal, DateTime64, UUID, String, ...) this falls back to
+    /// `None` (Decimal, DateTime64, UUID, String, ...) this falls back to
     /// looping over the per-granule `deserializeBinary`. Always reads all `count` granules: a granule
     /// holds exactly one min and one max value per column.
     [[nodiscard]] size_t deserializeBinaryBulk(size_t first_granule_num, size_t count, ReadBuffer & istr, MergeTreeIndexVersion version) override;
     [[nodiscard]] size_t numValues() const override { return size(); }
+    [[nodiscard]] size_t batchCapacity(size_t max_granules) const override { return max_granules - std::min(max_granules, size()); }
 
     /// Native type used by the raw-byte read path; `None` uses normal deserialization.
     enum class FastKind : UInt8
@@ -159,7 +160,7 @@ struct MergeTreeIndexBulkGranulesMinMaxColumnar final : public IMergeTreeIndexBu
     Serializations serializations;
     FormatSettings format_settings;
     std::vector<PerColumn> cols;
-    /// Granules are consecutive: row `i` of the columns holds granule `first_granule + i`.
+    /// Granule numbers are consecutive: row `i` of the columns holds granule `first_granule + i`.
     size_t first_granule = 0;
     [[nodiscard]] size_t size() const { return cols.empty() ? 0 : cols.front().min_col->size(); }
 
