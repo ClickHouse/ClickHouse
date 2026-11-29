@@ -328,8 +328,10 @@ bool DatabaseURL::checkFileURLExists(const String & url, ContextPtr context_, bo
     {
         String base_directory = getLocalPathFromFileURL(base_url);
         /// A relative reference replaces the last segment of the base path (RFC 3986), so the directory
-        /// of the base is everything up to its last slash.
-        base_directory.resize(base_directory.find_last_of('/') + 1);
+        /// of the base is everything up to its last slash. A base without a path (`file://`) has no
+        /// slash: its directory is empty, which `to_absolute_path` resolves to the user files directory.
+        const size_t last_slash = base_directory.find_last_of('/');
+        base_directory.resize(last_slash == String::npos ? 0 : last_slash + 1);
         if (!allGlobAlternativesStartWith(path, to_absolute_path(base_directory)))
             throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File is not inside the directory of the base URL of the database");
     }
