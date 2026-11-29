@@ -387,3 +387,48 @@ nullable tuple array all	0
 nullable tuple array all	0
 nullable tuple array all	16
 nullable tuple array all	16
+nested full scan	0	16
+nested sub index table tupleElement(tupleElement(t, n), k) any	0	0	0	0
+nested sub index table tupleElement(tupleElement(t, n), k) all	16	16	16	16
+nested sub index table t.n.k any	0	0	0	0
+nested sub index table t.n.k all	16	16	16	16
+nested sub index table tupleElement(t.n, k) any	0	0	0	0
+nested sub index table tupleElement(t.n, k) all	16	16	16	16
+nested sub index table t.1.1 any	0	0	0	0
+nested sub index table t.1.1 all	16	16	16	16
+nested sub index merge tupleElement(tupleElement(t, n), k) any	0	0	0	0
+nested sub index merge tupleElement(tupleElement(t, n), k) all	16	16	16	16
+nested sub index merge t.n.k any	0	0	0	0
+nested sub index merge t.n.k all	16	16	16	16
+nested sub index merge tupleElement(t.n, k) any	0	0	0	0
+nested sub index merge tupleElement(t.n, k) all	16	16	16	16
+nested sub index merge t.1.1 any	0	0	0	0
+nested sub index merge t.1.1 all	16	16	16	16
+nested chain index table tupleElement(tupleElement(t, n), k) any	0	0	0	0
+nested chain index table tupleElement(tupleElement(t, n), k) all	16	16	16	16
+nested chain index table t.n.k any	0	0	0	0
+nested chain index table t.n.k all	16	16	16	16
+nested chain index table tupleElement(t.n, k) any	0	0	0	0
+nested chain index table tupleElement(t.n, k) all	16	16	16	16
+nested chain index table t.1.1 any	0	0	0	0
+nested chain index table t.1.1 all	16	16	16	16
+nested chain index merge tupleElement(tupleElement(t, n), k) any	0	0	0	0
+nested chain index merge tupleElement(tupleElement(t, n), k) all	16	16	16	16
+nested chain index merge t.n.k any	0	0	0	0
+nested chain index merge t.n.k all	16	16	16	16
+nested chain index merge tupleElement(t.n, k) any	0	0	0	0
+nested chain index merge tupleElement(t.n, k) all	16	16	16	16
+nested chain index merge t.1.1 any	0	0	0	0
+nested chain index merge t.1.1 all	16	16	16	16
+nested computed tuple any	16
+nested computed tuple all	0
+nested nullable tuple table t.n.k any	0	0	0	0
+nested nullable tuple table t.n.k all	16	16	16	16
+nested nullable tuple table t.1.1 any	0	0	0	0
+nested nullable tuple table t.1.1 all	16	16	16	16
+nested nullable tuple merge tupleElement(tupleElement(t, n), k) any	0	0	0	0
+nested nullable tuple merge tupleElement(tupleElement(t, n), k) all	16	16	16	16
+nested nullable tuple array table tupleElement(tupleElement(t, n), k) any	0	0	0	0
+nested nullable tuple array table tupleElement(tupleElement(t, n), k) all	16	16	16	16
+nested nullable tuple array table t.n.k any	16	16	16	16
+nested nullable tuple array table t.n.k all	0	0	0	0
