@@ -2524,11 +2524,11 @@ def test_concurrent_committing_selects_on_ordered_queue(started_cluster):
 
     node.query(
         f"INSERT INTO FUNCTION {s3_function('a.csv')} "
-        f"SELECT number, number, number FROM numbers({big_rows})"
+        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({big_rows})"
     )
     node.query(
         f"INSERT INTO FUNCTION {s3_function('b.csv')} "
-        f"SELECT number, number, number FROM numbers({small_rows})"
+        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({small_rows})"
     )
 
     select = f"SELECT count() FROM {table_name}"
@@ -2615,11 +2615,11 @@ def test_committing_selects_on_two_ordered_queues_in_opposite_orders(started_clu
 
     node.query(
         f"INSERT INTO FUNCTION {s3_function(first)} "
-        f"SELECT number, number, number FROM numbers({big_rows})"
+        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({big_rows})"
     )
     node.query(
         f"INSERT INTO FUNCTION {s3_function(second)} "
-        f"SELECT number, number, number FROM numbers({small_rows})"
+        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({small_rows})"
     )
 
     queries = [f"SELECT count() FROM {first}"] + [
@@ -2833,12 +2833,12 @@ def test_committing_select_on_ordered_queue_with_one_bucket(started_cluster):
 
     node.query(
         f"INSERT INTO FUNCTION {s3_function('a.csv')} "
-        f"SELECT number, number, number FROM numbers({big_rows})"
+        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({big_rows})"
     )
     for file_name in ("b.csv", "c.csv", "d.csv"):
         node.query(
             f"INSERT INTO FUNCTION {s3_function(file_name)} "
-            f"SELECT number, number, number FROM numbers({small_rows})"
+            f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({small_rows})"
         )
 
     assert big_rows + 3 * small_rows == int(
