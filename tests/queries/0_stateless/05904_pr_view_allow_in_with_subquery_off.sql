@@ -72,6 +72,9 @@ SELECT 'in', count() > 0 FROM (EXPLAIN SELECT sum(a) FROM v_pr_view_in) WHERE ex
 SELECT 'in_root', count() > 0 FROM (EXPLAIN SELECT sum(a) FROM v_pr_view_in_plain SETTINGS parallel_replicas_allow_in_with_subquery = 0)
 WHERE explain ILIKE '%ReadFromRemoteParallelReplicas%';
 SELECT 'in_outer', count() > 0 FROM (EXPLAIN SELECT sum(a) FROM v_pr_view_in_outer) WHERE explain ILIKE '%ReadFromRemoteParallelReplicas%v_pr_view_in_outer%';
+SELECT 'in_allowed', count() > 0 FROM (EXPLAIN SELECT sum(a) FROM v_pr_view_in_plain SETTINGS parallel_replicas_allow_in_with_subquery = 1)
+WHERE explain ILIKE '%ReadFromRemoteParallelReplicas%v_pr_view_in_plain%';
+SELECT 'tuple', count() > 0 FROM (EXPLAIN SELECT sum(a) FROM v_pr_view_in_tuple) WHERE explain ILIKE '%ReadFromRemoteParallelReplicas%v_pr_view_in_tuple%';
 
 DROP VIEW v_pr_view_in_nested;
 DROP VIEW v_pr_view_in;

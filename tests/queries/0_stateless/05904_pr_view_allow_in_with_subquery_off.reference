@@ -19,3 +19,5 @@ set	1
 in	0
 in_root	0
 in_outer	0
+in_allowed	1
+tuple	1
