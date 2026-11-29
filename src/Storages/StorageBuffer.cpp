@@ -641,6 +641,8 @@ void StorageBuffer::read(
         buffers_select_query_options.query_tree_already_optimized = query_info.query_tree_already_optimized;
         buffers_select_query_options.view_source_in_subqueries
             = query_info.planner_context && query_info.planner_context->isViewSourceInSubqueries();
+        /// The query is printed from the resolved query tree: read its table names as written.
+        buffers_select_query_options.allowCompoundTableIdentifierQualification(false);
 
         /// Column kinds must match this table, so the query below requests only the columns the buffers provide.
         auto storage = std::make_shared<StorageValues>(
