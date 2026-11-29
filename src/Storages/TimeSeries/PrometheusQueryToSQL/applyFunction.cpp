@@ -1,6 +1,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunction.h>
 
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyClampFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyDateTimeFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionAbsent.h>
@@ -36,8 +37,7 @@ namespace
     /// Prometheus functions which are not implemented here yet.
     constexpr std::string_view not_implemented_functions[] = {
         "double_exponential_smoothing", "end", "histogram_avg", "histogram_count", "histogram_fraction", "histogram_quantiles",
-        "histogram_stddev", "histogram_stdvar", "histogram_sum", "info", "integral", "sort",
-        "sort_by_label", "sort_by_label_desc", "sort_desc", "start", "start_timestamp"};
+        "histogram_stddev", "histogram_stdvar", "histogram_sum", "info", "integral", "start", "start_timestamp"};
 
     bool isKnownFunction(std::string_view function_name)
     {
@@ -47,12 +47,15 @@ namespace
             || isClampFunction(function_name) || isMinMaxOfFunction(function_name) || isRoundFunction(function_name)
             || isFunctionPi(function_name) || isLabelManipulationFunction(function_name) || isFunctionPredictLinear(function_name)
             || isFunctionQuantileOverTime(function_name) || isFunctionTimestamp(function_name) || isFunctionOverRange(function_name)
-            || isHistogramQuantile(function_name) || std::ranges::contains(not_implemented_functions, function_name);
+            || isHistogramQuantile(function_name) || isFunctionSort(function_name)
+            || std::ranges::contains(not_implemented_functions, function_name);
     }
 }
 
 void checkFunctionNames(const Node * node)
 {
+    checkStackSize();
+
     for (const auto * child : node->children)
         checkFunctionNames(child);
 
