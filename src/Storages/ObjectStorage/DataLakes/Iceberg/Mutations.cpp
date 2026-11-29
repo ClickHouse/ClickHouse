@@ -46,6 +46,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <base/scope_guard.h>
 #include <deque>
 #include <limits>
@@ -782,7 +783,19 @@ static DeletionVectorPlan planDeletionVectors(
             manifests_without_live_files.insert(manifest_index);
     }
     std::sort(position_deletes.begin(), position_deletes.end());
-    const auto position_deletes_by_data_file = groupPositionDeletesByDataFile(position_deletes);
+    const auto & path_resolver = persistent_table_components.path_resolver;
+    const auto position_deletes_by_data_file = groupPositionDeletesByDataFile(position_deletes, path_resolver);
+    /// The keys of the bounds of `position_deletes_by_data_file.other`, in its order.
+    std::vector<std::pair<PositionDeleteMatchKey, PositionDeleteMatchKey>> bound_keys;
+    bound_keys.reserve(position_deletes_by_data_file.other.size());
+    for (const auto & position_delete : position_deletes_by_data_file.other)
+    {
+        const auto & lower = position_delete->parsed_entry->lower_reference_data_file_path;
+        const auto & upper = position_delete->parsed_entry->upper_reference_data_file_path;
+        bound_keys.emplace_back(
+            lower ? path_resolver.positionDeleteMatchKey(*lower) : PositionDeleteMatchKey{},
+            upper ? path_resolver.positionDeleteMatchKey(*upper) : PositionDeleteMatchKey{});
+    }
 
     std::unordered_set<size_t> manifests_to_rewrite;
     for (const auto & [path, _] : positions_by_data_file)
@@ -793,16 +806,21 @@ static DeletionVectorPlan planDeletionVectors(
         auto & matched_file = matched_file_it->second;
         const auto & data_file_path = matched_file.entry->parsed_entry->file_path_key;
 
+        const auto data_file_key = path_resolver.positionDeleteMatchKey(data_file_path);
+
         auto object_info = std::make_shared<IcebergDataObjectInfo>(
-            matched_file.entry, persistent_table_components.path_resolver.resolve(data_file_path), current_schema_id,
+            matched_file.entry, path_resolver.resolve(data_file_path), current_schema_id,
             std::vector<std::pair<String, Field>>{});
-        auto add_position_delete = [&](const ProcessedManifestFileEntryPtr & position_delete)
+        auto add_position_delete = [&](const ProcessedManifestFileEntryPtr & position_delete, PositionDeleteScope scope)
         {
             const auto & delete_entry = *position_delete->parsed_entry;
-            const auto resolved_delete_path = persistent_table_components.path_resolver.resolve(delete_entry.file_path_key);
+            const auto resolved_delete_path = path_resolver.resolve(delete_entry.file_path_key);
             if (delete_entry.isDeletionVector())
             {
-                if (delete_entry.referenced_data_file_path != data_file_path)
+                /// The `referenced_data_file` of a deletion vector may spell the data file path differently.
+                const auto & referenced = delete_entry.referenced_data_file_path;
+                if (referenced != data_file_path
+                    && !(referenced && data_file_key.identity && path_resolver.tryStorageIdentity(*referenced) == data_file_key.identity))
                     return;
                 object_info->addDeletionVector(position_delete, resolved_delete_path);
                 plan.replaced_deletion_vectors.push_back(position_delete);
@@ -810,20 +828,29 @@ static DeletionVectorPlan planDeletionVectors(
             }
             else
             {
-                object_info->addPositionDeleteFile(position_delete, resolved_delete_path);
+                object_info->addPositionDeleteFile(position_delete, resolved_delete_path, scope == PositionDeleteScope::ThisFile);
             }
         };
 
-        if (auto it = position_deletes_by_data_file.single_data_file.find(data_file_path);
-            it != position_deletes_by_data_file.single_data_file.end())
+        /// Both bounds name this data file, possibly spelled otherwise, so no bounds check is needed.
+        const auto & single_data_file = position_deletes_by_data_file.single_data_file;
+        if (auto it = data_file_key.identity ? single_data_file.find(*data_file_key.identity) : single_data_file.end();
+            it != single_data_file.end())
         {
             for (const auto & position_delete : defineDeletesSpan(matched_file.entry, it->second, /* is_equality_delete */ false, log))
-                add_position_delete(position_delete);
+                add_position_delete(position_delete, PositionDeleteScope::ThisFile);
         }
-        for (const auto & position_delete :
-             defineDeletesSpan(matched_file.entry, position_deletes_by_data_file.other, /* is_equality_delete */ false, log))
-            if (positionDeleteMayReferenceDataFile(*position_delete->parsed_entry, data_file_path))
-                add_position_delete(position_delete);
+        const auto & other = position_deletes_by_data_file.other;
+        for (const auto & position_delete : defineDeletesSpan(matched_file.entry, other, /* is_equality_delete */ false, log))
+        {
+            const auto & [lower_key, upper_key] = bound_keys[static_cast<size_t>(&position_delete - other.data())];
+            const auto scope = path_resolver.matchPositionDeleteBounds(
+                position_delete->parsed_entry->lower_reference_data_file_path, lower_key,
+                position_delete->parsed_entry->upper_reference_data_file_path, upper_key,
+                data_file_path, data_file_key);
+            if (scope != PositionDeleteScope::None)
+                add_position_delete(position_delete, scope);
+        }
 
         if (object_info->info.hasPositionDeletes())
             matched_file.previous_deletes = std::move(object_info);
@@ -851,12 +878,14 @@ static void addPreviousDeletes(
     const DeletionVectorPlan & plan,
     std::map<String, roaring::Roaring64Map> & positions_by_data_file,
     ObjectStoragePtr object_storage,
+    const IcebergPathResolver & path_resolver,
     const std::optional<FormatSettings> & format_settings,
     ContextPtr context)
 {
     for (const auto & [path, matched_file] : plan.matched_files)
         if (matched_file.previous_deletes)
-            positions_by_data_file.at(path) |= readDeletedPositions(matched_file.previous_deletes, object_storage, format_settings, context);
+            positions_by_data_file.at(path)
+                |= readDeletedPositions(matched_file.previous_deletes, object_storage, path_resolver, format_settings, context);
 }
 
 static std::vector<DeleteManifestListEntry> writeDeletionVectorManifests(
@@ -1426,6 +1455,7 @@ void mutate(
         const auto format_version = metadata->getValue<Int32>(f_format_version);
         if (format_version < 2)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Mutations are supported only for Iceberg format-version 2 and later");
+        persistent_table_components.schema_processor->registerMetadata(metadata);
         auto partition_spec_id = metadata->getValue<Int64>(Iceberg::f_default_spec_id);
         auto partitions_specs = metadata->getArray(Iceberg::f_partition_specs);
         Poco::JSON::Object::Ptr partititon_spec;
@@ -1500,7 +1530,9 @@ void mutate(
                 deletion_vectors.plan = planDeletionVectors(
                     positions_by_data_file, metadata, object_storage, persistent_table_components, context,
                     static_cast<Int32>(current_schema_id), log);
-                addPreviousDeletes(deletion_vectors.plan, positions_by_data_file, object_storage, format_settings, context);
+                addPreviousDeletes(
+                    deletion_vectors.plan, positions_by_data_file, object_storage, persistent_table_components.path_resolver,
+                    format_settings, context);
                 deletion_vectors.file = writeDeletionVectorsFile(
                     positions_by_data_file, filename_generator, persistent_table_components.path_resolver, object_storage, context);
             }
@@ -1682,6 +1714,21 @@ void alter(
         filename_generator.setCompressionMethod(compression_method);
 
         auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+
+        /// `ignore` comes from ClickHouse's copy of the schema, which may lag other writers, so the latest one must agree.
+        const auto & command = params[0];
+        if (command.ignore)
+        {
+            const auto fields = getCurrentSchema(metadata)->getArray(Iceberg::f_fields);
+            bool column_exists = false;
+            for (UInt32 field_index = 0; field_index < fields->size() && !column_exists; ++field_index)
+                column_exists = fields->getObject(field_index)->getValue<String>(Iceberg::f_name) == command.column_name;
+            if (command.if_not_exists ? column_exists : !column_exists)
+                return;
+        }
+        if (command.type == AlterCommand::Type::ADD_COLUMN && !command.data_type)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "Data type have to be specified for column {} to add", backQuote(command.column_name));
 
         const auto previous_schema_id = metadata->getValue<Int32>(Iceberg::f_current_schema_id);
 
