@@ -17,6 +17,7 @@ FPASS="fpass_${CLICKHOUSE_DATABASE}"
 FPRED="fpred_${CLICKHOUSE_DATABASE}"
 FAPPLY="fapply_${CLICKHOUSE_DATABASE}"
 FOUTER="fouter_${CLICKHOUSE_DATABASE}"
+FUNTUPLE="funtuple_${CLICKHOUSE_DATABASE}"
 
 $CLICKHOUSE_CLIENT <<EOF
 CREATE TABLE t_src (id UInt64, val String) ENGINE = MergeTree ORDER BY id;
@@ -144,6 +145,19 @@ EOF
 $CLICKHOUSE_CLIENT <<EOF
 -- The filter must be usable as a filter.
 CREATE ROW POLICY p_t ON t_src USING tuple(id) TO ALL; -- { serverError ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER }
+
+-- untuple of one value is that value, also inside a SQL UDF; of more values it is not a filter.
+CREATE FUNCTION ${FUNTUPLE} AS (x) -> untuple(tuple(x > 7));
+CREATE ROW POLICY p_untuple ON t_src USING untuple(tuple(id > 5)) TO ALL;
+ALTER ROW POLICY p_untuple ON t_src USING ${FUNTUPLE}(id);
+SELECT 'untuple', count() FROM t_src;
+DROP ROW POLICY p_untuple ON t_src;
+CREATE ROW POLICY p_untuple ON t_src USING ${FUNTUPLE}(id) TO ALL;
+ALTER ROW POLICY p_untuple ON t_src USING untuple(tuple(id > 5));
+SELECT 'untuple', count() FROM t_src;
+DROP ROW POLICY p_untuple ON t_src;
+DROP FUNCTION ${FUNTUPLE};
+CREATE ROW POLICY p_untuple ON t_src USING untuple(tuple(id > 5, val = '3')) TO ALL; -- { serverError BAD_ARGUMENTS }
 
 -- The body of a SQL UDF is followed to decide whether the filter reads another table. A parameter is not one.
 CREATE FUNCTION ${FIN} AS (a, s) -> a IN s;

@@ -8,6 +8,7 @@
 #include <Access/ContextAccess.h>
 #include <Access/RowPolicy.h>
 #include <Analyzer/AggregationUtils.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Core/Settings.h>
@@ -45,6 +46,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
 }
 
@@ -197,7 +199,17 @@ namespace
             assertNoWindowFunctionNodes(filter_query_tree, "in row policy filter");
             assertNoGroupingFunctionNodes(filter_query_tree, "in row policy filter");
 
-            const auto result_type = filter_query_tree->getResultType();
+            /// `untuple` can make the filter a list, which a read accepts only with one element.
+            auto filter_node = filter_query_tree;
+            if (const auto * list = filter_query_tree->as<ListNode>())
+            {
+                if (list->getNodes().size() != 1)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS, "Filter of row policy {} must return a single value, got {}", policy_name, list->getNodes().size());
+                filter_node = list->getNodes().front();
+            }
+
+            const auto result_type = filter_node->getResultType();
             if (!result_type->canBeUsedInBooleanContext())
                 throw Exception(
                     ErrorCodes::ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER, "Invalid type for filter of row policy {}: {}", policy_name, result_type->getName());
