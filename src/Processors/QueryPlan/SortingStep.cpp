@@ -548,7 +548,7 @@ void SortingStep::fullSortStreams(
                     limit_,
                     threshold_tracker,
                     threshold_collector,
-                    /*input_rows_info_=*/ true);
+                    /*input_rows_info_=*/ limit_ > 0);
             });
 
         StreamLocalLimits limits;
