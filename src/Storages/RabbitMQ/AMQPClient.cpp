@@ -446,6 +446,11 @@ Connection::Connection(const ConnectionSettings & settings_, LoggerPtr log_)
         handshake();
         openChannel();
     }
+    catch (const Exception & e)
+    {
+        output.clear();
+        throw Exception(ErrorCodes::CANNOT_CONNECT_RABBITMQ, "Cannot connect to RabbitMQ {}: {}", address_for_log, e.message());
+    }
     catch (...)
     {
         output.clear();

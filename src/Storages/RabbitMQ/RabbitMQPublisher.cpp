@@ -57,6 +57,18 @@ void RabbitMQPublisher::connect()
     {
         setupChannel();
     }
+    catch (Exception & e)
+    {
+        /// A failure to connect already says so, with the code that the callers check: it is not wrapped again.
+        if (e.code() == ErrorCodes::CANNOT_CONNECT_RABBITMQ)
+        {
+            e.addMessage("while opening a producer channel");
+            throw;
+        }
+        throw Exception(
+            ErrorCodes::CANNOT_CONNECT_RABBITMQ, "Cannot open a producer channel to RabbitMQ {}: {}",
+            connection.connectionInfoForLog(), e.message());
+    }
     catch (...)
     {
         throw Exception(
