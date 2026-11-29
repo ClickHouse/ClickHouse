@@ -884,6 +884,29 @@ static Int64 sumRecordCounts(const std::vector<ProcessedManifestFileEntryPtr> & 
     return result;
 }
 
+/// The size a delete file contributes to the `total-files-size` of a snapshot: the blob of a deletion vector,
+/// which may share its Puffin file with other vectors, and the whole file of a position delete file.
+static Int64 sumContentSizes(const std::vector<ProcessedManifestFileEntryPtr> & entries)
+{
+    Int64 result = 0;
+    for (const auto & entry : entries)
+    {
+        const auto & parsed_entry = *entry->parsed_entry;
+        if (parsed_entry.isDeletionVector())
+        {
+            if (!parsed_entry.content_size_in_bytes)
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR,
+                    "Iceberg deletion vector in {} has no `content_size_in_bytes`",
+                    parsed_entry.file_path_key.serialize());
+            result += *parsed_entry.content_size_in_bytes;
+        }
+        else
+            result += parsed_entry.file_size_in_bytes;
+    }
+    return result;
+}
+
 static void addPreviousDeletes(
     const DeletionVectorPlan & plan,
     std::map<String, roaring::Roaring64Map> & positions_by_data_file,
@@ -1084,14 +1107,20 @@ static bool writeMetadataFiles(
         num_partitions = std::max(num_partitions, static_cast<Int64>(partitions_with_deletes.size()));
 
         delete_files_count = static_cast<Int64>(deletion_vectors->file.vectors.size());
-        delete_bytes = deletion_vectors->file.size_in_bytes;
+        /// As in the Iceberg reference implementation, a deletion vector counts with the size of its blob,
+        /// not of the Puffin file: all the vectors of this mutation share that one file.
+        delete_bytes = 0;
         delete_rows = 0;
         for (const auto & [_, vector] : deletion_vectors->file.vectors)
+        {
+            delete_bytes += vector.location.content_size_in_bytes;
             delete_rows += static_cast<Int64>(vector.cardinality);
+        }
 
         const auto & plan = deletion_vectors->plan;
         removals.position_delete_files = static_cast<Int64>(plan.replaced_deletion_vectors.size() + plan.replaced_position_delete_files.size());
         removals.position_deletes = sumRecordCounts(plan.replaced_deletion_vectors) + sumRecordCounts(plan.replaced_position_delete_files);
+        removals.files_size = sumContentSizes(plan.replaced_deletion_vectors) + sumContentSizes(plan.replaced_position_delete_files);
     }
 
     auto result = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
