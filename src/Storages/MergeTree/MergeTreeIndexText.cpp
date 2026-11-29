@@ -1314,7 +1314,6 @@ void TextIndexSerialization::serializePostingsAndTokenInfo(
         size_t num_rows = 0;
         for (size_t i = 0; i < occurrences.size; ++i)
         {
-            /// An in-row repeat adds a position but no row id.
             if (num_rows == 0 || occurrences.rows[i] != inline_rows[num_rows - 1])
                 inline_rows[num_rows++] = occurrences.rows[i];
             builder.add(occurrences.rows[i], occurrences.positions[i]);
@@ -2008,7 +2007,6 @@ void PostingListBuilder::add(UInt32 value, UInt32 position, const PostingListBui
 
     if (auto * occurrences = std::get_if<InlineWithPositions>(&state))
     {
-        /// Values are added in non-descending order.
         chassert(occurrences->size != 0);
         chassert(value >= occurrences->rows[occurrences->size - 1]);
         chassert(context.enable_positions);
@@ -2021,7 +2019,7 @@ void PostingListBuilder::add(UInt32 value, UInt32 position, const PostingListBui
             return;
         }
 
-        /// Copied first: `emplace` destroys the inline pairs. This occurrence is then added to `Large` below.
+        /// Copied first: `emplace` destroys the pairs `occurrences` points to.
         const InlineWithPositions spilled = *occurrences;
         state.emplace<Large>(spilled);
     }
