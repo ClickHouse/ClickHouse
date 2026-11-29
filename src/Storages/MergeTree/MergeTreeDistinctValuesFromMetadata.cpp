@@ -206,9 +206,32 @@ bool hasGeneralPurposeDefaultCodec(const IMergeTreeDataPart & part)
 /// (`low_cardinality_max_dictionary_size` is 8192), and bounds the reads of the estimation.
 constexpr UInt64 max_dictionary_keys_to_read = 65536;
 
+/// Reads only so many bytes (uncompressed) of the dictionaries of a `LowCardinality` column in a part. The number of
+/// keys does not bound them: the keys of a `String` or `FixedString` dictionary can be large.
+constexpr UInt64 max_dictionary_bytes_to_read = 8 * 1024 * 1024;
+
 /// Reads only so many bytes (uncompressed) of the indexes of a `LowCardinality` column in a part, see
 /// `hasAdditionalLowCardinalityKeys`. It is a read of the whole stream, so a part with more gives no number.
 constexpr UInt64 max_indexes_bytes_to_read = 8 * 1024 * 1024;
+
+/// The name of the data file of a substream of a `LowCardinality` column in a wide part, if the checksums of the part
+/// tell that it takes at most `max_uncompressed_bytes`. This is known without reading the file.
+std::optional<String> getLowCardinalityStreamToRead(
+    const IMergeTreeDataPart & part, const NameAndTypePair & column, ISerialization::Substream::Type substream, UInt64 max_uncompressed_bytes)
+{
+    ISerialization::SubstreamPath path;
+    path.push_back(substream);
+    const auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(column, path, ".bin", part.checksums, part.storage.getSettings());
+    if (!stream_name)
+        return std::nullopt;
+
+    const auto checksum = part.checksums.files.find(*stream_name + ".bin");
+    if (checksum == part.checksums.files.end() || !checksum->second.is_compressed
+        || checksum->second.uncompressed_size > max_uncompressed_bytes)
+        return std::nullopt;
+
+    return *stream_name + ".bin";
+}
 
 /// Whether some rows of a `LowCardinality` column in a wide part carry keys that are not in the dictionaries of the
 /// `DictionaryKeys` stream, or `std::nullopt` when it is not known.
@@ -222,25 +245,14 @@ constexpr UInt64 max_indexes_bytes_to_read = 8 * 1024 * 1024;
 /// The stream is a sequence of blocks of rows: the type of the indexes with the flags, the additional keys if the
 /// flag says so, the number of rows and the indexes. The granules do not tell where the blocks start (a granule can
 /// be written in parts), so the blocks are read in order, skipping the indexes.
-std::optional<bool> hasAdditionalLowCardinalityKeys(const IMergeTreeDataPart & part, const NameAndTypePair & column)
+std::optional<bool> hasAdditionalLowCardinalityKeys(const IMergeTreeDataPart & part, const String & indexes_file_name)
 {
     /// See `IndexesSerializationType` in `SerializationLowCardinality.cpp`.
     static constexpr UInt64 has_additional_keys_bit = 1u << 9u;
     static constexpr UInt64 flags_mask = 0x700;
     static constexpr UInt64 max_index_type = 3;
 
-    ISerialization::SubstreamPath path;
-    path.push_back(ISerialization::Substream::DictionaryIndexes);
-    const auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(column, path, ".bin", part.checksums, part.storage.getSettings());
-    if (!stream_name)
-        return std::nullopt;
-
-    const auto checksum = part.checksums.files.find(*stream_name + ".bin");
-    if (checksum == part.checksums.files.end() || !checksum->second.is_compressed
-        || checksum->second.uncompressed_size > max_indexes_bytes_to_read)
-        return std::nullopt;
-
-    CompressedReadBufferFromFile in(part.getDataPartStorage().readFile(*stream_name + ".bin", part.storage.getContext()->getReadSettings(), std::nullopt));
+    CompressedReadBufferFromFile in(part.getDataPartStorage().readFile(indexes_file_name, part.storage.getContext()->getReadSettings(), std::nullopt));
 
     UInt64 rows = 0;
     while (!in.eof())
@@ -288,13 +300,14 @@ std::optional<UInt64> readLowCardinalityDictionarySize(const IMergeTreeDataPart 
     if (!low_cardinality_type)
         return std::nullopt;
 
-    ISerialization::SubstreamPath path;
-    path.push_back(ISerialization::Substream::DictionaryKeys);
-    const auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(column, path, ".bin", part.checksums, part.storage.getSettings());
-    if (!stream_name)
+    /// The sizes of both streams are checked before any of them is read: a part whose indexes are too large to read
+    /// gives no number, so its dictionary is not read either.
+    const auto keys_file_name = getLowCardinalityStreamToRead(part, column, ISerialization::Substream::DictionaryKeys, max_dictionary_bytes_to_read);
+    const auto indexes_file_name = getLowCardinalityStreamToRead(part, column, ISerialization::Substream::DictionaryIndexes, max_indexes_bytes_to_read);
+    if (!keys_file_name || !indexes_file_name)
         return std::nullopt;
 
-    CompressedReadBufferFromFile in(part.getDataPartStorage().readFile(*stream_name + ".bin", part.storage.getContext()->getReadSettings(), std::nullopt));
+    CompressedReadBufferFromFile in(part.getDataPartStorage().readFile(*keys_file_name, part.storage.getContext()->getReadSettings(), std::nullopt));
 
     UInt64 keys_version = 0;
     readBinaryLittleEndian(keys_version, in);
@@ -312,7 +325,7 @@ std::optional<UInt64> readLowCardinalityDictionarySize(const IMergeTreeDataPart 
     if (keys->size() != num_keys || !in.eof())
         return std::nullopt;
 
-    const auto has_additional_keys = hasAdditionalLowCardinalityKeys(part, column);
+    const auto has_additional_keys = hasAdditionalLowCardinalityKeys(part, *indexes_file_name);
     if (!has_additional_keys || *has_additional_keys)
         return std::nullopt;
 
