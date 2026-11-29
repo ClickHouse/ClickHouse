@@ -92,7 +92,7 @@ void SelectStreamFactory::createForShard(
         auto query_tree_for_ast = query_tree->clone();
         removeGroupingFunctionSpecializations(query_tree_for_ast);
 
-        query = {.tree = query_tree, .ast = queryNodeToDistributedSelectQuery(query_tree_for_ast), .header = {}, .planner_context = {}};
+        query = {.tree = query_tree, .ast = queryNodeToDistributedSelectQuery(query_tree_for_ast, context), .header = {}, .planner_context = {}};
     }
 
     ContextPtr context_without_parallel_replicas;
