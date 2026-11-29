@@ -74,9 +74,9 @@ public:
 
     /// True only for the snappy codec with a schema whose rows take at least one byte: the block's checksum
     /// and the object count check against the plain size then make `rows` trustworthy without decoding.
-    bool canCountRows() const { return codec == AVRO_CODEC_SNAPPY && min_record_size > 0; }
+    [[nodiscard]] bool canCountRows() const { return codec == AVRO_CODEC_SNAPPY && min_record_size > 0; }
 
-    const Schema & schema() const { return *schema_; }
+    [[nodiscard]] const Schema & schema() const { return *schema_; }
 
     /// Finishes the previous block (the rest of its payload is read through, which also validates a compressed
     /// stream up to its end, and its sync marker is checked), then moves to the next block.
@@ -84,10 +84,10 @@ public:
     bool nextBlock();
 
     /// Object count of the current block.
-    UInt64 rows() const { return block_rows; }
+    [[nodiscard]] UInt64 rows() const { return block_rows; }
 
     /// Rows of the current block that were neither decoded nor discarded yet.
-    UInt64 rowsLeft() const { return rows_left; }
+    [[nodiscard]] UInt64 rowsLeft() const { return rows_left; }
 
     /// Decodes the next `max_rows` (at most `rowsLeft`) rows of the current block through `plan` and appends them
     /// to `columns`, and their `missing` flags (relative to the call, `missing[column][row]`, empty for a column
@@ -101,12 +101,12 @@ public:
 
     /// The rows that `decodeRows` has put into the columns in the call that is running or failed last, to number the
     /// row that an exception was thrown at: those that the failed call committed before it.
-    UInt64 committedRows(const Plan & plan) const;
+    [[nodiscard]] UInt64 committedRows(const Plan & plan) const;
 
     /// Counts `n` rows of the current block as done without decoding them. Only for `canCountRows`.
     void discardRows(UInt64 n);
 
-    const MapWithMemoryTracking<std::string, VectorWithMemoryTracking<uint8_t>> & metadata() const { return metadata_; }
+    [[nodiscard]] const MapWithMemoryTracking<std::string, VectorWithMemoryTracking<uint8_t>> & metadata() const { return metadata_; }
 
 private:
     friend class detail::RawPayload;
@@ -120,8 +120,8 @@ private:
     void consumeWindow(size_t n);
     void compactWindow();
     void clearWindow();
-    const UInt8 * windowData() const { return window.data() + window_begin; }
-    size_t windowSize() const { return window.size() - window_begin; }
+    [[nodiscard]] const UInt8 * windowData() const { return window.data() + window_begin; }
+    [[nodiscard]] size_t windowSize() const { return window.size() - window_begin; }
     void checkSyncOfCurrentBlock();
 
     /// Reads through the rest of the current block, so that the sync marker that follows is next.
@@ -140,8 +140,8 @@ private:
     /// a piece of the input cuts (with the start of the next piece), and the pieces that are too small to be worth a
     /// call of the decoder, which are gathered into a window of `PLAIN_WINDOW_BYTES`.
     void decodeFromInput(Plan & plan, UInt64 max_rows, MutableColumns & columns, VectorWithMemoryTracking<VectorWithMemoryTracking<UInt8>> & missing);
-    const UInt8 * plainData() const { return plain.data() + plain_begin; }
-    size_t plainSize() const { return plain.size() - plain_begin; }
+    [[nodiscard]] const UInt8 * plainData() const { return plain.data() + plain_begin; }
+    [[nodiscard]] size_t plainSize() const { return plain.size() - plain_begin; }
 
     ReadBuffer & in;
     MapWithMemoryTracking<std::string, VectorWithMemoryTracking<uint8_t>> metadata_;

@@ -101,11 +101,11 @@ public:
     }
 
     /// Bytes of the payload that were not handed out.
-    UInt64 left() const { return reader.raw_left; }
+    [[nodiscard]] UInt64 left() const { return reader.raw_left; }
 
     /// The next contiguous piece of the payload, not empty unless `left` is 0. A payload that the input cuts short
     /// is an error.
-    std::span<const UInt8> peek() const
+    [[nodiscard]] std::span<const UInt8> peek() const
     {
         if (!reader.raw_left)
             return {};
@@ -145,7 +145,7 @@ public:
     virtual void produce(PODArray<UInt8> & out, size_t limit) = 0;
 
     /// All the plain bytes were produced.
-    bool finished() const { return done; }
+    [[nodiscard]] bool finished() const { return done; }
 
 protected:
     bool done = false;
@@ -169,7 +169,7 @@ public:
         buf.resize(used + std::min(limit, MAX_INITIAL_PLAIN_CAPACITY));
     }
 
-    bool full() const { return used >= end; }
+    [[nodiscard]] bool full() const { return used >= end; }
 
     /// Makes sure there is room for at least one more byte, unless `full`.
     void ensureSpace()
@@ -179,7 +179,7 @@ public:
     }
 
     UInt8 * tail() { return buf.data() + used; }
-    size_t space() const { return buf.size() - used; }
+    [[nodiscard]] size_t space() const { return buf.size() - used; }
     void produced(size_t n) { used += n; }
     void finish() { buf.resize(used); }
 
@@ -212,7 +212,7 @@ protected:
     }
 
     /// Every byte of the payload was handed to the decoder and used by it.
-    bool inputExhausted() const { return pending.empty() && raw.left() == 0; }
+    [[nodiscard]] bool inputExhausted() const { return pending.empty() && raw.left() == 0; }
 
     detail::RawPayload raw;
     std::span<const UInt8> pending;

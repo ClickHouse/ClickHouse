@@ -683,7 +683,7 @@ struct Plan::Impl
         UnorderedSetWithMemoryTracking<size_t> positions;
         for (UInt32 i = 0; i < item_info.child_count; ++i)
         {
-            const auto position = tuple_type.tryGetPositionByName(std::string(items.fieldName(i)));
+            const auto position = tuple_type.tryGetPositionByName(items.fieldName(i));
             if (!position || !positions.insert(*position).second)
                 return nullptr;
             const auto kind = bulkSinkKind(items.child(i), tuple_type.getElements()[*position]);
@@ -1183,7 +1183,7 @@ Plan::Impl::Reader Plan::Impl::createReaderImpl(Node node, const DataTypePtr & t
         auto temporary_column = std::make_shared<MutableColumnPtr>(dictionary_type->createColumn());
         return [nested = std::move(nested_reader), temporary = std::move(temporary_column)](IColumn & column)
         {
-            if ((*temporary)->size())
+            if (!(*temporary)->empty())
                 (*temporary)->popBack((*temporary)->size());
             const bool read = nested(**temporary);
             assert_cast<ColumnLowCardinality &>(column).insertFromFullColumn(**temporary, 0);
@@ -1615,7 +1615,7 @@ Plan::Impl::Reader Plan::Impl::createReaderImpl(Node node, const DataTypePtr & t
             bool defaults = true;
             for (UInt32 i = 0; i < info.child_count; ++i)
             {
-                const size_t position = tuple_type.getPositionByName(std::string(node.fieldName(i)));
+                const size_t position = tuple_type.getPositionByName(node.fieldName(i));
                 element_readers.emplace_back(createReader(node.child(i), tuple_type.getElements()[position]), position);
                 defaults = defaults && element_readers.back().first.defaults_only;
             }

@@ -42,34 +42,34 @@ class Node
 public:
     Node(const Schema & schema_, UInt32 id_) : schema(&schema_), node_id(id_) {}
 
-    UInt32 id() const { return node_id; }
-    const Schema & getSchema() const { return *schema; }
+    [[nodiscard]] UInt32 id() const { return node_id; }
+    [[nodiscard]] const Schema & getSchema() const { return *schema; }
 
-    AvroNodeInfo info() const;
+    [[nodiscard]] AvroNodeInfo info() const;
 
-    AvroKind kind() const { return static_cast<AvroKind>(info().kind); }
-    AvroLogical logical() const { return static_cast<AvroLogical>(info().logical); }
+    [[nodiscard]] AvroKind kind() const { return static_cast<AvroKind>(info().kind); }
+    [[nodiscard]] AvroLogical logical() const { return static_cast<AvroLogical>(info().logical); }
 
     /// Fields of a record, branches of a union, 1 for an array and a map (the items / the values).
-    UInt32 childCount() const { return info().child_count; }
+    [[nodiscard]] UInt32 childCount() const { return info().child_count; }
 
     /// The `i`-th field type of a record, branch of a union, the items / values of an array / map (`i == 0`).
-    Node child(UInt32 i) const;
+    [[nodiscard]] Node child(UInt32 i) const;
 
     /// Name of the `i`-th field of a record.
-    std::string_view fieldName(UInt32 i) const;
+    [[nodiscard]] std::string_view fieldName(UInt32 i) const;
 
     /// The `i`-th symbol of an enum.
-    std::string_view symbol(UInt32 i) const;
+    [[nodiscard]] std::string_view symbol(UInt32 i) const;
 
-    bool hasName() const { return info().name != nullptr; }
+    [[nodiscard]] bool hasName() const { return info().name != nullptr; }
     /// Full name (`namespace.name`) of a record, enum or fixed, empty for other types.
-    std::string_view name() const;
+    [[nodiscard]] std::string_view name() const;
     /// Name without the namespace, empty for types without a name.
-    std::string_view simpleName() const;
+    [[nodiscard]] std::string_view simpleName() const;
 
     /// Attribute the schema compiler does not interpret. `field < 0`: of this node, otherwise of its `field`-th field.
-    std::optional<AvroAttr> attr(std::string_view key, Int64 field = -1) const;
+    [[nodiscard]] std::optional<AvroAttr> attr(std::string_view key, Int64 field = -1) const;
 
 private:
     const Schema * schema;
@@ -90,24 +90,24 @@ public:
     Schema & operator=(Schema &&) = delete;
 
     /// The raw handle, for the ABI functions that take a schema (program compiler, OCF).
-    const AvroSchema * get() const { return schema; }
+    [[nodiscard]] const AvroSchema * get() const { return schema; }
 
-    Node root() const { return Node(*this, root_id); }
-    Node node(UInt32 id) const;
+    [[nodiscard]] Node root() const { return Node(*this, root_id); }
+    [[nodiscard]] Node node(UInt32 id) const;
     /// Valid node ids are `[0, nodeCount())`.
-    UInt32 nodeCount() const { return node_count; }
+    [[nodiscard]] UInt32 nodeCount() const { return node_count; }
 
     /// Parsing Canonical Form, computed by the first call. It is not bounded by the size of the schema (a named type
     /// that is referenced many times is printed in full each time), so it is neither a cache key nor fit for a message:
     /// see `source` and `canonicalPrefix`.
-    std::string_view canonical() const;
+    [[nodiscard]] std::string_view canonical() const;
 
     /// At most `max_bytes` of the Parsing Canonical Form, followed by `...` if it is longer. Nothing beyond them is generated.
-    std::string canonicalPrefix(size_t max_bytes) const;
+    [[nodiscard]] std::string canonicalPrefix(size_t max_bytes) const;
 
     /// The JSON text the schema was parsed from. The schema is a function of these bytes alone, so they are an exact
     /// identity of it (the key of a cache), and their size is the size of the input.
-    std::string_view source() const;
+    [[nodiscard]] std::string_view source() const;
 
 private:
     AvroSchema * schema = nullptr;

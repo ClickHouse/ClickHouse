@@ -143,7 +143,7 @@ public:
         MutableColumns & columns,
         VectorWithMemoryTracking<VectorWithMemoryTracking<UInt8>> & missing);
 
-    UInt64 committedRows() const;
+    [[nodiscard]] UInt64 committedRows() const;
 
 private:
     struct Impl;

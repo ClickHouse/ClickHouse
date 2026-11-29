@@ -570,11 +570,11 @@ class ParentManifestList
 public:
     ParentManifestList(const AvroForIcebergDeserializer & entries_, const String & path_) : entries(entries_), path(path_) {}
 
-    size_t rows() const { return entries.rows(); }
-    bool has(const String & field_name) const { return entries.hasPath(field_name); }
-    Field value(size_t row, const String & field_name) const { return entries.getValueFromRowByName(row, field_name); }
+    [[nodiscard]] size_t rows() const { return entries.rows(); }
+    [[nodiscard]] bool has(const String & field_name) const { return entries.hasPath(field_name); }
+    [[nodiscard]] Field value(size_t row, const String & field_name) const { return entries.getValueFromRowByName(row, field_name); }
     /// Whether the top level `field_name` of the row is an Avro null, which `value` cannot tell from an empty array.
-    bool isNull(size_t row, const String & field_name) const { return entries.isNullInRow(row, field_name); }
+    [[nodiscard]] bool isNull(size_t row, const String & field_name) const { return entries.isNullInRow(row, field_name); }
 
     /// The value of a field that has to exist, not be null and be of the Avro kind `expected_kind` (`expected_name` in the
     /// error message).
