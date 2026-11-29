@@ -167,12 +167,18 @@ bool commitFileMetadata(
     const String & table_name,
     Int32 last_version,
     CompressionMethod compression_method,
+    const String & metadata_path,
     const String & base_catalog_metadata_location,
     LoggerPtr log)
 {
+    /// Catalog tables (Glue) must keep `<N>-<uuid>.metadata.json`. Iceberg Java parses a `v<N>` name as version -1
+    /// and its next commit restarts at `00000`, so a later ref commit collides with the original metadata file.
     FileNamesGenerator filename_generator(
-        persistent_table_components.path_resolver.getTableLocation(), false, CompressionMethod::None, write_format);
-    filename_generator.setVersion(last_version + 1);
+        persistent_table_components.path_resolver.getTableLocation(),
+        /* use_uuid_in_metadata */ catalog != nullptr,
+        CompressionMethod::None,
+        write_format);
+    filename_generator.setBaseMetadataFile(last_version, metadata_path);
     filename_generator.setCompressionMethod(compression_method);
 
     std::string json_representation = stringifyJSON(metadata, 4);
@@ -352,6 +358,7 @@ Pipe executeCreateSnapshotRef(
                     table_name,
                     last_version,
                     compression_method,
+                    metadata_path,
                     base_catalog_metadata_location,
                     log))
             {
@@ -443,6 +450,7 @@ Pipe executeDropSnapshotRef(
                     table_name,
                     last_version,
                     compression_method,
+                    metadata_path,
                     base_catalog_metadata_location,
                     log))
             {

@@ -2365,10 +2365,12 @@ Poco::JSON::Object::Ptr RestCatalog::setSnapshotRef(
             uuid_requirement->set("uuid", base_metadata->getValue<String>("table-uuid"));
             requirements->add(uuid_requirement);
         }
-        /// Omitting snapshot-id means the named ref must not already exist.
+        /// `snapshot-id` is required. `null` asserts that the named ref does not exist yet.
+        /// Omitting the member fails catalogs that validate the REST schema.
         Poco::JSON::Object::Ptr ref_requirement = new Poco::JSON::Object;
         ref_requirement->set("type", "assert-ref-snapshot-id");
         ref_requirement->set("ref", ref_name);
+        ref_requirement->set("snapshot-id", Poco::Dynamic::Var());
         requirements->add(ref_requirement);
         request_body->set("requirements", requirements);
     }

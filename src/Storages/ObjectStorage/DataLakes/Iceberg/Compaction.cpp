@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <vector>
 #include <Columns/IColumn.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Settings.h>
@@ -1602,6 +1603,28 @@ void compactIcebergTable(
         persistent_table_components.metadata_compression_method);
     if (plan.need_optimize)
     {
+        /// `writeMetadataFiles` rebuilds metadata with `createEmptyMetadataFile` and then rewrites only `refs.main`.
+        /// A named branch or tag would disappear, and `clearOldFiles` would remove the metadata it pointed at.
+        /// Reject before any file is written. Drop the ref first if compaction is required.
+        if (plan.initial_metadata_object->has(Iceberg::f_refs) && !plan.initial_metadata_object->isNull(Iceberg::f_refs))
+        {
+            auto refs = plan.initial_metadata_object->getObject(Iceberg::f_refs);
+            if (refs)
+            {
+                std::vector<std::string> names;
+                refs->getNames(names);
+                for (const auto & name : names)
+                {
+                    if (name != Iceberg::f_main)
+                        throw Exception(
+                            ErrorCodes::NOT_IMPLEMENTED,
+                            "Iceberg data compaction rewrites table metadata and would drop snapshot reference '{}'. "
+                            "Drop the reference before OPTIMIZE.",
+                            name);
+                }
+            }
+        }
+
         /// Every data file is rewritten under the default partition spec, so its partition tuple must have that spec's arity.
         const auto default_spec_id = plan.initial_metadata_object->getValue<Int32>(Iceberg::f_default_spec_id);
         Poco::JSON::Array::Ptr default_spec_fields;

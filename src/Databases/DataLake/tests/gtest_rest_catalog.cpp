@@ -436,7 +436,7 @@ public:
                 std::lock_guard lock(counters->commit_bodies_mutex);
                 counters->commit_bodies.push_back(std::move(request_body));
             }
-            writeJSON(response, "{}");
+            writeJSON(response, R"({"metadata":{}})");
             return;
         }
 
@@ -987,6 +987,51 @@ TEST(RestCatalog, CommitAssertsMainSnapshotOrItsAbsence)
 
     std::lock_guard lock(counters.commit_bodies_mutex);
     EXPECT_EQ(counters.commit_bodies.size(), 3u);
+}
+
+/// Creating a ref asserts that it is absent. The REST schema requires `snapshot-id`, and `null` is that assertion.
+TEST(RestCatalog, SetSnapshotRefAssertsTheRefIsAbsent)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    auto base_metadata = Poco::JSON::Parser()
+        .parse(R"({"table-uuid":"11111111-2222-3333-4444-555555555555"})")
+        .extract<Poco::JSON::Object::Ptr>();
+    ASSERT_TRUE(catalog->setSnapshotRef("namespace", "commit_table", base_metadata, "probe", "branch", 42));
+
+    std::string body;
+    {
+        std::lock_guard lock(counters.commit_bodies_mutex);
+        ASSERT_EQ(counters.commit_bodies.size(), 1u);
+        body = counters.commit_bodies.back();
+    }
+
+    auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
+    auto requirements = request->getArray("requirements");
+    ASSERT_TRUE(requirements);
+    Poco::JSON::Object::Ptr ref_requirement;
+    for (unsigned i = 0; i < requirements->size(); ++i)
+    {
+        auto requirement = requirements->getObject(i);
+        if (requirement && requirement->getValue<std::string>("type") == "assert-ref-snapshot-id")
+            ref_requirement = requirement;
+    }
+    ASSERT_TRUE(ref_requirement) << body;
+    EXPECT_EQ(ref_requirement->getValue<std::string>("ref"), "probe") << body;
+    EXPECT_TRUE(ref_requirement->has("snapshot-id")) << body;
+    EXPECT_TRUE(ref_requirement->isNull("snapshot-id")) << body;
+
+    auto updates = request->getArray("updates");
+    ASSERT_TRUE(updates);
+    ASSERT_EQ(updates->size(), 1u);
+    auto update = updates->getObject(0);
+    EXPECT_EQ(update->getValue<std::string>("action"), "set-snapshot-ref");
+    EXPECT_EQ(update->getValue<std::string>("ref-name"), "probe");
+    EXPECT_EQ(update->getValue<Int64>("snapshot-id"), 42);
 }
 
 /// The schemas of a table returned by the catalog are checked like those of a metadata file.
