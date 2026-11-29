@@ -14,11 +14,8 @@ struct QueryRunnerSettings;
 class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 
-/// Validates the `cluster`/`shard` settings of a `QueryRunner` engine and performs the
-/// `READ`+`WRITE ON REMOTE` check a clustered one requires, under `local_context`. Called both while
-/// the storage is constructed and from the `ON CLUSTER` initiator preflight. `has_sql_security` says
-/// whether the query gives `SQL SECURITY`, which a cluster without a `secret` cannot honor.
-void validateQueryRunnerTarget(ASTStorage & storage_def, ContextPtr local_context, LoadingStrictnessLevel mode, bool has_sql_security);
+/// The `READ`+`WRITE ON REMOTE` check that creating a `QueryRunner` table with a `cluster` requires.
+void checkQueryRunnerTargetAccess(ASTStorage & storage_def, ContextPtr local_context, LoadingStrictnessLevel mode);
 
 class StorageQueryRunner final : public IStorage, WithContext
 {

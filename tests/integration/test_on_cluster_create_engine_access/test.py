@@ -61,7 +61,7 @@ node1 = cluster.add_instance(
 )
 node2 = cluster.add_instance(
     "node2",
-    main_configs=["configs/remote_servers.xml"],
+    main_configs=["configs/remote_servers.xml", "configs/node2_runner_targets.xml"],
     user_configs=["configs/allow_named_collection_control.xml"],
     with_zookeeper=True,
 )
@@ -762,6 +762,17 @@ def test_query_runner_cluster_requires_remote_source_access(started_cluster):
     assert "REMOTE" in denial_subject(error), denial_subject(error)
     assert_absent_everywhere(table)
 
+    # Each of the two privileges is required on its own.
+    for granted in ("READ", "WRITE"):
+        for node in (node1, node2):
+            node.query(f"GRANT {granted} ON REMOTE TO {user}")
+        error = create_on_cluster(user, table, definition)
+        assert error is not None, f"the statement was accepted with only {granted} ON REMOTE"
+        assert "REMOTE" in denial_subject(error), denial_subject(error)
+        assert_absent_everywhere(table)
+        for node in (node1, node2):
+            node.query(f"REVOKE {granted} ON REMOTE FROM {user}")
+
     for node in (node1, node2):
         node.query(f"GRANT READ, WRITE ON REMOTE TO {user}")
     assert create_on_cluster(user, table, definition) is None
@@ -775,6 +786,41 @@ def test_query_runner_cluster_requires_remote_source_access(started_cluster):
     assert create_on_cluster(user, local_only, "(query String) ENGINE = QueryRunner") is None
     for node in (node1, node2):
         node.query(f"DROP TABLE {DB}.{local_only} SYNC")
+
+
+def test_query_runner_cluster_is_resolved_by_the_host(started_cluster):
+    # The initiator authorizes the statement, but the `cluster` is resolved by the host that
+    # constructs the storage, so it may be configured there and not on the initiator.
+    user = "u_runner_host_cluster"
+    for node in (node1, node2):
+        node.query(f"DROP USER IF EXISTS {user}")
+        node.query(f"CREATE USER {user}")
+        node.query(f"GRANT CREATE TABLE ON {DB}.* TO {user}")
+        node.query(f"GRANT TABLE ENGINE ON QueryRunner TO {user}")
+        node.query(f"GRANT CLUSTER ON *.* TO {user}")
+    assert (
+        node1.query(
+            "SELECT count() FROM system.clusters WHERE cluster = 'node2_runner_targets'"
+        ).strip()
+        == "0"
+    )
+
+    table = unique("t_runner_host_cluster")
+    definition = "(query String) ENGINE = QueryRunner SETTINGS cluster = 'node2_runner_targets'"
+
+    error = create_on_cluster(user, table, definition, cluster_name="node2_only_cluster")
+    assert error is not None, "the statement was accepted"
+    assert "REMOTE" in denial_subject(error), denial_subject(error)
+    assert_absent_everywhere(table)
+
+    for node in (node1, node2):
+        node.query(f"GRANT READ, WRITE ON REMOTE TO {user}")
+    try:
+        error = create_on_cluster(user, table, definition, cluster_name="node2_only_cluster")
+        assert error is None, error
+        assert node2.query(f"EXISTS TABLE {DB}.{table}").strip() == "1"
+    finally:
+        node2.query(f"DROP TABLE IF EXISTS {DB}.{table} SYNC")
 
 
 # ---------------------------------------------------------------------------

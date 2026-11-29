@@ -4304,7 +4304,8 @@ void InterpreterCreateQuery::preflightEngineTarget(ASTCreateQuery & create, bool
     }
     else if (engine_name == "QueryRunner")
     {
-        validateQueryRunnerTarget(*create.storage, getContext(), mode, /* has_sql_security = */ create.sql_security != nullptr);
+        /// Each host resolves the `cluster` itself, so the initiator need not have it configured.
+        checkQueryRunnerTargetAccess(*create.storage, getContext(), mode);
     }
     else if (engine_name == "Merge")
     {
