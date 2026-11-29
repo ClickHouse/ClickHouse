@@ -495,7 +495,16 @@ bool IMergeTreeReader::isSubcolumnOffsetsOfNested(const String & name_in_storage
         return false;
 
     auto nested_column = part_columns.tryGetColumn(GetColumnsOptions::All, split.first);
-    return nested_column && isNested(nested_column->type);
+    if (!nested_column || !isNested(nested_column->type))
+        return false;
+
+    /// The shared sizes are read under the name `n.size0`, which a column of the table can have as well (a column
+    /// `n.size0` next to the flattened columns `n.x` and `n.y`). The reader tells the columns it reads apart by name,
+    /// so the sizes would be answered with that column: `length(n.x)`, rewritten into the subcolumn `n.x.size0`,
+    /// returned the values of the column `n.size0`. The sizes are then read as the subcolumn of `n.x` itself,
+    /// from the same stream.
+    auto shared_offsets_name = Nested::concatenateName(split.first, subcolumn_name);
+    return !part_columns.has(shared_offsets_name) && !storage_snapshot->metadata->getColumns().has(shared_offsets_name);
 }
 
 String IMergeTreeReader::getColumnNameInPart(const NameAndTypePair & required_column) const

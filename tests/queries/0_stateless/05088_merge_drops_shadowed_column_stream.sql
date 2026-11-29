@@ -24,8 +24,30 @@ OPTIMIZE TABLE t_merge_drops_nested_offsets FINAL;
 
 SELECT 'the nested column survives the merge';
 SELECT n.x, n.y FROM t_merge_drops_nested_offsets;
--- Without the rewrite of `length` into the sizes subcolumn, which here resolves to the column `n.size0`.
-SELECT length(n.x), length(n.y) FROM t_merge_drops_nested_offsets SETTINGS optimize_functions_to_subcolumns = 0;
+-- `length` is rewritten into the sizes subcolumn `n.x.size0`, which is read from the shared sizes of the `Nested` column.
+-- They are named `n.size0`, like the column, whose values must not be read in their place.
+SELECT length(n.x), length(n.y), empty(n.x), notEmpty(n.y) FROM t_merge_drops_nested_offsets SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT length(n.x), length(n.y), empty(n.x), notEmpty(n.y) FROM t_merge_drops_nested_offsets SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT n.x.size0, n.y.size0, `n.size0` FROM t_merge_drops_nested_offsets;
+SELECT n.x, n.x.size0, `n.size0` FROM t_merge_drops_nested_offsets WHERE n.y.size0 = 2;
+
+-- The same before a merge, and with a part that holds values of the column.
+DROP TABLE IF EXISTS t_nested_sizes_and_column;
+CREATE TABLE t_nested_sizes_and_column (n Nested(x UInt64, y UInt64), `n.size0` UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, skip_empty_columns_on_insert = 1;
+INSERT INTO t_nested_sizes_and_column (n.x, n.y) VALUES ([1, 2], [3, 4]);
+INSERT INTO t_nested_sizes_and_column (n.x, n.y, `n.size0`) VALUES ([5, 6, 7], [8, 9, 10], 42), ([], [], 43);
+
+SELECT 'the sizes of the nested column and the column of their name';
+SELECT length(n.x), length(n.y), empty(n.x), `n.size0` FROM t_nested_sizes_and_column ORDER BY ALL SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT length(n.x), length(n.y), empty(n.x), `n.size0` FROM t_nested_sizes_and_column ORDER BY ALL SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT n.x.size0, `n.size0` FROM t_nested_sizes_and_column PREWHERE n.y.size0 > 0 ORDER BY ALL;
+SELECT count() FROM t_nested_sizes_and_column WHERE notEmpty(n.x);
+OPTIMIZE TABLE t_nested_sizes_and_column FINAL;
+SELECT length(n.x), length(n.y), empty(n.x), `n.size0` FROM t_nested_sizes_and_column ORDER BY ALL SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT n.x.size0, `n.size0` FROM t_nested_sizes_and_column PREWHERE n.y.size0 > 0 ORDER BY ALL;
+
+DROP TABLE t_nested_sizes_and_column;
 
 DROP TABLE t_merge_drops_nested_offsets;
 DROP TABLE t_merge_drops_offsets;

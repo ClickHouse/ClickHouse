@@ -4,4 +4,22 @@ the array survives the merge
 4
 the nested column survives the merge
 [1,2]	[3,4]
-2	2
+2	2	0	1
+2	2	0	1
+2	2	0
+[1,2]	2	0
+the sizes of the nested column and the column of their name
+0	0	1	43
+2	2	0	0
+3	3	0	42
+0	0	1	43
+2	2	0	0
+3	3	0	42
+2	0
+3	42
+2
+0	0	1	43
+2	2	0	0
+3	3	0	42
+2	0
+3	42
