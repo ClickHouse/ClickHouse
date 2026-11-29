@@ -187,12 +187,13 @@ public:
         size_t bucket_top_k_rank_index = 0;
 
         /// Bucket-local Top-K of the final conversion by the result of any other aggregate, set by the same plan
-        /// optimization when the rank of `ORDER BY ... LIMIT n` is not one `bucket_top_k` reads as a count (`sum`,
-        /// `avg`, `uniq`, `max` of a `Float64`, ...). Each two-level bucket finalizes the rank of every group, selects
-        /// its n best by the comparison of the sort itself (`result_bucket_top_k_direction` and
-        /// `result_bucket_top_k_nulls_direction`, never a collation), and materializes only those. Exact for the same
-        /// reason as `bucket_top_k`. These ranks bound nothing by the rows of a group, so the adaptive aggregation does
-        /// not prune by them. Zero disables. Kept out of the constructor and off the wire, like `bucket_top_k`.
+        /// optimization, at most `max_result_bucket_top_k`, when the rank of `ORDER BY ... LIMIT n` is not one
+        /// `bucket_top_k` reads as a count (`sum`, `avg`, `uniq`, `max` of a `Float64`, ...). Each two-level bucket
+        /// finalizes the rank of every group, selects its n best by the comparison of the sort itself
+        /// (`result_bucket_top_k_direction` and `result_bucket_top_k_nulls_direction`, never a collation), and
+        /// materializes only those. Exact for the same reason as `bucket_top_k`. These ranks bound nothing by the rows
+        /// of a group, so the adaptive aggregation does not prune by them. Zero disables. Kept out of the constructor
+        /// and off the wire, like `bucket_top_k`.
         size_t result_bucket_top_k = 0;
         int result_bucket_top_k_direction = 1;
         int result_bucket_top_k_nulls_direction = 1;
@@ -201,6 +202,10 @@ public:
         /// The largest `bucket_top_k` the plan optimization sets. The per-bucket selection scans every cell anyway; past
         /// this many candidate rows per bucket the saved materialization no longer pays for the selection scan.
         static constexpr size_t max_bucket_top_k = 65536;
+
+        /// The largest `result_bucket_top_k` the plan optimization sets. Above it, on cheap keys, comparing and
+        /// compacting the candidates costs more than the materialization the selection saves.
+        static constexpr size_t max_result_bucket_top_k = 50;
 
         /// Whether the adaptive aggregation prunes its merge by the top-K of `bucket_top_k` (see
         /// `AdaptiveTopKPruning`): the count bins bound the ranks from above, which serves a descending

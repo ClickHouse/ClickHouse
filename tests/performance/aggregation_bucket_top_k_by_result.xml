@@ -1,12 +1,14 @@
 <test>
     <!-- The bucket-local Top-K by the result of a rank aggregate that is not a count. Queries 1 to 4 are ClickBench
          shapes ranking by avg, sum, uniq and max. Query 5 is conversion-dominated: one long String key per row.
-         Query 6 has about 3.9n groups per bucket, the guard for buckets that hold few groups more than the limit. -->
+         Query 6 is the cheapest measured shape at the largest limit that takes the selection (50). Query 7 is the same
+         query above that limit, which keeps the ordinary conversion. -->
 
     <query>SELECT URL, avg(ResolutionWidth) AS a FROM hits_10m_single GROUP BY URL ORDER BY a DESC LIMIT 10 SETTINGS query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000, automatic_parallel_replicas_mode = 0 FORMAT Null</query>
     <query>SELECT WatchID, sum(SendTiming) AS s FROM hits_10m_single GROUP BY WatchID ORDER BY s DESC LIMIT 10 SETTINGS query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000, automatic_parallel_replicas_mode = 0 FORMAT Null</query>
     <query>SELECT SearchPhrase, uniq(UserID) AS u FROM hits_10m_single GROUP BY SearchPhrase ORDER BY u DESC LIMIT 10 SETTINGS query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000, automatic_parallel_replicas_mode = 0 FORMAT Null</query>
     <query>SELECT UserID, max(EventTime) AS m FROM hits_10m_single GROUP BY UserID ORDER BY m DESC LIMIT 10 SETTINGS query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000, automatic_parallel_replicas_mode = 0 FORMAT Null</query>
     <query>SELECT concat('https://example.com/item/', toString(number)) AS a, sum(number) AS s FROM numbers_mt(10000000) GROUP BY a ORDER BY s DESC LIMIT 10 SETTINGS query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000, automatic_parallel_replicas_mode = 0 FORMAT Null</query>
-    <query>SELECT number % 1000000 AS k, sum(number) AS s FROM numbers_mt(20000000) GROUP BY k ORDER BY s DESC LIMIT 1000 SETTINGS query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000, automatic_parallel_replicas_mode = 0 FORMAT Null</query>
+    <query>SELECT number % 4096000 AS k, sum(number) AS s FROM numbers_mt(20000000) GROUP BY k ORDER BY s DESC LIMIT 50 SETTINGS query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000, automatic_parallel_replicas_mode = 0 FORMAT Null</query>
+    <query>SELECT number % 4096000 AS k, sum(number) AS s FROM numbers_mt(20000000) GROUP BY k ORDER BY s DESC LIMIT 1000 SETTINGS query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000, automatic_parallel_replicas_mode = 0 FORMAT Null</query>
 </test>

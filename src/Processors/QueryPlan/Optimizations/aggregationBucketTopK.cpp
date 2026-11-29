@@ -182,9 +182,10 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
             /// compares it: by the direction and the `nulls_direction` of its description. A collation is not part
             /// of that comparison, and a result without an order of its own, like an aggregate state, cannot be
             /// selected. The adaptive aggregation does not prune by such a rank. Not in a distributed plan, for the
-            /// reason given below.
+            /// reason given below. Not for n above `max_result_bucket_top_k`.
             const auto & sort_column = description.front();
-            if (sort_column.collator || !function.getResultType()->isComparable() || settings.make_distributed_plan)
+            if (sort_column.collator || !function.getResultType()->isComparable() || settings.make_distributed_plan
+                || n > Aggregator::Params::max_result_bucket_top_k)
                 return 0;
 
             aggregating->enableResultBucketTopK(n, sort_column.direction, sort_column.nulls_direction, i);
