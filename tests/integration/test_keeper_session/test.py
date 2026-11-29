@@ -4,6 +4,7 @@ import struct
 import threading
 import time
 import uuid
+from datetime import datetime
 
 import pytest
 from kazoo.exceptions import NoNodeError, NodeExistsError
@@ -299,15 +300,23 @@ def test_shutdown_after_client_shutdown_with_pending_request(started_cluster):
 
         node1.exec_in_container(["bash", "-c", "pkill -15 clickhouse"], user="root")
         # Without the fix, the handler wakes up only when its poll times out after the session timeout.
-        node1.wait_for_log_line(
-            f"Keeper TCP drain started, closing session #{session_id}", timeout=5
+        drain_line = f"Keeper TCP drain started, closing session #{session_id}"
+        node1.wait_for_log_line(drain_line, timeout=60)
+
+        def log_time(substring):
+            line = node1.grep_in_log(substring, only_latest=True).splitlines()[-1]
+            return datetime.strptime(line[:26], "%Y.%m.%d %H:%M:%S.%f")
+
+        drain_begin = log_time(
+            "Waiting for current connections to servers for tables to finish"
         )
+        assert (log_time(drain_line) - drain_begin).total_seconds() < 5
     finally:
         client.close()
         node1.stop_clickhouse()
+        node2.start_clickhouse(wait_start=False)
+        node3.start_clickhouse(wait_start=False)
         node1.start_clickhouse()
-        node2.start_clickhouse()
-        node3.start_clickhouse()
         wait_nodes()
 
 
