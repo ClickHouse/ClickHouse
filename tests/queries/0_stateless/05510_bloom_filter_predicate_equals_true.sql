@@ -64,3 +64,33 @@ SELECT 'has or = 1', count() FROM peoples WHERE (has(friends, 'Alice') OR has(fr
 SELECT 'has or = 1', count() FROM peoples WHERE (has(friends, 'Alice') OR has(friends, 'Charlie')) = 1 SETTINGS use_skip_indexes = 0;
 
 DROP TABLE peoples;
+
+-- An `isNotNull` nested in another function is not an atom: `has(bits, isNotNull(j.a))` can hold when path `a` is absent.
+DROP TABLE IF EXISTS json_paths;
+
+CREATE TABLE json_paths
+(
+    id UInt64,
+    bits Array(UInt8),
+    j JSON,
+    INDEX bf JSONAllPaths(j) TYPE bloom_filter(0.001) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+
+INSERT INTO json_paths VALUES (1, [0], '{"b":1}'), (2, [1], '{"a":1}');
+
+SELECT 'isNotNull', arrayFirst(x -> startsWith(x, 'Granules:'), arraySlice(e, indexOf(e, 'Name: bf')))
+FROM (SELECT groupArray(trimLeft(explain)) AS e FROM (EXPLAIN indexes = 1 SELECT * FROM json_paths WHERE isNotNull(j.a)));
+
+SELECT 'isNotNull', groupArray(id) FROM json_paths WHERE isNotNull(j.a) SETTINGS use_skip_indexes = 1;
+SELECT 'isNotNull', groupArray(id) FROM json_paths WHERE isNotNull(j.a) SETTINGS use_skip_indexes = 0;
+SELECT 'has isNotNull', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) SETTINGS use_skip_indexes = 1;
+SELECT 'has isNotNull', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) SETTINGS use_skip_indexes = 0;
+SELECT 'has isNotNull = 1', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) = 1 SETTINGS use_skip_indexes = 1;
+SELECT 'has isNotNull = 1', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) = 1 SETTINGS use_skip_indexes = 0;
+SELECT 'has isNotNull != 0', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) != 0 SETTINGS use_skip_indexes = 1;
+SELECT 'has isNotNull != 0', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) != 0 SETTINGS use_skip_indexes = 0;
+SELECT 'isNotNull < 1', groupArray(id) FROM json_paths WHERE isNotNull(j.a) < 1 SETTINGS use_skip_indexes = 1;
+SELECT 'isNotNull < 1', groupArray(id) FROM json_paths WHERE isNotNull(j.a) < 1 SETTINGS use_skip_indexes = 0;
+
+DROP TABLE json_paths;

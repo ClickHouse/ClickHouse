@@ -25,3 +25,14 @@ not has = 1	1
 not has = 1	1
 has or = 1	2
 has or = 1	2
+isNotNull	Granules: 1/2
+isNotNull	[2]
+isNotNull	[2]
+has isNotNull	[1,2]
+has isNotNull	[1,2]
+has isNotNull = 1	[1,2]
+has isNotNull = 1	[1,2]
+has isNotNull != 0	[1,2]
+has isNotNull != 0	[1,2]
+isNotNull < 1	[1]
+isNotNull < 1	[1]

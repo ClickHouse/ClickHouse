@@ -606,7 +606,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
     /// Handle isNotNull for JSON subcolumns: isNotNull(json.some.path)
     /// When a JSON path is absent, the value is NULL (for Dynamic/Nullable types),
     /// so isNotNull(NULL) = false — always safe to skip granules where path is absent.
-    if (function_name == "isNotNull" && arguments_size == 1)
+    if (function_name == "isNotNull" && arguments_size == 1 && parent == nullptr)
     {
         auto arg = function.getArgumentAt(0);
         if (auto json_info = tryMatchNodeToJSONIndex(arg, header, "JSONAllPaths", json_argument_types))
