@@ -28,8 +28,6 @@
 #endif
 #include <Poco/Net/NetException.h>
 
-namespace fs = std::filesystem;
-
 namespace CurrentMetrics
 {
     extern const Metric ReplicatedChecks;
