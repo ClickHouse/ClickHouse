@@ -199,6 +199,7 @@ namespace Setting
     extern const SettingsUInt64 max_distributed_depth;
     extern const SettingsUInt64 max_fetch_partition_retries_count;
     extern const SettingsUInt64 max_partitions_per_insert_block;
+    extern const SettingsUInt64 max_query_size;
     extern const SettingsBool materialize_ttl_after_modify;
     extern const SettingsUInt64 mutations_sync;
     extern const SettingsBool optimize_skip_merged_partitions;
@@ -7487,6 +7488,13 @@ void StorageReplicatedMergeTree::alter(
             /// so it can be larger than future_metadata (e.g. a mixed DROP COLUMN + MODIFY COMMENT shrinks
             /// future_metadata while metadata_copy grows). Check its size before mutating any in-memory state.
             checkMetadataDoesNotExceedMaxQuerySize(table_id, *metadata_copy, query_context);
+
+            /// `alterTable` runs after the commit, and the check above does not validate the definition with max_query_size = 0.
+            if (!query_context->getSettingsRef()[Setting::max_query_size])
+                applyMetadataChangesToCreateQuery(
+                    DatabaseCatalog::instance().getDatabase(table_id.database_name)->getCreateTableQuery(table_id.table_name, query_context),
+                    *metadata_copy,
+                    query_context);
 
             /// The settings are applied after the commit to Keeper, with this check done here instead.
             if (const auto new_settings_ast = settings_are_changed ? metadata_copy->getSettingsChanges() : nullptr)

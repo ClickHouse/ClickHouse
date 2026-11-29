@@ -8,6 +8,7 @@
 DROP TABLE IF EXISTS t SYNC;
 DROP TABLE IF EXISTS r1 SYNC;
 DROP TABLE IF EXISTS r2 SYNC;
+DROP TABLE IF EXISTS d SYNC;
 
 SELECT 'too many mutations';
 CREATE TABLE t (part_key Int64, id Int64, val Int64)
@@ -46,6 +47,15 @@ SYSTEM SYNC REPLICA r1;
 SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'r1' ORDER BY name;
 SELECT position(create_table_query, 'number_of_free_entries_in_pool_to_execute_mutation') FROM system.tables WHERE database = currentDatabase() AND name = 'r1';
 
+SELECT 'invalid definition with max_query_size = 0';
+CREATE TABLE d (k UInt64, a Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(UInt8)))))))))))))))))))))))))))))))
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_mixed_alter_depth', 'r1') ORDER BY k COMMENT 'original';
+ALTER TABLE d ADD COLUMN b UInt8, MODIFY COMMENT 'leaked' SETTINGS max_query_size = 0, max_parser_depth = 20; -- { serverError TOO_DEEP_RECURSION }
+SYSTEM SYNC REPLICA d;
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'd' ORDER BY name;
+SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = 'd';
+
 DROP TABLE t SYNC;
 DROP TABLE r1 SYNC;
 DROP TABLE r2 SYNC;
+DROP TABLE d SYNC;

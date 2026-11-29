@@ -12,3 +12,7 @@ invalid setting
 a
 k
 0
+invalid definition with max_query_size = 0
+a
+k
+original
