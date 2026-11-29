@@ -6,8 +6,10 @@ namespace DB
 size_t getSequenceNumberPositionInFileName(const std::string & path)
 {
     /// The name of the file ends at the first dot after the last slash.
-    /// When there is no slash (a top-level object key), the whole string is the name: `npos + 1 == 0`.
-    size_t pos = path.find_first_of('.', path.find_last_of('/') + 1);
+    /// When there is no slash (a top-level object key), the whole string is the name.
+    size_t last_slash_pos = path.find_last_of('/');
+    size_t name_pos = last_slash_pos == std::string::npos ? 0 : last_slash_pos + 1;
+    size_t pos = path.find_first_of('.', name_pos);
     if (pos == std::string::npos)
         return path.size();
     return pos;
