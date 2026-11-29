@@ -488,19 +488,16 @@ Model::HeadObjectOutcome Client::HeadObject(HeadObjectRequest & request) const
 }
 
 template <typename RequestType>
-void Client::overrideURIForBucket(const RequestType & request) const
+std::optional<S3::URI> Client::getURIForRequest(const RequestType & request) const
 {
     const auto & bucket = request.GetBucket();
     if (auto uri = getURIForBucket(bucket); uri.has_value())
-    {
-        request.overrideURI(std::move(*uri));
-        return;
-    }
+        return uri;
 
     auto regional_uri = getRegionalURIForGlobalEndpoint(
         initial_endpoint, bucket, request.getRegionOverride(), client_settings.use_virtual_addressing);
     if (!regional_uri)
-        return;
+        return std::nullopt;
 
     /// Checks the URL the request is resolved to: the SDK sends a bucket that is not a valid host label path style.
     const auto & remote_host_filter = client_configuration.remote_host_filter;
@@ -513,10 +510,10 @@ void Client::overrideURIForBucket(const RequestType & request) const
         auto resolved = endpoint_provider->ResolveEndpoint(resolved_request.GetEndpointContextParams());
         if (!resolved.IsSuccess()
             || !remote_host_filter.checkURL(Poco::URI(resolved.GetResult().GetURL().c_str()), /*throw_on_error*/ false))
-            return;
+            return std::nullopt;
     }
 
-    request.overrideURI(std::move(*regional_uri));
+    return regional_uri;
 }
 
 Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request) const
@@ -537,7 +534,8 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
         request.overrideRegion(std::move(region));
     }
 
-    overrideURIForBucket(request);
+    if (auto uri = getURIForRequest(request); uri.has_value())
+        request.overrideURI(std::move(*uri));
 
     auto result = HeadObject(static_cast<const Model::HeadObjectRequest&>(request));
     if (result.IsSuccess())
@@ -578,7 +576,7 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
             request.overrideRegion(std::move(region));
         }
 
-        bucket_uri = getURIForBucket(bucket);
+        bucket_uri = getURIForRequest(request);
         if (!bucket_uri)
         {
             LOG_ERROR(log, "Missing resolved URI for bucket {}, maybe the cache was cleaned", bucket);
@@ -858,7 +856,8 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         request.overrideRegion(std::move(region));
     }
 
-    overrideURIForBucket(request);
+    if (auto uri = getURIForRequest(request); uri.has_value())
+        request.overrideURI(std::move(*uri));
 
 
     bool found_new_endpoint = false;
@@ -928,7 +927,8 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         if (checkIfWrongRegionDefined(bucket, error, new_region))
         {
             request.overrideRegion(new_region);
-            overrideURIForBucket(request);
+            if (auto uri = getURIForRequest(request); uri.has_value())
+                request.overrideURI(std::move(*uri));
             continue;
         }
 
