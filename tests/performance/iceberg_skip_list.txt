@@ -39,6 +39,7 @@ group_array_moving_sum.xml                               # type UInt8 in CREATE 
 group_array_sorted.xml                                   # type UInt8 in CREATE ... AS SELECT
 group_by_dynamic_keys.xml                                # JSON column
 group_by_low_cardinality_array_join.xml                  # UInt128 widened to Decimal
+group_by_low_cardinality_shared_dictionary.xml           # UInt128 widened to Decimal
 h3_functions.xml                                         # a function needs the original narrow type
 has_any_has_all_constant_numbers.xml                     # the widened type has no common type with the original
 hash_join_gather.xml                                     # UInt256 widened to Decimal
