@@ -49,6 +49,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
+#include <algorithm>
 #include <ranges>
 
 namespace DB
@@ -223,22 +224,20 @@ StoragePtr createProjectionQuerySource(const ColumnsDescription & columns, Virtu
 }
 
 /// parts keep the column order of the table
-void sortByPositionInTable(NamesAndTypesList & source_columns, const ColumnsDescription & columns)
+void sortByPositionInTable(NamesAndTypes & source_columns, const ColumnsDescription & columns)
 {
-    std::unordered_map<String, size_t> positions;
-    for (const auto & column : columns)
-        positions.emplace(column.name, positions.size());
+    auto positions = std::views::zip(columns | std::views::transform(&ColumnDescription::name), std::views::iota(0uz))
+        | std::ranges::to<std::unordered_map<String, size_t>>();
 
-    auto position = [&](const NameAndTypePair & column)
+    std::ranges::stable_sort(source_columns, {}, [&](const NameAndTypePair & column)
     {
         auto it = positions.find(column.name);
         return it == positions.end() ? positions.size() : it->second;
-    };
-    source_columns.sort([&](const NameAndTypePair & lhs, const NameAndTypePair & rhs) { return position(lhs) < position(rhs); });
+    });
 }
 
 /// prepares the stored query and its source; returns the planner and the table columns it reads
-std::pair<ProjectionPlanner, NamesAndTypesList> planProjectionQuery(
+std::pair<ProjectionPlanner, NamesAndTypes> planProjectionQuery(
     ProjectionDescription & result, const ColumnsDescription & columns, const KeyDescription * partition_key, const ContextPtr & context)
 {
     auto table = createProjectionQuerySource(columns, MergeTreeData::createVirtuals(partition_key));
@@ -246,7 +245,7 @@ std::pair<ProjectionPlanner, NamesAndTypesList> planProjectionQuery(
 
     ProjectionPlanner planner(result.query_ast, table, context);
 
-    auto source_columns = planner.getSourceColumns() | std::ranges::to<NamesAndTypesList>();
+    auto source_columns = planner.getSourceColumns();
     sortByPositionInTable(source_columns, columns);
 
     /// a part has no `EPHEMERAL` columns
@@ -262,7 +261,7 @@ std::pair<ProjectionPlanner, NamesAndTypesList> planProjectionQuery(
     return {std::move(planner), std::move(source_columns)};
 }
 
-Block makeEmptyBlock(const NamesAndTypesList & columns)
+Block makeEmptyBlock(const NamesAndTypes & columns)
 {
     Block block;
     for (const auto & column : columns)
@@ -524,9 +523,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         if (!aggregation_keys.empty())
         {
             /// a key that the query repeats is repeated in the sorting key, as before
-            ASTs key_columns;
-            for (const auto & key_node : query_node.getGroupBy().getNodes())
-                key_columns.push_back(make_intrusive<ASTIdentifier>(getStoredName(key_node, query_node.getContext())));
+            auto key_columns = query_node.getGroupBy().getNodes()
+                | std::views::transform([&](const auto & key_node) -> ASTPtr { return make_intrusive<ASTIdentifier>(getStoredName(key_node, query_node.getContext())); })
+                | std::ranges::to<ASTs>();
 
             result.key_size = key_columns.size();
             auto order_expression = key_columns.size() == 1 ? key_columns.front() : makeASTFunction("tuple", std::move(key_columns));

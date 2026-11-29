@@ -97,9 +97,9 @@ ASTPtr makeStoredNameAST(const QueryTreeNodePtr & node, const ContextPtr & conte
 
     if (const auto * lambda_node = node->as<LambdaNode>())
     {
-        ASTs arguments;
-        for (const auto & name : lambda_node->getArguments().getNames())
-            arguments.push_back(make_intrusive<ASTIdentifier>(name));
+        auto arguments = lambda_node->getArguments().getNames()
+            | std::views::transform([](const auto & name) -> ASTPtr { return make_intrusive<ASTIdentifier>(name); })
+            | std::ranges::to<ASTs>();
 
         return makeASTFunction("lambda", makeASTFunction("tuple", std::move(arguments)), makeStoredNameAST(lambda_node->getExpression(), context));
     }

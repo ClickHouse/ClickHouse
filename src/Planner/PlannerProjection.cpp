@@ -30,6 +30,9 @@
 #include <QueryPipeline/Pipe.h>
 #include <Storages/IStorage.h>
 
+#include <algorithm>
+#include <ranges>
+
 namespace DB
 {
 
@@ -341,9 +344,7 @@ Names ProjectionPlanner::getUniquePlannerKeyNames() const
     /// two keys of the projection can be one expression for the planner
     Names keys;
     NameSet unique_keys;
-    for (const auto & key : planner_key_names)
-        if (unique_keys.emplace(key).second)
-            keys.push_back(key);
+    std::ranges::copy_if(planner_key_names, std::back_inserter(keys), [&](const auto & key) { return unique_keys.emplace(key).second; });
     return keys;
 }
 
@@ -351,8 +352,8 @@ ActionsDAG ProjectionPlanner::buildStoredNamesActions(const Block & aggregated_h
 {
     /// the keys get the names that the part stores only after the aggregation, where no other column has a name of the planner
     NamesWithAliases stored_columns;
-    for (size_t i = 0; i < aggregation_keys.size(); ++i)
-        stored_columns.emplace_back(planner_key_names[i], aggregation_keys[i]);
+    for (const auto [planner_name, stored_name] : std::views::zip(planner_key_names, aggregation_keys))
+        stored_columns.emplace_back(planner_name, stored_name);
     for (const auto & aggregate : aggregates)
         stored_columns.emplace_back(aggregate.column_name, String{});
 
