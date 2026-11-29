@@ -479,9 +479,10 @@ void StorageRabbitMQ::initRabbitMQ()
 
     for (size_t i = 0; i < num_consumers; ++i)
     {
+        /// The consumer subscribes to the queues when it is used for the first time (`needChannelUpdate` is true until then).
+        /// Subscribing here would make the broker deliver the backlog to a table that nobody reads: the deliveries would be
+        /// held unacknowledged in its connection, where queue limits such as `x-max-length` do not apply to them anymore.
         auto consumer = createConsumer();
-        /// If it fails, the consumer connects again when it is used.
-        consumer->updateChannel();
         {
             std::lock_guard lock(consumers_mutex);
             consumers_ref.push_back(consumer);
