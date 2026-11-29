@@ -351,10 +351,8 @@ endif()
 # rustc uses instead of the remapped paths of the prebuilt standard library when the component is installed.
 if (ENABLE_BUILD_PATH_MAPPING)
     set(RUST_TRIM_PATHS "trim-paths = \"all\"")
-    set(RUST_UNSTABLE_TRIM_PATHS "trim-paths = true")
 else()
     set(RUST_TRIM_PATHS "")
-    set(RUST_UNSTABLE_TRIM_PATHS "")
 endif()
 
 # ccache cannot wrap rustc, so a new build directory compiles every Rust crate again. With RUST_BUILD_CACHE_DIR, Cargo keeps

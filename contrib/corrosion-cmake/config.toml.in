@@ -17,7 +17,6 @@ lto = "thin"
 # so a crate that several members use is compiled once.
 [unstable]
 feature-unification = true
-@RUST_UNSTABLE_TRIM_PATHS@
 
 [resolver]
 feature-unification = "workspace"
