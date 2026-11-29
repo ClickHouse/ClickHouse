@@ -1652,16 +1652,44 @@ String transformMutationPredicateForExternalDatabase(
             "The mutation predicate '{}' contains expressions that cannot be pushed down to the external database",
             predicate.formatForErrorMessage());
 
-    /// Reject a predicate over a floating-point column. A SELECT pushdown re-evaluates the WHERE
-    /// locally and discards any extra rows, but a mutation commits what the external database
-    /// matched, and the match can differ: PostgreSQL orders `NaN` above every other value, so a
-    /// stored `NaN` satisfies `f > 0` there while ClickHouse's comparison rejects it. Checking the
-    /// literals for `NaN` is not enough — the exceptional value lives in the column — so any
-    /// floating-point column in the predicate is refused (fail-close), as an untranslatable one is.
+    /// Reject a predicate over a floating-point column or containing a floating-point literal. A SELECT
+    /// pushdown re-evaluates the WHERE locally and discards any extra rows, but a mutation commits what
+    /// the external database matched, and the match can differ. PostgreSQL orders `NaN` above every
+    /// other value, so a stored `NaN` satisfies `f > 0` there while ClickHouse's comparison rejects it;
+    /// and a `Float64` literal is formatted as its shortest decimal, which PostgreSQL parses as `numeric`
+    /// and may denote a different value (`1e17 + 128` prints as `...130`, matching a different integer).
+    /// The exceptional value can live in the column or the literal, so any floating-point column or
+    /// literal in the predicate is refused (fail-close), as an untranslatable expression is.
     {
         std::unordered_map<String, DataTypePtr> column_type_by_name;
         for (const auto & column : available_columns)
             column_type_by_name.emplace(column.name, column.type);
+
+        std::function<bool(const Field &)> field_contains_float = [&](const Field & field) -> bool
+        {
+            switch (field.getType())
+            {
+                case Field::Types::Float64:
+                    return true;
+                case Field::Types::Tuple:
+                    for (const auto & element : field.safeGet<Tuple>())
+                        if (field_contains_float(element))
+                            return true;
+                    return false;
+                case Field::Types::Array:
+                    for (const auto & element : field.safeGet<Array>())
+                        if (field_contains_float(element))
+                            return true;
+                    return false;
+                case Field::Types::Map:
+                    for (const auto & element : field.safeGet<Map>())
+                        if (field_contains_float(element))
+                            return true;
+                    return false;
+                default:
+                    return false;
+            }
+        };
 
         std::vector<const IAST *> stack{where.get()};
         while (!stack.empty())
@@ -1679,6 +1707,12 @@ String transformMutationPredicateForExternalDatabase(
                         "the external database, so it is not pushed down",
                         predicate.formatForErrorMessage(), identifier->name());
             }
+            else if (const auto * literal = node->as<ASTLiteral>(); literal && field_contains_float(literal->value))
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "The mutation predicate '{}' contains a floating-point literal, whose shortest-decimal "
+                    "text form can denote a different value on the external database (which parses it as "
+                    "numeric), so it is not pushed down",
+                    predicate.formatForErrorMessage());
             for (const auto & child : node->children)
                 stack.push_back(child.get());
         }

@@ -2461,6 +2461,38 @@ def test_postgres_delete_row_value_rejected(started_cluster):
     cursor.execute("DROP TABLE test_delete_row")
 
 
+def test_postgres_delete_float_literal_rejected(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_flit")
+    cursor.execute("CREATE TABLE test_delete_flit (id bigint NOT NULL)")
+    cursor.execute("INSERT INTO test_delete_flit VALUES (100000000000000130), (5)")
+
+    # A Float64 literal is formatted as its shortest decimal, which PostgreSQL parses as numeric and may
+    # denote a different value than ClickHouse's float (1e17+128 prints as ...130), so a delete with a
+    # float literal — including inside an IN set — is rejected.
+    node1.query(
+        f"CREATE TABLE test.pg_delete_flit (id Int64) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_flit', 'postgres', '{pg_pass}')"
+    )
+    for query in (
+        "DELETE FROM test.pg_delete_flit WHERE id = toFloat64(100000000000000128)",
+        "DELETE FROM test.pg_delete_flit WHERE id IN (100000000000000128., 0.)",
+        "ALTER TABLE test.pg_delete_flit DELETE WHERE id = toFloat64(100000000000000128)",
+    ):
+        error = node1.query_and_get_error(query)
+        assert "floating-point literal" in error or "cannot be pushed down" in error
+    cursor.execute("SELECT count(*) FROM test_delete_flit")
+    assert cursor.fetchall() == [(2,)]
+
+    # An integer literal is exact, so a scalar integer delete still pushes down.
+    node1.query("DELETE FROM test.pg_delete_flit WHERE id = 5")
+    cursor.execute("SELECT count(*) FROM test_delete_flit")
+    assert cursor.fetchall() == [(1,)]
+
+    node1.query("DROP TABLE test.pg_delete_flit")
+    cursor.execute("DROP TABLE test_delete_flit")
+
+
 def test_postgres_delete_non_deterministic_collation_rejected(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_ci")
