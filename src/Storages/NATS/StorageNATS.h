@@ -110,6 +110,8 @@ private:
     std::mutex task_mutex;
     BackgroundSchedulePoolTaskHolder streaming_task;
     BackgroundSchedulePoolTaskHolder initialize_consumers_task;
+    /// Services the consumers in the pool, also while the streaming task is busy, see `maintainIdleConsumers`.
+    BackgroundSchedulePoolTaskHolder idle_consumers_task;
 
     /// True if consumers have subscribed to all subjects
     std::atomic<bool> consumers_ready{false};
@@ -135,6 +137,7 @@ private:
     /// Functions working in the background
     void initializeConsumersFunc();
     void threadFunc();
+    void idleConsumersFunc();
 
     /// Connects (with `nats_startup_connect_tries` attempts). Throws `CANNOT_CONNECT_NATS`.
     void connectWithRetries(NATSConnection & connection) const;
@@ -147,7 +150,8 @@ private:
     /// subscribes again) the ones that lost their connection. Returns the error of the first consumer that cannot
     /// connect, empty if all of them are connected.
     String maintainIdleConsumers();
-    void unsubscribeConsumers();
+    /// With `discard_unread`, the core NATS messages that were received but not read are dropped (a deliberate unsubscribe).
+    void unsubscribeConsumers(bool discard_unread);
     /// Unsubscribes the consumers in the pool which are still subscribed, without touching `consumers_ready`.
     void unsubscribeHandedBackConsumers();
 

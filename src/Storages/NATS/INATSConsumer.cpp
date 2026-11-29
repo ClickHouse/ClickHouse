@@ -38,6 +38,43 @@ void INATSConsumer::connect()
 
     salvageReceived();
     connection.connect();
+    sendPendingResponses();
+}
+
+void INATSConsumer::sendPendingResponses()
+{
+    if (pending_responses.empty())
+        return;
+
+    try
+    {
+        for (const auto & [reply, payload] : pending_responses)
+            getConnection().publish(reply, "", payload);
+        getConnection().flush();
+        LOG_DEBUG(log, "Sent {} responses to messages received on a previous connection", pending_responses.size());
+    }
+    catch (...)
+    {
+        LOG_WARNING(log, "Failed to send {} responses to messages received on a previous connection (the server may redeliver them): {}",
+            pending_responses.size(), getCurrentExceptionMessage(false));
+    }
+    pending_responses.clear();
+}
+
+void INATSConsumer::discardUnreadCoreMessages()
+{
+    DequeWithMemoryTracking<MessageData> kept;
+    size_t num_discarded = 0;
+    for (auto & message : buffered)
+    {
+        if (needsAck() && !message.reply.empty())
+            kept.push_back(std::move(message));
+        else
+            ++num_discarded;
+    }
+    buffered = std::move(kept);
+    if (num_discarded)
+        LOG_DEBUG(log, "Discarded {} messages that were received but not read before unsubscribing", num_discarded);
 }
 
 void INATSConsumer::addReceived(NATSClient::Message message)
@@ -74,12 +111,29 @@ void INATSConsumer::salvageReceived()
 bool INATSConsumer::maintainConnection(String & error)
 {
     if (connection.isConnected())
+    {
+        if (subscribed && buffered.empty() && !getConnection().hasReceived())
+        {
+            try
+            {
+                keepReceivingWhileIdle();
+            }
+            catch (...)
+            {
+                /// The connection is checked again on the next call.
+                tryLogCurrentException(log, "Cannot request messages from NATS");
+            }
+        }
         return true;
+    }
 
     const bool was_subscribed = subscribed;
     try
     {
-        LOG_INFO(log, "No connection to NATS {} (last error: {}), connecting", connection.connectionInfoForLog(), connection.lastErrorForLog());
+        if (was_subscribed)
+            LOG_INFO(log, "A subscription stopped consuming from the NATS server, resubscribing (last error: {})", connection.lastErrorForLog());
+        else
+            LOG_INFO(log, "No connection to NATS {} (last error: {}), connecting", connection.connectionInfoForLog(), connection.lastErrorForLog());
         connect();
         subscribed = false;
         if (was_subscribed)
@@ -220,10 +274,17 @@ void INATSConsumer::respond(std::vector<String> & messages, std::string_view pay
     if (messages.empty())
         return;
 
+    if (!connection.isConnected())
+    {
+        LOG_DEBUG(log, "The connection is lost, {} for {} messages is sent after connecting again", payload, messages.size());
+        for (auto & reply : messages)
+            pending_responses.emplace_back(std::move(reply), String(payload));
+        messages.clear();
+        return;
+    }
+
     try
     {
-        if (!connection.isConnected())
-            throw Exception(ErrorCodes::CANNOT_CONNECT_NATS, "The connection is lost");
         for (const auto & reply : messages)
             getConnection().publish(reply, "", payload);
         getConnection().flush();

@@ -121,7 +121,16 @@ void NATSConnection::connect()
     disconnect();
     try
     {
-        connection = std::make_unique<NATSClient::Connection>(configuration.getConnectionSettings(), log);
+        auto settings = configuration.getConnectionSettings();
+        for (const auto & server : discovered_servers)
+        {
+            const bool configured = std::any_of(
+                settings.servers.begin(), settings.servers.end(),
+                [&](const auto & other) { return other.host == server.host && other.port == server.port; });
+            if (!configured)
+                settings.servers.push_back(server);
+        }
+        connection = std::make_unique<NATSClient::Connection>(settings, log);
         last_error.clear();
     }
     catch (...)
@@ -137,8 +146,37 @@ void NATSConnection::disconnect()
         return;
     if (!connection->getError().empty())
         last_error = connection->getError();
+    rememberDiscoveredServers();
     connection->close();
     connection.reset();
+}
+
+void NATSConnection::rememberDiscoveredServers()
+{
+    const auto & advertised = connection->getDiscoveredServers();
+    if (advertised.empty() || !configuration.check_discovered_server)
+        return;
+
+    std::vector<NATSClient::ServerAddress> allowed;
+    for (auto server : advertised)
+    {
+        const String host_and_port = server.host.contains(':')
+            ? fmt::format("[{}]:{}", server.host, server.port)
+            : fmt::format("{}:{}", server.host, server.port);
+        try
+        {
+            const auto canonical = NATSClient::ServerAddress::parse(configuration.check_discovered_server(host_and_port));
+            server.host = canonical.host;
+            server.port = canonical.port;
+        }
+        catch (...) /// Ok: a server that is not allowed is not used, which is logged.
+        {
+            LOG_WARNING(log, "Not using NATS server {} advertised by the cluster: {}", host_and_port, getCurrentExceptionMessage(false));
+            continue;
+        }
+        allowed.push_back(std::move(server));
+    }
+    discovered_servers = std::move(allowed);
 }
 
 DequeWithMemoryTracking<NATSClient::Message> NATSConnection::takeReceived()

@@ -8,8 +8,9 @@ namespace DB
 {
 
 /// JetStream: pulls messages of an existing durable pull consumer with the requests of the JetStream API,
-/// and acknowledges them after they are inserted. One pull request is outstanding at a time, and only while
-/// the consumer is read from, so that the server does not deliver many messages that nobody reads.
+/// and acknowledges them after they are inserted. One pull request is outstanding at a time, while the consumer
+/// is read from, and while it is idle and has nothing buffered (see `StorageNATS::maintainIdleConsumers`), so that
+/// at most one batch is delivered to a consumer that nobody reads.
 class NATSJetStreamConsumer : public INATSConsumer
 {
 public:
@@ -30,9 +31,12 @@ protected:
     std::optional<NATSClient::Message> receiveImpl(UInt64 timeout_ms) override;
     std::optional<NATSClient::Message> acceptMessage(NATSClient::Message message) override;
     std::vector<String> drainBeforeUnsubscribe() override;
+    void keepReceivingWhileIdle() override;
 
 private:
     void requestPull();
+    /// Whether a new pull request can be sent: none is waiting on the server, and the last refusal is long enough ago.
+    bool canRequestPull();
 
     const String stream_name;
     const String consumer_name;
@@ -47,6 +51,8 @@ private:
     bool pull_outstanding = false;
     /// The server refused the last pull request.
     bool pull_refused = false;
+    /// After a refusal (e.g. the consumer or the stream is gone), the next pull request is sent not before this time.
+    std::chrono::steady_clock::time_point pull_retry_after;
     size_t pull_remaining = 0;
     std::chrono::steady_clock::time_point pull_expires_at;
 };

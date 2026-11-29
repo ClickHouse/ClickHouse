@@ -404,6 +404,8 @@ Connection::~Connection() = default;
 void Connection::connectToServer(const ServerAddress & server)
 {
     server_for_log = fmt::format("{}:{}", server.host, server.port);
+    connected_server = server;
+    discovered_servers.clear();
 
     const auto addresses = DNSResolver::instance().resolveAddressList(server.host, server.port);
     if (addresses.empty())
@@ -450,6 +452,7 @@ void Connection::handshake(const ServerAddress & server)
         server_requires_tls = info->has("tls_required") && info->getValue<bool>("tls_required");
         const bool server_has_tls = server_requires_tls || (info->has("tls_available") && info->getValue<bool>("tls_available"));
         server_has_headers = info->has("headers") && info->getValue<bool>("headers");
+        updateDiscoveredServers(*info);
 
         const bool want_tls = settings.tls.secure || server.tls;
         if (want_tls && !server_has_tls)
@@ -521,10 +524,46 @@ void Connection::handshake(const ServerAddress & server)
             writeLine("PONG");
             flushOutput();
         }
-        /// `+OK` and `INFO` updates are not needed.
+        if (line.starts_with("INFO "))
+        {
+            Poco::JSON::Parser parser;
+            updateDiscoveredServers(*parser.parse(line.substr(5)).extract<Poco::JSON::Object::Ptr>());
+        }
+        /// `+OK` is not needed.
     }
 
     inbox_prefix = "_INBOX." + randomToken(22);
+}
+
+void Connection::updateDiscoveredServers(const Poco::JSON::Object & info)
+{
+    if (!info.has("connect_urls"))
+        return;
+
+    std::vector<ServerAddress> servers;
+    if (const auto urls = info.getArray("connect_urls"))
+    {
+        for (size_t i = 0; i < urls->size(); ++i)
+        {
+            ServerAddress address;
+            try
+            {
+                address = ServerAddress::parse(urls->getElement<String>(static_cast<unsigned>(i)));
+            }
+            catch (...) /// Ok: an address that cannot be parsed is not used, the others are.
+            {
+                LOG_DEBUG(log, "Ignoring an address in connect_urls of NATS server {}: {}", server_for_log, getCurrentExceptionMessage(false));
+                continue;
+            }
+            /// The advertised addresses have no credentials: those of the server connected to are used, as by the previous client.
+            address.user = connected_server.user;
+            address.password = connected_server.password;
+            address.token = connected_server.token;
+            address.tls = connected_server.tls;
+            servers.push_back(std::move(address));
+        }
+    }
+    discovered_servers = std::move(servers);
 }
 
 void Connection::startTLS([[maybe_unused]] const ServerAddress & server)
@@ -775,7 +814,15 @@ bool Connection::readOperation(Clock::time_point start_deadline)
         fail(message);
     }
 
-    if (operation == "+OK" || operation == "INFO")
+    if (operation == "INFO")
+    {
+        /// The server sends `INFO` again when servers join or leave the cluster.
+        Poco::JSON::Parser parser;
+        updateDiscoveredServers(*parser.parse(line.substr(5)).extract<Poco::JSON::Object::Ptr>());
+        return true;
+    }
+
+    if (operation == "+OK")
         return true;
 
     fail(fmt::format("unknown operation {}", operation));
@@ -794,6 +841,12 @@ void Connection::sendPingIfNeeded()
     flushOutput();
     ++pings_sent;
     last_ping = now;
+}
+
+void Connection::sendBuffered()
+{
+    checkUsable();
+    guarded([&] { flushOutput(); });
 }
 
 void Connection::processIncoming()

@@ -9,7 +9,9 @@
 #include <Processors/Executors/StreamingFormatExecutor.h>
 #include <Storages/NATS/INATSConsumer.h>
 #include <Common/FailPoint.h>
+#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
+#include <base/sleep.h>
 
 namespace DB
 {
@@ -21,6 +23,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int CANNOT_CONNECT_NATS;
     extern const int FAULT_INJECTED;
 }
 
@@ -95,6 +98,7 @@ NATSSource::~NATSSource()
         /// The subscription of a direct `SELECT` ends with it, together with its local queue.
         consumer->finishAndReturnUnprocessed(INATSConsumer::SkippedMessages::ReturnToBroker);
         consumer->unsubscribe();
+        consumer->discardUnreadCoreMessages();
     }
     else if (!background_streaming)
     {
@@ -110,6 +114,16 @@ NATSSource::~NATSSource()
     }
 
     storage.pushConsumer(consumer);
+}
+
+void NATSSource::waitBeforeReconnect()
+{
+    /// In short slices, to notice that the query is cancelled or the table is stopped.
+    Stopwatch watch;
+    const auto reconnect_wait = static_cast<UInt64>(std::max(consumer->getReconnectWait(), 0));
+    while (watch.elapsedMilliseconds() < reconnect_wait && checkTimeLimit() && !isCancelled()
+           && !storage.isConsumeCancelRequested(cancel_epoch) && !consumer->isConsumerStopped())
+        sleepForMilliseconds(std::min<UInt64>(100, reconnect_wait - watch.elapsedMilliseconds()));
 }
 
 bool NATSSource::checkTimeLimit() const
@@ -221,7 +235,11 @@ Chunk NATSSource::generateImpl()
                 background_streaming ? INATSConsumer::SkippedMessages::Acknowledge
                                      : INATSConsumer::SkippedMessages::ReturnToBroker);
             consumer->unsubscribe();
+            resubscribe_pending = true;
+        }
 
+        if (resubscribe_pending)
+        {
             try
             {
                 fiu_do_on(FailPoints::nats_fail_resubscribe_within_query,
@@ -229,6 +247,7 @@ Chunk NATSSource::generateImpl()
                     throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of resubscribing within a running query");
                 });
                 consumer->subscribe();
+                resubscribe_pending = false;
             }
             catch (...)
             {
@@ -236,12 +255,21 @@ Chunk NATSSource::generateImpl()
                 /// recovered once it is unsubscribed, so `subscribeConsumers` has to subscribe it.
                 if (!unsubscribe_on_destroy)
                     storage.markConsumersNotReady();
-                if (!background_streaming)
-                    throw;
 
-                /// Let the other sources of the cycle insert what they have.
-                tryLogCurrentException(log, "Cannot resubscribe a NATS consumer");
-                return {};
+                if (background_streaming)
+                {
+                    /// Let the other sources of the cycle insert what they have.
+                    tryLogCurrentException(log, "Cannot resubscribe a NATS consumer");
+                    return {};
+                }
+
+                /// The server is restarting: a direct `SELECT` waits for it within its time limit, as with the previous
+                /// client, which reconnected in the background. Other errors (e.g. a missing stream) are final.
+                if (getCurrentExceptionCode() != ErrorCodes::CANNOT_CONNECT_NATS || !checkTimeLimit())
+                    throw;
+                LOG_INFO(log, "Cannot connect to NATS, retrying: {}", getCurrentExceptionMessage(false));
+                waitBeforeReconnect();
+                continue;
             }
         }
 

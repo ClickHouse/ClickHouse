@@ -13,6 +13,11 @@
 #include <vector>
 
 
+namespace Poco::JSON
+{
+class Object;
+}
+
 namespace DB
 {
 
@@ -105,6 +110,10 @@ public:
 
     [[nodiscard]] UInt64 getMaxPayload() const { return max_payload; }
 
+    /// The other servers of the cluster, which the server advertises in `connect_urls` of its `INFO` (in the handshake and
+    /// later, when the cluster changes). They have the credentials and the TLS setting of the server connected to.
+    [[nodiscard]] const std::vector<ServerAddress> & getDiscoveredServers() const { return discovered_servers; }
+
     UInt64 subscribe(const String & subject, const String & queue_group);
     void unsubscribe(UInt64 sid);
 
@@ -113,6 +122,12 @@ public:
 
     /// Sends what is buffered and waits until the server has processed it (a `PING` and its `PONG`).
     void flush();
+
+    /// Sends what is buffered without waiting for the server.
+    void sendBuffered();
+
+    /// Whether messages of the subscriptions were received and not returned yet.
+    [[nodiscard]] bool hasReceived() const { return !messages.empty(); }
 
     /// Waits for the next message of a subscription at most `timeout`.
     std::optional<Message> receive(Poco::Timespan timeout);
@@ -135,6 +150,7 @@ private:
     void connectToServer(const ServerAddress & server);
     void handshake(const ServerAddress & server);
     void startTLS(const ServerAddress & server);
+    void updateDiscoveredServers(const Poco::JSON::Object & info);
 
     /// The socket is non-blocking: every read and write waits with `poll` against a deadline, also with TLS,
     /// where a blocking read would wait inside the TLS library for the rest of a record as long as bytes trickle in.
@@ -163,6 +179,8 @@ private:
     const ConnectionSettings settings;
     LoggerPtr log;
     String server_for_log;
+    ServerAddress connected_server;
+    std::vector<ServerAddress> discovered_servers;
 
     std::unique_ptr<Poco::Net::StreamSocket> socket;
     String input;

@@ -5,6 +5,7 @@
 #include <Storages/NATS/NATSClient.h>
 #include <base/types.h>
 
+#include <functional>
 #include <memory>
 
 namespace DB
@@ -28,6 +29,10 @@ struct NATSConfiguration
     int reconnect_wait{};
 
     bool secure{};
+
+    /// Checks an address (`host:port`) of a server that the cluster advertised, and returns it in the canonical form.
+    /// Throws if it is not allowed. Without it, the advertised servers are not used.
+    std::function<String(const String &)> check_discovered_server;
 
     /// The settings of the client. A credentials file is read here, so it is read again on every connect.
     [[nodiscard]] NATSClient::ConnectionSettings getConnectionSettings() const;
@@ -71,10 +76,16 @@ public:
     [[nodiscard]] String lastErrorForLog() const;
 
 private:
+    /// Keeps the servers that the cluster advertised to the current connection, if they are allowed.
+    void rememberDiscoveredServers();
+
     const NATSConfiguration configuration;
     LoggerPtr log;
     std::unique_ptr<NATSClient::Connection> connection;
     String last_error;
+    /// The other servers of the cluster, which `connect` tries after the configured ones: when the configured servers are
+    /// down, the cluster is still reachable through them, as with the previous client.
+    std::vector<NATSClient::ServerAddress> discovered_servers;
 };
 
 using NATSConnectionPtr = std::shared_ptr<NATSConnection>;

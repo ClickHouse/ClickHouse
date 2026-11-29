@@ -4,6 +4,7 @@
 #include <IO/ReadBuffer.h>
 #include <Storages/NATS/NATSConnection.h>
 #include <Common/DequeWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <atomic>
@@ -45,8 +46,16 @@ public:
 
     /// Keeps the connection of a consumer that nobody reads from alive: answers the `PING` of the server,
     /// and connects again if the connection is lost. A subscribed consumer subscribes again then.
+    /// A subscribed JetStream consumer keeps a pull request waiting on the server while it has nothing buffered.
     /// Does not throw. Returns whether the consumer is connected, otherwise sets `error`.
     bool maintainConnection(String & error);
+
+    /// Drops the core NATS messages that were received but not read, after a deliberate unsubscribe (`SYSTEM STOP`, the
+    /// last view is gone, a direct `SELECT` ended): they are not inserted after the subscription is resumed, as with the
+    /// previous client. JetStream messages are returned to the server instead, see `finishAndReturnUnprocessed`.
+    void discardUnreadCoreMessages();
+
+    [[nodiscard]] int getReconnectWait() const { return connection.getReconnectWait(); }
 
     /// Connects if needed and subscribes.
     void subscribe();
@@ -115,6 +124,9 @@ protected:
     /// Before unsubscribing: waits until nothing more is going to be delivered, and returns the reply subjects of what was.
     virtual std::vector<String> drainBeforeUnsubscribe() { return {}; }
 
+    /// Called for a subscribed consumer that nobody reads from, which has nothing buffered.
+    virtual void keepReceivingWhileIdle() {}
+
 private:
     /// Reads the next message into `buffered`, waiting at most `timeout_ms`. Returns whether there is one.
     bool receive(UInt64 timeout_ms);
@@ -125,7 +137,9 @@ private:
     void addReceived(NATSClient::Message message);
 
     /// Sends `payload` (an acknowledgement or a negative one) for every message in `messages` and clears it.
+    /// Without a connection, they are sent after connecting again: the reply subjects of JetStream work over any connection.
     void respond(std::vector<String> & messages, std::string_view payload);
+    void sendPendingResponses();
 
     NATSConnection connection;
     const std::vector<String> subjects;
@@ -141,6 +155,8 @@ private:
     std::vector<String> consumed_messages;
     /// Consumed messages that yielded no rows, committed together with `consumed_messages`.
     std::vector<String> skipped_messages;
+    /// Pairs of a reply subject and a payload that could not be sent because the connection was lost.
+    VectorWithMemoryTracking<std::pair<String, String>> pending_responses;
 };
 
 }

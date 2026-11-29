@@ -26,6 +26,8 @@ static constexpr size_t PULL_BATCH = 1000;
 static constexpr auto PULL_EXPIRES = std::chrono::seconds(1);
 /// A pull request is considered finished this long after it expired, even if the server did not say so.
 static constexpr auto PULL_EXPIRY_GRACE = std::chrono::seconds(5);
+/// The time after a refused pull request before the next one, so that a server that keeps refusing is not asked in a loop.
+static constexpr auto PULL_RETRY_DELAY = std::chrono::seconds(1);
 
 namespace
 {
@@ -76,7 +78,7 @@ void NATSJetStreamConsumer::subscribeImpl()
     if (const auto error = getAPIError(reply, info); !error.empty())
         throw Exception(
             ErrorCodes::CANNOT_CONNECT_NATS,
-            "Failed to subscribe to the NATS JetStream consumer {} of stream {}: {}", consumer_name, stream_name, error);
+            "Failed to subscribe consumer to the NATS JetStream consumer {} of stream {}: {}", consumer_name, stream_name, error);
 
     pull_batch = PULL_BATCH;
     pull_expires = PULL_EXPIRES;
@@ -166,6 +168,24 @@ std::vector<String> NATSJetStreamConsumer::drainBeforeUnsubscribe()
     return replies;
 }
 
+bool NATSJetStreamConsumer::canRequestPull()
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (pull_outstanding && now > pull_expires_at + PULL_EXPIRY_GRACE)
+        pull_outstanding = false;
+    return !pull_outstanding && now >= pull_retry_after;
+}
+
+void NATSJetStreamConsumer::keepReceivingWhileIdle()
+{
+    /// A pull request waits on the server, so that messages are delivered without a delay when the consumer is read
+    /// from again, as with the previous client. They are not acknowledged until they are inserted.
+    if (sid == 0 || !canRequestPull())
+        return;
+    requestPull();
+    getConnection().sendBuffered();
+}
+
 void NATSJetStreamConsumer::requestPull()
 {
     getConnection().publish(
@@ -203,6 +223,7 @@ std::optional<NATSClient::Message> NATSJetStreamConsumer::acceptMessage(NATSClie
         {
             LOG_DEBUG(getLogger(), "The JetStream pull request ended with status {} {}", message.status, message.status_description);
             pull_refused = true;
+            pull_retry_after = std::chrono::steady_clock::now() + PULL_RETRY_DELAY;
         }
     }
     return {};
@@ -214,9 +235,7 @@ std::optional<NATSClient::Message> NATSJetStreamConsumer::receiveImpl(UInt64 tim
     while (true)
     {
         const auto now = std::chrono::steady_clock::now();
-        if (pull_outstanding && now > pull_expires_at + PULL_EXPIRY_GRACE)
-            pull_outstanding = false;
-        if (!pull_outstanding)
+        if (canRequestPull())
             requestPull();
 
         const auto wait = std::chrono::duration_cast<std::chrono::microseconds>(std::max(deadline - now, std::chrono::steady_clock::duration::zero()));

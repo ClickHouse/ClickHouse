@@ -231,7 +231,15 @@ StorageNATS::StorageNATS(
            .client_key_file = nats_client_key_file,
            .max_connect_tries = static_cast<UInt64>((*nats_settings)[NATSSetting::nats_startup_connect_tries].value),
            .reconnect_wait = static_cast<int>((*nats_settings)[NATSSetting::nats_reconnect_wait].value),
-           .secure = (*nats_settings)[NATSSetting::nats_secure].value};
+           .secure = (*nats_settings)[NATSSetting::nats_secure].value,
+           /// The servers that the cluster advertises are checked by the same filter as the configured ones.
+           .check_discovered_server = [weak_context = ContextWeakPtr(context_->getGlobalContext())](const String & address)
+           {
+               const auto context = weak_context.lock();
+               if (!context)
+                   throw Exception(ErrorCodes::CANNOT_CONNECT_NATS, "The server is shutting down");
+               return validateNATSAddress(address, context->getRemoteHostFilter());
+           }};
 
     const auto & remote_host_filter = context_->getRemoteHostFilter();
     if (!configuration.url.empty())
@@ -285,6 +293,10 @@ StorageNATS::StorageNATS(
     initialize_consumers_task = getContext()->getMessageBrokerSchedulePool()->createTask(
         getStorageID(), "NATSInitializeConsumersTask", [this] { initializeConsumersFunc(); });
     initialize_consumers_task->deactivate();
+
+    idle_consumers_task = getContext()->getMessageBrokerSchedulePool()->createTask(
+        getStorageID(), "NATSIdleConsumersTask", [this] { idleConsumersFunc(); });
+    idle_consumers_task->deactivate();
 }
 StorageNATS::~StorageNATS() = default;
 
@@ -510,19 +522,30 @@ void StorageNATS::unsubscribeHandedBackConsumers()
 
         consumer->finishAndReturnUnprocessed(INATSConsumer::SkippedMessages::Acknowledge);
         consumer->unsubscribe();
+        consumer->discardUnreadCoreMessages();
     }
 }
 
-void StorageNATS::unsubscribeConsumers()
+void StorageNATS::unsubscribeConsumers(bool discard_unread)
 {
     std::lock_guard lock(consumers_mutex);
     for (auto & consumer : consumers)
     {
         consumer->finishAndReturnUnprocessed(INATSConsumer::SkippedMessages::Acknowledge);
         consumer->unsubscribe();
+        if (discard_unread)
+            consumer->discardUnreadCoreMessages();
     }
 
     consumers_ready.store(false);
+}
+
+void StorageNATS::idleConsumersFunc()
+{
+    if (shutdown_called)
+        return;
+    maintainIdleConsumers();
+    idle_consumers_task->scheduleAfter(RESCHEDULE_MS);
 }
 
 
@@ -675,6 +698,7 @@ void StorageNATS::startup()
     }
 
     initialize_consumers_task->activateAndSchedule();
+    idle_consumers_task->activateAndSchedule();
 }
 
 void StorageNATS::scheduleStreamingTasksImpl()
@@ -694,6 +718,8 @@ ActionLock StorageNATS::getActionLock(StorageActionBlockType action_type)
 void StorageNATS::shutdown(bool /* is_drop */)
 {
     shutdown_called = true;
+
+    deactivateTask(idle_consumers_task);
 
     /// The order of deactivating tasks is important: wait for streamingToViews() func to finish and
     /// then wait for background event loop to finish.
@@ -843,7 +869,7 @@ void StorageNATS::threadFunc()
     bool consumers_queues_are_empty = false;
 
     if (consumers_ready && subscription_stale.exchange(false))
-        unsubscribeConsumers();
+        unsubscribeConsumers(/* discard_unread */ true);
 
     const size_t num_views = DatabaseCatalog::instance().getDependentViews(table_id).size();
     const bool is_connected = consumers_connected;
@@ -861,7 +887,7 @@ void StorageNATS::threadFunc()
                 /// Give back a REFRESH permit consumed by `claimCycle`, so the refresh still
                 /// runs once subscribing succeeds, even if the table is stopped by then.
                 last_seen_refresh_epoch.store(refresh_epoch);
-                unsubscribeConsumers();
+                unsubscribeConsumers(/* discard_unread */ false);
                 streaming_task->scheduleAfter(RESCHEDULE_MS);
                 return;
             }
@@ -911,7 +937,7 @@ void StorageNATS::threadFunc()
     if (num_views != 0)
     {
         if (stream_control.isBlocked() && consumers_ready)
-            unsubscribeConsumers();
+            unsubscribeConsumers(/* discard_unread */ true);
 
         /// While paused/stopped/views unready/disconnected the loop above does no work, so reschedule with a delay to avoid
         /// busy-looping; SYSTEM START reschedules it promptly via `scheduleStreamingTasks`.
@@ -923,7 +949,7 @@ void StorageNATS::threadFunc()
         return;
     }
     else if (consumers_ready)
-        unsubscribeConsumers();
+        unsubscribeConsumers(/* discard_unread */ true);
 
     initialize_consumers_task->schedule();
 }
