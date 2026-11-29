@@ -1,3 +1,6 @@
+-- Tags: no-fasttest
+-- no-fasttest: upper/lowerUTF8 use ICU
+
 -- https://github.com/ClickHouse/ClickHouse/issues/79592
 -- A tokenbf_v1 index on `lowerUTF8(v)` is used by `hasTokenCaseInsensitive` like one on `lower(v)`,
 -- but only for an ASCII needle: `lowerUTF8` maps non-ASCII letters differently (e.g. a context-dependent final sigma).
