@@ -321,7 +321,7 @@ Instant selectors, range selectors, label matchers (`=`, `!=`, `=~`, `!~`), offs
 
 **Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Native histograms are not supported. The `phi` (quantile level) argument must be a constant scalar. Expressions that vary per step, such as `histogram_quantile(time() / 1000, ...)`, are rejected with a `NOT_IMPLEMENTED` exception.
 
-**Note**: In a range query, `quantile_over_time` and `double_exponential_smoothing` do not accept a calculated scalar argument (the quantile level, the smoothing factor or the trend factor, for example `time() / 1000`) together with a fixed `@` modifier on the range vector, even if its value is the same at every step. Only a literal can be used there. Such a query is rejected with a `NOT_IMPLEMENTED` exception.
+**Note**: In a range query, or inside a subquery, `quantile_over_time` and `double_exponential_smoothing` do not accept a calculated scalar argument (the quantile level, the smoothing factor or the trend factor, for example `time() / 1000`) together with a fixed `@` modifier on the range vector, even if its value is the same at every step. Only a literal can be used there. Such a query is rejected with a `NOT_IMPLEMENTED` exception.
 
 **Note**: `min_of(a, b)` and `max_of(a, b)` return the smaller or larger of two scalar values. Both arguments must be scalars.
 
@@ -411,7 +411,7 @@ Instant selectors, range selectors, label matchers (`=`, `!=`, `=~`, `!~`), offs
 
 **Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Native histograms are not supported. The `phi` (quantile level) argument must be a constant scalar. Expressions that vary per step, such as `histogram_quantile(time() / 1000, ...)`, are rejected with a `NOT_IMPLEMENTED` exception.
 
-**Note**: In a range query, `quantile_over_time` and `double_exponential_smoothing` do not accept a calculated scalar argument (the quantile level, the smoothing factor or the trend factor, for example `time() / 1000`) together with a fixed `@` modifier on the range vector, even if its value is the same at every step. Only a literal can be used there. Such a query is rejected with a `NOT_IMPLEMENTED` exception.
+**Note**: In a range query, or inside a subquery, `quantile_over_time` and `double_exponential_smoothing` do not accept a calculated scalar argument (the quantile level, the smoothing factor or the trend factor, for example `time() / 1000`) together with a fixed `@` modifier on the range vector, even if its value is the same at every step. Only a literal can be used there. Such a query is rejected with a `NOT_IMPLEMENTED` exception.
 
 **Note**: `min_of(a, b)` and `max_of(a, b)` return the smaller or larger of two scalar values. Both arguments must be scalars.
 

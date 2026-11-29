@@ -15,7 +15,7 @@ Aggregate function that takes time series data as pairs of timestamps and values
 
 The first smoothed value is the first sample, and the first trend is the difference of the first two samples. For each following sample `x`, the trend becomes `trend_factor * (level - previous_level) + (1 - trend_factor) * trend` and the smoothed value becomes `smoothing_factor * x + (1 - smoothing_factor) * (level + trend)`, where `level` and `previous_level` are the last two smoothed values.
 
-The smoothing factor and the trend factor follow the samples as the last two arguments: each is either one number used at every grid point, or an array with one number per grid point. Each must be the same in every row. Both factors must be greater than 0 and less than 1. Like in Prometheus, they are checked only for a window that contains samples, and a NaN factor is not an error and gives NaN.
+The smoothing factor and the trend factor follow the samples as the last two arguments: each is either one number used at every grid point, or an array with one number per grid point. Each must be the same in every row. Both factors must be greater than 0 and less than 1. Like in Prometheus, they are checked only for a window that contains samples, and a NaN factor is not an error: the result is NaN wherever the factor is used. The trend factor is used only from the third sample of a window on.
 
 The samples can be passed in one of three forms:
 - as two arguments `timestamp` and `value`, where each row holds a single sample;
