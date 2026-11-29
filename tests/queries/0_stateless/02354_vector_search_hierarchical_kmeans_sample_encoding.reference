@@ -1,0 +1,16 @@
+-- Int8 and UInt8 input: lvq8 keeps the bytes, so the centroids are the same as with f32 (and for exactly encoded floats)
+1	1	1	1	1
+-- the same through stored states that overflowed the reservoir
+1	1
+-- lvq8 states store one byte per coordinate (float rows add a Float32 bias and scale)
+4800
+4000
+-- LVQ8 decodes every float coordinate within half a quantization step
+1	1
+-- LVQ8 still finds well-separated clusters
+1
+-- the f32 state layout is unchanged
+020306000000000000803F0000803F0000803F000000400000803F2A363336343133363232333834363739333030352030203136323934323038343136363538363037353335
+020306000000000000803F0000803F0000803F000000400000803F2A363336343133363232333834363739333030352030203136323934323038343136363538363037353335
+1
+-- errors
