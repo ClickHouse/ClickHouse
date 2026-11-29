@@ -227,7 +227,7 @@ void HTMLForm::readQuery(ReadBuffer & in)
         return;
 
     size_t fields = fields_carried_over;
-    char ch = 0;  // silence "uninitialized" warning from gcc-*
+    char ch = 0;
     bool is_first = true;
 
     while (true)
@@ -412,7 +412,7 @@ bool HTMLForm::MultipartReadBuffer::skipToNextBoundary()
 std::string HTMLForm::MultipartReadBuffer::readLine(bool append_crlf, bool content_if_starts_with_crlf)
 {
     std::string line;
-    char ch = 0;  // silence "uninitialized" warning from gcc-*
+    char ch = 0;
     /// Whether the line is part content; decided once the first two bytes are read.
     bool content = reading_content;
 
