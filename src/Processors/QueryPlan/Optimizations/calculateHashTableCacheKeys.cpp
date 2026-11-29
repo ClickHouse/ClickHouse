@@ -186,6 +186,15 @@ std::optional<VectorWithMemoryTracking<size_t>> pureColumnPermutation(const Acti
     return result;
 }
 
+/// What an expression computes, the same whether or not a rename was merged into it.
+UInt64 computedOutputsHash(const ExpressionStep & expression)
+{
+    SipHash computed_hash;
+    computed_hash.update("computed columns");
+    computed_hash.update(expression.getExpression().getComputedOutputsHash(*expression.getInputHeaders().front()));
+    return computed_hash.get64();
+}
+
 UInt64 calculateHashFromStep(const ITransformingStep & transform)
 {
     /// A row-preserving step is transparent for the cache key (contributes nothing) ONLY if it also
@@ -221,15 +230,18 @@ UInt64 calculateHashFromStep(const ITransformingStep & transform)
             }
             else
             {
-                /// A computing step: hash what it computes, which is the same whether or not a rename was merged into it.
-                SipHash computed_hash;
-                computed_hash.update("computed columns");
-                computed_hash.update(expression->getExpression().getComputedOutputsHash(*transform.getInputHeaders().front()));
-                return computed_hash.get64();
+                /// A computing step: hash what it computes.
+                return computedOutputsHash(*expression);
             }
         }
         return 0;
     }
+
+    /// An expression that changes the byte layout, too: its serialized form has the names of its columns, so the same
+    /// expression would get another key with a rename merged into it. A rename is merged into it in one plan and not in
+    /// another when a step between them, such as `DelayedCreatingSets`, keeps them apart in one plan only.
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(&transform))
+        return computedOutputsHash(*expression);
 
     /// This serialized form is only ever hash input - nothing reads the bytes back - so it is
     /// hashed as it is produced rather than accumulated. With `for_cache_key` the actions DAGs are

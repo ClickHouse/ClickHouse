@@ -43,11 +43,12 @@ SELECT k FROM (SELECT v % 600000 AS k FROM t_05291 WHERE v < 550000) GROUP BY k 
 SELECT k FROM (SELECT v % 600000 AS k FROM t_05291 WHERE v < 550000) GROUP BY k FORMAT Null SETTINGS log_comment = 'q05291_prewhere550k_2';
 
 -- A constant passed through a subquery column is named `__table1.m`, not by its value. Its value has a
--- fixed size, so it is still hashed and the two queries get distinct keys: 600000 groups, then 700000.
-SELECT k FROM (SELECT v % m AS k FROM (SELECT v, toUInt32(600000) AS m FROM t_05291)) GROUP BY k FORMAT Null SETTINGS log_comment = 'q05291_alias600k_1';
-SELECT k FROM (SELECT v % m AS k FROM (SELECT v, toUInt32(600000) AS m FROM t_05291)) GROUP BY k FORMAT Null SETTINGS log_comment = 'q05291_alias600k_2';
-SELECT k FROM (SELECT v % m AS k FROM (SELECT v, toUInt32(700000) AS m FROM t_05291)) GROUP BY k FORMAT Null SETTINGS log_comment = 'q05291_alias700k_1';
-SELECT k FROM (SELECT v % m AS k FROM (SELECT v, toUInt32(700000) AS m FROM t_05291)) GROUP BY k FORMAT Null SETTINGS log_comment = 'q05291_alias700k_2';
+-- fixed size, so it is still hashed and the two queries get distinct keys: 650000 groups, then 750000.
+-- Not 600000 and 700000: `v % m` computes the same as `v % 600000` above and would share its entry.
+SELECT k FROM (SELECT v % m AS k FROM (SELECT v, toUInt32(650000) AS m FROM t_05291)) GROUP BY k FORMAT Null SETTINGS log_comment = 'q05291_alias650k_1';
+SELECT k FROM (SELECT v % m AS k FROM (SELECT v, toUInt32(650000) AS m FROM t_05291)) GROUP BY k FORMAT Null SETTINGS log_comment = 'q05291_alias650k_2';
+SELECT k FROM (SELECT v % m AS k FROM (SELECT v, toUInt32(750000) AS m FROM t_05291)) GROUP BY k FORMAT Null SETTINGS log_comment = 'q05291_alias750k_1';
+SELECT k FROM (SELECT v % m AS k FROM (SELECT v, toUInt32(750000) AS m FROM t_05291)) GROUP BY k FORMAT Null SETTINGS log_comment = 'q05291_alias750k_2';
 
 -- An accepted collision: a scalar subquery with a `groupBitmap` state is named by the hash of the
 -- subquery, and its value has no fixed size, so the same query over changed data keeps its key. The
