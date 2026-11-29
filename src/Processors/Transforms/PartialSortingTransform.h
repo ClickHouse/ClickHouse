@@ -61,7 +61,7 @@ public:
 
     void setRowsBeforeLimitCounter(RowsBeforeStepCounterPtr counter) override { read_rows.swap(counter); }
 
-    UInt64 getLimit() const { return limit; }
+    [[nodiscard]] UInt64 getLimit() const { return limit; }
 
     /// If limit < min_limit_for_partial_sort_optimization, skip optimization with threshold_block.
     /// Because for small LIMIT partial sorting may be very faster then additional work
