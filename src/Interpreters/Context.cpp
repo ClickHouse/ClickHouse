@@ -126,7 +126,6 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/InterserverIOHandler.h>
 #include <Interpreters/Context.h>
-#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/HypotheticalObjectStore.h>
@@ -4503,7 +4502,6 @@ void Context::makeQueryContext()
 {
     query_context = shared_from_this();
     distributed_plan_local_object = std::make_shared<DistributedPlanLocalObject>();
-    query_folded_constants_cache = std::make_shared<QueryFoldedConstantsCache>();
 
     /// Throttling should not be inherited, otherwise if you will set
     /// throttling for default profile you will not able to overwrite it

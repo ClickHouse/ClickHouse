@@ -28,6 +28,7 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/IdentifierNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableNode.h>
@@ -159,6 +160,11 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
             || settings[Setting::parallel_replicas_mode] != ParallelReplicasMode::READ_TASKS))
         result_context->setSetting("automatic_parallel_replicas_mode", Field(0));
 
+    /// The heuristic compares the plan of this query with a plan with parallel replicas, which comes from an analysis
+    /// of its own (see `buildQueryPlanForAutomaticParallelReplicas`). A nested query keeps the cache of the outer one.
+    if (settings[Setting::automatic_parallel_replicas_mode] != 0 && !result_context->getQueryFoldedConstantsCache())
+        result_context->setQueryFoldedConstantsCache(std::make_shared<QueryFoldedConstantsCache>());
+
     /// Injecting `ORDER BY rand()` (the setting `inject_random_order_for_select_without_order_by`) is only valid
     /// for a query processed up to the stage `Complete`: the injection wraps the query into
     /// `SELECT * FROM (...) ORDER BY rand()`, and if the query is planned only up to an intermediate stage
@@ -227,6 +233,9 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         /// matter: everything on this path only tests it against zero, and the outer one is known non-zero.
         eligibility_context->setSetting("automatic_parallel_replicas_mode", Field{0});
         eligibility_context->setSetting("enable_parallel_replicas", Field{1});
+
+        /// The analysis below folds `now()` and the like to what the analysis of the single-node plan folded them to.
+        ctx->setQueryFoldedConstantsCache(eligibility_context->getQueryFoldedConstantsCache());
 
         if (!eligibility_context->canUseParallelReplicasOnInitiator())
         {

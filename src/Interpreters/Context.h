@@ -627,7 +627,8 @@ protected:
     mutable QueryFactoriesInfo query_factories_info;
     /// Created by `makeQueryContext` and shared by every context copied from the query context.
     DistributedPlanLocalObjectPtr distributed_plan_local_object;
-    /// Created by `makeQueryContext` and shared by every context copied from the query context.
+    /// Set by the interpreter of a query that automatic parallel replicas consider, and shared by every context copied
+    /// from its context.
     std::shared_ptr<QueryFoldedConstantsCache> query_folded_constants_cache;
     QueryPrivilegesInfoPtr query_privileges_info;
     /// Query metrics for reading data asynchronously with IAsynchronousReader.
@@ -1241,9 +1242,10 @@ public:
     void addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind kind, const String & name) const;
     std::shared_ptr<const DistributedPlanLocalObject> getDistributedPlanLocalObject() const;
 
-    /// The values the analyses of this query folded its query-constant calls to (see `QueryFoldedConstantsCache`);
-    /// null outside a query.
+    /// What the analyses of this query folded its non-deterministic constants to (see `QueryFoldedConstantsCache`).
+    /// Null unless automatic parallel replicas consider the query.
     const std::shared_ptr<QueryFoldedConstantsCache> & getQueryFoldedConstantsCache() const { return query_folded_constants_cache; }
+    void setQueryFoldedConstantsCache(std::shared_ptr<QueryFoldedConstantsCache> cache) { query_folded_constants_cache = std::move(cache); }
 
     /// RAII scope that suppresses calls to addQueryFactoriesInfo() on the current thread.
     /// Use it in introspection paths (e.g. reading system.functions) where instantiating

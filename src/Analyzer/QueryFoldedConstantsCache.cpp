@@ -29,6 +29,14 @@ UInt128 hashValue(const IColumn & data)
 
 }
 
+ColumnConstPtr QueryFoldedConstantsCache::shareValue(const IQueryTreeNode::Hash & call, ColumnConstPtr value)
+{
+    if (!value->getDataColumn().valuesHaveFixedSize())
+        return value;
+    std::lock_guard lock(mutex);
+    return values.try_emplace(call, std::move(value)).first->second;
+}
+
 void QueryFoldedConstantsCache::recordSource(const IColumn & value, const IAST & source)
 {
     SipHash source_hash;

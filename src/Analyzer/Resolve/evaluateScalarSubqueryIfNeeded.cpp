@@ -4,6 +4,7 @@
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/UnionNode.h>
@@ -421,8 +422,8 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
         auto constant_node = std::make_shared<ConstantNode>(constant_value, node);
 
         /// A scalar can be `now()` as much as a folded call can, see `QueryFoldedConstantsCache::recordSource`.
-        if (node->hasOriginalAST())
-            folded_constants_cache->recordSource(*constant_value.getColumn(), *node->getOriginalAST());
+        if (const auto & folded_constants = context->getQueryFoldedConstantsCache(); folded_constants && node->hasOriginalAST())
+            folded_constants->recordSource(*constant_value.getColumn(), *node->getOriginalAST());
 
         if (scalar_column_with_type.column->isNullAt(0))
         {

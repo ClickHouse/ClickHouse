@@ -12,6 +12,7 @@
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/WindowNode.h>
@@ -42,8 +43,6 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/exists.h>
 #include <Columns/validateColumnType.h>
-#include <Columns/ColumnFunction.h>
-#include <Columns/ColumnSet.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
@@ -106,22 +105,6 @@ namespace Setting
 
 namespace
 {
-
-/// Whether `column` holds nothing but values: no function to evaluate later, and no set, either of which can keep
-/// a context alive.
-bool holdsOnlyValues(const IColumn & column)
-{
-    bool only_values = true;
-    auto check = [&](const IColumn & subcolumn)
-    {
-        if (typeid_cast<const ColumnFunction *>(&subcolumn) || typeid_cast<const ColumnSet *>(&subcolumn))
-            only_values = false;
-    };
-    check(column);
-    column.forEachSubcolumnRecursively(check);
-    return only_values;
-}
-
 void checkFunctionNodeHasEmptyNullsAction(FunctionNode const & node)
 {
     if (node.getNullsAction() != NullsAction::EMPTY)
@@ -1546,8 +1529,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             QueryAnalyzer type_inference_analyzer(/*only_analyze_=*/ false);
             type_inference_analyzer.early_short_circuit_type_inference_in_process = true;
             type_inference_analyzer.subquery_counter = subquery_counter;
-            /// It resolves without `resolve`, which would set it, and the query's calls fold to the query's values.
-            type_inference_analyzer.folded_constants_cache = folded_constants_cache;
 
             bool type_inference_succeeded = false;
             bool post_resolution_is_safe = false;
@@ -2992,6 +2973,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     bool all_arguments_constants = true;
     bool all_arguments_are_deterministic = true;
     bool any_argument_has_source = false;
+    /// Null unless automatic parallel replicas consider the query.
+    const auto & folded_constants = scope.context->getQueryFoldedConstantsCache();
     std::vector<size_t> function_lambda_arguments_indexes;
 
     auto & function_arguments = function_node.getArguments().getNodes();
@@ -3050,7 +3033,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         all_arguments_constants &= argument_is_constant;
         all_arguments_are_deterministic &= argument_is_deterministic;
         /// A scalar subquery is deterministic within the query, but it can be `(SELECT now())`.
-        any_argument_has_source |= argument_is_constant && folded_constants_cache->tryGetSource(*argument_column.column);
+        any_argument_has_source |= argument_is_constant && folded_constants && folded_constants->tryGetSource(*argument_column.column);
 
         argument_types.push_back(argument_column.type);
         argument_columns.emplace_back(std::move(argument_column));
@@ -3574,8 +3557,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
           * so the same AST structure with different resolved lambda types
           * would incorrectly share the cached function base.
           */
-        const bool is_shared_by_query = function_base_cache && !has_lambda_arguments;
-        if (is_shared_by_query)
+        if (function_base_cache && !has_lambda_arguments)
         {
             auto & cached_function = *function_base_cache;
             if (!cached_function)
@@ -3611,12 +3593,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             auto result_type = function_base->getResultType();
             auto executable_function = function_base->prepare(argument_columns);
 
-            /// A shared call folds to the value another analysis of the query folded it to, if there is one: every
-            /// analysis builds its own function, and `joinGet` reads its table whenever it is executed.
-            ColumnConstPtr shared_value = is_shared_by_query ? folded_constants_cache->tryGet(*function_cache_key) : nullptr;
-            ColumnPtr column = shared_value;
+            ColumnPtr column;
 
-            if (!column && all_arguments_constants)
+            if (all_arguments_constants)
             {
                 size_t num_rows = 1;
                 if (!argument_columns.empty())
@@ -3629,7 +3608,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 if (column && column->empty() && isColumnConst(*column))
                     column = column->cloneResized(1);
             }
-            else if (!column)
+            else
             {
                 column = function_base->getConstantResultForNonConstArguments(argument_columns, result_type);
             }
@@ -3654,20 +3633,21 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 column->byteSize() < 1_MiB)
             {
                 ColumnConstPtr value = column_const->getPtr();
-                /// Only a materialized value is shared: a lazy function or a set would keep a context alive, and the
-                /// query context owns the cache.
-                if (is_shared_by_query && !shared_value && holdsOnlyValues(column_const->getDataColumn()))
-                    shared_value = folded_constants_cache->insert(*function_cache_key, std::move(value));
-                if (shared_value)
-                    value = shared_value;
+                if (folded_constants)
+                {
+                    /// A call shared within an analysis (see `functions_cache`) is shared with the analysis of the
+                    /// plan with parallel replicas as well, by its value: each analysis builds its own function.
+                    if (function_cache_key && !has_lambda_arguments)
+                        value = folded_constants->shareValue(*function_cache_key, std::move(value));
 
-                /// See `QueryFoldedConstantsCache::recordSource`. The call itself is the expression: the plan has only
-                /// the outermost constant of `now() - INTERVAL 1 DAY`, and its arguments are resolved to values by now.
-                if ((!is_deterministic || any_argument_has_source) && node->hasOriginalAST())
-                    folded_constants_cache->recordSource(*value, *node->getOriginalAST());
+                    /// The call itself is the expression: the plan has only the outermost constant of
+                    /// `now() - INTERVAL 1 DAY`, and its arguments are resolved to values by now.
+                    if ((!is_deterministic || any_argument_has_source) && node->hasOriginalAST())
+                        folded_constants->recordSource(*value, *node->getOriginalAST());
+                }
 
                 /// Replace function node with result constant node
-                constant_node = std::make_shared<ConstantNode>(ConstantValue{std::move(value), std::move(result_type)}, node, is_deterministic);
+                constant_node = std::make_shared<ConstantNode>(ConstantValue{ std::move(value), std::move(result_type) }, node, is_deterministic);
             }
         }
 
