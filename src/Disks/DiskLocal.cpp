@@ -610,9 +610,18 @@ void DiskLocal::createFile(const String & path)
 
 void DiskLocal::setReadOnly(const String & path)
 {
+#if defined(OS_WINDOWS)
+    /// On POSIX, removing the write bits forbids modifying the file but not unlinking it. On Windows,
+    /// libc++ maps that to `FILE_ATTRIBUTE_READONLY`, which also forbids deleting the file, and the
+    /// attribute is shared by all hard links of it. `FREEZE` calls this on the source files before
+    /// hard-linking them, so the snapshot could not be removed by `UNFREEZE`, nor the part itself
+    /// after a merge or `DROP`. Leave the files writable: parts are never modified in place anyway.
+    UNUSED(path);
+#else
     fs::permissions(absolutePath(path),
                     fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
                     fs::perm_options::remove);
+#endif
 }
 
 bool inline isSameDiskType(const IDisk & one, const IDisk & another)

@@ -847,6 +847,7 @@ def main():
             template_dir = f"{Utils.cwd()}/ci/tmp/windows-template"
             disks_dir = f"{Utils.cwd()}/ci/tmp/windows-disks"
             fsync_dir = f"{Utils.cwd()}/ci/tmp/windows-fsync"
+            freeze_dir = f"{Utils.cwd()}/ci/tmp/windows-freeze"
             wine_commands = [
                 ("Initialize the Wine prefix", f"{wine_env} wine wineboot --init"),
                 ("clickhouse.exe --version", f"{wine_env} wine {build_dir}/programs/clickhouse.exe --version"),
@@ -932,6 +933,21 @@ def main():
                     f" INSERT INTO t SELECT number FROM numbers(1000);"
                     f" INSERT INTO t SELECT number FROM numbers(1000);"
                     f" SELECT count() FROM t\")\" = 2000",
+                ),
+                # `FREEZE` makes the source files read-only before hard-linking them. On
+                # Windows that attribute forbids deletion and is shared by the hard links, so
+                # it would leave both the snapshot and the part undeletable. Nothing but
+                # `shadow/increment.txt` may remain after `UNFREEZE` and `DROP TABLE ... SYNC`.
+                (
+                    "FREEZE, UNFREEZE and DROP remove all part files",
+                    f"rm -rf {freeze_dir} && mkdir -p {freeze_dir}"
+                    f" && {wine_env} wine {build_dir}/programs/clickhouse.exe local --path Z:{freeze_dir}"
+                    f" --query \"CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x;"
+                    f" INSERT INTO t VALUES (1);"
+                    f" ALTER TABLE t FREEZE WITH NAME 's' FORMAT Null;"
+                    f" ALTER TABLE t UNFREEZE WITH NAME 's' FORMAT Null;"
+                    f" DROP TABLE t SYNC\""
+                    f" && test -z \"$(find {freeze_dir}/store {freeze_dir}/shadow -type f ! -name increment.txt)\"",
                 ),
             ]
             # Run all of them even after one fails: while the port is being brought up every
