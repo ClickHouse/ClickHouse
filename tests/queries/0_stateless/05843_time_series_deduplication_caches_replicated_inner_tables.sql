@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-replicated-database, no-parallel-replicas
+-- Tags: zookeeper, no-fasttest, no-replicated-database, no-parallel-replicas
+-- Tag no-fasttest: `timeSeriesSelector` needs the ANTLR PromQL parser, which the fast-test build lacks.
 -- Tag no-replicated-database: the replicated tables have their own Keeper paths, and the test creates a Replicated database.
 -- Tag no-parallel-replicas: the replicas execute the `timeSeriesMetricFamilies` table function without coordinating
 -- with the initiator, so a `count()` answered from the primary key index alone is summed up once per replica,
