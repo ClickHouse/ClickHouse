@@ -191,11 +191,11 @@ std::string getSchema(const std::string & table)
     return fmt::format(R"(CREATE TABLE {}
 (
     event_date Date MATERIALIZED toDate(event_time),
-    event_time DateTime CODEC(Delta(4), ZSTD(1)),
-    hostname LowCardinality(String) CODEC(ZSTD(1)),
-    metric LowCardinality(String) CODEC(ZSTD(1)),
-    key LowCardinality(String) CODEC(ZSTD(1)),
-    value Float64 CODEC(ZSTD(3))
+    event_time DateTime CODEC(Delta(4), Default),
+    hostname LowCardinality(String),
+    metric LowCardinality(String),
+    key LowCardinality(String),
+    value Float64
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(event_date)
