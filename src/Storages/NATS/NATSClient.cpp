@@ -1109,7 +1109,20 @@ String Connection::newInbox()
 Message Connection::request(const String & subject, std::string_view data, Poco::Timespan timeout)
 {
     if (!replies_sid)
+    {
+        /// Confirmed before the request is published: if the server refuses the subscription (e.g. no permission for the
+        /// inbox), the request fails without having been published, so that a retry does not publish it twice.
         replies_sid = subscribe(inbox_prefix + ".*", "");
+        try
+        {
+            flush();
+        }
+        catch (...)
+        {
+            replies_sid = 0;
+            throw;
+        }
+    }
 
     const String reply_subject = newInbox();
     publish(subject, reply_subject, data);

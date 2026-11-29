@@ -115,7 +115,9 @@ void INATSProducer::publish()
 
     /// Sends the batch and waits until the server has processed it, which also reports an error of the server.
     /// Without anything published, only answers the `PING` of the server.
-    if (num_published)
+    /// What JetStream acknowledged is final: another round trip is not required for it, so that a lost connection cannot fail
+    /// the INSERT of messages that are stored already.
+    if (num_published && confirmedByFlush())
     {
         getConnection().flush();
         unconfirmed.clear();
@@ -194,8 +196,9 @@ void INATSProducer::startProducingTaskLoop()
             return;
         }
 
-        /// Wait until the server has received everything.
-        connection->get().flush();
+        /// Wait until the server has received everything (JetStream acknowledged every message already).
+        if (confirmedByFlush())
+            connection->get().flush();
     }
     catch (...)
     {
