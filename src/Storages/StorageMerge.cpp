@@ -1574,7 +1574,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
             Aliases aliases;
             std::unordered_map<String, QueryTreeNodePtr> missing_column_defaults;
-            std::unordered_map<String, QueryTreeNodePtr> subcolumn_conversions;
+            std::unordered_map<String, QueryTreeNodePtr> column_conversions;
             RowPolicyDataOpt row_policy_data_opt;
             StorageMetadataPtr storage_metadata_snapshot = std::get<StorageMetadataPtr>(table);
             if (!storage_metadata_snapshot)
@@ -1726,7 +1726,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             {
                 modified_query_info = getModifiedQueryInfo(
                     modified_context, table, nested_storage_snapshot, real_column_names, column_names_as_aliases,
-                    is_smallest_column_requested, aliases, cast_drifted_columns, missing_column_defaults, subcolumn_conversions);
+                    is_smallest_column_requested, aliases, cast_drifted_columns, missing_column_defaults, column_conversions);
 
                 if (!missing_column_defaults.empty())
                     modified_query_info.query_tree_already_optimized = true;
@@ -1822,7 +1822,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     merge_storage_snapshot->metadata->getColumns(),
                     aliases,
                     missing_column_defaults,
-                    subcolumn_conversions,
+                    column_conversions,
                     row_policy_data_opt,
                     context,
                     child,
@@ -2125,7 +2125,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     Aliases & aliases,
     bool cast_drifted_columns,
     std::unordered_map<String, QueryTreeNodePtr> & missing_column_defaults,
-    std::unordered_map<String, QueryTreeNodePtr> & subcolumn_conversions) const
+    std::unordered_map<String, QueryTreeNodePtr> & column_conversions) const
 {
     const auto & [database_name, storage, storage_lock, table_name, _] = storage_with_lock_and_name;
     const StorageID current_storage_id = storage->getStorageID();
@@ -2209,7 +2209,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                         FunctionFactory::instance().get("getSubcolumn", modified_context)->build(get_subcolumn_node->getArgumentColumns()));
 
                     if (common_processed_stage > QueryProcessingStage::FetchColumns)
-                        subcolumn_conversions.emplace(column_name, get_subcolumn_node);
+                        column_conversions.emplace(column_name, get_subcolumn_node);
                     column_name_to_node.emplace(column_name, std::move(get_subcolumn_node));
                     continue;
                 }
@@ -2333,6 +2333,10 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             {
                 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
                 castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
+                for (const auto & [column_name, column_types] : types)
+                    column_conversions.emplace(column_name, buildCastFunction(
+                        std::make_shared<ColumnNode>(NameAndTypePair{column_name, column_types.first}, replacement_table_expression),
+                        column_types.second, modified_context));
             }
         }
 
@@ -3092,7 +3096,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
     const ColumnsDescription & merge_columns,
     const Aliases & aliases,
     const std::unordered_map<String, QueryTreeNodePtr> & missing_column_defaults,
-    const std::unordered_map<String, QueryTreeNodePtr> & subcolumn_conversions,
+    const std::unordered_map<String, QueryTreeNodePtr> & column_conversions,
     const RowPolicyDataOpt & row_policy_data_opt,
     ContextPtr local_context,
     ChildPlan & child,
@@ -3160,9 +3164,9 @@ void ReadFromMerge::convertAndFilterSourceStream(
             {
                 auto rewritten = node->clone();
                 replaceMissingColumnsWithDefaults(rewritten, outer_query_info.table_expression, missing_column_defaults, local_context);
-                if (!subcolumn_conversions.empty())
+                if (!column_conversions.empty())
                 {
-                    replaceColumns(rewritten, outer_query_info.table_expression, subcolumn_conversions);
+                    replaceColumns(rewritten, outer_query_info.table_expression, column_conversions);
                     /// Rename in a copy: the conversions are nodes of the child's query tree.
                     rewritten = rewritten->clone();
                     nameChildColumnsByIdentifier(rewritten, modified_query_info.table_expression);

@@ -309,7 +309,7 @@ private:
         Aliases & aliases,
         bool cast_drifted_columns,
         std::unordered_map<String, QueryTreeNodePtr> & missing_column_defaults,
-        std::unordered_map<String, QueryTreeNodePtr> & subcolumn_conversions) const;
+        std::unordered_map<String, QueryTreeNodePtr> & column_conversions) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
@@ -404,7 +404,7 @@ private:
         const ColumnsDescription & merge_columns,
         const Aliases & aliases,
         const std::unordered_map<String, QueryTreeNodePtr> & missing_column_defaults,
-        const std::unordered_map<String, QueryTreeNodePtr> & subcolumn_conversions,
+        const std::unordered_map<String, QueryTreeNodePtr> & column_conversions,
         const RowPolicyDataOpt & row_policy_data_opt,
         ContextPtr context,
         ChildPlan & child,

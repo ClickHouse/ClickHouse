@@ -116,6 +116,11 @@ SELECT 'subcolumn', min(a), min(b), min(n.null), count() FROM merge(currentDatab
 SELECT 'subcolumn', min(a), min(b), min(n.null), count() FROM merge(currentDatabase(), '^t_(dist_r|s)$');
 SELECT 'subcolumn', * FROM (SELECT min(a), min(b), min(n.null), count() FROM merge(currentDatabase(), '^t_(r|dist_s)$'));
 SELECT 'subcolumn', * FROM (SELECT min(a), min(b), min(n.null), count() FROM merge(currentDatabase(), '^t_(dist_r|s)$'));
+-- A column that a child aggregates cast to its `Merge` type, next to missing columns.
+SELECT 'cast', min(a), min(b), min(n.null), min(n), count() FROM merge(currentDatabase(), '^t_(r|dist_s)$');
+SELECT 'cast', min(a), min(b), min(n.null), min(n), count() FROM merge(currentDatabase(), '^t_(dist_r|s)$');
+SELECT 'cast', * FROM (SELECT min(a), min(b), min(n), count() FROM merge(currentDatabase(), '^t_(r|dist_s)$'));
+SELECT 'cast', * FROM (SELECT min(a), min(b), min(n), count() FROM merge(currentDatabase(), '^t_(dist_r|s)$'));
 
 -- A `Merge` table with a single `Distributed` child is read at `Complete`.
 CREATE TABLE t_m1 (id UInt64, a UInt8, b UInt8) ENGINE = Merge(currentDatabase(), '^t_dist_b$');
