@@ -5510,9 +5510,7 @@ void Aggregator::mergeDeferredLargeStates(DeferredMerges & deferred, Arena * are
                 for (size_t j = group_begin; j < group_end; ++j)
                     places.push_back(pairs.src_places[order[j]]);
 
-                /// No `parallelizeMergePrepare` here: it converts every single-level source to two-level, which
-                /// is expensive for the many small per-thread states of a group. `parallelizeMergeMulti` merges
-                /// single-level sources without converting them.
+                /// No `parallelizeMergePrepare` here: `parallelizeMergeMulti` merges single-level sources without converting them.
                 aggregate_functions[i]->parallelizeMergeMulti(places, *thread_pool, is_cancelled, arena);
 
                 if (destroy_sources)
