@@ -1,13 +1,19 @@
 #include <TableFunctions/TableFunctionTimeSeries.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Access/ContextAccess.h>
+#include <Access/Common/RowPolicyDefs.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Common/quoteString.h>
+#include <Core/Field.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/makeASTForLogicalFunction.h>
+#include <Parsers/parseQuery.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -18,11 +24,58 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsMap additional_table_filters;
+    extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsUInt64 max_parser_depth;
+    extern const SettingsUInt64 max_query_size;
+}
+
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+}
+
+namespace
+{
+    /// Parsed as the planner does, as a literal true restricts nothing.
+    bool isRestrictiveFilter(const String & filter, const ContextPtr & context)
+    {
+        if (filter.empty())
+            return false;
+        const auto & settings = context->getSettingsRef();
+        ParserExpression parser;
+        const auto ast = parseQuery(
+            parser, filter.data(), filter.data() + filter.size(), "additional filter",
+            settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+        bool value = false;
+        return !(tryGetLiteralBool(ast.get(), value) && value);
+    }
+
+    bool hasRowPolicy(const StorageID & storage_id, const ContextPtr & context)
+    {
+        auto row_policy_filter
+            = context->getRowPolicyFilter(storage_id.database_name, storage_id.table_name, RowPolicyFilterType::SELECT_FILTER);
+        return row_policy_filter && !row_policy_filter->isAlwaysTrue();
+    }
+
+    /// Matched by the names the planner matches on: the short name in the current database, or the full name.
+    bool hasRestrictiveAdditionalFilter(const StorageID & storage_id, const ContextPtr & context)
+    {
+        for (const auto & filter_entry : context->getSettingsRef()[Setting::additional_table_filters].value)
+        {
+            const auto & name_and_filter = filter_entry.safeGet<Tuple>();
+            const auto & filtered_table = name_and_filter.at(0).safeGet<String>();
+            bool matches = (filtered_table == storage_id.getTableName() && context->getCurrentDatabase() == storage_id.getDatabaseName())
+                || filtered_table == storage_id.getFullNameNotQuoted();
+            if (matches && isRestrictiveFilter(name_and_filter.at(1).safeGet<String>(), context))
+                return true;
+        }
+        return false;
+    }
 }
 
 
@@ -79,13 +132,17 @@ void TableFunctionTimeSeriesTarget<target_kind>::parseArguments(const ASTPtr & a
 
 
 template <ViewTarget::Kind target_kind>
+std::shared_ptr<StorageTimeSeries> TableFunctionTimeSeriesTarget<target_kind>::getTimeSeriesStorage(const ContextPtr & context) const
+{
+    /// Finding the target reads the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does.
+    context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
+    return storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
+}
+
+template <ViewTarget::Kind target_kind>
 StoragePtr TableFunctionTimeSeriesTarget<target_kind>::getTargetTable(const ContextPtr & context) const
 {
-    /// Reading needs SELECT and writing needs INSERT (see `executeImpl`), so finding the target needs one of them.
-    if (!context->getAccess()->isGranted(AccessType::INSERT, time_series_storage_id.database_name, time_series_storage_id.table_name))
-        context->checkAccess(AccessType::SELECT, time_series_storage_id);
-    auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
-    return time_series_storage->getTargetTable(target_kind, context);
+    return getTimeSeriesStorage(context)->getTargetTable(target_kind, context);
 }
 
 
@@ -103,7 +160,8 @@ StoragePtr TableFunctionTimeSeriesTarget<target_kind>::executeImpl(
         ColumnsDescription /* cached_columns */,
         bool is_insert_query) const
 {
-    auto target_table = getTargetTable(context);
+    auto time_series_storage = getTimeSeriesStorage(context);
+    auto target_table = time_series_storage->getTargetTable(target_kind, context);
     /// A write needs INSERT on the TimeSeries table and on the target, like `INSERT INTO` the TimeSeries table.
     if (is_insert_query)
     {
@@ -113,8 +171,11 @@ StoragePtr TableFunctionTimeSeriesTarget<target_kind>::executeImpl(
     else
     {
         context->checkAccess(AccessType::SELECT, time_series_storage_id);
-        /// The planner doesn't check the storage returned by a table function, so the whole target must be readable.
-        context->checkAccess(AccessType::SELECT, target_table->getStorageID());
+        /// The planner doesn't check the storage returned by a table function, so the whole target must be readable;
+        /// SELECT on the TimeSeries table covers an inner target unless a row policy or a filter restricts that table.
+        if (!time_series_storage->isInnerTable(target_kind) || hasRowPolicy(time_series_storage_id, context)
+            || hasRestrictiveAdditionalFilter(time_series_storage_id, context))
+            context->checkAccess(AccessType::SELECT, target_table->getStorageID());
     }
     return target_table;
 }
@@ -122,10 +183,15 @@ StoragePtr TableFunctionTimeSeriesTarget<target_kind>::executeImpl(
 template <ViewTarget::Kind target_kind>
 ColumnsDescription TableFunctionTimeSeriesTarget<target_kind>::getActualTableStructure(ContextPtr context, bool /* is_insert_query */) const
 {
-    auto target_table = getTargetTable(context);
-    /// The columns are the target's, so this needs what `DESCRIBE` of the target needs.
-    context->checkAccess(AccessType::SHOW_COLUMNS, target_table->getStorageID());
-    checkSourceStorageAccess(context, target_table, target_table->getStorageID(), AccessType::SHOW_COLUMNS);
+    auto time_series_storage = getTimeSeriesStorage(context);
+    auto target_table = time_series_storage->getTargetTable(target_kind, context);
+    /// The columns are the target's: SHOW COLUMNS on the TimeSeries table covers an inner one, an external one needs
+    /// what `DESCRIBE` of it needs.
+    if (!time_series_storage->isInnerTable(target_kind))
+    {
+        context->checkAccess(AccessType::SHOW_COLUMNS, target_table->getStorageID());
+        checkSourceStorageAccess(context, target_table, target_table->getStorageID(), AccessType::SHOW_COLUMNS);
+    }
     auto metadata_snapshot = target_table->getInMemoryMetadataPtr(context, false);
     return metadata_snapshot->columns;
 }

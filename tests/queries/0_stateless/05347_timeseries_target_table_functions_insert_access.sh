@@ -4,7 +4,7 @@
 
 # Writing through a target table function of a TimeSeries table needs INSERT on that table and on the target,
 # like `INSERT INTO` the TimeSeries table, and does not need SELECT.
-# Reading through it needs SELECT on that table and on the whole target.
+# Reading through it needs SELECT on that table, which covers an inner target, and SELECT on the whole of an external target.
 
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=none
 
@@ -64,14 +64,14 @@ function try_read()
     echo "${1}: ${error:-OK}"
 }
 
-echo "-- reading needs SELECT on the TimeSeries table and on the whole target:"
+echo "-- reading needs SELECT on the TimeSeries table, which covers an inner target:"
 try_read "without SELECT on the TimeSeries table" "SELECT count() FROM timeSeriesTags(${db}.ts)"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.ts TO ${user}"
 try_read "inner target without SELECT" "SELECT count() FROM timeSeriesTags(${db}.ts)"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.* TO ${user}"
 try_read "inner target with SELECT" "SELECT count() FROM timeSeriesTags(${db}.ts)"
 
-# An external target is checked the same way, so a grant on the TimeSeries table does not open the columns of the target.
+# An external target needs its own grant, so a grant on the TimeSeries table does not open the columns of the target.
 ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
     REVOKE ALL ON ${db}.* FROM ${user};
     CREATE TABLE ${db}.ext_tags (id UInt64, metric_name LowCardinality(String), tags Map(LowCardinality(String), String))
