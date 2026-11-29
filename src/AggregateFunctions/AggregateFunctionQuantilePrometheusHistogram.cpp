@@ -66,7 +66,7 @@ struct QuantilePrometheusHistogram
     {
         size_t size = map.size();
         if (0 == size)
-            return Value();
+            return std::numeric_limits<Value>::quiet_NaN();
 
         Value res = getInterpolatedImpl(level);
         return res;
@@ -80,7 +80,7 @@ struct QuantilePrometheusHistogram
         if (0 == size)
         {
             for (size_t i = 0; i < num_levels; ++i)
-                result[i] = Value();
+                result[i] = std::numeric_limits<Value>::quiet_NaN();
             return;
         }
         getManyInterpolatedImpl(levels, indices, num_levels, result);

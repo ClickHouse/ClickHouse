@@ -20,12 +20,14 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('nonmonotonic_bucket', map('le', '+Inf'), [(toDateTime64(1700000000, 3), 80)]),
     ('empty_bucket', map('le', '0'), [(toDateTime64(1700000000, 3), 0)]),
     ('empty_bucket', map('le', '1'), [(toDateTime64(1700000000, 3), 0)]),
-    ('empty_bucket', map('le', '+Inf'), [(toDateTime64(1700000000, 3), 0)]);
+    ('empty_bucket', map('le', '+Inf'), [(toDateTime64(1700000000, 3), 0)]),
+    ('nan_le_bucket', map('le', 'NaN'), [(toDateTime64(1700000000, 3), 1)]);
 
 SELECT value FROM prometheusQuery(ts, 'histogram_quantile(0.85, hbroken_bucket)', 1700000000);
 SELECT value FROM prometheusQuery(ts, 'histogram_quantile(0.01, nonmonotonic_bucket)', 1700000000);
 SELECT value FROM prometheusQuery(ts, 'histogram_quantile(0.5, nonmonotonic_bucket)', 1700000000);
 SELECT value FROM prometheusQuery(ts, 'histogram_quantile(0.99, nonmonotonic_bucket)', 1700000000);
 SELECT value FROM prometheusQuery(ts, 'histogram_quantile(1, empty_bucket)', 1700000000);
+SELECT value FROM prometheusQuery(ts, 'histogram_quantile(0.5, nan_le_bucket)', 1700000000);
 
 DROP TABLE ts;

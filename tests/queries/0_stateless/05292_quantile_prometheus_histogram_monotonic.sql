@@ -18,3 +18,9 @@ SELECT quantilePrometheusHistogram(0.5)(le, count) FROM VALUES('le Float64, coun
 SELECT 'no observations';
 SELECT quantilePrometheusHistogram(1)(le, count) FROM VALUES('le Float64, count Float64', (0, 0), (1, 0), (2, 0), (inf, 0));
 SELECT quantilesPrometheusHistogram(0, 1)(le, count) FROM VALUES('le Float64, count UInt64', (0, 0), (1, 0), (inf, 0));
+-- No rows, no matching row, an empty state and a row with only a NaN bound give no buckets.
+SELECT quantilePrometheusHistogram(0.5)(toFloat64(number), number), quantilesPrometheusHistogram(0, 1)(toFloat64(number), toFloat64(number)), quantilePrometheusHistogramOrNull(0.5)(toFloat64(number), number) FROM numbers(0);
+SELECT quantilePrometheusHistogramIf(0.5)(toFloat32(number), number, 0), quantilesPrometheusHistogramIf(0, 1)(toFloat64(number), number, 0) FROM numbers(3);
+SELECT quantilePrometheusHistogramMerge(0.5)(s) FROM (SELECT quantilePrometheusHistogramState(0.5)(toFloat64(number), number) AS s FROM numbers(0));
+SELECT finalizeAggregation(quantilesPrometheusHistogramState(0, 1)(toFloat64(number), number)) FROM numbers(0);
+SELECT quantilePrometheusHistogram(0.5)(nan, 1), quantilesPrometheusHistogram(0, 1)(nan, 1);

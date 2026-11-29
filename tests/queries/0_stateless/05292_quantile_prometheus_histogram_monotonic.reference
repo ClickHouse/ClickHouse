@@ -11,3 +11,8 @@ tiny float increase is ignored, an integer or a large one is not
 no observations
 nan
 [nan,nan]
+nan	[nan,nan]	\N
+nan	[nan,nan]
+nan
+[nan,nan]
+nan	[nan,nan]
