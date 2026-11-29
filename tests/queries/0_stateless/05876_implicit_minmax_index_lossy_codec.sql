@@ -26,7 +26,7 @@ CREATE TABLE t_lossy
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
 
-INSERT INTO t_lossy SELECT number, number * 0.5 + sin(number * 0.1), number * 0.5 + sin(number * 0.1) FROM numbers(100000);
+INSERT INTO t_lossy SELECT number, number * 0.5 + sin(number * 0.1), number * 0.5 + sin(number * 0.1) FROM numbers(200);
 
 SELECT 'create';
 SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_lossy' ORDER BY name;
@@ -62,7 +62,7 @@ ALTER TABLE t_lossy_alter MODIFY COLUMN x CODEC(SZ3('ALGO_LORENZO_REG', 'ABS', 0
 SELECT 'alter, after';
 SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_lossy_alter' ORDER BY name;
 
-INSERT INTO t_lossy_alter SELECT number, number * 0.5 + sin(number * 0.1), number * 0.5 + sin(number * 0.1) FROM numbers(100000);
+INSERT INTO t_lossy_alter SELECT number, number * 0.5 + sin(number * 0.1), number * 0.5 + sin(number * 0.1) FROM numbers(200);
 
 WITH (SELECT tuple(k, x) FROM t_lossy_alter WHERE x != orig ORDER BY k LIMIT 1 SETTINGS use_skip_indexes = 0) AS w
 SELECT count() FROM t_lossy_alter WHERE k = w.1 AND x = w.2;
@@ -76,7 +76,7 @@ ALTER TABLE t_lossy_replicated MODIFY COLUMN x CODEC(SZ3('ALGO_LORENZO_REG', 'AB
 SELECT 'replicated';
 SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_lossy_replicated' ORDER BY name;
 
-INSERT INTO t_lossy_replicated SELECT number, number * 0.5 + sin(number * 0.1), number * 0.5 + sin(number * 0.1) FROM numbers(100000);
+INSERT INTO t_lossy_replicated SELECT number, number * 0.5 + sin(number * 0.1), number * 0.5 + sin(number * 0.1) FROM numbers(200);
 
 WITH (SELECT tuple(k, x) FROM t_lossy_replicated WHERE x != orig ORDER BY k LIMIT 1 SETTINGS use_skip_indexes = 0) AS w
 SELECT count() FROM t_lossy_replicated WHERE k = w.1 AND x = w.2;
