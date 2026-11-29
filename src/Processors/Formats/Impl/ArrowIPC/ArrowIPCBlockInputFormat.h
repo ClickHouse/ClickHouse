@@ -60,10 +60,6 @@ private:
     void prepareReader();
     void prepareStreamReader();
     void prepareFileReader();
-    /// Re-merges the requested types of each normalized name shared by several header columns (see
-    /// `shared_requested_header_types`) once the schema is known, so that a named and an unnamed `Tuple`
-    /// are matched with the fields of the struct as the decoder matches them.
-    void resolveSharedRequestedTypes();
     void collectDictionaryFields(const ArrowIPC::ArrowFields & fields);
     /// Decodes the values of one `DictionaryBatch` with `batch_decoder` and registers them in `dictionaries`
     /// under the batch's id, once for each position of a field encoding that dictionary (`dictionary_uses`).
@@ -98,14 +94,11 @@ private:
     /// Values are decoded only for these fields; root row counts are validated for every field.
     /// The set is populated by `prepareReader`.
     UnorderedSetWithMemoryTracking<String> requested_top_level_fields;
-    /// Each requested column's target ClickHouse type, keyed by its normalized name (including dotted
-    /// subcolumn names like `t.d`). Passed to the decoder for the recursive `date32` numeric type hint: a
+    /// Each requested column's target ClickHouse type, keyed as `RecordBatchDecoder::bindRequestedTypes` binds it (including
+    /// dotted subcolumn names like `t.d`). Passed to the decoder for the recursive `date32` numeric type hint: a
     /// `date32` mapped (at any nesting) to a numeric target is read as the raw `Int32` day number without
     /// the `Date32` range check, matching the Apache Arrow library reader's numeric type-hint behavior.
     ArrowIPC::RequestedTypes requested_field_target_types;
-    /// The distinct types of the header columns that share a normalized name (`RequestedType::shared`), in
-    /// header order, for `resolveSharedRequestedTypes`.
-    UnorderedMapWithMemoryTracking<String, DataTypes> shared_requested_header_types;
     /// The structs whose null maps the decoder keeps only for the post-decode conversion, by the top-level
     /// schema field they are decoded from (see `RecordBatchDecoder::collectVisibilityOnlyStructs`).
     ArrowIPC::RecordBatchDecoder::VisibilityOnlyStructs visibility_only_structs;
@@ -140,23 +133,6 @@ private:
 
 namespace ArrowIPC
 {
-
-/// The distinct types of the header columns that share a normalized name (`RequestedType::shared`), in header order.
-using SharedRequestedHeaderTypes = UnorderedMapWithMemoryTracking<String, DataTypes>;
-
-/// Fills `requested_types` with the type of each column of `header` by its normalized name (lower-cased with
-/// case-insensitive matching), for the decoder. A name several header columns of different types share is marked
-/// as shared and keeps the decoding requirements of all of them; their types are recorded in
-/// `shared_header_types` for `resolveSharedRequestedTypes`.
-void collectRequestedTypes(
-    const Block & header, bool case_insensitive, RequestedTypes & requested_types, SharedRequestedHeaderTypes & shared_header_types);
-
-/// Re-merges the requested types of each shared name once the schema is known, so that a named and an unnamed
-/// `Tuple` are matched with the fields of the struct as the decoder matches them. `keep_top_level_fields` are the
-/// normalized names of the top-level fields that are decoded (all of them when null).
-void resolveSharedRequestedTypes(
-    const ArrowSchema & schema, const UnorderedSetWithMemoryTracking<String> * keep_top_level_fields, bool case_insensitive,
-    const SharedRequestedHeaderTypes & shared_header_types, RequestedTypes & requested_types);
 
 /// Converts the decoded columns of a record batch into a chunk of `header`: matches the columns by name (or
 /// case-insensitively), extracts the subcolumns of `Nested` and struct fields, parses GeoParquet geometry,

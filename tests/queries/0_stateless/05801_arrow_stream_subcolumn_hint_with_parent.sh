@@ -286,7 +286,9 @@ SELECT * FROM file('data.arrows', 'ArrowStream', 't Tuple(m Map(IPv6, UInt8)), `
 SELECT * FROM file('data.arrows', 'ArrowStream', '`t.m.key_6162:6364:6566:6768:696a:6b6c:6d6e:6f70` UInt8, t Tuple(m Map(IPv6, UInt8))') SETTINGS input_format_arrow_allow_missing_columns = 0;
 
 SELECT 'case-insensitive names of structs with different field names';
-SELECT CAST(tuple(toDate32('2024-01-01')) AS Tuple(x Date32)) AS t, CAST(tuple(d) AS Tuple(d Date32)) AS T FROM format(RowBinary, 'd Date32', unhex('c0c62d00')) INTO OUTFILE 'data.arrows' TRUNCATE FORMAT ArrowStream;
+-- Each column is taken from the field with exactly its name, and is decoded with its own type: the positional `Tuple(Int32)`
+-- reads the day number of the field `t`, whose date is out of range, and does not apply to the field `T`.
+SELECT CAST(tuple(d) AS Tuple(x Date32)) AS t, CAST(tuple(toDate32('2024-01-01')) AS Tuple(d Date32)) AS T FROM format(RowBinary, 'd Date32', unhex('c0c62d00')) INTO OUTFILE 'data.arrows' TRUNCATE FORMAT ArrowStream;
 SELECT * FROM file('data.arrows', 'ArrowStream', 'T Tuple(d String), t Tuple(Int32)') SETTINGS input_format_arrow_case_insensitive_column_matching = 1;
 SELECT * FROM file('data.arrows', 'ArrowStream', 't Tuple(Int32), T Tuple(d String)') SETTINGS input_format_arrow_case_insensitive_column_matching = 1;
 

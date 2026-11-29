@@ -26,7 +26,6 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnsCommon.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -38,8 +37,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Core/UUID.h>
-#include <Formats/insertNullAsDefaultIfNeeded.h>
-#include <Interpreters/castColumn.h>
+#include <Formats/castColumnToRequestedType.h>
 #include <Common/quoteString.h>
 #include <algorithm>
 #include <functional>
@@ -55,7 +53,6 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
-    extern const int THERE_IS_NO_COLUMN;
 }
 
 namespace
@@ -149,607 +146,6 @@ void ArrowIPCBlockInputFormat::collectDictionaryFields(const ArrowIPC::ArrowFiel
     }
 }
 
-namespace
-{
-/// When case-insensitive column matching is enabled, the named-tuple CAST that maps a decoded Arrow
-/// struct onto the requested type matches element names case-sensitively, so differently-cased struct
-/// fields would silently become default values (the library reader instead matches them). Rebuild the
-/// decoded type so that every Tuple element name matching a requested element name case-insensitively is
-/// renamed to the requested (exact) name; the subsequent CAST then matches. Only the type is rebuilt —
-/// Tuple element names live in the type, not the column, so the column data is left untouched. Recurses
-/// through Array / Map / Nullable / LowCardinality wrappers.
-DataTypePtr alignStructFieldNamesCaseInsensitive(const DataTypePtr & from, const DataTypePtr & to)
-{
-    if (const auto * to_low = typeid_cast<const DataTypeLowCardinality *>(to.get()))
-    {
-        if (const auto * from_low = typeid_cast<const DataTypeLowCardinality *>(from.get()))
-            return std::make_shared<DataTypeLowCardinality>(
-                alignStructFieldNamesCaseInsensitive(from_low->getDictionaryType(), to_low->getDictionaryType()));
-        return from;
-    }
-    if (const auto * to_null = typeid_cast<const DataTypeNullable *>(to.get()))
-    {
-        if (const auto * from_null = typeid_cast<const DataTypeNullable *>(from.get()))
-            return std::make_shared<DataTypeNullable>(
-                alignStructFieldNamesCaseInsensitive(from_null->getNestedType(), to_null->getNestedType()));
-        return alignStructFieldNamesCaseInsensitive(from, to_null->getNestedType());
-    }
-    if (const auto * from_null = typeid_cast<const DataTypeNullable *>(from.get()))
-        return std::make_shared<DataTypeNullable>(alignStructFieldNamesCaseInsensitive(from_null->getNestedType(), to));
-
-    if (const auto * to_arr = typeid_cast<const DataTypeArray *>(to.get()))
-    {
-        if (const auto * from_arr = typeid_cast<const DataTypeArray *>(from.get()))
-            return std::make_shared<DataTypeArray>(
-                alignStructFieldNamesCaseInsensitive(from_arr->getNestedType(), to_arr->getNestedType()));
-        return from;
-    }
-    if (const auto * to_map = typeid_cast<const DataTypeMap *>(to.get()))
-    {
-        if (const auto * from_map = typeid_cast<const DataTypeMap *>(from.get()))
-            return std::make_shared<DataTypeMap>(
-                alignStructFieldNamesCaseInsensitive(from_map->getKeyType(), to_map->getKeyType()),
-                alignStructFieldNamesCaseInsensitive(from_map->getValueType(), to_map->getValueType()));
-        return from;
-    }
-    if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get()))
-    {
-        const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.get());
-        if (!from_tuple)
-            return from;
-
-        /// Without names on both sides, `prepareArrowColumnForCast` matches elements by position (e.g. a struct with
-        /// empty or repeated field names, read as an unnamed tuple), so descend the same way: named structs nested
-        /// inside still need their names aligned. The source keeps its own names, or the lack of them.
-        if (!from_tuple->hasExplicitNames() || !to_tuple->hasExplicitNames())
-        {
-            const auto & from_elems = from_tuple->getElements();
-            const auto & to_elems = to_tuple->getElements();
-            if (from_elems.size() != to_elems.size())
-                return from;
-            DataTypes new_elems;
-            new_elems.reserve(from_elems.size());
-            for (size_t i = 0; i < from_elems.size(); ++i)
-                new_elems.push_back(alignStructFieldNamesCaseInsensitive(from_elems[i], to_elems[i]));
-            return from_tuple->hasExplicitNames()
-                ? std::make_shared<DataTypeTuple>(new_elems, from_tuple->getElementNames())
-                : std::make_shared<DataTypeTuple>(new_elems);
-        }
-
-        const auto & from_elems = from_tuple->getElements();
-        const auto & from_names = from_tuple->getElementNames();
-        const auto & to_elems = to_tuple->getElements();
-        const auto & to_names = to_tuple->getElementNames();
-
-        UnorderedMapWithMemoryTracking<String, size_t> to_by_lower;
-        to_by_lower.reserve(to_names.size());
-        for (size_t i = 0; i < to_names.size(); ++i)
-            to_by_lower.emplace(boost::to_lower_copy(to_names[i]), i); /// first occurrence wins on duplicates
-
-        DataTypes new_elems;
-        Strings new_names;
-        new_elems.reserve(from_elems.size());
-        new_names.reserve(from_names.size());
-        for (size_t i = 0; i < from_elems.size(); ++i)
-        {
-            auto it = to_by_lower.find(boost::to_lower_copy(from_names[i]));
-            if (it != to_by_lower.end())
-            {
-                new_names.push_back(to_names[it->second]);
-                new_elems.push_back(alignStructFieldNamesCaseInsensitive(from_elems[i], to_elems[it->second]));
-            }
-            else
-            {
-                new_names.push_back(from_names[i]);
-                new_elems.push_back(from_elems[i]);
-            }
-        }
-        return std::make_shared<DataTypeTuple>(new_elems, new_names);
-    }
-    return from;
-}
-
-/// Match named struct fields recursively, dropping unrequested fields and defaulting missing ones.
-/// Nullable tuples are converted with null rows excluded before applying the requested nullability.
-/// Top-level null defaults also populate `missing_values` for column `DEFAULT` expressions.
-ColumnWithTypeAndName prepareArrowColumnForCast(
-    ColumnWithTypeAndName from, const DataTypePtr & to, const FormatSettings & settings,
-    size_t column_index = 0, BlockMissingValues * missing_values = nullptr)
-{
-    if (from.type->equals(*to))
-        return from;
-
-    if (const auto * from_null = typeid_cast<const DataTypeNullable *>(from.type.get()))
-    {
-        const auto & from_null_column = assert_cast<const ColumnNullable &>(*from.column);
-        ColumnWithTypeAndName nested{from_null_column.getNestedColumnPtr(), from_null->getNestedType(), from.name};
-        const DataTypePtr to_nested = removeNullable(to);
-        if (isTuple(nested.type) && isTuple(to_nested))
-        {
-            /// Null structs contain undefined child values. Convert only visible rows, then restore the
-            /// null rows in the destination type so text parsers never see substitute empty strings.
-            const auto & null_map = from_null_column.getNullMapData();
-            const bool has_nulls = !memoryIsZero(null_map.data(), 0, null_map.size());
-            if (has_nulls)
-            {
-                IColumn::Filter visible_rows(null_map.size());
-                for (size_t i = 0; i < null_map.size(); ++i)
-                    visible_rows[i] = !null_map[i];
-                nested.column = nested.column->filter(visible_rows, -1);
-            }
-            nested = prepareArrowColumnForCast(std::move(nested), to_nested, settings);
-            if (has_nulls)
-            {
-                if (settings.null_as_default)
-                    insertNullAsDefaultIfNeeded(nested, {to_nested->createColumn(), to_nested, from.name}, 0, nullptr);
-                auto converted = IColumn::mutate(castColumn(nested, to_nested)->convertToFullColumnIfConst());
-                const size_t default_index = converted->size();
-                to_nested->insertDefaultInto(*converted);
-                auto indexes = ColumnUInt64::create(null_map.size());
-                auto & index_data = indexes->getData();
-                size_t visible_index = 0;
-                for (size_t i = 0; i < null_map.size(); ++i)
-                    index_data[i] = null_map[i] ? default_index : visible_index++;
-                nested.column = converted->index(*indexes, 0);
-                nested.type = to_nested;
-            }
-            if (!to->isNullable() && (settings.null_as_default || !settings.schema_inference_allow_nullable_tuple_type))
-            {
-                if (has_nulls && settings.null_as_default && missing_values)
-                    missing_values->setBitsFromNullMap(column_index, null_map);
-                return nested;
-            }
-        }
-        else if (isTuple(nested.type) && !settings.schema_inference_allow_nullable_tuple_type && !to->isNullable()
-            && !to->isLowCardinalityNullable())
-        {
-            /// A struct the decoder keeps nullable only because a subcolumn is taken from it too (see
-            /// `RecordBatchDecoder::wrapsInNullable`), requested as a non-tuple type: without nullable tuples,
-            /// the struct alone is decoded without its null map, and its null rows read as the values the
-            /// decoder has already materialized for them. Drop the null map, keeping these values.
-            return prepareArrowColumnForCast(std::move(nested), to, settings);
-        }
-        else
-            nested = prepareArrowColumnForCast(std::move(nested), to_nested, settings);
-        from.column = ColumnNullable::create(nested.column, from_null_column.getNullMapColumnPtr());
-        from.type = std::make_shared<DataTypeNullable>(nested.type);
-        return from;
-    }
-    if (const auto * to_null = typeid_cast<const DataTypeNullable *>(to.get()))
-        return prepareArrowColumnForCast(std::move(from), to_null->getNestedType(), settings);
-
-    if (const auto * to_arr = typeid_cast<const DataTypeArray *>(to.get()))
-    {
-        const auto * from_arr = typeid_cast<const DataTypeArray *>(from.type.get());
-        if (!from_arr)
-            return from;
-        const auto & from_arr_column = assert_cast<const ColumnArray &>(*from.column);
-        auto realigned = prepareArrowColumnForCast(
-            {from_arr_column.getDataPtr(), from_arr->getNestedType(), from.name}, to_arr->getNestedType(), settings);
-        from.column = ColumnArray::create(realigned.column, from_arr_column.getOffsetsPtr());
-        from.type = std::make_shared<DataTypeArray>(realigned.type);
-        return from;
-    }
-    if (const auto * to_map = typeid_cast<const DataTypeMap *>(to.get()))
-    {
-        const auto * from_map = typeid_cast<const DataTypeMap *>(from.type.get());
-        if (!from_map)
-            return from;
-        const auto & from_map_column = assert_cast<const ColumnMap &>(*from.column);
-        const auto & from_entries = from_map_column.getNestedData();
-        auto realigned_key = prepareArrowColumnForCast(
-            {from_entries.getColumnPtr(0), from_map->getKeyType(), from.name}, to_map->getKeyType(), settings);
-        auto realigned_value = prepareArrowColumnForCast(
-            {from_entries.getColumnPtr(1), from_map->getValueType(), from.name}, to_map->getValueType(), settings);
-        from.column = ColumnMap::create(ColumnArray::create(
-            ColumnTuple::create(Columns{realigned_key.column, realigned_value.column}), from_map_column.getNestedColumn().getOffsetsPtr()));
-        from.type = std::make_shared<DataTypeMap>(realigned_key.type, realigned_value.type);
-        return from;
-    }
-    if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get()))
-    {
-        const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.type.get());
-        if (!from_tuple)
-            return from;
-
-        const auto & tuple_column = assert_cast<const ColumnTuple &>(*from.column);
-        const auto & source_types = from_tuple->getElements();
-        const auto & target_types = to_tuple->getElements();
-        const auto & target_names = to_tuple->getElementNames();
-        const bool match_by_name = from_tuple->hasExplicitNames() && to_tuple->hasExplicitNames();
-        if (!match_by_name && source_types.size() != target_types.size())
-            return from;
-
-        UnorderedMapWithMemoryTracking<String, size_t> source_positions;
-        if (match_by_name)
-        {
-            const auto & source_names = from_tuple->getElementNames();
-            source_positions.reserve(source_names.size());
-            for (size_t i = 0; i < source_names.size(); ++i)
-                source_positions.emplace(source_names[i], i);
-        }
-
-        Columns columns;
-        DataTypes types;
-        columns.reserve(target_types.size());
-        types.reserve(target_types.size());
-        for (size_t i = 0; i < target_types.size(); ++i)
-        {
-            size_t source_position = i;
-            if (match_by_name)
-            {
-                auto it = source_positions.find(target_names[i]);
-                if (it == source_positions.end())
-                {
-                    columns.push_back(target_types[i]->createColumnConstWithDefaultValue(tuple_column.size())
-                        ->convertToFullColumnIfConst());
-                    types.push_back(target_types[i]);
-                    continue;
-                }
-                source_position = it->second;
-            }
-            auto prepared = prepareArrowColumnForCast(
-                {tuple_column.getColumnPtr(source_position), source_types[source_position], from.name},
-                target_types[i], settings);
-            columns.push_back(std::move(prepared.column));
-            types.push_back(std::move(prepared.type));
-        }
-
-        /// An empty tuple has no element columns to carry its row count.
-        from.column = columns.empty() ? ColumnTuple::create(tuple_column.size()) : ColumnTuple::create(std::move(columns));
-        from.type = to_tuple->hasExplicitNames()
-            ? std::make_shared<DataTypeTuple>(std::move(types), target_names)
-            : std::make_shared<DataTypeTuple>(std::move(types));
-        return from;
-    }
-    return from;
-}
-
-}
-
-namespace
-{
-
-/// How much decoding a field depends on a requested type, to choose the type kept for a normalized name that
-/// several header columns with different types share (see `ArrowIPC::RequestedType::shared`), where
-/// `mergeDecodingRequirements` cannot merge the types. A `Tuple` keeps the null map of a struct and the hints
-/// of its fields, another composite the hints of its elements, a date or time type and a number decide how a
-/// `date32` is read, and `Nullable` keeps the null map of a struct. The remaining types (`String`, `IPv6`) only
-/// ask for raw-byte conversions, which are deferred for a shared name anyway.
-int decodingRequirementRank(const DataTypePtr & type)
-{
-    const DataTypePtr stripped = ArrowIPC::stripHint(type);
-    int rank = 0;
-    if (isTuple(stripped))
-        rank = 4;
-    else if (isArray(stripped) || isMap(stripped))
-        rank = 3;
-    else if (isDateOrDate32(stripped) || isDateTimeOrDateTime64(stripped))
-        rank = 2;
-    else if (isNumber(stripped) || isDecimal(stripped))
-        rank = 1;
-    return rank * 2 + (type->isNullable() || type->isLowCardinalityNullable() ? 1 : 0);
-}
-
-/// The type kept for a normalized name requested with the types `kept` and `other` (see `prepareReader`). The
-/// requirements of both are retained recursively: the elements of two named tuples are merged by name (the
-/// elements only one of them has are kept as well), those of two unnamed tuples of the same size by position,
-/// and the elements of two arrays and the keys and values of two maps likewise. So `Tuple(d String)` and
-/// `Tuple(d Int32)` keep `Tuple(d Int32)`, which reads a `date32` as the day number. Elsewhere, the type that
-/// decoding depends on more is kept (see `decodingRequirementRank`).
-DataTypePtr mergeDecodingRequirements(const DataTypePtr & kept, const DataTypePtr & other, bool case_insensitive)
-{
-    if (kept->equals(*other))
-        return kept;
-
-    const DataTypePtr kept_stripped = ArrowIPC::stripHint(kept);
-    const DataTypePtr other_stripped = ArrowIPC::stripHint(other);
-    DataTypePtr merged;
-    if (const auto * kept_array = typeid_cast<const DataTypeArray *>(kept_stripped.get()))
-    {
-        if (const auto * other_array = typeid_cast<const DataTypeArray *>(other_stripped.get()))
-            merged = std::make_shared<DataTypeArray>(
-                mergeDecodingRequirements(kept_array->getNestedType(), other_array->getNestedType(), case_insensitive));
-    }
-    else if (const auto * kept_map = typeid_cast<const DataTypeMap *>(kept_stripped.get()))
-    {
-        if (const auto * other_map = typeid_cast<const DataTypeMap *>(other_stripped.get()))
-            merged = std::make_shared<DataTypeMap>(
-                mergeDecodingRequirements(kept_map->getKeyType(), other_map->getKeyType(), case_insensitive),
-                mergeDecodingRequirements(kept_map->getValueType(), other_map->getValueType(), case_insensitive));
-    }
-    else if (const auto * kept_tuple = typeid_cast<const DataTypeTuple *>(kept_stripped.get()))
-    {
-        const auto * other_tuple = typeid_cast<const DataTypeTuple *>(other_stripped.get());
-        if (other_tuple && kept_tuple->hasExplicitNames() && other_tuple->hasExplicitNames())
-        {
-            DataTypes elements = kept_tuple->getElements();
-            Strings names = kept_tuple->getElementNames();
-            for (size_t i = 0; i < other_tuple->getElements().size(); ++i)
-            {
-                const auto & other_element = other_tuple->getElement(i);
-                const auto & other_name = other_tuple->getElementNames()[i];
-                if (const auto position = kept_tuple->tryGetPositionByName(other_name, case_insensitive))
-                {
-                    elements[*position] = mergeDecodingRequirements(elements[*position], other_element, case_insensitive);
-                }
-                else
-                {
-                    elements.push_back(other_element);
-                    names.push_back(other_name);
-                }
-            }
-            merged = std::make_shared<DataTypeTuple>(std::move(elements), std::move(names));
-        }
-        else if (other_tuple && !kept_tuple->hasExplicitNames() && !other_tuple->hasExplicitNames()
-            && kept_tuple->getElements().size() == other_tuple->getElements().size())
-        {
-            DataTypes elements(kept_tuple->getElements().size());
-            for (size_t i = 0; i < elements.size(); ++i)
-                elements[i] = mergeDecodingRequirements(kept_tuple->getElement(i), other_tuple->getElement(i), case_insensitive);
-            merged = std::make_shared<DataTypeTuple>(std::move(elements));
-        }
-        /// A `Nullable` tuple keeps the null map of the struct.
-        if (merged && (kept->isNullable() || other->isNullable()))
-            merged = std::make_shared<DataTypeNullable>(merged);
-    }
-
-    if (merged)
-        return merged;
-    return decodingRequirementRank(other) > decodingRequirementRank(kept) ? other : kept;
-}
-
-/// A field the decoder decodes at a dotted path (see `RecordBatchDecoder::structFieldPath`), and the number of
-/// lists above it.
-struct DecodedFieldAtPath
-{
-    const ArrowIPC::ArrowField * field = nullptr;
-    size_t list_depth = 0;
-};
-
-/// Collects the fields decoded at the dotted `path`, searched at and below `field` decoded at `field_path`.
-void collectDecodedFields(
-    const ArrowIPC::ArrowField & field, const String & field_path, size_t list_depth, const String & path,
-    bool case_insensitive, VectorWithMemoryTracking<DecodedFieldAtPath> & found)
-{
-    using ArrowIPC::TypeKind;
-    if (field_path == path)
-    {
-        found.push_back({&field, list_depth});
-        return;
-    }
-    if (!path.starts_with(field_path))
-        return;
-    const ArrowIPC::ArrowType & type = field.type;
-    switch (type.kind)
-    {
-        case TypeKind::List:
-        case TypeKind::LargeList:
-        case TypeKind::FixedSizeList:
-        case TypeKind::ListView:
-        case TypeKind::LargeListView:
-        case TypeKind::Map:
-            collectDecodedFields(type.children.at(0), field_path, list_depth + 1, path, case_insensitive, found);
-            break;
-        case TypeKind::RunEndEncoded:
-            collectDecodedFields(type.children.at(1), field_path, list_depth, path, case_insensitive, found);
-            break;
-        case TypeKind::Struct:
-            for (size_t i = 0; i < type.children.size(); ++i)
-            {
-                String child_name = type.map_entries ? (i == 0 ? "keys" : "values")
-                    : (type.positional_fields ? std::to_string(i + 1) : type.children[i].name);
-                if (case_insensitive)
-                    boost::to_lower(child_name);
-                collectDecodedFields(type.children[i], field_path + "." + child_name, list_depth, path, case_insensitive, found);
-            }
-            break;
-        default:
-            break;
-    }
-}
-
-/// `hint`, a requested type of `field`, with each unnamed `Tuple` of a struct with named fields given the names
-/// of the fields it is matched with by position, and each named `Tuple` of a struct with positional fields
-/// stripped of its names, recursively. The decoder matches the elements of a `Tuple` with the fields of a struct
-/// in the same way (see `RecordBatchDecoder::structFieldHint`), so `mergeDecodingRequirements` can then merge
-/// a named and an unnamed `Tuple` element by element.
-DataTypePtr nameTuplesAsDecoded(const DataTypePtr & hint, const ArrowIPC::ArrowField & field, bool case_insensitive)
-{
-    using ArrowIPC::TypeKind;
-    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(hint.get()))
-        return std::make_shared<DataTypeNullable>(nameTuplesAsDecoded(nullable->getNestedType(), field, case_insensitive));
-
-    const ArrowIPC::ArrowType & type = field.type;
-    switch (type.kind)
-    {
-        case TypeKind::List:
-        case TypeKind::LargeList:
-        case TypeKind::FixedSizeList:
-        case TypeKind::ListView:
-        case TypeKind::LargeListView:
-            if (const auto * array = typeid_cast<const DataTypeArray *>(hint.get()))
-                return std::make_shared<DataTypeArray>(nameTuplesAsDecoded(array->getNestedType(), type.children.at(0), case_insensitive));
-            return hint;
-        case TypeKind::Map:
-        {
-            const auto * map = typeid_cast<const DataTypeMap *>(hint.get());
-            const auto & entries = type.children.at(0).type.children;
-            if (!map || entries.size() != 2)
-                return hint;
-            return std::make_shared<DataTypeMap>(
-                nameTuplesAsDecoded(map->getKeyType(), entries[0], case_insensitive),
-                nameTuplesAsDecoded(map->getValueType(), entries[1], case_insensitive));
-        }
-        case TypeKind::RunEndEncoded:
-            return nameTuplesAsDecoded(hint, type.children.at(1), case_insensitive);
-        case TypeKind::Struct:
-        {
-            const auto * tuple = typeid_cast<const DataTypeTuple *>(hint.get());
-            if (!tuple)
-                return hint;
-            const auto & children = type.children;
-            if (type.positional_fields || type.map_entries)
-            {
-                DataTypes elements = tuple->getElements();
-                for (size_t i = 0; i < elements.size() && i < children.size(); ++i)
-                    elements[i] = nameTuplesAsDecoded(elements[i], children[i], case_insensitive);
-                return std::make_shared<DataTypeTuple>(std::move(elements));
-            }
-            if (tuple->hasExplicitNames())
-            {
-                DataTypes elements = tuple->getElements();
-                for (const auto & child : children)
-                    if (const auto position = tuple->tryGetPositionByName(child.name, case_insensitive))
-                        elements[*position] = nameTuplesAsDecoded(elements[*position], child, case_insensitive);
-                return std::make_shared<DataTypeTuple>(std::move(elements), tuple->getElementNames());
-            }
-            /// The elements past the fields of the struct are matched with none, and do not affect decoding.
-            const size_t size = std::min(tuple->getElements().size(), children.size());
-            if (size == 0)
-                return hint;
-            DataTypes elements;
-            Strings names;
-            for (size_t i = 0; i < size; ++i)
-            {
-                elements.push_back(nameTuplesAsDecoded(tuple->getElement(i), children[i], case_insensitive));
-                names.push_back(children[i].name);
-            }
-            return std::make_shared<DataTypeTuple>(std::move(elements), std::move(names));
-        }
-        default:
-            return hint;
-    }
-}
-
-}
-
-void ArrowIPC::collectRequestedTypes(
-    const Block & header, bool case_insensitive, RequestedTypes & requested_types, SharedRequestedHeaderTypes & shared_header_types)
-{
-    requested_types.clear();
-    shared_header_types.clear();
-    for (const auto & header_column : header)
-    {
-        String name = header_column.name;
-        if (case_insensitive)
-            boost::to_lower(name);
-        /// Record each requested column's target type by (normalized) name so the decoder can read a
-        /// `date32` mapped to a numeric target as the raw day number — recursively for a `date32` nested in
-        /// an Array/Tuple/Map, and for one addressed as a subcolumn (e.g. `t.d`). Mirrors the Apache Arrow
-        /// library reader's recursive numeric type-hint handling.
-        ///
-        /// With case-insensitive matching, several header columns can share a normalized name (`T String` and
-        /// `t Tuple(s IPv6)`). They are all taken from the one decoded field, so its raw bytes must not follow
-        /// any one of them: the name is marked as shared, and each column is converted by its own type after
-        /// decoding. The type that decoding depends on the most is kept (`T Tuple(s IPv6)` keeps the null map
-        /// of the struct for `t String`, `T Int32` reads a `date32` as the day number for `t Int64` too), recursively
-        /// for the elements of composites (see `mergeDecodingRequirements`).
-        ///
-        /// Every distinct type requested for the name is recorded, whether or not it equals the type kept so
-        /// far: the merge of `Tuple(a Int128, b String)` and `Tuple(a String, b Int128)` is
-        /// `Tuple(a Int128, b Int128)`, and a third column that requests exactly that type is one more
-        /// representation for a key lookup (see `RequestedType::shared_types`).
-        auto [it, inserted] = requested_types.try_emplace(std::move(name), RequestedType{.type = header_column.type, .shared = false, .shared_types = {}});
-        auto & header_types = shared_header_types[it->first];
-        if (std::ranges::any_of(header_types, [&](const auto & type) { return type->equals(*header_column.type); }))
-            continue;
-        header_types.push_back(header_column.type);
-        if (header_types.size() > 1)
-        {
-            it->second.shared = true;
-            it->second.shared_types = header_types;
-            it->second.type = mergeDecodingRequirements(it->second.type, header_column.type, case_insensitive);
-        }
-    }
-    /// Only the names with several types are shared.
-    std::erase_if(shared_header_types, [](const auto & name_and_types) { return name_and_types.second.size() < 2; });
-}
-
-void ArrowIPC::resolveSharedRequestedTypes(
-    const ArrowSchema & schema, const UnorderedSetWithMemoryTracking<String> * keep_top_level_fields, bool case_insensitive,
-    const SharedRequestedHeaderTypes & shared_requested_header_types, RequestedTypes & requested_field_target_types)
-{
-    if (shared_requested_header_types.empty())
-        return;
-
-    /// The top-level fields that supply the columns, by normalized name: of the fields with the same normalized
-    /// name only the last (see `RecordBatchDecoder::shadowedTopLevelFields` and `buildChunk`), and only the kept ones.
-    UnorderedMapWithMemoryTracking<String, const ArrowIPC::ArrowField *> decoded_top_level;
-    Strings decoded_top_level_names;
-    for (const auto & top_level : schema.fields | std::views::reverse)
-    {
-        String top_level_name = top_level.name;
-        if (case_insensitive)
-            boost::to_lower(top_level_name);
-        if ((!keep_top_level_fields || keep_top_level_fields->contains(top_level_name))
-            && decoded_top_level.emplace(top_level_name, &top_level).second)
-            decoded_top_level_names.push_back(top_level_name);
-    }
-
-    for (const auto & [name, header_types] : shared_requested_header_types)
-    {
-        /// The requested types are resolved against the field that supplies the columns, chosen as `buildChunk`
-        /// chooses it: the top-level field with exactly this name, or else a subcolumn of the top-level field
-        /// named by the part before the first dot. The decoder looks the requested type up by the dotted path
-        /// alone, so every other decoded field with this path (the field `s` of a struct `t` next to a top-level
-        /// field named `t.s`) is decoded with it as well: the requirements resolved against each of these
-        /// fields are merged in too, so that none of them loses what it needs (a positional `Tuple(Int32)`
-        /// names a different field in each of them).
-        VectorWithMemoryTracking<DecodedFieldAtPath> fields;
-        if (auto it = decoded_top_level.find(name); it != decoded_top_level.end())
-            fields.push_back({it->second, 0});
-        const String table_name = Nested::extractTableName(name);
-        if (table_name != name)
-            if (auto it = decoded_top_level.find(table_name); it != decoded_top_level.end())
-                collectDecodedFields(*it->second, table_name, 0, name, case_insensitive, fields);
-        for (const auto & other_name : decoded_top_level_names)
-            if (other_name != name && other_name != table_name)
-                collectDecodedFields(*decoded_top_level.at(other_name), other_name, 0, name, case_insensitive, fields);
-        if (fields.empty())
-            continue;
-
-        /// The requested type of a field below lists has an `Array` per list (see `ArrowIPC::resolveHint`).
-        auto name_tuples = [&](const DataTypePtr & type, const DecodedFieldAtPath & at) -> DataTypePtr
-        {
-            if (at.list_depth == 0)
-                return nameTuplesAsDecoded(type, *at.field, case_insensitive);
-            const auto * array = typeid_cast<const DataTypeArray *>(type.get());
-            if (!array)
-                return type;
-            DataTypePtr element = array->getNestedType();
-            for (size_t i = 1; i < at.list_depth; ++i)
-            {
-                const auto * nested_array = typeid_cast<const DataTypeArray *>(element.get());
-                if (!nested_array)
-                    return type;
-                element = nested_array->getNestedType();
-            }
-            DataTypePtr named = nameTuplesAsDecoded(element, *at.field, case_insensitive);
-            for (size_t i = 0; i < at.list_depth; ++i)
-                named = std::make_shared<DataTypeArray>(named);
-            return named;
-        };
-
-        DataTypePtr merged;
-        for (const auto & at : fields)
-        {
-            for (const auto & header_type : header_types)
-            {
-                DataTypePtr named = name_tuples(header_type, at);
-                merged = merged ? mergeDecodingRequirements(merged, named, case_insensitive) : named;
-            }
-        }
-        requested_field_target_types.at(name).type = merged;
-    }
-}
-
-void ArrowIPCBlockInputFormat::resolveSharedRequestedTypes()
-{
-    ArrowIPC::resolveSharedRequestedTypes(
-        *arrow_schema, &requested_top_level_fields, format_settings.arrow.case_insensitive_column_matching,
-        shared_requested_header_types, requested_field_target_types);
-}
 
 void ArrowIPCBlockInputFormat::prepareReader()
 {
@@ -768,8 +164,6 @@ void ArrowIPCBlockInputFormat::prepareReader()
         requested_top_level_fields.insert(normalize(header_column.name));
         requested_top_level_fields.insert(normalize(Nested::extractTableName(header_column.name)));
     }
-    /// Each requested column's target type by (normalized) name, for the decoder.
-    ArrowIPC::collectRequestedTypes(getPort().getHeader(), case_insensitive, requested_field_target_types, shared_requested_header_types);
 
     if (stream)
         prepareStreamReader();
@@ -793,6 +187,7 @@ void ArrowIPCBlockInputFormat::prepareReader()
     /// Repeated column names were made unique by `parseSchema`.
     collectDictionaryFields(arrow_schema->fields);
     decoder = std::make_unique<ArrowIPC::RecordBatchDecoder>(*arrow_schema, format_settings, dictionaries);
+    requested_field_target_types = decoder->bindRequestedTypes(getPort().getHeader());
 
     /// Collect the dictionaries the requested columns reference and the field positions each one's values
     /// are decoded for; the stream reader skips the DictionaryBatch bodies of dictionaries used only by
@@ -816,7 +211,6 @@ void ArrowIPCBlockInputFormat::prepareStreamReader()
         throw Exception(ErrorCodes::INCORRECT_DATA, "The first Arrow IPC message must be the schema");
 
     arrow_schema = ArrowIPC::parseSchema(*msg.header->header_as_Schema(), msg.header->version());
-    resolveSharedRequestedTypes();
     /// The schema message has no body, but be defensive in case a producer emits a (zero-length) one.
     message_reader->skipBody(msg.body_length);
 }
@@ -831,7 +225,7 @@ void ArrowIPCBlockInputFormat::prepareFileReader()
     chassert(in); /// the input buffer is set in the constructor and is never null
     size_t file_size = 0;
     /// Use random access only when the input is genuinely seekable, its size is known, and
-    /// `input_format_allow_seeks` is not disabled — mirroring `asArrowFile` in the library reader.
+    /// `input_format_allow_seeks` is not disabled.
     seekable = format_settings.seekable_read ? dynamic_cast<SeekableReadBuffer *>(in) : nullptr;
     std::optional<size_t> known_size;
     if (seekable)
@@ -856,8 +250,7 @@ void ArrowIPCBlockInputFormat::prepareFileReader()
         copyData(*in, *data, is_stopped);
         data->finalize();
         /// `copyData` returns early when the read was cancelled, leaving `data` partial. Do not parse
-        /// that truncated buffer as an Arrow file — bail out and let `prepareReader`/`read` finish cleanly
-        /// (matching the library path, which returned without parsing after a cancelled `asArrowFile`).
+        /// that truncated buffer as an Arrow file — bail out and let `prepareReader`/`read` finish cleanly.
         if (is_stopped)
             return;
         file_size = data->count();
@@ -869,8 +262,6 @@ void ArrowIPCBlockInputFormat::prepareFileReader()
 
     ArrowIPC::ArrowFileFooter footer = ArrowIPC::readArrowFileFooter(*seekable, file_size);
     arrow_schema = std::move(footer.schema);
-    /// Before the dictionaries are decoded below with the requested types.
-    resolveSharedRequestedTypes();
     for (const auto & block : footer.record_batch_blocks)
         record_batch_blocks.push_back({block.offset, block.metadata_length, block.body_length});
 
@@ -886,6 +277,7 @@ void ArrowIPCBlockInputFormat::prepareFileReader()
         /// Subset reads: only the dictionaries the requested columns reference are decoded; the bodies of
         /// dictionaries used solely by unrequested top-level fields are skipped (see the loop below).
         auto temp_decoder = std::make_unique<ArrowIPC::RecordBatchDecoder>(*arrow_schema, format_settings, dictionaries);
+        requested_field_target_types = temp_decoder->bindRequestedTypes(getPort().getHeader());
         dictionary_uses = temp_decoder->collectDictionaryUses(&requested_top_level_fields, &requested_field_target_types);
         UnorderedSetWithMemoryTracking<Int64> base_dictionary_ids;
         for (const auto & block : footer.dictionary_blocks)
@@ -1158,7 +550,7 @@ const ArrowIPC::ArrowField * childField(const ArrowIPC::ArrowField * field, size
 /// Tuple and Map so nested shapes convert too. Anything not recognised is returned unchanged for the
 /// subsequent `castColumn`. Returns the (possibly rewritten) column and its new type.
 /// The walk follows the decoded (source) shape and resolves each level's requested type with the same
-/// hint helpers the decoder's recursion uses (`arrayElementHint`, `tupleElementHint`, `mapEntriesHint`,
+/// hint helpers the decoder's recursion uses (`arrayElementHint`, `tupleElementHints`, `mapEntriesHint`,
 /// `stripHint`): the decoder converts binary leaves under those rules — by tuple element name, through
 /// `Nullable`/`LowCardinality` wrappers — so this rewrite must resolve targets identically, or a
 /// converted leaf (physically typed, still declared by its Arrow type) would reach `castColumn`
@@ -1229,15 +621,15 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         Columns new_cols(from_elems.size());
         DataTypes new_types(from_elems.size());
         bool changed = false;
+        const DataTypes elem_targets
+            = ArrowIPC::tupleElementHints(to_type, from_names, /*by_position=*/!from_tup->hasExplicitNames(), case_insensitive);
         for (size_t i = 0; i < from_elems.size(); ++i)
         {
             /// Resolve the element's target exactly as the decoder did when it decoded this element: by
             /// name for a named target Tuple (so reordered or subset targets pair correctly), by position
             /// for an unnamed one, and also by position for a struct with empty or repeated field names,
             /// which is decoded as an unnamed Tuple. An element the request does not mention stays as decoded.
-            const DataTypePtr elem_target = from_tup->hasExplicitNames()
-                ? ArrowIPC::tupleElementHint(to_type, from_names[i], i, case_insensitive)
-                : ArrowIPC::tupleElementHintByPosition(to_type, i);
+            const DataTypePtr & elem_target = elem_targets[i];
             if (elem_target)
             {
                 auto [c, t] = reinterpretRawBytes(
@@ -1472,7 +864,7 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
     return {std::move(new_column), std::move(new_variant_type)};
 }
 
-/// The type requested for the dotted normalized name of a subcolumn, if it is requested (null otherwise).
+/// The type requested for the dotted path of a subcolumn, if it is requested (null otherwise).
 using FindRequestedType = std::function<DataTypePtr(const String &)>;
 
 /// `type` without its `levels` outer `Array` layers (see `ArrowIPC::arrayElementHint`), or null.
@@ -1483,13 +875,11 @@ DataTypePtr peelArrays(DataTypePtr type, size_t levels)
     return type;
 }
 
-/// The dotted name of the subcolumn `name` of the column at the dotted `path`, normalized as the requested names are.
-String childRequestPath(const String & path, std::string_view name, bool case_insensitive)
+/// The dotted path of the subcolumn `name` of the column at the dotted `path`, as the requested types are keyed
+/// (see `RecordBatchDecoder::bindRequestedTypes`): the elements of a decoded `Tuple` are named as the fields of the struct.
+String childRequestPath(const String & path, std::string_view name)
 {
-    String child = path + "." + String(name);
-    if (case_insensitive)
-        boost::to_lower(child);
-    return child;
+    return path + "." + String(name);
 }
 
 /// The type requested for the decoded column of type `type` at the dotted `path` (below `array_depth` arrays)
@@ -1515,7 +905,7 @@ DataTypePtr requestedTypeOrSubcolumns(
         for (size_t i = 0; i < elements.size(); ++i)
         {
             if (DataTypePtr element = requestedTypeOrSubcolumns(
-                    elements[i], childRequestPath(path, tuple->getNameByPosition(i + 1), case_insensitive), array_depth,
+                    elements[i], childRequestPath(path, tuple->getNameByPosition(i + 1)), array_depth,
                     find_requested, case_insensitive))
             {
                 elements[i] = std::move(element);
@@ -1531,9 +921,9 @@ DataTypePtr requestedTypeOrSubcolumns(
     if (const auto * map = typeid_cast<const DataTypeMap *>(stripped.get()))
     {
         DataTypePtr key = requestedTypeOrSubcolumns(
-            map->getKeyType(), childRequestPath(path, "keys", case_insensitive), array_depth + 1, find_requested, case_insensitive);
+            map->getKeyType(), childRequestPath(path, "keys"), array_depth + 1, find_requested, case_insensitive);
         DataTypePtr value = requestedTypeOrSubcolumns(
-            map->getValueType(), childRequestPath(path, "values", case_insensitive), array_depth + 1, find_requested, case_insensitive);
+            map->getValueType(), childRequestPath(path, "values"), array_depth + 1, find_requested, case_insensitive);
         if (!key && !value)
             return nullptr;
         return std::make_shared<DataTypeMap>(key ? key : map->getKeyType(), value ? value : map->getValueType());
@@ -1695,6 +1085,211 @@ std::pair<ColumnPtr, DataTypePtr> restoreOwnNulls(
     return {column, type};
 }
 
+/// The union of two null maps of the same size.
+ColumnPtr unionNullMapColumns(const IColumn & a, const IColumn & b)
+{
+    const auto & a_data = assert_cast<const ColumnUInt8 &>(a).getData();
+    const auto & b_data = assert_cast<const ColumnUInt8 &>(b).getData();
+    auto result = ColumnUInt8::create(a_data.size());
+    auto & data = result->getData();
+    for (size_t i = 0; i < data.size(); ++i)
+        data[i] = a_data[i] | b_data[i];
+    return result;
+}
+
+/// `column` of type `type`, decoded at `position` of a top-level field, where the null map of each struct at the
+/// positions in `visibility_only` (see `dropVisibilityOnlyNulls`) is moved from the struct to the leaves below it
+/// that are in the same rows: the struct is not `Nullable` anymore, and each such leaf is, with the rows the
+/// struct hides (`hidden`, null when there are none) among its nulls. A `LowCardinality` leaf becomes a full
+/// column for that. The leaves below an array or a map are in other rows and are left as they are.
+/// So the column tells the hidden rows to the conversion of a subcolumn taken from it, and has the same
+/// structure as the column without these null maps, which is what the name of a subcolumn is resolved against:
+/// a `Nullable` struct has a `null` subcolumn, which would be taken instead of a field of the struct named so.
+std::pair<ColumnPtr, DataTypePtr> pushDownVisibilityOnlyNulls(
+    const ColumnPtr & column, const DataTypePtr & type, const String & position,
+    const UnorderedSetWithMemoryTracking<String> & visibility_only, const ColumnPtr & hidden)
+{
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
+    {
+        const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
+        if (!nullable)
+            return {column, type};
+        const DataTypePtr & nested_type = nullable_type->getNestedType();
+        if (isTuple(nested_type) && visibility_only.contains(position))
+            return pushDownVisibilityOnlyNulls(
+                nullable->getNestedColumnPtr(), nested_type, position, visibility_only,
+                hidden ? unionNullMapColumns(*hidden, nullable->getNullMapColumn()) : nullable->getNullMapColumnPtr());
+        auto [nested, new_nested_type] = pushDownVisibilityOnlyNulls(
+            nullable->getNestedColumnPtr(), nested_type, position, visibility_only, hidden);
+        if (nested.get() == nullable->getNestedColumnPtr().get())
+            return {column, type};
+        /// A leaf that got the hidden rows keeps its own nulls as well.
+        if (const auto * nested_nullable = typeid_cast<const ColumnNullable *>(nested.get()))
+            return {ColumnNullable::create(
+                        nested_nullable->getNestedColumnPtr(),
+                        unionNullMapColumns(nested_nullable->getNullMapColumn(), nullable->getNullMapColumn())),
+                    new_nested_type};
+        return {ColumnNullable::create(nested, nullable->getNullMapColumnPtr()), std::make_shared<DataTypeNullable>(new_nested_type)};
+    }
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+    {
+        const auto * array = typeid_cast<const ColumnArray *>(column.get());
+        if (!array)
+            return {column, type};
+        auto [data, data_type] = pushDownVisibilityOnlyNulls(
+            array->getDataPtr(), array_type->getNestedType(), position, visibility_only, /*hidden=*/nullptr);
+        if (data.get() == array->getDataPtr().get())
+            return {column, type};
+        return {ColumnArray::create(data, array->getOffsetsPtr()), std::make_shared<DataTypeArray>(data_type)};
+    }
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        const auto * tuple = typeid_cast<const ColumnTuple *>(column.get());
+        if (!tuple || tuple->tupleSize() != tuple_type->getElements().size())
+            return {column, type};
+        Columns columns(tuple->tupleSize());
+        DataTypes types(tuple->tupleSize());
+        bool changed = false;
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            std::tie(columns[i], types[i]) = pushDownVisibilityOnlyNulls(
+                tuple->getColumnPtr(i), tuple_type->getElement(i), fmt::format("{}/{}", position, i), visibility_only, hidden);
+            changed |= columns[i].get() != tuple->getColumnPtr(i).get();
+        }
+        if (!changed)
+            return {column, type};
+        return {ColumnTuple::create(columns),
+                tuple_type->hasExplicitNames() ? std::make_shared<DataTypeTuple>(types, tuple_type->getElementNames())
+                                               : std::make_shared<DataTypeTuple>(types)};
+    }
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
+    {
+        const auto * map = typeid_cast<const ColumnMap *>(column.get());
+        if (!map)
+            return {column, type};
+        const auto & entries = map->getNestedData();
+        auto [keys, keys_type] = pushDownVisibilityOnlyNulls(
+            entries.getColumnPtr(0), map_type->getKeyType(), position + "/0", visibility_only, /*hidden=*/nullptr);
+        auto [values, values_type] = pushDownVisibilityOnlyNulls(
+            entries.getColumnPtr(1), map_type->getValueType(), position + "/1", visibility_only, /*hidden=*/nullptr);
+        if (keys.get() == entries.getColumnPtr(0).get() && values.get() == entries.getColumnPtr(1).get())
+            return {column, type};
+        return {ColumnMap::create(ColumnArray::create(ColumnTuple::create(Columns{keys, values}), map->getNestedColumn().getOffsetsPtr())),
+                std::make_shared<DataTypeMap>(keys_type, values_type)};
+    }
+
+    if (!hidden)
+        return {column, type};
+    ColumnPtr leaf = column;
+    DataTypePtr leaf_type = type;
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+    {
+        leaf = column->convertToFullColumnIfLowCardinality();
+        leaf_type = low_cardinality_type->getDictionaryType();
+    }
+    if (const auto * leaf_nullable = typeid_cast<const ColumnNullable *>(leaf.get()))
+        return {ColumnNullable::create(leaf_nullable->getNestedColumnPtr(), unionNullMapColumns(leaf_nullable->getNullMapColumn(), *hidden)),
+                leaf_type};
+    if (!leaf->canBeInsideNullable())
+        return {column, type};
+    return {ColumnNullable::create(leaf, hidden), std::make_shared<DataTypeNullable>(leaf_type)};
+}
+
+/// `type` without `Nullable` and `LowCardinality` at every level: what `pushDownVisibilityOnlyNulls` can change.
+DataTypePtr typeWithoutNullability(const DataTypePtr & type)
+{
+    const DataTypePtr stripped = removeNullable(recursiveRemoveLowCardinality(type));
+    if (const auto * array = typeid_cast<const DataTypeArray *>(stripped.get()))
+        return std::make_shared<DataTypeArray>(typeWithoutNullability(array->getNestedType()));
+    if (const auto * map = typeid_cast<const DataTypeMap *>(stripped.get()))
+        return std::make_shared<DataTypeMap>(typeWithoutNullability(map->getKeyType()), typeWithoutNullability(map->getValueType()));
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(stripped.get()))
+    {
+        DataTypes elements = tuple->getElements();
+        for (auto & element : elements)
+            element = typeWithoutNullability(element);
+        if (tuple->hasExplicitNames())
+            return std::make_shared<DataTypeTuple>(std::move(elements), tuple->getElementNames());
+        return std::make_shared<DataTypeTuple>(std::move(elements));
+    }
+    return stripped;
+}
+
+/// `column` of type `type` without the null map of each struct that is requested as a type other than a `Tuple`
+/// and not `Nullable` (`to_type`, null where nothing is requested). Such a struct is decoded as `Nullable` only
+/// because another requested column, taken from the same decoded field, asks for its null map
+/// (`T Tuple(s IPv6)` next to `t String`). Without nullable tuples the struct alone is decoded without the null
+/// map, and its null rows read as the values the decoder has materialized for them: these values are kept, where
+/// the cast to the requested type would replace a null row with the default of that type.
+std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
+    const ColumnPtr & column, const DataTypePtr & type, const DataTypePtr & to_type, bool case_insensitive)
+{
+    if (!to_type)
+        return {column, type};
+    const DataTypePtr to_stripped = ArrowIPC::stripHint(to_type);
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
+    {
+        const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
+        if (!nullable)
+            return {column, type};
+        const DataTypePtr & nested_type = nullable_type->getNestedType();
+        if (isTuple(nested_type) && !isTuple(to_stripped) && !to_type->isNullable() && !to_type->isLowCardinalityNullable())
+            return {nullable->getNestedColumnPtr(), nested_type};
+        auto [nested, new_nested_type] = dropUnrequestedStructNulls(nullable->getNestedColumnPtr(), nested_type, to_stripped, case_insensitive);
+        if (nested.get() == nullable->getNestedColumnPtr().get())
+            return {column, type};
+        return {ColumnNullable::create(nested, nullable->getNullMapColumnPtr()), std::make_shared<DataTypeNullable>(new_nested_type)};
+    }
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+    {
+        const auto * array = typeid_cast<const ColumnArray *>(column.get());
+        if (!array)
+            return {column, type};
+        auto [data, data_type] = dropUnrequestedStructNulls(
+            array->getDataPtr(), array_type->getNestedType(), ArrowIPC::arrayElementHint(to_stripped), case_insensitive);
+        if (data.get() == array->getDataPtr().get())
+            return {column, type};
+        return {ColumnArray::create(data, array->getOffsetsPtr()), std::make_shared<DataTypeArray>(data_type)};
+    }
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        const auto * tuple = typeid_cast<const ColumnTuple *>(column.get());
+        if (!tuple || tuple->tupleSize() != tuple_type->getElements().size())
+            return {column, type};
+        const DataTypes element_targets = ArrowIPC::tupleElementHints(
+            to_stripped, tuple_type->getElementNames(), /*by_position=*/!tuple_type->hasExplicitNames(), case_insensitive);
+        Columns columns(tuple->tupleSize());
+        DataTypes types(tuple->tupleSize());
+        bool changed = false;
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            std::tie(columns[i], types[i]) = dropUnrequestedStructNulls(
+                tuple->getColumnPtr(i), tuple_type->getElement(i), element_targets[i], case_insensitive);
+            changed |= columns[i].get() != tuple->getColumnPtr(i).get();
+        }
+        if (!changed)
+            return {column, type};
+        return {ColumnTuple::create(columns),
+                tuple_type->hasExplicitNames() ? std::make_shared<DataTypeTuple>(types, tuple_type->getElementNames())
+                                               : std::make_shared<DataTypeTuple>(types)};
+    }
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
+    {
+        const auto * map = typeid_cast<const ColumnMap *>(column.get());
+        const auto * to_map = typeid_cast<const DataTypeMap *>(to_stripped.get());
+        if (!map || !to_map)
+            return {column, type};
+        const auto & entries = map->getNestedData();
+        auto [keys, keys_type] = dropUnrequestedStructNulls(entries.getColumnPtr(0), map_type->getKeyType(), to_map->getKeyType(), case_insensitive);
+        auto [values, values_type] = dropUnrequestedStructNulls(entries.getColumnPtr(1), map_type->getValueType(), to_map->getValueType(), case_insensitive);
+        if (keys.get() == entries.getColumnPtr(0).get() && values.get() == entries.getColumnPtr(1).get())
+            return {column, type};
+        return {ColumnMap::create(ColumnArray::create(ColumnTuple::create(Columns{keys, values}), map->getNestedColumn().getOffsetsPtr())),
+                std::make_shared<DataTypeMap>(keys_type, values_type)};
+    }
+    return {column, type};
+}
+
 /// Whether `subcolumn` names a subcolumn the type declares (an element of a tuple, `keys` of a map), which
 /// `IDataType::getSubcolumnInfo` prefers to any key lookup of a map along the name: a field `u.m.key_1` of a
 /// struct is taken instead of the key `1` of the map `m` of its field `u`. With case-insensitive matching a
@@ -1754,7 +1349,7 @@ DataTypePtr keyLookupSourceHint(
     const std::string_view rest = dot == std::string_view::npos ? std::string_view{} : subcolumn.substr(dot + 1);
     if (component.empty())
         return nullptr;
-    auto child_path = [&](std::string_view name) { return childRequestPath(path, name, case_insensitive); };
+    auto child_path = [&](std::string_view name) { return childRequestPath(path, name); };
 
     if (const auto * array = typeid_cast<const DataTypeArray *>(stripped.get()))
     {
@@ -1777,6 +1372,8 @@ DataTypePtr keyLookupSourceHint(
         /// that resolves the rest of the name, so the elements are tried from the last one, and the one that
         /// resolves it is the only one converted. The prefix is compared as it is spelled: a name that is not
         /// declared is not matched case-insensitively (see `NestedColumnExtractHelper::resolveSubcolumn`).
+        const DataTypes element_hints = ArrowIPC::tupleElementHints(
+            requested_stripped, tuple->getElementNames(), /*by_position=*/!tuple->hasExplicitNames(), case_insensitive);
         for (size_t position = tuple->getElements().size(); position > 0; --position)
         {
             const size_t i = position - 1;
@@ -1786,9 +1383,7 @@ DataTypePtr keyLookupSourceHint(
                 continue;
             const std::string_view element_subcolumn = subcolumn.substr(element_name.size() + 1);
             DataTypePtr element_hint = keyLookupSourceHint(
-                tuple->getElement(i), element_subcolumn, subcolumn_type,
-                tuple->hasExplicitNames() ? ArrowIPC::tupleElementHint(requested_stripped, element_name, i, case_insensitive)
-                                          : ArrowIPC::tupleElementHintByPosition(requested_stripped, i),
+                tuple->getElement(i), element_subcolumn, subcolumn_type, element_hints[i],
                 child_path(element_name), array_depth, find_requested, case_insensitive, format_settings);
             /// Whether the element resolves the rest of the name is decided with its type as converted by the
             /// hint, which is what the subcolumn is extracted from: a key lookup parses the key in the type of
@@ -1940,58 +1535,76 @@ Chunk ArrowIPC::buildChunk(
     const RequestedTypes & requested_field_target_types,
     const RecordBatchDecoder::VisibilityOnlyStructs & visibility_only_structs)
 {
-    /// Map decoded column name -> index (lower-cased when case-insensitive matching is on).
     const bool case_insensitive = format_settings.arrow.case_insensitive_column_matching;
     UnorderedMapWithMemoryTracking<String, size_t> name_to_index;
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<size_t>> lowercase_name_to_indices;
     name_to_index.reserve(decoded.size());
     for (size_t i = 0; i < decoded.size(); ++i)
     {
-        String key = decoded[i].name;
+        name_to_index.emplace(decoded[i].name, i);
         if (case_insensitive)
-            boost::to_lower(key);
-        /// With case-insensitive matching, names like `A` and `a` fold to the same key. Keep the last
-        /// occurrence (`insert_or_assign`, not `emplace`) so the native reader selects the same column the
-        /// Apache Arrow library path did for the same schema and setting.
-        name_to_index.insert_or_assign(std::move(key), i);
+            lowercase_name_to_indices[boost::to_lower_copy(decoded[i].name)].push_back(i);
     }
+    /// The decoded column spelled like `name`, else, with case-insensitive matching, the only one that differs from it only by case.
+    auto find_decoded = [&](const String & name) -> std::optional<size_t>
+    {
+        if (auto it = name_to_index.find(name); it != name_to_index.end())
+            return it->second;
+        if (!case_insensitive)
+            return {};
+        auto it = lowercase_name_to_indices.find(boost::to_lower_copy(name));
+        if (it == lowercase_name_to_indices.end())
+            return {};
+        if (it->second.size() > 1)
+            DataTypeTuple::throwAmbiguousCaseInsensitiveName(name, decoded[it->second[0]].name, decoded[it->second[1]].name);
+        return it->second.front();
+    };
 
-    /// Cache of `Nested`/struct table extractors keyed by the (possibly lower-cased) nested table name.
+    /// Cache of `Nested`/struct table extractors keyed by the decoded column of the nested table.
     /// The backing block must outlive the extractor (it holds a reference into it), so keep both.
-    UnorderedMapWithMemoryTracking<String, std::pair<std::shared_ptr<Block>, std::shared_ptr<NestedColumnExtractHelper>>> nested_extractors;
-    /// The same for the decoded columns without the null maps the decoder keeps only for the post-decode
-    /// conversion (see `dropVisibilityOnlyNulls`). No extractor for a column that has none of them.
-    UnorderedMapWithMemoryTracking<String, std::pair<std::shared_ptr<Block>, std::shared_ptr<NestedColumnExtractHelper>>> own_nulls_extractors;
+    using NestedExtractor = std::pair<std::shared_ptr<Block>, std::shared_ptr<NestedColumnExtractHelper>>;
+    UnorderedMapWithMemoryTracking<size_t, NestedExtractor> nested_extractors;
+    /// The same for a decoded column with structs whose null maps the decoder keeps only for the post-decode
+    /// conversion: the column without these null maps (see `dropVisibilityOnlyNulls`), which is what the requested
+    /// subcolumns are resolved against, and the column with these null maps moved to the leaves (see
+    /// `pushDownVisibilityOnlyNulls`), which tells the hidden rows to the conversion of a subcolumn.
+    /// No extractors for a column that has none of these null maps.
+    struct OwnNullsExtractors
+    {
+        NestedExtractor own_nulls;
+        NestedExtractor hidden_rows;
+    };
+    UnorderedMapWithMemoryTracking<size_t, OwnNullsExtractors> own_nulls_extractors;
+
+    const RequestedTypeCastSettings cast_settings{
+        .null_as_default = format_settings.null_as_default,
+        .case_insensitive = case_insensitive,
+        .null_tuple_as_default = !format_settings.schema_inference_allow_nullable_tuple_type,
+    };
 
     Columns columns;
     columns.reserve(header.columns());
     for (size_t i = 0; i < header.columns(); ++i)
     {
         const ColumnWithTypeAndName & header_column = header.getByPosition(i);
-        String search_name = header_column.name;
-        if (case_insensitive)
-            boost::to_lower(search_name);
 
         ColumnWithTypeAndName column;
         /// Set only for a column taken whole from the batch. A column extracted out of a flattened Nested
         /// table below is a piece of another field, so it has no field of its own to read metadata from.
         const ArrowIPC::ArrowField * src_field = nullptr;
-        auto it = name_to_index.find(search_name);
-        if (it == name_to_index.end())
+        const auto decoded_index = find_decoded(header_column.name);
+        if (!decoded_index)
         {
             bool read_from_nested = false;
 
             /// A subcolumn of a `Nested`/struct field: `table.a` is extracted from the Arrow field `table`.
             const String nested_table_name = Nested::extractTableName(header_column.name);
-            String search_nested = nested_table_name;
-            if (case_insensitive)
-                boost::to_lower(search_nested);
-
-            auto nested_it = name_to_index.find(search_nested);
+            const auto nested_index = find_decoded(nested_table_name);
             DataTypePtr key_lookup_hint;
-            if (nested_it != name_to_index.end() && header_column.name.size() > nested_table_name.size() + 1)
+            if (nested_index && header_column.name.size() > nested_table_name.size() + 1)
             {
-                /// The types requested for the column and its subcolumns (see `keyLookupSourceHint`). A name that
-                /// several header columns share (see `ArrowIPC::RequestedType::shared`) has several of them, and
+                /// The types requested for the column and its subcolumns (see `keyLookupSourceHint`). A field that
+                /// several header columns read (see `ArrowIPC::RequestedType::shared`) has several of them, and
                 /// `shared_choices` tells which one is taken: the lookup is resolved with each combination.
                 struct SharedChoice
                 {
@@ -2042,12 +1655,14 @@ Chunk ArrowIPC::buildChunk(
                     return false;
                 };
 
-                const auto & decoded_type = decoded[nested_it->second].type;
+                const auto & decoded_type = decoded[*nested_index].type;
+                /// The requested types are keyed by the paths of the fields (see `RecordBatchDecoder::bindRequestedTypes`).
+                const String & decoded_path = decoded[*nested_index].name;
                 const std::string_view subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
                 if (!isDeclaredSubcolumn(decoded_type, subcolumn, case_insensitive))
                 {
                     key_lookup_hint = keyLookupSourceHint(
-                        decoded_type, subcolumn, header_column.type, /*requested=*/nullptr, search_nested,
+                        decoded_type, subcolumn, header_column.type, /*requested=*/nullptr, decoded_path,
                         /*array_depth=*/0, find_requested, case_insensitive, format_settings);
 
                     /// The columns that share a name can request different representations of the keys of a map
@@ -2086,7 +1701,7 @@ Chunk ArrowIPC::buildChunk(
                         while (next_shared_choices())
                         {
                             DataTypePtr hint = keyLookupSourceHint(
-                                decoded_type, subcolumn, header_column.type, /*requested=*/nullptr, search_nested,
+                                decoded_type, subcolumn, header_column.type, /*requested=*/nullptr, decoded_path,
                                 /*array_depth=*/0, find_requested, case_insensitive, format_settings);
                             Candidate candidate = candidate_of(hint);
                             if (preferred(candidate, best))
@@ -2102,7 +1717,7 @@ Chunk ArrowIPC::buildChunk(
             {
                 /// Convert the map values for this column before the key lookup (see `keyLookupSourceHint`).
                 /// The conversion is specific to this column, so the extractor is not cached.
-                const auto & source = decoded[nested_it->second];
+                const auto & source = decoded[*nested_index];
                 ColumnWithTypeAndName source_column(source.column, source.type, nested_table_name);
                 reinterpretRawByteColumnsImpl(source_column, key_lookup_hint, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
                 /// The values are converted, so the null maps kept only for that are not needed anymore.
@@ -2119,79 +1734,99 @@ Chunk ArrowIPC::buildChunk(
                     read_from_nested = true;
                 }
             }
-            else if (nested_it != name_to_index.end())
+            else if (nested_index)
             {
-                auto extractor_it = nested_extractors.find(search_nested);
-                if (extractor_it == nested_extractors.end())
-                {
-                    auto & src = decoded[nested_it->second];
-                    ColumnWithTypeAndName nested_column(src.column, src.type, nested_table_name);
-
-                    auto block = std::make_shared<Block>(Block({std::move(nested_column)}));
-                    auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
-                    extractor_it = nested_extractors.emplace(search_nested, std::make_pair(block, helper)).first;
-                }
-                /// The requested spelling, not the lower-cased one: the helper matches names
-                /// case-insensitively itself, and an exact element name outranks a folded match.
-                if (auto nested_column = extractor_it->second.second->extractColumn(header_column.name))
-                {
-                    column = *nested_column;
-                    if (case_insensitive)
-                        column.name = header_column.name;
-                    read_from_nested = true;
-                }
+                const auto & src = decoded[*nested_index];
 
                 /// A struct can keep its null map only for the conversion below, which must skip the rows it
                 /// hides (see `RecordBatchDecoder::collectVisibilityOnlyStructs`). No requested column asks for
-                /// these nulls, so they must not reach the subcolumn: it is converted with them, and then gets
-                /// the nulls it has in the decoded column without these null maps.
-                const auto visibility_only_it = visibility_only_structs.find(decoded[nested_it->second].field);
-                if (read_from_nested && visibility_only_it != visibility_only_structs.end())
+                /// these nulls, so they must not change what a subcolumn is: its name is resolved against the
+                /// decoded column without these null maps (a `Nullable` struct has a `null` subcolumn, which would
+                /// be taken instead of a field of the struct named so, and would exist for a struct that has no
+                /// such field), and it has the nulls it has there. Its values are converted in the column that
+                /// tells the hidden rows, which has the same subcolumns.
+                bool resolved_without_visibility_only_nulls = false;
+                if (const auto visibility_only_it = visibility_only_structs.find(src.field); visibility_only_it != visibility_only_structs.end())
                 {
-                    auto own_nulls_it = own_nulls_extractors.find(search_nested);
-                    if (own_nulls_it == own_nulls_extractors.end())
+                    auto extractors_it = own_nulls_extractors.find(*nested_index);
+                    if (extractors_it == own_nulls_extractors.end())
                     {
-                        const auto & src = decoded[nested_it->second];
+                        OwnNullsExtractors extractors;
                         auto [own_column, own_type] = dropVisibilityOnlyNulls(
                             src.column, src.type, /*position=*/{}, visibility_only_it->second);
-                        std::shared_ptr<Block> block;
-                        std::shared_ptr<NestedColumnExtractHelper> helper;
                         if (own_column.get() != src.column.get())
                         {
-                            block = std::make_shared<Block>(Block({ColumnWithTypeAndName(own_column, own_type, nested_table_name)}));
-                            helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
+                            auto [hidden_column, hidden_type] = pushDownVisibilityOnlyNulls(
+                                src.column, src.type, /*position=*/{}, visibility_only_it->second, /*hidden=*/nullptr);
+                            auto make_extractor = [&](const ColumnPtr & source_column, const DataTypePtr & source_type)
+                            {
+                                auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(source_column, source_type, nested_table_name)}));
+                                auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
+                                return NestedExtractor{std::move(block), std::move(helper)};
+                            };
+                            extractors.own_nulls = make_extractor(own_column, own_type);
+                            extractors.hidden_rows = make_extractor(hidden_column, hidden_type);
                         }
-                        own_nulls_it = own_nulls_extractors.emplace(search_nested, std::make_pair(block, helper)).first;
+                        extractors_it = own_nulls_extractors.emplace(*nested_index, std::move(extractors)).first;
                     }
-                    if (const auto & helper = own_nulls_it->second.second)
+                    if (const auto & own_nulls_helper = extractors_it->second.own_nulls.second)
                     {
-                        if (auto own = helper->extractColumn(header_column.name))
+                        resolved_without_visibility_only_nulls = true;
+                        if (auto own = own_nulls_helper->extractColumn(header_column.name))
                         {
-                            reinterpretRawByteColumnsImpl(column, header_column.type, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
-                            std::tie(column.column, column.type) = restoreOwnNulls(column.column, column.type, own->column, own->type);
+                            column = *own;
+                            read_from_nested = true;
+                            if (auto with_hidden_rows = extractors_it->second.hidden_rows.second->extractColumn(header_column.name))
+                            {
+                                /// The two columns differ only by the nulls of the leaves, so the name resolves to
+                                /// the same subcolumn in both, unless a field is named as a subcolumn of another one
+                                /// that only one of the columns has (a field `s.null` next to a field `s`).
+                                if (!typeWithoutNullability(with_hidden_rows->type)->equals(*typeWithoutNullability(own->type)))
+                                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                        "The requested column {} is ambiguous: it names both a field of the type {} and a subcolumn of the type {}",
+                                        backQuote(header_column.name), own->type->getName(), with_hidden_rows->type->getName());
+                                reinterpretRawByteColumnsImpl(*with_hidden_rows, header_column.type, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
+                                std::tie(column.column, column.type) = restoreOwnNulls(
+                                    with_hidden_rows->column, with_hidden_rows->type, own->column, own->type);
+                            }
+                            if (case_insensitive)
+                                column.name = header_column.name;
                         }
+                    }
+                }
+
+                if (!resolved_without_visibility_only_nulls)
+                {
+                    auto extractor_it = nested_extractors.find(*nested_index);
+                    if (extractor_it == nested_extractors.end())
+                    {
+                        ColumnWithTypeAndName nested_column(src.column, src.type, nested_table_name);
+
+                        auto block = std::make_shared<Block>(Block({std::move(nested_column)}));
+                        auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
+                        extractor_it = nested_extractors.emplace(*nested_index, std::make_pair(block, helper)).first;
+                    }
+                    /// The requested spelling, not the lower-cased one: the helper matches names
+                    /// case-insensitively itself, and an exact element name outranks a folded match.
+                    if (auto nested_column = extractor_it->second.second->extractColumn(header_column.name))
+                    {
+                        column = *nested_column;
+                        if (case_insensitive)
+                            column.name = header_column.name;
+                        read_from_nested = true;
                     }
                 }
             }
 
             if (!read_from_nested)
             {
-                if (!allow_missing_columns)
-                    throw Exception(
-                        ErrorCodes::THERE_IS_NO_COLUMN,
-                        "Column '{}' is not present in the Arrow IPC data", header_column.name);
-
-                auto missing = header_column.type->createColumn();
-                missing->insertManyDefaults(num_rows);
-                if (block_missing_values_ptr)
-                    block_missing_values_ptr->setBits(i, num_rows);
-                columns.push_back(std::move(missing));
+                columns.push_back(createMissingColumn(header_column, num_rows, allow_missing_columns, i, block_missing_values_ptr));
                 continue;
             }
         }
         else
         {
-            auto & src = decoded[it->second];
+            auto & src = decoded[*decoded_index];
             column = ColumnWithTypeAndName(src.column, src.type, src.name);
             src_field = src.field;
         }
@@ -2208,21 +1843,7 @@ Chunk ArrowIPC::buildChunk(
         {
             const DataTypePtr geo_type = getGeoDataType(geo_it->second.type);
             reinterpretRawByteColumnsImpl(column, geo_type, src_field, format_settings, /*repair_variants=*/true);
-            try
-            {
-                column = prepareArrowColumnForCast(column, geo_type, format_settings, i, block_missing_values_ptr);
-                if (format_settings.null_as_default)
-                    insertNullAsDefaultIfNeeded(column, {geo_type->createColumn(), geo_type, header_column.name}, i, block_missing_values_ptr);
-                column.column = castColumn(column, geo_type);
-                column.type = geo_type;
-            }
-            catch (Exception & e)
-            {
-                e.addMessage(fmt::format(
-                    "while converting GeoParquet column {} from type {} to type {}",
-                    backQuote(header_column.name), column.type->getName(), geo_type->getName()));
-                throw;
-            }
+            castColumnToRequestedType(column, geo_type, cast_settings, i, block_missing_values_ptr);
         }
         else if (geo_it != geo_columns.end())
         {
@@ -2251,25 +1872,11 @@ Chunk ArrowIPC::buildChunk(
                     column.column, column.type, /*position=*/{}, visibility_only_it->second);
         }
 
-        /// Match differently-cased struct field names against the requested type when case-insensitive
-        /// column matching is enabled, so the named-tuple CAST below does not turn them into defaults.
-        if (case_insensitive)
-            column.type = alignStructFieldNamesCaseInsensitive(column.type, header_column.type);
+        /// The same for the null maps another requested column asks for (`T Tuple(s IPv6)` next to `t String`).
+        if (!format_settings.schema_inference_allow_nullable_tuple_type)
+            std::tie(column.column, column.type) = dropUnrequestedStructNulls(column.column, column.type, header_column.type, case_insensitive);
 
-        try
-        {
-            column = prepareArrowColumnForCast(column, header_column.type, format_settings, i, block_missing_values_ptr);
-            if (format_settings.null_as_default)
-                insertNullAsDefaultIfNeeded(column, header_column, i, block_missing_values_ptr);
-            column.column = castColumn(column, header_column.type);
-        }
-        catch (Exception & e)
-        {
-            e.addMessage(fmt::format(
-                "while converting column {} from type {} to type {}",
-                backQuote(header_column.name), column.type->getName(), header_column.type->getName()));
-            throw;
-        }
+        castColumnToRequestedType(column, header_column.type, cast_settings, i, block_missing_values_ptr);
         columns.push_back(std::move(column.column));
     }
 

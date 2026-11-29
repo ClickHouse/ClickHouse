@@ -29,6 +29,8 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/NestedUtils.h>
+#include <Core/Block.h>
 #include <Interpreters/castColumn.h>
 #include <Common/assert_cast.h>
 #include <Common/FloatUtils.h>
@@ -38,6 +40,7 @@
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -200,26 +203,24 @@ DataTypePtr arrayElementHint(const DataTypePtr & hint)
     return nullptr;
 }
 
-DataTypePtr tupleElementHint(const DataTypePtr & hint, const String & child_name, size_t pos, bool case_insensitive)
+DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_names, bool by_position, bool case_insensitive)
 {
+    DataTypes hints(field_names.size());
     const auto * tuple = typeid_cast<const DataTypeTuple *>(stripHint(hint).get());
     if (!tuple)
-        return nullptr;
-    if (tuple->hasExplicitNames())
+        return hints;
+    const auto & elements = tuple->getElements();
+    if (by_position || !tuple->hasExplicitNames())
     {
-        if (const auto position = tuple->tryGetPositionByName(child_name, case_insensitive))
-            return tuple->getElements()[*position];
-        return nullptr;
+        for (size_t i = 0; i < hints.size() && i < elements.size(); ++i)
+            hints[i] = elements[i];
+        return hints;
     }
-    return tupleElementHintByPosition(hint, pos);
-}
-
-DataTypePtr tupleElementHintByPosition(const DataTypePtr & hint, size_t pos)
-{
-    const auto * tuple = typeid_cast<const DataTypeTuple *>(stripHint(hint).get());
-    if (tuple && pos < tuple->getElements().size())
-        return tuple->getElements()[pos];
-    return nullptr;
+    const auto fields = DataTypeTuple::matchElementsByName(field_names, tuple->getElementNames(), case_insensitive);
+    for (size_t i = 0; i < fields.size(); ++i)
+        if (fields[i])
+            hints[*fields[i]] = elements[i];
+    return hints;
 }
 
 DataTypePtr mapEntriesHint(const DataTypePtr & hint)
@@ -396,6 +397,179 @@ bool isSharedWithRawByteRequest(const String & path, const RequestedTypes * type
                 return true;
     }
     return false;
+}
+
+/// How much decoding a field depends on a requested type, to choose the type kept for a field that
+/// several header columns with different types read (see `RequestedType::shared`), where
+/// `mergeDecodingRequirements` cannot merge the types. A `Tuple` keeps the null map of a struct and the hints
+/// of its fields, another composite the hints of its elements, a date or time type and a number decide how a
+/// `date32` is read, and `Nullable` keeps the null map of a struct. The remaining types (`String`, `IPv6`) only
+/// ask for raw-byte conversions, which are deferred for a shared field anyway.
+int decodingRequirementRank(const DataTypePtr & type)
+{
+    const DataTypePtr stripped = stripHint(type);
+    int rank = 0;
+    if (isTuple(stripped))
+        rank = 4;
+    else if (isArray(stripped) || isMap(stripped))
+        rank = 3;
+    else if (isDateOrDate32(stripped) || isDateTimeOrDateTime64(stripped))
+        rank = 2;
+    else if (isNumber(stripped) || isDecimal(stripped))
+        rank = 1;
+    return rank * 2 + (type->isNullable() || type->isLowCardinalityNullable() ? 1 : 0);
+}
+
+/// The type kept for a field requested with the types `kept` and `other` (see `RecordBatchDecoder::bindRequestedTypes`). The
+/// requirements of both are retained recursively: the elements of two named tuples are merged by name (the
+/// elements only one of them has are kept as well), those of two unnamed tuples of the same size by position,
+/// and the elements of two arrays and the keys and values of two maps likewise. So `Tuple(d String)` and
+/// `Tuple(d Int32)` keep `Tuple(d Int32)`, which reads a `date32` as the day number. Elsewhere, the type that
+/// decoding depends on more is kept (see `decodingRequirementRank`).
+DataTypePtr mergeDecodingRequirements(const DataTypePtr & kept, const DataTypePtr & other, bool case_insensitive)
+{
+    if (kept->equals(*other))
+        return kept;
+
+    const DataTypePtr kept_stripped = stripHint(kept);
+    const DataTypePtr other_stripped = stripHint(other);
+    DataTypePtr merged;
+    if (const auto * kept_array = typeid_cast<const DataTypeArray *>(kept_stripped.get()))
+    {
+        if (const auto * other_array = typeid_cast<const DataTypeArray *>(other_stripped.get()))
+            merged = std::make_shared<DataTypeArray>(
+                mergeDecodingRequirements(kept_array->getNestedType(), other_array->getNestedType(), case_insensitive));
+    }
+    else if (const auto * kept_map = typeid_cast<const DataTypeMap *>(kept_stripped.get()))
+    {
+        if (const auto * other_map = typeid_cast<const DataTypeMap *>(other_stripped.get()))
+            merged = std::make_shared<DataTypeMap>(
+                mergeDecodingRequirements(kept_map->getKeyType(), other_map->getKeyType(), case_insensitive),
+                mergeDecodingRequirements(kept_map->getValueType(), other_map->getValueType(), case_insensitive));
+    }
+    else if (const auto * kept_tuple = typeid_cast<const DataTypeTuple *>(kept_stripped.get()))
+    {
+        const auto * other_tuple = typeid_cast<const DataTypeTuple *>(other_stripped.get());
+        if (other_tuple && kept_tuple->hasExplicitNames() && other_tuple->hasExplicitNames())
+        {
+            DataTypes elements = kept_tuple->getElements();
+            Strings names = kept_tuple->getElementNames();
+            for (size_t i = 0; i < other_tuple->getElements().size(); ++i)
+            {
+                const auto & other_element = other_tuple->getElement(i);
+                const auto & other_name = other_tuple->getElementNames()[i];
+                if (const auto position = kept_tuple->tryGetPositionByName(other_name, case_insensitive))
+                {
+                    elements[*position] = mergeDecodingRequirements(elements[*position], other_element, case_insensitive);
+                }
+                else
+                {
+                    elements.push_back(other_element);
+                    names.push_back(other_name);
+                }
+            }
+            merged = std::make_shared<DataTypeTuple>(std::move(elements), std::move(names));
+        }
+        else if (other_tuple && !kept_tuple->hasExplicitNames() && !other_tuple->hasExplicitNames()
+            && kept_tuple->getElements().size() == other_tuple->getElements().size())
+        {
+            DataTypes elements(kept_tuple->getElements().size());
+            for (size_t i = 0; i < elements.size(); ++i)
+                elements[i] = mergeDecodingRequirements(kept_tuple->getElement(i), other_tuple->getElement(i), case_insensitive);
+            merged = std::make_shared<DataTypeTuple>(std::move(elements));
+        }
+        /// A `Nullable` tuple keeps the null map of the struct.
+        if (merged && (kept->isNullable() || other->isNullable()))
+            merged = std::make_shared<DataTypeNullable>(merged);
+    }
+
+    if (merged)
+        return merged;
+    return decodingRequirementRank(other) > decodingRequirementRank(kept) ? other : kept;
+}
+
+/// `hint`, a requested type of `field`, with each unnamed `Tuple` of a struct with named fields given the names
+/// of the fields it is matched with by position, and each named `Tuple` of a struct with positional fields
+/// stripped of its names, recursively. The decoder matches the elements of a `Tuple` with the fields of a struct
+/// in the same way (see `RecordBatchDecoder::structFieldHint`), so `mergeDecodingRequirements` can then merge
+/// a named and an unnamed `Tuple` element by element.
+DataTypePtr nameTuplesAsDecoded(const DataTypePtr & hint, const ArrowField & field, bool case_insensitive)
+{
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(hint.get()))
+        return std::make_shared<DataTypeNullable>(nameTuplesAsDecoded(nullable->getNestedType(), field, case_insensitive));
+
+    const ArrowType & type = field.type;
+    switch (type.kind)
+    {
+        case TypeKind::List:
+        case TypeKind::LargeList:
+        case TypeKind::FixedSizeList:
+        case TypeKind::ListView:
+        case TypeKind::LargeListView:
+            if (const auto * array = typeid_cast<const DataTypeArray *>(hint.get()))
+                return std::make_shared<DataTypeArray>(nameTuplesAsDecoded(array->getNestedType(), type.children.at(0), case_insensitive));
+            return hint;
+        case TypeKind::Map:
+        {
+            const auto * map = typeid_cast<const DataTypeMap *>(hint.get());
+            const auto & entries = type.children.at(0).type.children;
+            if (!map || entries.size() != 2)
+                return hint;
+            return std::make_shared<DataTypeMap>(
+                nameTuplesAsDecoded(map->getKeyType(), entries[0], case_insensitive),
+                nameTuplesAsDecoded(map->getValueType(), entries[1], case_insensitive));
+        }
+        case TypeKind::RunEndEncoded:
+            return nameTuplesAsDecoded(hint, type.children.at(1), case_insensitive);
+        case TypeKind::Struct:
+        {
+            const auto * tuple = typeid_cast<const DataTypeTuple *>(hint.get());
+            if (!tuple)
+                return hint;
+            const auto & children = type.children;
+            if (type.positional_fields || type.map_entries)
+            {
+                DataTypes elements = tuple->getElements();
+                for (size_t i = 0; i < elements.size() && i < children.size(); ++i)
+                    elements[i] = nameTuplesAsDecoded(elements[i], children[i], case_insensitive);
+                return std::make_shared<DataTypeTuple>(std::move(elements));
+            }
+            if (tuple->hasExplicitNames())
+            {
+                DataTypes elements = tuple->getElements();
+                for (const auto & child : children)
+                    if (const auto position = tuple->tryGetPositionByName(child.name, case_insensitive))
+                        elements[*position] = nameTuplesAsDecoded(elements[*position], child, case_insensitive);
+                return std::make_shared<DataTypeTuple>(std::move(elements), tuple->getElementNames());
+            }
+            /// The elements past the fields of the struct are matched with none, and do not affect decoding.
+            const size_t size = std::min(tuple->getElements().size(), children.size());
+            if (size == 0)
+                return hint;
+            DataTypes elements;
+            Strings names;
+            for (size_t i = 0; i < size; ++i)
+            {
+                elements.push_back(nameTuplesAsDecoded(tuple->getElement(i), children[i], case_insensitive));
+                names.push_back(children[i].name);
+            }
+            return std::make_shared<DataTypeTuple>(std::move(elements), std::move(names));
+        }
+        default:
+            return hint;
+    }
+}
+
+/// The same for a requested type of a field `list_depth` lists below the top level, which has an `Array` per list
+/// (see `resolveHint`).
+DataTypePtr nameTuplesBelowListsAsDecoded(const DataTypePtr & type, const ArrowField & field, size_t list_depth, bool case_insensitive)
+{
+    if (list_depth == 0)
+        return nameTuplesAsDecoded(type, field, case_insensitive);
+    const auto * array = typeid_cast<const DataTypeArray *>(type.get());
+    if (!array)
+        return type;
+    return std::make_shared<DataTypeArray>(nameTuplesBelowListsAsDecoded(array->getNestedType(), field, list_depth - 1, case_insensitive));
 }
 
 String hintName(const DataTypePtr & hint)
@@ -1557,6 +1731,7 @@ ColumnPtr RecordBatchDecoder::decodeInner(
                 return ColumnTuple::create(rows); /// empty Tuple() has no element columns
             Columns elements;
             elements.reserve(type.children.size());
+            const DataTypes hints = structFieldHints(effective_hint, type);
             for (size_t i = 0; i < type.children.size(); ++i)
             {
                 const ArrowField & child = type.children[i];
@@ -1565,7 +1740,7 @@ ColumnPtr RecordBatchDecoder::decodeInner(
                 /// unchanged: the bytes of a child slot under a null struct row are undefined per the
                 /// Arrow spec even when the child's own validity marks the slot valid.
                 ColumnPtr element = decodeField(
-                    child, /*allow_low_cardinality=*/false, structFieldHint(effective_hint, type, i),
+                    child, /*allow_low_cardinality=*/false, hints[i],
                     structFieldPath(path, type, i), list_depth, invisible_rows);
                 elements.push_back(std::move(element));
             }
@@ -1900,12 +2075,13 @@ ColumnPtr RecordBatchDecoder::buildSizeDeterminedColumn(
     {
         Columns elements;
         elements.reserve(type.children.size());
+        const DataTypes hints = structFieldHints(effective_hint, type);
         for (size_t i = 0; i < type.children.size(); ++i)
         {
             const ArrowField & child = type.children[i];
             expectNextNodeLength(declared_rows, fmt::format("struct field '{}'", child.name));
             elements.push_back(buildSizeDeterminedColumn(
-                child, rows, structFieldHint(effective_hint, type, i), structFieldPath(path, type, i), list_depth));
+                child, rows, hints[i], structFieldPath(path, type, i), list_depth));
         }
         inner = type.children.empty() ? ColumnTuple::create(rows) : ColumnTuple::create(elements);
     }
@@ -2653,22 +2829,19 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
 
     DecodedColumns result;
     result.reserve(schema.fields.size());
-    const auto shadowed = keep_top_level_fields ? shadowedTopLevelFields() : VectorWithMemoryTracking<char>(schema.fields.size(), 0);
-    for (size_t i = 0; i < schema.fields.size(); ++i)
+    for (const ArrowField & field : schema.fields)
     {
-        const ArrowField & field = schema.fields[i];
         expectNextNodeLength(static_cast<size_t>(batch.length()), fmt::format("column '{}'", field.name));
-        const String normalized_name = normalizedName(field.name);
-        if (shadowed[i] || (keep_top_level_fields && !keep_top_level_fields->contains(normalized_name)))
+        if (keep_top_level_fields && !keep_top_level_fields->contains(normalizedName(field.name)))
         {
             /// Skip unrequested values after validating the column's root row count.
             advanceField(field);
             continue;
         }
-        /// `normalized_name` seeds the requested-type lookup in `target_types`.
+        /// The field name seeds the requested-type lookup in `target_types`.
         /// Nested fields derive their hints through `decodeField` and `decodeInner`.
         result.push_back(
-            decodeBatchColumn(field, /*target_hint=*/nullptr, normalized_name, /*list_depth=*/0, /*read_undeclared_nulls=*/true));
+            decodeBatchColumn(field, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*read_undeclared_nulls=*/true));
     }
 
     finishBatch();
@@ -2676,13 +2849,8 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
 }
 
 RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeExternalBatch(
-    const ExternalBatch & batch, const RequestedTypes * target_types_, const VectorWithMemoryTracking<char> * skip_top_level_fields)
+    const ExternalBatch & batch, const RequestedTypes * target_types_)
 {
-    if (skip_top_level_fields && skip_top_level_fields->size() != schema.fields.size())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR, "The mask of the skipped fields has {} entries for {} fields",
-            skip_top_level_fields->size(), schema.fields.size());
-
     if (batch.length < 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow record batch has a negative length {}", batch.length);
 
@@ -2701,14 +2869,11 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeExternalBatch(
 
     DecodedColumns result;
     result.reserve(schema.fields.size());
-    for (size_t i = 0; i < schema.fields.size(); ++i)
+    for (const ArrowField & field : schema.fields)
     {
-        if (skip_top_level_fields && (*skip_top_level_fields)[i])
-            continue;
-        const ArrowField & field = schema.fields[i];
         expectNextNodeLength(static_cast<size_t>(batch.length), fmt::format("column '{}'", field.name));
         result.push_back(
-            decodeBatchColumn(field, /*target_hint=*/nullptr, normalizedName(field.name), /*list_depth=*/0, /*read_undeclared_nulls=*/true));
+            decodeBatchColumn(field, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*read_undeclared_nulls=*/true));
     }
 
     finishBatch();
@@ -2864,26 +3029,18 @@ String RecordBatchDecoder::normalizedName(const String & name) const
     return normalized;
 }
 
-VectorWithMemoryTracking<char> RecordBatchDecoder::shadowedTopLevelFields() const
-{
-    VectorWithMemoryTracking<char> shadowed(schema.fields.size(), 0);
-    UnorderedSetWithMemoryTracking<String> later_names;
-    for (size_t i = schema.fields.size(); i > 0; --i)
-        shadowed[i - 1] = !later_names.insert(normalizedName(schema.fields[i - 1].name)).second;
-    return shadowed;
-}
-
 String RecordBatchDecoder::childPath(const String & path, const String & child_name) const
 {
-    const String seg = normalizedName(child_name);
-    return path.empty() ? seg : path + "." + seg;
+    return path.empty() ? child_name : path + "." + child_name;
 }
 
-DataTypePtr RecordBatchDecoder::structFieldHint(const DataTypePtr & hint, const ArrowType & type, size_t i) const
+DataTypes RecordBatchDecoder::structFieldHints(const DataTypePtr & hint, const ArrowType & type) const
 {
-    if (type.positional_fields)
-        return tupleElementHintByPosition(hint, i);
-    return tupleElementHint(hint, type.children[i].name, i, settings.arrow.case_insensitive_column_matching);
+    Strings names;
+    names.reserve(type.children.size());
+    for (const ArrowField & child : type.children)
+        names.push_back(child.name);
+    return tupleElementHints(hint, names, type.positional_fields, settings.arrow.case_insensitive_column_matching);
 }
 
 String RecordBatchDecoder::structFieldPath(const String & path, const ArrowType & type, size_t i) const
@@ -3222,16 +3379,13 @@ UnorderedMapWithMemoryTracking<Int64, DictionaryUses> RecordBatchDecoder::collec
     const RequestedTypes * target_types_) const
 {
     UnorderedMapWithMemoryTracking<Int64, DictionaryUses> uses;
-    const auto shadowed = keep_top_level_fields ? shadowedTopLevelFields() : VectorWithMemoryTracking<char>(schema.fields.size(), 0);
-    for (size_t i = 0; i < schema.fields.size(); ++i)
+    for (const ArrowField & field : schema.fields)
     {
-        const ArrowField & field = schema.fields[i];
         /// The same kept-field test and starting position as `decodeBatch`.
-        const String normalized_name = normalizedName(field.name);
-        if (shadowed[i] || (keep_top_level_fields && !keep_top_level_fields->contains(normalized_name)))
+        if (keep_top_level_fields && !keep_top_level_fields->contains(normalizedName(field.name)))
             continue;
         collectDictionaryUses(
-            field, /*target_hint=*/nullptr, normalized_name, /*list_depth=*/0, /*below_union=*/false, target_types_, uses);
+            field, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*below_union=*/false, target_types_, uses);
     }
     return uses;
 }
@@ -3240,17 +3394,14 @@ RecordBatchDecoder::VisibilityOnlyStructs RecordBatchDecoder::collectVisibilityO
     const UnorderedSetWithMemoryTracking<String> * keep_top_level_fields, const RequestedTypes * target_types_) const
 {
     VisibilityOnlyStructs result;
-    const auto shadowed = keep_top_level_fields ? shadowedTopLevelFields() : VectorWithMemoryTracking<char>(schema.fields.size(), 0);
-    for (size_t i = 0; i < schema.fields.size(); ++i)
+    for (const ArrowField & field : schema.fields)
     {
-        const ArrowField & field = schema.fields[i];
         /// The same kept-field test and starting position as `decodeBatch`.
-        const String normalized_name = normalizedName(field.name);
-        if (shadowed[i] || (keep_top_level_fields && !keep_top_level_fields->contains(normalized_name)))
+        if (keep_top_level_fields && !keep_top_level_fields->contains(normalizedName(field.name)))
             continue;
         UnorderedSetWithMemoryTracking<String> positions;
         collectVisibilityOnlyStructs(
-            field, /*target_hint=*/nullptr, normalized_name, /*list_depth=*/0, target_types_, /*position=*/{}, positions);
+            field, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, target_types_, /*position=*/{}, positions);
         if (!positions.empty())
             result.emplace(&field, std::move(positions));
     }
@@ -3285,11 +3436,14 @@ void RecordBatchDecoder::collectVisibilityOnlyStructs(
                 type.children.at(0), mapEntriesHint(effective_hint), path, list_depth + 1, lookup_types, position, positions);
             break;
         case TypeKind::Struct:
+        {
+            const DataTypes hints = structFieldHints(effective_hint, type);
             for (size_t i = 0; i < type.children.size(); ++i)
                 collectVisibilityOnlyStructs(
-                    type.children[i], structFieldHint(effective_hint, type, i), structFieldPath(path, type, i), list_depth,
+                    type.children[i], hints[i], structFieldPath(path, type, i), list_depth,
                     lookup_types, fmt::format("{}/{}", position, i), positions);
             break;
+        }
         case TypeKind::RunEndEncoded:
             /// The values are decoded with the field's own hint, path and list depth (see `decodeRunEndEncoded`).
             collectVisibilityOnlyStructs(type.children.at(1), effective_hint, path, list_depth, lookup_types, position, positions);
@@ -3335,14 +3489,13 @@ void RecordBatchDecoder::collectDictionaryUses(
                 type.children.at(0), mapEntriesHint(effective_hint), path, list_depth + 1, below_union, lookup_types, uses);
             break;
         case TypeKind::Struct:
+        {
+            const DataTypes hints = structFieldHints(effective_hint, type);
             for (size_t i = 0; i < type.children.size(); ++i)
-            {
-                const ArrowField & child = type.children[i];
                 collectDictionaryUses(
-                    child, structFieldHint(effective_hint, type, i), structFieldPath(path, type, i), list_depth,
-                    below_union, lookup_types, uses);
-            }
+                    type.children[i], hints[i], structFieldPath(path, type, i), list_depth, below_union, lookup_types, uses);
             break;
+        }
         case TypeKind::RunEndEncoded:
             /// The values are decoded with the field's own hint, path and list depth (see `decodeRunEndEncoded`);
             /// the run ends are a plain integer child.
@@ -3357,6 +3510,176 @@ void RecordBatchDecoder::collectDictionaryUses(
         default:
             break;
     }
+}
+
+RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) const
+{
+    RequestedTypes types;
+    const bool case_insensitive = settings.arrow.case_insensitive_column_matching;
+    if (!case_insensitive)
+    {
+        /// The names of the header columns are distinct, so no field is read by several columns of the same name.
+        for (const auto & column : header)
+            types.emplace(column.name, RequestedType{.type = column.type, .shared = false, .shared_types = {}});
+        return types;
+    }
+
+    /// The top-level fields the reader decodes: those a header column, or the part of its name before the first
+    /// dot, names case-insensitively (see `ArrowIPCBlockInputFormat::prepareReader`).
+    UnorderedSetWithMemoryTracking<String> kept_top_level_fields;
+    for (const auto & column : header)
+    {
+        kept_top_level_fields.insert(normalizedName(column.name));
+        kept_top_level_fields.insert(normalizedName(Nested::extractTableName(column.name)));
+    }
+
+    /// The paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them, with the decoded fields
+    /// at each of them and the number of lists above each field.
+    struct FieldAtPath
+    {
+        const ArrowField * field = nullptr;
+        size_t list_depth = 0;
+    };
+    UnorderedSetWithMemoryTracking<String> top_level_fields;
+    UnorderedSetWithMemoryTracking<String> nested_fields;
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<FieldAtPath>> decoded_fields;
+    auto collect = [&](this auto && self, const ArrowType & type, const String & path, size_t list_depth, bool decoded) -> void
+    {
+        switch (type.kind)
+        {
+            case TypeKind::List:
+            case TypeKind::LargeList:
+            case TypeKind::FixedSizeList:
+            case TypeKind::ListView:
+            case TypeKind::LargeListView:
+            case TypeKind::Map:
+                self(type.children.at(0).type, path, list_depth + 1, decoded);
+                break;
+            case TypeKind::Struct:
+                for (size_t i = 0; i < type.children.size(); ++i)
+                {
+                    String child_path = structFieldPath(path, type, i);
+                    if (decoded)
+                        decoded_fields[child_path].push_back({&type.children[i], list_depth});
+                    self(type.children[i].type, child_path, list_depth, decoded);
+                    nested_fields.insert(std::move(child_path));
+                }
+                break;
+            case TypeKind::RunEndEncoded:
+                self(type.children.at(1).type, path, list_depth, decoded);
+                break;
+            default:
+                break;
+        }
+    };
+    for (const ArrowField & field : schema.fields)
+    {
+        const bool decoded = kept_top_level_fields.contains(normalizedName(field.name));
+        top_level_fields.insert(field.name);
+        if (decoded)
+        {
+            /// The top-level field is the one a column of this name is taken from, so it goes first.
+            auto & fields = decoded_fields[field.name];
+            fields.insert(fields.begin(), FieldAtPath{&field, 0});
+        }
+        collect(field.type, field.name, 0, decoded);
+    }
+
+    /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
+    auto find = [](const UnorderedSetWithMemoryTracking<String> & fields, const String & prefix, std::string_view name) -> std::optional<String>
+    {
+        String exact = prefix + String(name);
+        if (fields.contains(exact))
+            return exact;
+        std::optional<String> match;
+        for (const String & field : fields)
+        {
+            if (field.size() != exact.size() || !field.starts_with(prefix) || !boost::iequals(std::string_view(field).substr(prefix.size()), name))
+                continue;
+            if (match)
+                return {};
+            match = field;
+        }
+        return match;
+    };
+
+    /// The path of the field a column is read from, as `ArrowIPC::buildChunk` finds the column: the whole name as a
+    /// top-level field, else its first component as a top-level field and the rest as a field below it. The rest
+    /// can also name a subcolumn that is not a field (a key lookup `key_1` of a map, `size0` of an array): the path
+    /// is then that of the deepest field the name goes through, followed by the remaining part as it is spelled.
+    /// So the names requested below a field all start with its path, whatever their case.
+    auto bind = [&](const String & name) -> String
+    {
+        if (auto path = find(top_level_fields, "", name))
+            return *path;
+        const auto [table, rest] = Nested::splitName(std::string_view(name));
+        if (rest.empty())
+            return name;
+        const auto root = find(top_level_fields, "", table);
+        if (!root)
+            return name;
+        const String prefix = *root + ".";
+        for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
+        {
+            if (auto path = find(nested_fields, prefix, rest.substr(0, end)))
+                return *path + String(rest.substr(end));
+        }
+        return prefix + String(rest);
+    };
+
+    /// Several header columns can read one field (`T String` and `t Tuple(s IPv6)` for the field `t`). They are all
+    /// taken from the one decoded field, so its raw bytes must not follow any one of them: the path is marked as
+    /// shared, and each column is converted by its own type after decoding. Every distinct type requested for the
+    /// path is recorded, in the order of the header (see `RequestedType::shared_types`).
+    for (const auto & column : header)
+    {
+        auto [it, inserted] = types.try_emplace(bind(column.name), RequestedType{.type = column.type, .shared = false, .shared_types = {}});
+        if (inserted)
+            continue;
+        RequestedType & requested = it->second;
+        if (requested.shared_types.empty())
+            requested.shared_types.push_back(requested.type);
+        if (std::ranges::any_of(requested.shared_types, [&](const auto & type) { return type->equals(*column.type); }))
+            continue;
+        requested.shared_types.push_back(column.type);
+        requested.shared = true;
+    }
+
+    for (auto & [path, requested] : types)
+    {
+        if (!requested.shared)
+        {
+            requested.shared_types.clear();
+            continue;
+        }
+
+        /// The type that decoding depends on the most is kept (`T Tuple(s IPv6)` keeps the null map of the struct
+        /// for `t String`, `T Int32` reads a `date32` as the day number for `t Int64` too), recursively for the
+        /// elements of composites (see `mergeDecodingRequirements`). The decoder looks the requested type up by the
+        /// dotted path alone, so every decoded field with this path (the field `s` of a struct `t` next to a
+        /// top-level field named `t.s`) is decoded with it: the types are resolved against each of these fields,
+        /// so that a named and an unnamed `Tuple` are matched with the fields of a struct as the decoder matches
+        /// them, and none of the fields loses what it needs.
+        DataTypePtr merged;
+        auto merge = [&](const DataTypePtr & type)
+        {
+            merged = merged ? mergeDecodingRequirements(merged, type, case_insensitive) : type;
+        };
+        auto fields_it = decoded_fields.find(path);
+        if (fields_it == decoded_fields.end())
+        {
+            for (const auto & type : requested.shared_types)
+                merge(type);
+        }
+        else
+        {
+            for (const auto & at : fields_it->second)
+                for (const auto & type : requested.shared_types)
+                    merge(nameTuplesBelowListsAsDecoded(type, *at.field, at.list_depth, case_insensitive));
+        }
+        requested.type = merged;
+    }
+    return types;
 }
 
 }

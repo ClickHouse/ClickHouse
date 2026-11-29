@@ -175,7 +175,7 @@ private:
     std::shared_ptr<const ArrowIPC::ArrowSchema> file_schema;
     /// The GeoParquet geometry columns of the file's schema metadata, when `input_format_parquet_allow_geoparquet_parser` is on.
     UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> geo_columns;
-    /// The requested types of the header columns, by name: the hints the decoder reads the batches with.
+    /// The requested types of the header columns, keyed by `RecordBatchDecoder::bindRequestedTypes`: the hints the decoder reads the batches with.
     ArrowIPC::RequestedTypes requested_types;
 
     /// Cancellation can arrive on any thread, so the lifetime of the scan handle is serialized.
@@ -187,9 +187,6 @@ private:
     /// The structs of `scan_schema` whose null maps the decoder keeps only for the conversion of the decoded
     /// columns (see `RecordBatchDecoder::collectVisibilityOnlyStructs`). Set and cleared along with `scan_schema`.
     ArrowIPC::RecordBatchDecoder::VisibilityOnlyStructs visibility_only_structs;
-    /// The fields of `scan_schema` that are not decoded, because a later field has the same normalized name
-    /// (see `RecordBatchDecoder::shadowedTopLevelFields`). Set and cleared along with `scan_schema`.
-    VectorWithMemoryTracking<char> shadowed_scan_fields;
 
     std::mutex delivery_mutex;
     std::condition_variable delivery_cv;
