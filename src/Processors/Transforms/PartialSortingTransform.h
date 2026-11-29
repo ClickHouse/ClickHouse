@@ -55,7 +55,8 @@ public:
         const SortDescription & description_,
         UInt64 limit_ = 0,
         TopKThresholdTrackerPtr threshold_tracker_ = nullptr,
-        TopKThresholdCollectorPtr threshold_collector_ = nullptr);
+        TopKThresholdCollectorPtr threshold_collector_ = nullptr,
+        bool input_rows_info_ = false);
 
     String getName() const override { return "PartialSortingTransform"; }
 
@@ -84,6 +85,15 @@ private:
 
     TopKThresholdTrackerPtr threshold_tracker;
     TopKThresholdCollectorPtr threshold_collector;
+    const bool input_rows_info;
+};
+
+/// Rows of the block that `PartialSortingTransform` sorts; it keeps at most `limit` of them.
+class ChunkInfoSortInputRows : public ChunkInfoCloneable<ChunkInfoSortInputRows>
+{
+public:
+    size_t input_rows = 0;
+    explicit ChunkInfoSortInputRows(size_t input_rows_) : input_rows(input_rows_) {}
 };
 
 }

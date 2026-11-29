@@ -542,7 +542,13 @@ void SortingStep::fullSortStreams(
                 if (stream_type != sorted_stream_type)
                     return nullptr;
 
-                return std::make_shared<PartialSortingTransform>(header, result_sort_desc, limit_, threshold_tracker, threshold_collector);
+                return std::make_shared<PartialSortingTransform>(
+                    header,
+                    result_sort_desc,
+                    limit_,
+                    threshold_tracker,
+                    threshold_collector,
+                    /*input_rows_info_=*/ true);
             });
 
         StreamLocalLimits limits;

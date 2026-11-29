@@ -70,6 +70,8 @@ private:
     SpillableAdapter<MergeSortingTransform> spillable{*this};
     ISpillable * const spillable_ptr = &spillable;
     size_t max_bytes_before_remerge;
+    size_t sort_input_rows = 0;
+    size_t rows_after_partial_sort = 0;
     double remerge_lowered_memory_bytes_ratio;
     size_t max_bytes_in_block_before_external_sort;
     size_t max_bytes_in_query_before_external_sort;
@@ -89,6 +91,8 @@ private:
 
     /// Merge all accumulated blocks to keep no more than limit rows.
     void remerge();
+
+    size_t remergeThreshold() const;
 
     bool isSpillDue() const;
 
