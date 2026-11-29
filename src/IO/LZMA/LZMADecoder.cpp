@@ -113,7 +113,7 @@ struct RangeDecoder
         const UInt32 bound = (range >> RC_BIT_MODEL_TOTAL_BITS) * p;
         const UInt32 new_range_1 = range - bound;
         /// The borrow of this subtraction is the negation of the bit: everything below is selected by it.
-        UInt32 new_code_1;
+        UInt32 new_code_1 = 0;
         const bool bit = !__builtin_sub_overflow(code, bound, &new_code_1);
         range = __builtin_unpredictable(bit) ? new_range_1 : bound;
         code = __builtin_unpredictable(bit) ? new_code_1 : code;
@@ -224,7 +224,7 @@ struct RangeDecoder
         {
             normalize();
             range >>= 1;
-            UInt32 new_code;
+            UInt32 new_code = 0;
             const bool bit = !__builtin_sub_overflow(code, range, &new_code);
             code = __builtin_unpredictable(bit) ? new_code : code;
             value = (value << 1) + bit;
