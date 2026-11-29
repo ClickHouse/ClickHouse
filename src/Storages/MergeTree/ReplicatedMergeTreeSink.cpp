@@ -1001,8 +1001,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         /// It's important to create it outside of lock scope because
         /// otherwise it can lock parts in destructor and deadlock is possible.
         MergeTreeData::Transaction transaction(storage, NO_TRANSACTION_RAW); /// If you can not add a part to ZK, we'll remove it back from the working set.
-        /// If the commit fails, `writeExistingPart` moves an attached part back to its original directory, so the part must
-        /// leave the working set at once: as an Outdated part it would still point there, and the cleanup would remove it.
+        /// On failure `writeExistingPart` moves an attached part back to its original directory, so it must leave the working set at once.
         auto rollback_transaction = [&]
         {
             if (is_attach)
