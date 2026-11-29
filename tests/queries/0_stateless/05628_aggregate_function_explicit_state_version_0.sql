@@ -21,6 +21,7 @@ ALTER TABLE t MODIFY COLUMN s AggregateFunction(0, sumMap, Array(UInt8), Array(U
 SELECT CAST(sumMapState([1::UInt8], [2::UInt8]), 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))'); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM format(RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))', ''); -- { serverError BAD_ARGUMENTS }
 CREATE VIEW v_refused AS SELECT * FROM format(RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))', ''); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tf_refused AS file(currentDatabase() || '_05628_default.rb', RowBinary, 's String DEFAULT toTypeName(CAST(unhex(''00''), ''AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))''))'); -- { serverError BAD_ARGUMENTS }
 
 -- The default version, and version 0 of a function whose default state version is 0.
 CREATE TABLE t_allowed (a AggregateFunction(sumMap, Array(UInt8), Array(UInt8)), b AggregateFunction(1, sumMap, Array(UInt8), Array(UInt8)), c AggregateFunction(0, uniq, UInt64), d AggregateFunction(0, quantileDeterministic, UInt64, UInt64), e AggregateFunction(0, groupBitmap, UInt32)) ENGINE = Memory;
@@ -32,6 +33,7 @@ CREATE TABLE t_v0 (k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(U
 INSERT INTO t_v0 SELECT 1, sumMapState([1::UInt8], [2::UInt8]);
 ALTER TABLE t MODIFY COLUMN s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8));
 CREATE TABLE tf AS file(currentDatabase() || '_05628.rb', RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
+CREATE TABLE tf_default AS file(currentDatabase() || '_05628_default.rb', RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8)) DEFAULT CAST(unhex(''00''), ''AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))'')');
 -- Unlike `file`, `redis` parses its structure along with its other arguments.
 CREATE TABLE tr AS redis('127.0.0.1:1', 'k', 'k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
 BACKUP TABLE t_v0 TO Memory('b_05628') FORMAT Null;
@@ -46,6 +48,8 @@ ATTACH TABLE t_v0;
 SELECT sumMapMerge(s) FROM t_v0;
 DETACH TABLE tf;
 ATTACH TABLE tf;
+DETACH TABLE tf_default;
+ATTACH TABLE tf_default;
 DETACH TABLE tr;
 ATTACH TABLE tr;
 -- A full `ATTACH` needs a `UUID` in an `Atomic` database, but not in a `Memory` one.
@@ -59,5 +63,6 @@ DROP TABLE t;
 DROP TABLE t_allowed;
 DROP TABLE t_v0;
 DROP TABLE tf;
+DROP TABLE tf_default;
 DROP TABLE tr;
 DROP TABLE t_v0_restored;

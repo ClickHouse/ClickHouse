@@ -92,14 +92,16 @@ void checkAggregateFunctionStateVersion(const IDataType & type, bool check_argum
         check_types(simple->getArgumentsDataTypes());
 }
 
-DataTypeValidationSettings getStructureValidationSettings(const ContextPtr & context)
+ContextPtr getStructureContext(const ContextPtr & context)
 {
-    DataTypeValidationSettings validation_settings(context->getSettingsRef());
     /// Outside a query, a structure is parsed when a table defined by a table function is loaded or its storage is created,
     /// and a DDL worker replays a query its initiator has checked.
-    if (!context->hasQueryContext() || context->isDDLOrOnClusterInternal())
-        validation_settings.allow_suspicious_aggregate_function_version_0 = true;
-    return validation_settings;
+    if ((context->hasQueryContext() && !context->isDDLOrOnClusterInternal())
+        || context->getSettingsRef()[Setting::allow_suspicious_aggregate_function_version_0])
+        return context;
+    auto structure_context = Context::createCopy(context);
+    structure_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
+    return structure_context;
 }
 
 }
@@ -240,8 +242,9 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
 
     auto columns_list = make_intrusive<ASTColumns>();
     columns_list->set(columns_list->columns, columns_list_raw);
-    auto columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
-    auto validation_settings = getStructureValidationSettings(context);
+    auto structure_context = getStructureContext(context);
+    auto columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, structure_context, LoadingStrictnessLevel::CREATE);
+    auto validation_settings = DataTypeValidationSettings(structure_context->getSettingsRef());
     for (const auto & [name, type] : columns.getAll())
         validateDataType(type, validation_settings);
     return columns;
@@ -279,8 +282,9 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
     {
         auto columns_list = make_intrusive<ASTColumns>();
         columns_list->set(columns_list->columns, columns_list_raw);
-        columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
-        auto validation_settings = getStructureValidationSettings(context);
+        auto structure_context = getStructureContext(context);
+        columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, structure_context, LoadingStrictnessLevel::CREATE);
+        auto validation_settings = DataTypeValidationSettings(structure_context->getSettingsRef());
         for (const auto & [name, type] : columns.getAll())
             validateDataType(type, validation_settings);
         return true;
