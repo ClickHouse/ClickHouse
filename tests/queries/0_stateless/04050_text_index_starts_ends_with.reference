@@ -1,6 +1,6 @@
 tokenizer: array
-Expression (((Project names + Projection) + ))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
@@ -14,8 +14,8 @@ Expression (((Project names + Projection) + ))
       Granules: 1/3
     Ranges: 1
 2	Full-text search is now generally available
-Expression (((Project names + Projection) + ))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
@@ -29,8 +29,8 @@ Expression (((Project names + Projection) + ))
       Granules: 1/3
     Ranges: 1
 2	Full-text search is now generally available
-Expression (((Project names + Projection) + ))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
@@ -45,8 +45,8 @@ Expression (((Project names + Projection) + ))
     Ranges: 1
 1	ClickHouse is a fast analytical database
 tokenizer: splitByString
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
@@ -54,8 +54,8 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
       Granules: 3/3
     Ranges: 3
 2	Full-text search is now generally available
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
@@ -63,8 +63,8 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
       Granules: 3/3
     Ranges: 3
 2	Full-text search is now generally available
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
@@ -73,8 +73,8 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
     Ranges: 3
 1	ClickHouse is a fast analytical database
 tokenizer: ngrams(3)
-Expression (((Project names + Projection) + ))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
@@ -88,8 +88,8 @@ Expression (((Project names + Projection) + ))
       Granules: 1/3
     Ranges: 1
 2	Full-text search is now generally available
-Expression (((Project names + Projection) + ))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
@@ -103,8 +103,8 @@ Expression (((Project names + Projection) + ))
       Granules: 1/3
     Ranges: 1
 2	Full-text search is now generally available
-Expression (((Project names + Projection) + ))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
@@ -119,8 +119,8 @@ Expression (((Project names + Projection) + ))
     Ranges: 1
 1	ClickHouse is a fast analytical database
 tokenizer: splitByNonAlpha
-Expression (((Project names + Projection) + ))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
@@ -134,8 +134,8 @@ Expression (((Project names + Projection) + ))
       Granules: 1/3
     Ranges: 1
 2	Full-text search is now generally available
-Expression (((Project names + Projection) + ))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
@@ -149,8 +149,8 @@ Expression (((Project names + Projection) + ))
       Granules: 1/3
     Ranges: 1
 2	Full-text search is now generally available
-Expression (((Project names + Projection) + ))
-  ReadFromMergeTree (default.test_fts)
+Expression
+  ReadFromMergeTree
   Indexes:
     PrimaryKey
       Condition: true
