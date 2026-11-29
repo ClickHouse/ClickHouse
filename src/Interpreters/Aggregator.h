@@ -1,5 +1,7 @@
 #pragma once
 
+#include "config.h"
+
 #include <Common/ListWithMemoryTracking.h>
 #include <array>
 #include <atomic>
@@ -24,8 +26,6 @@
 #include <QueryPipeline/SizeLimits.h>
 
 #include <Interpreters/AggregateDescription.h>
-#include <Interpreters/JIT/compileFunction.h>
-#include <Interpreters/TemporaryDataOnDisk.h>
 
 #include <Parsers/IAST_fwd.h>
 
@@ -47,6 +47,9 @@ using ColumnsHashing::HashMethodContextPtr;
 using ColumnsHashing::LastElementCacheStats;
 
 class CompiledAggregateFunctionsHolder;
+class TemporaryBlockStreamHolder;
+class TemporaryDataOnDiskScope;
+using TemporaryDataOnDiskScopePtr = std::shared_ptr<TemporaryDataOnDiskScope>;
 struct MemoryTrackerSwitcher;
 class NativeWriter;
 struct OutputBlockColumns;
@@ -941,7 +944,24 @@ private:
     /// The same, choosing the creation path the way the consume loop does: the compiled
     /// functions' states in one JIT call plus the rest generically when the query's functions
     /// are compiled, everything generically otherwise.
-    void createAggregateStates(AggregateDataPtr & aggregate_data, bool use_compiled_functions) const;
+    /// Inline, so that the consume loops in other translation units inline it as they did when they were in
+    /// `Aggregator.cpp`: a call there changes the register allocation of the loop around it.
+    void createAggregateStates(AggregateDataPtr & aggregate_data, bool use_compiled_functions [[maybe_unused]]) const
+    {
+#if USE_EMBEDDED_COMPILER
+        if (use_compiled_functions)
+        {
+            createAggregateStatesWithCompiledFunctions(aggregate_data);
+            return;
+        }
+#endif
+        createAggregateStates(aggregate_data);
+    }
+
+#if USE_EMBEDDED_COMPILER
+    /// The compiled path of `createAggregateStates`.
+    void createAggregateStatesWithCompiledFunctions(AggregateDataPtr & aggregate_data) const;
+#endif
 
     /** Call `destroy` methods for states of aggregate functions.
       * Used in the exception handler for aggregation, since RAII in this case is not applicable.
@@ -1001,6 +1021,17 @@ private:
         ColumnRawPtrs & key_columns,
         AggregateFunctionInstruction * aggregate_instructions) const;
 
+    /// `executeImplUntilAdaptiveFreeze` for one aggregation method.
+    template <typename Method>
+    size_t executeImplUntilAdaptiveFreezeImpl(
+        Method & method,
+        LastElementCacheStats & cache_stats,
+        Arena * aggregates_pool,
+        size_t row_begin,
+        size_t row_end,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions) const;
+
     /// Specialization for a particular value no_more_keys.
     template <bool prefetch, bool top_k = false, typename Method, typename State>
     requires MapAggregationState<State>
@@ -1016,6 +1047,13 @@ private:
         bool all_keys_are_const,
         bool use_compiled_functions,
         AggregateDataPtr overflow_row) const;
+
+    /// The batch loops of `Method` for one combination of `prefetch` and `top_k`, over the hashing state that
+    /// `executeImpl` builds for `for_sub_range` and `use_cache`. `executeImpl` calls `executeImplBatch` through it, so
+    /// that the batch loops are instantiated explicitly in a translation unit per combination of the flags (see
+    /// `AggregatorExecuteImpl.h`), although several of these states can be the same type.
+    template <bool prefetch, bool top_k, typename Method, bool for_sub_range, bool use_cache>
+    struct BatchLoops;
 
     struct DestroyedState
     {
@@ -1514,6 +1552,12 @@ private:
     /// `deferred` if it is not null. The source rows are detached from their hash table: if it throws, every state
     /// of the batch has been destroyed, except those already recorded in `deferred` and, with `skip_compiled`, the
     /// states of the compiled functions, which the caller has merged by the JIT-compiled function.
+#if USE_EMBEDDED_COMPILER
+    /// Merges the states at `src_places` into the states at `dst_places` with the compiled aggregate functions.
+    void mergeStatesWithCompiledFunctions(
+        PaddedPODArray<AggregateDataPtr> & dst_places, PaddedPODArray<AggregateDataPtr> & src_places) const;
+#endif
+
     void mergeAndDestroyDetachedBatch(
         PaddedPODArray<AggregateDataPtr> & dst_places,
         PaddedPODArray<AggregateDataPtr> & src_places,

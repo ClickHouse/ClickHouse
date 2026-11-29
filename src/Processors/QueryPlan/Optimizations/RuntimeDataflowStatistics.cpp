@@ -7,6 +7,7 @@
 #include <Compression/CompressionFactory.h>
 #include <Core/SortDescription.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <Formats/NativeWriter.h>
 #include <IO/NullWriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Aggregator.h>
