@@ -96,6 +96,31 @@ def test_rules_ignores_filter_parameters():
     check_response(response, "rules")
 
 
+@pytest.mark.parametrize("endpoint", EXPECTED.keys())
+@pytest.mark.parametrize(
+    "params",
+    [
+        {
+            "dedup": "true",
+            "partial_response": "true",
+            "extra_label": "job=x",
+            "extra_filters[]": '{job="x"}',
+            "nocache": "1",
+        },
+        {"dedup": "x", "partial_response": "x", "nocache": "x"},
+    ],
+    ids=["options", "malformed_values"],
+)
+def test_ignores_victoriametrics_and_thanos_parameters(endpoint, params):
+    # Like Prometheus, these endpoints ignore the parameters, which can't change an empty result.
+    # The query endpoints reject some of them instead, see test_thanos_params in test_query_api.py.
+    response = requests.get(
+        f"http://{node.ip_address}:{PROMETHEUS_PORT}/api/v1/{endpoint}",
+        params={**PARAMS[endpoint], **params},
+    )
+    check_response(response, endpoint)
+
+
 @pytest.mark.parametrize(
     "query",
     [

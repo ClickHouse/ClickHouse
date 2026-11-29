@@ -555,6 +555,10 @@ public:
 
     [[nodiscard]] SettingsChanges getSettingsFromParams() const override
     {
+        /// Like Prometheus, the endpoints with an empty result ignore these parameters.
+        if (empty_result)
+            return {};
+
         SettingsChanges changes;
         if (hasParamValue("nocache", true))
             changes.push_back({"use_query_cache", false});
@@ -602,15 +606,19 @@ public:
 
         try
         {
-            for (const auto & name : unsupported_param_names)
-                if (params->has(name))
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The '{}' parameter is not supported", name);
+            /// These parameters can't change an empty result, so only the endpoints that select series reject them.
+            if (!empty_result)
+            {
+                for (const auto & name : unsupported_param_names)
+                    if (params->has(name))
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The '{}' parameter is not supported", name);
 
-            /// Deduplication and partial responses are not implemented; `dedup=false` and `partial_response=false` ask only for the default.
-            if (hasParamValue("dedup", true))
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'dedup=true' parameter is not supported");
-            if (hasParamValue("partial_response", true))
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'partial_response=true' parameter is not supported");
+                /// Deduplication and partial responses are not implemented; `dedup=false` and `partial_response=false` ask only for the default.
+                if (hasParamValue("dedup", true))
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'dedup=true' parameter is not supported");
+                if (hasParamValue("partial_response", true))
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'partial_response=true' parameter is not supported");
+            }
 
             /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
             /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
@@ -824,7 +832,7 @@ private:
         out.setCompressionMethodHeader(method);
     }
 
-    /// These parameters change which series a client gets, so they are rejected and never ignored.
+    /// These parameters change which series a client gets, so they are rejected and never ignored, except on the endpoints with an empty result.
     static inline const NameSet unsupported_param_names{"extra_label", "extra_filters", "extra_filters[]"};
 
     /// Checks every value of a boolean parameter, because a client may repeat it.
