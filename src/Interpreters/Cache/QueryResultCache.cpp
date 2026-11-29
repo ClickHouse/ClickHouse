@@ -1617,6 +1617,10 @@ QueryResultCacheWriter::QueryResultCacheWriter(const QueryResultCacheWriter & ot
     /// that is ever finalized on the successful in-place build path - buffer the whole result just to
     /// discard it in `finalizeWrite`.
     , skip_insert(other.skip_insert.load())
+    /// The copy is the writer that is finalized when the plan is cloned, so it must run the same consistency check
+    /// (`query_cache_use_only_when_data_was_not_changed`) as the original. Without it, `finalizeWrite` of the copy
+    /// would store a result that the original writer would have refused.
+    , consistency_validator(other.consistency_validator)
 {
 }
 
