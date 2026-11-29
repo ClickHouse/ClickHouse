@@ -198,6 +198,10 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
     /// `counted_inputs_by_limit` records limit inputs whose rows are counted closer to the source.
     /// The limit itself counts rows only for the other inputs.
     MapWithMemoryTracking<IProcessor *, UnorderedSetWithMemoryTracking<size_t>> counted_inputs_by_limit;
+    /// Limit inputs with a path that ends without a counter, so only the limit can count its rows.
+    MapWithMemoryTracking<IProcessor *, UnorderedSetWithMemoryTracking<size_t>> uncounted_inputs_by_limit;
+    /// Counters of a `LIMIT BY` or of a sort without a limit count the same rows that reach the limit input through them.
+    MapWithMemoryTracking<std::pair<IProcessor *, size_t>, UnorderedSetWithMemoryTracking<IProcessor *>> exact_counters;
     MapWithMemoryTracking<std::tuple<IProcessor *, IProcessor *, ssize_t>, bool> visited;
     bool has_limit = false;
 
@@ -219,6 +223,12 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
                 input_port);
 
         counted_inputs_by_limit[limit].emplace(static_cast<size_t>(input_port));
+    };
+
+    auto mark_limit_input_as_uncounted = [&](IProcessor * limit, ssize_t input_port)
+    {
+        if (limit)
+            uncounted_inputs_by_limit[limit].emplace(static_cast<size_t>(input_port));
     };
 
     queue.push({ output_format, nullptr, -1 });
@@ -258,6 +268,7 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
             /// other limiting operation, it does not take the counter over from a limit downstream.
             if (!limit_being_counted)
                 processors.emplace(processor);
+            mark_limit_input_as_uncounted(limit_being_counted, limit_input_port);
             continue;
         }
 
@@ -278,7 +289,10 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
 
             /// A limit from the query changes the rows seen by an outer limit. Do not count through it.
             if (limit_being_counted)
+            {
+                mark_limit_input_as_uncounted(limit_being_counted, limit_input_port);
                 continue;
+            }
 
             limit_being_counted = processor;
             counted_inputs_by_limit.try_emplace(limit_being_counted);
@@ -287,10 +301,20 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
         {
             /// Count at the limit (Case 7).
             if (canDropRows(processor))
+            {
+                mark_limit_input_as_uncounted(limit_being_counted, limit_input_port);
                 continue;
+            }
 
             /// Case 2.
-            if (typeid_cast<PartialSortingTransform *>(processor) || typeid_cast<ReservoirSampleTransform *>(processor))
+            auto * sorting = typeid_cast<PartialSortingTransform *>(processor);
+            if (sorting && sorting->getLimit() == 0)
+            {
+                exact_counters[{limit_being_counted, static_cast<size_t>(limit_input_port)}].emplace(processor);
+                continue;
+            }
+
+            if (sorting || typeid_cast<ReservoirSampleTransform *>(processor))
             {
                 processors.emplace(processor);
                 mark_limit_input_as_counted(limit_being_counted, limit_input_port);
@@ -301,7 +325,10 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
             if (auto * having = typeid_cast<TotalsHavingTransform *>(processor))
             {
                 if (having->hasFilter())
+                {
+                    mark_limit_input_as_uncounted(limit_being_counted, limit_input_port);
                     continue;
+                }
             }
 
             /// Case 4.
@@ -309,6 +336,7 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
                 || typeid_cast<SortingAggregatedTransform *>(processor)
                 || typeid_cast<SortingAggregatedForMemoryBoundMergingTransform *>(processor))
             {
+                mark_limit_input_as_uncounted(limit_being_counted, limit_input_port);
                 continue;
             }
 
@@ -323,8 +351,7 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
             /// Case 6.
             if (typeid_cast<LimitByTransform *>(processor) || typeid_cast<LimitBySortedStreamTransform *>(processor))
             {
-                processors.emplace(processor);
-                mark_limit_input_as_counted(limit_being_counted, limit_input_port);
+                exact_counters[{limit_being_counted, static_cast<size_t>(limit_input_port)}].emplace(processor);
                 continue;
             }
         }
@@ -341,6 +368,9 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
         /// Skip CreatingSetsTransform
         if (typeid_cast<CreatingSetsTransform *>(processor))
             continue;
+
+        if (processor->getInputs().empty())
+            mark_limit_input_as_uncounted(limit_being_counted, limit_input_port);
 
         if (limit_being_counted == processor)
         {
@@ -360,6 +390,17 @@ static void initRowsBeforeLimit(IOutputFormat * output_format)
                 queue.push({ child_processor, limit_being_counted, limit_input_port });
             }
         }
+    }
+
+    /// When the limit has to count an input itself, these counters would count the same rows again.
+    for (const auto & [limit_input, counters] : exact_counters)
+    {
+        const auto & [limit, port] = limit_input;
+        if (uncounted_inputs_by_limit[limit].contains(port) && !counted_inputs_by_limit[limit].contains(port))
+            continue;
+
+        processors.insert(counters.begin(), counters.end());
+        mark_limit_input_as_counted(limit, static_cast<ssize_t>(port));
     }
 
     /// Case 7.

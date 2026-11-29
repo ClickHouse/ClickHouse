@@ -27,29 +27,29 @@ SELECT '', 1 FROM (SELECT number % 7 AS k FROM numbers(10) LIMIT 1 BY number) AS
 INNER JOIN (SELECT number % 7 AS k FROM numbers(35)) AS r ON l.k = r.k
 LIMIT 1 SETTINGS join_algorithm = 'hash' FORMAT Template;
 SELECT '', 1 FROM (SELECT number % 7 AS k FROM numbers(10) LIMIT 1 BY number) AS l
-LEFT JOIN (SELECT number % 7 AS k FROM numbers(35)) AS r ON l.k = r.k
-LIMIT 1 SETTINGS join_algorithm = 'hash' FORMAT Template;
+LEFT JOIN (SELECT number % 7 AS k FROM remote('127.0.0.{2,3}', numbers(35))) AS r ON l.k = r.k
+LIMIT 1 SETTINGS join_algorithm = 'hash', prefer_localhost_replica = 0 FORMAT Template;
 SELECT '', 1 FROM (SELECT number % 7 AS k FROM numbers(10) LIMIT 1 BY number) AS l
 LEFT SEMI JOIN (SELECT number % 7 AS k FROM numbers(3)) AS r ON l.k = r.k
 LIMIT 1 SETTINGS join_algorithm = 'hash' FORMAT Template;
 SELECT '', 1 FROM (SELECT number % 7 AS k FROM numbers(10) LIMIT 1 BY number) AS l
-INNER JOIN (SELECT number % 7 AS k FROM numbers(35)) AS r ON l.k = r.k
+INNER JOIN (SELECT number % 7 AS k FROM numbers(35) LIMIT 1 BY number) AS r ON l.k = r.k
 LIMIT 1 SETTINGS join_algorithm = 'full_sorting_merge' FORMAT Template;
 SELECT '', 1 FROM (SELECT number % 7 AS k FROM numbers(10)) AS l
 INNER JOIN (SELECT number % 7 AS k FROM numbers(35)) AS r ON l.k = r.k
 LIMIT 1 SETTINGS join_algorithm = 'full_sorting_merge' FORMAT Template;
 SELECT '', 1 FROM (SELECT number AS x FROM numbers(10) LIMIT 1 BY number) AS l
-PASTE JOIN (SELECT number AS y FROM numbers(3)) AS r
+PASTE JOIN (SELECT number AS y FROM numbers(3) LIMIT 1 BY number) AS r
 LIMIT 1 FORMAT Template;
 SELECT '', 1 FROM (SELECT number AS x FROM numbers(10) LIMIT 1 BY number) AS l
-INNER JOIN (SELECT number AS y, number + 5 AS z FROM numbers(8)) AS r ON l.x > r.y AND l.x < r.z
+INNER JOIN (SELECT number AS y, number + 5 AS z FROM numbers(8) LIMIT 1 BY number) AS r ON l.x > r.y AND l.x < r.z
 LIMIT 1 SETTINGS join_algorithm = 'inequality' FORMAT Template;
 SELECT '', 1 FROM (SELECT number AS x FROM numbers(10) LIMIT 1 BY number) AS l
-LEFT JOIN (SELECT number AS y FROM numbers(5)) AS r ON l.x < r.y + 100
+LEFT JOIN (SELECT number AS y FROM numbers(5) LIMIT 1 BY number) AS r ON l.x < r.y + 100
 LIMIT 1 SETTINGS join_algorithm = 'direct,parallel_hash,hash' FORMAT Template;
 SELECT '', 1 FROM (SELECT number % 7 AS k FROM numbers(10) LIMIT 1 BY number) AS a
-INNER JOIN (SELECT number % 7 AS k FROM numbers(14)) AS b ON a.k = b.k
-INNER JOIN (SELECT number % 7 AS k FROM numbers(21)) AS c ON b.k = c.k
+INNER JOIN (SELECT number % 7 AS k FROM numbers(14) LIMIT 1 BY number) AS b ON a.k = b.k
+INNER JOIN (SELECT number % 7 AS k FROM numbers(21) LIMIT 1 BY number) AS c ON b.k = c.k
 LIMIT 1 SETTINGS join_algorithm = 'full_sorting_merge', query_plan_join_multiway_merge = 1 FORMAT Template;
 
 -- DISTINCT, INTERSECT, EXCEPT.
@@ -57,9 +57,11 @@ SELECT DISTINCT '', k FROM (SELECT number % 7 AS k FROM numbers(20) LIMIT 1 BY n
 SETTINGS max_bytes_before_external_distinct = 0, max_bytes_ratio_before_external_distinct = 0 FORMAT Template;
 SELECT DISTINCT '', x FROM (SELECT number % 7 AS x FROM numbers(20) ORDER BY x LIMIT 2 BY x) LIMIT 1
 SETTINGS optimize_distinct_in_order = 1 FORMAT Template;
-SELECT '' FROM ((SELECT number AS x FROM numbers(20) LIMIT 1 BY number) INTERSECT (SELECT number FROM numbers(5))) LIMIT 1
+SELECT '' FROM ((SELECT number AS x FROM numbers(20) LIMIT 1 BY number) INTERSECT (SELECT number FROM numbers(5) LIMIT 1 BY number))
+LIMIT 1
 FORMAT Template;
-SELECT '' FROM ((SELECT number AS x FROM numbers(20) LIMIT 1 BY number) EXCEPT (SELECT number FROM numbers(5))) LIMIT 1
+SELECT '' FROM ((SELECT number AS x FROM numbers(20) LIMIT 1 BY number) EXCEPT (SELECT number FROM numbers(5) LIMIT 1 BY number))
+LIMIT 1
 FORMAT Template;
 
 -- Over a remote source: DISTINCT and GROUP BY on the initiator.
@@ -69,6 +71,33 @@ SELECT '', k FROM (SELECT number % 7 AS k FROM remote('127.0.0.{2,3}', numbers(2
 -- Negative LIMIT BY.
 SELECT '', number FROM numbers(50) ORDER BY number % 10, number LIMIT -1 BY number % 10 LIMIT 3 FORMAT Template;
 SELECT '', x FROM (SELECT number AS x FROM numbers(20) LIMIT 1 BY number) LIMIT -1 BY x % 3 LIMIT 1 FORMAT Template;
+
+-- UNION ALL branches merged into one LIMIT input, only one of them with a LIMIT BY.
+SELECT '' FROM (SELECT number FROM numbers(10) LIMIT 1 BY number % 10 UNION ALL
+SELECT number FROM (SELECT number FROM numbers(20) LIMIT 1 BY number % 10) WHERE number < 3) LIMIT 1
+SETTINGS max_streams_for_union_step = 1 FORMAT Template;
+SELECT '', row_number() OVER () FROM (SELECT number FROM numbers(10) LIMIT 1 BY number % 10 UNION ALL
+SELECT number FROM (SELECT number FROM numbers(20) LIMIT 1 BY number % 10) WHERE number < 3) LIMIT 1 FORMAT Template;
+SELECT '', row_number() OVER () FROM (SELECT number FROM numbers(10) LIMIT 1 BY number % 10 UNION ALL
+SELECT number FROM numbers(5)) LIMIT 1 FORMAT Template;
+SELECT '' FROM (SELECT number FROM numbers(10) LIMIT 1 BY number % 10 UNION ALL (SELECT number FROM numbers(20) LIMIT 3))
+LIMIT 1 SETTINGS max_streams_for_union_step = 1 FORMAT Template;
+SELECT '' FROM ((SELECT number FROM numbers(10) ORDER BY number) UNION ALL (SELECT number FROM numbers(20) WHERE number < 3))
+LIMIT 1 SETTINGS max_streams_for_union_step = 1 FORMAT Template;
+SELECT '' FROM (SELECT number FROM numbers(10) LIMIT 1 BY number % 10 UNION ALL
+SELECT number % 3 AS k FROM remote('127.0.0.{2,3}', numbers(20)) GROUP BY k) LIMIT 1
+SETTINGS max_streams_for_union_step = 1 FORMAT Template;
+SELECT '' FROM (SELECT number FROM numbers(10) LIMIT 1 BY number % 10 UNION ALL
+SELECT k FROM (SELECT number % 3 AS k FROM numbers(20) GROUP BY k WITH TOTALS HAVING k < 2)) LIMIT 1
+SETTINGS max_streams_for_union_step = 1 FORMAT Template;
+SELECT '' FROM (SELECT number FROM numbers(10) LIMIT 1 BY number % 10 UNION ALL
+(SELECT number FROM numbers(20) ORDER BY number LIMIT UNTIL number >= 3)) LIMIT 1
+SETTINGS max_streams_for_union_step = 1 FORMAT Template;
+
+-- Without exact_rows_before_limit, with the aggregation output in one block.
+SELECT '', k FROM (SELECT number % 7 AS k FROM numbers(20) LIMIT 1 BY number) GROUP BY k LIMIT 1
+SETTINGS exact_rows_before_limit = 0, max_threads = 1, max_block_size = 65536, group_by_two_level_threshold = 0,
+max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0 FORMAT Template;
 
 -- Unchanged: LIMIT BY of the same query, a window function, ARRAY JOIN.
 SELECT '', number FROM numbers(50) ORDER BY number % 10, number LIMIT 1 BY number % 10 LIMIT 3 FORMAT Template;
