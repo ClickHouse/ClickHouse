@@ -1076,7 +1076,10 @@ void DataTypeObject::updateHashImpl(SipHash & hash) const
 
     hash.update(sorted_paths_to_skip.size());
     for (const auto & path : sorted_paths_to_skip)
+    {
+        hash.update(path.size());
         hash.update(path);
+    }
 
     // Include path regexps to skip in the hash
     hash.update(path_regexps_to_skip.size());

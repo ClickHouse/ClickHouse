@@ -553,6 +553,12 @@ SELECT 'reversed skip paths are one sort key', count() FROM (
 ) WHERE explain ILIKE '%SORT id%'
 SETTINGS session_timezone = 'UTC', allow_experimental_json_type = 1;
 
+-- Two different sets of paths to skip are two types, even when their sorted paths spell the same characters.
+SELECT 'two skip path sets spelling the same characters keep their own IN sets', count()
+FROM (SELECT arrayJoin(['JSON(SKIP a, SKIP bc)', 'JSON(SKIP ab, SKIP c)']) AS s)
+WHERE s IN (SELECT dynamicType(materialize('{}'::JSON(SKIP a, SKIP bc))::Dynamic) AS v)
+    OR s IN (SELECT dynamicType(materialize('{}'::JSON(SKIP ab, SKIP c))::Dynamic) AS v);
+
 -- The same paths written in the other order are one object value, so one sort key too.
 SELECT 'reversed object paths are one sort key', count() FROM (
     EXPLAIN QUERY TREE
