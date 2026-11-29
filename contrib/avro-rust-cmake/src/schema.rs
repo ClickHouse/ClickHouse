@@ -200,6 +200,22 @@ pub struct Schema {
     in_degree: Vec<u32>,
 }
 
+/// A full name repeats the namespace it inherits, so the names of a schema can be far larger than its
+/// text: a long namespace declared once and inherited by many short named types multiplies. The total
+/// of the full names is bounded by a multiple of the size of the text, whatever the limit of the text
+/// itself is (by default there is none: the caller owns the input). A schema of the usual shape, a
+/// namespace of some tens of bytes and a few tens of bytes of JSON per named type, expands a few times.
+const NAME_BYTES_PER_INPUT_BYTE: usize = 16;
+/// Short schemas may still have names as long as this in total.
+const MIN_NAME_BUDGET: usize = 1 << 16;
+
+fn name_budget(input_bytes: usize, max_input_bytes: usize) -> usize {
+    input_bytes
+        .saturating_mul(NAME_BYTES_PER_INPUT_BYTE)
+        .min(max_input_bytes)
+        .max(MIN_NAME_BUDGET)
+}
+
 impl Schema {
     /// Parses and compiles a schema. `max_depth` is the nesting limit shared by
     /// the JSON text and the schema (`0`: only the internal hard cap). The JSON
@@ -233,7 +249,7 @@ impl Schema {
             primitives: [None; 8],
             max_depth: depth_limit,
             name_bytes: 0,
-            name_budget: limits.max_bytes.max(1 << 16),
+            name_budget: name_budget(input.len(), limits.max_bytes),
         };
         let root = c.compile(JsonDoc::ROOT)?;
         let Compiler { nodes, fields, .. } = c;
@@ -1600,5 +1616,32 @@ mod tests {
                 .code,
             ErrorCode::SchemaTooLarge
         );
+    }
+
+    #[test]
+    fn name_bytes_are_budgeted_with_default_limits() {
+        // The default limits do not cap the text of the schema, and the names are bounded all the
+        // same. A shallow record with a 64 KiB namespace that 10,000 one-byte `fixed` types inherit:
+        // about 700 KiB of text and 60,000 JSON values, but 655 MiB of full names.
+        let ns = "a".repeat(1 << 16);
+        let fields: Vec<String> = (0..10_000)
+            .map(|i| {
+                format!(r#"{{"name":"f{i}","type":{{"type":"fixed","name":"t{i}","size":1}}}}"#)
+            })
+            .collect();
+        let s = format!(
+            r#"{{"type":"record","namespace":"{ns}","name":"r","fields":[{}]}}"#,
+            fields.join(",")
+        );
+        assert!(s.len() < 1 << 20);
+        assert_eq!(
+            Schema::parse(s.as_bytes(), 0).unwrap_err().code,
+            ErrorCode::SchemaTooLarge
+        );
+
+        // The same types under a namespace of an ordinary length are a valid schema.
+        let s = s.replacen(&ns, "com.example.events", 1);
+        let schema = Schema::parse(s.as_bytes(), 0).unwrap();
+        assert_eq!(schema.node(schema.root()).full_name().unwrap(), "com.example.events.r");
     }
 }
