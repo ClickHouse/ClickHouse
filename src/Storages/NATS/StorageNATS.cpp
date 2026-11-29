@@ -303,6 +303,10 @@ StorageNATS::StorageNATS(
     idle_consumers_task = getContext()->getMessageBrokerSchedulePool()->createTask(
         getStorageID(), "NATSIdleConsumersTask", [this] { idleConsumersFunc(); });
     idle_consumers_task->deactivate();
+
+    reconnect_consumers_task = getContext()->getMessageBrokerSchedulePool()->createTask(
+        getStorageID(), "NATSReconnectConsumersTask", [this] { reconnectConsumersFunc(); });
+    reconnect_consumers_task->deactivate();
 }
 StorageNATS::~StorageNATS() = default;
 
@@ -456,7 +460,7 @@ void StorageNATS::createConsumers()
     {
         auto consumer = createConsumer();
         {
-            std::lock_guard lock(consumers_mutex);
+            std::lock_guard lock(created_consumers_mutex);
             created_consumers.push_back(consumer);
         }
         pushConsumer(consumer);
@@ -470,6 +474,7 @@ bool StorageNATS::subscribeConsumers()
     size_t num_initialized = 0;
     for (auto & consumer : consumers)
     {
+        auto consumer_lock = consumer->lockForUse();
         try
         {
             /// A consumer that is still subscribed (e.g. handed back by a direct `SELECT`) keeps its subscription
@@ -519,6 +524,7 @@ String StorageNATS::maintainIdleConsumers()
     String first_error;
     for (auto & consumer : consumers)
     {
+        auto consumer_lock = consumer->lockForUse();
         const bool was_subscribed = consumer->isSubscribed();
         String error;
         if (!consumer->maintainConnection(error) && first_error.empty())
@@ -540,6 +546,7 @@ void StorageNATS::unsubscribeHandedBackConsumers()
     std::lock_guard lock(consumers_mutex);
     for (auto & consumer : consumers)
     {
+        auto consumer_lock = consumer->lockForUse();
         if (!consumer->isSubscribed())
             continue;
 
@@ -554,6 +561,7 @@ void StorageNATS::unsubscribeConsumers(bool discard_unread)
     std::lock_guard lock(consumers_mutex);
     for (auto & consumer : consumers)
     {
+        auto consumer_lock = consumer->lockForUse();
         consumer->finishAndReturnUnprocessed(INATSConsumer::SkippedMessages::Acknowledge);
         consumer->unsubscribe();
         if (discard_unread)
@@ -563,21 +571,30 @@ void StorageNATS::unsubscribeConsumers(bool discard_unread)
     consumers_ready.store(false);
 }
 
+std::vector<INATSConsumerPtr> StorageNATS::getCreatedConsumers()
+{
+    std::lock_guard lock(created_consumers_mutex);
+    return created_consumers;
+}
+
 void StorageNATS::idleConsumersFunc()
 {
     if (shutdown_called)
         return;
-    maintainIdleConsumers();
-    serviceConsumersInUse();
+    /// Does not wait for anything: a consumer that is used or reconnecting is locked and skipped.
+    for (const auto & consumer : getCreatedConsumers())
+        consumer->keepAlive();
     idle_consumers_task->scheduleAfter(RESCHEDULE_MS);
 }
 
-void StorageNATS::serviceConsumersInUse()
+void StorageNATS::reconnectConsumersFunc()
 {
-    std::lock_guard lock(consumers_mutex);
-    for (const auto & consumer : created_consumers)
-        if (std::find(consumers.begin(), consumers.end(), consumer) == consumers.end() && !consumer->serviceWhileOwned())
+    if (shutdown_called)
+        return;
+    for (const auto & consumer : getCreatedConsumers())
+        if (!consumer->reconnectIfNeeded())
             consumers_ready.store(false);
+    reconnect_consumers_task->scheduleAfter(RESCHEDULE_MS);
 }
 
 
@@ -731,6 +748,7 @@ void StorageNATS::startup()
 
     initialize_consumers_task->activateAndSchedule();
     idle_consumers_task->activateAndSchedule();
+    reconnect_consumers_task->activateAndSchedule();
 }
 
 void StorageNATS::scheduleStreamingTasksImpl()
@@ -752,6 +770,7 @@ void StorageNATS::shutdown(bool /* is_drop */)
     shutdown_called = true;
 
     deactivateTask(idle_consumers_task);
+    deactivateTask(reconnect_consumers_task);
 
     /// The order of deactivating tasks is important: wait for streamingToViews() func to finish and
     /// then wait for background event loop to finish.
@@ -770,6 +789,7 @@ void StorageNATS::shutdown(bool /* is_drop */)
 
         for (auto & consumer : all_consumers)
         {
+            auto consumer_lock = consumer->lockForUse();
             consumer->finishAndReturnUnprocessed(INATSConsumer::SkippedMessages::Acknowledge);
             consumer->unsubscribe();
             consumer->disconnect();

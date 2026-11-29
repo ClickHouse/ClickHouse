@@ -98,14 +98,22 @@ void INATSConsumer::recountBufferedBytes()
         buffered_bytes += message.message.size();
 }
 
-bool INATSConsumer::serviceWhileOwned()
+void INATSConsumer::keepAlive()
 {
     std::unique_lock lock(use_mutex, std::try_to_lock);
-    if (!lock.owns_lock())
+    if (!lock.owns_lock() || !connection.isConnected())
+        return;
+    serviceConnected();
+}
+
+bool INATSConsumer::reconnectIfNeeded()
+{
+    std::unique_lock lock(use_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || connection.isConnected())
         return true;
-    const bool was_subscribed = subscribed;
+    const bool was_subscribed = subscribed || resubscribe_wanted;
     String error;
-    maintainConnection(error);
+    reconnect(error);
     return !was_subscribed || subscribed;
 }
 
@@ -173,25 +181,34 @@ bool INATSConsumer::maintainConnection(String & error)
 {
     if (connection.isConnected())
     {
-        /// Takes what the connection received while idle: control messages of JetStream (e.g. the end of a pull request)
-        /// are processed, and data is buffered. A JetStream consumer keeps pulling while the buffer is below the limit,
-        /// so that the backlog is delivered as with the previous client, which a pull request that expired before it
-        /// was filled would otherwise stop. Each pull request adds at most one batch above the limit.
-        try
-        {
-            if (buffered.size() < MAX_BUFFERED_WHILE_IDLE)
-                salvageReceived();
-            if (subscribed && buffered.size() < MAX_BUFFERED_WHILE_IDLE && !getConnection().hasReceived())
-                keepReceivingWhileIdle();
-        }
-        catch (...)
-        {
-            /// The connection is checked again on the next call.
-            tryLogCurrentException(log, "Cannot request messages from NATS");
-        }
+        serviceConnected();
         return true;
     }
+    return reconnect(error);
+}
 
+void INATSConsumer::serviceConnected()
+{
+    /// Takes what the connection received while idle: control messages of JetStream (e.g. the end of a pull request)
+    /// are processed, and data is buffered. A JetStream consumer keeps pulling while the buffer is below the limit,
+    /// so that the backlog is delivered as with the previous client, which a pull request that expired before it
+    /// was filled would otherwise stop. Each pull request adds at most one batch above the limit.
+    try
+    {
+        if (buffered.size() < MAX_BUFFERED_WHILE_IDLE)
+            salvageReceived();
+        if (subscribed && buffered.size() < MAX_BUFFERED_WHILE_IDLE && !getConnection().hasReceived())
+            keepReceivingWhileIdle();
+    }
+    catch (...)
+    {
+        /// The connection is checked again on the next call.
+        tryLogCurrentException(log, "Cannot request messages from NATS");
+    }
+}
+
+bool INATSConsumer::reconnect(String & error)
+{
     const bool was_subscribed = subscribed || resubscribe_wanted;
     try
     {

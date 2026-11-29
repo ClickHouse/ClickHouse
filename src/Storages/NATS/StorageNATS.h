@@ -103,8 +103,10 @@ private:
     Poco::Semaphore semaphore;
     std::mutex consumers_mutex;
     std::vector<INATSConsumerPtr> consumers; /// available NATS consumers
-    /// All the consumers, also those that sources hold, see `serviceConsumersInUse`.
-    std::vector<INATSConsumerPtr> created_consumers;
+    /// All the consumers, also those that sources hold, for the tasks that keep their connections alive. Only appended to.
+    std::mutex created_consumers_mutex;
+    std::vector<INATSConsumerPtr> created_consumers TSA_GUARDED_BY(created_consumers_mutex);
+    std::vector<INATSConsumerPtr> getCreatedConsumers();
 
     /// Whether the consumers in the pool were connected when they were checked last, see `maintainIdleConsumers`.
     std::atomic<bool> consumers_connected{false};
@@ -112,8 +114,11 @@ private:
     std::mutex task_mutex;
     BackgroundSchedulePoolTaskHolder streaming_task;
     BackgroundSchedulePoolTaskHolder initialize_consumers_task;
-    /// Services the consumers in the pool, also while the streaming task is busy, see `maintainIdleConsumers`.
+    /// Keep the connections of all consumers alive (`INATSConsumer::keepAlive`), and connect again the lost ones
+    /// (`INATSConsumer::reconnectIfNeeded`), also while the streaming task or a source is busy. Separate, so that a slow
+    /// reconnect does not hold back the keepalive of the other connections.
     BackgroundSchedulePoolTaskHolder idle_consumers_task;
+    BackgroundSchedulePoolTaskHolder reconnect_consumers_task;
 
     /// True if consumers have subscribed to all subjects
     std::atomic<bool> consumers_ready{false};
@@ -140,6 +145,7 @@ private:
     void initializeConsumersFunc();
     void threadFunc();
     void idleConsumersFunc();
+    void reconnectConsumersFunc();
 
     /// Connects (with `nats_startup_connect_tries` attempts). Throws `CANNOT_CONNECT_NATS`.
     void connectWithRetries(NATSConnection & connection) const;
@@ -152,8 +158,6 @@ private:
     /// subscribes again) the ones that lost their connection. Returns the error of the first consumer that cannot
     /// connect, empty if all of them are connected.
     String maintainIdleConsumers();
-    /// Keeps alive the connections of the consumers that sources hold, see `INATSConsumer::serviceWhileOwned`.
-    void serviceConsumersInUse();
     /// With `discard_unread`, the core NATS messages that were received but not read are dropped (a deliberate unsubscribe).
     void unsubscribeConsumers(bool discard_unread);
     /// Unsubscribes the consumers in the pool which are still subscribed, without touching `consumers_ready`.

@@ -44,12 +44,16 @@ public:
     /// Held by a source while it uses the consumer.
     [[nodiscard]] std::unique_lock<std::mutex> lockForUse() { return std::unique_lock(use_mutex); }
 
-    /// For a consumer that a source holds: if the source does not use it right now, does what `maintainConnection` does
-    /// for an idle consumer - answers the `PING` of the server, reads what has arrived, and connects and subscribes again
-    /// if the connection is lost. Otherwise the server closes a connection that nobody reads while the source waits for
-    /// the rest of the pipeline, or a restarted server is not subscribed to, and core NATS messages published meanwhile
-    /// are lost. Does not throw. Returns false if the consumer was subscribed and could not subscribe again.
-    bool serviceWhileOwned();
+    /// For any consumer, also one that a source holds, if nobody uses it right now (it is not locked): answers the `PING`
+    /// of the server and reads what has arrived, without waiting. Otherwise the server closes a connection that nobody
+    /// reads, e.g. while a source waits for the rest of the pipeline. A lost connection is left to `reconnectIfNeeded`,
+    /// so that keeping the other connections alive does not wait for it. Does not throw.
+    void keepAlive();
+
+    /// For any consumer that nobody uses right now: connects and subscribes again if the connection is lost (so that core
+    /// NATS messages published after a server restart are not lost while a source holds the consumer). Does not throw.
+    /// Returns false if the consumer was subscribed and could not subscribe again.
+    bool reconnectIfNeeded();
 
     /// A direct `SELECT` handed the consumer back still subscribed while the table has no views. Its subscription and
     /// what it received meanwhile are replaced when the streaming starts, see `StorageNATS::subscribeConsumers`.
@@ -148,6 +152,10 @@ protected:
 private:
     /// Reads the next message into `buffered`, waiting at most `timeout_ms`. Returns whether there is one.
     bool receive(UInt64 timeout_ms);
+
+    /// The two cases of `maintainConnection`.
+    void serviceConnected();
+    bool reconnect(String & error);
 
     /// Keeps the messages that the lost connection has received already: they are inserted as usual, and the
     /// acknowledgements of JetStream messages are sent over the next connection.

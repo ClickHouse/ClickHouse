@@ -14,6 +14,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/String.h>
+#include <Poco/URI.h>
 
 #if USE_SSL
 #include <Poco/Net/Context.h>
@@ -280,14 +281,28 @@ ServerAddress ServerAddress::parse(std::string_view url)
     /// The user info ends at the last '@', as `validateNATSAddress` reads it: it may contain '/'.
     if (auto at = rest.rfind('@'); at != std::string_view::npos)
     {
+        /// Percent-encoded, as in any URL (e.g. `p%40ss` for `p@ss`), as the previous client decoded them.
+        auto decode = [](std::string_view encoded)
+        {
+            String decoded;
+            try
+            {
+                Poco::URI::decode(String(encoded), decoded);
+            }
+            catch (const Poco::Exception &)
+            {
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid percent-encoding in the credentials of the NATS server address");
+            }
+            return decoded;
+        };
         const std::string_view user_info = rest.substr(0, at);
         if (auto colon = user_info.find(':'); colon != std::string_view::npos)
         {
-            address.user = String(user_info.substr(0, colon));
-            address.password = SecretString(user_info.substr(colon + 1));
+            address.user = decode(user_info.substr(0, colon));
+            address.password = SecretString(decode(user_info.substr(colon + 1)));
         }
         else
-            address.token = SecretString(user_info);
+            address.token = SecretString(decode(user_info));
         rest.remove_prefix(at + 1);
     }
 
