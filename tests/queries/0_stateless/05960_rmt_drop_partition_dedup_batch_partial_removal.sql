@@ -5,7 +5,8 @@
 -- When one removal of a batch fails, the other hashes of the batch must still be removed,
 -- otherwise inserting the same blocks again is silently deduplicated.
 
-SET insert_deduplicate = 1, async_insert = 0;
+-- Part names are non-deterministic when an insert is retried, and the test finds the first insert's hash by its part name.
+SET insert_deduplicate = 1, async_insert = 0, insert_keeper_fault_injection_probability = 0;
 
 DROP TABLE IF EXISTS t_dedup_drop_partition SYNC;
 

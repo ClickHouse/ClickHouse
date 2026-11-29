@@ -9847,6 +9847,13 @@ void StorageReplicatedMergeTree::getClearBlocksInPartitionOps(
     getClearBlocksInPartitionOpsImpl(ops, zookeeper, partition_id, min_block_num, max_block_num, "deduplication_hashes");
 }
 
+/// A deduplication node belongs to the blocks range if it stores no part name or the name of a part inside the range.
+static bool isDeduplicationNodeInRange(const String & data, MergeTreeDataFormatVersion format_version, Int64 min_block_num, Int64 max_block_num)
+{
+    const auto part_info = MergeTreePartInfo::tryParsePartName(data, format_version);
+    return !part_info || (min_block_num <= part_info->min_block && part_info->max_block <= max_block_num);
+}
+
 void StorageReplicatedMergeTree::getClearBlocksInPartitionOpsImpl(
     Coordination::Requests & ops, zkutil::ZooKeeper & zookeeper, const String & partition_id, Int64 min_block_num, Int64 max_block_num, const String & blocks_dir_name)
 {
@@ -9881,9 +9888,7 @@ void StorageReplicatedMergeTree::getClearBlocksInPartitionOpsImpl(
 
         ReadBufferFromString buf(result.data);
 
-        const auto part_info = MergeTreePartInfo::tryParsePartName(result.data, format_version);
-
-        if (!part_info || (min_block_num <= part_info->min_block && part_info->max_block <= max_block_num))
+        if (isDeduplicationNodeInRange(result.data, format_version, min_block_num, max_block_num))
             ops.emplace_back(zkutil::makeRemoveRequest(path, -1));
     }
 }
@@ -9922,25 +9927,38 @@ void StorageReplicatedMergeTree::clearBlocksInPartition(
         if (!Coordination::isUserError(response.error))
             throw zkutil::KeeperException(response.error);
 
-        /// The whole `Multi` fails if one of its nodes was removed concurrently, so remove the nodes of the batch one by one.
-        std::vector<zkutil::ZooKeeper::FutureRemove> futures;
-        futures.reserve(batch.ops.size());
+        /// The whole `Multi` fails if one of its nodes was removed concurrently. A removed node can be created again by an insert
+        /// outside of the range, so read the nodes of the batch again and remove the ones that are still in the range one by one.
+        Strings paths;
+        paths.reserve(batch.ops.size());
         for (const auto & op : batch.ops)
-            futures.push_back(zookeeper.asyncTryRemoveNoThrow(op->getPath()));
+            paths.push_back(op->getPath());
 
-        for (size_t i = 0; i < futures.size(); ++i)
+        auto nodes = zookeeper.tryGet(paths);
+
+        std::vector<std::pair<String, zkutil::ZooKeeper::FutureRemove>> futures;
+        futures.reserve(paths.size());
+        for (size_t i = 0; i < paths.size(); ++i)
         {
-            auto error = futures[i].get().error;
+            if (nodes[i].error == Coordination::Error::ZNONODE)
+                continue;
+            if (isDeduplicationNodeInRange(nodes[i].data, format_version, min_block_num, max_block_num))
+                futures.emplace_back(paths[i], zookeeper.asyncTryRemoveNoThrow(paths[i]));
+        }
+
+        for (auto & [path, future] : futures)
+        {
+            auto error = future.get().error;
             if (error == Coordination::Error::ZNOTEMPTY)
-                error = zookeeper.tryRemoveRecursive(batch.ops[i]->getPath());
+                error = zookeeper.tryRemoveRecursive(path);
 
             if (error == Coordination::Error::ZOK)
                 ++num_deleted;
             else if (!Coordination::isUserError(error))
-                throw zkutil::KeeperException::fromPath(error, batch.ops[i]->getPath());
+                throw zkutil::KeeperException::fromPath(error, path);
             else if (error != Coordination::Error::ZNONODE)
             {
-                LOG_WARNING(log, "Error while deleting ZooKeeper path `{}`: {}, ignoring.", batch.ops[i]->getPath(), error);
+                LOG_WARNING(log, "Error while deleting ZooKeeper path `{}`: {}, ignoring.", path, error);
                 ++num_failed;
             }
         }
