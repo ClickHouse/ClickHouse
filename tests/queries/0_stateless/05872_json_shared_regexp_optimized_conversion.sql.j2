@@ -15,6 +15,8 @@ SELECT 'rules only', toTypeName(c), JSONDynamicPaths(c), JSONSharedDataPaths(c),
 SELECT 'skip rule removed', toTypeName(c), JSONDynamicPaths(c), JSONSharedDataPaths(c), c.d FROM (SELECT CAST(j, 'JSON(SHARED REGEXP \'^d\')') AS c FROM src_05872 WHERE id = 0);
 SELECT 'typed path added', toTypeName(c), JSONDynamicPaths(c), JSONSharedDataPaths(c), c.a, c.d FROM (SELECT CAST(j, 'JSON(a Int64, SKIP x, SHARED REGEXP \'^d\')') AS c FROM src_05872 WHERE id = 0);
 SELECT 'typed path removed', toTypeName(c), JSONDynamicPaths(c), JSONSharedDataPaths(c), c.d, dynamicType(c.d) FROM (SELECT CAST(t, 'JSON(SHARED REGEXP \'^d\')') AS c FROM src_05872 WHERE id = 0);
+SELECT 'UInt8 to Bool, rules added', toUInt8(CAST('{"a": 42}'::JSON(a UInt8), 'JSON(a Bool, SHARED REGEXP \'^p\')').a);
+SELECT 'UInt8 to Bool, rules removed', toUInt8(CAST('{"a": 42}'::JSON(a UInt8, SHARED REGEXP '^p'), 'JSON(a Bool)').a);
 
 CREATE TABLE dst_05872 (id UInt64, j JSON(a Int64, SHARED REGEXP '^d')) ENGINE = MergeTree ORDER BY id;
 INSERT INTO dst_05872 SELECT id, CAST(j, 'JSON(a Int64, SHARED REGEXP \'^d\')') FROM src_05872;

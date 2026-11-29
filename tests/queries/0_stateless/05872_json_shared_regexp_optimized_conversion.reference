@@ -3,6 +3,8 @@ rules only	JSON(SKIP x, SHARED REGEXP \'^d\')	['a','k']	['d','d2']	2
 skip rule removed	JSON(SHARED REGEXP \'^d\')	['a','k']	['d','d2']	2
 typed path added	JSON(a Int64, SKIP x, SHARED REGEXP \'^d\')	['k']	['d','d2']	1	2
 typed path removed	JSON(SHARED REGEXP \'^d\')	['k']	['d','d2']	3	Int64
+UInt8 to Bool, rules added	1
+UInt8 to Bool, rules removed	1
 inserted	k	6
 inserted shared	d	6
 inserted shared	d2	6
@@ -15,6 +17,8 @@ rules only	JSON(SKIP x, SHARED REGEXP \'^d\')	['a','k']	['d','d2']	2
 skip rule removed	JSON(SHARED REGEXP \'^d\')	['a','k']	['d','d2']	2
 typed path added	JSON(a Int64, SKIP x, SHARED REGEXP \'^d\')	['k']	['d','d2']	1	2
 typed path removed	JSON(SHARED REGEXP \'^d\')	['k']	['d','d2']	3	Int64
+UInt8 to Bool, rules added	1
+UInt8 to Bool, rules removed	1
 inserted	k	6
 inserted shared	d	6
 inserted shared	d2	6

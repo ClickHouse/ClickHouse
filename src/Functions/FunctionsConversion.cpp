@@ -3848,13 +3848,18 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
     }
 
     /// Types that differ only in path placement store values alike, so copy the column instead of the text round trip.
+    /// equalsExceptPathPlacement compares typed paths with equals, so also require identical path types.
     if (const auto * from_object = checkAndGetDataType<DataTypeObject>(from_type.get());
         from_object && from_object->equalsExceptPathPlacement(*to_object))
     {
-        return [](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count)
-        {
-            return copyObjectColumnToType(arguments[0].column, result_type, input_rows_count);
-        };
+        const auto & to_typed = to_object->getTypedPaths();
+        const auto & from_typed = from_object->getTypedPaths();
+        if (std::all_of(from_typed.begin(), from_typed.end(),
+                [&](const auto & entry) { return entry.second->getName() == to_typed.at(entry.first)->getName(); }))
+            return [](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count)
+            {
+                return copyObjectColumnToType(arguments[0].column, result_type, input_rows_count);
+            };
     }
 
     /// Optimized Object(JSON) -> Object(JSON) conversion: avoid full serialize+parse when
