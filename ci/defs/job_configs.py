@@ -1756,6 +1756,25 @@ class JobConfigs:
             requires=[ArtifactNames.CH_ARM_BINARY],
         ),
     )
+    # The stateless suite with the clocks of every process shifted to a random time between 2038 and 2080
+    # (`MUSL_CLOCK_REALTIME_OFFSET` of the bundled musl, see `choose_clock_offset` in `functional_tests.py`),
+    # to find time bombs: code and tests that will break at some date, such as at Y2038. Without `s3 storage`,
+    # so that the tables do not depend on an object storage that sees the real time.
+    functional_tests_arm_binary_clock_offset_jobs = common_ft_job_config.parametrize(
+        Job.ParamSet(
+            parameter="arm_binary, clock offset, parallel",
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
+            requires=[ArtifactNames.CH_ARM_BINARY],
+        ),
+        Job.ParamSet(
+            parameter="arm_binary, clock offset, sequential",
+            runs_on=RunnerLabels.ARM_SMALL,
+            requires=[ArtifactNames.CH_ARM_BINARY],
+        ),
+    )
+    # Each run takes a new random offset, even when the build is cached.
+    for job in functional_tests_arm_binary_clock_offset_jobs:
+        job.digest_config = None
     # The same for the full integration run: all test modules, including the ones the coverage
     # run leaves to `excluded_from_llvm`, except the modules that skip themselves on ARM
     # (`is_arm()`: `test_storage_hdfs`, `test_storage_kafka`, `test_ytsaurus`, ...). Those are

@@ -1,0 +1,12 @@
+    Tests whose failures are tolerated when the clocks are shifted to a random time between 2038 and 2080
+    (`MUSL_CLOCK_REALTIME_OFFSET`, the `clock offset` CI job). Each of them is a time bomb or depends on a tool that
+    does not see the shifted clock. Remove a test from here when it is fixed.
+
+    Fixed dates with a 40 year TTL: the TTL expires at 2040-10.
+01622_multiple_ttls
+03774_ttl_group_by_lowcardinality
+    `EmbeddedRocksDB` with a TTL: RocksDB stores the timestamps as `int32_t` (`contrib/rocksdb/utilities/ttl`), and
+    fails with `Corruption: Error: Timestamp < ttl feature release time!` after 2038-01-19.
+02416_rocksdb_delete_update
+    Waits for the time of the server with the shell `date`, which sees the real clock.
+05320_queries_quota_interval_rollover

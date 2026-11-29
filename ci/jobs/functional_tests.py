@@ -1,9 +1,11 @@
 import argparse
+import datetime
 import json
 import os
 import random
 import re
 import subprocess
+import time
 import traceback
 import zlib
 from collections.abc import Mapping
@@ -110,7 +112,7 @@ def parse_args():
     )
     parser.add_argument(
         "--options",
-        help="Comma-separated options. Examples: parallel|sequential|BATCH_NUM/BATCH_TOT|s3 storage|DBReplicated|azure|AsyncInsert|BugfixValidation|coverage",
+        help="Comma-separated options. Examples: parallel|sequential|BATCH_NUM/BATCH_TOT|s3 storage|DBReplicated|azure|AsyncInsert|BugfixValidation|coverage|clock offset",
         default="",
     )
     parser.add_argument(
@@ -279,6 +281,21 @@ OPTIONS_TO_TEST_RUNNER_ARGUMENTS = {
 
 
 AUTOPR_ARGUMENT = "--autopr"
+
+# The bundled musl adds this many seconds to the realtime clocks of a process (and to the file times it sees).
+# Every process of the job inherits it: the server, Keeper, and the clients run by the tests.
+CLOCK_OFFSET_ENV = "MUSL_CLOCK_REALTIME_OFFSET"
+
+
+def choose_clock_offset():
+    """A random offset that moves the clocks to a time between 2038 and 2080.
+
+    After 2038-01-19 a signed 32-bit `time_t` overflows (Y2038). The end is well before 2106, where `DateTime`
+    overflows, so that tests adding years to `now()` stay in range.
+    """
+    begin = int(datetime.datetime(2038, 2, 1, tzinfo=datetime.timezone.utc).timestamp())
+    end = int(datetime.datetime(2080, 1, 1, tzinfo=datetime.timezone.utc).timestamp())
+    return random.randint(begin, end) - int(time.time())
 
 
 def parallel_replicas_job_runs_autopr(sha):
@@ -531,6 +548,7 @@ def main():
     is_llvm_coverage = False
     is_excluded_from_llvm = False
     is_per_test_coverage = False
+    is_clock_offset = False
     runner_options = ""
     # optimal value for most of the jobs
     nproc = int(Utils.cpu_count() * 0.6)
@@ -546,6 +564,8 @@ def main():
         elif to in OPTIONS_TO_TEST_RUNNER_ARGUMENTS:
             pass
         elif to == "per_test_coverage":
+            pass
+        elif to == "clock offset":
             pass
         else:
             assert False, f"Unknown option [{to}]"
@@ -578,6 +598,8 @@ def main():
             is_excluded_from_llvm = True
         if "per_test_coverage" in to:
             is_per_test_coverage = True
+        if to == "clock offset":
+            is_clock_offset = True
         if "s3 storage" in to:
             is_s3_storage = True
         if "azure" in to:
@@ -734,6 +756,16 @@ def main():
         )
         autopr_mode_note = "Ran with automatic parallel replicas (automatic_parallel_replicas_mode = 1)."
         print(f"NOTE: {autopr_mode_note}")
+
+    clock_offset_note = ""
+    if is_clock_offset:
+        clock_offset = choose_clock_offset()
+        os.environ[CLOCK_OFFSET_ENV] = str(clock_offset)
+        shifted_time = datetime.datetime.fromtimestamp(time.time() + clock_offset, tz=datetime.timezone.utc)
+        clock_offset_note = (
+            f"Ran with the clocks shifted to {shifted_time:%Y-%m-%d %H:%M:%S} UTC ({CLOCK_OFFSET_ENV}={clock_offset})."
+        )
+        print(f"NOTE: {clock_offset_note}")
 
     if is_shared_catalog or is_parallel_replicas:
         pass
@@ -1224,7 +1256,9 @@ def main():
             f"prof_prefix:{temp_dir}/jemalloc_profiles/clickhouse.jemalloc"
         )
 
-        if not is_llvm_coverage:
+        # With shifted clocks, the TLS certificate of the CI Logs cluster looks expired, and the exported times
+        # would be wrong anyway.
+        if not is_llvm_coverage and not is_clock_offset:
             commands.append(configure_log_export)
 
         results.append(
@@ -1298,7 +1332,7 @@ def main():
                 # triaging Kafka/Avro test failures caused by a broken setup.
                 return False
 
-            if not Info().is_local_run:
+            if not Info().is_local_run and not is_clock_offset:
                 if not CH.start_log_exports(stop_watch.start_time):
                     info.add_workflow_warning("Failed to start log export")
                     print("Failed to start log export")
@@ -1663,7 +1697,7 @@ def main():
                 info.job_name, results + [test_result], info.is_local_run
             )
 
-        if not info.is_local_run:
+        if not info.is_local_run and not is_clock_offset:
             CH.stop_log_exports()
 
         results.append(test_result)
@@ -1902,7 +1936,7 @@ def main():
         results=results,
         stopwatch=stop_watch,
         files=CH.logs + debug_files,
-        info=" ".join(x for x in (autopr_mode_note, job_info) if x),
+        info=" ".join(x for x in (autopr_mode_note, clock_offset_note, job_info) if x),
     )
 
     if bugfix_validation_no_repro:
