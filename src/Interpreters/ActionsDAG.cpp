@@ -533,7 +533,7 @@ UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * inp
     if (node)
     {
         node->updateHash(
-            hash, /*build_independent=*/true, input_header, registry.with_variable_size_constant_values, registry.folded_constants);
+            hash, /*build_independent=*/true, input_header, /*with_variable_size_constant_values=*/false, registry.folded_constants);
     }
     else
     {
@@ -5524,15 +5524,13 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
         writeIntBinary(column_flags, out);
 
         /// A cache key (`registry.for_cache_key`) leaves out a constant's value when it has no fixed
-        /// size, unless `registry.with_variable_size_constant_values`, with the same contract as `updateHash`:
+        /// size, with the same contract as `updateHash` with `with_variable_size_constant_values = false`:
         /// such a value can be arbitrarily large (a folded scalar subquery), and hashing it on every
         /// execution costs more than the rest of planning. It also leaves out the value of the
         /// runtime-filter id carrier, a volatile per-plan-build rendezvous key whose `result_name` is its
         /// stable identity. This output is hash-only and never deserialized; the transmission path
         /// (`for_cache_key == false`) always writes the value.
-        if (has_column
-            && !(registry.for_cache_key
-                 && (node.is_runtime_filter_id || (!registry.with_variable_size_constant_values && !node.column->valuesHaveFixedSize()))))
+        if (has_column && !(registry.for_cache_key && (node.is_runtime_filter_id || !node.column->valuesHaveFixedSize())))
             serializeConstant(*node.result_type, *node.column, out, registry, input_header);
 
         if (node.type == ActionType::INPUT)

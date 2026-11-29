@@ -1015,11 +1015,9 @@ void considerEnablingParallelReplicas(
     /// `automatic_parallel_replicas_remember_boundary` off every query does.
     ///
     /// The statistics and the remembered boundary are for the next execution, which folds `now() - INTERVAL 1 DAY` to
-    /// another value, so their keys take such a constant as the expression it was folded from, and they leave out the
-    /// values of no fixed size. That is fine for an estimate, and the remembered boundary can only decline: a plan
-    /// that goes parallel is matched again below, on keys that hash every value (see `matching_keys`).
-    const auto statistics_keys
-        = calculateHashTableCacheKeys(root, {.folded_constants = optimization_settings.query_folded_constants.get()});
+    /// another value, so their keys take such a constant as the expression it was folded from. The remembered boundary
+    /// can only decline: a plan that goes parallel is matched again below, on the values.
+    const auto statistics_keys = calculateHashTableCacheKeys(root, optimization_settings.query_folded_constants.get());
     auto & stats_cache = getRuntimeDataflowStatisticsCache();
     /// Where the replicas' half ends also depends on settings that leave the single-replica plan as it is, so the
     /// key carries them beside the root's hash.
@@ -1106,13 +1104,11 @@ void considerEnablingParallelReplicas(
     }
     LOG_TRACE(getLogger("AutoParallelReplicas"), "Top node of replicas plan: {}", replicas_plan_boundary->step->getName());
 
-    /// The replicas plan takes over this plan's index analysis, so the two plans are to match only where they filter on
-    /// the same values: the keys hash every constant by its value. The analyses of a query share what they fold `now()`
-    /// and the like to (see `QueryFoldedConstantsCache`), so where the values differ, the query reads a setting that
-    /// the replicas plan is built with another value of.
-    constexpr PlanKeyConstants matching_keys{.all_values = true};
-    const auto nopr_node_hashes = calculateHashTableCacheKeys(root, matching_keys);
-    const auto pr_node_hashes = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), matching_keys);
+    /// The replicas plan takes over this plan's index analysis, so the two are matched on keys that hash a constant by
+    /// its value: they are to filter on the same values. The analysis of the replicas plan folds `now()` to what the
+    /// analysis of this plan did (see `QueryFoldedConstantsCache`), so the two agree on it.
+    const auto nopr_node_hashes = calculateHashTableCacheKeys(root);
+    const auto pr_node_hashes = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode());
     single_replica_plan_boundary
         = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(replicas_plan_boundary), root, nopr_node_hashes).first;
     if (!single_replica_plan_boundary)

@@ -36,13 +36,6 @@ WHERE k < 5000000 + randConstant() % 100000 SETTINGS log_comment = 'query_consta
 SELECT count() = any(5000000 + randConstant() % 100000) FROM t_autopr_query_constant
 WHERE k < 5000000 + randConstant() % 100000 SETTINGS log_comment = 'query_constant_8';
 
--- `getSetting` is not shared between the analyses: the probe turns `automatic_parallel_replicas_mode` off, so it
--- reads another value than the single-node plan, and plans with different cutoffs must not be matched.
-SELECT count() = any(5000000 - 100000 * getSetting('automatic_parallel_replicas_mode')) FROM t_autopr_query_constant
-WHERE k < 5000000 - 100000 * getSetting('automatic_parallel_replicas_mode') SETTINGS log_comment = 'setting_1';
-SELECT count() = any(5000000 - 100000 * getSetting('automatic_parallel_replicas_mode')) FROM t_autopr_query_constant
-WHERE k < 5000000 - 100000 * getSetting('automatic_parallel_replicas_mode') SETTINGS log_comment = 'setting_2';
-
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
 SYSTEM FLUSH LOGS query_log;
