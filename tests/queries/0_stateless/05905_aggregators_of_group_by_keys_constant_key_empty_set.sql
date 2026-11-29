@@ -6,6 +6,7 @@ SET empty_result_for_aggregation_by_constant_keys_on_empty_set = 0, optimize_agg
 
 SELECT count() FROM (SELECT max('a') AS m FROM numbers(0) GROUP BY 'a');
 SELECT max('a') FROM numbers(0) GROUP BY 'a';
+SELECT max('a'), count() FROM numbers(0) GROUP BY 'a';
 SELECT any('x'), anyLast('y') FROM numbers(0) GROUP BY 'x', 'y';
 SELECT groupBitOr(toUInt8(5)), quantileExact(toUInt8(5)) FROM numbers(0) GROUP BY toUInt8(5);
 SELECT min(toLowCardinality('a')) FROM numbers(0) GROUP BY toLowCardinality('a');
