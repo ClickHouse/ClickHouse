@@ -67,14 +67,14 @@ INSERT INTO tab_typed SELECT * FROM tab_split_by_string;
 INSERT INTO tab_postprocessor VALUES (1, '{"key": "the QUICK Brown fox"}'), (2, '{"key": "lazy dog"}');
 
 SELECT 'splitByString';
-SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key::String, ['quick', 'brown']) ORDER BY id);
-SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key::String, ['quick', 'brown']) ORDER BY id) SETTINGS use_skip_indexes = 0;
-SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key::String, ['quick']) ORDER BY id);
-SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key::String, ['quick']) ORDER BY id) SETTINGS use_skip_indexes = 0;
-SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key::String, ['quick', 'cat']) ORDER BY id);
-SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key::String, ['quick', 'cat']) ORDER BY id) SETTINGS use_skip_indexes = 0;
-SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key::String, 'quick brown') ORDER BY id);
-SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key::String, 'quick brown') ORDER BY id) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key.:String, ['quick', 'brown']) ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key.:String, ['quick', 'brown']) ORDER BY id) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key.:String, ['quick']) ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key.:String, ['quick']) ORDER BY id) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key.:String, ['quick', 'cat']) ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key.:String, ['quick', 'cat']) ORDER BY id) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key.:String, 'quick brown') ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_string WHERE hasPhrase(data.key.:String, 'quick brown') ORDER BY id) SETTINGS use_skip_indexes = 0;
 
 SELECT 'splitByString, index condition';
 SELECT trim(explain) FROM (
@@ -85,18 +85,18 @@ WHERE explain LIKE '%tokens:%'
 SETTINGS enable_parallel_replicas = 0;
 
 SELECT 'splitByNonAlpha';
-SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_non_alpha WHERE hasPhrase(data.key::String, ['quick', 'brown']) ORDER BY id);
-SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_non_alpha WHERE hasPhrase(data.key::String, ['quick', 'brown']) ORDER BY id) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_non_alpha WHERE hasPhrase(data.key.:String, ['quick', 'brown']) ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM tab_split_by_non_alpha WHERE hasPhrase(data.key.:String, ['quick', 'brown']) ORDER BY id) SETTINGS use_skip_indexes = 0;
 
 SELECT 'array';
-SELECT groupArray(id) FROM (SELECT id FROM tab_array WHERE hasPhrase(data.key::String, ['quick', 'brown'], 'array') ORDER BY id);
-SELECT groupArray(id) FROM (SELECT id FROM tab_array WHERE hasPhrase(data.key::String, ['quick', 'brown'], 'array') ORDER BY id) SETTINGS use_skip_indexes = 0;
-SELECT groupArray(id) FROM (SELECT id FROM tab_array WHERE hasPhrase(data.key::String, ['the quick brown fox'], 'array') ORDER BY id);
-SELECT groupArray(id) FROM (SELECT id FROM tab_array WHERE hasPhrase(data.key::String, ['the quick brown fox'], 'array') ORDER BY id) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM (SELECT id FROM tab_array WHERE hasPhrase(data.key.:String, ['quick', 'brown'], 'array') ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM tab_array WHERE hasPhrase(data.key.:String, ['quick', 'brown'], 'array') ORDER BY id) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM (SELECT id FROM tab_array WHERE hasPhrase(data.key.:String, ['the quick brown fox'], 'array') ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM tab_array WHERE hasPhrase(data.key.:String, ['the quick brown fox'], 'array') ORDER BY id) SETTINGS use_skip_indexes = 0;
 
 SELECT 'ngrams';
-SELECT groupArray(id) FROM (SELECT id FROM tab_ngrams WHERE hasPhrase(data.key::String, ['qui', 'uic', 'ick'], 'ngrams(3)') ORDER BY id);
-SELECT groupArray(id) FROM (SELECT id FROM tab_ngrams WHERE hasPhrase(data.key::String, ['qui', 'uic', 'ick'], 'ngrams(3)') ORDER BY id) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM (SELECT id FROM tab_ngrams WHERE hasPhrase(data.key.:String, ['qui', 'uic', 'ick'], 'ngrams(3)') ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM tab_ngrams WHERE hasPhrase(data.key.:String, ['qui', 'uic', 'ick'], 'ngrams(3)') ORDER BY id) SETTINGS use_skip_indexes = 0;
 
 SELECT 'typed path';
 SELECT groupArray(id) FROM (SELECT id FROM tab_typed WHERE hasPhrase(data.key, ['quick', 'brown']) ORDER BY id);

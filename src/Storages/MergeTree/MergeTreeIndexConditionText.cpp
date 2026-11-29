@@ -1198,7 +1198,7 @@ static bool readsDynamicOrVariantValues(const RPNBuilderTreeNode & node)
 static bool searchesOnlyStrings(const String & function_name)
 {
     return function_name == "hasToken" || function_name == "hasTokenOrNull"
-        || function_name == "like" || function_name == "ilike" || function_name == "match"
+        || function_name == "like" || function_name == "ilike" || function_name == "match" || function_name == "fullMatch"
         || function_name == "startsWith" || function_name == "endsWith";
 }
 
