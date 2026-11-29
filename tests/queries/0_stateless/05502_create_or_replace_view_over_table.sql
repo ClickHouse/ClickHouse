@@ -2,6 +2,7 @@
 -- https://github.com/ClickHouse/ClickHouse/issues/75690
 
 DROP TABLE IF EXISTS t_05502;
+DROP TABLE IF EXISTS src_05502;
 DROP VIEW IF EXISTS v_05502;
 DROP VIEW IF EXISTS v_05502_absent;
 
@@ -10,6 +11,12 @@ INSERT INTO t_05502 VALUES (1);
 
 CREATE OR REPLACE VIEW t_05502 AS SELECT 2 AS b; -- { serverError INCORRECT_QUERY }
 CREATE OR REPLACE MATERIALIZED VIEW t_05502 ENGINE = Memory AS SELECT 2 AS b; -- { serverError INCORRECT_QUERY }
+
+-- The query is refused before the `POPULATE` runs, so the `throwIf` below is never reached.
+CREATE TABLE src_05502 (x Int) ENGINE = MergeTree ORDER BY x;
+INSERT INTO src_05502 VALUES (1);
+CREATE OR REPLACE MATERIALIZED VIEW t_05502 ENGINE = Memory POPULATE AS SELECT throwIf(x = 1) AS b FROM src_05502; -- { serverError INCORRECT_QUERY }
+
 SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 't_05502';
 SELECT * FROM t_05502;
 
@@ -25,6 +32,7 @@ SELECT * FROM v_05502_absent;
 
 DROP VIEW v_05502_absent;
 DROP VIEW v_05502;
+DROP TABLE src_05502;
 DROP TABLE t_05502;
 
 -- A `Memory` database has no atomic rename, so the replace drops the old object in place, and must refuse there too.

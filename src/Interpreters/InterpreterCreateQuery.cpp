@@ -3374,6 +3374,12 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
             }
         }
 
+        /// Fail before the replacement is created and populated. The name has no `DDLGuard` here,
+        /// so `pre_swap_check` below checks again before the swap.
+        if (create.replace_view)
+            if (auto table = database->tryGetTable(table_to_replace_name, current_context))
+                checkCanBeReplacedByView(*table);
+
         if (mode <= LoadingStrictnessLevel::CREATE)
             database->checkTableNameLength(table_to_replace_name);
     }
@@ -3562,7 +3568,10 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         interpreter_rename.setPreSwapCheck(
             [&current_context, &create](const StorageID & to_drop_id)
             {
-                if (auto to_drop = DatabaseCatalog::instance().tryGetTable(to_drop_id, current_context))
+                /// Look the name up in the database, not through the query's storage cache, so this checks
+                /// the object the `EXCHANGE` swaps out even if the cache holds an older one for the name.
+                auto database = DatabaseCatalog::instance().tryGetDatabase(to_drop_id.getDatabaseName());
+                if (auto to_drop = database ? database->tryGetTable(to_drop_id.getTableName(), current_context) : nullptr)
                 {
                     if (create.replace_view)
                         checkCanBeReplacedByView(*to_drop);
