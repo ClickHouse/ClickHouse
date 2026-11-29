@@ -59,15 +59,21 @@ namespace
 /// Returns false when the directory is missing or not empty.
 bool removeDirectoryIfEmpty(const fs::path & directory)
 {
+#if defined(_WIN32)
+    /// The native path is wide on Windows, and the narrow `rmdir` would take it in the ANSI code page.
+    if (0 == ::_wrmdir(directory.c_str()))
+        return true;
+#else
     if (0 == ::rmdir(directory.c_str()))
         return true;
+#endif
 
     /// Saved because building the exception message may change `errno`.
     const int rmdir_errno = errno;
     if (rmdir_errno == ENOENT || rmdir_errno == ENOTEMPTY || rmdir_errno == EEXIST)
         return false;
     ErrnoException::throwFromPathWithErrno(
-        ErrorCodes::CANNOT_RMDIR, directory, rmdir_errno, "Cannot remove directory {}", directory.string());
+        ErrorCodes::CANNOT_RMDIR, pathToString(directory), rmdir_errno, "Cannot remove directory {}", pathToString(directory));
 }
 
 }

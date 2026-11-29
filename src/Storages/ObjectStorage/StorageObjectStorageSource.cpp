@@ -2703,10 +2703,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         {
             Names names_to_extract;
             NameSet seen_names;
-            auto add_name = [&](const String & name)
+            auto add_name = [&](const String & column_name)
             {
-                if (seen_names.insert(name).second)
-                    names_to_extract.push_back(name);
+                if (seen_names.insert(column_name).second)
+                    names_to_extract.push_back(column_name);
             };
             for (const auto & column : read_from_format_info.requested_columns)
                 add_name(column.getNameInStorage());

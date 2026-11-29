@@ -803,7 +803,7 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
     {
         String mutation_pointer_value;
         bool is_finished = !queue.isMutationKilled(mutation_id)
-            && getZooKeeper()->tryGet(fs::path(zookeeper_path) / "replicas" / replica / "mutation_pointer", mutation_pointer_value)
+            && getZooKeeper()->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "mutation_pointer"), mutation_pointer_value)
             && mutation_pointer_value >= mutation_id;
 
         if (!is_finished)
@@ -11742,7 +11742,7 @@ std::pair<bool, NameSet> getParentLockedBlobs(const ZooKeeperWithFaultInjectionP
             if (code != Coordination::Error::ZOK)
             {
                 LOG_INFO(log, "Cannot get parent files from ZooKeeper on path ({}), error {}, assuming the parent was removed concurrently",
-                            (fs::path(zero_copy_part_path_prefix) / part_candidate_info_str).string(), code);
+                            zkutil::joinZooKeeperPath(zero_copy_part_path_prefix, part_candidate_info_str), code);
                 continue;
             }
 
@@ -11758,7 +11758,7 @@ std::pair<bool, NameSet> getParentLockedBlobs(const ZooKeeperWithFaultInjectionP
                 if (code != Coordination::Error::ZOK)
                 {
                     LOG_INFO(log, "Cannot get parent locks in ZooKeeper on path ({}), error {}, assuming the parent was removed concurrently",
-                              (fs::path(zero_copy_part_path_prefix) / part_candidate_info_str).string(), errorMessage(code));
+                              zkutil::joinZooKeeperPath(zero_copy_part_path_prefix, part_candidate_info_str), errorMessage(code));
                     continue;
                 }
 
