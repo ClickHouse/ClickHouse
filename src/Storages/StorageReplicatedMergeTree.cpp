@@ -2901,17 +2901,16 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                     String quorum_path;
                     ReplicatedMergeTreeQuorumEntry quorum_entry;
 
-                    if (zookeeper->tryGet(quorum_unparallel_path, quorum_str, &quorum_stat))
-                        quorum_path = quorum_unparallel_path;
-                    else
-                    {
-                        quorum_str = zookeeper->get(quorum_parallel_path, &quorum_stat);
+                    /// /quorum/status may belong to another (sequential) insert while this part has a parallel quorum.
+                    if (zookeeper->tryGet(quorum_parallel_path, quorum_str, &quorum_stat))
                         quorum_path = quorum_parallel_path;
-                    }
+                    else if (zookeeper->tryGet(quorum_unparallel_path, quorum_str, &quorum_stat))
+                        quorum_path = quorum_unparallel_path;
 
-                    quorum_entry.fromString(quorum_str);
+                    if (!quorum_path.empty())
+                        quorum_entry.fromString(quorum_str);
 
-                    if (quorum_entry.part_name == entry.new_part_name)
+                    if (!quorum_path.empty() && quorum_entry.part_name == entry.new_part_name)
                     {
                         ops.emplace_back(zkutil::makeRemoveRequest(quorum_path, quorum_stat.version));
                         auto part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
@@ -2959,10 +2958,9 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                     }
                     else
                     {
-                        LOG_WARNING(log, "No active replica has part {}, "
-                                         "but that part needs quorum and /quorum/status contains entry about another part {}. "
+                        LOG_WARNING(log, "No active replica has part {}, but that part needs quorum and there is no quorum node for it. "
                                          "It means that part was successfully written to {} replicas, but then all of them goes offline. "
-                                         "Or it is a bug.", entry.new_part_name, quorum_entry.part_name, entry.quorum);
+                                         "Or it is a bug.", entry.new_part_name, entry.quorum);
                     }
                 }
             }
@@ -10378,6 +10376,8 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
 
     /// A range for log entry to remove parts from the source table (myself).
     auto zookeeper = getZooKeeper();
+    /// The destination may use another (auxiliary) ZooKeeper.
+    auto dest_zookeeper = dest_table_storage->getZooKeeper();
     /// Retry if alter_partition_version changes
     for (size_t retry = 0; retry < 1000; ++retry)
     {
@@ -10442,7 +10442,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
         /// Clone parts into destination table.
         String dest_alter_partition_version_path = dest_table_storage->zookeeper_path + "/alter_partition_version";
         Coordination::Stat dest_alter_partition_version_stat;
-        zookeeper->get(dest_alter_partition_version_path, &dest_alter_partition_version_stat);
+        dest_zookeeper->get(dest_alter_partition_version_path, &dest_alter_partition_version_stat);
         std::vector<scope_guard> temporary_parts_locks;
 
         for (const auto & src_part : src_all_parts)
@@ -10457,7 +10457,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
 
             auto lock = dest_table_storage->allocateBlockNumber(
                 partition_id,
-                zookeeper,
+                dest_zookeeper,
                 block_id_path);
 
             if (!lock.isLocked())
@@ -10566,7 +10566,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
                 for (const auto & dst_part : dst_parts)
                     dest_table_storage->lockSharedData(*dst_part, false, /*hardlinked_files*/ {});
 
-                Coordination::Error code = zookeeper->tryMulti(ops, op_results);
+                Coordination::Error code = dest_zookeeper->tryMulti(ops, op_results);
                 if (code == Coordination::Error::ZBADVERSION)
                     continue;
                 zkutil::KeeperMultiException::check(code, ops, op_results);
