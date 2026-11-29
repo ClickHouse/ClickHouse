@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-# Checks that Keeper does not crash when a Raft peer replies with a malformed
-# response. A crafted join_cluster_response whose declared hint length exceeds
-# the response body used to underflow the context length and overwrite memory.
+# Checks that Keeper rejects out-of-range hint lengths in Raft peer responses
+# and continues serving client requests.
 import socket
 import struct
 import zlib
@@ -55,7 +54,7 @@ def started_cluster():
         cluster.shutdown()
 
 
-def send_malformed_response(keeper_ip, hint_len):
+def send_malformed_response(keeper_ip, peer_id, hint_len):
     # Determine the address Keeper will use to reach us, and listen on it.
     probe = socket.create_connection((keeper_ip, 9181), timeout=10)
     local_ip = probe.getsockname()[0]
@@ -65,9 +64,13 @@ def send_malformed_response(keeper_ip, hint_len):
     listener.bind((local_ip, 0)); listener.listen(1); listener.settimeout(30)
     local_port = listener.getsockname()[1]
 
-    # Raw add_server_request naming us as server.2 so Keeper connects back.
+    # Ask Keeper to connect back to the test peer.
     s = socket.create_connection((keeper_ip, RAFT_PORT), timeout=10)
-    s.sendall(add_server_request(src=2, dst=1, new_id=2, endpoint=f"{local_ip}:{local_port}"))
+    s.sendall(
+        add_server_request(
+            src=peer_id, dst=1, new_id=peer_id, endpoint=f"{local_ip}:{local_port}"
+        )
+    )
     try:
         s.recv(256)
     except Exception:
@@ -81,30 +84,40 @@ def send_malformed_response(keeper_ip, hint_len):
         conn.recv(4096)
     except Exception:
         pass
-    conn.sendall(join_cluster_response(src=2, dst=1, hint_len=hint_len))
+    conn.sendall(join_cluster_response(src=peer_id, dst=1, hint_len=hint_len))
     conn.close()
     listener.close()
 
 
-def test_malformed_hint_length_does_not_crash_keeper(started_cluster):
+@pytest.mark.parametrize(
+    "peer_id,hint_len",
+    [
+        pytest.param(2, 4105, id="oversized-hint"),
+        pytest.param(3, 0, id="undersized-hint"),
+    ],
+)
+def test_malformed_hint_length_is_rejected(started_cluster, peer_id, hint_len):
     keeper_ip = cluster.get_instance_ip(node1.name)
 
-    # hint_len (4105) exceeds the response body -> context length underflow.
-    send_malformed_response(keeper_ip, hint_len=4105)
+    send_malformed_response(keeper_ip, peer_id, hint_len)
 
-    # The leader must reject the response (not crash): it logs the rejection,
-    # which also proves the parser actually processed the crafted response. The
-    # parser runs asynchronously, so wait for the line rather than checking once.
+    # A different peer ID for each case ties the log line to this response.
     node1.wait_for_log_line(
-        "received a malformed response from peer 2", timeout=30
+        f"received a malformed response from peer {peer_id}", timeout=30
     )
 
     # And it must stay up and keep serving.
     keeper_utils.wait_until_connected(cluster, node1)
     zk = keeper_utils.get_fake_zk(cluster, node1.name)
     try:
-        zk.create("/after_malformed_response", b"ok")
-        assert zk.get("/after_malformed_response")[0] == b"ok"
+        path = f"/after_malformed_response_{peer_id}"
+        zk.create(path, b"ok")
+        assert zk.get(path)[0] == b"ok"
     finally:
         zk.stop()
         zk.close()
+
+    # Wait for Keeper to finish retrying this join before the next case.
+    node1.wait_for_log_line(
+        rf"rpc failed again for the new coming server \({peer_id}\)", timeout=30
+    )

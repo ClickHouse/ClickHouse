@@ -7,6 +7,9 @@
         <coordination_settings>
             <operation_timeout_ms>5000</operation_timeout_ms>
             <session_timeout_ms>10000</session_timeout_ms>
+            <!-- Keep the RPC retry backoff ceiling at one heartbeat so a failed join finishes immediately. -->
+            <heart_beat_interval_ms>500</heart_beat_interval_ms>
+            <election_timeout_lower_bound_ms>750</election_timeout_lower_bound_ms>
         </coordination_settings>
         <raft_configuration>
             <server><id>1</id><hostname>node1</hostname><port>9234</port></server>
