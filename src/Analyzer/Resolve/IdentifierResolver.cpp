@@ -360,6 +360,11 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
                 throw;
             StorageID name_only_id(storage_id.database_name, storage_id.table_name);
             std::tie(storage, storage_lock) = refresh_task->getAndLockTargetTable(name_only_id, context);
+            /// As in the fallback below, adopt the identity of the replacement: `storage_id` still carries the UUID
+            /// of the dropped table, and a `TableNode` that pairs it with the new storage is not found by
+            /// the code that matches tables by their exact `StorageID`.
+            if (storage)
+                storage_id = storage->getStorageID();
         }
     }
     else
