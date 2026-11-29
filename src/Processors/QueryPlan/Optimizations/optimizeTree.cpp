@@ -989,8 +989,9 @@ void optimizeTreeSecondPass(
     /// The passes after the merge of the expressions leave adjacent expressions: PREWHERE puts one in the place of a filter
     /// it takes entirely, lazy materialization for joins adds one above `JoinLazyColumnsStep`. Merge them, as optimizing the
     /// plan again would: a plan fragment of plan-based parallel replicas is optimized again, and automatic parallel replicas
-    /// can't match it with this plan otherwise.
-    if (optimization_settings.merge_expressions)
+    /// can't match it with this plan otherwise. Not with the optimizations off, as for a mutation, whose expressions are a chain
+    /// of one step per mutation: merged, the chain would be one DAG as deep as the number of mutations.
+    if (optimization_settings.optimize_plan && optimization_settings.merge_expressions)
     {
         traverseQueryPlan(stack, root, NoOp{},
             [&](auto & frame_node)
