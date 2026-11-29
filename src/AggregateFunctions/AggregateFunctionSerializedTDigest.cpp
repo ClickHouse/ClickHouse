@@ -93,8 +93,10 @@ AggregateFunctionPtr createAggregateFunctionSerializedTDigest(
 
     const DataTypePtr & data_type = argument_types[0];
 
+    /// The sketch stores `Float64` values. 128-bit and 256-bit integers are rejected, because adjacent values
+    /// far outside of the `Float64` integer range would silently collapse into the same sketch item.
     WhichDataType which(*data_type);
-    if (which.isNumber())
+    if (which.isNativeInteger() || which.isFloat())
     {
         /// createWithNumericType returns nullptr for numeric types outside FOR_NUMERIC_TYPES (e.g. Decimal).
         if (auto * function = createWithNumericType<AggregationFunctionSerializedTDigest>(*data_type, argument_types, params))
@@ -119,7 +121,7 @@ Creates a serialized TDigest sketch for approximate percentile estimation.
 )";
     FunctionDocumentation::Syntax syntax = "serializedTDigest(expression)";
     FunctionDocumentation::Arguments arguments = {
-        {"expression", "Numeric expression.", {"Int*", "UInt*", "Float*"}}
+        {"expression", "Numeric expression of an integer type of at most 64 bits or of a floating-point type. The values are stored in the sketch as `Float64`. 128-bit and 256-bit integers are not supported: convert them explicitly, e.g. with `toFloat64`.", {"Int*", "UInt*", "Float*"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {
         "Serialized binary TDigest sketch.", {"String"}
