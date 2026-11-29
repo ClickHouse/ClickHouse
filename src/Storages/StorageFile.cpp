@@ -2838,7 +2838,8 @@ Chunk StorageFileSource::generate()
                 current_file_version_settled = file_version_known && isFileCacheVersionTokenSettled(file_version.mtime_sec);
 
                 /// The buckets of a split file describe the version of the file that was split.
-                if (split_file && *current_file_cache_version != split_file->file_cache_version)
+                /// A version that cannot be read (the file was removed after the `stat` above) is a change too.
+                if (split_file && (!current_file_cache_version || *current_file_cache_version != split_file->file_cache_version))
                     throw Exception(ErrorCodes::FILE_CHANGED_DURING_READ,
                         "File {} was modified while being read. Rerun the query", current_path);
 
