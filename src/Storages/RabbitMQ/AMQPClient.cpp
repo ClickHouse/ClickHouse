@@ -1208,35 +1208,39 @@ void Connection::confirmSelect()
 void Connection::publish(const String & exchange, const String & routing_key, std::string_view body, const MessageProperties & properties)
 {
     checkUsable();
+
+    /// Everything is encoded before anything is sent: an argument that cannot be encoded (e.g. a routing key longer than
+    /// 255 bytes) throws `BAD_ARGUMENTS` and leaves the connection usable, so that the caller does not reconnect for it.
+    String args;
+    writeShort(args, 0); /// reserved
+    writeShortString(args, exchange);
+    writeShortString(args, routing_key);
+    writeOctet(args, 0); /// mandatory, immediate
+
+    UInt16 flags = 0;
+    if (!properties.headers.empty())
+        flags |= Property::HEADERS;
+    if (properties.delivery_mode)
+        flags |= Property::DELIVERY_MODE;
+    if (!properties.message_id.empty())
+        flags |= Property::MESSAGE_ID;
+
+    String header;
+    writeShort(header, Class::BASIC);
+    writeShort(header, 0); /// weight
+    writeLongLong(header, body.size());
+    writeShort(header, flags);
+    /// In the order of the flags.
+    if (flags & Property::HEADERS)
+        writeTable(header, properties.headers);
+    if (flags & Property::DELIVERY_MODE)
+        writeOctet(header, properties.delivery_mode);
+    if (flags & Property::MESSAGE_ID)
+        writeShortString(header, properties.message_id);
+
     try
     {
-        String args;
-        writeShort(args, 0); /// reserved
-        writeShortString(args, exchange);
-        writeShortString(args, routing_key);
-        writeOctet(args, 0); /// mandatory, immediate
         sendMethod(CHANNEL, Class::BASIC, BasicMethod::PUBLISH, args);
-
-        UInt16 flags = 0;
-        if (!properties.headers.empty())
-            flags |= Property::HEADERS;
-        if (properties.delivery_mode)
-            flags |= Property::DELIVERY_MODE;
-        if (!properties.message_id.empty())
-            flags |= Property::MESSAGE_ID;
-
-        String header;
-        writeShort(header, Class::BASIC);
-        writeShort(header, 0); /// weight
-        writeLongLong(header, body.size());
-        writeShort(header, flags);
-        /// In the order of the flags.
-        if (flags & Property::HEADERS)
-            writeTable(header, properties.headers);
-        if (flags & Property::DELIVERY_MODE)
-            writeOctet(header, properties.delivery_mode);
-        if (flags & Property::MESSAGE_ID)
-            writeShortString(header, properties.message_id);
         sendFrame(FRAME_HEADER, CHANNEL, header);
 
         const size_t max_body_frame = frame_max - FRAME_OVERHEAD;

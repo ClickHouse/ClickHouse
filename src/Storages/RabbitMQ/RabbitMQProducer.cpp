@@ -55,7 +55,7 @@ void RabbitMQProducer::finishImpl()
     if (query_status)
         query_status->throwIfKilled();
     if (!publish_error.empty())
-        throw Exception(ErrorCodes::CANNOT_CONNECT_RABBITMQ, "{}", publish_error);
+        throw Exception(publish_error_code ? publish_error_code : ErrorCodes::CANNOT_CONNECT_RABBITMQ, "{}", publish_error);
 }
 
 void RabbitMQProducer::produce(const String & message, size_t, const Columns &, size_t)
@@ -102,9 +102,14 @@ void RabbitMQProducer::startProducingTaskLoop()
         {
             publish_error = publisher->publishStep(payloads);
         }
-        catch (...)
+        catch (const Exception & e)
         {
             /// The task runs in a schedule pool, which would only log the exception: it fails the INSERT instead.
+            publish_error = e.message();
+            publish_error_code = e.code();
+        }
+        catch (...)
+        {
             publish_error = getCurrentExceptionMessage(false);
         }
         if (!publish_error.empty())
