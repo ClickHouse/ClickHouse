@@ -429,6 +429,9 @@ void StorageNATS::initializeConsumersFunc()
 
     if (!subscribeConsumers())
     {
+        /// The consumers that did subscribe would take messages (with core NATS, also from the other members of a queue
+        /// group) while nothing streams them: they subscribe again together with the rest on the next attempt.
+        unsubscribeConsumers(/* discard_unread */ false);
         initialize_consumers_task->scheduleAfter(RESCHEDULE_MS);
         return;
     }
@@ -461,7 +464,16 @@ bool StorageNATS::subscribeConsumers()
             /// A consumer that is still subscribed (e.g. handed back by a direct `SELECT`) keeps its subscription
             /// and what it has received: replacing it would drop core NATS messages that cannot be delivered again.
             /// Only a consumer that lost its connection connects and subscribes again.
-            if (consumer->needsResubscribe())
+            if (consumer->isSubscriptionStale())
+            {
+                /// Handed back subscribed by a direct `SELECT` while the table had no views: what it received meanwhile
+                /// is returned to the server (JetStream) or dropped (core NATS), as for any viewless table.
+                consumer->finishAndReturnUnprocessed(INATSConsumer::SkippedMessages::Acknowledge);
+                consumer->unsubscribe();
+                consumer->discardUnreadCoreMessages();
+                consumer->subscribe();
+            }
+            else if (consumer->needsResubscribe())
             {
                 String error;
                 if (!consumer->maintainConnection(error))

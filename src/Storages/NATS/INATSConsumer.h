@@ -38,6 +38,11 @@ public:
 
     [[nodiscard]] bool isSubscribed() const { return subscribed; }
 
+    /// A direct `SELECT` handed the consumer back still subscribed while the table has no views. Its subscription and
+    /// what it received meanwhile are replaced when the streaming starts, see `StorageNATS::subscribeConsumers`.
+    void markSubscriptionStale() { subscription_stale = subscribed; }
+    [[nodiscard]] bool isSubscriptionStale() const { return subscription_stale; }
+
     /// True when the connection was lost, so that only a re-subscribe, which connects again, resumes consuming.
     bool needsResubscribe() { return subscribed && !connection.isConnected(); }
 
@@ -148,6 +153,7 @@ private:
     const String queue_name;
 
     bool subscribed = false;
+    bool subscription_stale = false;
 
     DequeWithMemoryTracking<MessageData> buffered;
     MessageData current;

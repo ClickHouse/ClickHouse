@@ -111,6 +111,10 @@ bool INATSConsumer::maintainConnection(String & error)
 {
     if (connection.isConnected())
     {
+        /// Takes what the connection received while idle: control messages of JetStream (e.g. the end of a pull request)
+        /// are processed, and data is buffered. Only with an empty buffer, so that it stays bounded.
+        if (buffered.empty())
+            salvageReceived();
         if (subscribed && buffered.empty() && !getConnection().hasReceived())
         {
             try
@@ -154,6 +158,7 @@ void INATSConsumer::subscribe()
         return;
 
     connect();
+    subscription_stale = false;
     try
     {
         subscribeImpl();
@@ -171,6 +176,7 @@ void INATSConsumer::subscribe()
 
 void INATSConsumer::unsubscribe()
 {
+    subscription_stale = false;
     if (!subscribed)
         return;
 
@@ -300,14 +306,12 @@ void INATSConsumer::finishAndReturnUnprocessed(SkippedMessages skipped_messages_
 {
     if (subscribed && !connection.isConnected())
     {
-        /// Nothing can be returned over a lost connection. What was received but not consumed is kept and inserted after
-        /// connecting again: the acknowledgements of JetStream messages work over any connection. The consumed messages
-        /// belong to the owner that is finishing, and are not committed: they are redelivered after the ACK deadline,
-        /// rather than acknowledged by the next owner of the consumer. Skipped messages are final only for `Acknowledge`.
+        /// What was received but not consumed is kept and inserted after connecting again. The consumed messages, which
+        /// were not committed, are returned to the server, and the skipped ones resolved, after connecting again: the reply
+        /// subjects of JetStream messages work over any connection, see `respond`.
         unsubscribe();
-        consumed_messages.clear();
-        if (skipped_messages_action != SkippedMessages::Acknowledge)
-            skipped_messages.clear();
+        respond(consumed_messages, "-NAK");
+        respond(skipped_messages, skipped_messages_action == SkippedMessages::Acknowledge ? "+ACK" : "-NAK");
         return;
     }
 

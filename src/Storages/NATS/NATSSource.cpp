@@ -103,8 +103,10 @@ NATSSource::~NATSSource()
     else if (!background_streaming)
     {
         /// A direct `SELECT` that got a consumer still subscribed by the streaming task leaves it
-        /// subscribed, and its local queue to whoever takes the consumer next.
+        /// subscribed, and its local queue to whoever takes the consumer next. The table has no views,
+        /// so the subscription is replaced when the streaming starts again.
         consumer->returnConsumed();
+        consumer->markSubscriptionStale();
     }
     else
     {
