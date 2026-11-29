@@ -9927,8 +9927,7 @@ void StorageReplicatedMergeTree::clearBlocksInPartition(
         if (!Coordination::isUserError(response.error))
             throw zkutil::KeeperException(response.error);
 
-        /// The whole `Multi` fails if one of its nodes was removed concurrently. A removed node can be created again by an insert
-        /// outside of the range, so read the nodes of the batch again and remove the ones that are still in the range one by one.
+        /// One concurrently removed node fails the whole `Multi`, and an insert outside of the range can create a removed node again.
         Strings paths;
         paths.reserve(batch.ops.size());
         for (const auto & op : batch.ops)
