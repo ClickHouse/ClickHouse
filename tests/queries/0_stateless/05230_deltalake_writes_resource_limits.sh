@@ -34,12 +34,18 @@ error_code() {
     grep -oE '\([A-Z_]+\)' | head -1
 }
 
+# 1000-row chunks of about 1 MB reach the sink one by one, so the 50 MB limit is hit while the sink
+# has data files open (one for the unpartitioned table, tens for the partitioned one), never while
+# the first block is built. A failed INSERT then has files to remove: without that cleanup the
+# cases below would print a non-zero number of data files.
+CHUNKS="max_block_size = 1000, min_insert_block_size_rows = 1000, min_insert_block_size_bytes = 0, max_threads = 1, max_insert_threads = 1"
+
 echo "-- memory limit exceeded while streaming rows (unpartitioned)"
 bootstrap "${ROOT}/mem" '[]'
 ${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --query "
     INSERT INTO FUNCTION deltaLakeLocal('${ROOT}/mem')
     SELECT number AS id, repeat('x', 1000) AS s, 0 AS p FROM numbers(3000000)
-    SETTINGS max_memory_usage = 50000000, max_block_size = 65536, max_threads = 1;
+    SETTINGS max_memory_usage = 50000000, ${CHUNKS};
 " 2>&1 < /dev/null | error_code
 state "${ROOT}/mem"
 
@@ -48,7 +54,7 @@ bootstrap "${ROOT}/mem_part" '["p"]'
 ${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --query "
     INSERT INTO FUNCTION deltaLakeLocal('${ROOT}/mem_part')
     SELECT number AS id, repeat('x', 1000) AS s, toInt32(number % 100) AS p FROM numbers(3000000)
-    SETTINGS max_memory_usage = 50000000, max_block_size = 65536, max_threads = 1;
+    SETTINGS max_memory_usage = 50000000, ${CHUNKS};
 " 2>&1 < /dev/null | error_code
 state "${ROOT}/mem_part"
 
