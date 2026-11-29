@@ -106,6 +106,38 @@ SELECT hasToken(a, 'YES') FROM tab WHERE src = 'foo' AND a != '' SETTINGS query_
 
 DROP TABLE tab;
 
+-- A text search rewritten in a step below no longer computes the index expression, so the steps above do not match it.
+CREATE TABLE tab
+(
+    s String,
+    m Map(String, String),
+    a String ALIAS if(hasToken(s, 'FOO'), 'yes', 'no'),
+    b String ALIAS concat(s, ' bar'),
+    c String ALIAS if(hasToken(m['a'], 'FOO'), 'yes', 'no'),
+    INDEX idx_s(s) TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(s)),
+    INDEX idx_m(mapValues(m)) TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(mapValues(m))),
+    INDEX idx_a(a) TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(a)),
+    INDEX idx_b(b) TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(b)),
+    INDEX idx_c(c) TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(c))
+)
+ENGINE = MergeTree ORDER BY tuple()
+-- A map with buckets reads `m['a']` as a subcolumn, which no longer matches the index expression of `c`.
+SETTINGS map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
+
+INSERT INTO tab(s, m) VALUES ('foo', map('a', 'FOO'));
+
+SELECT hasToken(a, 'YES') FROM tab;
+SELECT hasToken(a, 'YES') FROM (SELECT a FROM tab ORDER BY a LIMIT 1);
+SELECT hasToken(a, 'YES') FROM tab SETTINGS query_plan_enable_optimizations = 0;
+SELECT count() FROM (SELECT a FROM tab ORDER BY a LIMIT 1) WHERE hasToken(a, 'YES');
+SELECT count() FROM tab WHERE hasToken(a, 'YES') SETTINGS query_plan_enable_optimizations = 0, use_skip_indexes = 0;
+-- Another column of that step is still matched.
+SELECT h, hasToken(x, 'BAR') FROM (SELECT b AS x, hasToken(s, 'FOO') AS h FROM tab ORDER BY x LIMIT 1);
+-- So is one over a text search that the rewrite leaves unchanged (the preprocessor of `mapValues(m)` does not apply to `m['a']`).
+SELECT hasToken(c, 'YES') FROM (SELECT c FROM tab ORDER BY c LIMIT 1);
+
+DROP TABLE tab;
+
 -- Index analysis removes casts and `materialize`, so repeating them does not prevent matching the index expression.
 CREATE TABLE tab
 (

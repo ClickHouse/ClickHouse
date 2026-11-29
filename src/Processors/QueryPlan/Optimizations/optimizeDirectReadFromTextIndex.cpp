@@ -126,8 +126,40 @@ size_t getExpandedSize(const ActionsDAG::Node * node, ExpandedSizes & sizes, con
     return size;
 }
 
-/// Replaces the parts of `node` whose expanded size exceeds `max_size` by opaque inputs of `dag` named `opaque_name` and a
-/// number, which index analysis matches as columns. It may ignore a part, like the key of `m[key]` for `mapValues(m)`.
+/// An input named `opaque_name` and a number, which index analysis matches as a column.
+const ActionsDAG::Node * addOpaqueInput(ActionsDAG & dag, const String & opaque_name, const DataTypePtr & type)
+{
+    return &dag.addInput(opaque_name + std::to_string(dag.getInputs().size()), type);
+}
+
+/// Rebuilds `node` with the nodes mapped in `replaced` substituted, recording the rebuilt nodes there.
+const ActionsDAG::Node * substituteNodes(
+    const ActionsDAG::Node * node, const String & opaque_name, ActionsDAG & dag, ActionsDAG::NodeMapping & replaced)
+{
+    if (auto it = replaced.find(node); it != replaced.end())
+        return it->second;
+
+    auto children = node->children;
+    for (auto & child : children)
+        child = substituteNodes(child, opaque_name, dag, replaced);
+
+    const ActionsDAG::Node * result = node;
+    if (children != node->children)
+    {
+        if (node->type == ActionsDAG::ActionType::ALIAS)
+            result = &dag.addAlias(*children.front(), node->result_name);
+        else if (node->type == ActionsDAG::ActionType::FUNCTION)
+            result = &dag.addFunction(node->function_base, std::move(children), node->result_name);
+        else
+            result = addOpaqueInput(dag, opaque_name, node->result_type);
+    }
+
+    replaced.emplace(node, result);
+    return result;
+}
+
+/// Replaces the parts of `node` whose expanded size exceeds `max_size` by opaque inputs of `dag` (see `addOpaqueInput`).
+/// It may ignore a part, like the key of `m[key]` for `mapValues(m)`.
 const ActionsDAG::Node * replaceLongSubexpressions(
     const ActionsDAG::Node * node,
     size_t max_size,
@@ -137,11 +169,6 @@ const ActionsDAG::Node * replaceLongSubexpressions(
     ActionsDAG::NodeMapping & replaced)
 {
     auto is_long = [&](const ActionsDAG::Node * expression) { return getExpandedSize(expression, sizes, {}) > max_size; };
-
-    auto add_opaque_input = [&](const DataTypePtr & type) -> const ActionsDAG::Node *
-    {
-        return &dag.addInput(opaque_name + std::to_string(dag.getInputs().size()), type);
-    };
 
     if (!is_long(node))
         return node;
@@ -163,7 +190,7 @@ const ActionsDAG::Node * replaceLongSubexpressions(
         /// A long `m[key]` is matched only to `mapValues(m)` or with a constant key, so any other key is opaque.
         if (node->function_base->getName() == "arrayElement" && children.size() == 2 && isMap(children[0]->result_type)
             && children[1]->type != ActionsDAG::ActionType::INPUT && !(children[1]->column && isColumnConst(*children[1]->column)))
-            children[1] = add_opaque_input(children[1]->result_type);
+            children[1] = addOpaqueInput(dag, opaque_name, children[1]->result_type);
 
         if (children != node->children)
         {
@@ -174,7 +201,7 @@ const ActionsDAG::Node * replaceLongSubexpressions(
     }
 
     if (!result)
-        result = add_opaque_input(node->result_type);
+        result = addOpaqueInput(dag, opaque_name, node->result_type);
 
     replaced.emplace(node, result);
     return result;
@@ -588,6 +615,8 @@ public:
         IndexReadTasks index_read_tasks;
         Names removed_columns;
         const ActionsDAG::Node * filter_node = nullptr;
+        /// The functions whose arguments the transforms changed, so that they return something else than before.
+        ActionsDAG::NodeRawConstPtrs transformed_nodes;
     };
 
     /// Replaces text-search functions by virtual columns.
@@ -632,6 +661,7 @@ public:
 
         ResultReplacement result;
         result.filter_node = filter_node;
+        result.transformed_nodes = std::move(transformed_nodes);
 
         auto used_inputs = getUsedInputs(actions_dag);
         NameSet used_columns;
@@ -677,6 +707,7 @@ private:
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
     IndexReadTasks index_read_tasks;
+    ActionsDAG::NodeRawConstPtrs transformed_nodes;
 
     const ActionsDAG::Node * getComposedNode(const ActionsDAG::Node * node) const
     {
@@ -795,7 +826,11 @@ private:
         const ActionsDAG::Node * node = &function_node;
 
         if (need_transform_function)
+        {
             node = processTextIndexFunction(*node, selected_conditions, context);
+            if (node != &function_node)
+                transformed_nodes.push_back(&function_node);
+        }
 
         if (direct_read_from_text_index)
             node = replaceFunctionsToVirtualColumns(*node, std::move(selected_conditions), context);
@@ -843,7 +878,8 @@ private:
         const bool apply_tokenizer = needApplyTokenizer(function_name) && tokenizer;
         const bool apply_postprocessor = needApplyPostprocessor(function_name) && has_postprocessor;
 
-        if (!apply_preprocessor && !apply_tokenizer && !apply_postprocessor)
+        /// The preprocessor applies only to the index expression itself, so without it nothing would change.
+        if (!(apply_preprocessor && condition.haystack_is_index_expression) && !apply_tokenizer && !apply_postprocessor)
             return &function_node;
 
         /// Spliced into the postprocessor DAG below: merging two DAGs would unify their `__lambda` nodes by name.
@@ -1168,12 +1204,16 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
     ActionsDAG & filter_dag,
     const TextIndexReadInfos & text_index_read_infos,
     const String & filter_column_name,
-    bool direct_read_from_text_index)
+    bool direct_read_from_text_index,
+    ActionsDAG::NodeRawConstPtrs * transformed_nodes = nullptr)
 {
     TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index);
     auto result = replacer.replace(read_from_merge_tree_step.getContext(), filter_column_name);
     if (!result)
         return nullptr;
+
+    if (transformed_nodes)
+        *transformed_nodes = std::move(result->transformed_nodes);
 
     /// Even when no virtual columns are added (index_read_tasks is empty),
     /// the DAG may have been modified by text index preprocessing
@@ -1228,10 +1268,16 @@ static bool applyTextIndexInject(
     ReadFromMergeTree & read_from_merge_tree_step,
     ActionsDAG & dag,
     const TextIndexReadInfos & text_index_infos,
-    const ComposedNodeGetter & get_composed_node)
+    const ComposedNodeGetter & get_composed_node,
+    ActionsDAG::NodeRawConstPtrs & transformed_nodes)
 {
     TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false, get_composed_node);
-    return replacer.replace(read_from_merge_tree_step.getContext(), /*filter_column_name=*/ String{}).has_value();
+    auto result = replacer.replace(read_from_merge_tree_step.getContext(), /*filter_column_name=*/ String{});
+    if (!result)
+        return false;
+
+    transformed_nodes = std::move(result->transformed_nodes);
+    return true;
 }
 
 static bool processAndOptimizeTextIndexFunctionsInPrewhere(
@@ -1357,6 +1403,20 @@ void processAndOptimizeTextIndexFunctions(
         return composed_nodes;
     };
 
+    /// The rewrite changed what these functions of the step compute, so the steps above see them as opaque inputs.
+    auto make_opaque = [&](const ActionsDAG::NodeMapping & composed_nodes, const ActionsDAG::NodeRawConstPtrs & transformed_nodes)
+    {
+        ActionsDAG::NodeMapping replaced;
+        /// The rewrite may have removed `node`, so only its address is used.
+        for (const auto * node : transformed_nodes)
+            if (auto composed = composed_nodes.find(node); composed != composed_nodes.end())
+                replaced.emplace(composed->second, addOpaqueInput(steps_below, opaque_name, composed->second->result_type));
+
+        if (!replaced.empty())
+            for (auto & output : steps_below.getOutputs())
+                output = substituteNodes(output, opaque_name, steps_below, replaced);
+    };
+
     /// Walk the steps above the scan; traverse row-preserving pass-throughs (liftUpFunctions may hoist a projection above a sort) and stop where the column set changes (aggregation, join).
     for (auto it = walk_begin; it != stack.rend(); ++it)
     {
@@ -1385,9 +1445,11 @@ void processAndOptimizeTextIndexFunctions(
         {
             ActionsDAG & filter_dag = filter_step->getExpression();
             bool direct_read_allowed = direct_read_from_text_index && !prewhere_optimized && !already_has_direct_read;
-            compose(filter_dag);
+            auto composed_nodes = compose(filter_dag);
+            ActionsDAG::NodeRawConstPtrs transformed_nodes;
             const auto * result_filter_node = processAndOptimizeTextIndexDAG(
-                *read_from_merge_tree_step, filter_dag, text_index_infos, filter_step->getFilterColumnName(), direct_read_allowed);
+                *read_from_merge_tree_step, filter_dag, text_index_infos, filter_step->getFilterColumnName(), direct_read_allowed, &transformed_nodes);
+            make_opaque(composed_nodes, transformed_nodes);
 
             if (!result_filter_node)
                 continue;
@@ -1429,7 +1491,9 @@ void processAndOptimizeTextIndexFunctions(
             }
             return matched->second;
         };
-        bool is_rewritten = applyTextIndexInject(*read_from_merge_tree_step, dag, text_index_infos, get_composed_node);
+        ActionsDAG::NodeRawConstPtrs transformed_nodes;
+        bool is_rewritten = applyTextIndexInject(*read_from_merge_tree_step, dag, text_index_infos, get_composed_node, transformed_nodes);
+        make_opaque(composed_nodes, transformed_nodes);
         if (!is_rewritten)
             continue;
 
