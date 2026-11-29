@@ -606,9 +606,17 @@ def test_remote_write_failure_records_http_status_in_span_log():
     """
     trace_id = str(uuid.uuid4())
     traceparent = f"00-{trace_id.replace('-', '')}-{123:016x}-01"
-    protobuf = convert_time_series_to_protobuf([({"job": "test"}, {1753176720.0: 1})])
+    protobuf = convert_time_series_to_protobuf(
+        [({"__name__": "failed_write_span_test", "job": "test"}, {1753176720.0: 1})]
+    )
+    # A series without a metric name is only skipped, so an unsupported encoding fails the write.
     response = get_response_to_remote_write(
-        node.ip_address, 9093, "/write", protobuf, headers={"traceparent": traceparent}
+        node.ip_address,
+        9093,
+        "/write",
+        protobuf,
+        content_encoding="gzip",
+        headers={"traceparent": traceparent},
     )
     assert response.status_code >= 400
 
