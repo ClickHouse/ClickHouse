@@ -13,6 +13,7 @@
 #include <Common/quoteString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/Serializations/SerializationNullable.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -487,9 +488,14 @@ ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const UnorderedMapWithMem
 class TextIndexDAGReplacer
 {
 public:
-    TextIndexDAGReplacer(ActionsDAG & actions_dag_, const TextIndexReadInfos & text_index_read_infos_, bool direct_read_from_text_index_)
+    TextIndexDAGReplacer(
+        ActionsDAG & actions_dag_,
+        const TextIndexReadInfos & text_index_read_infos_,
+        StorageSnapshotPtr storage_snapshot_,
+        bool direct_read_from_text_index_)
         : actions_dag(actions_dag_)
         , text_index_read_infos(text_index_read_infos_)
+        , storage_snapshot(std::move(storage_snapshot_))
         , direct_read_from_text_index(direct_read_from_text_index_)
     {
         /// Register the text-index virtual column inputs that are already present in this DAG from a previous
@@ -604,6 +610,7 @@ private:
 
     ActionsDAG & actions_dag;
     TextIndexReadInfos text_index_read_infos;
+    StorageSnapshotPtr storage_snapshot;
     bool direct_read_from_text_index = false;
     /// Input nodes of the virtual columns in the DAG, by column name.
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
@@ -1027,13 +1034,13 @@ private:
     {
         const ActionsDAG::Node * argument_is_null = nullptr;
         DataTypePtr null_map_type = std::make_shared<DataTypeUInt8>();
+        String null_map_name = nullable_argument.result_name + "." + String(NULL_MAP_SUBCOLUMN);
 
         if (is_exact_search
             && nullable_argument.type == ActionsDAG::ActionType::INPUT
-            && nullable_argument.result_type->hasSubcolumn(NULL_MAP_SUBCOLUMN))
+            && nullable_argument.result_type->hasSubcolumn(NULL_MAP_SUBCOLUMN)
+            && isNullMapInStorage(null_map_name))
         {
-            String null_map_name = nullable_argument.result_name + "." + String(NULL_MAP_SUBCOLUMN);
-
             /// May already be an input, e.g. for a second predicate on the same column.
             const auto & inputs = actions_dag.getInputs();
             auto it = std::ranges::find(inputs, null_map_name, &ActionsDAG::Node::result_name);
@@ -1052,6 +1059,17 @@ private:
 
         auto if_function = FunctionFactory::instance().get("if", context);
         return actions_dag.addFunction(if_function, {argument_is_null, &null_node, &index_result}, "");
+    }
+
+    /// A physical column or a `Tuple` element with the name of a null map subcolumn is read instead of it.
+    [[nodiscard]] bool isNullMapInStorage(const String & name) const
+    {
+        auto column = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), name);
+        if (!column || !column->isSubcolumn())
+            return false;
+
+        auto info = column->getTypeInStorage()->tryGetSubcolumnInfo(column->getSubcolumnName());
+        return info && SerializationNullable::isNullMapSubcolumn(info->substreams_path);
     }
 
     /// Optimizes text-search functions by replacing them with virtual columns.
@@ -1194,7 +1212,7 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
     const String & filter_column_name,
     bool direct_read_from_text_index)
 {
-    TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index);
+    TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, read_from_merge_tree_step.getStorageSnapshot(), direct_read_from_text_index);
     auto result = replacer.replace(read_from_merge_tree_step.getContext(), filter_column_name);
     if (!result)
         return nullptr;
@@ -1284,7 +1302,7 @@ static bool applyTextIndexInject(
         const_cast<ActionsDAG::Node &>(*input).result_name = it->second;
     }
 
-    TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false);
+    TextIndexDAGReplacer replacer(dag, text_index_infos, read_from_merge_tree_step.getStorageSnapshot(), /*direct_read_from_text_index=*/ false);
     bool is_rewritten = replacer.replace(read_from_merge_tree_step.getContext(), /*filter_column_name=*/ String{}).has_value();
 
     for (const auto * input : dag.getInputs())

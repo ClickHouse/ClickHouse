@@ -943,3 +943,50 @@ SELECT countIf(explain LIKE '%INPUT%\_\_text\_index\_idx\_hasToken%') > 0, count
 );
 
 DROP TABLE tab;
+
+SELECT 'Nullable(String) next to a column named like its null map';
+-- Direct read must take the NULLs from the null map, not from the column or the Tuple element with its name.
+
+CREATE TABLE tab
+(
+    id  UInt32,
+    str Nullable(String),
+    `str.null` UInt8,
+    INDEX idx(str) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(str))
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO tab VALUES (1, NULL, 0), (2, 'hello', 1), (3, 'foo', 1), (4, 'bar', 0);
+
+SELECT id FROM tab WHERE NOT hasToken(str, 'hello') ORDER BY id SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+SELECT id FROM tab PREWHERE NOT hasToken(str, 'hello') ORDER BY id SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+SELECT id FROM tab WHERE NOT hasToken(str, 'hello') ORDER BY id SETTINGS query_plan_direct_read_from_text_index = 0;
+SELECT countIf(explain LIKE '%INPUT%\_\_text\_index\_idx\_hasToken%') > 0, countIf(explain LIKE '%isNull(str)%') > 0 FROM
+(
+    EXPLAIN actions = 1 SELECT id FROM tab WHERE NOT hasToken(str, 'hello')
+    SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, explain_query_plan_default = 'legacy'
+);
+
+DROP TABLE tab;
+
+CREATE TABLE tab
+(
+    id  UInt32,
+    tup Tuple(`a.null` UInt8, a Nullable(String)),
+    INDEX idx(tup.a) TYPE text(tokenizer = 'splitByNonAlpha')
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO tab VALUES (1, (0, NULL)), (2, (1, 'hello')), (3, (1, 'foo')), (4, (0, 'bar'));
+
+SELECT id FROM tab WHERE NOT hasToken(tup.a, 'hello') ORDER BY id SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+SELECT id FROM tab WHERE NOT hasToken(tup.a, 'hello') ORDER BY id SETTINGS query_plan_direct_read_from_text_index = 0;
+SELECT countIf(explain LIKE '%INPUT%\_\_text\_index\_idx\_hasToken%') > 0, countIf(explain LIKE '%isNull(tup.a)%') > 0 FROM
+(
+    EXPLAIN actions = 1 SELECT id FROM tab WHERE NOT hasToken(tup.a, 'hello')
+    SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, explain_query_plan_default = 'legacy'
+);
+
+DROP TABLE tab;

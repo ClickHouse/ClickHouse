@@ -339,3 +339,16 @@ Nullable(String) named with the virtual column prefix
 3
 3
 1	1
+Nullable(String) next to a column named like its null map
+3
+4
+3
+4
+3
+4
+1	1
+3
+4
+3
+4
+1	1
