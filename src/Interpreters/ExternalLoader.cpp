@@ -39,6 +39,7 @@ namespace ActionLocks
 namespace FailPoints
 {
     extern const char external_loader_pause_before_loading[];
+    extern const char external_loader_pause_before_checking_modified[];
 }
 
 namespace
@@ -756,6 +757,7 @@ public:
         /// the `mutex` should be unlocked while we're calling the function object->isModified()
         for (auto & [object, should_update_flag] : should_update_map)
         {
+            FailPointInjection::pauseFailPoint(FailPoints::external_loader_pause_before_checking_modified);
             try
             {
                 /// Maybe already true, if we have an exception
@@ -1094,6 +1096,12 @@ private:
 
             cancelLoading(info);
         }
+
+        /// A blocked forced attempt (a reload for a changed config, or `SYSTEM RELOAD DICTIONARY`) is owed until an unblocked
+        /// attempt runs, as a forced attempt in progress is not replaced above: a non-forced request meanwhile, such as a periodic
+        /// update, must not downgrade it, or it would clone the previous version, keeping its old config.
+        if (info.blocked && info.forced_to_reload)
+            forced_to_reload = true;
 
         putBackFinishedThreadsToPool();
 
