@@ -599,7 +599,7 @@ private:
     [[nodiscard]] std::optional<String> choosePerTokenPatternFunctionIndex(const ActionsDAG::Node & function_node, const ActionsDAG::Node & canonical_node) const
     {
         const auto function_name = function_node.function_base->getName();
-        const auto haystack_name = getNameWithoutAliases(function_node.children[0]);
+        const auto & haystack_name = function_node.children[0]->result_name;
 
         struct Candidate
         {
@@ -828,7 +828,7 @@ private:
 
         if (apply_preprocessor)
         {
-            if (condition.haystack_is_index_expression)
+            if (condition->haystack_is_index_expression)
             {
                 /// Keep a `CAST` that drops `Nullable` under the preprocessor, so that the predicate still throws on NULL.
                 new_children[0] = unwrapLosslessConversion(arg_haystack, /*allow_drop_nullable=*/ false);
