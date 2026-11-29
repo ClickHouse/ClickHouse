@@ -17,7 +17,7 @@ class AbstractConfiguration; // NOLINT(cppcoreguidelines-virtual-class-destructo
 namespace DB
 {
 
-static constexpr char const * TABLE_WITH_UUID_NAME_PLACEHOLDER = "_";
+inline constexpr char const * TABLE_WITH_UUID_NAME_PLACEHOLDER = "_";
 
 class ASTQueryWithTableAndOutput;
 class ASTTableIdentifier;

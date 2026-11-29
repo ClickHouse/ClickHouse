@@ -19,11 +19,11 @@
 
 extern const size_t POPULATE_THRESHOLD;
 
-static constexpr size_t MALLOC_MIN_ALIGNMENT = alignof(std::max_align_t);
+inline constexpr size_t MALLOC_MIN_ALIGNMENT = alignof(std::max_align_t);
 
 /// The allocators refuse anything of this size or larger: such an allocation can never succeed,
 /// and a size that large is a sign of an overflow in the computation of the size.
-static constexpr size_t MAX_ALLOCATION_SIZE = 0x8000000000000000ULL;
+inline constexpr size_t MAX_ALLOCATION_SIZE = 0x8000000000000000ULL;
 
 /** Previously there was a code which tried to use manual mmap and mremap (clickhouse_mremap.h) for large allocations/reallocations (64MB+).
   * Most modern allocators (including jemalloc) don't use mremap, so the idea was to take advantage from mremap system call for large reallocs.

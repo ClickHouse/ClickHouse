@@ -173,7 +173,7 @@ public:
 };
 }
 
-constexpr UInt64 max_uint_mask = std::numeric_limits<UInt64>::max();
+inline constexpr UInt64 max_uint_mask = std::numeric_limits<UInt64>::max();
 
 namespace std
 {

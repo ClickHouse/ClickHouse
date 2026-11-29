@@ -15,8 +15,8 @@
 namespace DB
 {
 
-constexpr Null NEGATIVE_INFINITY{Null::Value::NegativeInfinity};
-constexpr Null POSITIVE_INFINITY{Null::Value::PositiveInfinity};
+inline constexpr Null NEGATIVE_INFINITY{Null::Value::NegativeInfinity};
+inline constexpr Null POSITIVE_INFINITY{Null::Value::PositiveInfinity};
 
 class Field;
 class SecretString;
@@ -280,7 +280,7 @@ concept not_field_or_bool_or_stringlike
 /** 32 is enough. Round number is used for alignment and for better arithmetic inside std::vector.
   * NOTE: Actually, sizeof(std::string) is 32 when using libc++, so Field is 40 bytes.
   */
-static constexpr auto DBMS_MIN_FIELD_SIZE = 32;
+inline constexpr auto DBMS_MIN_FIELD_SIZE = 32;
 
 /** Discriminated union of several types.
   * Made for replacement of `boost::variant`

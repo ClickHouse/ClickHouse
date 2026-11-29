@@ -12,10 +12,10 @@
 #include <base/MemorySanitizer.h>
 #include <Common/StringUtils.h>
 
-constexpr size_t IPV4_BINARY_LENGTH = 4;
-constexpr size_t IPV6_BINARY_LENGTH = 16;
-constexpr size_t IPV4_MAX_TEXT_LENGTH = 15;
-constexpr size_t IPV6_MAX_TEXT_LENGTH = 45;
+inline constexpr size_t IPV4_BINARY_LENGTH = 4;
+inline constexpr size_t IPV6_BINARY_LENGTH = 16;
+inline constexpr size_t IPV4_MAX_TEXT_LENGTH = 15;
+inline constexpr size_t IPV6_MAX_TEXT_LENGTH = 45;
 
 namespace DB
 {

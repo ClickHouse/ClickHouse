@@ -5,6 +5,7 @@
 #include <Access/User.h>
 #include <Access/AccessBackup.h>
 #include <algorithm>
+#include <ranges>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IBackupCoordination.h>
 #include <Backups/IRestoreCoordination.h>
@@ -24,7 +25,6 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/range/adaptor/map.hpp>
-#include <boost/range/adaptor/reversed.hpp>
 #include <boost/range/algorithm/copy.hpp>
 
 
@@ -982,7 +982,7 @@ void IAccessStorage::clearConflictsInEntitiesList(std::vector<std::pair<UUID, Ac
     }
 
     /// Remove conflicting entities.
-    for (size_t pos : positions_to_remove | boost::adaptors::reversed) /// Must remove in reversive order.
+    for (size_t pos : positions_to_remove | std::views::reverse) /// Must remove in reversive order.
         entities.erase(entities.begin() + pos);
 }
 

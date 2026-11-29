@@ -6,9 +6,9 @@
 #include <base/range.h>
 #include <base/insertAtEnd.h>
 #include <boost/range/adaptor/map.hpp>
-#include <boost/range/adaptor/reversed.hpp>
 #include <boost/range/algorithm/copy.hpp>
 #include <boost/range/algorithm/find.hpp>
+#include <ranges>
 
 
 namespace DB
@@ -19,11 +19,6 @@ namespace ErrorCodes
     extern const int ACCESS_STORAGE_FOR_INSERTION_NOT_FOUND;
     extern const int ACCESS_ENTITY_NOT_FOUND;
 }
-
-using Storage = IAccessStorage;
-using StoragePtr = std::shared_ptr<Storage>;
-using ConstStoragePtr = std::shared_ptr<const Storage>;
-using Storages = std::vector<StoragePtr>;
 
 
 MultipleAccessStorage::MultipleAccessStorage(const String & storage_name_)
@@ -49,7 +44,7 @@ void MultipleAccessStorage::shutdown()
 {
     /// It's better to shutdown the storages in the reverse order because they could depend on each other somehow.
     const auto storages = getStoragesPtr();
-    for (const auto & storage : *storages | boost::adaptors::reversed)
+    for (const auto & storage : *storages | std::views::reverse)
     {
         storage->shutdown();
     }
@@ -89,18 +84,18 @@ void MultipleAccessStorage::removeAllStorages()
 {
     /// It's better to remove the storages in the reverse order because they could depend on each other somehow.
     const auto storages = getStoragesPtr();
-    for (const auto & storage : *storages | boost::adaptors::reversed)
+    for (const auto & storage : *storages | std::views::reverse)
     {
         removeStorage(storage);
     }
 }
 
-std::vector<StoragePtr> MultipleAccessStorage::getStorages()
+std::vector<MultipleAccessStorage::StoragePtr> MultipleAccessStorage::getStorages()
 {
     return *getStoragesPtr();
 }
 
-std::vector<ConstStoragePtr> MultipleAccessStorage::getStorages() const
+std::vector<MultipleAccessStorage::ConstStoragePtr> MultipleAccessStorage::getStorages() const
 {
     auto storages = getStoragesInternal();
     std::vector<ConstStoragePtr> res;
@@ -109,12 +104,12 @@ std::vector<ConstStoragePtr> MultipleAccessStorage::getStorages() const
     return res;
 }
 
-std::shared_ptr<const Storages> MultipleAccessStorage::getStoragesPtr()
+std::shared_ptr<const MultipleAccessStorage::Storages> MultipleAccessStorage::getStoragesPtr()
 {
     return getStoragesInternal();
 }
 
-std::shared_ptr<const Storages> MultipleAccessStorage::getStoragesInternal() const
+std::shared_ptr<const MultipleAccessStorage::Storages> MultipleAccessStorage::getStoragesInternal() const
 {
     std::lock_guard lock{mutex};
     return nested_storages;
@@ -157,7 +152,7 @@ bool MultipleAccessStorage::exists(const UUID & id) const
 }
 
 
-StoragePtr MultipleAccessStorage::findStorage(const UUID & id)
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::findStorage(const UUID & id)
 {
     StoragePtr from_cache;
     {
@@ -182,13 +177,13 @@ StoragePtr MultipleAccessStorage::findStorage(const UUID & id)
 }
 
 
-ConstStoragePtr MultipleAccessStorage::findStorage(const UUID & id) const
+MultipleAccessStorage::ConstStoragePtr MultipleAccessStorage::findStorage(const UUID & id) const
 {
     return const_cast<MultipleAccessStorage *>(this)->findStorage(id);
 }
 
 
-StoragePtr MultipleAccessStorage::getStorage(const UUID & id)
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::getStorage(const UUID & id)
 {
     auto storage = findStorage(id);
     if (storage)
@@ -197,12 +192,12 @@ StoragePtr MultipleAccessStorage::getStorage(const UUID & id)
 }
 
 
-ConstStoragePtr MultipleAccessStorage::getStorage(const UUID & id) const
+MultipleAccessStorage::ConstStoragePtr MultipleAccessStorage::getStorage(const UUID & id) const
 {
     return const_cast<MultipleAccessStorage *>(this)->getStorage(id);
 }
 
-StoragePtr MultipleAccessStorage::findStorageByName(const String & storage_name)
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::findStorageByName(const String & storage_name)
 {
     auto storages = getStoragesInternal();
     for (const auto & storage : *storages)
@@ -215,13 +210,13 @@ StoragePtr MultipleAccessStorage::findStorageByName(const String & storage_name)
 }
 
 
-ConstStoragePtr MultipleAccessStorage::findStorageByName(const String & storage_name) const
+MultipleAccessStorage::ConstStoragePtr MultipleAccessStorage::findStorageByName(const String & storage_name) const
 {
     return const_cast<MultipleAccessStorage *>(this)->findStorageByName(storage_name);
 }
 
 
-StoragePtr MultipleAccessStorage::getStorageByName(const String & storage_name)
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::getStorageByName(const String & storage_name)
 {
     auto storage = findStorageByName(storage_name);
     if (storage)
@@ -231,12 +226,12 @@ StoragePtr MultipleAccessStorage::getStorageByName(const String & storage_name)
 }
 
 
-ConstStoragePtr MultipleAccessStorage::getStorageByName(const String & storage_name) const
+MultipleAccessStorage::ConstStoragePtr MultipleAccessStorage::getStorageByName(const String & storage_name) const
 {
     return const_cast<MultipleAccessStorage *>(this)->getStorageByName(storage_name);
 }
 
-StoragePtr MultipleAccessStorage::findExcludingStorage(AccessEntityType type, const String & name, DB::MultipleAccessStorage::StoragePtr exclude) const
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::findExcludingStorage(AccessEntityType type, const String & name, DB::MultipleAccessStorage::StoragePtr exclude) const
 {
     auto storages = getStoragesInternal();
     for (const auto & storage : *storages)
@@ -312,7 +307,7 @@ void MultipleAccessStorage::moveAccessEntities(const std::vector<UUID> & ids, co
             rollback_errors += getCurrentExceptionMessage(false);
         };
 
-        for (size_t i : inserted | boost::adaptors::reversed)
+        for (size_t i : inserted | std::views::reverse)
         {
             try
             {
@@ -446,7 +441,7 @@ bool MultipleAccessStorage::insertImpl(const UUID & id, const AccessEntityPtr & 
 }
 
 
-StoragePtr MultipleAccessStorage::getStorageForInsertion(const AccessEntityPtr & entity) const
+MultipleAccessStorage::StoragePtr MultipleAccessStorage::getStorageForInsertion(const AccessEntityPtr & entity) const
 {
     auto storages = getStoragesInternal();
     for (const auto & storage : *storages)

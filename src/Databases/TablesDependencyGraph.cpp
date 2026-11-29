@@ -1,7 +1,7 @@
 #include <Databases/TablesDependencyGraph.h>
 #include <Common/logger_useful.h>
 #include <IO/WriteHelpers.h>
-#include <boost/range/adaptor/reversed.hpp>
+#include <ranges>
 
 #include <fmt/ranges.h>
 
@@ -582,7 +582,7 @@ bool TablesDependencyGraph::hasCyclicDependencies() const
 std::vector<StorageID> TablesDependencyGraph::getTablesWithCyclicDependencies() const
 {
     std::vector<StorageID> res;
-    for (const auto * node : getNodesSortedByLevel() | boost::adaptors::reversed)
+    for (const auto * node : getNodesSortedByLevel() | std::views::reverse)
     {
         if (node->level != CYCLIC_LEVEL)
             break;
@@ -595,7 +595,7 @@ std::vector<StorageID> TablesDependencyGraph::getTablesWithCyclicDependencies() 
 String TablesDependencyGraph::describeCyclicDependencies() const
 {
     String res;
-    for (const auto * node : getNodesSortedByLevel() | boost::adaptors::reversed)
+    for (const auto * node : getNodesSortedByLevel() | std::views::reverse)
     {
         if (node->level != CYCLIC_LEVEL)
             break;

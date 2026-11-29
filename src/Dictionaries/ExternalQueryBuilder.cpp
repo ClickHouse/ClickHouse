@@ -353,7 +353,7 @@ std::string ExternalQueryBuilder::composeLoadKeysQuery(
         writeString("SELECT ", out);
 
         auto first = true;
-        for (const auto & key_or_attribute : boost::join(*dict_struct.key, dict_struct.attributes))
+        for (const auto & key_or_attribute : boost::range::join(*dict_struct.key, dict_struct.attributes))
         {
             if (!first)
                 writeString(", ", out);

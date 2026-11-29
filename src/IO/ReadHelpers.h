@@ -37,7 +37,7 @@
 #include <IO/VarInt.h>
 #include <IO/readIntText.h>
 
-static constexpr auto DEFAULT_MAX_STRING_SIZE = 1_GiB;
+inline constexpr auto DEFAULT_MAX_STRING_SIZE = 1_GiB;
 
 namespace DB
 {
@@ -2033,7 +2033,7 @@ void readAndThrowException(ReadBuffer & buf, const String & additional_message =
 /** Helper function for implementation.
   */
 template <ReadIntTextCheckOverflow check_overflow = ReadIntTextCheckOverflow::CHECK_OVERFLOW, typename T>
-static inline const char * tryReadIntText(T & x, const char * pos, const char * end)
+inline const char * tryReadIntText(T & x, const char * pos, const char * end)
 {
     ReadBufferFromMemory in(pos, end - pos);
     tryReadIntText<check_overflow>(x, in);
