@@ -478,8 +478,19 @@ void Connection::handshake(const ServerAddress & server)
         connect.set("no_responders", true);
     }
 
+    /// The credentials in the address of the server come first, and nothing else is sent with them, as with the previous
+    /// client: the other settings (which can be server-wide defaults) must not reach a server that has its own credentials.
     const auto & authentication = settings.authentication;
-    if (!authentication.credentials.empty())
+    if (!server.user.empty())
+    {
+        connect.set("user", server.user);
+        connect.set("pass", String(std::string_view(server.password)));
+    }
+    else if (!server.token.empty())
+    {
+        connect.set("auth_token", String(std::string_view(server.token)));
+    }
+    else if (!authentication.credentials.empty())
     {
         const std::string_view credentials = authentication.credentials;
         if (nonce.empty())
@@ -487,14 +498,9 @@ void Connection::handshake(const ServerAddress & server)
         connect.set("jwt", getCredentialsBlock(credentials, 0));
         connect.set("sig", signNonce(getCredentialsBlock(credentials, 1), nonce));
     }
-    else if (!server.token.empty() || !authentication.token.empty())
+    else if (!authentication.token.empty())
     {
-        connect.set("auth_token", String(std::string_view(!server.token.empty() ? server.token : authentication.token)));
-    }
-    else if (!server.user.empty())
-    {
-        connect.set("user", server.user);
-        connect.set("pass", String(std::string_view(server.password)));
+        connect.set("auth_token", String(std::string_view(authentication.token)));
     }
     else if (!authentication.user.empty())
     {
