@@ -64,6 +64,8 @@
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
+#include <Planner/CollectSets.h>
+#include <Planner/PlannerContext.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Databases/IDatabase.h>
 
@@ -78,6 +80,7 @@ namespace Setting
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool parallel_replicas_allow_view_over_mergetree;
+    extern const SettingsBool parallel_replicas_allow_in_with_subquery;
     extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsBool enable_positional_arguments;
@@ -158,6 +161,22 @@ bool hasSubquery(const ASTPtr & expr)
         }
     }
     return false;
+}
+
+/// The condition on which `Planner` turns parallel replicas off for this (sub)query.
+bool disablesParallelReplicasForInWithSubquery(const QueryNode & query_node)
+{
+    const auto & context = query_node.getContext();
+    if (!context->canUseTaskBasedParallelReplicas() || context->getSettingsRef()[Setting::parallel_replicas_allow_in_with_subquery])
+        return false;
+
+    auto global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
+    auto planner_context = std::make_shared<PlannerContext>(Context::createCopy(context), std::move(global_planner_context), SelectQueryOptions{});
+    /// As `collectSets` on the query node itself: its subqueries have sets of their own.
+    for (const auto & child : query_node.getChildren())
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
+            collectSets(child, *planner_context);
+    return planner_context->getPreparedSets().hasSubqueries();
 }
 
 /// Returns true if the expression contains an aggregate function anywhere in its tree.
@@ -631,6 +650,9 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
                         return nullptr;
 
                     current_context = query_node.getContext();
+                    if (disablesParallelReplicasForInWithSubquery(query_node))
+                        return nullptr;
+
                     node = query_node.getJoinTreeNode().get();
                     break;
                 }
