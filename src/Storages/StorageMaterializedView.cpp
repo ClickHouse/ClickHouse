@@ -389,7 +389,11 @@ StorageMaterializedView::StorageMaterializedView(
             }
         }
 
-        refresher = RefreshTask::create(this, getContext(), *query.refresh_strategy, mode >= LoadingStrictnessLevel::ATTACH, refresh_coordinated, query.is_create_empty, is_create_or_replace_temp, is_restore_from_backup);
+        /// A backup does not carry the target data of a non-append refreshable view (of a `TO` table, unless
+        /// asked to), so a restored view relies on its first refresh to fill the target. `EMPTY` in the
+        /// restored definition must not skip that refresh.
+        bool skip_initial_refresh = query.is_create_empty && !is_restore_from_backup;
+        refresher = RefreshTask::create(this, getContext(), *query.refresh_strategy, mode >= LoadingStrictnessLevel::ATTACH, refresh_coordinated, skip_initial_refresh, is_create_or_replace_temp, is_restore_from_backup);
     }
 
     if (!fixed_uuid)
