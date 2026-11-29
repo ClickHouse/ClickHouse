@@ -25,7 +25,8 @@ ValidatedRemoteEngineTarget parseAndValidateRemoteEngineTarget(
     bool columns_given,
     bool secure,
     bool is_restore_from_backup,
-    const StorageID * dependent_table_id)
+    const StorageID * dependent_table_id,
+    bool limit_total_addresses)
 {
     auto help_message = PreformattedMessage::create(
         "Storage engine '{}' requires from 1 to 6 parameters: "
@@ -44,7 +45,12 @@ ValidatedRemoteEngineTarget parseAndValidateRemoteEngineTarget(
         /* is_cluster_function = */ false,
         secure,
         help_message,
-        dependent_table_id);
+        dependent_table_id,
+        RemoteDescriptionCaller{
+            fmt::format("Table engine '{}'", secure ? "RemoteSecure" : "Remote"),
+            TABLE_FUNCTION_REMOTE_MAX_ADDRESSES_SETTING,
+            /*listing_alternative=*/ {}},
+        limit_total_addresses);
 
     bool has_local_shard = false;
     for (const auto & shard_info : parsed.cluster->getShardsInfo())

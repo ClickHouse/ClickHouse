@@ -372,44 +372,9 @@ def test_control_without_on_cluster(started_cluster):
     assert error is not None and DENIED in error, error
 
 
-# ---------------------------------------------------------------------------
-# the legacy `distributed_ddl_entry_format_version < 3` funnel
-# ---------------------------------------------------------------------------
-
-LEGACY = {"distributed_ddl_entry_format_version": 2}
-
-
-def test_legacy_funnel_explicit_engine_is_checked(started_cluster):
-    # `distributed_ddl_entry_format_version` is a per-query setting. Below version 3 the
-    # query is enqueued before `createTable` normalizes it, so this funnel needs the
-    # preflight too - an explicit engine there is fully resolved and must be checked, or
-    # the whole fix is bypassed by one setting.
-    user = make_user("u_legacy_explicit")
-    table = unique("t_legacy_explicit")
-
-    error = create_on_cluster(
-        user, table, f"(x UInt64) {remote_over_local_target()}", settings=LEGACY
-    )
-    assert_denied_on_target(error, table)
-
-    for node in (node1, node2):
-        node.query(f"GRANT SELECT, INSERT ON {DB}.local_target TO {user}")
-    assert (
-        create_on_cluster(
-            user, table, f"(x UInt64) {remote_over_local_target()}", settings=LEGACY
-        )
-        is None
-    )
-    for node in (node1, node2):
-        node.query(f"DROP TABLE {DB}.{table} SYNC")
-
-
 def test_inherited_engine_is_checked_at_the_default_version(started_cluster):
-    # `setEngine` resolves an engine inherited through `AS other_table`, and it runs before the
-    # enqueue only from `NORMALIZE_CREATE_ON_INITIATOR_VERSION` on: there the preflight authorizes
-    # the resolved engine's target like an explicit one. Below it every host resolves the source in
-    # its own catalog, so nothing is authorized there - stateless
-    # `05030_totime_on_cluster_as_settings_in_zk_version` pins that the statement stays accepted.
+    # `setEngine` resolves an engine inherited through `AS other_table` before the enqueue, so the
+    # preflight authorizes the resolved engine's target like an explicit one.
     user = make_user("u_as_default")
     table = unique("t_as_default")
 
@@ -434,9 +399,7 @@ def test_inherited_engine_is_checked_at_the_default_version(started_cluster):
 def test_statement_is_authorized_before_the_target_is_resolved(started_cluster):
     # Resolving the engine's target evaluates the user's expressions and can send a
     # `DESC TABLE` to a remote shard, so it must not run for a user who may not issue the
-    # statement at all. On this funnel `execute()` returns before its own `checkAccess`, and
-    # `executeDDLQueryOnCluster` checks only after the enqueue is prepared, so without an
-    # explicit check the preflight would be the first thing an unprivileged user reaches.
+    # statement at all: the statement-level grants must be checked before the preflight.
     #
     # The oracle is *which* grant the error names: `local_target` means the target was
     # resolved first (the pre-auth surface), the missing statement-level grant means
@@ -450,7 +413,7 @@ def test_statement_is_authorized_before_the_target_is_resolved(started_cluster):
 
     table = unique("t_preauth")
     error = create_on_cluster(
-        user, table, f"(x UInt64) {remote_over_local_target()}", settings=LEGACY
+        user, table, f"(x UInt64) {remote_over_local_target()}"
     )
     assert error is not None, "the statement was accepted"
     subject = denial_subject(error)

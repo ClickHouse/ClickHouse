@@ -30,6 +30,7 @@ struct ValidatedRemoteEngineTarget
 /// `dependent_table_id` reaches `parseRemoteFunctionArguments`, which registers it as a dependent of
 /// a named collection the addresses come from: pass the table's id while constructing a storage, and
 /// nullptr from a preflight, which must not leave a dependency on a table that may never exist.
+/// `limit_total_addresses` is passed on to `parseRemoteFunctionArguments`: unset for a replayed definition.
 ValidatedRemoteEngineTarget parseAndValidateRemoteEngineTarget(
     ASTs & engine_args,
     ContextPtr local_context,
@@ -38,6 +39,7 @@ ValidatedRemoteEngineTarget parseAndValidateRemoteEngineTarget(
     bool columns_given,
     bool secure,
     bool is_restore_from_backup,
-    const StorageID * dependent_table_id);
+    const StorageID * dependent_table_id,
+    bool limit_total_addresses);
 
 }
