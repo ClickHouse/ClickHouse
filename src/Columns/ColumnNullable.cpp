@@ -518,8 +518,7 @@ void ColumnNullable::compareColumn(
     const auto & rhs_nullable = assert_cast<const ColumnNullable &>(rhs);
     const bool rhs_is_null = rhs_nullable.isNullAt(rhs_row_num);
 
-    /// With a zero hint a NULL ties every value. Without `row_indexes` only a numeric nested column compares every row:
-    /// the value under a NULL costs as much as any other there, while the generic loop skips the NULL rows.
+    /// A zero hint makes NULL tie every value. The generic loop skips NULL rows, so it is cheaper unless the nested column is numeric.
     if (nan_direction_hint == 0 || (!row_indexes && !rhs_is_null && !getNestedColumn().isNumeric()))
     {
         IColumnHelper<ColumnNullable>::compareColumn(rhs, rhs_row_num, row_indexes, compare_results, direction, nan_direction_hint);
