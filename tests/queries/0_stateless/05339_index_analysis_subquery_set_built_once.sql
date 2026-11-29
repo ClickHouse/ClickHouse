@@ -109,7 +109,7 @@ WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id IN (
         SELECT query_id FROM system.query_log
         WHERE current_database = currentDatabase() AND log_comment = '05339_statistics' AND type = 'QueryFinish')
     AND message_format_string IN (
-        'Analyzing the primary key of parts in {} threads to decide whether to load statistics',
+        'Analyzing the primary key of parts in up to {} threads to decide whether to load statistics',
         'Not pruning {} parts without statistics in memory, because fewer than {} marks are left to read in them by the primary key')
 ORDER BY message_format_string;
 

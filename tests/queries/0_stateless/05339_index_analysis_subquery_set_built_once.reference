@@ -12,7 +12,7 @@
 05339_skip_index_on_data_read	1
 05339_statistics	1
 05339_text_index_map	1
-Analyzing the primary key of parts in {} threads to decide whether to load statistics
+Analyzing the primary key of parts in up to {} threads to decide whether to load statistics
 Not pruning {} parts without statistics in memory, because fewer than {} marks are left to read in them by the primary key
 05339_planned_set	1
 05339_primary_key	1
