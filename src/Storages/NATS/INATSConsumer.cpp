@@ -11,7 +11,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
-    extern const int CANNOT_CONNECT_NATS;
 }
 
 /// Waiting for messages is done in slices of this length, to notice that the consumer is stopped.
