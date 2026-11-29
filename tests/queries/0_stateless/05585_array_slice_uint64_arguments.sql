@@ -1,4 +1,3 @@
--- Tags: no-fasttest
 -- arraySlice reads its integer arguments with getInt(), so a UInt64 value of 2^63 or more used to
 -- turn negative and trigger the "count from the end" semantics instead of being reported.
 
@@ -35,3 +34,9 @@ SELECT arraySlice([1, 2, 3], 1, toInt256(-1));
 SELECT arraySlice([1, 2, 3], materialize(toInt128(-2)), materialize(toUInt256(1)));
 SELECT arraySlice([1, 2, 3], toUInt128('9223372036854775807'));
 SELECT arraySlice([1, 2, 3], toInt128('-9223372036854775808'));
+
+-- `arrayResize` checks its size with the same helper, so a wide size outside the `Int64` range is reported too.
+SELECT arrayResize([1], toUInt128('18446744073709551617')); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT arrayResize([1], toInt128('-18446744073709551615')); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT arrayResize([1], toUInt128(2));
+SELECT arrayResize([1], toInt256(-2));
