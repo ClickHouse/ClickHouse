@@ -337,3 +337,53 @@ subcolumn index tuple signed position all	16
 subcolumn index tuple signed position all	16
 subcolumn index tuple signed position all	16
 subcolumn index tuple signed position all	16
+element index any	0
+element index any	0
+element index any	0
+element index any	0
+element index any	0
+element index any	0
+element index any	0
+element index any	0
+element index all	16
+element index all	16
+element index all	16
+element index all	16
+element index all	16
+element index all	16
+element index all	16
+element index all	16
+element position index any	0
+element position index any	0
+element position index any	0
+element position index any	0
+element position index any	0
+element position index any	0
+element position index any	0
+element position index any	0
+element position index all	16
+element position index all	16
+element position index all	16
+element position index all	16
+element position index all	16
+element position index all	16
+element position index all	16
+element position index all	16
+nullable tuple any	0
+nullable tuple any	0
+nullable tuple any	0
+nullable tuple any	0
+nullable tuple all	16
+nullable tuple all	16
+nullable tuple all	16
+nullable tuple all	16
+nullable tuple array any	0
+nullable tuple array any	16
+nullable tuple array any	16
+nullable tuple array any	0
+nullable tuple array any	0
+nullable tuple array all	16
+nullable tuple array all	0
+nullable tuple array all	0
+nullable tuple array all	16
+nullable tuple array all	16

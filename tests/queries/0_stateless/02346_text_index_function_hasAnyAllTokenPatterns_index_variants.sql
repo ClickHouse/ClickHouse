@@ -705,3 +705,127 @@ SELECT 'subcolumn index tuple signed position all', count() FROM tab WHERE hasAl
 SELECT 'subcolumn index tuple signed position all', count() FROM tab WHERE hasAllTokenLike(tupleElement(t, toInt64(1)), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
 
 DROP TABLE tab;
+
+-- An index on the element function is found by the subcolumn too, e.g. t.k for tupleElement(t, 'k'),
+-- which optimize_functions_to_subcolumns reads through a Merge table.
+CREATE TABLE tab
+(
+    id UInt32,
+    t Tuple(k String),
+    INDEX idx_t(tupleElement(t, 'k')) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi';
+
+CREATE TABLE tab_position
+(
+    id UInt32,
+    t Tuple(k String),
+    INDEX idx_t(tupleElement(t, 1)) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi';
+
+CREATE TABLE tab_merge AS tab ENGINE = Merge(currentDatabase(), '^tab$');
+CREATE TABLE tab_position_merge AS tab_position ENGINE = Merge(currentDatabase(), '^tab_position$');
+
+INSERT INTO tab SELECT number, tuple(if(number < 16, 'env:prod-eu', 'other')) FROM numbers(64);
+INSERT INTO tab_position SELECT * FROM tab;
+
+SELECT 'element index any', count() FROM tab WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%');
+SELECT 'element index any', count() FROM tab WHERE hasAnyTokenLike(t.k, 'prod%');
+SELECT 'element index any', count() FROM tab WHERE hasAnyTokenLike(t.k, 'prod%') SETTINGS use_skip_indexes = 0;
+SELECT 'element index any', count() FROM tab WHERE hasAnyTokenLike(t.1, 'prod%');
+SELECT 'element index any', count() FROM tab_merge WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'element index any', count() FROM tab_merge WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'element index any', count() FROM tab_merge WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'element index any', count() FROM tab_merge WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'element index all', count() FROM tab WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']);
+SELECT 'element index all', count() FROM tab WHERE hasAllTokenLike(t.k, ['env:prod%']);
+SELECT 'element index all', count() FROM tab WHERE hasAllTokenLike(t.k, ['env:prod%']) SETTINGS use_skip_indexes = 0;
+SELECT 'element index all', count() FROM tab WHERE hasAllTokenLike(t.1, ['env:prod%']);
+SELECT 'element index all', count() FROM tab_merge WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'element index all', count() FROM tab_merge WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'element index all', count() FROM tab_merge WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'element index all', count() FROM tab_merge WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'element position index any', count() FROM tab_position WHERE hasAnyTokenLike(tupleElement(t, 1), 'prod%');
+SELECT 'element position index any', count() FROM tab_position WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%');
+SELECT 'element position index any', count() FROM tab_position WHERE hasAnyTokenLike(t.k, 'prod%');
+SELECT 'element position index any', count() FROM tab_position WHERE hasAnyTokenLike(t.k, 'prod%') SETTINGS use_skip_indexes = 0;
+SELECT 'element position index any', count() FROM tab_position_merge WHERE hasAnyTokenLike(tupleElement(t, 1), 'prod%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'element position index any', count() FROM tab_position_merge WHERE hasAnyTokenLike(tupleElement(t, 1), 'prod%') SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'element position index any', count() FROM tab_position_merge WHERE hasAnyTokenLike(tupleElement(t, 1), 'prod%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'element position index any', count() FROM tab_position_merge WHERE hasAnyTokenLike(tupleElement(t, 1), 'prod%') SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+SELECT 'element position index all', count() FROM tab_position WHERE hasAllTokenLike(tupleElement(t, 1), ['env:prod%']);
+SELECT 'element position index all', count() FROM tab_position WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']);
+SELECT 'element position index all', count() FROM tab_position WHERE hasAllTokenLike(t.k, ['env:prod%']);
+SELECT 'element position index all', count() FROM tab_position WHERE hasAllTokenLike(t.k, ['env:prod%']) SETTINGS use_skip_indexes = 0;
+SELECT 'element position index all', count() FROM tab_position_merge WHERE hasAllTokenLike(tupleElement(t, 1), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 1;
+SELECT 'element position index all', count() FROM tab_position_merge WHERE hasAllTokenLike(tupleElement(t, 1), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 0, use_skip_indexes = 0;
+SELECT 'element position index all', count() FROM tab_position_merge WHERE hasAllTokenLike(tupleElement(t, 1), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1;
+SELECT 'element position index all', count() FROM tab_position_merge WHERE hasAllTokenLike(tupleElement(t, 1), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 0;
+
+DROP TABLE tab_merge;
+DROP TABLE tab_position_merge;
+DROP TABLE tab;
+DROP TABLE tab_position;
+
+-- The same for a Nullable tuple, whose subcolumn t.k reads tupleElement(t, 'k') only if the element can be NULL.
+SET enable_nullable_tuple_type = 1;
+
+CREATE TABLE tab
+(
+    id UInt32,
+    t Nullable(Tuple(k String)),
+    INDEX idx_t(tupleElement(t, 'k')) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi';
+
+CREATE TABLE tab_merge AS tab ENGINE = Merge(currentDatabase(), '^tab$');
+
+INSERT INTO tab SELECT number, if(number < 16, tuple('env:prod-eu'), NULL) FROM numbers(64);
+
+SELECT 'nullable tuple any', count() FROM tab WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%');
+SELECT 'nullable tuple any', count() FROM tab WHERE hasAnyTokenLike(t.k, 'prod%');
+SELECT 'nullable tuple any', count() FROM tab_merge WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%') SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT 'nullable tuple any', count() FROM tab_merge WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%') SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT 'nullable tuple all', count() FROM tab WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']);
+SELECT 'nullable tuple all', count() FROM tab WHERE hasAllTokenLike(t.k, ['env:prod%']);
+SELECT 'nullable tuple all', count() FROM tab_merge WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT 'nullable tuple all', count() FROM tab_merge WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 1;
+
+DROP TABLE tab_merge;
+DROP TABLE tab;
+
+-- An Array element of a Nullable tuple is not NULL under a NULL tuple, so t.k is another expression and keeps the default tokenizer.
+CREATE TABLE tab
+(
+    id UInt32,
+    t Nullable(Tuple(k Array(String))),
+    INDEX idx_t(tupleElement(t, 'k')) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi';
+
+CREATE TABLE tab_merge AS tab ENGINE = Merge(currentDatabase(), '^tab$');
+
+INSERT INTO tab SELECT number, if(number < 16, tuple(['env:prod-eu']), NULL) FROM numbers(64);
+
+SELECT 'nullable tuple array any', count() FROM tab WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%');
+SELECT 'nullable tuple array any', count() FROM tab WHERE hasAnyTokenLike(t.k, 'prod%');
+SELECT 'nullable tuple array any', count() FROM tab WHERE hasAnyTokenLike(t.k, 'prod%') SETTINGS use_skip_indexes = 0;
+SELECT 'nullable tuple array any', count() FROM tab_merge WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%') SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT 'nullable tuple array any', count() FROM tab_merge WHERE hasAnyTokenLike(tupleElement(t, 'k'), 'prod%') SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT 'nullable tuple array all', count() FROM tab WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']);
+SELECT 'nullable tuple array all', count() FROM tab WHERE hasAllTokenLike(t.k, ['env:prod%']);
+SELECT 'nullable tuple array all', count() FROM tab WHERE hasAllTokenLike(t.k, ['env:prod%']) SETTINGS use_skip_indexes = 0;
+SELECT 'nullable tuple array all', count() FROM tab_merge WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT 'nullable tuple array all', count() FROM tab_merge WHERE hasAllTokenLike(tupleElement(t, 'k'), ['env:prod%']) SETTINGS optimize_functions_to_subcolumns = 1;
+
+DROP TABLE tab_merge;
+DROP TABLE tab;
