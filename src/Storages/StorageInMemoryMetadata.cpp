@@ -545,7 +545,10 @@ ColumnDependencies StorageInMemoryMetadata::getColumnDependencies(
         {
             auto column_in_storage = getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
             String name_in_storage = column_in_storage ? column_in_storage->getNameInStorage() : column;
-            required_columns.push_back(updated_columns.contains(name_in_storage) ? std::move(name_in_storage) : column);
+            if (updated_columns.contains(name_in_storage))
+                required_columns.push_back(std::move(name_in_storage));
+            else
+                required_columns.push_back(column);
         }
         add_dependent_columns(required_columns, projections_columns, true);
     }
