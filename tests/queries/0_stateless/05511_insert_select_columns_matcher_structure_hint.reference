@@ -56,3 +56,16 @@ asterisk with REPLACE of a covered column keeps the structure of the insertion t
 0123!	1
 asterisk with REPLACE of a removed column
 3
+matcher qualified by a lambda argument that also names the table function
+1	2
+lambda alias, SQL user defined function and named window without columns keep the structure of the insertion table
+0123	1
+0123	2
+0123	2
+count variants keep the structure of the insertion table
+0123	1
+0123	1
+0123	1
+asterisk with REPLACE of a qualified or self-aliased covered column keeps the structure of the insertion table
+0123!	1
+0123?	1

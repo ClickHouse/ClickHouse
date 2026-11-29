@@ -16,6 +16,7 @@ PARQUET_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
 STRING_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}_string.csv"
 ORDER_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}_order.csv"
 UDF="f_05511_${CLICKHOUSE_DATABASE}"
+UDF_ARGUMENTS_ONLY="f_05511_arguments_only_${CLICKHOUSE_DATABASE}"
 
 $CLICKHOUSE_CLIENT -q "
 INSERT INTO FUNCTION file('$CSV_FILE', CSVWithNames, 'x Int16, y Int16') SELECT 1, 2 SETTINGS engine_file_truncate_on_insert = 1;
@@ -40,7 +41,9 @@ DROP TABLE IF EXISTS t_05511_count;
 DROP TABLE IF EXISTS t_05511_tag;
 DROP TABLE IF EXISTS t_05511_tag3;
 DROP TABLE IF EXISTS t_05511_sn;
+DROP TABLE IF EXISTS t_05511_count_state;
 DROP FUNCTION IF EXISTS $UDF;
+DROP FUNCTION IF EXISTS $UDF_ARGUMENTS_ONLY;
 CREATE TABLE t_05511_x (x Int16) ENGINE = Memory;
 CREATE TABLE t_05511_tuple (x Int16, t Tuple(Int16, Int16)) ENGINE = Memory;
 CREATE TABLE t_05511_tuple_arg (s String, arr Array(Tuple(UInt8))) ENGINE = Memory;
@@ -48,7 +51,9 @@ CREATE TABLE t_05511_count (s String, c UInt64) ENGINE = Memory;
 CREATE TABLE t_05511_tag (s String, c String) ENGINE = Memory;
 CREATE TABLE t_05511_tag3 (s String, n String, c String) ENGINE = Memory;
 CREATE TABLE t_05511_sn (s String, n UInt8) ENGINE = Memory;
+CREATE TABLE t_05511_count_state (s String, c AggregateFunction(count)) ENGINE = Memory;
 CREATE FUNCTION $UDF AS a -> a + coalesce(COLUMNS('y'), 0);
+CREATE FUNCTION $UDF_ARGUMENTS_ONLY AS a -> a * 2;
 
 SELECT 'COLUMNS regexp inside a function';
 INSERT INTO t_05511 SELECT x, coalesce(COLUMNS('y'), 0) FROM file('$CSV_FILE', CSVWithNames);
@@ -179,7 +184,34 @@ SELECT 'asterisk with REPLACE of a removed column';
 INSERT INTO t_05511_x SELECT * EXCEPT y REPLACE (x + y AS x) FROM file('$CSV_FILE', CSVWithNames);
 SELECT * FROM t_05511_x;
 
+SELECT 'matcher qualified by a lambda argument that also names the table function';
+INSERT INTO t_05511 SELECT x, arrayMap(f -> coalesce(f.COLUMNS('y'), 0), [1])[1] FROM file('$CSV_FILE', CSVWithNames) AS f;
+SELECT * FROM t_05511;
+TRUNCATE TABLE t_05511;
+
+SELECT 'lambda alias, SQL user defined function and named window without columns keep the structure of the insertion table';
+TRUNCATE TABLE t_05511_count;
+INSERT INTO t_05511_count WITH a -> a * 2 AS f SELECT s, f(1) FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_count SELECT s, $UDF_ARGUMENTS_ONLY(1) FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_count SELECT s, row_number() OVER w FROM file('$STRING_FILE', CSVWithNames) WINDOW w AS ();
+SELECT * FROM t_05511_count ORDER BY c;
+
+SELECT 'count variants keep the structure of the insertion table';
+TRUNCATE TABLE t_05511_count;
+INSERT INTO t_05511_count_state SELECT s, countState(*) FROM file('$STRING_FILE', CSVWithNames) GROUP BY s;
+INSERT INTO t_05511_count SELECT s, countIf(*, 1) FROM file('$STRING_FILE', CSVWithNames) GROUP BY s;
+INSERT INTO t_05511_count SELECT s, count(COLUMNS('n')) FROM file('$STRING_FILE', CSVWithNames) GROUP BY s;
+SELECT s, finalizeAggregation(c) FROM t_05511_count_state;
+SELECT * FROM t_05511_count;
+
+SELECT 'asterisk with REPLACE of a qualified or self-aliased covered column keeps the structure of the insertion table';
+TRUNCATE TABLE t_05511_sn;
+INSERT INTO t_05511_sn SELECT * REPLACE (concat(f.s, '!') AS s) FROM file('$STRING_FILE', CSVWithNames) AS f;
+INSERT INTO t_05511_sn WITH s AS s SELECT * REPLACE (concat(s, '?') AS s) FROM file('$STRING_FILE', CSVWithNames);
+SELECT * FROM t_05511_sn ORDER BY s;
+
 DROP FUNCTION $UDF;
+DROP FUNCTION $UDF_ARGUMENTS_ONLY;
 DROP TABLE t_05511;
 DROP TABLE t_05511_parquet;
 DROP TABLE t_05511_string;
@@ -190,6 +222,7 @@ DROP TABLE t_05511_count;
 DROP TABLE t_05511_tag;
 DROP TABLE t_05511_tag3;
 DROP TABLE t_05511_sn;
+DROP TABLE t_05511_count_state;
 "
 
 rm -f "${USER_FILES_PATH:?}/$CSV_FILE" "${USER_FILES_PATH:?}/$PARQUET_FILE" "${USER_FILES_PATH:?}/$STRING_FILE" "${USER_FILES_PATH:?}/$ORDER_FILE"
