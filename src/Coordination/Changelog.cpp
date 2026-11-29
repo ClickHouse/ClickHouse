@@ -283,9 +283,10 @@ public:
     virtual void flush() = 0;
     virtual void rotate(uint64_t new_start_log_index) = 0;
 
-    /// Called by `Changelog::compact` when a snapshot from the leader supersedes every record written so far:
-    /// starts a new segment at `new_start_log_index` without publishing the records that were not flushed yet.
-    virtual void discardAndRotate(uint64_t new_start_log_index) { rotate(new_start_log_index); }
+    /// Called by `Changelog::compact` after the entries up to `up_to_log_index` were removed. A writer that keeps
+    /// records outside of the listed changelogs drops the ones that the compaction covers. Returns true if it
+    /// started a new segment at `up_to_log_index + 1`, so no further rotation is needed.
+    virtual bool discardCompacted(uint64_t /* up_to_log_index */) { return false; }
 
     [[nodiscard]] virtual uint64_t getStartIndex() const = 0;
 
@@ -434,7 +435,7 @@ public:
                 record.header.index);
 
         /// NuRaft installs a snapshot through `compact` without draining the write queue, so appends queued before
-        /// the snapshot may arrive after `discardAndRotate` opened the segment that starts past it. They are covered
+        /// the snapshot may arrive after `discardCompacted` opened the segment that starts past it. They are covered
         /// by the snapshot, and writing them would publish the new segment with entries outside of its range.
         if (record.header.index < current_file_description->from_log_index)
         {
@@ -499,15 +500,45 @@ public:
         flushImpl(new_start_log_index);
     }
 
-    void discardAndRotate(uint64_t new_start_log_index) override
+    bool discardCompacted(uint64_t up_to_log_index) override
     {
-        /// The open segment is not listed unless `writeAt` reopened a published one, and `compact` has already
-        /// unlisted and removed that one. Publishing the buffered records would list them again with their locations,
-        /// although `entry_storage` was cleaned up to `new_start_log_index`, so the retained range would restart at
-        /// the first buffered index with the indices up to the snapshot missing.
+        /// `entry_storage` was cleaned up to `up_to_log_index + 1`. A location below that, added on the next flush,
+        /// would move the start of the retained range back, with the indices up to the compacted one missing.
+        std::erase_if(
+            unflushed_indices_with_log_location,
+            [&](const auto & index_with_location) { return index_with_location.first <= up_to_log_index; });
+
+        if (!current_file_description || current_file_description->from_log_index > up_to_log_index)
+            return false;
+
+        /// The open segment holds records past the compacted index. They cannot be cut out of the upload, so the
+        /// segment is published as a whole, like a local changelog file that is only partially compacted.
+        if (last_index_written && *last_index_written > up_to_log_index)
+            return false;
+
+        /// A published segment reopened by `writeAt` that `compact` did not remove still holds retained records.
+        auto listed_it = existing_changelogs.find(current_file_description->from_log_index);
+        if (listed_it != existing_changelogs.end() && listed_it->second == current_file_description)
+            return false;
+
+        /// The open segment is not listed, so `compact` could not remove it, and every record in it is covered by
+        /// the compaction. NuRaft installs a snapshot without draining the write queue, also when the snapshot index
+        /// equals the last log index, so these records may never have been flushed. Publishing them would bring
+        /// back entries (and after a restart their terms) that the snapshot superseded. Appends that are still
+        /// queued are dropped by `appendRecord`, because the new segment starts past them.
+        discardAndRotate(up_to_log_index + 1);
+        return true;
+    }
+
+private:
+    void discardAndRotate(uint64_t new_start_log_index)
+    {
         if (write_buffer)
         {
-            LOG_INFO(log, "Discarding {} unflushed S3 changelog records superseded by a snapshot", unflushed_indices_with_log_location.size());
+            LOG_INFO(
+                log,
+                "Discarding the unflushed S3 changelog segment starting at {}, it is superseded by a snapshot",
+                current_file_description->from_log_index);
             write_buffer->cancel();
             write_buffer.reset();
         }
@@ -518,6 +549,7 @@ public:
         flushImpl(new_start_log_index);
     }
 
+public:
     uint64_t getStartIndex() const override
     {
         chassert(current_file_description);
@@ -5754,22 +5786,14 @@ void Changelog::compact(uint64_t up_to_log_index)
             break;
     }
 
-    /// In S3 mode the segment the writer has open is listed only once it is published, so the loop above does not
-    /// see it. When all logs are removed, it starts at or before the compacted index, and the next entry is
-    /// `up_to_log_index + 1`. Without a rotation the next flush would publish the new entries under the stale start
-    /// index, and the next startup would consider that segment incomplete and never merge it.
-    if (keeper_context->isS3ExperimentalChangelog() && remove_all_logs && current_writer
-        && current_writer->getCurrentFileDescription() && current_writer->getStartIndex() <= up_to_log_index)
-    {
-        LOG_INFO(log, "Rotating the active S3 changelog segment because this node recovers from snapshot");
-        need_rotate = true;
-    }
-
     entry_storage.cleanUpTo(up_to_log_index + 1);
 
-    /// The writer may still buffer records the snapshot superseded, as the write queue is not drained here.
-    if (need_rotate && remove_all_logs && keeper_context->isS3ExperimentalChangelog())
-        current_writer->discardAndRotate(up_to_log_index + 1);
+    /// In S3 mode the segment the writer has open is listed only once it is published, so the loop above does not
+    /// see it, and it may still buffer records that a snapshot from the leader superseded, as the write queue is not
+    /// drained here. This does not depend on `remove_all_logs`: a snapshot at exactly `max_log_id` covers the whole
+    /// open segment too. The writer drops such a segment and starts the next one at `up_to_log_index + 1`.
+    if (current_writer && current_writer->discardCompacted(up_to_log_index))
+        LOG_INFO(log, "Started a new S3 changelog segment at {} because the active one was compacted", up_to_log_index + 1);
     else if (need_rotate)
         current_writer->rotate(up_to_log_index + 1);
 
