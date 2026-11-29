@@ -18,6 +18,11 @@ SELECT arraySlice(CAST([1., 2., 3.] AS QBit(Float32, 3)), 1, toInt128(2));
 SELECT arraySlice(CAST([1., 2., 3.] AS QBit(Float32, 3)), toInt256(-3), toUInt256(1));
 SELECT arraySlice(CAST([1., 2., 3.] AS QBit(Float32, 3)), toUInt128(1), toInt128(-1));
 
+SELECT 'Narrow integer types and Bool';
+SELECT arraySlice(CAST([1., 2., 3.] AS QBit(Float32, 3)), toInt8(-1));
+SELECT arraySlice(CAST([1., 2., 3.] AS QBit(Float32, 3)), toUInt16(2), toInt32(1));
+SELECT arraySlice(CAST([1., 2., 3.] AS QBit(Float32, 3)), true);
+
 SELECT 'Table column';
 DROP TABLE IF EXISTS qbit_wide_slice;
 CREATE TABLE qbit_wide_slice (id UInt32, vec QBit(Float32, 3)) ENGINE = Memory;

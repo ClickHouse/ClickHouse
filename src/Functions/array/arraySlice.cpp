@@ -240,6 +240,7 @@ private:
             switch (value.getType())
             {
                 case Field::Types::Int64:
+                case Field::Types::Bool: /// `Bool` is stored as `UInt64` and `safeGet<Int64>` accepts it.
                     return value.safeGet<Int64>();
                 case Field::Types::UInt64:
                     in_range = accurate::convertNumeric(value.safeGet<UInt64>(), result);
