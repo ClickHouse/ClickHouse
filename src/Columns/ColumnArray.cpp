@@ -1094,7 +1094,7 @@ void ColumnArray::filter(const Filter & filt)
         filterNullable(filt);
         return;
     }
-    if (typeid_cast<const ColumnLowCardinality *>(data.get()))
+    if (typeid_cast<const ColumnLowCardinality *>(data_ptr))
     {
         filterLowCardinality(filt);
         return;
@@ -1548,6 +1548,14 @@ void ColumnArray::filterLowCardinality(const Filter & filt)
 
     if (size == 0)
         return;
+
+    /// As in `filterTuple`, `data` may be shared with another `ColumnArray`: clone it first, into a
+    /// temporary, so that the filter does not change the other owner and `data` is never moved-from.
+    if (std::as_const(data)->use_count() > 1)
+    {
+        auto cloned_data = IColumn::mutate(data);
+        data = std::move(cloned_data);
+    }
 
     /// Filter the indexes as arrays of numbers, directly in the buffers of this column: a temporary
     /// `ColumnArray` over them would share their ownership, and in-place filtering requires it unique.
