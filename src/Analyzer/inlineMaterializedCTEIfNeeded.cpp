@@ -7,6 +7,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
@@ -16,6 +17,7 @@
 #include <Common/SipHash.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/MaterializedCTE.h>
+#include <Storages/IStorage.h>
 
 namespace DB
 {
@@ -99,7 +101,11 @@ MaterializedCTEUseCount mergeDuplicateMaterializedCTEs(const QueryTreeNodePtr & 
             /// canonical's storage schema matches this node's projection. A schema mismatch
             /// (should be impossible past the isEqual gate) must not throw here - the node
             /// simply stays a separate materialization.
+            /// The tree of a subquery does not include the settings inherited from the context, while its result
+            /// can depend on them (e.g. `additional_table_filters` is applied while planning), so only the CTEs
+            /// created in contexts with the same settings are merged.
             if (subquery->isEqual(*candidate->getMaterializedCTESubquery(), compare_options)
+                && table_node->getMaterializedCTE()->settings_changes == candidate->getMaterializedCTE()->settings_changes
                 && verifyMaterializedCTESubqueryMatchesStorage(
                     subquery,
                     candidate->getMaterializedCTE()->storage,
@@ -218,7 +224,10 @@ bool canPushFilterIntoSubquery(const QueryTreeNodePtr & subquery, size_t column_
 ///   into an inlined subquery, below the aggregation, and can use the indexes of the tables, while a materialized CTE
 ///   is calculated for all keys;
 /// - a column of the CTE is not used by any reference: it is not calculated in an inlined subquery,
-///   while a materialized CTE calculates all of its columns.
+///   while a materialized CTE calculates all of its columns;
+/// - a reference is inside a query that reads a remote table (e.g. `Distributed`), including its subqueries:
+///   that query is sent to the shards, where an inlined subquery (e.g. of `IN` or of a local `JOIN`) is calculated
+///   from the tables of each shard, while a materialized CTE is calculated once on the initiator and sent to the shards.
 void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, const MaterializedCTEUseCount & use_count)
 {
     auto is_candidate = [](const MaterializedCTEPtr & materialized_cte)
@@ -263,6 +272,26 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
         });
     };
 
+    auto is_remote_table_expression = [](const QueryTreeNodePtr & table_expression)
+    {
+        StoragePtr storage;
+        if (const auto * table_node = table_expression->as<TableNode>())
+            storage = table_node->getStorage();
+        else if (const auto * table_function_node = table_expression->as<TableFunctionNode>())
+            storage = table_function_node->getStorage();
+        return storage && storage->isRemote();
+    };
+
+    auto inline_references_inside = [](const QueryTreeNodePtr & query)
+    {
+        traverseQueryTree(query, Everything{}, [](const QueryTreeNodePtr & nested_node)
+        {
+            const auto * table_node = nested_node->as<TableNode>();
+            if (table_node && table_node->isMaterializedCTE() && table_node->getMaterializedCTE()->is_automatic)
+                table_node->getMaterializedCTE()->must_inline = true;
+        });
+    };
+
     std::unordered_map<const MaterializedCTE *, std::unordered_set<String>> used_columns;
     std::unordered_map<const MaterializedCTE *, size_t> columns_count;
 
@@ -284,6 +313,8 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
                 check_filter(query_node->getPrewhere());
             if (query_node->hasWhere())
                 check_filter(query_node->getWhere());
+            if (std::ranges::any_of(extractTableExpressions(query_node->getJoinTreeNodeTyped()), is_remote_table_expression))
+                inline_references_inside(current_node);
         }
     });
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/SettingsChanges.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <base/defines.h>
 #include <city.h>
@@ -91,6 +92,10 @@ struct MaterializedCTE
     /// For an automatically materialized CTE: the tree hash of the resolved subquery of the reference that created
     /// `storage`. A reference whose subquery resolves differently reads a separate temporary table.
     CityHash_v1_0_2::uint128 subquery_hash{};
+    /// The changed settings of the context of the reference that created `storage`. Equal resolved subqueries can
+    /// have different results in contexts with different settings (e.g. `additional_table_filters` is applied
+    /// while planning), so references in contexts with different settings do not share a temporary table.
+    SettingsChanges settings_changes;
     /// Query Plan for the CTE
     std::unique_ptr<QueryPlan> plan = {};
     /// If true, query plan is built for the CTE (i.e. the table is being populated, but is not ready for reads yet).

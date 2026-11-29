@@ -245,6 +245,18 @@ bool isCTEWorthMaterializingAutomatically(const QueryTreeNodePtr & cte_node)
     return false;
 }
 
+/// The changed settings of the context of a reference to a materialized CTE. Equal resolved subqueries can have
+/// different results in contexts with different settings, as the tree of a subquery does not include the settings
+/// inherited from its context (e.g. `additional_table_filters` is applied while planning).
+SettingsChanges getSettingsChangesOfMaterializedCTEReference(const ContextPtr & context)
+{
+    auto settings_changes = context->getSettingsRef().changes();
+    /// `resolveQuery` disables it in the context of a query depending on the table expressions of that query,
+    /// so it differs between the references to the same CTE from different queries.
+    settings_changes.removeSetting("parallel_replicas_for_cluster_engines");
+    return settings_changes;
+}
+
 /// Called once the subquery of a reference to a materialized CTE is resolved: binds the reference
 /// to the temporary table of the CTE, creating the table at the first reference.
 /// Returns false if the CTE is materialized automatically, but this reference must be replaced by its resolved subquery.
@@ -261,8 +273,12 @@ bool bindMaterializedCTEReference(TableNode & table_node, const IdentifierResolv
         /// row of the outer query, so it is inlined right away: it points to the outer query, so it cannot be moved
         /// into the query tree later by `inlineMaterializedCTEIfNeeded`. A correlated subquery has a different hash than
         /// a subquery that is not correlated, so it never shares a temporary table with other references.
+        /// The same holds for a reference in a context with different settings (e.g. in a subquery with `SETTINGS`):
+        /// the tree hash does not include the settings inherited from the context, while the result can depend on them.
         const auto subquery_hash = subquery->getTreeHash({.compare_aliases = false, .ignore_cte = true});
-        if (table_node.getMaterializedCTE()->isStorageInitialized() && table_node.getMaterializedCTE()->subquery_hash != subquery_hash)
+        if (table_node.getMaterializedCTE()->isStorageInitialized()
+            && (table_node.getMaterializedCTE()->subquery_hash != subquery_hash
+                || table_node.getMaterializedCTE()->settings_changes != getSettingsChangesOfMaterializedCTEReference(scope.context)))
             table_node.detachMaterializedCTE();
 
         if (isMaterializedCTESubqueryCorrelated(subquery))
@@ -318,6 +334,7 @@ bool bindMaterializedCTEReference(TableNode & table_node, const IdentifierResolv
             nullptr /*query*/,
             true /*create_for_global_subquery*/);
 
+        materialized_cte->settings_changes = getSettingsChangesOfMaterializedCTEReference(scope.context);
         table_node.finalizeMaterializedCTE(std::move(storage_holder), scope.context);
     }
     else
