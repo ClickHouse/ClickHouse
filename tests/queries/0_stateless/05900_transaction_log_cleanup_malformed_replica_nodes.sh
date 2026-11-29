@@ -5,9 +5,8 @@
 # Tag no-ordinary-database: transactions need an Atomic database.
 # Tag no-replicated-database: a Replicated database turns MergeTree into ReplicatedMergeTree, and
 #   transactions do not support it.
-# Tag no-parallel: that replica registry is system-global - this test adds children to the one
-#   registry of the server by hand and removes them again, so a second copy at the same time would
-#   count a half-built registry, or remove the children while this one still needs them there.
+# Tag no-parallel: that replica registry is system-global - this test adds children to it by hand and
+#   removes them again, so a second copy would count a half-built registry, or remove them too early.
 
 # Test: TransactionLog::computeGlobalMinTailPtr derives the floor for cluster log cleanup from the
 # children of <transaction_log.zookeeper_path>/replicas and skips every child that is not the state
@@ -15,16 +14,15 @@
 # UUID, and both nodes of a replica whose `_session` holds the "DEAD" sentinel. Source of the
 # expected behaviour: the comments of that function in src/Interpreters/TransactionLog.cpp - "dead
 # replicas (data == DEAD) are excluded so a crashed node doesn't freeze GC; live replicas must each
-# contribute a `_tail_ptr` below" - the same skip-and-continue rule that parseSessionState in
-# src/Interpreters/TransactionSession.cpp applies to the same children.
+# contribute a `_tail_ptr` below" - and the same skip-and-continue rule that parseSessionState in
+# src/Interpreters/TransactionSession.cpp applies.
 #
 # So none of those children may be read as a live replica that still needs old log entries: cleanup
 # has to keep advancing. That is the observable part. The `csn-*` znode of a committed transaction
 # leaves /log once the floor has moved past it, and a pass that took one of the children for a live
 # replica, or that threw on it, would answer "defer" every time and the znode would stay. Every
-# injected `_tail_ptr` therefore carries an obsolete CSN: folding one of them into the floor pins
-# the floor below every committed entry, so such a pass cannot remove the entry either. The wait
-# below is a bounded poll on that znode and not a sleep: a commit wakes the cleanup thread at once.
+# injected `_tail_ptr` therefore carries an obsolete CSN: folding one of them into the floor pins the
+# floor below every committed entry, so such a pass cannot remove the entry either.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -32,8 +30,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 REPLICAS="/test/clickhouse/txn/replicas"
 LOG_PATH="/test/clickhouse/txn/log"
-POLL_INTERVAL=0.1
-POLL_TRIES=40
+# `runUpdatingThread` waits with a bounded `tryWait(1000)`, so it retries the cleanup pass about once
+# per second. The poll below breaks on the first pass that removes the entry; its bound is only there
+# to outlast the retries, and is generous because one pass on a sanitizer build can take seconds.
+POLL_INTERVAL=0.2
+POLL_TRIES=300
 # Shorter than 37 characters, so no UUID prefix can be read out of either of them. The second one
 # also ends with `_tail_ptr`, which carries it as far as the length check of the second loop.
 SHORT_CHILD="x"
