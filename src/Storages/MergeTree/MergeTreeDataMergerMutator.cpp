@@ -169,7 +169,7 @@ std::string convertMergeConstraintsToString(const MergeConstraints & constraints
         if (i != 0)
             res += ", ";
         res += fmt::format("(max bytes: {}, max rows: {}", constraints[i].max_size_bytes, constraints[i].max_size_rows);
-        if (constraints[i].max_parts != MergeConstraint::unlimited_parts)
+        if (constraints[i].max_parts != std::numeric_limits<size_t>::max())
             res += fmt::format(", max parts: {}", constraints[i].max_parts);
         res += ")";
     }

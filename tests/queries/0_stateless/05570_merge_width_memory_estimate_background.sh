@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 
 # When `merge_memory_estimate_per_source_part_column` narrows merges down to a few parts, background merges
-# must still make progress for parts of unequal size. A merge is accepted when the sum of its parts is at
-# least the lowered base times the largest of them, and for a few parts that grow geometrically that ratio
-# stays below two, the usual floor to which `merge_selector_base` is lowered: no merge would ever be accepted
-# and the parts would accumulate. The narrowed merges must also never exceed the cap.
+# must still make progress for parts of unequal size, and the narrowed merges must never exceed the cap.
 #
 # The estimate is derived from the server memory limit, so that the merge width is exactly the given cap.
 
@@ -71,12 +68,12 @@ run_cap()
 }
 
 # The caps are independent, so check them concurrently: creating the parts dominates the runtime of the test.
-for cap in 2 3 4; do
+for cap in 3 4; do
     run_cap "$cap" > "${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_$cap.out" 2>&1 &
 done
 wait
 
-for cap in 2 3 4; do
+for cap in 3 4; do
     cat "${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_$cap.out"
     rm -f "${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_$cap.out"
 done

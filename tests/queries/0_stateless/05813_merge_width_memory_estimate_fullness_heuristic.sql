@@ -1,9 +1,7 @@
 -- When `merge_memory_estimate_per_source_part_column` narrows a merge to two parts, plain `OPTIMIZE` must still
--- merge with the other selector settings at their defaults. `OPTIMIZE` selects with the base of one, and the
--- heuristic that lowers `max_parts_to_merge_at_once` according to how full the partition is interpolates
--- between the base and the cap: with a cap of two it gave slightly less than two, truncated to one, and no merge
--- was allowed. Unlike `05569_merge_width_memory_estimate`, this test keeps that heuristic enabled and the default
--- `min_parts_to_merge_at_once`.
+-- merge with the other selector settings at their defaults. Unlike `05569_merge_width_memory_estimate`, this test
+-- keeps the heuristic that lowers `max_parts_to_merge_at_once` according to how full the partition is enabled,
+-- and the default `min_parts_to_merge_at_once`.
 --
 -- `merge_selector_base = 1000` is far above what six fresh parts reach, so background merges do not take the
 -- parts, and `OPTIMIZE` merges them synchronously.
