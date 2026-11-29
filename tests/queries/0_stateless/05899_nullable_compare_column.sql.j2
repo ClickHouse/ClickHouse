@@ -1,0 +1,129 @@
+-- Comparisons of a `Nullable` column against one value (`IColumn::compareColumn`) in the GROUP BY top-K heap, the
+-- ORDER BY ... LIMIT threshold filters and `mapRemove` must give the same rows as an oracle that does not use them.
+-- Each case stores the result of the query and of its oracle; the last query prints whether they are equal.
+
+SET serialize_query_plan = 0;
+SET max_rows_to_group_by = 0;
+SET query_plan_max_limit_for_top_k_optimization = 1000;
+SET optimize_trivial_group_by_limit_query = 0;
+SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+SET use_query_condition_cache = 0;
+
+DROP TABLE IF EXISTS results;
+CREATE TABLE results (name String, side String, r String) ENGINE = Memory;
+
+{% macro check(name, test, oracle, settings, oracle_settings) -%}
+INSERT INTO results SELECT '{{ name }}', 'test', toString(groupArray(r)) FROM ({{ test }}) SETTINGS {{ settings }};
+INSERT INTO results SELECT '{{ name }}', 'oracle', toString(groupArray(r)) FROM ({{ oracle }}) SETTINGS {{ oracle_settings }};
+{% endmacro -%}
+
+{% set keys = [
+    ('s', "if(number % 97 = 3, NULL, concat(if(cityHash64(number) % 2 = 0, 'Key', 'key'), toString(cityHash64(number) % 100)))", "''", 10),
+    ('u', "if(number % 97 = 3, NULL, toUInt32(cityHash64(number) % 5000))", "0", 10),
+    ('f', "if(number % 97 = 3, NULL, arrayElement([nan, inf, -inf, 1.5, -2.25, 7.], cityHash64(number) % 6 + 1))", "0", 3),
+] -%}
+
+{# ORDER BY direction of the test query -> the same order expressed by non-Nullable columns. #}
+{% set directions = [
+    ('ASC NULLS LAST', 'isNull(k), ifNull(k, Z) ASC NULLS LAST'),
+    ('ASC NULLS FIRST', 'isNull(k) DESC, ifNull(k, Z) ASC NULLS FIRST'),
+    ('DESC NULLS FIRST', 'isNull(k) DESC, ifNull(k, Z) DESC NULLS FIRST'),
+    ('DESC NULLS LAST', 'isNull(k), ifNull(k, Z) DESC NULLS LAST'),
+] -%}
+
+{% set heap_on = 'max_threads = 1, max_block_size = 1000, enable_group_by_top_k_optimization = 1' -%}
+{% set heap_off = 'max_threads = 1, max_block_size = 1000, enable_group_by_top_k_optimization = 0' -%}
+{% set sort = 'max_threads = 1, max_block_size = 4000, use_top_k_dynamic_filtering = 0' -%}
+
+-- GROUP BY top-K heap: the skip bitmap compares the key column with `row_indexes`.
+{% for key, expr, zero, limit in keys -%}
+{% for dir, oracle_dir in directions -%}
+{% set q = "SELECT (k, count(), sum(number)) AS r FROM (SELECT " ~ expr ~ " AS k, number FROM numbers(100000)) GROUP BY k ORDER BY k " ~ dir ~ " LIMIT " ~ limit -%}
+{{ check('heap ' ~ key ~ ' ' ~ dir, q, q, heap_on, heap_off) }}
+{% endfor -%}
+{% endfor -%}
+{% set q = "SELECT (k, count()) AS r FROM (SELECT " ~ keys[0][1] ~ " AS k FROM numbers(100000)) GROUP BY k ORDER BY k LIMIT 5 OFFSET 3" -%}
+{{ check('heap s offset', q, q, heap_on, heap_off) }}
+
+-- GROUP BY top-K heap with a NULL boundary: the first 50 blocks have only NULL keys.
+{% set kb = "if(number < 50000, NULL, toString(number % 100))" -%}
+{% for dir in ['NULLS FIRST', 'NULLS LAST'] -%}
+{% set q = "SELECT (k, count()) AS r FROM (SELECT " ~ kb ~ " AS k FROM numbers(100000)) GROUP BY k ORDER BY k " ~ dir ~ " LIMIT 1" -%}
+{{ check('heap null boundary ' ~ dir, q, q, heap_on, heap_off) }}
+{% set q = "SELECT (k, b, count()) AS r FROM (SELECT " ~ kb ~ " AS k, if(number < 50000, number % 7, 5 + number % 2) AS b FROM numbers(100000)) GROUP BY k, b ORDER BY k " ~ dir ~ ", b LIMIT 3" -%}
+{{ check('heap null boundary composite ' ~ dir, q, q, heap_on, heap_off) }}
+{% endfor -%}
+{% set q = "SELECT (b, k, count()) AS r FROM (SELECT number % 7 AS b, " ~ keys[1][1] ~ " AS k FROM numbers(100000)) GROUP BY b, k ORDER BY b, k NULLS FIRST LIMIT 10" -%}
+{{ check('heap composite nullable second', q, q, heap_on, heap_off) }}
+
+-- ORDER BY ... LIMIT >= 1500 without a dynamic filter: the threshold filter of the partial sort.
+{% for key, expr, zero, limit in keys -%}
+{% for dir, oracle_dir in directions -%}
+{% set od = oracle_dir | replace('Z', zero) -%}
+{% set src = "SELECT " ~ expr ~ " AS k, number FROM numbers(100000)" -%}
+{{ check('sort ' ~ key ~ ' ' ~ dir, "SELECT k AS r FROM (" ~ src ~ ") ORDER BY k " ~ dir ~ " LIMIT 2000", "SELECT k AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ " LIMIT 2000", sort, sort) }}
+{{ check('sort ' ~ key ~ ' ' ~ dir ~ ', number', "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY k " ~ dir ~ ", number LIMIT 2000", "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ ", number LIMIT 2000", sort, sort) }}
+{{ check('sort ' ~ key ~ ' number % 3, ' ~ dir, "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY number % 3, k " ~ dir ~ ", number LIMIT 2000", "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY number % 3, " ~ od ~ ", number LIMIT 2000", sort, sort) }}
+{% endfor -%}
+{% endfor -%}
+
+-- The same with a NULL threshold: the first two blocks have only NULL keys, the values after them must be kept.
+{% set src = "SELECT if(number < 8000, NULL, number) AS k, number FROM numbers(100000)" -%}
+{% set od = directions[0][1] | replace('Z', '0') -%}
+{{ check('sort null threshold', "SELECT k AS r FROM (" ~ src ~ ") ORDER BY k LIMIT 2000", "SELECT k AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ " LIMIT 2000", sort, sort) }}
+{{ check('sort null threshold, number', "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY k, number LIMIT 2000", "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ ", number LIMIT 2000", sort, sort) }}
+
+-- ORDER BY ... LIMIT with the read-time `__topKFilter`: `u` and `s` are NULL in about 70% of rows, `v` only after 60000.
+DROP TABLE IF EXISTS t_memory;
+DROP TABLE IF EXISTS t_merge_tree;
+CREATE TABLE t_memory (u Nullable(UInt32), v Nullable(UInt32), s Nullable(String), number UInt64) ENGINE = Memory;
+CREATE TABLE t_merge_tree (u Nullable(UInt32), v Nullable(UInt32), s Nullable(String), number UInt64)
+ENGINE = MergeTree ORDER BY number
+SETTINGS index_granularity = 1000, nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0.5;
+{% for part in range(4) -%}
+INSERT INTO t_memory SELECT
+    if(cityHash64(number) % 10 < 7, NULL, toUInt32(cityHash64(number, 2) % 100000)),
+    if(number >= 60000, NULL, toUInt32(cityHash64(number, 4) % 100000)),
+    if(cityHash64(number) % 10 < 7, NULL, toString(cityHash64(number, 3) % 100000)),
+    number
+FROM numbers({{ part * 25000 }}, 25000);
+{% endfor -%}
+INSERT INTO t_merge_tree SELECT * FROM t_memory;
+
+{% set read = 'max_threads = 1, max_block_size = 1000, use_top_k_dynamic_filtering = 1' -%}
+{% set read_off = 'max_threads = 1, max_block_size = 1000, use_top_k_dynamic_filtering = 0' -%}
+{% for table in ['t_memory', 't_merge_tree'] -%}
+{% for column in ['u', 'v'] -%}
+{% for dir, oracle_dir in directions -%}
+{% set q = "SELECT (" ~ column ~ ", number) AS r FROM " ~ table ~ " ORDER BY " ~ column ~ " " ~ dir ~ ", number LIMIT 10" -%}
+{{ check('read ' ~ table ~ ' ' ~ column ~ ' ' ~ dir, q, q, read, read_off) }}
+{% endfor -%}
+{% endfor -%}
+{% set q = "SELECT (u, number) AS r FROM " ~ table ~ " ORDER BY u NULLS FIRST, number DESC LIMIT 10" -%}
+{{ check('read ' ~ table ~ ' u NULLS FIRST, number DESC', q, q, read, read_off) }}
+{% for dir in ['ASC NULLS LAST', 'ASC NULLS FIRST'] -%}
+{% set q = "SELECT s AS r FROM " ~ table ~ " ORDER BY s " ~ dir ~ " LIMIT 10" -%}
+{{ check('read ' ~ table ~ ' s ' ~ dir, q, q, read, read_off) }}
+{% endfor -%}
+{% endfor -%}
+
+-- `mapRemove` with a constant key compares the keys of every map with it.
+{% set maps = "SELECT map(toString(number % 3), number) AS m FROM numbers(10)" -%}
+{{ check('mapRemove NULL', "SELECT mapRemove(m, NULL) AS r FROM (" ~ maps ~ ")", "SELECT m AS r FROM (" ~ maps ~ ")", 'max_threads = 1', 'max_threads = 1') }}
+{{ check('mapRemove Nullable key', "SELECT mapRemove(m, toNullable('1')) AS r FROM (" ~ maps ~ ")", "SELECT mapFilter((k, v) -> k != '1', m) AS r FROM (" ~ maps ~ ")", 'max_threads = 1', 'max_threads = 1') }}
+{% set maps = "SELECT map(number % 3, number) AS m FROM numbers(10)" -%}
+{{ check('mapRemove numeric NULL', "SELECT mapRemove(m, NULL) AS r FROM (" ~ maps ~ ")", "SELECT m AS r FROM (" ~ maps ~ ")", 'max_threads = 1', 'max_threads = 1') }}
+{{ check('mapRemove numeric Nullable key', "SELECT mapRemove(m, toNullable(1)) AS r FROM (" ~ maps ~ ")", "SELECT mapFilter((k, v) -> k != 1, m) AS r FROM (" ~ maps ~ ")", 'max_threads = 1', 'max_threads = 1') }}
+
+SELECT name, count() = 2 AND uniqExact(r) = 1 FROM results GROUP BY name ORDER BY name;
+
+-- The heap skips rows of a Nullable key.
+SELECT count() FROM (SELECT {{ keys[0][1] }} AS k FROM numbers(100000)) GROUP BY k ORDER BY k LIMIT 10
+SETTINGS max_threads = 1, max_block_size = 1000, enable_group_by_top_k_optimization = 1, log_comment = '05899_heap' FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['AggregationTopKRowsSkipped'] > 0 FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment = '05899_heap' AND type = 'QueryFinish' AND event_date >= yesterday();
+
+DROP TABLE results;
+DROP TABLE t_memory;
+DROP TABLE t_merge_tree;

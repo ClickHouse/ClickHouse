@@ -507,6 +507,78 @@ int ColumnNullable::compareAtWithCollation(size_t n, size_t m, const IColumn & r
     return compareAtImpl(n, m, rhs_, null_direction_hint, &collator);
 }
 
+void ColumnNullable::compareColumn(
+    const IColumn & rhs,
+    size_t rhs_row_num,
+    PaddedPODArray<UInt64> * row_indexes,
+    PaddedPODArray<Int8> & compare_results,
+    int direction,
+    int nan_direction_hint) const
+{
+    const auto & rhs_nullable = assert_cast<const ColumnNullable &>(rhs);
+    const bool rhs_is_null = rhs_nullable.isNullAt(rhs_row_num);
+
+    /// With a zero hint a NULL ties every value. Without `row_indexes` only a numeric nested column compares every row:
+    /// the value under a NULL costs as much as any other there, while the generic loop skips the NULL rows.
+    if (nan_direction_hint == 0 || (!row_indexes && !rhs_is_null && !getNestedColumn().isNumeric()))
+    {
+        IColumnHelper<ColumnNullable>::compareColumn(rhs, rhs_row_num, row_indexes, compare_results, direction, nan_direction_hint);
+        return;
+    }
+
+    const size_t num_rows = size();
+    if (compare_results.empty())
+        compare_results.resize(num_rows);
+    else if (compare_results.size() != num_rows)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "Size of compare_results: {} doesn't match rows_num: {}", compare_results.size(), num_rows);
+
+    const UInt8 * null_bytes = getNullMapData().data();
+    Int8 * results = compare_results.data();
+    /// The result of a NULL row against a value, as `compareAtImpl` returns the hint for it.
+    const Int8 null_result = static_cast<Int8>((nan_direction_hint > 0) == (direction >= 0) ? 1 : -1);
+
+    if (rhs_is_null)
+    {
+        if (!row_indexes)
+        {
+            for (size_t row = 0; row < num_rows; ++row)
+                results[row] = null_bytes[row] ? 0 : -null_result;
+            return;
+        }
+        UInt64 * next = row_indexes->data();
+        for (UInt64 row : *row_indexes)
+        {
+            const bool is_null = null_bytes[row] != 0;
+            results[row] = is_null ? 0 : -null_result;
+            *next = row;
+            next += is_null;
+        }
+        row_indexes->resize(next - row_indexes->data());
+        return;
+    }
+
+    const IColumn & rhs_nested = rhs_nullable.getNestedColumn();
+    if (!row_indexes)
+    {
+        getNestedColumn().compareColumn(rhs_nested, rhs_row_num, nullptr, compare_results, direction, nan_direction_hint);
+        for (size_t row = 0; row < num_rows; ++row)
+            results[row] = null_bytes[row] ? null_result : results[row];
+        return;
+    }
+
+    UInt64 * next = row_indexes->data();
+    for (UInt64 row : *row_indexes)
+    {
+        results[row] = null_result;
+        *next = row;
+        next += !null_bytes[row];
+    }
+    row_indexes->resize(next - row_indexes->data());
+    if (!row_indexes->empty())
+        getNestedColumn().compareColumn(rhs_nested, rhs_row_num, row_indexes, compare_results, direction, nan_direction_hint);
+}
+
 size_t ColumnNullable::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int nan_direction_hint) const
 {
     if (begin >= end)

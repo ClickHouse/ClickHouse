@@ -1,0 +1,83 @@
+heap composite nullable second	1
+heap f ASC NULLS FIRST	1
+heap f ASC NULLS LAST	1
+heap f DESC NULLS FIRST	1
+heap f DESC NULLS LAST	1
+heap null boundary NULLS FIRST	1
+heap null boundary NULLS LAST	1
+heap null boundary composite NULLS FIRST	1
+heap null boundary composite NULLS LAST	1
+heap s ASC NULLS FIRST	1
+heap s ASC NULLS LAST	1
+heap s DESC NULLS FIRST	1
+heap s DESC NULLS LAST	1
+heap s offset	1
+heap u ASC NULLS FIRST	1
+heap u ASC NULLS LAST	1
+heap u DESC NULLS FIRST	1
+heap u DESC NULLS LAST	1
+mapRemove NULL	1
+mapRemove Nullable key	1
+mapRemove numeric NULL	1
+mapRemove numeric Nullable key	1
+read t_memory s ASC NULLS FIRST	1
+read t_memory s ASC NULLS LAST	1
+read t_memory u ASC NULLS FIRST	1
+read t_memory u ASC NULLS LAST	1
+read t_memory u DESC NULLS FIRST	1
+read t_memory u DESC NULLS LAST	1
+read t_memory u NULLS FIRST, number DESC	1
+read t_memory v ASC NULLS FIRST	1
+read t_memory v ASC NULLS LAST	1
+read t_memory v DESC NULLS FIRST	1
+read t_memory v DESC NULLS LAST	1
+read t_merge_tree s ASC NULLS FIRST	1
+read t_merge_tree s ASC NULLS LAST	1
+read t_merge_tree u ASC NULLS FIRST	1
+read t_merge_tree u ASC NULLS LAST	1
+read t_merge_tree u DESC NULLS FIRST	1
+read t_merge_tree u DESC NULLS LAST	1
+read t_merge_tree u NULLS FIRST, number DESC	1
+read t_merge_tree v ASC NULLS FIRST	1
+read t_merge_tree v ASC NULLS LAST	1
+read t_merge_tree v DESC NULLS FIRST	1
+read t_merge_tree v DESC NULLS LAST	1
+sort f ASC NULLS FIRST	1
+sort f ASC NULLS FIRST, number	1
+sort f ASC NULLS LAST	1
+sort f ASC NULLS LAST, number	1
+sort f DESC NULLS FIRST	1
+sort f DESC NULLS FIRST, number	1
+sort f DESC NULLS LAST	1
+sort f DESC NULLS LAST, number	1
+sort f number % 3, ASC NULLS FIRST	1
+sort f number % 3, ASC NULLS LAST	1
+sort f number % 3, DESC NULLS FIRST	1
+sort f number % 3, DESC NULLS LAST	1
+sort null threshold	1
+sort null threshold, number	1
+sort s ASC NULLS FIRST	1
+sort s ASC NULLS FIRST, number	1
+sort s ASC NULLS LAST	1
+sort s ASC NULLS LAST, number	1
+sort s DESC NULLS FIRST	1
+sort s DESC NULLS FIRST, number	1
+sort s DESC NULLS LAST	1
+sort s DESC NULLS LAST, number	1
+sort s number % 3, ASC NULLS FIRST	1
+sort s number % 3, ASC NULLS LAST	1
+sort s number % 3, DESC NULLS FIRST	1
+sort s number % 3, DESC NULLS LAST	1
+sort u ASC NULLS FIRST	1
+sort u ASC NULLS FIRST, number	1
+sort u ASC NULLS LAST	1
+sort u ASC NULLS LAST, number	1
+sort u DESC NULLS FIRST	1
+sort u DESC NULLS FIRST, number	1
+sort u DESC NULLS LAST	1
+sort u DESC NULLS LAST, number	1
+sort u number % 3, ASC NULLS FIRST	1
+sort u number % 3, ASC NULLS LAST	1
+sort u number % 3, DESC NULLS FIRST	1
+sort u number % 3, DESC NULLS LAST	1
+1
