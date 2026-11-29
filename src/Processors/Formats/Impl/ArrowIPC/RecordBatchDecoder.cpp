@@ -489,7 +489,8 @@ DataTypePtr mergeDecodingRequirements(const DataTypePtr & kept, const DataTypePt
 }
 
 /// `hint`, a requested type of `field`, with each unnamed `Tuple` of a struct with named fields given the names
-/// of the fields it is matched with by position, and each named `Tuple` of a struct with positional fields
+/// of the fields it is matched with by position, each named `Tuple` of such a struct given the exact names of
+/// the fields it is matched with by name, and each named `Tuple` of a struct with positional fields
 /// stripped of its names, recursively. The decoder matches the elements of a `Tuple` with the fields of a struct
 /// in the same way (see `RecordBatchDecoder::structFieldHint`), so `mergeDecodingRequirements` can then merge
 /// a named and an unnamed `Tuple` element by element.
@@ -536,11 +537,26 @@ DataTypePtr nameTuplesAsDecoded(const DataTypePtr & hint, const ArrowField & fie
             }
             if (tuple->hasExplicitNames())
             {
-                DataTypes elements = tuple->getElements();
+                /// Each element takes the exact name of the field the decoder matches it with (an exact name wins
+                /// over a case-insensitive one, see `tupleElementHints`). The requests of two distinct fields
+                /// `d` and `D` are then merged by the identity of the field, instead of being folded into one.
+                /// An ambiguous name is matched with no field here: the decoder reports it.
+                Strings field_names;
+                field_names.reserve(children.size());
                 for (const auto & child : children)
-                    if (const auto position = tuple->tryGetPositionByName(child.name, case_insensitive))
-                        elements[*position] = nameTuplesAsDecoded(elements[*position], child, case_insensitive);
-                return std::make_shared<DataTypeTuple>(std::move(elements), tuple->getElementNames());
+                    field_names.push_back(child.name);
+                bool ambiguous = false;
+                const auto fields = DataTypeTuple::matchElementsByName(field_names, tuple->getElementNames(), case_insensitive, &ambiguous);
+                DataTypes elements = tuple->getElements();
+                Strings names = tuple->getElementNames();
+                for (size_t i = 0; i < fields.size(); ++i)
+                {
+                    if (!fields[i])
+                        continue;
+                    elements[i] = nameTuplesAsDecoded(elements[i], children[*fields[i]], case_insensitive);
+                    names[i] = field_names[*fields[i]];
+                }
+                return std::make_shared<DataTypeTuple>(std::move(elements), std::move(names));
             }
             /// The elements past the fields of the struct are matched with none, and do not affect decoding.
             const size_t size = std::min(tuple->getElements().size(), children.size());
@@ -3678,9 +3694,14 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
         }
         else
         {
+            /// The elements of the tuples now have the exact names of the fields they are matched with, so they
+            /// are merged by exact name: the requests of the distinct fields `d` and `D` of a struct stay apart.
             for (const auto & at : fields_it->second)
                 for (const auto & type : requested.shared_types)
-                    merge(nameTuplesBelowListsAsDecoded(type, *at.field, at.list_depth, case_insensitive));
+                {
+                    const DataTypePtr resolved = nameTuplesBelowListsAsDecoded(type, *at.field, at.list_depth, case_insensitive);
+                    merged = merged ? mergeDecodingRequirements(merged, resolved, /*case_insensitive=*/false) : resolved;
+                }
         }
         requested.type = merged;
     }
