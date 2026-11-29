@@ -7,6 +7,7 @@
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <Common/SipHash.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/ProtocolDefines.h>
 
@@ -123,7 +124,7 @@ struct ExpressionIdentityComponent
 /// One component per type visited, the type itself and every type nested in it, in nesting order.
 /// A position is part of the type, so this is a sequence and never a set: the same two zones in the
 /// other order describe another type, and so does the same declared name at another position.
-using ExpressionIdentity = std::vector<ExpressionIdentityComponent>;
+using ExpressionIdentity = VectorWithMemoryTracking<ExpressionIdentityComponent>;
 
 /// These keep a nested type that is not one of their children (`getChild`), so a zone inside one is not
 /// reachable here: the argument types of an aggregate function and of a lambda, a QBit element type.
