@@ -1572,7 +1572,7 @@ static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
 /// PARALLEL WITH and EXECUTE AS run each nested statement with its own ON CLUSTER clause, so clear it on every node.
 static void removeOnClusterFromFuzzedQuery(const ASTPtr & ast)
 {
-    std::vector<ASTPtr> nodes_to_process{ast};
+    VectorWithMemoryTracking<ASTPtr> nodes_to_process{ast};
     while (!nodes_to_process.empty())
     {
         auto node = nodes_to_process.back();
@@ -1580,6 +1580,11 @@ static void removeOnClusterFromFuzzedQuery(const ASTPtr & ast)
 
         if (auto * on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(node.get()))
             on_cluster->cluster.clear();
+
+        /// EXECUTE AS formats `subquery`, which the fuzzer can leave out of `children` when it replaces that slot.
+        if (const auto * execute_as = node->as<ASTExecuteAsQuery>();
+            execute_as && execute_as->subquery && std::ranges::find(node->children, execute_as->subquery) == node->children.end())
+            nodes_to_process.push_back(execute_as->subquery);
 
         for (const auto & child : node->children)
             if (child)
