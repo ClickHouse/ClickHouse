@@ -320,10 +320,16 @@ namespace
                 /// All tables from select query in dictionary definition won't
                 /// use current database, as this query is executed with global context.
                 /// Use default database from global context while visiting select query.
-                String current_database_ = current_database;
-                current_database = default_database;
+                /// The same holds for the names which are resolved when the query is executed (`joinGet`, `dictGet`,
+                /// the `dictionary` table function, calls of parameterized views): the query is not executed
+                /// by the session which creates the dictionary, so `execution_database` is the default database too.
+                String saved_current_database = std::exchange(current_database, default_database);
+                String saved_execution_database = std::exchange(execution_database, default_database);
+                SCOPE_EXIT({
+                    current_database = std::move(saved_current_database);
+                    execution_database = std::move(saved_execution_database);
+                });
                 tryVisitNestedSelect(info->query, *this);
-                current_database = current_database_;
             }
         }
 
@@ -627,7 +633,9 @@ namespace
             else if (function.name == "dictionary")
             {
                 /// dictionary(dict_name)
-                addQualifiedNameFromArgument(function, 0);
+                /// Like the name of `dictGet`, the name is not qualified in the stored query of a view
+                /// and is resolved in the context of the query which runs the table function.
+                addQualifiedNameFromArgumentWithExecutionDatabase(function, 0);
             }
             else if (function.name == "remote" || function.name == "remoteSecure")
             {
