@@ -1212,7 +1212,7 @@ ColumnPtr RecordBatchDecoder::decodeInner(
                 break;
 
             string_column.reserve(rows);
-            string_column.getChars().reserve(static_cast<size_t>(data_slice.length) + rows);
+            string_column.getChars().reserve(static_cast<size_t>(data_slice.length));
 
             auto read_offset = [&](size_t i) -> Int64
             {
@@ -1269,56 +1269,66 @@ ColumnPtr RecordBatchDecoder::decodeInner(
                 data_buffers.push_back(nextBuffer());
 
             auto & string_column = assert_cast<ColumnString &>(*column);
-            string_column.reserve(rows);
+            auto & chars = string_column.getChars();
+            auto & string_offsets = string_column.getOffsets();
 
-            /// The first pass checks every view and counts the bytes of the values. The bytes of the column
-            /// are then allocated once, and they do not move while the second pass appends the values.
-            size_t total_bytes = 0;
-            for (size_t i = 0; i < rows; ++i)
+            /// The bytes of the value of a visible row. The view is checked here, on every call.
+            auto view_value = [&](size_t i) -> std::string_view
             {
-                if (isInvisible(invisible_rows, i))
-                    continue;
                 const char * v = views.ptr + i * 16;
                 Int32 length = 0;
                 memcpy(&length, v, sizeof(Int32));
                 if (length < 0)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Negative Arrow view length {}", length);
-                if (length > 12)
-                {
-                    Int32 data_buffer_index = 0;
-                    Int32 offset = 0;
-                    memcpy(&data_buffer_index, v + 8, sizeof(Int32));
-                    memcpy(&offset, v + 12, sizeof(Int32));
-                    if (data_buffer_index < 0 || static_cast<size_t>(data_buffer_index) >= data_buffers.size())
-                        throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow view references invalid data buffer {}", data_buffer_index);
-                    if (offset < 0 || static_cast<Int64>(offset) + length > data_buffers[data_buffer_index].length)
-                        throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow view references out-of-range data");
-                }
-                total_bytes += static_cast<size_t>(length);
-            }
-            string_column.getChars().reserve(total_bytes);
-
-            for (size_t i = 0; i < rows; ++i)
-            {
-                if (isInvisible(invisible_rows, i))
-                {
-                    string_column.insertDefault();
-                    continue;
-                }
-                const char * v = views.ptr + i * 16;
-                Int32 length = 0;
-                memcpy(&length, v, sizeof(Int32));
                 if (length <= 12)
+                    return {v + 4, static_cast<size_t>(length)};
+                Int32 data_buffer_index = 0;
+                Int32 offset = 0;
+                memcpy(&data_buffer_index, v + 8, sizeof(Int32));
+                memcpy(&offset, v + 12, sizeof(Int32));
+                if (data_buffer_index < 0 || static_cast<size_t>(data_buffer_index) >= data_buffers.size())
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow view references invalid data buffer {}", data_buffer_index);
+                const Slice & data = data_buffers[data_buffer_index];
+                if (offset < 0 || static_cast<Int64>(offset) + length > data.length)
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow view references out-of-range data");
+                return {data.ptr + offset, static_cast<size_t>(length)};
+            };
+
+            /// The first pass checks every view and counts the bytes of the values. The column then gets its
+            /// memory once, of the exact size, and the second pass writes the values in place.
+            size_t total_bytes = 0;
+            for (size_t i = 0; i < rows; ++i)
+                if (!isInvisible(invisible_rows, i))
+                    total_bytes += view_value(i).size();
+
+            size_t pos = chars.size();
+            const size_t old_rows = string_offsets.size();
+            chars.resize_exact(pos + total_bytes);
+            string_offsets.resize_exact(old_rows + rows);
+
+            if (total_bytes == 0)
+            {
+                /// All the values are empty. `chars` can have no memory then, so nothing is written to it.
+                std::fill(string_offsets.begin() + old_rows, string_offsets.end(), pos);
+            }
+            else
+            {
+                char * out = reinterpret_cast<char *>(chars.data());
+                for (size_t i = 0; i < rows; ++i)
                 {
-                    string_column.insertData(v + 4, static_cast<size_t>(length));
-                }
-                else
-                {
-                    Int32 data_buffer_index = 0;
-                    Int32 offset = 0;
-                    memcpy(&data_buffer_index, v + 8, sizeof(Int32));
-                    memcpy(&offset, v + 12, sizeof(Int32));
-                    string_column.insertData(data_buffers[data_buffer_index].ptr + offset, static_cast<size_t>(length));
+                    if (!isInvisible(invisible_rows, i))
+                    {
+                        const std::string_view value = view_value(i);
+                        /// An inline value is copied as the 12 bytes of its view, which is a copy of a fixed
+                        /// size. It writes past the end of a shorter value. The next value overwrites these
+                        /// bytes, and after the last value they are in the padding of `chars`.
+                        if (value.size() <= 12)
+                            memcpy(out + pos, value.data(), 12);
+                        else
+                            memcpy(out + pos, value.data(), value.size());
+                        pos += value.size();
+                    }
+                    string_offsets[old_rows + i] = pos;
                 }
             }
             /// Same raw-byte type-hint conversion as the Utf8/Binary branch above.
