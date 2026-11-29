@@ -198,6 +198,51 @@ DETACH TABLE t_alias_prefix;
 ATTACH TABLE t_alias_prefix;
 SELECT a, r.x.y FROM t_alias_prefix;
 
+-- `s.x.y` refers to the physical column `s.x`, not to the alias column `s`, so it is kept.
+CREATE TABLE t_alias_physical
+(
+    s Tuple(x Tuple(y UInt32)) ALIAS CAST(tuple(tuple(20)), 'Tuple(x Tuple(y UInt32))'),
+    `s.x` Tuple(y UInt32),
+    a UInt32 ALIAS s.x.y
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
+INSERT INTO t_alias_physical (`s.x`) VALUES (tuple(7));
+ALTER TABLE t_alias_physical RENAME COLUMN s TO r;
+DETACH TABLE t_alias_physical;
+ATTACH TABLE t_alias_physical;
+SELECT a FROM t_alias_physical;
+
+-- After the rename `r.x.y` would refer to the physical column `r.x`, not to the alias column `r`.
+CREATE TABLE t_alias_rebind
+(
+    s Tuple(x Tuple(y UInt32)) ALIAS CAST(tuple(tuple(20)), 'Tuple(x Tuple(y UInt32))'),
+    `r.x` Tuple(y UInt32),
+    a UInt32 ALIAS s.x.y
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
+ALTER TABLE t_alias_rebind RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
+
+-- A lambda parameter with a dotted name.
+CREATE TABLE t_lambda_dotted
+(
+    s Tuple(x UInt32),
+    a Array(UInt32) ALIAS arrayMap(`s.x` -> s.x + 1, [toUInt32(1)]),
+    b Array(UInt32) ALIAS arrayMap(`r.x` -> s.x + r.x, [toUInt32(1)])
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_lambda_dotted (s) VALUES (tuple(7));
+ALTER TABLE t_lambda_dotted RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_lambda_dotted RENAME COLUMN s TO q;
+DETACH TABLE t_lambda_dotted;
+ATTACH TABLE t_lambda_dotted;
+SELECT a, b FROM t_lambda_dotted;
+
+-- Implicit statistics do not conflict with the statistics added in the same query.
+CREATE TABLE t_statistics (s Tuple(x UInt32), v UInt32)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'basic';
+ALTER TABLE t_statistics RENAME COLUMN s TO r, ADD STATISTICS v TYPE basic;
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_statistics' ORDER BY name;
+
 DROP TABLE t_rebind;
 DROP TABLE t_alias_owner;
 DROP TABLE t_nested;
@@ -207,3 +252,7 @@ DROP TABLE t_drop_rename;
 DROP TABLE t_lambda;
 DROP TABLE t_replace_constraint;
 DROP TABLE t_alias_prefix;
+DROP TABLE t_alias_physical;
+DROP TABLE t_alias_rebind;
+DROP TABLE t_lambda_dotted;
+DROP TABLE t_statistics;

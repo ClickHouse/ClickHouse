@@ -32,11 +32,13 @@ bool hasColumnPrefix(const ColumnsDescription & columns, const String & name, si
     return columns.has(name);
 }
 
-/// Whether `name` refers to a subcolumn of the column `column_name`: a column named `name` takes precedence over it.
+/// Whether `name` refers to a subcolumn of the column `column_name`: a column named `name` takes precedence over it, and
+/// so does a subcolumn of another column if `column_name` is an alias, which has no real subcolumns.
 bool isSubcolumnOf(const ColumnsDescription & columns, const String & column_name, const String & name)
 {
     const auto * column = columns.tryGet(column_name);
-    return column && !columns.has(name) && column->type->hasSubcolumn(std::string_view(name).substr(column_name.size() + 1));
+    return column && !columns.has(name) && column->type->hasSubcolumn(std::string_view(name).substr(column_name.size() + 1))
+        && (column->default_desc.kind != ColumnDefaultKind::Alias || !columns.hasSubcolumn(GetColumnsOptions::All, name));
 }
 
 }
@@ -79,24 +81,26 @@ void RenameColumnData::visit(ASTIdentifier & identifier, ASTPtr & ast) const
     {
         return std::ranges::find(lambda_parameters, name) != lambda_parameters.end();
     };
-    if (is_lambda_parameter(identifier.name_parts.front()))
+    /// As in the analyzer, a reference is bound to a lambda parameter by its full name or by its first part.
+    if (is_lambda_parameter(identifier.name()) || is_lambda_parameter(identifier.name_parts.front()))
         return;
 
     /// The renamed reference must not be bound to a lambda parameter.
-    const auto check_not_captured = [&]
+    const auto check_not_captured = [&](const String & renamed_name)
     {
         if (!columns_after)
             return;
         String first_part = rename_to.substr(0, rename_to.find('.'));
-        if (is_lambda_parameter(rename_to) || is_lambda_parameter(first_part))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Cannot rename column {} to {}: {} is a lambda parameter where the column is used",
-                backQuote(column_name), backQuote(rename_to), backQuote(is_lambda_parameter(rename_to) ? rename_to : first_part));
+        for (const auto & name : {renamed_name, rename_to, first_part})
+            if (is_lambda_parameter(name))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot rename column {} to {}: {} is a lambda parameter where the column is used",
+                    backQuote(column_name), backQuote(rename_to), backQuote(name));
     };
 
     if (identifier_column_name == column_name)
     {
-        check_not_captured();
+        check_not_captured(rename_to);
         identifier.setShortName(rename_to);
     }
     else if (identifier_column_name->starts_with(column_name + "."))
@@ -108,11 +112,11 @@ void RenameColumnData::visit(ASTIdentifier & identifier, ASTPtr & ast) const
             && hasColumnPrefix(*columns_before, *identifier_column_name, column_name.size()))
             return;
 
-        check_not_captured();
+        String renamed_name = rename_to + identifier_column_name->substr(column_name.size());
+        check_not_captured(renamed_name);
 
         if (columns_after)
         {
-            String renamed_name = rename_to + identifier_column_name->substr(column_name.size());
             if (!isSubcolumnOf(*columns_after, rename_to, renamed_name)
                 && hasColumnPrefix(*columns_after, renamed_name, rename_to.size()))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,

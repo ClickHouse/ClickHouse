@@ -23,3 +23,7 @@ n.y.z
 arrayMap(s -> s.x, [CAST(tuple(1), \'Tuple(x UInt32)\')])
 (-1)
 7	7
+7
+[2]	[8]
+r
+v

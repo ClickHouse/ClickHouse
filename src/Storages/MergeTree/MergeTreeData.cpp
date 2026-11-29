@@ -6646,6 +6646,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             if (std::ranges::any_of(commands, [](const auto & command) { return command.type == AlterCommand::RENAME_COLUMN; }))
             {
                 StorageInMemoryMetadata replayed_metadata = old_metadata;
+                removeImplicitStatistics(replayed_metadata.columns);
                 for (const auto & command : commands)
                 {
                     if (command.ignore)
