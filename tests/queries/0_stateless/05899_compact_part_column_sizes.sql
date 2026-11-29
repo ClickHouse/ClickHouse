@@ -72,10 +72,11 @@ SELECT column, sum(column_data_compressed_bytes)
 FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_compact_sizes_shared' AND active GROUP BY column ORDER BY column;
 
 SELECT 'The cheap condition runs first';
+-- With ZSTD(1) and single-stream Strings the JSON column compresses smaller than activity_id.
 CREATE TABLE t_compact_sizes_prewhere (id UInt64, activity_id Int64, event JSON)
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, compress_per_column_in_compact_parts = 1,
-    index_granularity = 8192, index_granularity_bytes = '10M', auto_statistics_types = 'basic, uniq';
+    index_granularity = 8192, index_granularity_bytes = '10M', auto_statistics_types = 'basic, uniq', default_compression_codec = 'LZ4';
 INSERT INTO t_compact_sizes_prewhere SELECT number, 1 + 2 * (number % 10),
     concat('{"metadata":{"event_code":"c', toString(number % 50), '"},"payload":"', repeat('x', 100 + number % 100), '"}')
 FROM numbers(100000) SETTINGS materialize_statistics_on_insert = 1;
