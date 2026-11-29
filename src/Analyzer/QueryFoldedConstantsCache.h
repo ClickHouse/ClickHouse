@@ -1,11 +1,12 @@
 #pragma once
 
 #include <Analyzer/IQueryTreeNode.h>
-#include <Columns/IColumn_fwd.h>
-#include <base/extended_types.h>
+#include <Columns/ColumnConst.h>
+#include <Common/SipHash.h>
+#include <Common/typeid_cast.h>
+#include <Parsers/IAST.h>
 
 #include <map>
-#include <memory>
 #include <mutex>
 #include <unordered_map>
 
@@ -25,7 +26,13 @@ public:
     /// So a call that is non-deterministic but constant within a query (`now`, `now64`, `randConstant`, ...) is folded
     /// by every analysis to what the first one folded it to: `value`, unless another analysis got here before.
     /// `call` is the tree hash the analyzer deduplicates such calls by within one analysis (see `resolveFunction`).
-    ColumnConstPtr shareValue(const IQueryTreeNode::Hash & call, ColumnConstPtr value);
+    ColumnConstPtr shareValue(const IQueryTreeNode::Hash & call, ColumnConstPtr value)
+    {
+        if (!value->getDataColumn().valuesHaveFixedSize())
+            return value;
+        std::lock_guard lock(mutex);
+        return values.try_emplace(call, std::move(value)).first->second;
+    }
 
     /// Which expression a non-deterministic constant of the query was folded from, by its value, for the statistics
     /// of automatic parallel replicas: their key is to be the same in the next execution of the query, which folds
@@ -33,18 +40,39 @@ public:
     /// subquery columns, which keep the value but not the expression, so it is looked up by the value.
     ///
     /// `source` is the expression as it is written, whose hash is the same in every execution.
-    void recordSource(const IColumn & value, const IAST & source);
+    void recordSource(const ColumnConst & value, const IAST & source)
+    {
+        if (!value.getDataColumn().valuesHaveFixedSize())
+            return;
+        std::lock_guard lock(mutex);
+        sources.try_emplace(hashValue(value), source.getTreeHash(/*ignore_aliases=*/true).low64);
+    }
 
     /// The hash of the `source` recorded for a constant equal to `value`, or zero. Two expressions folded to the same
     /// value share the source recorded first, which costs only an estimate.
-    UInt64 tryGetSource(const IColumn & value) const;
+    UInt64 tryGetSource(const IColumn & value) const
+    {
+        const auto * constant = typeid_cast<const ColumnConst *>(&value);
+        std::lock_guard lock(mutex);
+        /// Most queries fold nothing non-deterministic.
+        if (sources.empty() || !constant || !constant->getDataColumn().valuesHaveFixedSize())
+            return 0;
+        auto it = sources.find(hashValue(*constant));
+        return it == sources.end() ? 0 : it->second;
+    }
 
 private:
+    static UInt128 hashValue(const ColumnConst & value)
+    {
+        SipHash hash;
+        hash.update(value.getDataColumn().getName());
+        value.getDataColumn().updateHashWithValue(0, hash);
+        return hash.get128();
+    }
+
     mutable std::mutex mutex;
     std::map<IQueryTreeNode::Hash, ColumnConstPtr> values;
     std::unordered_map<UInt128, UInt64> sources;
 };
-
-using QueryFoldedConstantsCachePtr = std::shared_ptr<QueryFoldedConstantsCache>;
 
 }

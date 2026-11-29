@@ -5258,13 +5258,10 @@ static void serializeConstant(
             "Cannot serialize non-constant column {} as constant", value.getName());
 
     /// See `Node::updateHash`.
-    if (registry.for_cache_key && registry.folded_constants)
+    if (auto source = registry.folded_constants ? registry.folded_constants->tryGetSource(*const_column) : 0)
     {
-        if (auto source = registry.folded_constants->tryGetSource(*const_column))
-        {
-            writeBinaryLittleEndian(source, out);
-            return;
-        }
+        writeBinaryLittleEndian(source, out);
+        return;
     }
 
     const auto & data = const_column->getDataColumn();

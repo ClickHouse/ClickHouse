@@ -2972,9 +2972,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     DataTypes argument_types;
     bool all_arguments_constants = true;
     bool all_arguments_are_deterministic = true;
-    bool any_argument_has_source = false;
-    /// Null unless automatic parallel replicas consider the query.
-    const auto & folded_constants = scope.context->getQueryFoldedConstantsCache();
     std::vector<size_t> function_lambda_arguments_indexes;
 
     auto & function_arguments = function_node.getArguments().getNodes();
@@ -3032,8 +3029,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         all_arguments_constants &= argument_is_constant;
         all_arguments_are_deterministic &= argument_is_deterministic;
-        /// A scalar subquery is deterministic within the query, but it can be `(SELECT now())`.
-        any_argument_has_source |= argument_is_constant && folded_constants && folded_constants->tryGetSource(*argument_column.column);
 
         argument_types.push_back(argument_column.type);
         argument_columns.emplace_back(std::move(argument_column));
@@ -3633,7 +3628,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 column->byteSize() < 1_MiB)
             {
                 ColumnConstPtr value = column_const->getPtr();
-                if (folded_constants)
+                /// Null unless automatic parallel replicas consider the query.
+                if (const auto & folded_constants = scope.context->getQueryFoldedConstantsCache())
                 {
                     /// A call shared within an analysis (see `functions_cache`) is shared with the analysis of the
                     /// plan with parallel replicas as well, by its value: each analysis builds its own function.
@@ -3641,8 +3637,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         value = folded_constants->shareValue(*function_cache_key, std::move(value));
 
                     /// The call itself is the expression: the plan has only the outermost constant of
-                    /// `now() - INTERVAL 1 DAY`, and its arguments are resolved to values by now.
-                    if ((!is_deterministic || any_argument_has_source) && node->hasOriginalAST())
+                    /// `now() - INTERVAL 1 DAY`, and its arguments are resolved to values by now. A scalar subquery
+                    /// is deterministic within the query, but it can be `(SELECT now())`, so its source counts too.
+                    const auto has_source = [&](const auto & argument) { return argument.column && folded_constants->tryGetSource(*argument.column); };
+                    if (node->hasOriginalAST() && (!is_deterministic || std::ranges::any_of(argument_columns, has_source)))
                         folded_constants->recordSource(*value, *node->getOriginalAST());
                 }
 

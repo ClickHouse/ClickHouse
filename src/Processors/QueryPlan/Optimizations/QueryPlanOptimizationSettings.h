@@ -302,7 +302,7 @@ struct QueryPlanOptimizationSettings
     /// plan; see `parallelReplicasBoundarySettingsHash`.
     UInt64 parallel_replicas_boundary_settings_hash = 0;
     /// What the query folded its non-deterministic constants from, for the keys of the statistics automatic
-    /// parallel replicas collects (see `QueryFoldedConstantsCache::recordSource`). Null outside a query.
+    /// parallel replicas collect (see `QueryFoldedConstantsCache::recordSource`). Null unless they consider the query.
     std::shared_ptr<const QueryFoldedConstantsCache> query_folded_constants;
 
     bool query_plan_optimize_primary_key = true;
