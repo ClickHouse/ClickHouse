@@ -111,6 +111,9 @@ private:
     /// Whether the consumers in the pool were connected when they were checked last, see `maintainIdleConsumers`.
     std::atomic<bool> consumers_connected{false};
 
+    /// Only used by `initializeConsumersFunc`.
+    String last_initialize_error;
+
     std::mutex task_mutex;
     BackgroundSchedulePoolTaskHolder streaming_task;
     BackgroundSchedulePoolTaskHolder initialize_consumers_task;

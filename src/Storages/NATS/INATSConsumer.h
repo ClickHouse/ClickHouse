@@ -8,6 +8,7 @@
 #include <base/types.h>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -178,6 +179,9 @@ private:
     /// The connection of a subscribed consumer was lost, and connecting again failed: `maintainConnection` subscribes again
     /// once it connects. Cleared by `subscribe`, `unsubscribe` and `disconnect`.
     bool resubscribe_wanted = false;
+    /// After a failed attempt to connect, the next one is not before this time (`nats_reconnect_wait`), whoever makes it.
+    std::chrono::steady_clock::time_point next_connect_attempt;
+    [[nodiscard]] bool mustWaitBeforeConnecting() const { return std::chrono::steady_clock::now() < next_connect_attempt; }
 
     std::mutex use_mutex;
     /// The total size of the messages in `buffered`.

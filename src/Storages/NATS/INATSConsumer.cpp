@@ -11,6 +11,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
+    extern const int CANNOT_CONNECT_NATS;
     extern const int INVALID_STATE;
 }
 
@@ -43,7 +44,18 @@ void INATSConsumer::connect()
         return;
 
     salvageReceived();
-    connection.connect();
+    if (mustWaitBeforeConnecting())
+        throw Exception(ErrorCodes::CANNOT_CONNECT_NATS, "Waiting `nats_reconnect_wait` before connecting to NATS again (last error: {})",
+            connection.lastErrorForLog());
+    try
+    {
+        connection.connect();
+    }
+    catch (...)
+    {
+        next_connect_attempt = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(connection.getReconnectWait(), 0));
+        throw;
+    }
     sendPendingResponses();
 }
 
@@ -209,6 +221,13 @@ void INATSConsumer::serviceConnected()
 
 bool INATSConsumer::reconnect(String & error)
 {
+    /// Quietly, without an attempt: the last one failed less than `nats_reconnect_wait` ago.
+    if (mustWaitBeforeConnecting())
+    {
+        error = fmt::format("waiting `nats_reconnect_wait` before connecting again (last error: {})", connection.lastErrorForLog());
+        return false;
+    }
+
     const bool was_subscribed = subscribed || resubscribe_wanted;
     try
     {

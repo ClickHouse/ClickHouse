@@ -419,10 +419,16 @@ void StorageNATS::initializeConsumersFunc()
 
     if (const auto error = maintainIdleConsumers(); !error.empty())
     {
-        LOG_WARNING(log, "Cannot initialize consumers: {}", error);
+        /// Retried every `RESCHEDULE_MS`: the same error is not repeated in the log at the warning level.
+        if (error != last_initialize_error)
+            LOG_WARNING(log, "Cannot initialize consumers: {}", error);
+        else
+            LOG_TRACE(log, "Cannot initialize consumers: {}", error);
+        last_initialize_error = error;
         initialize_consumers_task->scheduleAfter(RESCHEDULE_MS);
         return;
     }
+    last_initialize_error.clear();
 
     size_t num_views = DatabaseCatalog::instance().getDependentViews(getStorageID()).size();
     if (num_views == 0)

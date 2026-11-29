@@ -180,7 +180,7 @@ bool NATSJetStreamConsumer::canRequestPull()
     const auto now = std::chrono::steady_clock::now();
     if (pull_outstanding && now > pull_expires_at + PULL_EXPIRY_GRACE)
         pull_outstanding = false;
-    return !pull_outstanding && now >= pull_retry_after;
+    return !pull_outstanding && now >= pull_retry_after && permanent_pull_error.empty();
 }
 
 void NATSJetStreamConsumer::keepReceivingWhileIdle()
@@ -246,6 +246,12 @@ std::optional<NATSClient::Message> NATSJetStreamConsumer::receiveImpl(UInt64 tim
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (true)
     {
+        /// Also if it was received while the consumer was idle.
+        if (!permanent_pull_error.empty())
+            throw Exception(
+                ErrorCodes::INVALID_STATE, "Cannot pull from the NATS JetStream consumer {} of stream {}: {}",
+                consumer_name, stream_name, permanent_pull_error);
+
         const auto now = std::chrono::steady_clock::now();
         if (canRequestPull())
             requestPull();
@@ -257,11 +263,6 @@ std::optional<NATSClient::Message> NATSJetStreamConsumer::receiveImpl(UInt64 tim
 
         if (auto accepted = acceptMessage(std::move(*message)))
             return accepted;
-
-        if (!permanent_pull_error.empty())
-            throw Exception(
-                ErrorCodes::INVALID_STATE, "Cannot pull from the NATS JetStream consumer {} of stream {}: {}",
-                consumer_name, stream_name, permanent_pull_error);
 
         /// Not requested again right away, so that a server that keeps refusing is not asked in a loop.
         if (std::exchange(pull_refused, false))

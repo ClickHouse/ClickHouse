@@ -287,7 +287,7 @@ ServerAddress ServerAddress::parse(std::string_view url)
             String decoded;
             try
             {
-                Poco::URI::decode(String(encoded), decoded);
+                Poco::URI::decode(encoded, decoded);
             }
             catch (const Poco::Exception &)
             {
