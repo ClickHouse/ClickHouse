@@ -95,28 +95,34 @@ bool RabbitMQConsumer::receive(UInt64 timeout_ms)
     if (state != State::OK)
         return false;
 
-    try
+    /// Empty messages yield no rows. They are skipped, also a long run of them that is already there (at most a prefetch
+    /// window), and acknowledged with the next commit (deliveries arrive in the order of their tags, so everything before
+    /// one was consumed or skipped already), otherwise they would stay unacknowledged.
+    for (size_t skipped = 0; skipped <= PREFETCH_COUNT; ++skipped)
     {
-        pending = connection.get().receiveDelivery(Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(timeout_ms) * 1000));
-    }
-    catch (...) /// Ok: setError logs the exception
-    {
-        setError("receiving messages");
-        return false;
-    }
+        try
+        {
+            /// Only the first one waits: after an empty message, only what is already there is read.
+            const UInt64 wait_ms = skipped ? 0 : timeout_ms;
+            pending = connection.get().receiveDelivery(Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(wait_ms) * 1000));
+        }
+        catch (...) /// Ok: setError logs the exception
+        {
+            setError("receiving messages");
+            return false;
+        }
 
-    if (pending)
+        if (!pending)
+            return false;
+
         last_received_delivery_tag = std::max(last_received_delivery_tag, pending->delivery_tag);
+        if (!pending->body.empty())
+            return true;
 
-    /// Empty messages yield no rows. They are acknowledged with the next commit (deliveries arrive in the order of their
-    /// tags, so everything before one was consumed or skipped already), otherwise they would stay unacknowledged.
-    if (pending && pending->body.empty())
-    {
         last_skipped_delivery_tag = pending->delivery_tag;
         pending.reset();
     }
-
-    return pending.has_value();
+    return false;
 }
 
 bool RabbitMQConsumer::isPrefetchWindowUsedUp() const

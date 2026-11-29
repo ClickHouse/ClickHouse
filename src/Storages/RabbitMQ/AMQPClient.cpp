@@ -10,6 +10,7 @@
 
 #if USE_SSL
 #include <Poco/Net/Context.h>
+#include <Poco/URI.h>
 #include <Poco/Net/SecureStreamSocket.h>
 #endif
 
@@ -274,6 +275,21 @@ String formatReply(Reader & reader)
 
 Address Address::parse(std::string_view uri)
 {
+    /// The user, the password and the virtual host are percent-encoded, as in any URI (e.g. `p%40ss`, `%2Fprod`).
+    auto decode = [](std::string_view encoded)
+    {
+        String decoded;
+        try
+        {
+            Poco::URI::decode(encoded, decoded);
+        }
+        catch (const Poco::Exception &)
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid percent-encoding in the RabbitMQ address");
+        }
+        return decoded;
+    };
+
     Address address;
     if (uri.starts_with("amqps://"))
     {
@@ -293,9 +309,9 @@ Address Address::parse(std::string_view uri)
         /// `user@host` means an empty password.
         const std::string_view login = uri.substr(0, at);
         const auto colon = login.find(':');
-        address.user = String(login.substr(0, colon));
+        address.user = decode(login.substr(0, colon));
         if (colon != std::string_view::npos)
-            address.password = SecretString(login.substr(colon + 1));
+            address.password = SecretString(decode(login.substr(colon + 1)));
         uri.remove_prefix(at + 1);
     }
     else
@@ -312,16 +328,41 @@ Address Address::parse(std::string_view uri)
         std::string_view vhost = uri.substr(slash + 1);
         vhost = vhost.substr(0, vhost.find('?'));
         if (!vhost.empty())
-            address.vhost = String(vhost);
+            address.vhost = decode(vhost);
     }
     else
     {
         host_port = host_port.substr(0, host_port.find('?'));
     }
 
-    if (auto colon = host_port.find(':'); colon != std::string_view::npos)
+    /// An IPv6 address is in brackets: `[::1]:5672`.
+    std::string_view host = host_port;
+    std::string_view port_part;
+    bool has_port = false;
+    if (host_port.starts_with('['))
     {
-        const std::string_view port = host_port.substr(colon + 1);
+        const auto bracket = host_port.find(']');
+        if (bracket == std::string_view::npos)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid IPv6 address in the RabbitMQ address");
+        host = host_port.substr(1, bracket - 1);
+        if (bracket + 1 < host_port.size())
+        {
+            if (host_port[bracket + 1] != ':')
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid RabbitMQ address");
+            port_part = host_port.substr(bracket + 2);
+            has_port = true;
+        }
+    }
+    else if (auto colon = host_port.find(':'); colon != std::string_view::npos)
+    {
+        host = host_port.substr(0, colon);
+        port_part = host_port.substr(colon + 1);
+        has_port = true;
+    }
+
+    if (has_port)
+    {
+        const std::string_view port = port_part;
         UInt64 value = 0;
         if (port.empty() || port.size() > 5 || !std::all_of(port.begin(), port.end(), isNumericASCII))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid port '{}' in the RabbitMQ address", port);
@@ -330,12 +371,11 @@ Address Address::parse(std::string_view uri)
         if (value == 0 || value > std::numeric_limits<UInt16>::max())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid port '{}' in the RabbitMQ address", port);
         address.port = static_cast<UInt16>(value);
-        host_port = host_port.substr(0, colon);
     }
 
-    if (host_port.empty())
+    if (host.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No host in the RabbitMQ address");
-    address.host = String(host_port);
+    address.host = String(host);
     return address;
 }
 
