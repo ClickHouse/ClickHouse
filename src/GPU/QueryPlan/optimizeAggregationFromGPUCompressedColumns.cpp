@@ -1,14 +1,14 @@
-#include <Processors/QueryPlan/Optimizations/Optimizations.h>
-
-#include "config.h"
+#include <GPU/QueryPlan/GPUOptimizations.h>
 
 #if USE_GPU
+
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Processors/QueryPlan/ReadFromGPUCompressedColumns.h>
+#include <GPU/QueryPlan/ReadFromGPUCompressedColumns.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Columns/ColumnConst.h>
 #include <Functions/FunctionsLogical.h>
@@ -1242,23 +1242,6 @@ bool optimizeReadFilteredOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes,
     node.step->setStepDescription("The columns of the read", settings.max_step_description_length);
     node.children = {&on_host_node};
     return true;
-}
-
-}
-
-#else
-
-namespace DB::QueryPlanOptimizations
-{
-
-bool optimizeAggregationFromGPUCompressedColumns(QueryPlan::Node &, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &)
-{
-    return false;
-}
-
-bool optimizeReadFilteredOnGPU(QueryPlan::Node &, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &)
-{
-    return false;
 }
 
 }

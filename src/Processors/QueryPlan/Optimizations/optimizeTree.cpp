@@ -2,6 +2,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <GPU/QueryPlan/GPUOptimizations.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -644,9 +645,11 @@ void optimizeTreeSecondPass(
                 if (optimization_settings.query_plan_optimize_count_from_text_index)
                     optimizeTrivialCountFromTextIndex(*frame.node, nodes, optimization_settings);
 
+#if USE_GPU
                 optimizeAggregationFromGPUCompressedColumns(*frame.node, nodes, optimization_settings);
                 /// A read the aggregation above did not take.
                 optimizeReadFilteredOnGPU(*frame.node, nodes, optimization_settings);
+#endif
 
                 /// Exchanges do not preserve the order an in-order aggregation needs, so keep
                 /// hash aggregation whenever a distributed plan is intended.

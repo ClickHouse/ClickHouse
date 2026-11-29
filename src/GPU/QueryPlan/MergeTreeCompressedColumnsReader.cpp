@@ -1,4 +1,4 @@
-#include <Storages/MergeTree/MergeTreeCompressedColumnsReader.h>
+#include <GPU/QueryPlan/MergeTreeCompressedColumnsReader.h>
 
 #include <Common/Priority.h>
 

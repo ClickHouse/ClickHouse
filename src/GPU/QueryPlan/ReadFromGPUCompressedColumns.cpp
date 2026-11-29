@@ -1,4 +1,4 @@
-#include <Processors/QueryPlan/ReadFromGPUCompressedColumns.h>
+#include <GPU/QueryPlan/ReadFromGPUCompressedColumns.h>
 
 #if USE_GPU
 
@@ -23,7 +23,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/ColumnSize.h>
-#include <Storages/MergeTree/MergeTreeCompressedColumnsReader.h>
+#include <GPU/QueryPlan/MergeTreeCompressedColumnsReader.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Common/JSONBuilder.h>
 #include <Common/ProfileEvents.h>
