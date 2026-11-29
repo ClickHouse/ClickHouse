@@ -110,7 +110,13 @@ BlockIO InterpreterDeleteQuery::execute()
         replaceLegacyToTime(*query_ptr);
 
     const ASTDeleteQuery & delete_query = query_ptr->as<ASTDeleteQuery &>();
-    auto table_id = getContext()->resolveStorageID(delete_query, Context::ResolveOrdinary);
+    /// A clustered DELETE does not need the database on the initiator either, so a missing database is not
+    /// an error here. A name that cannot be resolved at all still throws in `resolveStorageID`.
+    StorageID table_id = StorageID::createEmpty();
+    if (!delete_query.cluster.empty())
+        table_id = getContext()->tryResolveStorageID(delete_query, Context::ResolveOrdinary);
+    if (!table_id)
+        table_id = getContext()->resolveStorageID(delete_query, Context::ResolveOrdinary);
 
     getContext()->checkAccess(AccessType::ALTER_DELETE, table_id);
     const auto & settings = getContext()->getSettingsRef();
@@ -138,6 +144,12 @@ BlockIO InterpreterDeleteQuery::execute()
     if (delete_query.cluster.empty())
         checkNoRowPolicyForSetOperands(query_ptr, table_id.database_name, getContext());
 
+    /// The initiator has no table to inspect, so it cannot tell whether the storage supports a
+    /// lightweight delete: the hosts that have the table decide. Enqueue the DELETE as itself. `table`
+    /// can only be null on the clustered path, because the lookup above throws when it is not clustered.
+    if (!table)
+        return executeDeleteQueryOnCluster(query_ptr, getContext(), table_id);
+
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
@@ -145,12 +157,6 @@ BlockIO InterpreterDeleteQuery::execute()
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {.run_as_submitting_user = true}, std::move(guard));
     }
-
-    /// The initiator has no table to inspect, so it cannot tell whether the storage supports a
-    /// lightweight delete: the hosts that have the table decide. Enqueue the DELETE as itself. `table`
-    /// can only be null on the clustered path, because the lookup above throws when it is not clustered.
-    if (!table)
-        return executeDeleteQueryOnCluster(query_ptr, getContext(), table_id);
 
     auto table_lock = table->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
     /// For DataLake tables with lazy initialization (e.g. from DatabaseDataLake / REST catalog),

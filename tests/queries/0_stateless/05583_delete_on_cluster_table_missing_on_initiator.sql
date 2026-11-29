@@ -1,5 +1,5 @@
--- Tags: distributed, no-replicated-database
--- Tag no-replicated-database: ON CLUSTER is not allowed
+-- Tags: distributed, zookeeper, no-replicated-database
+-- Tag no-replicated-database: ON CLUSTER is not allowed, and the test creates its own Replicated database
 
 -- A lightweight `DELETE ... ON CLUSTER` is shipped to the hosts as itself rather than as a rewritten
 -- `ALTER`, so the initiator does not have to have the table: `TRUNCATE TABLE ... ON CLUSTER` and
@@ -17,6 +17,10 @@
 -- error messages would otherwise land in the output.
 SET distributed_ddl_output_mode = 'none';
 
+-- The database itself is missing on the initiator too, as on a host outside the cluster of the table.
+-- The statement is enqueued anyway, and the host reports `UNKNOWN_DATABASE` for the missing database.
+DELETE FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_no_database_05583 ON CLUSTER test_shard_localhost WHERE 1 = 1; -- { serverError UNKNOWN_DATABASE }
+
 CREATE DATABASE IF NOT EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 
 -- The statement is enqueued like the `TRUNCATE` below it, instead of failing on the initiator.
@@ -24,11 +28,21 @@ DELETE FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_missing_05583 ON CLUSTER test_s
 
 TRUNCATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_missing_05583 ON CLUSTER test_shard_localhost; -- { serverError UNKNOWN_TABLE }
 
--- Both statements reach the queue, so the `DELETE` is no longer rejected on the initiator. The scan is
+-- The initiator has a Replicated database of that name but not the table. The initiator does not ask the
+-- database whether to replicate the statement, which needs the table, and enqueues it as above.
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_2:Identifier};
+CREATE DATABASE {CLICKHOUSE_DATABASE_2:Identifier}
+ENGINE = Replicated('/clickhouse/05583_delete_on_cluster_table_missing_on_initiator/{database}', 'shard1', 'replica1') FORMAT Null;
+DELETE FROM {CLICKHOUSE_DATABASE_2:Identifier}.t_replicated_05583 ON CLUSTER test_shard_localhost WHERE 1 = 1; -- { serverError UNKNOWN_TABLE }
+DROP DATABASE {CLICKHOUSE_DATABASE_2:Identifier} SYNC;
+
+-- All the statements reach the queue, so no `DELETE` is rejected on the initiator any more. The scan is
 -- restricted to the entries of this test: the suite runs in parallel and shares the queue.
 SELECT
     countIf(query LIKE 'DELETE FROM%t_missing_05583%') > 0 AS delete_enqueued,
-    countIf(query LIKE 'TRUNCATE%t_missing_05583%') > 0 AS truncate_enqueued
+    countIf(query LIKE 'TRUNCATE%t_missing_05583%') > 0 AS truncate_enqueued,
+    countIf(query LIKE 'DELETE FROM%t_no_database_05583%') > 0 AS delete_without_database_enqueued,
+    countIf(query LIKE 'DELETE FROM%t_replicated_05583%') > 0 AS delete_in_replicated_database_enqueued
 FROM system.distributed_ddl_queue
 WHERE query LIKE '%05583%';
 
