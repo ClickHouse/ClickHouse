@@ -1220,6 +1220,40 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     if (!lookup_by_name && node.requested)
         elements.resize(size_t(node.element->num_children), UINT64_MAX);
 
+    /// The requested element each element of the file is read as, paired as `CAST` pairs tuple elements.
+    VectorWithMemoryTracking<std::optional<size_t>> element_of_child;
+    if (lookup_by_name)
+    {
+        Strings child_names;
+        VectorWithMemoryTracking<size_t> child_positions;
+        UnorderedSetWithMemoryTracking<std::string_view> seen_names;
+        UnorderedSetWithMemoryTracking<std::string_view> duplicate_names;
+        for (size_t i = 0, child_idx = schema_idx; i < size_t(node.element->num_children); ++i)
+        {
+            bool not_in_schema = false;
+            const std::string_view child_name = useColumnMapperIfNeeded(file_metadata.schema.at(child_idx), node.getColumnMapperPath(), not_in_schema);
+            if (!not_in_schema)
+            {
+                child_names.emplace_back(child_name);
+                child_positions.push_back(i);
+                if (!seen_names.insert(child_name).second)
+                    duplicate_names.insert(child_name);
+            }
+            child_idx = subtreeEnd(file_metadata.schema, child_idx).value();
+        }
+        element_of_child.resize(size_t(node.element->num_children));
+        const auto positions = DataTypeTuple::matchElementsByName(
+            child_names, tuple_type_hint->getElementNames(), options.format.parquet.case_insensitive_column_matching);
+        for (size_t i = 0; i < positions.size(); ++i)
+        {
+            if (!positions[i])
+                continue;
+            if (duplicate_names.contains(child_names[*positions[i]]))
+                throw Exception(ErrorCodes::DUPLICATE_COLUMN, "Parquet tuple {} has multiple elements with name `{}`", node.getNameForLogging(), child_names[*positions[i]]);
+            element_of_child[child_positions[*positions[i]]] = i;
+        }
+    }
+
     Strings names;
     DataTypes types;
     if (!tuple_type_hint && node.requested)
@@ -1245,14 +1279,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
             useColumnMapperIfNeeded(file_metadata.schema.at(schema_idx), node.getColumnMapperPath(), not_in_schema));
         std::optional<size_t> idx_in_output_tuple = i - skipped_unsupported_columns;
         if (lookup_by_name)
-        {
-            idx_in_output_tuple = std::nullopt;
-            if (!not_in_schema)
-                idx_in_output_tuple = tuple_type_hint->tryGetPositionByName(element_name, options.format.parquet.case_insensitive_column_matching);
-
-            if (idx_in_output_tuple.has_value() && elements.at(idx_in_output_tuple.value()) != UINT64_MAX)
-                throw Exception(ErrorCodes::DUPLICATE_COLUMN, "Parquet tuple {} has multiple elements with name `{}`", node.getNameForLogging(), element_name);
-        }
+            idx_in_output_tuple = element_of_child[i];
 
         const bool skip_map_element = node.schema_context == SchemaContext::MapTuple && node.map_element_to_skip == i;
         const bool element_requested = node.requested && idx_in_output_tuple.has_value() && !skip_map_element;
