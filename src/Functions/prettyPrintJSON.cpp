@@ -35,8 +35,21 @@ namespace
 /// rapidjson types whose internal stacks and output buffer are accounted against the memory
 /// tracker, so a pathological input cannot allocate without bound (see RapidJSONMemoryTrackerAllocator).
 using TrackedStringBuffer = rapidjson::GenericStringBuffer<rapidjson::UTF8<char>, RapidJSONMemoryTrackerAllocator>;
-using TrackedPrettyWriter
+using TrackedPrettyWriterBase
     = rapidjson::PrettyWriter<TrackedStringBuffer, rapidjson::UTF8<char>, rapidjson::UTF8<char>, RapidJSONMemoryTrackerAllocator>;
+
+/// Numbers are parsed as strings to keep their precision, and PrettyWriter::RawNumber would write them in quotes.
+class TrackedPrettyWriter : public TrackedPrettyWriterBase
+{
+public:
+    using TrackedPrettyWriterBase::TrackedPrettyWriterBase;
+
+    bool RawNumber(const char * str, rapidjson::SizeType length, bool /*copy*/)
+    {
+        return RawValue(str, length, rapidjson::kNumberType);
+    }
+};
+
 using TrackedReader = rapidjson::GenericReader<rapidjson::UTF8<char>, rapidjson::UTF8<char>, RapidJSONMemoryTrackerAllocator>;
 
 class FunctionPrettyPrintJSON : public IFunction
@@ -113,7 +126,7 @@ public:
             /// produce an enormous output is rejected with MEMORY_LIMIT_EXCEEDED.
             rapidjson::MemoryStream ms(str_view.data(), str_view.size());
             TrackedReader reader;
-            auto parse_result = reader.Parse(ms, writer);
+            auto parse_result = reader.Parse<rapidjson::kParseIterativeFlag | rapidjson::kParseNumbersAsStringsFlag>(ms, writer);
 
             if (parse_result.IsError())
                 throw Exception(
