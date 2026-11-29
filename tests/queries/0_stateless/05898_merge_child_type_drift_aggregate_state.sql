@@ -2,7 +2,7 @@
 
 -- A `Distributed` child makes a `Merge` read run the query in the children. An aggregate over a column whose type
 -- differs between a child and the `Merge` table must give the result of the same aggregate over the subquery form,
--- which reads the columns and converts them first. Every query is followed by that form.
+-- which reads the columns and converts them first. Most queries are followed by that form.
 
 DROP TABLE IF EXISTS r_m;
 DROP TABLE IF EXISTS r_dist2_b;
@@ -42,6 +42,10 @@ SELECT 'serialize_query_plan', min(n), count() FROM merge(currentDatabase(), '^r
 SELECT 'prefer_localhost_replica = 0', min(n), count() FROM merge(currentDatabase(), '^r_(a|dist_b)$') SETTINGS prefer_localhost_replica = 0;
 SELECT 'prefer_localhost_replica = 0', min(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^r_(a|dist_b)$')) SETTINGS prefer_localhost_replica = 0;
 
+DROP TABLE IF EXISTS p_m;
+DROP TABLE IF EXISTS p_dist_b;
+DROP TABLE IF EXISTS p_b;
+DROP TABLE IF EXISTS p_a;
 DROP TABLE IF EXISTS q2_m;
 DROP TABLE IF EXISTS q2_dist_c;
 DROP TABLE IF EXISTS q2_c;
@@ -74,6 +78,12 @@ INSERT INTO q2_a VALUES (1, 1), (2, 2);
 INSERT INTO q2_c VALUES (300, 1);
 CREATE TABLE q2_dist_c AS q2_c ENGINE = Distributed(test_shard_localhost, currentDatabase(), q2_c);
 CREATE TABLE q2_m (n UInt16, m UInt16) ENGINE = Merge(currentDatabase(), '^q2_(a|dist_c)$');
+CREATE TABLE p_a (d Decimal(9, 2)) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 8;
+CREATE TABLE p_b (d Decimal(18, 2)) ENGINE = MergeTree ORDER BY d;
+INSERT INTO p_a SELECT number / 100 FROM numbers(1000);
+INSERT INTO p_b VALUES (0.05);
+CREATE TABLE p_dist_b AS p_b ENGINE = Distributed(test_shard_localhost, currentDatabase(), p_b);
+CREATE TABLE p_m (d Decimal(18, 2)) ENGINE = Merge(currentDatabase(), '^p_(a|dist_b)$');
 
 SELECT 'UInt16', min(n), max(n), sum(n), count() FROM merge(currentDatabase(), '^q_(a|dist_b)$');
 SELECT 'UInt16', min(n), max(n), sum(n), count() FROM (SELECT n FROM merge(currentDatabase(), '^q_(a|dist_b)$'));
@@ -91,6 +101,8 @@ SELECT 'type-dependent key', bitNot(n) % 7 AS k, min(n) FROM q_mc GROUP BY k ORD
 SELECT 'type-dependent key', bitNot(n) % 7 AS k, min(n) FROM (SELECT n FROM q_mc) GROUP BY k ORDER BY k;
 SELECT 'other drifted column', min(n), count() FROM q2_m WHERE bitNot(m) > 65000;
 SELECT 'other drifted column', min(n), count() FROM (SELECT n, m FROM q2_m) WHERE bitNot(m) > 65000 SETTINGS query_plan_filter_push_down = 0;
+-- A count state converts between argument types, so such a query keeps the child query and its primary key analysis.
+SELECT 'count of a drifted key', count(d), count() FROM p_m WHERE d = toDecimal64('7.77', 2) SETTINGS force_primary_key = 1;
 
 -- A column the query passes to the internal `_CAST` to its `Merge` type itself is computed in the child type, as before.
 SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mc; -- { serverError CANNOT_CONVERT_TYPE }
@@ -104,6 +116,10 @@ SELECT '_CAST local', min(n), min(_CAST(n, 'UInt16')), count() FROM (SELECT n FR
 SELECT '_CAST local rows', n, _CAST(n, 'UInt16') FROM q_mcl ORDER BY n;
 SELECT '_CAST local rows', n, _CAST(n, 'UInt16') FROM (SELECT n FROM q_mcl) ORDER BY n;
 
+DROP TABLE p_m;
+DROP TABLE p_dist_b;
+DROP TABLE p_b;
+DROP TABLE p_a;
 DROP TABLE q2_m;
 DROP TABLE q2_dist_c;
 DROP TABLE q2_c;
