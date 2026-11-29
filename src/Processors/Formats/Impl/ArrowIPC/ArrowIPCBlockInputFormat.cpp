@@ -401,7 +401,7 @@ bool variantElementMatchesType(const DataTypePtr & decoded, const DataTypePtr & 
             || (from.isUInt32() && (which.isIPv4() || which.isDateTime() || which.isDateTime64()));
     if (from.isInt64() || from.isUInt64())
         return which.isInt64() || which.isUInt64() || variantElementWidensTo(to, 8)
-            || (from.isInt64() && which.isInterval());
+            || (from.isInt64() && which.isInterval()) || (from.isUInt64() && which.isMacAddress());
     if (from.isFloat32())
         return which.isFloat32() || which.isFloat64();
     if (from.isFloat64())

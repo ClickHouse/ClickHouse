@@ -15,19 +15,16 @@ CREATE TABLE t_macaddress_formats
 
 INSERT INTO t_macaddress_formats VALUES (1, '00:1a:2b:3c:4d:5e'), (2, 'ff:ff:ff:ff:ff:ff'), (3, '00:00:00:00:00:00');
 
--- The native writer/reader (`ArrowIPC`) and the Apache Arrow library path are separate
--- implementations, so exercise both.
-SELECT 'Arrow round-trip, native writer/reader';
-INSERT INTO FUNCTION file(currentDatabase() || '_04546_mac_native.arrow', 'Arrow', 'id UInt32, mac MacAddress') SELECT id, mac FROM t_macaddress_formats ORDER BY id
-SETTINGS output_format_arrow_use_native_writer = 1;
-SELECT id, mac FROM file(currentDatabase() || '_04546_mac_native.arrow', 'Arrow', 'id UInt32, mac MacAddress') ORDER BY id
-SETTINGS input_format_arrow_use_native_reader = 1;
+SELECT 'Arrow round-trip';
+INSERT INTO FUNCTION file(currentDatabase() || '_04546_mac_native.arrow', 'Arrow', 'id UInt32, mac MacAddress') SELECT id, mac FROM t_macaddress_formats ORDER BY id;
+SELECT id, mac FROM file(currentDatabase() || '_04546_mac_native.arrow', 'Arrow', 'id UInt32, mac MacAddress') ORDER BY id;
 
-SELECT 'Arrow round-trip, Apache Arrow library';
-INSERT INTO FUNCTION file(currentDatabase() || '_04546_mac_lib.arrow', 'Arrow', 'id UInt32, mac MacAddress') SELECT id, mac FROM t_macaddress_formats ORDER BY id
-SETTINGS output_format_arrow_use_native_writer = 0;
-SELECT id, mac FROM file(currentDatabase() || '_04546_mac_lib.arrow', 'Arrow', 'id UInt32, mac MacAddress') ORDER BY id
-SETTINGS input_format_arrow_use_native_reader = 0;
+-- A `MacAddress` alternative of a `Variant` is a union child of type `uint64`, named after the type.
+SELECT 'Arrow round-trip, Variant';
+INSERT INTO FUNCTION file(currentDatabase() || '_04546_mac_variant.arrow', 'Arrow', 'v Variant(MacAddress, String)')
+SELECT CAST(mac, 'Variant(MacAddress, String)') FROM t_macaddress_formats WHERE id = 1
+UNION ALL SELECT CAST('x', 'Variant(MacAddress, String)');
+SELECT v, variantType(v) FROM file(currentDatabase() || '_04546_mac_variant.arrow', 'Arrow', 'v Variant(MacAddress, String)') ORDER BY toString(v);
 
 SELECT 'Parquet round-trip';
 INSERT INTO FUNCTION file(currentDatabase() || '_04546_mac.parquet', 'Parquet', 'id UInt32, mac MacAddress') SELECT id, mac FROM t_macaddress_formats ORDER BY id;

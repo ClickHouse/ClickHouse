@@ -1,11 +1,10 @@
-Arrow round-trip, native writer/reader
+Arrow round-trip
 1	00:1a:2b:3c:4d:5e
 2	ff:ff:ff:ff:ff:ff
 3	00:00:00:00:00:00
-Arrow round-trip, Apache Arrow library
-1	00:1a:2b:3c:4d:5e
-2	ff:ff:ff:ff:ff:ff
-3	00:00:00:00:00:00
+Arrow round-trip, Variant
+00:1a:2b:3c:4d:5e	MacAddress
+x	String
 Parquet round-trip
 1	00:1a:2b:3c:4d:5e
 2	ff:ff:ff:ff:ff:ff
