@@ -6,6 +6,7 @@
 #include <Common/Exception.h>
 #include <Common/FilesystemIsolation.h>
 #include <Common/IO.h>
+#include <Common/KernelFileDescriptor.h>
 #include <Common/SeccompFilter.h>
 #include <Common/waitForPid.h>
 #include <IO/ReadHelpers.h>
@@ -175,7 +176,8 @@ void closeOtherDescriptors(std::initializer_list<int> keep)
         {
             if (entry->d_name[0] == '.')
                 continue;
-            const int fd = std::stoi(entry->d_name);
+            /// The names are kernel descriptors, see KernelFileDescriptor.h.
+            const int fd = fromKernelFileDescriptor(std::stoi(entry->d_name));
             if (fd != own_fd && std::find(keep.begin(), keep.end(), fd) == keep.end())
                 to_close.push_back(fd);
         }
