@@ -1,4 +1,3 @@
--- Tags: no-fasttest
 -- 'S' in Joda syntax is the fractional second with exactly `repetitions` digits: reading the
 -- two-digit minimum other fields use swallowed the next character and overflowed into the seconds.
 
@@ -15,3 +14,9 @@ SELECT parseDateTime64InJodaSyntax('2021-01-04 23:12:00.99', 'yyyy-MM-dd HH:mm:s
 
 -- The other fields keep their own behaviour.
 SELECT parseDateTime64InJodaSyntax('2021-01-04 23:1:00', 'yyyy-MM-dd HH:mm:ss');
+
+-- `parseDateTimeInJodaSyntax` returns `DateTime`: the fraction is read with the same digit count and
+-- then discarded, so it neither shows up in the result nor rounds the seconds.
+SELECT parseDateTimeInJodaSyntax('2021-01-04 23:12:00.9', 'yyyy-MM-dd HH:mm:ss.S', 'UTC') AS d, toTypeName(d);
+SELECT parseDateTimeInJodaSyntax('2021-01-04 23:12:00.999999', 'yyyy-MM-dd HH:mm:ss.SSSSSS', 'UTC') AS d, toTypeName(d);
+SELECT parseDateTimeInJodaSyntax('2021-01-04 23:12:00.99', 'yyyy-MM-dd HH:mm:ss.S', 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
