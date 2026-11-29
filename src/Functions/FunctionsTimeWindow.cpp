@@ -236,6 +236,11 @@ bool isHopMonotonic(const ColumnsWithTypeAndName & arguments)
     {
         argument.type = recursiveRemoveLowCardinality(argument.type);
         argument.column = recursiveRemoveLowCardinality(argument.column);
+
+        /// The result is `NULL` for a constant `NULL` argument, for example a time zone, and the nested value of the
+        /// `NULL` is not a valid argument: the time zone would be an empty string, and its lookup would throw.
+        if (argument.column && isColumnConst(*argument.column) && argument.column->onlyNull())
+            return false;
     }
     const auto nested_arguments = createBlockWithNestedColumns(arguments_without_low_cardinality);
 
@@ -283,10 +288,7 @@ public:
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
     {
-        /// When the default implementation for `NULL` has already decided that the result is always `NULL`, for example
-        /// for a constant `NULL` time zone, the arguments are not checked: the time zone of the `NULL` is an empty string.
-        const bool is_monotonic = !isNothingOrNullableNothing(return_type) && isHopMonotonic(arguments);
-        auto function = std::make_shared<FunctionTimeWindow<type>>(is_monotonic);
+        auto function = std::make_shared<FunctionTimeWindow<type>>(isHopMonotonic(arguments));
 
         DataTypes data_types(arguments.size());
         for (size_t i = 0; i < arguments.size(); ++i)
