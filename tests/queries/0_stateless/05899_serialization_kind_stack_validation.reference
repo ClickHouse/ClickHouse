@@ -1,0 +1,19 @@
+k	Default
+m	Default
+s	Sparse
+SparseOverSparse
+1
+INCORRECT_DATA
+100	10
+Detached Map
+1
+INCORRECT_DATA
+100	104950	104950
+Broken parts on start
+broken-on-start_all_3_3_0	broken-on-start
+broken-on-start_all_4_4_0	broken-on-start
+all_2_2_0
+100	10	104950	104950
+Valid part
+200	460	109900	109900
+s	Sparse

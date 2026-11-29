@@ -86,7 +86,7 @@ DataTypePtr DataTypeArray::doCloneWithChildren(const DataTypes & new_children) c
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeArray::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
 {
     auto nested_type = assert_cast<const DataTypeArray &>(*data.type).nested;
-    const auto & array_serialization = assert_cast<const SerializationArray &>(*removeNamedSerialization(data.serialization));
+    const auto & array_serialization = removeNamedSerializationAndCast<SerializationArray>(data.serialization);
     auto nested_data = std::make_unique<ISerialization::SubstreamData>(array_serialization.getNestedSerialization());
     nested_data->type = nested_type;
     nested_data->column = data.column ? assert_cast<const ColumnArray &>(*data.column).getDataPtr() : nullptr;
