@@ -35,9 +35,12 @@ namespace
 
 /// `path`/`prefix`/, joined in object storage key space: the `std::filesystem` spelling `path / prefix / ""`
 /// would append `\` on Windows, where it is an ordinary character in a key.
+///
+/// A `prefix` that starts with `/` replaces `path`, as it did when the two were joined with `std::filesystem`:
+/// `IcebergMetadata::drop` lists the table directory by passing its absolute path as both.
 String keyDirectory(const String & path, const String & prefix)
 {
-    String key = appendObjectStorageKeySegment(path, prefix);
+    String key = prefix.starts_with('/') ? prefix : appendObjectStorageKeySegment(path, prefix);
     if (!key.empty() && !key.ends_with('/'))
         key += '/';
     return key;
