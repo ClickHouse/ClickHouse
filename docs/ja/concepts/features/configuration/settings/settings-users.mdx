@@ -82,7 +82,7 @@ doc_type: 'reference'
 
 ### user_name/password {#user-namepassword}
 
-パスワードは、平文または SHA256 (16進形式) で指定できます。
+パスワードは、平文、または SHA256、SCRAM-SHA-256、ダブル SHA1、bcrypt のいずれかのハッシュで指定できます。
 
 * 平文でパスワードを設定するには (**非推奨**) 、`password` 要素に記述します。
 
@@ -115,6 +115,20 @@ doc_type: 'reference'
   ```
 
   結果の 1 行目がパスワードで、2 行目が対応するダブル SHA1 ハッシュです。
+
+<a id="password_bcrypt_hash" />
+
+* bcrypt ハッシュを使ってパスワードを設定するには、`password_bcrypt_hash` 要素に記述します。
+
+  たとえば、`<password_bcrypt_hash>$2a$12$rz5iy2LhuwBezsM88ZzWiemOVUeJ94xHTzwAlLMDhTzwUxOHaY64q</password_bcrypt_hash>` です。
+
+  シェルからパスワードを生成する例 (Python の `bcrypt` パッケージが必要です):
+
+  ```bash
+  PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; python3 -c 'import bcrypt, sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())' "$PASSWORD"
+  ```
+
+  結果の 1 行目がパスワードで、2 行目が対応する bcrypt ハッシュです。
 
 ### TOTP 認証の設定 {#totp-authentication-configuration}
 
@@ -210,7 +224,7 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 
 1 人のユーザーに対して、`<auth_methods>` 要素を使って複数の認証方式を設定できます。これにより、ユーザーは一覧にあるいずれか 1 つの方式で認証できます。たとえば、あるユーザーにパスワードと LDAP 認証情報の両方が設定されている場合、そのどちらでログインしても成功します。
 
-`<auth_methods>` の各子要素は、任意の名前を付けられるラッパー要素で、その中には認証タイプをちょうど 1 つだけ含めます。ラッパー名 (例: `<method1>`、`<primary>`、`<a1>`) は重要ではなく、実際に使われるのは内側の認証要素だけです。
+`<auth_methods>` の各子要素は、任意の名前を付けられるラッパー要素で、その中には認証方式をちょうど 1 つだけ含めます。ラッパー名 (例: `<method1>`、`<primary>`、`<a1>`) は重要ではなく、実際に使われるのは内側の認証要素だけです。
 
 **例: 複数のパスワード**
 
@@ -251,12 +265,13 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 </users>
 ```
 
-`<auth_methods>` 内では、次の認証タイプがサポートされています。
+`<auth_methods>` 内では、次の認証方式がサポートされています。
 
 * **`password`** — 平文パスワード
 * **`password_sha256_hex`** — SHA256 パスワードハッシュ
 * **`password_scram_sha256_hex`** — SCRAM-SHA-256 パスワードハッシュ
 * **`password_double_sha1_hex`** — ダブル SHA1 パスワードハッシュ
+* **`password_bcrypt_hash`** - bcrypt パスワードハッシュ
 * **`ldap`** — LDAP サーバー認証
 * **`kerberos`** — Kerberos 認証
 * **`ssl_certificates`** — SSL 証明書認証
@@ -265,9 +280,9 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 
 **ルールと制限:**
 
-* `<auth_methods>` は、ユーザーレベルで指定する認証方法と **併用できません**。どちらか一方の方式のみを使用し、両方を同時に使用しないでください。
-* `<auth_methods>` には、少なくとも 1 つの認証方法を含める必要があります。
-* `<auth_methods>` 内の各ラッパー要素には、認証タイプを必ず 1 つだけ含める必要があります (後方互換性のため、複数含められる `<ssh_keys>` は例外です) 。
+* `<auth_methods>` は、ユーザーレベルで指定する認証方式と **併用できません**。どちらか一方の方式のみを使用し、両方を同時に使用しないでください。
+* `<auth_methods>` には、少なくとも 1 つの認証方式を含める必要があります。
+* `<auth_methods>` 内の各ラッパー要素には、認証方式を必ず 1 つだけ含める必要があります (後方互換性のため、複数含められる `<ssh_keys>` は例外です) 。
 * TOTP (`<time_based_one_time_password>`) はユーザーレベル (`<auth_methods>` の外側) で指定し、リスト内のすべてのパスワードベースの方式に適用されます。TOTP を有効にする場合は、少なくとも 1 つのパスワードベースの方式が必要です。
 
 **例: TOTP を使用した `auth_methods`**

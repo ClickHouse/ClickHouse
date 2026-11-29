@@ -7,42 +7,42 @@
       "versionId": "626f994624b93eb9edf478df58264b0784feb8e8423734cc7c78955f5ed4b4f7",
       "translations": {
         "zh": {
-          "updatedAt": "2026-11-29T21:37:05.064Z",
+          "updatedAt": "2026-11-29T21:46:02.860Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "es": {
-          "updatedAt": "2026-11-29T21:37:04.659Z",
+          "updatedAt": "2026-11-29T21:46:02.534Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "ja": {
-          "updatedAt": "2026-11-29T21:37:04.744Z",
+          "updatedAt": "2026-11-29T21:46:02.604Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "fr": {
-          "updatedAt": "2026-11-29T21:37:05.220Z",
+          "updatedAt": "2026-11-29T21:46:02.986Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "ru": {
-          "updatedAt": "2026-11-29T21:37:04.985Z",
+          "updatedAt": "2026-11-29T21:46:02.798Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-29T21:37:04.905Z",
+          "updatedAt": "2026-11-29T21:46:02.734Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "ar": {
-          "updatedAt": "2026-11-29T21:37:05.141Z",
+          "updatedAt": "2026-11-29T21:46:02.923Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "ko": {
-          "updatedAt": "2026-11-29T21:37:04.826Z",
+          "updatedAt": "2026-11-29T21:46:02.667Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         }
@@ -71791,47 +71791,47 @@
     },
     {
       "fileId": "ef6a9c0aaa0d6169a1986c0cf1b1898d634cb7a290afaf7fc479500fc463962e",
-      "versionId": "cc19881e51fe1b2098f7a38842f93eb274366b7fe9f6417d3933f25ae8651aaf",
+      "versionId": "135379507d0f5ffd65cc32bbeddf1eb2a0dde1c0994a2da68a29a2c9f50668af",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:09.256Z",
-          "fileName": "es/concepts/features/configuration/settings/settings-users.mdx",
-          "postProcessHash": "2f0fa3c257fa122b04d31418fa52b5b6e00288b0a747af1a165cc63bb5da5d7c"
-        },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:09.256Z",
+          "updatedAt": "2026-11-29T21:46:05.815Z",
           "fileName": "ja/concepts/features/configuration/settings/settings-users.mdx",
-          "postProcessHash": "6c9ea87d9e1d2ea98574ed790cf7ec47106b74f77085f009bde04913a61a06e4"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.256Z",
-          "fileName": "ko/concepts/features/configuration/settings/settings-users.mdx",
-          "postProcessHash": "f63cbccb0690f8ba7a8381f4c91a1bad2c93a39de81703b6f63e64bf545df577"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.256Z",
-          "fileName": "pt-BR/concepts/features/configuration/settings/settings-users.mdx",
-          "postProcessHash": "7fd035b53c086bb8085210a69b252d484eb9cd3bf450d23c750f47fc57aa4242"
+          "postProcessHash": "ec4375cb67adb54a157e176993a824c1db9e479059c3d5659175a234cf4764a6"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:09.257Z",
+          "updatedAt": "2026-11-29T21:46:05.816Z",
           "fileName": "ru/concepts/features/configuration/settings/settings-users.mdx",
-          "postProcessHash": "58b4e793f60e605ac52837d15256e72cf9ece945d7df3469eabdaa5f09af419b"
+          "postProcessHash": "6cc6348a56c447faac648e5f915454e51a7ff022ff21b91fe430632058917af7"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:09.257Z",
+          "updatedAt": "2026-11-29T21:46:05.816Z",
           "fileName": "zh/concepts/features/configuration/settings/settings-users.mdx",
-          "postProcessHash": "3b396c95c231c7a98c8b27eb1240440161ae2de11e31e3c06c346536b74db88e"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:09.257Z",
-          "fileName": "ar/concepts/features/configuration/settings/settings-users.mdx",
-          "postProcessHash": "02c3cc16fb6d1711b1ccf9476cb3cf1d61f698e3d1e7d24d688ef9764208f31e"
+          "postProcessHash": "e200e5d4800735c55bd1c3742d105fd31f8ff0d8f26daa740147ef07dfe1eee8"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:09.257Z",
+          "updatedAt": "2026-11-29T21:46:05.817Z",
           "fileName": "fr/concepts/features/configuration/settings/settings-users.mdx",
-          "postProcessHash": "81f5af52eb3e8db96db40c02e73961ff50ee4222d5bc89793b85bc6b5620c52c"
+          "postProcessHash": "57da7797e685fcd361f4da5eb706c735735fc8283cc1bdf00ac2046d3df47275"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-29T21:46:05.817Z",
+          "fileName": "pt-BR/concepts/features/configuration/settings/settings-users.mdx",
+          "postProcessHash": "09e03ec5488834fc7b5f11dd1162caa580ca1d310b93ff9e222725c09cc160c8"
+        },
+        "ar": {
+          "updatedAt": "2026-11-29T21:46:05.817Z",
+          "fileName": "ar/concepts/features/configuration/settings/settings-users.mdx",
+          "postProcessHash": "9e8202d9376be352b91a9c473f94ce6b0a75e4b9dab02c202e6cb0c992e1cc3d"
+        },
+        "ko": {
+          "updatedAt": "2026-11-29T21:46:05.817Z",
+          "fileName": "ko/concepts/features/configuration/settings/settings-users.mdx",
+          "postProcessHash": "d853f3c83548b45337c46fb6c18793b983ab84c44504bd55ec0b611e626e6389"
+        },
+        "es": {
+          "updatedAt": "2026-11-29T21:46:05.817Z",
+          "fileName": "es/concepts/features/configuration/settings/settings-users.mdx",
+          "postProcessHash": "dfeb196a923c0d7984b6d99cf0177cfd6903ecc6013300bb2430373352e8c72f"
         }
       },
       "fileName": "concepts/features/configuration/settings/settings-users.mdx"
