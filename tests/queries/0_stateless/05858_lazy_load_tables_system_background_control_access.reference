@@ -10,10 +10,10 @@ plain	0
 streaming	0
 SYSTEM VIEWS only, a table that is not a streaming one
 SYSTEM PAUSE: BAD_ARGUMENTS
-plain	1
+plain	0
 streaming	0
 SYSTEM STREAMING ENGINES, a streaming table
 SYSTEM PAUSE: OK
 SYSTEM START: OK
-plain	1
+plain	0
 streaming	1

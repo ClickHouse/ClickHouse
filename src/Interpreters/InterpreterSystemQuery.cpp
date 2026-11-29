@@ -2980,8 +2980,13 @@ void InterpreterSystemQuery::controlBackgroundActivity(const ASTSystemQuery & qu
         const bool is_streaming_engine = features && features->is_streaming;
         if (!(is_streaming_engine ? can_streaming : (can_views || can_streaming)))
             throw_not_authorized();
+        /// Nothing to control, and this is known without loading the table. Loading it only to reject the query
+        /// would start it, which may connect to an external system or throw an exception of the engine instead.
+        if (!is_streaming_engine)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Table {} has no controllable background activity", table_id.getNameForLogs());
         storage = resolveStorageProxyLoading(storage);
-        chassert(storage->isStreamingStorage() == is_streaming_engine);
+        chassert(storage->isStreamingStorage());
     }
     const bool is_streaming = storage && storage->isStreamingStorage();
     const auto * mv = storage ? dynamic_cast<const StorageMaterializedView *>(storage.get()) : nullptr;
