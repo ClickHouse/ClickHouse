@@ -56,6 +56,8 @@ if [ "$rc" -eq 124 ]; then
     exit 0
 fi
 echo "$error" | grep -o -m1 FAULT_INJECTED
+# The rollback completed: the part whose commit failed is not left PreActive.
+timeout 60 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'reader' AND _state = 'PreActive'"
 
 timeout 60 ${CLICKHOUSE_CLIENT} --query "SELECT total_rows FROM system.tables WHERE database = currentDatabase() AND name = 'reader'"
 timeout 60 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'reader' AND active"
