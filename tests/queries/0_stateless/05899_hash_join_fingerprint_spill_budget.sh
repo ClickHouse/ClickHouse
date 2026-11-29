@@ -47,7 +47,7 @@ def run(label, budget, mode=4, **overrides):
     query("SYSTEM FLUSH LOGS query_log")
     result = query(f"""
         SELECT toJSONString(ProfileEvents), toJSONString(query_plan) FROM system.query_log
-        WHERE type = 'QueryFinish' AND query_id = '{query_id}'""")
+        WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND query_id = '{query_id}'""")
     events, plan = map(json.loads, result.split("\t"))
     join, = [node for node in plan["Nodes"] if node["NodeType"] == "Join"]
     return {key: int(value) for key, value in events.items()}, join
