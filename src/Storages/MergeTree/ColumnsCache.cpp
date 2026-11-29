@@ -673,11 +673,11 @@ ColumnsCacheFillClaims ColumnsCache::claimFills(
         return result;
 
     /// Allocated before claiming anything: a key claimed but not recorded in `result` would never be released.
-    result.fill = std::allocate_shared<ColumnsCacheFill>(ServerOwnedCacheEntryAllocator<ColumnsCacheFill>{});
+    result.fill = std::allocate_shared<ColumnsCacheFill>(ServerOwnedAllocator<ColumnsCacheFill>{});
     result.keys.reserve(to_claim.size());
 
     /// The registry is the server's, whichever query grows it.
-    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
+    ServerOwnedMemoryScope not_charged_to_query_or_user;
     for (const auto & key : to_claim)
     {
         if (fills.try_emplace(key, result.fill).second)
@@ -691,7 +691,7 @@ ColumnsCacheFillClaims ColumnsCache::claimFills(
 
 void ColumnsCache::releaseFills(ColumnsCacheFillClaims & claims)
 {
-    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
+    ServerOwnedMemoryScope not_charged_to_query_or_user;
     {
         std::lock_guard lock(fills_mutex);
         for (const auto & key : claims.keys)
