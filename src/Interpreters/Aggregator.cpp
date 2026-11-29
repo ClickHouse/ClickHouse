@@ -5510,7 +5510,7 @@ void Aggregator::mergeDeferredLargeStates(DeferredMerges & deferred, Arena * are
                 for (size_t j = group_begin; j < group_end; ++j)
                     places.push_back(pairs.src_places[order[j]]);
 
-                /// No `parallelizeMergePrepare` here: `parallelizeMergeMulti` merges single-level sources without converting them.
+                /// No `parallelizeMergePrepare` here: on a busy pool `parallelizeMergeMulti` merges a single-level destination source by source, which converting the destination would bypass.
                 aggregate_functions[i]->parallelizeMergeMulti(places, *thread_pool, is_cancelled, arena);
 
                 if (destroy_sources)
@@ -6475,8 +6475,10 @@ void NO_INLINE Aggregator::mergeWithoutKeyStreamsImpl(
             }
 
             if (aggregate_functions[i]->isAbleToParallelizeMerge())
-                aggregate_functions[i]->merge(
-                    res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row], *thread_pool, is_cancelled, result.aggregates_pool);
+            {
+                AggregateDataPtrs places{res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row]};
+                aggregate_functions[i]->parallelizeMergeMulti(places, *thread_pool, is_cancelled, result.aggregates_pool);
+            }
             else
                 aggregate_functions[i]->merge(
                     res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row], result.aggregates_pool);

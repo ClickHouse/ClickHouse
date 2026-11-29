@@ -181,7 +181,7 @@ public:
             /// The scattered merge costs an extra pass over the keys of the single-level sets, which only pays off
             /// if other threads of the pool help. When the pool is already busy (e.g. many groups of similar size
             /// are merged concurrently, each one by its own thread), merge serially instead, unless the destination is two-level
-            /// (converted by `parallelizeMergePrepare`): merged source by source, a large group would hold up the end of the merge.
+            /// (e.g. converted by `parallelizeMergePrepare`): merged source by source, a large group would hold up the end of the merge.
             /// `active` counts the running and the queued jobs; the check is racy, but it is only a heuristic.
             if (worthConvertingToTwoLevel(total_size) && (first->isTwoLevel() || thread_pool.active() < thread_pool.getMaxThreads()))
             {

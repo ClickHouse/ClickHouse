@@ -185,6 +185,22 @@ TEST(UniqExactParallelMerge, PrepareConvertsOnlyDestination)
     ASSERT_EQ(sets[0].size(), 32 * 8000);
 }
 
+/// Mixed levels with a single-level destination, at most 6000 values on average: only the destination is converted.
+TEST(UniqExactParallelMerge, PrepareConvertsOnlyDestinationOfMixedLevels)
+{
+    auto sets = makeDisjointSets(32, 1000, 1000);
+    fillSet(sets[1], 10'000'000, 150'000);
+    ASSERT_TRUE(sets[1].isTwoLevel());
+    std::vector<bool> two_level;
+    prepareAndMerge(sets, two_level);
+
+    ASSERT_TRUE(two_level[0]);
+    ASSERT_TRUE(two_level[1]);
+    for (size_t s = 2; s < sets.size(); ++s)
+        ASSERT_FALSE(two_level[s]) << s;
+    ASSERT_EQ(sets[0].size(), 32 * 1000 + 150'000);
+}
+
 /// At most 6000 values on average: nothing is converted, even if the union is two-level.
 TEST(UniqExactParallelMerge, PrepareKeepsManySmallSetsAsTheyAre)
 {

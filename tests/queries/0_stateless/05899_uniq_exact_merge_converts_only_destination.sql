@@ -1,6 +1,8 @@
 -- The per-thread uniqExact states of a large group are merged on the pool: the destination is converted to two-level,
 -- the other states are merged as they are. Group 0 is large, every other group holds one row.
 
+SET max_threads_min_free_memory_per_thread = 0;
+
 -- All states single-level, more than 6000 values on average.
 SELECT k = 0 AS hot, count(), sum(u), sum(c)
 FROM (SELECT k, uniqExact(n) AS u, count() AS c FROM (SELECT if(number < 600000, 0, number) AS k, number AS n FROM numbers_mt(1000000)) GROUP BY k)
@@ -57,6 +59,10 @@ SETTINGS max_threads = 32, max_block_size = 4096, optimize_uniq_exact_radix_part
 
 SELECT uniqExact(number + shardNum() * 1000000) FROM remote('127.0.0.{1,2,3}', numbers(60000))
 SETTINGS max_threads = 4, optimize_uniq_exact_radix_partitioning = 0;
+
+-- -ForEach with arrays of different lengths: a state may be shorter than the others.
+SELECT uniqExactForEach(if(number >= 800000, [number, number + 1000000], [number])) FROM numbers_mt(1000000)
+SETTINGS max_threads = 32, max_block_size = 4096, optimize_uniq_exact_radix_partitioning = 0;
 
 -- One thread: nothing is merged.
 SELECT k = 0 AS hot, count(), sum(u), sum(c)
