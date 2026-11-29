@@ -238,7 +238,7 @@ String constructTableLocation(
     {
         /// Azure: `abfss://<container>@<host>/<path>`. `storage_endpoint` is
         /// `https://<host>/<container>/<extra>` or `abfss://<container>@<host>/<extra>`
-        String container = uri.getUserInfo();
+        String container{uri.getUserInfo()};
         String account_host = uri.getHost();
         String extra_path = path;
 
