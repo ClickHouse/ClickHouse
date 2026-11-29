@@ -7942,8 +7942,7 @@ void StorageReplicatedMergeTree::dropPartitions(const zkutil::ZooKeeperPtr & zoo
     std::vector<LogEntryPtr> entries;
     dropAllPartsInPartitions(*zookeeper, partition_ids, entries, query_context, detach);
 
-    /// The partitions are already dropped and a wait below can throw. The cleanup after each wait is still needed:
-    /// an insert committed before the drop can reach the quorum during the wait.
+    /// A wait below can throw after the drop; the cleanup after each wait covers a quorum reached during the wait.
     for (const auto & entry : entries)
         cleanLastPartNode(MergeTreePartInfo::fromPartName(entry->new_part_name, format_version));
 
