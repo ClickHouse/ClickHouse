@@ -29,9 +29,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// A subscriber that falls behind the inserts by more blocks than that is failed, see `NullTableSubscription`.
-constexpr size_t MAX_QUEUED_BLOCKS_OF_STREAMING_QUERY = 1024;
-
 /// Pushes the inserted blocks to the streaming queries.
 class NullStreamingSink final : public SinkToStorage
 {
@@ -55,6 +52,9 @@ private:
 };
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
+
+/// A subscriber that falls behind the inserts by more blocks than that is failed, see `NullTableSubscription`.
+constexpr size_t MAX_QUEUED_BLOCKS_OF_STREAMING_QUERY = 1024;
 
 /// Returns the blocks inserted into the table while the streaming query runs. Waits for them asynchronously,
 /// without holding a thread of the pipeline.
