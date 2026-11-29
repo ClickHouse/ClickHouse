@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tag zookeeper: ReplicatedMergeTree and the part move entries live in Keeper.
+# Tag no-shared-merge-tree: SharedMergeTree does not move parts between shards.
+# Tag no-replicated-database: the tables use their own Keeper paths and stop the fetches of single replicas.
+# Tag no-fasttest: the move advances on a three second background poll, and one update sleeps for 12 s.
+
+# MOVE PART ... TO SHARD copies a part without its patch parts, so a lightweight update of a part that is
+# being moved is refused, an update that started before the move fails when it commits, and a patch that
+# was committed before the move cancels the move.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# One request per iteration paces the loop and an elapsed-time budget bounds it. The caller prints
+# the final value, so a timeout shows up as a reference diff.
+function wait_for()
+{
+    local query=$1 expected=$2
+    local deadline=$((SECONDS + 60))
+    while (( SECONDS < deadline )); do
+        case "$($CLICKHOUSE_CURL -sS "$CLICKHOUSE_URL" -d "$query")" in
+            "$expected"*) return ;;
+        esac
+    done
+}
+
+DST="/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst"
+COLUMNS="part_key Int64, id Int64, val Int64, tag String"
+SETTINGS="PARTITION BY part_key ORDER BY (part_key, id) SETTINGS assign_part_uuids = 1, part_moves_between_shards_enable = 1,
+    part_moves_between_shards_delay_seconds = 0, enable_block_number_column = 1, enable_block_offset_column = 1"
+CLIENT="$CLICKHOUSE_CLIENT --enable_lightweight_update=1 --apply_patch_parts=1 --insert_keeper_fault_injection_probability=0"
+LOCKED="grep -o -m1 PART_IS_TEMPORARILY_LOCKED"
+
+function part_of()
+{
+    $CLIENT -q "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'src' AND active AND partition_id = '$1'"
+}
+
+function move_state()
+{
+    echo "SELECT state FROM system.part_moves_between_shards WHERE database = currentDatabase() AND table = 'src' AND part_name = '$1'"
+}
+
+$CLIENT -q "
+CREATE TABLE src ($COLUMNS) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src', 'r1') $SETTINGS;
+CREATE TABLE src_r2 ($COLUMNS) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src', 'r2') $SETTINGS;
+CREATE TABLE dst ($COLUMNS) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst', 'r1') $SETTINGS;
+"
+
+echo "case 1: updates of a part that is being moved"
+$CLIENT -q "
+SYSTEM STOP FETCHES src_r2;
+INSERT INTO src VALUES (1, 1, 100, 'original'), (1, 2, 200, 'to_delete'), (2, 3, 300, 'other');
+SYSTEM STOP FETCHES dst;
+"
+PART=$(part_of 1)
+$CLIENT -q "ALTER TABLE src MOVE PART '$PART' TO SHARD '$DST'"
+wait_for "SELECT count() > 0 FROM system.replication_queue
+    WHERE database = currentDatabase() AND table = 'dst' AND type = 'CLONE_PART_FROM_SHARD'" 1
+# The move passed SYNC_SOURCE while the second replica did not have the part yet.
+$CLIENT -q "SELECT ($(move_state "$PART")), (SELECT count() FROM system.parts
+    WHERE database = currentDatabase() AND table = 'src_r2' AND active AND partition_id = '1')"
+$CLIENT -q "SYSTEM START FETCHES src_r2; SYSTEM SYNC REPLICA src_r2;"
+
+$CLIENT -q "UPDATE src SET val = 999, tag = 'UPDATED' WHERE id = 1" 2>&1 | $LOCKED
+$CLIENT -q "DELETE FROM src WHERE id = 2 SETTINGS lightweight_delete_mode = 'lightweight_update_force'" 2>&1 | $LOCKED
+$CLIENT -q "UPDATE src_r2 SET val = 999, tag = 'UPDATED' WHERE id = 1" 2>&1 | $LOCKED
+# Other partitions are not affected.
+$CLIENT -q "UPDATE src SET tag = 'other_updated' WHERE part_key = 2 AND id = 3"
+
+$CLIENT -q "SYSTEM START FETCHES dst"
+wait_for "$(move_state "$PART")" DONE
+$CLIENT -q "
+SELECT ($(move_state "$PART"));
+SELECT 'dst', * FROM dst ORDER BY id;
+SELECT 'src', * FROM src ORDER BY id;
+"
+# After the move the part can be updated on the destination.
+$CLIENT -q "
+UPDATE dst SET val = 999, tag = 'UPDATED' WHERE id = 1;
+DELETE FROM dst WHERE id = 2 SETTINGS lightweight_delete_mode = 'lightweight_update_force';
+SELECT 'dst', * FROM dst ORDER BY id;
+"
+
+echo "case 2: an update that started before the move"
+$CLIENT -q "
+INSERT INTO src VALUES (3, 4, 400, 'slow'), (3, 5, 401, 'slow'), (3, 6, 402, 'slow'), (3, 7, 403, 'slow');
+SYSTEM SYNC REPLICA src_r2;
+"
+PART=$(part_of 3)
+$CLIENT --query_id "${CLICKHOUSE_DATABASE}_slow_update" -q "UPDATE src SET val = val + 1000, tag = 'UPDATED'
+    WHERE part_key = 3 AND sleepEachRow(3) = 0
+    SETTINGS allow_nondeterministic_mutations = 1, function_sleep_max_microseconds_per_block = 30000000" > "$CLICKHOUSE_TMP/slow_update.out" 2>&1 &
+# The update has taken its snapshot once it has read the rows.
+wait_for "SELECT count() > 0 FROM system.processes WHERE query_id = '${CLICKHOUSE_DATABASE}_slow_update' AND elapsed >= 1 AND read_rows > 0" 1
+$CLIENT -q "ALTER TABLE src MOVE PART '$PART' TO SHARD '$DST'"
+wait
+$LOCKED < "$CLICKHOUSE_TMP/slow_update.out"
+wait_for "$(move_state "$PART")" DONE
+$CLIENT -q "
+SELECT ($(move_state "$PART"));
+SELECT 'dst', * FROM dst WHERE part_key = 3 ORDER BY id;
+SELECT 'src', count() FROM src WHERE part_key = 3;
+"
+
+echo "case 3: a patch committed before the move"
+$CLIENT -q "
+INSERT INTO src VALUES (4, 8, 800, 'pre');
+UPDATE src SET val = 888 WHERE part_key = 4;
+"
+PART=$(part_of 4)
+# A check when the move is submitted may refuse it already; otherwise the move cancels itself.
+$CLIENT -q "ALTER TABLE src MOVE PART '$PART' TO SHARD '$DST'" 2>/dev/null
+wait_for "SELECT count() FROM system.part_moves_between_shards WHERE database = currentDatabase() AND table = 'src'
+    AND part_name = '$PART' AND state NOT IN ('DONE', 'CANCELLED')" 0
+$CLIENT -q "
+SELECT countIf(state != 'CANCELLED'), countIf(state = 'CANCELLED' AND last_exception NOT LIKE '%APPLY PATCHES%')
+    FROM system.part_moves_between_shards WHERE database = currentDatabase() AND table = 'src' AND part_name = '$PART';
+SELECT 'src', * FROM src WHERE part_key = 4;
+SELECT 'dst', count() FROM dst WHERE part_key = 4;
+"
+# The cancelled move does not keep the part pinned.
+$CLIENT --mutations_sync=2 -q "ALTER TABLE src APPLY PATCHES IN PARTITION 4"
+PART=$(part_of 4)
+$CLIENT -q "ALTER TABLE src MOVE PART '$PART' TO SHARD '$DST'"
+wait_for "$(move_state "$PART")" DONE
+$CLIENT -q "
+SELECT ($(move_state "$PART"));
+SELECT 'dst', * FROM dst WHERE part_key = 4;
+DROP TABLE src SYNC;
+DROP TABLE src_r2 SYNC;
+DROP TABLE dst SYNC;
+"

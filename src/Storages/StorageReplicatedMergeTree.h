@@ -929,6 +929,8 @@ private:
     void movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context) override;
     void movePartitionToShard(const ASTPtr & partition, bool move_part, const String & to, ContextPtr query_context) override;
     CancellationCode killPartMoveToShard(const UUID & task_uuid) override;
+    /// Patch parts of the partition of `part_info` above its data version, on any replica of this table.
+    Strings getUnappliedPatchPartsOnAnyReplica(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & part_info) const;
     void fetchPartition(
         const ASTPtr & partition,
         const StorageMetadataPtr & metadata_snapshot,

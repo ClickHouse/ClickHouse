@@ -10,6 +10,8 @@
 #include <Poco/JSON/Parser.h>
 #include <Interpreters/Context.h>
 
+#include <fmt/ranges.h>
+
 namespace DB
 {
 
@@ -176,8 +178,9 @@ bool PartMovesBetweenShardsOrchestrator::step()
     {
         /// Use the same ZooKeeper connection. If we'd lost the lock then connection
         /// will become expired and all consequent operations will fail.
-        Entry new_entry = stepEntry(entry_to_process.value(), zk);
-        new_entry.last_exception_msg = "";
+        Entry entry_to_step = entry_to_process.value();
+        entry_to_step.last_exception_msg = "";
+        Entry new_entry = stepEntry(std::move(entry_to_step), zk);
         new_entry.num_tries = 0;
         new_entry.update_time = std::time(nullptr);
         zk->set(new_entry.znode_path, new_entry.toString(), new_entry.version);
@@ -269,6 +272,21 @@ PartMovesBetweenShardsOrchestrator::Entry PartMovesBetweenShardsOrchestrator::st
             if (!unwaited.empty())
                 throw Exception(
                     ErrorCodes::TIMEOUT_EXCEEDED, "Some replicas haven't processed event: {}, will retry later.", toString(unwaited));
+
+            /// The move copies the part without its patches, so a patch committed before the pins would be lost.
+            auto part_info = MergeTreePartInfo::fromPartName(entry.part_name, storage.format_version);
+            if (auto patch_parts = storage.getUnappliedPatchPartsOnAnyReplica(zk, part_info); !patch_parts.empty())
+            {
+                removePins(entry, zk);
+                entry.rollback = true;
+                entry.state = EntryState::CANCELLED;
+                entry.last_exception_msg = fmt::format(
+                    "The move is cancelled, because partition {} has unapplied patch parts ({}) that part {} does not carry. "
+                    "Run ALTER TABLE {} APPLY PATCHES IN PARTITION ID '{}', then move the part again",
+                    part_info.getPartitionId(), fmt::join(patch_parts, ", "), entry.part_name,
+                    storage.getStorageID().getFullTableName(), part_info.getPartitionId());
+                return entry;
+            }
 
             entry.state = EntryState::SYNC_DESTINATION;
             return entry;

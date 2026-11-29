@@ -1,0 +1,24 @@
+case 1: updates of a part that is being moved
+DESTINATION_FETCH	0
+PART_IS_TEMPORARILY_LOCKED
+PART_IS_TEMPORARILY_LOCKED
+PART_IS_TEMPORARILY_LOCKED
+DONE
+dst	1	1	100	original
+dst	1	2	200	to_delete
+src	2	3	300	other_updated
+dst	1	1	999	UPDATED
+case 2: an update that started before the move
+PART_IS_TEMPORARILY_LOCKED
+DONE
+dst	3	4	400	slow
+dst	3	5	401	slow
+dst	3	6	402	slow
+dst	3	7	403	slow
+src	0
+case 3: a patch committed before the move
+0	0
+src	4	8	888	pre
+dst	0
+DONE
+dst	4	8	888	pre

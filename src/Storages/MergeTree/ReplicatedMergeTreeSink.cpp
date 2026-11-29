@@ -997,6 +997,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
         storage.getCommitPartOps(ops, part, block_id_pathes);
 
+        size_t pinned_part_uuids_check_op_idx = ops.size();
+        if (expected_pinned_part_uuids_version)
+            ops.emplace_back(zkutil::makeCheckRequest(fs::path(storage.zookeeper_path) / "pinned_part_uuids", *expected_pinned_part_uuids_version));
+
         /// It's important to create it outside of lock scope because
         /// otherwise it can lock parts in destructor and deadlock is possible.
         MergeTreeData::Transaction transaction(storage, NO_TRANSACTION_RAW); /// If you can not add a part to ZK, we'll remove it back from the working set.
@@ -1200,6 +1204,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
                             "Insert query (for block {}) was canceled by concurrent ALTER PARTITION or TRUNCATE",
                             block_number_lock.getPath());
+
+        if (multi_code == Coordination::Error::ZBADVERSION && expected_pinned_part_uuids_version && failed_op_idx == pinned_part_uuids_check_op_idx)
+            throw Exception(ErrorCodes::PART_IS_TEMPORARILY_LOCKED,
+                            "The parts moving between shards changed while the lightweight update ran; retry it");
 
         if (shared_lock_ops_id_begin <= failed_op_idx && failed_op_idx < shared_lock_op_id_end)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
