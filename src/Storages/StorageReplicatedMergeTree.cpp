@@ -9094,14 +9094,16 @@ void StorageReplicatedMergeTree::fetchPartition(
         }
         else
         {
+            ActiveDataPartSet containing_parts(format_version);
             for (const String & missing_part : missing_parts)
             {
                 String containing_part = active_parts_set.getContainingPart(missing_part);
                 if (!containing_part.empty())
-                    parts_to_fetch.push_back(containing_part);
+                    containing_parts.add(containing_part);
                 else
                     LOG_WARNING(log, "Part {} on replica {}:{} has been vanished.", missing_part, from_zookeeper_name, best_replica_path);
             }
+            parts_to_fetch = containing_parts.getParts();
         }
 
         LOG_INFO(log, "Parts to fetch: {}", parts_to_fetch.size());
