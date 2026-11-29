@@ -227,8 +227,13 @@ namespace
         if (!context->getUserID())
             return;
 
-        ASTs filters;
+        /// Only the last clause of a filter type is stored.
+        std::array<ASTPtr, static_cast<size_t>(RowPolicyFilterType::MAX)> stored_filters;
         for (const auto & [filter_type, filter] : query.filters)
+            stored_filters[static_cast<size_t>(filter_type)] = filter;
+
+        ASTs filters;
+        for (const auto & filter : stored_filters)
         {
             if (filter)
                 filters.push_back(filter);

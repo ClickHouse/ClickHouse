@@ -68,6 +68,11 @@ CREATE ROW POLICY IF NOT EXISTS p_ok ON t_src USING nosuchcol = 1 TO ALL;
 SELECT 'still kept', count() FROM t_src;
 DROP ROW POLICY p_ok ON t_src;
 
+-- Only the last USING clause is stored, so only it is checked.
+CREATE ROW POLICY p_last ON t_src USING nosuchcol = 1 USING id < 3 TO ALL;
+SELECT 'last clause', count() FROM t_src;
+DROP ROW POLICY p_last ON t_src;
+
 -- A filter that reads another table is resolved against the reader's current database, so it is not checked.
 USE default;
 CREATE ROW POLICY p_sub ON ${CLICKHOUSE_DATABASE}.t_src USING id IN (SELECT id FROM t_x) TO ALL;
@@ -158,6 +163,7 @@ SELECT 'untuple', count() FROM t_src;
 DROP ROW POLICY p_untuple ON t_src;
 DROP FUNCTION ${FUNTUPLE};
 CREATE ROW POLICY p_untuple ON t_src USING untuple(tuple(id > 5, val = '3')) TO ALL; -- { serverError BAD_ARGUMENTS }
+CREATE ROW POLICY p_untuple ON t_src USING untuple(tuple(val)) TO ALL; -- { serverError ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER }
 
 -- The body of a SQL UDF is followed to decide whether the filter reads another table. A parameter is not one.
 CREATE FUNCTION ${FIN} AS (a, s) -> a IN s;
