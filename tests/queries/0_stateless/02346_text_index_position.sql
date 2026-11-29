@@ -148,6 +148,7 @@ SELECT 'empty needle count uses no index', count() FROM (EXPLAIN indexes = 1 SEL
 
 SELECT 'setting off', arraySort(groupArray(id)) FROM tab WHERE position(message, 'lpha') > 0 SETTINGS use_skip_indexes = 1, use_text_index_for_substring_search = 0;
 SELECT 'setting off uses no index', count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE position(message, 'lpha') > 0 SETTINGS use_skip_indexes = 1, use_text_index_for_substring_search = 0) WHERE explain LIKE '%Name: idx%';
+SELECT 'setting default uses the index', count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE position(message, 'lpha') > 0 SETTINGS use_skip_indexes = 1, use_text_index_for_substring_search = DEFAULT) WHERE explain LIKE '%Name: idx%';
 
 SELECT 'position > 1', arraySort(groupArray(id)) FROM tab WHERE position(message, 'lpha') > 1 SETTINGS use_skip_indexes = 0;
 SELECT 'position > 1', arraySort(groupArray(id)) FROM tab WHERE position(message, 'lpha') > 1 SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 0;

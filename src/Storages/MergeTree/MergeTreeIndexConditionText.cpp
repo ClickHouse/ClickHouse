@@ -1994,7 +1994,6 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 /// functions). Returns false if it is not such a comparison, or if the index cannot serve that `LIKE`.
 bool MergeTreeIndexConditionText::traverseSubstringOccurrenceNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const
 {
-    /// Opt-in: with about one distinct token per row, the dictionary scan is slower than searching the column.
     if (!getContext()->getSettingsRef()[Setting::use_text_index_for_substring_search])
         return false;
 
