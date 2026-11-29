@@ -36,6 +36,7 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageProxy.h>
@@ -43,6 +44,7 @@
 #include <Storages/StorageTableProxy.h>
 #include <Storages/TableZnodeInfo.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/PoolId.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
@@ -719,6 +721,18 @@ void DatabaseOrdinary::loadTableLazy(
         table_id, std::move(get_nested), std::move(columns), query.storage->engine->name, *query.storage);
 
     attachTable(local_context, query.getTable(), proxy, table_data_path);
+
+    /// An engine registers its table as a dependent of the named collection it uses when it parses its arguments,
+    /// which is deferred together with the engine, and the dependencies are kept only in memory. Register it for
+    /// the stand-in, otherwise `DROP NAMED COLLECTION` would not see a table that was not accessed since the server
+    /// started, and the table would fail to load afterwards. An engine whose first argument is an identifier for
+    /// another reason (e.g. `Join(ANY, LEFT, k)`) is registered as well if a collection has that name, which only
+    /// makes the drop of that collection wait for the drop of the table.
+    if (query.storage->engine->arguments)
+    {
+        if (const auto collection_name = tryGetNamedCollectionNameFromEngineArguments(query.storage->engine->arguments->children))
+            NamedCollectionFactory::instance().addDependency(*collection_name, proxy->getStorageID());
+    }
 }
 
 LoadTaskPtr DatabaseOrdinary::loadTableFromMetadataAsync(

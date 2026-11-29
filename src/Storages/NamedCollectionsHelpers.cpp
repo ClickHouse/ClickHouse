@@ -282,6 +282,19 @@ std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context)
     return params;
 }
 
+std::optional<String> tryGetNamedCollectionNameFromEngineArguments(const ASTs & asts)
+{
+    auto collection_name = getCollectionName(asts);
+    if (!collection_name.has_value())
+        return std::nullopt;
+
+    NamedCollectionFactory::instance().loadIfNot();
+    if (!NamedCollectionFactory::instance().exists(*collection_name))
+        return std::nullopt;
+
+    return collection_name;
+}
+
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
     ContextPtr context,

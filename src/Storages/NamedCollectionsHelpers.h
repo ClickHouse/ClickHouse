@@ -9,6 +9,7 @@
 #include <Common/quoteString.h>
 #include <Common/re2.h>
 
+#include <optional>
 #include <string_view>
 
 #include <fmt/format.h>
@@ -49,6 +50,11 @@ void checkNamedCollectionOverride(
 /// Does nothing if the source does not refer to an existing named collection. Does not register dependencies.
 void checkNamedCollectionOverridesInDictionarySource(
     const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context);
+
+/// The name of the existing named collection that the arguments of a table engine refer to, if any: the first argument
+/// when it is an identifier, the same as `tryGetNamedCollectionWithOverrides` reads it. Neither checks access nor
+/// reads the collection, so it can describe a table whose engine is not created yet.
+std::optional<String> tryGetNamedCollectionNameFromEngineArguments(const ASTs & asts);
 
 /// Helper function to get named collection for table engine.
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
