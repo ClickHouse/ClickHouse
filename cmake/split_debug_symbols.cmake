@@ -78,17 +78,32 @@ macro(clickhouse_split_debug_symbols)
    set(SYMBOL_SECTIONS_CLEANUP)
    if (ADD_COMPACT_SYMBOLS_SECTION OR ADD_GNU_DEBUGDATA_SECTION)
        # GNU `objcopy` regenerates `.symtab` and `.strtab` on `--remove-section` while the symbols are still there, so drop them with `--strip-unneeded`.
-       # Not `--strip-all`: `llvm-objcopy` would also remove the non-allocated `.clickhouse.hash` and `.gnu_debuglink` sections.
+       # Not `--strip-all`: `llvm-objcopy` would also remove the non-allocated `.clickhouse.hash` section.
        list(APPEND SYMBOL_SECTIONS_OBJCOPY_ARGS --strip-unneeded "--remove-section=.symtab" "--remove-section=.strtab")
        set(SYMBOL_SECTIONS_CLEANUP COMMAND "${CMAKE_COMMAND}" -E rm -f ${SYMBOL_SECTIONS_TEMPORARY_FILES})
+   endif()
+
+   # Splits debug symbols into separate file, leaves the binary untouched.
+   set(DEBUG_FILE_COMMANDS
+       COMMAND "${OBJCOPY_PATH}" --only-keep-debug "--compress-debug-sections=${SPLIT_DEBUG_COMPRESSION}" "${STRIP_BINARY_PATH}" "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
+       COMMAND chmod 0644 "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
+   )
+   if (ADD_COMPACT_SYMBOLS_SECTION AND ADD_GNU_DEBUGDATA_SECTION)
+       # `compact-symbols` reads only the linked binary: write the debug file and the MiniDebugInfo in the background while it runs.
+       set(DEBUG_FILE_COMMANDS
+           # No `;` in the script: CMake would split the argument there.
+           # The background job is always joined, and the script fails if either side failed.
+           COMMAND sh -c [[( "$0" --only-keep-debug "--compress-debug-sections=$1" "$2" "$3" && chmod 0644 "$3" && "$0" --strip-debug "$3" "$4" && "$5" -9 -T0 --block-size=16MiB -f "$4" ) & "$6" "$2" "$7" && s=0 || s=$? && wait $! && exit $s]]
+               "${OBJCOPY_PATH}" "${SPLIT_DEBUG_COMPRESSION}" "${STRIP_BINARY_PATH}" "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
+               "${MINI_DEBUGINFO_PATH}" "${XZ_PATH}" "${COMPACT_SYMBOLS_TOOL}" "${COMPACT_SYMBOLS_BLOB}"
+       )
+       set(SYMBOL_SECTIONS_COMMANDS)
    endif()
 
    add_custom_command(TARGET ${STRIP_TARGET} POST_BUILD
        COMMAND mkdir -p "${STRIP_DESTINATION_DIR}/lib/debug/bin"
        COMMAND mkdir -p "${STRIP_DESTINATION_DIR}/bin"
-       # Splits debug symbols into separate file, leaves the binary untouched.
-       COMMAND "${OBJCOPY_PATH}" --only-keep-debug "--compress-debug-sections=${SPLIT_DEBUG_COMPRESSION}" "${STRIP_BINARY_PATH}" "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
-       COMMAND chmod 0644 "${STRIP_DESTINATION_DIR}/lib/debug/bin/${STRIP_TARGET}.debug"
+       ${DEBUG_FILE_COMMANDS}
        ${SYMBOL_SECTIONS_COMMANDS}
        # Strips binary, sections '.note' & '.comment' are removed in line with Debian's stripping policy: www.debian.org/doc/debian-policy/ch-files.html, section '.clickhouse.hash' is needed for integrity check.
        # Also, after we disabled the export of symbols for dynamic linking, we still to keep a static symbol table for good stack traces.
@@ -105,6 +120,7 @@ macro(clickhouse_split_debug_symbols)
    unset(SYMBOL_SECTIONS_OBJCOPY_ARGS)
    unset(SYMBOL_SECTIONS_TEMPORARY_FILES)
    unset(SYMBOL_SECTIONS_CLEANUP)
+   unset(DEBUG_FILE_COMMANDS)
    unset(COMPACT_SYMBOLS_TOOL)
    unset(COMPACT_SYMBOLS_BLOB)
    unset(MINI_DEBUGINFO_PATH)
