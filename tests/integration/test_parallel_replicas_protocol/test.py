@@ -120,6 +120,11 @@ def test_insert_cluster_parallel_replicas(start_cluster):
 # Only the initiator's query condition cache knows that the part without the projection has no
 # matching rows. So the initiator reads the whole table from the projection in order, while the
 # other replicas still read that part from the table in the Default mode.
+#
+# The table opts out of the implicit `minmax` indices: with `auto_minmax_index_a` the initiator
+# takes the skip-index top-K path, which does not fill the query condition cache
+# (https://github.com/ClickHouse/ClickHouse/pull/129059), so the cache would stay cold and the
+# test would not reach the read it checks.
 def test_projection_read_in_order_with_warm_query_condition_cache(start_cluster):
     table = "t_projection_in_order_qcc"
     nodes[0].query(f"DROP TABLE IF EXISTS {table} ON CLUSTER 'parallel_replicas' SYNC")
@@ -129,7 +134,8 @@ def test_projection_read_in_order_with_warm_query_condition_cache(start_cluster)
             (k Int64, a Int64, b Int64, PROJECTION p (SELECT a, b ORDER BY a))
         ENGINE = ReplicatedMergeTree('/test_parallel_replicas/shard/{table}', '{{replica}}')
         ORDER BY k
-        SETTINGS lightweight_mutation_projection_mode = 'rebuild'
+        SETTINGS lightweight_mutation_projection_mode = 'rebuild',
+            add_minmax_index_for_numeric_columns = 0
         """
     )
     nodes[0].query(f"INSERT INTO {table} VALUES (-1, 5, 5)")
