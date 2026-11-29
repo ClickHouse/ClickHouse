@@ -1906,6 +1906,11 @@ void MutationsInterpreter::prepare(bool dry_run)
 
         if (!unchanged_columns.empty())
         {
+            /// A whole-part rewrite also writes the members the source part does not store.
+            if (settings.return_all_columns || std::ranges::any_of(stages, &Stage::affects_all_columns))
+                for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
+                    columns_written_before_readonly_stage.insert(column.name);
+
             for (const auto & stage : stages)
                 for (const auto & [column_name, _] : stage.column_to_updated)
                     columns_written_before_readonly_stage.insert(column_name);
