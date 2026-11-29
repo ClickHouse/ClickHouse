@@ -79,8 +79,8 @@ using TextIndexReadInfos = absl::flat_hash_map<String, TextIndexReadInfo>;
 using ExpandedSizes = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t>;
 
 /// The size of `node` expanded into a tree, as index analysis expands it to match it (`ActionsDAGWithInversionPushDown`):
-/// one per node plus the bytes of its constant, aliases excluded. A lambda counts its body, in which a captured expression
-/// counts once per reference.
+/// one per node plus the bytes of its constant or input name, aliases excluded. A lambda counts its body, in which a captured
+/// expression counts once per reference.
 size_t getExpandedSize(const ActionsDAG::Node * node, ExpandedSizes & sizes, const UnorderedMapWithMemoryTracking<String, size_t> & captured_sizes)
 {
     if (auto it = sizes.find(node); it != sizes.end())
@@ -94,6 +94,8 @@ size_t getExpandedSize(const ActionsDAG::Node * node, ExpandedSizes & sizes, con
     {
         if (auto it = captured_sizes.find(node->result_name); it != captured_sizes.end())
             size = it->second;
+        else
+            size = add(size, node->result_name.size());
     }
     else if (node->type == ActionsDAG::ActionType::ALIAS)
     {
@@ -1336,7 +1338,7 @@ void processAndOptimizeTextIndexFunctions(
     /// Longer than every index column name, so no indexed expression contains the name of an opaque input.
     const String opaque_name(max_index_name_length + 1, '_');
     /// A written expression is far smaller; only columns referenced several times by the steps above expand to more.
-    const size_t min_max_size = std::max<size_t>(max_index_name_length, 10000);
+    const size_t min_max_size = max_index_name_length + 10000;
 
     /// The steps walked so far, composed into one DAG over the scan columns. Each step is composed before it is rewritten.
     ActionsDAG steps_below;
