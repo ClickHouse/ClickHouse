@@ -1,7 +1,7 @@
 -- Tags: no-replicated-database
--- A table name in a TTL `DELETE WHERE v IN ttl_src_05587` was stored unqualified, while the TTL is analyzed in the
--- global context, which has no session database: `CREATE TABLE` failed with `UNKNOWN_TABLE` outside the `default`
--- database, and in it every TTL merge failed with `UNKNOWN_DATABASE`, so the expired rows were kept forever.
+-- A table name in a TTL `DELETE WHERE v IN ttl_src_05587` was stored unqualified, while the TTL is analyzed without
+-- the session database: `CREATE TABLE` failed with `UNKNOWN_TABLE` outside the `default` database, and in it every
+-- TTL merge failed with `UNKNOWN_DATABASE`, so the expired rows were kept forever.
 
 DROP TABLE IF EXISTS ttl_src_05587;
 DROP TABLE IF EXISTS ttl_tw_05587;

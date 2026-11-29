@@ -2380,8 +2380,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         visitor.visit(*create.columns_list);
     }
 
-    /// The table TTL is analyzed in the global context, which has no session database, when the table is created,
-    /// loaded and merged, so a table name in it, e.g. `DELETE WHERE v IN t`, is stored qualified like in the columns.
+    /// The table TTL is analyzed without the session database when the table is created, loaded and merged,
+    /// so a table name in it, e.g. `DELETE WHERE v IN t`, is stored qualified, as in the columns.
     if (create.storage && create.storage->ttl_table)
     {
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
