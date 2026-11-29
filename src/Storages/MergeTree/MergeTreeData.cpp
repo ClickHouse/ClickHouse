@@ -6948,17 +6948,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// an ALTER that an older version let through must apply it rather than wedge its DDL queue on
     /// an entry it cannot skip (the sort-direction check above follows the same rule). A table that
     /// did reach that state is handled without throwing by `hasMaterializedSecondaryIndex`.
-    /// Shared Catalog secondaries replay without a metadata transaction and are told apart by the
-    /// client info instead.
     {
-        bool is_initial_alter = true;
-        if (auto txn = local_context->getZooKeeperMetadataTransaction())
-            is_initial_alter = txn->isInitialQuery();
-#if CLICKHOUSE_CLOUD
-        if (local_context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(local_context))
-            is_initial_alter = false;
-#endif
-
         bool touches_escape_index_filenames = false;
         for (const auto & command : commands)
         {
@@ -7008,22 +6998,33 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             /// `system.parts.secondary_indices_materialized` reporting an index that was never built.
             /// For example, with escaping on, `a/b` is stored as `skp_idx_a%2Fb` and `a%2Fb` as
             /// `skp_idx_a%252Fb`; with escaping off, `a%2Fb` resolves to `skp_idx_a%2Fb`.
-            /// The files that may still exist are those of the indices the table has now (including
-            /// the ones dropped in this very batch) and of the indices whose `DROP INDEX` mutation
-            /// has not finished yet.
             if (new_escape_index_filenames != old_escape_index_filenames)
             {
+                /// First, the indices the table has now, including the ones dropped in this very batch
+                /// (their files are not removed yet). This part depends on the metadata only.
                 /// File name under the current policy -> the index it belongs to.
                 std::unordered_map<String, String> stored_file_name_to_index;
                 for (const auto & index : old_metadata.secondary_indices)
                     stored_file_name_to_index.emplace(getDroppedIndexFileName(index.name, old_escape_index_filenames), index.name);
 
-                for (const auto & [mutation_id, mutation_commands] : getUnfinishedMutationCommands())
-                    for (const auto & mutation_command : mutation_commands)
-                        if (mutation_command.type == MutationCommand::DROP_INDEX)
-                            stored_file_name_to_index.emplace(
-                                getDroppedIndexFileName(mutation_command.column_name, old_escape_index_filenames),
-                                mutation_command.column_name);
+                /// Second, the files of indices the metadata no longer knows about. A dropped index
+                /// leaves its files in the parts until its `DROP INDEX` mutation rewrites them, and
+                /// that may never happen: `KILL MUTATION` removes the mutation, not the files. So the
+                /// list of unfinished mutations proves nothing, and the parts themselves are asked.
+                ///
+                /// A part does not record which index wrote a file, but the name does narrow it down.
+                /// Under the current policy exactly one index name maps to a given file name, if any
+                /// (`other_name` below). When there is none, or it is the index itself, the files a
+                /// part owns under the new name can only be the index's own, written while the new
+                /// policy was in effect earlier - re-adopting those is the very purpose of switching
+                /// the setting (e.g. unescaped index files written by an old server version). When
+                /// there is such a name, the files cannot be attributed, and the change is rejected.
+                ///
+                /// This is a check of the local parts by the initial query. A replica of a `Replicated`
+                /// database that replays the change has its own parts and cannot reject an entry the
+                /// initiator has committed, so it is not protected by this check.
+                DataPartsVector parts_to_check;
+                bool parts_collected = false;
 
                 for (const auto & index : new_metadata.secondary_indices)
                 {
@@ -7031,13 +7032,46 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     if (!new_escape_index_filenames && index.name.contains('/'))
                         continue;
 
-                    auto it = stored_file_name_to_index.find(getIndexFileName(index.name, new_escape_index_filenames));
+                    const String new_file_name = getIndexFileName(index.name, new_escape_index_filenames);
+
+                    auto it = stored_file_name_to_index.find(new_file_name);
                     if (it != stored_file_name_to_index.end() && it->second != index.name)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Cannot change setting `escape_index_filenames`: skip index ({}) would get the file name "
                             "under which the data of skip index ({}) is stored in the existing parts. "
                             "Drop one of these indices and wait for its `DROP INDEX` mutation to finish first.",
                             index.name, it->second);
+
+                    /// The name that maps to `new_file_name` under the current policy.
+                    chassert(new_file_name.starts_with(SKIP_INDEX_FILE_PREFIX));
+                    String other_name = new_file_name.substr(SKIP_INDEX_FILE_PREFIX.size());
+                    if (old_escape_index_filenames)
+                        other_name = unescapeForFileName(other_name);
+
+                    if (other_name == index.name
+                        || getDroppedIndexFileName(other_name, old_escape_index_filenames) != new_file_name)
+                        continue;
+
+                    if (!parts_collected)
+                    {
+                        parts_to_check = getDataPartsVectorForInternalUsage({DataPartState::Active, DataPartState::PreActive});
+                        parts_collected = true;
+                    }
+
+                    for (const auto & part : parts_to_check)
+                    {
+                        /// Every index reader requires the base stream, see `getDeserializedFormat`.
+                        const auto & storage = part->getDataPartStorage();
+                        if (indexFileExistsInChecksums(part->checksums, new_file_name, ".idx", &storage)
+                            || indexFileExistsInChecksums(part->checksums, new_file_name, ".idx2", &storage))
+                            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Cannot change setting `escape_index_filenames`: skip index ({}) would get the file name ({}), "
+                                "and the part ({}) stores skip index data under that name which may belong to another "
+                                "index ({}), for example a dropped one whose files were not removed. "
+                                "Rewrite the parts first (for example, with `OPTIMIZE TABLE ... FINAL`), "
+                                "or keep the setting and run `ALTER TABLE ... MATERIALIZE INDEX` instead.",
+                                index.name, new_file_name, part->name, other_name);
+                    }
                 }
             }
         }
