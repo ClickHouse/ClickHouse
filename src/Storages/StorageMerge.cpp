@@ -3056,16 +3056,11 @@ void ReadFromMerge::convertAndFilterSourceStream(
       * The same happens with StorageDistributed, even in the case of FetchColumns.
       */
 
-    /** A child that computes the whole query can return fewer columns than expected: its `ActionsDAG`
-      * deduplicates projection items that expand to the same expression, and `Distributed` inlines the
-      * `ALIAS` columns of the child table before sending the query, so `b UInt64 ALIAS a` selected next
-      * to `a` becomes one column. The names of the collapsed columns are gone from the child's header,
-      * and the reconciliation below matches by name or by position, neither of which can rebuild them -
-      * `addMissingDefaults` would then fill them with the default value of the type.
-      * Fan the collapsed columns back out first, the same way a direct read of such a child does
-      * (see `buildShardCollapseFanOut`, used by the planner for a `Distributed` table read).
+    /** A `Distributed` child read past FetchColumns can return fewer columns, the same columns in another order, or the
+      * inputs of an `ALIAS` body instead of the `ALIAS` column (see `buildShardCollapseFanOut`). The name-or-position
+      * matching below cannot rebuild these, so map by translated name first, as the planner does for a direct read.
       */
-    if (child.plan.getCurrentHeader()->columns() < header.columns())
+    if (child.plan.getCurrentHeader()->getNames() != header.getNames())
     {
         /// The translation between an `ALIAS` column's own name and its inlined expression is read from
         /// the outer query tree and its planner context: those are what the expected `header` is named
