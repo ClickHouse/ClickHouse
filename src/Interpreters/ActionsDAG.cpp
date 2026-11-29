@@ -295,32 +295,6 @@ void ActionsDAG::Node::toTree(JSONBuilder::JSONMap & map) const
         map.add("Compiled", is_function_compiled);
 }
 
-namespace
-{
-
-/// A lambda capture refers to its body by names composed from the body's nodes, so a name that a constant goes
-/// into spells the constant's value. A key that is to stay the same while a folded `now()` changes refers to those
-/// nodes otherwise: to the result by its position among the body's outputs, and not at all to a captured constant,
-/// which the body hashes as an input holding it.
-std::optional<size_t> getLambdaResultPosition(const ActionsDAG & lambda_dag, const String & return_name)
-{
-    const auto & outputs = lambda_dag.getOutputs();
-    for (size_t i = 0; i < outputs.size(); ++i)
-        if (outputs[i]->result_name == return_name)
-            return i;
-    return {};
-}
-
-bool isCapturedConstant(const ActionsDAG & lambda_dag, const String & captured_name)
-{
-    for (const auto * input : lambda_dag.getInputs())
-        if (input->result_name == captured_name)
-            return input->column != nullptr;
-    return false;
-}
-
-}
-
 UInt64 ActionsDAG::Node::getHash() const
 {
     SipHash hash_state;
@@ -336,8 +310,6 @@ void ActionsDAG::Node::updateHash(
     const QueryFoldedConstantsCache * folded_constants) const
 {
     hash_state.update(type);
-    if (!build_independent)
-        folded_constants = nullptr;
 
     /// A derived node's name is a label this build chose, not part of what the node computes - the type,
     /// the function and the children already say that - and it is branch-local: a query tree numbers its
@@ -398,13 +370,14 @@ void ActionsDAG::Node::updateHash(
     {
         const auto hash_capture = [&](const LambdaCapture & capture, const ActionsDAG & lambda_dag)
         {
-            if (auto position = folded_constants ? getLambdaResultPosition(lambda_dag, capture.return_name) : std::nullopt)
-                hash_state.update(*position);
-            else
+            /// A capture refers to its body by names composed from the body's nodes, which spell the values of its
+            /// constants. With `folded_constants` they are left out: the body, hashed below, has the result as its
+            /// only output and the captured columns as its inputs.
+            if (!folded_constants)
                 hash_state.update(normalizeGeneratedTableQualifiers(capture.return_name));
             hash_state.update(capture.return_type->getName());
-            for (const auto & captured_name : capture.captured_names)
-                if (!folded_constants || !isCapturedConstant(lambda_dag, captured_name))
+            if (!folded_constants)
+                for (const auto & captured_name : capture.captured_names)
                     hash_state.update(normalizeGeneratedTableQualifiers(captured_name));
             for (const auto & captured_type : capture.captured_types)
                 hash_state.update(captured_type->getName());
@@ -5130,38 +5103,29 @@ const ActionsDAG::Node * FindOriginalNodeForOutputName::find(const String & outp
 
 
 static void serializeCapture(
-    const LambdaCapture & capture, const ActionsDAG & lambda_dag, WriteBuffer & out, const SerializedSetsRegistry & registry,
-    const Block * input_header)
+    const LambdaCapture & capture, WriteBuffer & out, const SerializedSetsRegistry & registry, const Block * input_header)
 {
-    const bool for_cache_key = registry.for_cache_key;
-    /// See `getLambdaResultPosition`.
-    const bool by_source = for_cache_key && registry.folded_constants;
     /// `return_name` and the captured names are composed by `calculateActionNodeName`, so they carry the
     /// analyzer's table qualifiers: a lambda capturing `__table1.a` in one plan build captures
     /// `__table2.a` in the other. The lambda's own argument names below are written by the user and are
     /// the same in every build, so they are left alone. See `writeCacheKeyColumnName`.
+    /// With `registry.folded_constants` they are left out, see `Node::updateHash`.
     const auto write_name = [&](const String & name)
     {
-        if (for_cache_key)
+        if (registry.folded_constants)
+            writeStringBinary(String{}, out);
+        else if (registry.for_cache_key)
             writeCacheKeyColumnName(name, input_header, out);
         else
             writeStringBinary(name, out);
     };
 
-    if (auto position = by_source ? getLambdaResultPosition(lambda_dag, capture.return_name) : std::nullopt)
-        writeVarUInt(*position, out);
-    else
-        write_name(capture.return_name);
+    write_name(capture.return_name);
     encodeDataType(capture.return_type, out);
 
     writeVarUInt(capture.captured_names.size(), out);
     for (const auto & name : capture.captured_names)
-    {
-        if (by_source && isCapturedConstant(lambda_dag, name))
-            writeStringBinary(String{}, out);
-        else
-            write_name(name);
-    }
+        write_name(name);
 
     writeVarUInt(capture.captured_types.size(), out);
     for (const auto & type : capture.captured_types)
@@ -5273,7 +5237,7 @@ static void serializeConstant(
         /// the same header as the step whose payload this constant belongs to, so it is identified the same
         /// way too. Without the header a capture of `__table1.id` and one of `__table2.id` normalize onto
         /// one name and two different higher-order filters share a statistics entry.
-        serializeCapture(function_expression->getCapture(), function_expression->getAcionsDAG(), out, registry, input_header);
+        serializeCapture(function_expression->getCapture(), out, registry, input_header);
         function_expression->getAcionsDAG().serialize(out, registry, input_header);
 
         const auto & captured_columns = column_function->getCapturedColumns();
@@ -5524,7 +5488,7 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
             }
             if (function_capture)
             {
-                serializeCapture(function_capture->getCapture(), function_capture->getAcionsDAG(), out, registry, input_header);
+                serializeCapture(function_capture->getCapture(), out, registry, input_header);
                 function_capture->getAcionsDAG().serialize(out, registry, input_header);
             }
         }
