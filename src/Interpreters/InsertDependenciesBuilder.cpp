@@ -137,6 +137,7 @@ namespace Setting
     extern const SettingsBool materialized_views_squash_parallel_inserts;
     extern const SettingsBool parallel_view_processing;
     extern const SettingsBool prefer_localhost_replica;
+    extern const SettingsUInt64 insert_shard_id;
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsUInt64Auto insert_quorum;
     extern const SettingsBool insert_quorum_parallel;
@@ -770,9 +771,20 @@ namespace
 /// into no local shard. A target given by a table function is rejected by `StorageDistributed::write`.
 StoragePtr tryGetDistributedLocalTarget(const StorageDistributed & distributed, const ContextPtr & context)
 {
-    if (!context->getSettingsRef()[Setting::prefer_localhost_replica] || distributed.getRemoteTableName().empty()
-        || distributed.getCluster()->getLocalShardCount() == 0)
+    const auto & settings = context->getSettingsRef();
+    const auto cluster = distributed.getCluster();
+    if (!settings[Setting::prefer_localhost_replica] || distributed.getRemoteTableName().empty() || cluster->getLocalShardCount() == 0)
         return nullptr;
+
+    /// With `insert_shard_id` only the jobs of that shard are created (see `DistributedSink::writeSync`), so nothing
+    /// is written locally unless that very shard is local. A shard that does not exist is rejected by
+    /// `StorageDistributed::write`.
+    if (const UInt64 shard_id = settings[Setting::insert_shard_id])
+    {
+        const auto & shards_info = cluster->getShardsInfo();
+        if (shard_id > shards_info.size() || !shards_info[shard_id - 1].isLocal())
+            return nullptr;
+    }
 
     auto local_database = distributed.getRemoteDatabaseName();
     if (local_database.empty())
@@ -883,8 +895,14 @@ void registerHiddenDependentViewsPreWriteChecks(
     /// The errors of the views (`Too many parts` included) are ignored by the nested INSERT, so their
     /// checks must not reject the write either. Still, a rejected view must not write: the check of the
     /// direct target of the view is registered as an isolated one, keyed by the view, and the sink the nested
-    /// INSERT creates for the view observes its outcome, see `InsertStartGate::Check::enforced_by`. The writes
-    /// further behind such a view (through another forwarding hop) are left to their own sinks.
+    /// INSERT creates for the view observes its outcome, see `InsertStartGate::Check::enforced_by`. The same
+    /// nested INSERT also runs the views depending on that target - the cascade of views - with the same error
+    /// policy, and their sinks may be created after the decision as well, so their checks are registered the
+    /// same way. The writes further behind such a view (through another forwarding hop) are left to their own
+    /// sinks.
+
+    if (depth > max_insert_forwarding_depth)
+        return;
 
     const auto storage_id = storage->getStorageID();
     for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage_id))
@@ -925,6 +943,11 @@ void registerHiddenDependentViewsPreWriteChecks(
                 /// Not enforced by the forwarding sink: the sink of the view does it.
                 result.push_back({origin.forwarded_to, std::move(gate), std::move(outcome), /* enforced_here= */ false});
             }
+
+            /// The views depending on the target of the view, as in `registerHiddenPreWriteChecksImpl`. The target
+            /// has been authorized with the context of the view above.
+            if (!dynamic_cast<const StorageMaterializedView *>(target.get()) && !target->noPushingToViewsOnInserts())
+                registerHiddenDependentViewsPreWriteChecks(target, view_context, gates, origin, depth + 1, result, ignore_errors);
         }
         catch (...) // Ok: the error is deferred to the write, or ignored like the nested INSERT ignores it.
         {
