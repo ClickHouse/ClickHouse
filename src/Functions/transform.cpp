@@ -288,7 +288,8 @@ namespace
 
             /// The dictionary of the result holds only the values that some row refers to (see `LowCardinalityOfKnownValues`),
             /// so the shared dictionary is used only for the blocks that refer to all of its values.
-            const auto & dictionary = assert_cast<const IColumnUnique &>(*low_cardinality->dictionary);
+            /// Not `assert_cast`: it requires the exact type, and `IColumnUnique` is an abstract base class.
+            const auto & dictionary = result->getDictionary();
             bool all_values_are_referenced = false;
             if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(indexes.get()))
                 all_values_are_referenced = allDictionaryValuesAreReferenced(dictionary, indexes_uint8->getData());
