@@ -232,8 +232,9 @@ void checkFunctionArgumentSizes(const ColumnsWithTypeAndName & arguments, size_t
 /// `NULL`, which can be invalid, e.g. `0` for an `Enum` without such an element.
 ColumnWithTypeAndName castNullableEnumToResultType(const ColumnWithTypeAndName & argument, const DataTypePtr & result_type);
 
-/// Throws VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE if a UInt64 argument holds 2^63 or more, which `IColumn::getInt`
-/// would read as negative. Accepts a constant, an ordinary or a `Nullable` column (whose NULL rows it ignores).
+/// Throws VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE if an integer argument holds a value outside the Int64 range, which
+/// `IColumn::getInt` would narrow: a UInt64 of 2^63 or more would be read as negative, a wider integer would lose its
+/// upper bits. Accepts a constant, an ordinary or a `Nullable` column (whose NULL rows it ignores).
 void checkIntegerArgumentFitsInt64(const IColumn & column, std::string_view function_name, std::string_view argument_name);
 
 /// Whether a UInt64 argument may hold values that are not the input of any row with a computed result, which

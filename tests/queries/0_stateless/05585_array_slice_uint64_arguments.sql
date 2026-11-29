@@ -19,3 +19,19 @@ SELECT arraySlice([1, 2, 3], 2);
 SELECT arraySlice([1, 2, 3], -1);
 SELECT arraySlice([1, 2, 3], 1, -1);
 SELECT arraySlice([1, 2, 3], toNullable(toUInt64(2)));
+
+-- `getInt` narrows the wider integers too, which `arraySlice` accepts: they are checked against the `Int64` range.
+SELECT arraySlice([1, 2, 3], toUInt128('18446744073709551615')); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT arraySlice([1, 2, 3], 1, toUInt128('18446744073709551615')); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT arraySlice([1, 2, 3], toUInt128('18446744073709551617')); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT arraySlice([1, 2, 3], toInt256('-18446744073709551615')); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT arraySlice([1, 2, 3], materialize(toInt128('18446744073709551615'))); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT arraySlice([1, 2, 3], 1, materialize(toUInt256('18446744073709551615'))); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT arraySlice([1, 2, 3], toNullable(toUInt128('18446744073709551615'))); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT arraySlice([1, 2, 3], nullIf(materialize(toUInt128('18446744073709551615')), toUInt128('18446744073709551615')));
+SELECT arraySlice([1, 2, 3], 1, nullIf(materialize(toInt256('-18446744073709551615')), toInt256('-18446744073709551615')));
+SELECT arraySlice([1, 2, 3], toInt128(-1));
+SELECT arraySlice([1, 2, 3], 1, toInt256(-1));
+SELECT arraySlice([1, 2, 3], materialize(toInt128(-2)), materialize(toUInt256(1)));
+SELECT arraySlice([1, 2, 3], toUInt128('9223372036854775807'));
+SELECT arraySlice([1, 2, 3], toInt128('-9223372036854775808'));
