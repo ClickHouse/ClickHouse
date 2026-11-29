@@ -14,6 +14,12 @@
 #    include <arm_neon.h>
 #endif
 
+/// A step of a bit tree is written in assembly for x86-64, see `decodeBitTreeStep`.
+/// MemorySanitizer does not see what the assembly does.
+#if defined(__x86_64__) && !defined(MEMORY_SANITIZER)
+#    define LZMA_BIT_TREE_STEP_X86 1
+#endif
+
 
 namespace DB::LZMA
 {
@@ -139,6 +145,50 @@ struct RangeDecoder
         return bit;
     }
 
+#if defined(LZMA_BIT_TREE_STEP_X86)
+    /** One step of a bit tree: the same as `decodeBitBranchless` and the two lines after it in `decodeBitTree`,
+      * but in assembly. The compiler makes 24 instructions of that code for x86-64, because it calculates the flags
+      * more than once and builds the bit in a separate register, and x86-64 has few registers.
+      * Here it is 16 instructions (liblzma has similar assembly, and without it this decoder is not faster on x86-64):
+      * everything is selected by the carry flag of one subtraction, including the next probability
+      * and the bit that is added to the index.
+      *
+      * `p` is the value of `prob`, `next_p0` and `next_p1` are the probabilities for the next step if the bit is 0 or 1;
+      * the selected one is left in `next_p0`, and `symbol` becomes 2 * symbol + bit.
+      */
+    ALWAYS_INLINE void decodeBitTreeStep(Probability & prob, UInt32 & p, UInt32 & next_p0, UInt32 next_p1, size_t & symbol)
+    {
+        UInt32 t0; /// NOLINT(cppcoreguidelines-init-variables)
+        UInt64 t1; /// NOLINT(cppcoreguidelines-init-variables)
+        __asm__(
+            /// range = bound = (range >> 11) * p; t0 = range - bound.
+            "movl %[range], %[t0]\n\t"
+            "shrl $11, %[range]\n\t"
+            "imull %[p], %[range]\n\t"
+            "subl %[range], %[t0]\n\t"
+            /// code -= bound; the carry flag is set if the bit is zero. Nothing below changes the flags before `sbbq`.
+            "movl %[code], %k[t1]\n\t"
+            "subl %[range], %[code]\n\t"
+            "cmovael %[t0], %[range]\n\t"
+            "cmovbl %k[t1], %[code]\n\t"
+            /// p -= (p + (bit ? 0 : 31 - 2048)) >> 5, modulo 2^16.
+            "leal -2017(%q[p]), %[t0]\n\t"
+            "cmovael %[p], %[t0]\n\t"
+            "cmovael %[next_p1], %[next_p0]\n\t"
+            /// t1 = -1 if the bit is zero, else 0.
+            "sbbq %[t1], %[t1]\n\t"
+            "shrl $5, %[t0]\n\t"
+            "subl %[t0], %[p]\n\t"
+            "movw %w[p], %[prob]\n\t"
+            /// The index is changed after the probability is stored: its register can be a part of the address.
+            "leaq 1(%[t1],%[symbol],2), %[symbol]\n\t"
+            : [range] "+&r"(range), [code] "+&r"(code), [p] "+&r"(p), [next_p0] "+&r"(next_p0), [symbol] "+&r"(symbol),
+              [prob] "=m"(prob), [t0] "=&r"(t0), [t1] "=&r"(t1)
+            : [next_p1] "r"(next_p1)
+            : "cc");
+    }
+#endif
+
     /// Decodes `bits` bits, the highest first. Returns the index of the leaf: the value plus `1 << bits`.
     template <size_t bits, typename Log>
     ALWAYS_INLINE UInt32 decodeBitTree(Probability * tree, Log & log)
@@ -156,9 +206,16 @@ struct RangeDecoder
                 next_p0 = tree[2 * symbol];
                 next_p1 = tree[2 * symbol + 1];
             }
+#if defined(LZMA_BIT_TREE_STEP_X86)
+            normalize();
+            log.save(tree[symbol]);
+            decodeBitTreeStep(tree[symbol], p, next_p0, next_p1, symbol);
+            p = next_p0;
+#else
             const UInt32 bit = decodeBitBranchless(tree[symbol], p, log);
             symbol = 2 * symbol + bit;
             p = __builtin_unpredictable(bit) ? next_p1 : next_p0;
+#endif
         }
         return static_cast<UInt32>(symbol);
     }
@@ -216,10 +273,18 @@ struct RangeDecoder
                 next_p1 = coder[offset_1 + (match_byte & offset_1) + 2 * symbol + 1];
             }
 
+#if defined(LZMA_BIT_TREE_STEP_X86)
+            normalize();
+            log.save(coder[index]);
+            decodeBitTreeStep(coder[index], p, next_p0, next_p1, symbol);
+            p = next_p0;
+            offset = __builtin_unpredictable(symbol & 1) ? offset_1 : offset_0;
+#else
             const UInt32 bit = decodeBitBranchless(coder[index], p, log);
             symbol = 2 * symbol + bit;
             offset = __builtin_unpredictable(bit) ? offset_1 : offset_0;
             p = __builtin_unpredictable(bit) ? next_p1 : next_p0;
+#endif
             match_bit = match_byte & offset;
             index = offset + match_bit + symbol;
         }
