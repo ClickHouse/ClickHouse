@@ -717,6 +717,19 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     return result;
 }
 
+void ProjectionDescription::insertRequiredColumn(Block & to, const Block & block, const String & name, const ColumnsDescription & columns)
+{
+    auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+    const auto * parent = column && column->isSubcolumn() ? block.findByName(column->getNameInStorage()) : nullptr;
+    if (parent)
+        to.insert(ColumnWithTypeAndName(
+            parent->type->getSubcolumn(column->getSubcolumnName(), parent->column),
+            parent->type->getSubcolumnType(column->getSubcolumnName()),
+            name));
+    else if (const auto * exact = block.findByName(name))
+        to.insert(*exact);
+}
+
 Block ProjectionDescription::calculate(
     const Block & block, UInt64 starting_offset, ContextPtr context, const IColumnPermutation * perm_ptr) const
 {
@@ -748,11 +761,10 @@ Block ProjectionDescription::calculateByQuery(
     if (block.rows() == 0)
         return sample_block.cloneEmpty();
 
-    /// Only keep required columns. A subcolumn used inside an expression (`j.a + 1`) is not a column of the
-    /// inserted block, so it is taken from its parent column, as it is read from the part by a mutation.
+    /// Only keep required columns
     Block source_block;
     for (const auto & column : required_columns)
-        source_block.insert(block.getColumnOrSubcolumnByName(column));
+        source_block.insert(block.getByName(column));
 
     /// Create "_part_offset" column when needed for projection with parent part offsets
     if (with_parent_part_offset)

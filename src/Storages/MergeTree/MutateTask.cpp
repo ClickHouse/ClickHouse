@@ -3376,20 +3376,7 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
             Block slim_block;
             const auto & storage_columns = ctx->metadata_snapshot->getColumns();
             for (const auto & name : pre_calculate_required_columns)
-            {
-                /// The block is what the new part stores, so a parent column (`j`) in it has the new value. A required
-                /// subcolumn (`j.a`) is taken from it: a column named `j.a` in the block may be read from the source part
-                /// for another dependency and hold the old value.
-                auto column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-                const auto * parent = column && column->isSubcolumn() ? cur_block.findByName(column->getNameInStorage()) : nullptr;
-                if (parent)
-                    slim_block.insert(ColumnWithTypeAndName(
-                        parent->type->getSubcolumn(column->getSubcolumnName(), parent->column),
-                        parent->type->getSubcolumnType(column->getSubcolumnName()),
-                        name));
-                else if (const auto * exact = cur_block.findByName(name))
-                    slim_block.insert(*exact);
-            }
+                ProjectionDescription::insertRequiredColumn(slim_block, cur_block, name, storage_columns);
             if (cur_block.has(RowExistsColumn::name))
                 slim_block.insert(cur_block.getByName(RowExistsColumn::name));
 

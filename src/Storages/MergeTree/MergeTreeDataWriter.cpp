@@ -1239,7 +1239,10 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
             Block projection_block;
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterProjectionsCalculationMicroseconds);
-                projection_block = projection.calculate(block, 0, context, perm_ptr);
+                Block projection_input;
+                for (const auto & name : projection.required_columns)
+                    ProjectionDescription::insertRequiredColumn(projection_input, block, name, metadata_snapshot->getColumns());
+                projection_block = projection.calculate(projection_input, 0, context, perm_ptr);
                 LOG_DEBUG(
                     log, "Spent {} ms calculating projection {} for the part {}", watch.elapsed() / 1000, projection.name, new_data_part->name);
             }

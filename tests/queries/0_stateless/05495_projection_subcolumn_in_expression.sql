@@ -15,6 +15,9 @@ DROP TABLE IF EXISTS t_update_wide;
 DROP TABLE IF EXISTS t_clear;
 DROP TABLE IF EXISTS t_update_materialize;
 DROP TABLE IF EXISTS t_update_materialize_tuple;
+DROP TABLE IF EXISTS t_prefix;
+DROP TABLE IF EXISTS t_merge_rebuild;
+DROP TABLE IF EXISTS t_merge_json;
 
 SELECT 'JSON typed path';
 CREATE TABLE t_json (id UInt64, j JSON(a UInt64)) ENGINE = MergeTree ORDER BY id;
@@ -114,6 +117,31 @@ ALTER TABLE t_update_materialize_tuple UPDATE t = tuple(7, 'y') WHERE id < 5, MA
 SELECT t.a + 1 AS k, count() FROM t_update_materialize_tuple GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 SELECT t.a + 1 AS k, count() FROM t_update_materialize_tuple GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
 DROP TABLE t_update_materialize_tuple;
+
+SELECT 'JSON column and a dotted column with the same prefix';
+CREATE TABLE t_prefix (id UInt64, a JSON, `a.b` Tuple(x UInt64), PROJECTION p (SELECT `a.b.x`::UInt64 AS k, count() GROUP BY k)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_prefix VALUES (1, '{"b":{"x":100}}', tuple(2));
+SELECT `a.b.x`::UInt64 AS k, count() FROM t_prefix GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT `a.b.x`::UInt64 AS k, count() FROM t_prefix GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
+DROP TABLE t_prefix;
+
+SELECT 'Merge that rebuilds the projection';
+CREATE TABLE t_merge_rebuild (id UInt64, j Tuple(a UInt64), x UInt64, PROJECTION p (SELECT j.a + 1 AS k, sum(x) GROUP BY k)) ENGINE = ReplacingMergeTree ORDER BY id SETTINGS deduplicate_merge_projection_mode = 'rebuild';
+INSERT INTO t_merge_rebuild VALUES (1, tuple(1), 10);
+INSERT INTO t_merge_rebuild VALUES (1, tuple(2), 20);
+OPTIMIZE TABLE t_merge_rebuild FINAL;
+SELECT j.a + 1 AS k, sum(x) FROM t_merge_rebuild GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT j.a + 1 AS k, sum(x) FROM t_merge_rebuild GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
+DROP TABLE t_merge_rebuild;
+
+SELECT 'Merge that materializes the projection (JSON)';
+CREATE TABLE t_merge_json (id UInt64, j JSON, x UInt64, PROJECTION p (SELECT j.a::UInt64 + 1 AS k, sum(x) GROUP BY k)) ENGINE = MergeTree ORDER BY id SETTINGS materialize_projections_on_insert = 0, materialize_projections_on_merge = 1;
+INSERT INTO t_merge_json VALUES (1, '{"a":1}', 10);
+INSERT INTO t_merge_json VALUES (2, '{"a":2}', 20);
+OPTIMIZE TABLE t_merge_json FINAL;
+SELECT j.a::UInt64 + 1 AS k, sum(x) FROM t_merge_json GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT j.a::UInt64 + 1 AS k, sum(x) FROM t_merge_json GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
+DROP TABLE t_merge_json;
 
 SELECT 'Projection parts';
 SELECT table, name, rows FROM system.projection_parts WHERE database = currentDatabase() AND active ORDER BY table, name;

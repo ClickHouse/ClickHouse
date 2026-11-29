@@ -89,6 +89,17 @@ UPDATE of the parent column with MATERIALIZE PROJECTION (Tuple)
 3	1
 4	1
 8	5
+JSON column and a dotted column with the same prefix
+2	1
+2	1
+Merge that rebuilds the projection
+3	20
+3	20
+Merge that materializes the projection (JSON)
+2	10
+3	20
+2	10
+3	20
 Projection parts
 t_dynamic	p	2
 t_json	p	3

@@ -1797,9 +1797,9 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::calculateProjections(const Blo
     /// projection. This avoids retaining unrelated wide source columns in the
     /// pre-calculate squash buffer.
     Block slim_block;
+    const auto & storage_columns = global_ctx->metadata_snapshot->getColumns();
     for (const auto & name : ctx->pre_calculate_required_columns)
-        if (block.has(name))
-            slim_block.insert(block.getByName(name));
+        ProjectionDescription::insertRequiredColumn(slim_block, block, name, storage_columns);
 
     auto & pre_squash = *ctx->pre_calculate_squash;
     pre_squash.setHeader(slim_block.cloneEmpty());
