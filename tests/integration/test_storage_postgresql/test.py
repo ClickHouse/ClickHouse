@@ -2329,6 +2329,75 @@ def test_postgres_delete_date_rejected(started_cluster):
     cursor.execute("DROP TABLE test_delete_date")
 
 
+def test_postgres_delete_isnull_tuple_rejected(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_tuple")
+    cursor.execute("CREATE TABLE test_delete_tuple (a integer, b integer)")
+    cursor.execute("INSERT INTO test_delete_tuple VALUES (NULL, NULL), (1, NULL), (1, 2)")
+
+    # isNull on a tuple tests the whole tuple in ClickHouse (never NULL here) but renders as a SQL
+    # row-null test `(a, b) IS NULL` on the remote, which tests the individual fields — so it would
+    # delete the all-NULL row ClickHouse's predicate does not match. Both null tests on a tuple are
+    # rejected, for both the lightweight and ALTER forms.
+    node1.query(
+        f"CREATE TABLE test.pg_delete_tuple (a Nullable(Int32), b Nullable(Int32)) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_tuple', 'postgres', '{pg_pass}')"
+    )
+    for query in (
+        "DELETE FROM test.pg_delete_tuple WHERE isNull(tuple(a, b))",
+        "DELETE FROM test.pg_delete_tuple WHERE isNotNull(tuple(a, b))",
+        "ALTER TABLE test.pg_delete_tuple DELETE WHERE isNull(tuple(a, b))",
+    ):
+        error = node1.query_and_get_error(query)
+        assert "NULL test" in error and "plain column" in error
+    cursor.execute("SELECT count(*) FROM test_delete_tuple")
+    assert cursor.fetchall() == [(3,)]
+
+    # A plain-column null test is still pushed down (b is NULL in two rows).
+    node1.query("DELETE FROM test.pg_delete_tuple WHERE isNull(b)")
+    cursor.execute("SELECT count(*) FROM test_delete_tuple")
+    assert cursor.fetchall() == [(1,)]
+
+    node1.query("DROP TABLE test.pg_delete_tuple")
+    cursor.execute("DROP TABLE test_delete_tuple")
+
+
+def test_postgres_delete_cancellation_during_lock(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_lock")
+    cursor.execute("CREATE TABLE test_delete_lock (id integer NOT NULL)")
+    cursor.execute("INSERT INTO test_delete_lock VALUES (1), (2)")
+
+    node1.query(
+        f"CREATE TABLE test.pg_delete_lock (id Int32) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_lock', 'postgres', '{pg_pass}')"
+    )
+
+    # Hold an ACCESS EXCLUSIVE lock on the remote table from a second connection so the delete's own
+    # ACCESS SHARE lock blocks. `max_execution_time` must still interrupt that wait (the cancel watcher
+    # is armed before the lock is taken) rather than hang until the blocker releases.
+    blocker = get_postgres_conn(
+        started_cluster.postgres_ip, started_cluster.postgres_port, database=False, auto_commit=False
+    )
+    bcur = blocker.cursor()
+    bcur.execute("LOCK TABLE test_delete_lock IN ACCESS EXCLUSIVE MODE")
+    try:
+        error = node1.query_and_get_error(
+            "DELETE FROM test.pg_delete_lock WHERE id = 1 SETTINGS max_execution_time = 1"
+        )
+        assert "TIMEOUT_EXCEEDED" in error or "QUERY_WAS_CANCELLED" in error
+    finally:
+        blocker.rollback()
+        blocker.close()
+
+    # The delete never committed, so both rows survive.
+    cursor.execute("SELECT count(*) FROM test_delete_lock")
+    assert cursor.fetchall() == [(2,)]
+
+    node1.query("DROP TABLE test.pg_delete_lock")
+    cursor.execute("DROP TABLE test_delete_lock")
+
+
 def test_postgres_delete_non_deterministic_collation_rejected(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_ci")

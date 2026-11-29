@@ -870,43 +870,16 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
     {
         pqxx::work tx(connection);
 
-        /// Hold the relation against concurrent DDL for the whole transaction. `ACCESS SHARE` (what any
-        /// reader takes, and which needs only `SELECT` privilege) conflicts with the `ACCESS EXCLUSIVE`
-        /// lock an `ALTER` acquires, so the column types and collations validated below cannot change
-        /// under the delete. Taken before the catalog read, it closes the window between validating the
-        /// schema and deleting against it; a relation that does not exist raises `42P01` here.
-        tx.exec("LOCK TABLE " + quoted_table + " IN ACCESS SHARE MODE");
-
-        /// Translate the predicate against the remote column types/collations read in THIS transaction,
-        /// so the schema the delete runs against is exactly the one that was validated. The predicate is
-        /// translated in full or the query fails (see `transformMutationPredicateForExternalDatabase`),
-        /// and each predicate column must be provably equivalent between the two engines, because a
-        /// mutation commits whatever the remote matched and cannot re-filter it locally.
-        const auto remote_columns = fetchRemoteColumnsForMutation(tx, quoted_table);
-        const String where = transformMutationPredicateForExternalDatabase(
-            *alter_command->predicate,
-            clickhouse_columns,
-            IdentifierQuotingStyle::DoubleQuotesPostgreSQL,
-            LiteralEscapingStyle::PostgreSQL,
-            local_context,
-            [&](const String & column, ExternalDatabaseMutationColumnUsage usage)
-            {
-                checkRemoteColumnEquivalenceForDelete(
-                    column, usage, clickhouse_columns, remote_columns,
-                    alter_command->predicate->formatForErrorMessage());
-            });
-
-        const String query = fmt::format("DELETE FROM {} WHERE {}", quoted_table, where);
-        LOG_TRACE(log, "Query: {}", query);
-
-        /// `exec`/`commit` below block, and libpqxx offers no way to interrupt them. So a watcher
-        /// thread sends `PQcancel` (thread-safe, and built against this connection before the
-        /// statement starts) while the query is killed; the cancelled statement then returns a
-        /// `query_canceled` error, surfaced as the cancellation it is in the `sql_error` handler.
-        /// It keeps re-issuing the cancel until the statement finishes rather than sending one and
-        /// stopping: a single cancel dispatched before the statement starts, or while the server is
-        /// idle after `BEGIN`, interrupts nothing (a successful dispatch is not a guaranteed
-        /// interrupt), and the statement could then run unprotected. The watcher is woken the
+        /// The `LOCK TABLE`, `exec` and `commit` below all block, and libpqxx offers no way to
+        /// interrupt them. So a watcher thread sends `PQcancel` (thread-safe, and built against this
+        /// connection before any statement starts) while the query is killed; the cancelled statement
+        /// then returns a `query_canceled` error, surfaced as the cancellation it is in the `sql_error`
+        /// handler. It is set up before the relation lock below so that a delete left waiting on that
+        /// lock (a concurrent `ACCESS EXCLUSIVE` holder) stays interruptible by `KILL QUERY` and
+        /// `max_execution_time`. It keeps re-issuing the cancel until the statement finishes rather than
+        /// sending one and stopping: a single cancel dispatched before the statement starts, or while
+        /// the server is idle after `BEGIN`, interrupts nothing (a successful dispatch is not a
+        /// guaranteed interrupt), and the statement could then run unprotected. The watcher is woken the
         /// instant the statement finishes, so it never outlives the call.
         auto cancel_handle = makeCancelHandle(tx);
         std::mutex watcher_mutex;
@@ -938,9 +911,39 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
         });
 
         /// A kill that landed while the connection was being acquired or `BEGIN` ran must stop the
-        /// delete before it is ever sent: nothing has been applied, so fail closed.
+        /// delete before anything is sent: nothing has been applied, so fail closed.
         if (query_status)
             query_status->throwIfKilled();
+
+        /// Hold the relation against concurrent DDL for the whole transaction. `ACCESS SHARE` (what any
+        /// reader takes, and which needs only `SELECT` privilege) conflicts with the `ACCESS EXCLUSIVE`
+        /// lock an `ALTER` acquires, so the column types and collations validated below cannot change
+        /// under the delete. Taken before the catalog read, it closes the window between validating the
+        /// schema and deleting against it; a relation that does not exist raises `42P01` here. This wait
+        /// is covered by the watcher set up above.
+        tx.exec("LOCK TABLE " + quoted_table + " IN ACCESS SHARE MODE");
+
+        /// Translate the predicate against the remote column types/collations read in THIS transaction,
+        /// so the schema the delete runs against is exactly the one that was validated. The predicate is
+        /// translated in full or the query fails (see `transformMutationPredicateForExternalDatabase`),
+        /// and each predicate column must be provably equivalent between the two engines, because a
+        /// mutation commits whatever the remote matched and cannot re-filter it locally.
+        const auto remote_columns = fetchRemoteColumnsForMutation(tx, quoted_table);
+        const String where = transformMutationPredicateForExternalDatabase(
+            *alter_command->predicate,
+            clickhouse_columns,
+            IdentifierQuotingStyle::DoubleQuotesPostgreSQL,
+            LiteralEscapingStyle::PostgreSQL,
+            local_context,
+            [&](const String & column, ExternalDatabaseMutationColumnUsage usage)
+            {
+                checkRemoteColumnEquivalenceForDelete(
+                    column, usage, clickhouse_columns, remote_columns,
+                    alter_command->predicate->formatForErrorMessage());
+            });
+
+        const String query = fmt::format("DELETE FROM {} WHERE {}", quoted_table, where);
+        LOG_TRACE(log, "Query: {}", query);
 
         const auto result = tx.exec(query);
 

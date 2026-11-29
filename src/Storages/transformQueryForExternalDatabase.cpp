@@ -1709,6 +1709,24 @@ String transformMutationPredicateForExternalDatabase(
 
                 if (usage && function->arguments)
                 {
+                    /// `isNull`/`isNotNull` renders as a SQL row-null test when its operand is a tuple
+                    /// (`(a, b) IS NULL` tests the individual fields), while ClickHouse tests whether the
+                    /// tuple value itself is null, so the two match different rows. Only a plain-column
+                    /// null test is equivalent; reject anything else rather than push a divergent predicate.
+                    if (*usage == ExternalDatabaseMutationColumnUsage::IsNull)
+                    {
+                        const auto & args = function->arguments->children;
+                        const auto * identifier = args.size() == 1 ? args[0]->as<ASTIdentifier>() : nullptr;
+                        if (!identifier)
+                            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                                "A NULL test (IS NULL / IS NOT NULL) in the mutation predicate '{}' can be pushed "
+                                "down to the external database only on a plain column, not on a tuple or "
+                                "expression, because the two engines evaluate it differently",
+                                predicate.formatForErrorMessage());
+                        column_checker(identifier->name(), *usage);
+                        return;
+                    }
+
                     /// Report every column appearing in the comparison (recursing through row-value
                     /// tuples such as `(a, b) < (1, 2)`); the other operands are literals.
                     std::function<void(const IAST *)> report_operand = [&](const IAST * operand)
@@ -1723,8 +1741,7 @@ String transformMutationPredicateForExternalDatabase(
                         report_operand(argument.get());
                     return;
                 }
-                /// `and`/`or`/`not`/`isNull`/`isNotNull`/`tuple`: no type-sensitive comparison here,
-                /// recurse into the children (an `IS NULL` test is type-independent).
+                /// `and`/`or`/`not`/`tuple`: no type-sensitive comparison here, recurse into the children.
             }
             for (const auto & child : node->children)
                 visit(child.get());
