@@ -11,16 +11,18 @@
 -- failed with `UNKNOWN_TABLE`, so nothing reached the distributed DDL queue at all and the hosts that
 -- had the table never ran the delete.
 
--- The initiator does not have the table, so the hosts report an error for the missing table. That is
--- the point: the statement reached them at all instead of being rejected on the initiator.
-SET distributed_ddl_output_mode = 'never_throw';
+-- The initiator does not have the table, so the hosts report `UNKNOWN_TABLE` for the missing table and
+-- the initiator rethrows it. That is the point: the statement reached them at all instead of being
+-- rejected on the initiator. `none` waits for the hosts like `throw` but prints no status rows, whose
+-- error messages would otherwise land in the output.
+SET distributed_ddl_output_mode = 'none';
 
 CREATE DATABASE IF NOT EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 
 -- The statement is enqueued like the `TRUNCATE` below it, instead of failing on the initiator.
-DELETE FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_missing_05583 ON CLUSTER test_shard_localhost WHERE 1 = 1;
+DELETE FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_missing_05583 ON CLUSTER test_shard_localhost WHERE 1 = 1; -- { serverError UNKNOWN_TABLE }
 
-TRUNCATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_missing_05583 ON CLUSTER test_shard_localhost;
+TRUNCATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_missing_05583 ON CLUSTER test_shard_localhost; -- { serverError UNKNOWN_TABLE }
 
 -- Both statements reach the queue, so the `DELETE` is no longer rejected on the initiator. The scan is
 -- restricted to the entries of this test: the suite runs in parallel and shares the queue.
