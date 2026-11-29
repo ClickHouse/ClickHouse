@@ -16,8 +16,8 @@
         ENGINE = MergeTree PARTITION BY part ORDER BY key
     </create_query>
 
-    <fill_query>INSERT INTO read_in_order_skewed_parts SELECT number, 0, concat('{"x":"', toString(number % 1000), '","y":"', repeat('v', 64), '"}') FROM numbers_mt(10000000)</fill_query>
-    <fill_query>INSERT INTO read_in_order_skewed_parts SELECT number, 1 + number % 7, '{"x":"1"}' FROM numbers(7000)</fill_query>
+    <fill_query>INSERT INTO read_in_order_skewed_parts SELECT number, 0, concat('{{"x":"', toString(number % 1000), '","y":"', repeat('v', 64), '"}}') FROM numbers_mt(10000000)</fill_query>
+    <fill_query>INSERT INTO read_in_order_skewed_parts SELECT number, 1 + number % 7, '{{"x":"1"}}' FROM numbers(7000)</fill_query>
     <fill_query>OPTIMIZE TABLE read_in_order_skewed_parts FINAL</fill_query>
 
     <!-- A costly predicate inside `PREWHERE`: the work is in the reader, so it is parallel only
