@@ -28,7 +28,7 @@ void failingFree(void *, void * ptr)
 
 }
 
-/// Failing any single allocation made by deflateInit2 must return Z_MEM_ERROR.
+/// Failing any single allocation made by `deflateInit2` must return `Z_MEM_ERROR`.
 TEST(ZlibDeflate, InitReturnsMemErrorOnEveryFailedAllocation)
 {
     for (int window_bits : {-15, 15, 31})
