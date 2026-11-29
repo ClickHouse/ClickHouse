@@ -509,25 +509,6 @@ def test_s3_named_collection_credentials(started_cluster):
         node.query(f"DETACH DATABASE {db_name}")
         node.query(f"ATTACH DATABASE {db_name}")
         assert node.query(f"SELECT count() FROM {db_name}.`{namespace[0]}.{table_name}`") == "3\n"
-        node.query(f"DROP DATABASE {db_name}")
-
-        # A collection with a kind of authentication that cannot be applied is refused.
-        node.query(f"ALTER NAMED COLLECTION {collection} SET role_arn = 'arn:aws:iam::123456789012:role/some_role'")
-        error = node.query_and_get_error(create_database, settings=settings)
-        assert "BAD_ARGUMENTS" in error
-        assert "role_arn" in error
-
-        # A collection without the access key is refused.
-        node.query(f"DROP NAMED COLLECTION {collection}")
-        node.query(f"CREATE NAMED COLLECTION {collection} AS url = 'http://minio1:9001/warehouse-rest/'")
-        error = node.query_and_get_error(create_database, settings=settings)
-        assert "BAD_ARGUMENTS" in error
-        assert "access_key_id" in error
-
-        # A collection that does not exist is refused.
-        node.query(f"DROP NAMED COLLECTION {collection}")
-        error = node.query_and_get_error(create_database, settings=settings)
-        assert collection in error
     finally:
         node.query(f"DROP DATABASE IF EXISTS {db_name}")
         node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")

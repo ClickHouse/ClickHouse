@@ -876,19 +876,28 @@ namespace
 {
 
 /// `DataLakeCatalog('url', s3_collection)`: the second argument of the engine is an identifier, the name of a named collection.
-bool isNamedCollectionArgument(const ASTPtr & arg)
-{
-    return arg->as<ASTIdentifier>() != nullptr;
-}
+bool isNamedCollectionArgument(const ASTPtr & arg) { return arg->as<ASTIdentifier>() != nullptr; }
+
+/// Keys of an S3 named collection that set an authentication other than the access key, see `getS3CredentialsFromNamedCollection`.
+constexpr std::array UNSUPPORTED_S3_COLLECTION_KEYS
+    = {"role_arn",
+       "role_session_name",
+       "external_id",
+       "http_client",
+       "service_account",
+       "metadata_service",
+       "request_token_path",
+       "google_adc_client_id",
+       "google_adc_client_secret",
+       "google_adc_refresh_token",
+       "google_service_account_key"};
 
 /// The storage credentials of an S3 named collection: the access key with the secret, and the session token if there is one.
 /// The tables get them as engine arguments, so the keys that authenticate in another way cannot be applied.
 /// They are refused, because they would be ignored silently otherwise.
 std::shared_ptr<DataLake::S3Credentials> getS3CredentialsFromNamedCollection(const NamedCollection & collection)
 {
-    for (const auto * key : {"role_arn", "role_session_name", "external_id", "http_client", "service_account", "metadata_service",
-                             "request_token_path", "google_adc_client_id", "google_adc_client_secret", "google_adc_refresh_token",
-                             "google_service_account_key"})
+    for (const auto * key : UNSUPPORTED_S3_COLLECTION_KEYS)
     {
         if (collection.has(key))
             throw Exception(
@@ -900,7 +909,7 @@ std::shared_ptr<DataLake::S3Credentials> getS3CredentialsFromNamedCollection(con
                 DataLake::DATABASE_ENGINE_NAME);
     }
 
-    if (collection.getOrDefault<bool>("no_sign_request", false) || collection.getOrDefault<UInt64>("use_environment_credentials", 0))
+    if (collection.getOrDefault<bool>("no_sign_request", false) || collection.getOrDefault<UInt64>("use_environment_credentials", 0) != 0)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "The keys `no_sign_request` and `use_environment_credentials` of the named collection `{}` are not supported "
@@ -965,7 +974,8 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
     /// They are read here, when a table is loaded, and not when the database is created,
     /// so that a changed key of the collection applies to the next query. The access to the collection is checked
     /// when the database is created, and the users of the database do not need a privilege on it.
-    /// The credentials apply to the tables on S3 only. For the other tables the credentials are looked for as usual.
+    /// They are the credentials of the tables on S3, so a table on another storage cannot be read with them.
+    /// The storage type is not known yet when the tables are only listed (`lightweight`), and nothing is read then.
     if (result.args.size() == 2 && isNamedCollectionArgument(result.args[1]))
     {
         const String collection_name = result.args[1]->as<ASTIdentifier &>().name();
@@ -978,6 +988,14 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
             /// As with the static credentials of the database settings, they are authoritative:
             /// the credentials vended by the catalog must not replace them.
             result.static_credentials_applied = true;
+        }
+        else if (!lightweight)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The named collection `{}` with S3 credentials is an argument of the database engine, "
+                "but the table is not stored on S3",
+                collection_name);
         }
     }
 
@@ -2543,7 +2561,7 @@ SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://m
 
 Only the keys `access_key_id`, `secret_access_key` and `session_token` of the collection are used. The other keys, including `url`, are ignored, because the location of the data comes from the catalog; use `storage_endpoint` to change its endpoint.
 The keys of other kinds of authentication (`role_arn`, `no_sign_request`, `use_environment_credentials` and similar) are not supported and cause an exception.
-The credentials are used for the tables stored on S3, and replace the credentials vended by the catalog.
+The credentials are used for the tables stored on S3, and replace the credentials vended by the catalog. A table on another storage cannot be read with them and causes an exception.
 
 The privilege on the named collection is checked when the database is created, and the users of the database do not need it.
 The collection is read each time a table is loaded, so a changed key, for example a rotated secret, applies to the next query without attaching the database again.
