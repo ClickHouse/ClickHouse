@@ -1011,10 +1011,17 @@ public:
     /** Leave only the elements that `rhs` has too, so that the set becomes a sample of the intersection
       * of the two sets of elements. Both sets are deterministic samples (all the hashes with skip_degree zero
       * low-order bits), so the sample of the intersection is taken with the larger of the two skip degrees:
-      * a hash passing it is in `rhs` if and only if its element was inserted into `rhs`.
+      * a hash passing it is in `rhs` if and only if an element with this hash was inserted into `rhs`.
       * The result is a valid state of the intersection, but it may be thinned out more than a state
       * built from the intersection directly, so its estimate is less precise for a small intersection.
-      * The same is done with the wide set.
+      *
+      * The membership is known for hashes, not for elements: different elements with the same 32-bit hash
+      * are indistinguishable, so the main sample of two sets without common elements can be non-empty.
+      * The expected number of such false matches before thinning is about n1 * n2 / 2^32 for sets
+      * of n1 and n2 elements, so the estimate is unreliable for an intersection that is small
+      * relative to the sets.
+      *
+      * The same is done with the wide set, where collisions of 64-bit hashes are negligible.
       */
     void intersect(const UniquesHashSet & rhs)
     {
