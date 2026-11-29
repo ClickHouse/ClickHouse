@@ -1,7 +1,18 @@
 #include <IO/LZMA/LZMADecoder.h>
 
+#include <base/sanitizer_defs.h>
+
 #include <algorithm>
 #include <cstring>
+
+/// The shuffle reads the bytes that are not written yet and discards them, which MemorySanitizer cannot always see.
+#if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
+#    define LZMA_PATTERN_SHUFFLE_X86 1
+#    include <tmmintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(MEMORY_SANITIZER)
+#    define LZMA_PATTERN_SHUFFLE_ARM 1
+#    include <arm_neon.h>
+#endif
 
 
 namespace DB::LZMA
@@ -279,11 +290,17 @@ ALWAYS_INLINE inline Symbol decodeSymbol(
     if (!rc.decodeBit(probs.is_match[state][pos_state], log))
     {
         Probability * coder = probs.literal + literalCoderOffset(ctx.lc, ctx.literal_mask, static_cast<UInt32>(pos), (ctx.buf + pos)[-1]);
+        /// The state after a literal is calculated separately for the two ranges of the states: it is less work this way.
         if (isLiteralState(state))
+        {
             value = rc.decodeBitTree<8>(coder, log) - 256;
+            state = state <= STATE_SHORTREP_LIT_LIT ? STATE_LIT_LIT : state - 3;
+        }
         else
+        {
             value = rc.decodeMatchedLiteral(coder, byteAtDistance(ctx.buf, pos, ctx.size, rep0), log);
-        state = stateAfterLiteral(state);
+            state = state <= STATE_LIT_SHORTREP ? state - 3 : state - 6;
+        }
         return Symbol::Literal;
     }
 
@@ -389,6 +406,46 @@ ALWAYS_INLINE inline void copy16(UInt8 * dst, const UInt8 * src)
     __builtin_memcpy(dst, src, 16);
 }
 
+#if defined(LZMA_PATTERN_SHUFFLE_X86) || defined(LZMA_PATTERN_SHUFFLE_ARM)
+/// For every period from 1 to 15: which of the first bytes of the pattern goes to every one of 16 bytes.
+alignas(16) constexpr uint8_t PATTERN_SHUFFLE[16][16] =
+{
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1},
+    {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0},
+    {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3},
+    {0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0},
+    {0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3},
+    {0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3, 4, 5, 6, 0, 1},
+    {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 2, 3, 4},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 1, 2},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 1},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0},
+};
+#endif
+
+/// Writes 16 bytes that repeat the `period` bytes before `dst`, the period is from 1 to 15.
+ALWAYS_INLINE inline void fill16WithPattern(UInt8 * dst, size_t period)
+{
+    const UInt8 * src = dst - period;
+#if defined(LZMA_PATTERN_SHUFFLE_X86)
+    const __m128i pattern = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src));
+    const __m128i shuffle = _mm_load_si128(reinterpret_cast<const __m128i *>(PATTERN_SHUFFLE[period]));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst), _mm_shuffle_epi8(pattern, shuffle));
+#elif defined(LZMA_PATTERN_SHUFFLE_ARM)
+    const uint8x16_t pattern = vld1q_u8(reinterpret_cast<const uint8_t *>(src));
+    vst1q_u8(reinterpret_cast<uint8_t *>(dst), vqtbl1q_u8(pattern, vld1q_u8(PATTERN_SHUFFLE[period])));
+#else
+    for (size_t i = 0; i < 16; ++i)
+        dst[i] = src[i];
+#endif
+}
+
 /** Copies a match inside the dictionary. Can write up to `COPY_OVERSHOOT` bytes after the end of the match,
   * so it is used only far enough from the limit.
   */
@@ -415,18 +472,11 @@ ALWAYS_INLINE inline void copyMatchFast(UInt8 * buf, size_t pos, size_t size, UI
             return;
         }
 
-        if (distance == 0)
-        {
-            /// A run of one byte.
-            memset(dst, *src, len);
-            return;
-        }
-
-        /// A short period. Write the first 16 bytes one by one, then the pattern repeats with a period
-        /// that is a multiple of the distance and at least 16, so it can be copied in pieces of 16 bytes.
-        size_t period = distance + 1;
-        for (size_t i = 0; i < 16; ++i)
-            dst[i] = src[i];
+        /// A short period, including a run of one byte. The first 16 bytes are the pattern repeated,
+        /// then it repeats with a period that is a multiple of the distance and at least 16,
+        /// so it can be copied in pieces of 16 bytes.
+        const size_t period = distance + 1;
+        fill16WithPattern(dst, period);
         if (len > 16)
         {
             size_t long_period = period * ((15 + period) / period);
