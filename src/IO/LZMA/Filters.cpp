@@ -369,7 +369,7 @@ ALWAYS_INLINE inline bool isNotAUIPCPair(UInt32 auipc, UInt32 inst2)
 
 ALWAYS_INLINE inline bool isNotSpecialAUIPC(UInt32 auipc, UInt32 inst2_rs1)
 {
-    return static_cast<UInt32>((auipc - 0x3117) << 18) >= (inst2_rs1 & 0x1D);
+    return ((auipc - 0x3117) << 18) >= (inst2_rs1 & 0x1D);
 }
 
 size_t filterRISCVEncode(UInt32 now_pos, UInt8 * buffer, size_t size)
