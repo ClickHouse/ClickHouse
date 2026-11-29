@@ -84,14 +84,16 @@ WITH top_pages AS (SELECT page, count() AS c FROM t_auto_cte GROUP BY page ORDER
 SELECT tp.page, tp.c, o.n
 FROM top_pages AS tp
 LEFT JOIN (SELECT referer, count() AS n FROM t_auto_cte WHERE referer IN (SELECT page FROM top_pages) GROUP BY referer) AS o
-    ON o.referer = tp.page);
+    ON o.referer = tp.page)
+SETTINGS enable_parallel_replicas = 0; -- the number of reading steps is checked
 
 SELECT countIf(explain LIKE '%ReadFromMergeTree%') FROM (EXPLAIN
 WITH top_pages AS NOT MATERIALIZED (SELECT page, count() AS c FROM t_auto_cte GROUP BY page ORDER BY c DESC, page LIMIT 3)
 SELECT tp.page, tp.c, o.n
 FROM top_pages AS tp
 LEFT JOIN (SELECT referer, count() AS n FROM t_auto_cte WHERE referer IN (SELECT page FROM top_pages) GROUP BY referer) AS o
-    ON o.referer = tp.page);
+    ON o.referer = tp.page)
+SETTINGS enable_parallel_replicas = 0; -- the number of reading steps is checked
 
 DROP TABLE t_auto_cte;
 
@@ -120,7 +122,7 @@ SELECT '-- a reference is filtered by a key of GROUP BY: inlined, so the filter 
 WITH t AS (SELECT number AS n, rand64() AS r FROM numbers(10) GROUP BY n)
 SELECT count() FROM t AS a INNER JOIN t AS b ON a.r = b.r WHERE a.n < 100;
 WITH t AS (SELECT number AS n, count() AS c FROM numbers(10000000) GROUP BY n)
-SELECT * FROM t WHERE n = 1 UNION ALL SELECT * FROM t WHERE n = 2
+SELECT * FROM (SELECT * FROM t WHERE n = 1 UNION ALL SELECT * FROM t WHERE n = 2)
 ORDER BY n
 SETTINGS max_memory_usage = '256M', max_threads = 4;
 
