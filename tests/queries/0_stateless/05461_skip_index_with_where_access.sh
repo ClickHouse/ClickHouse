@@ -20,6 +20,7 @@ DROP TABLE IF EXISTS scratch;
 DROP TABLE IF EXISTS src;
 DROP TABLE IF EXISTS hidden;
 DROP TABLE IF EXISTS aliased;
+DROP TABLE IF EXISTS allowed;
 CREATE TABLE secret (sensitive UInt8) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE scratch (p UInt8, INDEX i p TYPE minmax) ENGINE = MergeTree ORDER BY tuple();
 CREATE FUNCTION $udf AS (t, c) -> hasColumnInTable('$CLICKHOUSE_DATABASE', t, c);
@@ -93,6 +94,33 @@ do
     $CLICKHOUSE_CLIENT -q "SELECT default_expression FROM system.columns WHERE database = currentDatabase() AND table = 'aliased' AND name = 'a'"
 done
 
+echo "a table operand of IN behind an alias"
+# The server context resolves `allowed` in its own database `default`, so a table operand is refused whatever exists there.
+# A literal set stays allowed.
+$CLICKHOUSE_CLIENT -q "
+CREATE TABLE allowed (k UInt8) ENGINE = Set;
+INSERT INTO allowed VALUES (1);
+GRANT SELECT ON $CLICKHOUSE_DATABASE.allowed TO $user;
+"
+for index in "p TYPE minmax WHERE a" "p + a TYPE minmax WHERE p > 0"
+do
+    for set in "allowed" "(1, 2)"
+    do
+        $CLICKHOUSE_CLIENT -q "
+        DROP TABLE IF EXISTS aliased;
+        CREATE TABLE aliased (p UInt8, a UInt8 ALIAS p > 0) ENGINE = MergeTree ORDER BY tuple();
+        "
+        run_as_user "ALTER TABLE ${CLICKHOUSE_DATABASE}.aliased MODIFY COLUMN a UInt8 ALIAS p IN $set, ADD INDEX i $index" 1
+        $CLICKHOUSE_CLIENT --allow_experimental_partial_skip_indexes=1 -q "
+        DROP TABLE aliased;
+        CREATE TABLE aliased (p UInt8, a UInt8 ALIAS p > 0, INDEX i $index) ENGINE = MergeTree ORDER BY tuple();
+        "
+        run_as_user "ALTER TABLE ${CLICKHOUSE_DATABASE}.aliased MODIFY COLUMN a UInt8 ALIAS p IN $set" 1
+        run_as_user "CREATE TABLE ${CLICKHOUSE_DATABASE}.probe (p UInt8, a UInt8 ALIAS p IN $set, INDEX i $index) ENGINE = MergeTree ORDER BY tuple()" 1
+        $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS probe"
+    done
+done
+
 echo "introspection function in the indexed expression"
 output=$($CLICKHOUSE_CLIENT --user "$user" --allow_experimental_partial_skip_indexes=1 --allow_introspection_functions=1 \
     -q "CREATE TABLE ${CLICKHOUSE_DATABASE}.probe (p UInt8, INDEX i demangle(toString(p)) TYPE minmax WHERE p > 0) ENGINE = MergeTree ORDER BY tuple()" 2>&1)
@@ -127,5 +155,6 @@ DROP TABLE scratch;
 DROP TABLE src;
 DROP TABLE hidden;
 DROP TABLE aliased;
+DROP TABLE allowed;
 DROP TABLE IF EXISTS probe;
 "

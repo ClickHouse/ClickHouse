@@ -77,6 +77,19 @@ BAD_ARGUMENTS
 1
 BAD_ARGUMENTS
 1
+a table operand of IN behind an alias
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+no error
+no error
+no error
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+no error
+no error
+no error
 introspection function in the indexed expression
 ACCESS_DENIED
 copied from another table

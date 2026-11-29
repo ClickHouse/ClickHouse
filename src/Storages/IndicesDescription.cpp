@@ -159,6 +159,7 @@ void rejectNonDeterministicFunctions(const IAST & ast, const ContextPtr & contex
 }
 
 /// On the definition as the analysis expands it: a later `MODIFY COLUMN` of an alias changes what a stored definition calls.
+/// Refuses a subquery or a table operand of `IN` there too, which the global context would resolve in its own database.
 void rejectNonDeterministicFunctions(const ASTIndexDeclaration & declaration, const ColumnsDescription & columns, const ContextPtr & context)
 {
     using ReplaceAliasToExprVisitor = InDepthNodeVisitor<ReplaceAliasByExpressionMatcher, true>;
@@ -170,6 +171,7 @@ void rejectNonDeterministicFunctions(const ASTIndexDeclaration & declaration, co
         /// Inlines SQL UDF bodies, as `TreeRewriter` does, so a function used only inside one is seen.
         if (!UserDefinedSQLFunctionFactory::instance().empty())
             UserDefinedSQLFunctionVisitor::visit(expanded, context);
+        checkExpressionDoesntContainSubqueries(*expanded);
         rejectNonDeterministicFunctions(*expanded, context, declaration.name);
     }
 }
