@@ -7,7 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-CLIENT="${CLICKHOUSE_CLIENT} --database_atomic_wait_for_drop_and_detach_synchronously 1 --write_through_distributed_cache 0 --read_through_distributed_cache 0 --multiline"
+CLIENT="${CLICKHOUSE_CLIENT} --database_atomic_wait_for_drop_and_detach_synchronously 1 --force_write_through_distributed_cache 0 --force_read_through_distributed_cache 0 --multiline"
 
 # A custom `plain_rewritable` disk is unregistered when the last table using it is dropped, and then shut down in the
 # background. A disk with another name over the same object storage prefix is created only after the old one is shut
