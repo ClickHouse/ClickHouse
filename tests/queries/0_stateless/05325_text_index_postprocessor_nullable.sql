@@ -177,6 +177,8 @@ SELECT 'tn_afs WHERE', arraySort(groupArray(id)) FROM tn_afs WHERE hasAnyTokens(
 SELECT 'tp_afs index', arraySort(groupArray(id)) FROM tp_afs WHERE hasAnyTokens(a, '999') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
 SELECT 'tp_afs direct read', countIf(position(explain, '__text_index_tix_hasAnyTokens_') > 0) > 0
 FROM (EXPLAIN actions = 1 SELECT id FROM tp_afs WHERE hasAnyTokens(a, '999') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1);
+SELECT 'tp_afs hasPhrase', id, hasPhrase(a, '999') FROM tp_afs ORDER BY id SETTINGS use_skip_indexes = 0;
+SELECT 'tp_afs hasPhrase index', arraySort(groupArray(id)) FROM tp_afs WHERE hasPhrase(a, '999') SETTINGS use_skip_indexes = 1;
 
 CREATE TABLE tp_mfs (id UInt32, m Map(String, Nullable(FixedString(6))), INDEX tix mapValues(m) TYPE text(tokenizer = ngrams(3), postprocessor = if(match(mapValues(m), '[a-z]'), mapValues(m), '#')))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;

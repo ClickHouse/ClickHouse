@@ -37,6 +37,18 @@ constexpr char postprocessor_element_arg[] = "__text_index_element";
 /// Bounds the per-granule token map state a filter can create; larger sets use the general vectorized path.
 constexpr size_t max_filter_set_size = 8192;
 
+/// A NULL array element yields no tokens, as in tokenizeToArray.
+ASTPtr removeNullElements(ASTPtr array_ast, const DataTypePtr & array_type, bool has_source_ast)
+{
+    if (!has_source_ast && !isNullableOrLowCardinalityNullable(assert_cast<const DataTypeArray &>(*array_type).getNestedType()))
+        return array_ast;
+
+    return makeASTFunction("arrayFilter",
+        makeASTLambda({postprocessor_element_arg},
+            makeASTFunction("isNotNull", make_intrusive<ASTIdentifier>(postprocessor_element_arg))),
+        std::move(array_ast));
+}
+
 bool isEmptyStringLiteral(const ASTPtr & ast)
 {
     const auto * literal = ast->as<ASTLiteral>();
@@ -250,14 +262,7 @@ ActionsDAG MergeTreeIndexTextPostprocessor::getOriginalActionsDAG(
     ASTPtr tokens_ast = tokenized_value_ast->clone();
     if (isArray(col_type))
     {
-        const bool skip_null_elements
-            = source_ast || isNullableOrLowCardinalityNullable(assert_cast<const DataTypeArray &>(*col_type).getNestedType());
-        if (skip_null_elements)
-            tokens_ast = makeASTFunction("arrayFilter",
-                makeASTLambda({postprocessor_element_arg},
-                    makeASTFunction("isNotNull", make_intrusive<ASTIdentifier>(postprocessor_element_arg))),
-                std::move(tokens_ast));
-
+        tokens_ast = removeNullElements(std::move(tokens_ast), col_type, source_ast != nullptr);
         tokens_ast = makeASTFunction("arrayFlatten",
             makeASTFunction("arrayMap",
                 makeASTLambda({postprocessor_element_arg},
@@ -314,6 +319,7 @@ ActionsDAG MergeTreeIndexTextPostprocessor::getPhraseActionsDAG(
         make_intrusive<ASTLiteral>(Field(ArrayTokenizer::getName())));
 
     ASTPtr column = source_ast ? source_ast->clone() : ASTPtr(make_intrusive<ASTIdentifier>(col_name));
+    column = removeNullElements(std::move(column), col_type, source_ast != nullptr);
     ASTPtr result = makeASTFunction("arrayExists",
         makeASTLambda({postprocessor_element_arg}, std::move(has_phrase)),
         std::move(column));

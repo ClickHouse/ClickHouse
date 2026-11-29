@@ -86,6 +86,12 @@ tp_afs WHERE	[5]
 tn_afs WHERE	[]
 tp_afs index	[5]
 tp_afs direct read	1
+tp_afs hasPhrase	1	0
+tp_afs hasPhrase	2	0
+tp_afs hasPhrase	3	0
+tp_afs hasPhrase	4	0
+tp_afs hasPhrase	5	1
+tp_afs hasPhrase index	[5]
 tp_mfs WHERE	[5]
 tn_mfs WHERE	[]
 tp_alc WHERE	[5]
