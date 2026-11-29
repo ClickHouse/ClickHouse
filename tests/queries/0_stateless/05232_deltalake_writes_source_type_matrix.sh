@@ -32,7 +32,7 @@ versions() {
 # (stdin closed: clickhouse-local would otherwise read the here-document as INSERT data)
 run_matrix() {
     while IFS='|' read -r types values; do
-        ${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --allow_experimental_variant_type=1 --allow_experimental_dynamic_type=1 --allow_experimental_json_type=1 --allow_suspicious_low_cardinality_types=1 --allow_suspicious_fixed_string_types=1 --query "
+        ${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --allow_suspicious_low_cardinality_types=1 --allow_suspicious_fixed_string_types=1 --query "
             CREATE TABLE t (${types}) ENGINE = DeltaLakeLocal('${TABLE}');
             INSERT INTO t VALUES (${values});
         " 2>&1 < /dev/null | grep -oE '\([A-Z_]+\)$' | head -1
