@@ -905,6 +905,12 @@ MergeTreeIndexBulkGranulesMinMaxColumnar::MergeTreeIndexBulkGranulesMinMaxColumn
     for (size_t i = 0; i < num_columns; ++i)
     {
         const auto & type = index_sample_block.getByPosition(i).type;
+        /// A bound that can be `NULL` is never read here: `tryBuildMinMaxActions` leaves every index with
+        /// such a column on the scalar path. So this reader has no handling of `NULL` that could diverge
+        /// from `MergeTreeIndexGranuleMinMax::deserializeBinary`.
+        if (hasTypeThatCanContainNulls(type))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Bulk filtering of the minmax index does not support the type {} that can contain NULL", type->getName());
         serializations.push_back(type->getDefaultSerialization());
 
         auto & column = cols[i];
@@ -962,51 +968,16 @@ void MergeTreeIndexBulkGranulesMinMaxColumnar::deserializeBinary(
             continue;
         }
 
-        /// Slow path: mirrors `MergeTreeIndexGranuleMinMax::deserializeBinary`.
-        const auto & dtype = datatypes[i];
-        switch (version)
-        {
-            case 1:
-                if (!dtype->isNullable())
-                {
-                    serializations[i]->deserializeBinary(min_val, istr, format_settings);
-                    serializations[i]->deserializeBinary(max_val, istr, format_settings);
-                }
-                else
-                {
-                    bool is_null = false;
-                    readBinary(is_null, istr);
-                    if (!is_null)
-                    {
-                        serializations[i]->deserializeBinary(min_val, istr, format_settings);
-                        serializations[i]->deserializeBinary(max_val, istr, format_settings);
-                    }
-                    else
-                    {
-                        min_val = Null();
-                        max_val = Null();
-                    }
-                }
-                break;
-            case 2:
-                serializations[i]->deserializeBinary(min_val, istr, format_settings);
-                serializations[i]->deserializeBinary(max_val, istr, format_settings);
-                break;
-            default:
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
-        }
+        /// Slow path: mirrors `MergeTreeIndexGranuleMinMax::deserializeBinary` for a type that cannot
+        /// contain `NULL` (see the constructor), where the formats of versions 1 and 2 are the same.
+        if (version != 1 && version != 2)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
 
-        if (min_val.isNull())
-            pc.min_col->insertDefault();
-        else
-            pc.min_col->insert(min_val);
-
-        if (max_val.isNull())
-            pc.max_col->insertDefault();
-        else
-            pc.max_col->insert(max_val);
+        serializations[i]->deserializeBinary(min_val, istr, format_settings);
+        serializations[i]->deserializeBinary(max_val, istr, format_settings);
+        pc.min_col->insert(min_val);
+        pc.max_col->insert(max_val);
     }
-
 }
 
 namespace
