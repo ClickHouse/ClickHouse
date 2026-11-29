@@ -917,6 +917,8 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
     static constexpr bool is_bit_hamming_distance = IsOperation<Op>::bit_hamming_distance;
     static constexpr bool is_modulo = IsOperation<Op>::modulo;
     static constexpr bool is_positive_modulo = IsOperation<Op>::positive_modulo;
+    /// `modulo` and `positiveModulo` take the result scale of a division but rescale their operands like `plus`.
+    static constexpr bool scales_as_division = is_division && !is_modulo && !is_positive_modulo;
     static constexpr bool is_int_div = IsOperation<Op>::int_div;
     static constexpr bool is_int_div_or_zero = IsOperation<Op>::int_div_or_zero;
     static constexpr bool is_division_or_null = IsOperation<Op>::division_or_null;
@@ -2262,9 +2264,6 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
 
         const ResultDataType type = decimalResultType<is_multiply, is_division>(left, right);
 
-        /// `modulo` and `positiveModulo` take the result scale of a division but rescale their operands like `plus`.
-        constexpr bool scales_as_division = is_division && !is_modulo && !is_positive_modulo;
-
         const ResultType scale_a = [&]
         {
             if constexpr (IsDataTypeDecimal<RightDataType> && scales_as_division)
@@ -2836,7 +2835,7 @@ public:
                         type_res = std::make_shared<ResultDataType>();
                     else if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeDecimal<RightDataType>)
                     {
-                        if constexpr (is_division)
+                        if constexpr (scales_as_division)
                         {
                             if (decimalCheckArithmeticOverflow(context_))
                             {

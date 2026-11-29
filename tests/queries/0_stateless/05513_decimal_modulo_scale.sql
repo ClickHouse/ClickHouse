@@ -53,6 +53,15 @@ SELECT materialize(30000000) % materialize(toDecimal32(5, 2)); -- { serverError 
 SELECT toDecimal32(1, 2) % toDecimal32(99999999, 0); -- { serverError DECIMAL_OVERFLOW }
 SELECT positiveModulo(materialize(toDecimal32(5, 2)), 30000000); -- { serverError DECIMAL_OVERFLOW }
 
+SELECT '-- the scales may add up to more than the precision, unlike for division';
+SELECT modulo(toDecimal32('0.5', 6), toDecimal32('0.3', 4)) AS x, toTypeName(x), modulo(materialize(toDecimal32('0.5', 6)), materialize(toDecimal32('0.3', 4)));
+SELECT positiveModulo(toDecimal64('-0.5', 12), toDecimal64('0.3', 10)) AS x, toTypeName(x), positiveModulo(materialize(toDecimal64('-0.5', 12)), materialize(toDecimal64('0.3', 10)));
+SELECT toDecimal128('10.125', 30) % toDecimal128('1.5', 20) AS x, toTypeName(x), materialize(toDecimal128('10.125', 30)) % materialize(toDecimal128('1.5', 20));
+SELECT toDecimal256('7.25', 40) % toDecimal256('2', 40) AS x, toTypeName(x), materialize(toDecimal256('7.25', 40)) % materialize(toDecimal256('2', 40));
+SELECT toDecimal32('0.5', 8) % toDecimal32('30', 2); -- { serverError DECIMAL_OVERFLOW }
+SELECT toDecimal32('0.5', 4) % toDecimal32('0.3', 6); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT toDecimal32('0.5', 6) / toDecimal32('0.3', 4); -- { serverError DECIMAL_OVERFLOW }
+
 SELECT '-- the other modulo functions do not accept Decimal';
 SELECT moduloOrZero(toDecimal32(5, 2), 2); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT moduloOrNull(toDecimal32(5, 2), 2); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

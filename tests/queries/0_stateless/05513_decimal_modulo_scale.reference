@@ -31,4 +31,9 @@
 -- division by zero
 -- the rescaled operand must fit the result type
 5
+-- the scales may add up to more than the precision, unlike for division
+0.2	Decimal(9, 6)	0.2
+0.1	Decimal(18, 12)	0.1
+1.125	Decimal(38, 30)	1.125
+1.25	Decimal(76, 40)	1.25
 -- the other modulo functions do not accept Decimal
