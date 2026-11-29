@@ -430,23 +430,35 @@ fi
 #
 # ccache hands the rewritten command line to the compiler as well, where it no
 # longer matches the `-ffile-prefix-map=<source directory>/=` that the
-# ClickHouse build uses to strip the source directory. `__FILE__`,
-# `std::source_location` and the debug info would then read `../src/...`
-# instead of `src/...`, and tests printing such paths (the `system.documentation`
-# ones) fail on a binary built that way. `CCC_OVERRIDE_OPTIONS` makes clang
-# append a second map that strips the relative prefix again; its leading `#`
-# silences the note clang prints about the edit. The map assumes a build
-# directory directly below the worktree root, which is where workers are told
-# to build. What remains different from a build without ccache is cosmetic:
-# include directories spelled with `..` are normalized in the debug info, and
-# files generated into the build directory lose their `build/` prefix.
+# ClickHouse build passes to strip the source directory when
+# `ENABLE_BUILD_PATH_MAPPING` is on (the default, except for Debug).
+# `__FILE__`, `std::source_location` and the debug info would then read
+# `../src/...` instead of `src/...`, and tests printing such paths fail on a
+# binary built that way. `CCC_OVERRIDE_OPTIONS` makes clang rewrite that option
+# into `-ffile-prefix-map=../=`, which strips the relative prefix instead; its
+# leading `#` silences the note clang prints about the edit. The map assumes a
+# build directory directly below the worktree root, which is where workers are
+# told to build. What remains different from a build without ccache is
+# cosmetic: include directories spelled with `..` are normalized in the debug
+# info, and files generated into the build directory lose their `build/` prefix.
 #
-# Set the two together, always: an object compiled with only `CCACHE_BASEDIR`
-# is stored under the same key but embeds the `../src/...` paths.
+# The edit is a substitution on purpose, not an added option. A build without
+# path mapping keeps the absolute build directory as its compilation directory,
+# so stripping `../` there would point the debug info at `build/src/...`, which
+# does not exist. Such a build has no option to substitute and is left with
+# `../src/...`, which still resolves to the source.
+#
+# ccache does not hash `CCC_OVERRIDE_OPTIONS`, so by itself the edit is
+# invisible to the cache: a worker would be handed an object compiled without
+# it (by an earlier run, or by any other build that sets `CCACHE_BASEDIR`), and
+# would hand its own objects to such a build. `CCACHE_NAMESPACE` is hashed, and
+# it carries the edit, so entries are only shared between builds that apply the
+# same one.
 use_worker_ccache_base_dir()
 {
     export CCACHE_BASEDIR="$1"
-    export CCC_OVERRIDE_OPTIONS='# +-ffile-prefix-map=../='
+    export CCC_OVERRIDE_OPTIONS='# s/^-ffile-prefix-map=.*=$/-ffile-prefix-map=../=/'
+    export CCACHE_NAMESPACE="continue-all-prs ${CCC_OVERRIDE_OPTIONS}"
 }
 
 # ----------------------------------------------------------------------------
