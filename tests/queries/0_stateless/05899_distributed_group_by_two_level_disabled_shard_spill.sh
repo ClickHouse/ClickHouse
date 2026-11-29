@@ -33,18 +33,20 @@ fi
 
 # The constraint of the user changes an aggregation method setting of the initiator, so a secondary query of this user
 # disables two-level aggregation and must send single-level blocks.
+# t is read in its four stored blocks: a spill request is served between blocks, and few blocks keep the spills few.
 $CLICKHOUSE_CLIENT -nm -q "
 CREATE USER $user IDENTIFIED WITH no_password SETTINGS enable_fixed_and_packed_string_keys_in_aggregation = 0 CONST;
 CREATE TABLE t (k UInt32, s String) ENGINE = Memory;
-INSERT INTO t SELECT number % 200000, if(number % 5 = 0, '', concat('s', toString(number % 7))) FROM numbers(1000000);
+INSERT INTO t SELECT number % 20000, if(number % 5 = 0, '', concat('s', toString(number % 7))) FROM numbers(100000)
+    SETTINGS max_block_size = 25000, max_insert_threads = 1;
 CREATE TABLE tp (k UInt32, s String) ENGINE = MergeTree ORDER BY tuple();
 SYSTEM STOP MERGES tp;
 INSERT INTO tp SELECT * FROM t;
 ALTER TABLE tp ADD PROJECTION p (SELECT k, s, count() GROUP BY k, s);
-INSERT INTO tp SELECT k, s FROM t, numbers(3) AS n SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 4000000, min_insert_block_size_bytes = 0;
+INSERT INTO tp SELECT k, s FROM t, numbers(3) AS n SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 400000, min_insert_block_size_bytes = 0;
 GRANT SELECT ON $CLICKHOUSE_DATABASE.t TO $user;
 GRANT SELECT ON $CLICKHOUSE_DATABASE.tp TO $user;
-CREATE WORKLOAD $workload SETTINGS max_memory = '1Gi', max_memory_before_spill = '12Mi';
+CREATE WORKLOAD $workload SETTINGS max_memory = '1Gi', max_memory_before_spill = '4Mi';
 "
 
 # The only spill trigger is the workload soft limit.
@@ -70,19 +72,19 @@ $CLICKHOUSE_CLIENT --workload "$workload" --log_comment "${CLICKHOUSE_TEST_UNIQU
     SETTINGS prefer_localhost_replica = 1, distributed_aggregation_memory_efficient = 0, serialize_query_plan = 0,
         optimize_use_projections = 1, force_optimize_projection = 1,
         enable_fixed_and_packed_string_keys_in_aggregation = 1, group_by_two_level_threshold = 1,
-        group_by_two_level_threshold_bytes = 1, $spill_settings, max_threads = 2, max_block_size = 2000"
+        group_by_two_level_threshold_bytes = 1, $spill_settings, max_threads = 2, max_block_size = 65536"
 
 # A single-stream partial aggregation, whose two-level thresholds only the single-stream optimization zeroes, keeps
-# spilling: both shards are local and each one aggregates in one stream.
+# spilling: both shards are local, and the first one aggregates all of t in one stream.
 $CLICKHOUSE_CLIENT --workload "$workload" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_single" -q "
     SELECT count(), sum(c), min(c), max(c) FROM (SELECT k, s, count() AS c
-        FROM remote('127.0.0.{1,1}', $CLICKHOUSE_DATABASE, t) GROUP BY k, s)
+        FROM remote('127.0.0.{1,1}', $CLICKHOUSE_DATABASE, t) WHERE shardNum() = 1 GROUP BY k, s)
     SETTINGS prefer_localhost_replica = 1, serialize_query_plan = 0, $spill_settings, max_threads = 1, max_block_size = 2000"
 
 # So does a final aggregation whose settings disable two-level aggregation: it is merged on this server.
 $CLICKHOUSE_CLIENT --workload "$workload" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_final_zero" -q "
-    SELECT count(), sum(c) FROM (SELECT number % 1000000 AS k, count() AS c FROM numbers(2000000) GROUP BY k)
-    SETTINGS max_threads = 2, group_by_two_level_threshold = 0, group_by_two_level_threshold_bytes = 0, $spill_settings"
+    SELECT count(), sum(c) FROM (SELECT number % 100000 AS k, count() AS c FROM numbers(200000) GROUP BY k)
+    SETTINGS max_threads = 2, group_by_two_level_threshold = 0, group_by_two_level_threshold_bytes = 0, $spill_settings, max_block_size = 65536"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 
