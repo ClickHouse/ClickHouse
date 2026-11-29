@@ -1,6 +1,7 @@
--- Tags: no-random-settings, no-parallel-replicas
+-- Tags: no-random-settings, no-parallel-replicas, no-parallel
 -- no-random-settings: the values of `rowNumberInAllBlocks` depend on the order the rows are read in.
 -- no-parallel-replicas: `rowNumberInAllBlocks` counts only the rows of the local read.
+-- no-parallel: creates a global user with a fixed name
 
 -- A stateful function must see the same rows with and without `optimize_move_to_prewhere`.
 
@@ -160,3 +161,23 @@ SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT p, a, n FROM t_prewhere_stat
 WHERE explain LIKE '%Prewhere filter column%';
 
 DROP TABLE t_prewhere_stateful_pruned;
+
+DROP TABLE IF EXISTS t_prewhere_stateful_pk_pruned;
+CREATE TABLE t_prewhere_stateful_pk_pruned (p UInt64, a UInt64, n UInt8 DEFAULT aiFilter(toString(a), 'test'))
+ENGINE = MergeTree PARTITION BY p ORDER BY a;
+INSERT INTO t_prewhere_stateful_pk_pruned (p, a, n) SELECT intDiv(number, 5), number, 7 FROM numbers(10);
+SYSTEM STOP MERGES t_prewhere_stateful_pk_pruned;
+ALTER TABLE t_prewhere_stateful_pk_pruned CLEAR COLUMN n IN PARTITION 0 SETTINGS mutations_sync = 0, alter_sync = 0;
+
+DROP USER IF EXISTS u_05837;
+CREATE USER u_05837 IDENTIFIED WITH no_password;
+GRANT SELECT ON t_prewhere_stateful_pk_pruned TO u_05837;
+
+SELECT '-- default the user has no privilege for, of a column missing only in a part the primary key skips';
+EXECUTE AS u_05837 SELECT a, n FROM t_prewhere_stateful_pk_pruned WHERE a >= 5 ORDER BY a
+SETTINGS query_plan_optimize_lazy_materialization = 0;
+EXECUTE AS u_05837 SELECT a, n FROM t_prewhere_stateful_pk_pruned WHERE a >= 5 ORDER BY a
+SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_lazy_materialization = 0;
+
+DROP USER u_05837;
+DROP TABLE t_prewhere_stateful_pk_pruned;

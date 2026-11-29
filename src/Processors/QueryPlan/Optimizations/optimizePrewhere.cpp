@@ -262,9 +262,18 @@ static bool hasStatefulDefaultOfMissingColumn(
         enableAllExperimentalSettings(defaults_context);
     }
 
+    /// Building a function of the default may throw, e.g. if the user has no privilege for it. The part may still be
+    /// skipped by the primary key or a skip index, so keep the filter in WHERE and let the reader decide.
     TablesWithColumns tables;
     ExpressionInfoVisitor::Data expression_info{WithContext{defaults_context}, tables};
-    ExpressionInfoVisitor(expression_info).visit(column_default->expression);
+    try
+    {
+        ExpressionInfoVisitor(expression_info).visit(column_default->expression);
+    }
+    catch (const Exception &)
+    {
+        return true;
+    }
     if (expression_info.is_stateful_function)
         return true;
 
