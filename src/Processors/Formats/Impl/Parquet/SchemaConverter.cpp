@@ -212,8 +212,7 @@ std::string_view SchemaConverter::useColumnMapperIfNeeded(
         /// the table schema, e.g. the v3 row-lineage fields `_row_id` (2147483540) and
         /// `_last_updated_sequence_number` (2147483539) that spec-compliant writers materialize
         /// into data files. Those are requested by their physical name, so they are matched by name.
-        static constexpr Int64 iceberg_max_user_field_id = 2147483447; /// Integer.MAX_VALUE - 200
-        if (element.field_id > iceberg_max_user_field_id)
+        if (ColumnMapper::isReservedIcebergFieldId(element.field_id))
             return element.name;
 
         /// A reader projects by field id, so a file column whose id is not in the read schema is
@@ -237,6 +236,12 @@ std::string_view SchemaConverter::useColumnMapperIfNeeded(
         return mapped.substr(current_path.size() + 1);
 
     return it->second;
+}
+
+bool SchemaConverter::matchesCaseInsensitively(const parq::SchemaElement & element) const
+{
+    return options.format.parquet.case_insensitive_column_matching
+        && !(column_mapper && element.__isset.field_id && column_mapper->getFieldIdToClickHouseName().contains(element.field_id));
 }
 
 static bool isPrimitiveNode(const parq::SchemaElement & elem)
@@ -357,7 +362,7 @@ void SchemaConverter::processSubtree(TraversalNode & node)
             /// E.g.:
             ///   insert into function file('t.parquet') select [(10,20,30)] as x;
             ///   select * from file('t.parquet', Parquet, '`x.2` Array(UInt8)'); -- outputs [20]
-            std::optional<size_t> pos = sample_block->findPositionByName(node.name, options.format.parquet.case_insensitive_column_matching);
+            std::optional<size_t> pos = sample_block->findPositionByName(node.name, matchesCaseInsensitively(*node.element));
             if (pos.has_value())
             {
                 if (node.requested || node.inside_skipped_map_element)
@@ -549,7 +554,7 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
         return false;
 
     primitive_column_idx += 1;
-    if (sample_block && levels.back().rep > 0)
+    if (sample_block && (levels.back().rep > 0 || group_null_map_leaves_depth > 0))
         leaves_in_arrays.push_back({.schema_idx = schema_idx - 1, .column_idx = primitive_column_idx - 1, .levels = levels});
     if (!node.requested)
         return true;
@@ -1177,6 +1182,15 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     nullable_tuple_group_depth += nullable_group ? 1 : 0;
     SCOPE_EXIT({ nullable_tuple_group_depth -= nullable_group ? 1 : 0; });
 
+    /// In an all-REQUIRED subtree each leaf's definition levels are the null map of its root group, a parent's NULL included.
+    /// A Tuple read with input_format_null_as_default = 0 needs it where it can be NULL, unless an enclosing group reads it.
+    const bool group_null_map_from_leaf = sample_block && node.requested
+        && (nullable_group
+            || (!options.format.null_as_default && group_null_map_leaves_depth == 0 && levels.size() > 1 && !levels.back().is_array
+                && tupleSubtreeIsAllRequired(file_metadata.schema, tuple_schema_idx)));
+    group_null_map_leaves_depth += group_null_map_from_leaf ? 1 : 0;
+    SCOPE_EXIT({ group_null_map_leaves_depth -= group_null_map_from_leaf ? 1 : 0; });
+
     const DataTypeTuple * tuple_type_hint = typeid_cast<const DataTypeTuple *>(node.type_hint.get());
     if (node.type_hint && !tuple_type_hint && !typeid_cast<const DataTypeObject *>(node.type_hint.get()))
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Requested type of column {} doesn't match parquet schema: parquet type is Tuple, requested type is {}", node.getNameForLogging(), node.type_hint->getName());
@@ -1227,20 +1241,21 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     std::optional<UnorderedSetWithMemoryTracking<Int64>> element_field_ids{std::in_place};
     for (size_t i = 0; i < size_t(node.element->num_children); ++i)
     {
-        if (!file_metadata.schema.at(schema_idx).__isset.field_id)
+        const parq::SchemaElement & element = file_metadata.schema.at(schema_idx);
+        if (!element.__isset.field_id)
             element_field_ids.reset();
         else if (element_field_ids)
-            element_field_ids->insert(file_metadata.schema.at(schema_idx).field_id);
+            element_field_ids->insert(element.field_id);
 
         bool not_in_schema = false;
         const String & element_name = element_names_in_file.emplace_back(
-            useColumnMapperIfNeeded(file_metadata.schema.at(schema_idx), node.getColumnMapperPath(), not_in_schema));
+            useColumnMapperIfNeeded(element, node.getColumnMapperPath(), not_in_schema));
         std::optional<size_t> idx_in_output_tuple = i - skipped_unsupported_columns;
         if (lookup_by_name)
         {
             idx_in_output_tuple = std::nullopt;
             if (!not_in_schema)
-                idx_in_output_tuple = tuple_type_hint->tryGetPositionByName(element_name, options.format.parquet.case_insensitive_column_matching);
+                idx_in_output_tuple = tuple_type_hint->tryGetPositionByName(element_name, matchesCaseInsensitively(element));
 
             if (idx_in_output_tuple.has_value() && elements.at(idx_in_output_tuple.value()) != UINT64_MAX)
                 throw Exception(ErrorCodes::DUPLICATE_COLUMN, "Parquet tuple {} has multiple elements with name `{}`", node.getNameForLogging(), element_name);
@@ -1359,15 +1374,17 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     /// wrapped in ColumnNullable using the group null map. Make input_type Nullable(Tuple(...)) so
     /// the outer restore in processSubtree sees no type change (needs_cast stays off); the wrapping
     /// is done in Reader::formOutputColumn keyed by OutputColumnInfo::nullable_group.
-    /// The group null map is reconstructed from a physical leaf's definition levels, so at least one
-    /// leaf must actually be read. With allow_missing_columns, every requested element can be a
-    /// synthetic default (no physical leaf); then the null map is unrecoverable, so reject rather
-    /// than fabricate an all-non-null map that silently drops the struct nulls.
+    /// Read a leaf for the group null map when no requested element is in the file or no element read rejects group NULLs.
+    bool no_leaf_rejects_group_nulls = !nullable_group && tuple_type_hint;
+    for (size_t i = primitive_start; i < primitive_columns.size() && no_leaf_rejects_group_nulls; ++i)
+        no_leaf_rejects_group_nulls = primitive_columns[i].output_nullable;
+    if (group_null_map_from_leaf && (primitive_start == primitive_columns.size() || no_leaf_rejects_group_nulls))
+        addLevelsOnlyPrimitive(leaves_start, leaves_in_arrays.size(), levels.back().rep, node.name, /*group_nulls=*/ true);
+    /// A group without a decodable leaf has no null map in the file.
     if (nullable_group && primitive_start == primitive_columns.size())
         throw Exception(ErrorCodes::TYPE_MISMATCH,
-            "Requested type of column {} doesn't match parquet schema: physically nullable Tuple has no "
-            "physical elements to read (all requested elements are missing), so its null map cannot be "
-            "reconstructed; requested type is {}", node.getNameForLogging(), node.type_hint->getName());
+            "Requested type of column {} doesn't match parquet schema: physically nullable Tuple has no leaf to read its null "
+            "map from; requested type is {}", node.getNameForLogging(), node.type_hint->getName());
     if (nullable_group)
         output_type = makeNullable(output_type);
 
@@ -1425,7 +1442,8 @@ static bool setPhysicalValuesDecoder(const parq::SchemaElement & element, PageDe
     return true;
 }
 
-std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(size_t leaves_start, size_t leaves_end, UInt8 arrays, const String & name)
+std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(
+    size_t leaves_start, size_t leaves_end, UInt8 arrays, const String & name, bool group_nulls)
 {
     UnorderedSetWithMemoryTracking<size_t> read_column_idxs;
     for (const auto & primitive : primitive_columns)
@@ -1457,7 +1475,7 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(size_t leaves_star
         if (leaves_start == leaves_end || options.format.parquet.skip_columns_with_unsupported_types_in_schema_inference)
             return std::nullopt;
         throw Exception(
-            ErrorCodes::INCORRECT_DATA, "No column under array {} has a known physical type to read the array sizes from, e.g. {}",
+            ErrorCodes::INCORRECT_DATA, "No column under {} has a known physical type to read its levels from, e.g. {}",
             name, thriftToString(file_metadata.schema[leaves_in_arrays[leaves_start].schema_idx]));
     }
 
@@ -1467,7 +1485,8 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(size_t leaves_star
     primitive.column_idx = leaf.column_idx;
     primitive.schema_idx = leaf.schema_idx;
     primitive.name = name;
-    primitive.output_nullable = !leaf.levels.back().is_array;
+    primitive.output_nullable = !group_nulls && !leaf.levels.back().is_array;
+    primitive.group_nullable = group_nulls && nullable_tuple_group_depth > 0;
     primitive.decoder = std::move(decoder);
     primitive.decoded_type = decoded_type;
     primitive.output_type = primitive.decoded_type;
@@ -1484,19 +1503,22 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(size_t leaves_star
 bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
 {
     const ColumnWithTypeAndName & column = sample_block->getByPosition(pos);
-    const bool case_insensitive = options.format.parquet.case_insensitive_column_matching;
-    auto names_equal = [&](std::string_view a, std::string_view b) { return case_insensitive ? boost::iequals(a, b) : a == b; };
-    /// Whether `path` is `prefix.<something>`.
-    auto is_path_prefix = [&](std::string_view path, std::string_view prefix)
+    auto names_equal = [](std::string_view a, std::string_view b, bool case_insensitive)
     {
-        return path.size() > prefix.size() + 1 && path[prefix.size()] == '.' && names_equal(path.substr(0, prefix.size()), prefix);
+        return case_insensitive ? boost::iequals(a, b) : a == b;
+    };
+    /// Whether `path` is `prefix.<something>`.
+    auto is_path_prefix = [&](std::string_view path, std::string_view prefix, bool case_insensitive)
+    {
+        return path.size() > prefix.size() + 1 && path[prefix.size()] == '.'
+            && names_equal(path.substr(0, prefix.size()), prefix, case_insensitive);
     };
 
     const TupleInArray * tuple = nullptr;
     bool ambiguous = false;
     for (const auto & candidate : tuples_in_arrays)
     {
-        if (!is_path_prefix(column.name, candidate.name))
+        if (!is_path_prefix(column.name, candidate.name, matchesCaseInsensitively(file_metadata.schema.at(candidate.schema_idx))))
             continue;
         if (tuple && candidate.name.size() == tuple->name.size())
             ambiguous = true;
@@ -1519,8 +1541,11 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
     for (Int32 i = 0; i < group.num_children && !through_existing_element; ++i)
     {
         bool not_in_schema = false;
-        const std::string_view child_name = useColumnMapperIfNeeded(file_metadata.schema.at(child_idx), tuple->column_mapper_path, not_in_schema);
-        through_existing_element = !not_in_schema && (names_equal(rest, child_name) || is_path_prefix(rest, child_name));
+        const parq::SchemaElement & child = file_metadata.schema.at(child_idx);
+        const std::string_view child_name = useColumnMapperIfNeeded(child, tuple->column_mapper_path, not_in_schema);
+        const bool case_insensitive = matchesCaseInsensitively(child);
+        through_existing_element = !not_in_schema
+            && (names_equal(rest, child_name, case_insensitive) || is_path_prefix(rest, child_name, case_insensitive));
         child_idx = subtreeEnd(file_metadata.schema, child_idx).value();
     }
     if (through_existing_element)

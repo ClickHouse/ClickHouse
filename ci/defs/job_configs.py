@@ -149,6 +149,7 @@ build_digest_config = Job.CacheDigestConfig(
         "./programs",
         "./ci/jobs/build_clickhouse.py",
         "./ci/jobs/scripts/relocation_headroom.py",
+        "./ci/jobs/scripts/qemu_smoke.py",
         "./ci/jobs/scripts/job_hooks/build_profile_hook.py",
         "./ci/jobs/scripts/log_cluster.py",
         "./utils/prepare-time-trace/prepare-time-trace.sh",
@@ -1073,19 +1074,6 @@ class JobConfigs:
             parameter="functional tests, aarch64",
             runs_on=RunnerLabels.FUNC_TESTER_ARM,
         ),
-    )
-    lightweight_functional_tests_job = Job.Config(
-        name="Quick functional tests",
-        command="python3 ./ci/jobs/clickhouse_light.py --path ./ci/tmp/clickhouse",
-        digest_config=Job.CacheDigestConfig(
-            include_paths=[
-                "./ci/jobs/clickhouse_light.py",
-                "./ci/jobs/scripts/server_cleanup.py",
-                "./ci/jobs/queries",
-            ],
-        ),
-        requires=[ArtifactNames.CH_AMD_DEBUG],
-        runs_on=RunnerLabels.AMD_SMALL,
     )
     functional_tests_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
