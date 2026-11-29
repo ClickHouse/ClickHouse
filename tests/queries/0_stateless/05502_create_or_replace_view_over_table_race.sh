@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
+# Tags: no-parallel, no-fasttest
 # no-parallel: the `PAUSEABLE_ONCE` failpoint `create_or_replace_before_rename` is global, so a `CREATE OR REPLACE`
 #   from another test could take the pause.
+# no-fasttest: tests that must run alone are kept out of the fast test.
 #
 # `CREATE OR REPLACE VIEW` must check what it replaces under the `DDLGuard`s of the publishing `EXCHANGE`: a table
 # created at that name after the query started must be kept, not dropped with its data.
