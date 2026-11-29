@@ -1,5 +1,6 @@
--- Tags: no-fasttest, no-tsan
+-- Tags: no-fasttest, no-tsan, long
 -- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+-- Tag long: the flaky check runs a changed test in many parallel copies, which makes the many `info` queries exceed 180 seconds.
 -- Tag no-tsan: an `info` query needs more stack than the 5% that TSan allows.
 
 -- A PromQL regex matcher matches the whole label value, also when the regex has alternatives.
