@@ -24,6 +24,7 @@ SELECT query_kind, exception_code, position(exception, 'url_query_marker') > 0 A
     extract(exception, '\'' || currentDatabase() || '\\.(\\w+)') AS table_name
 FROM system.query_log
 WHERE current_database = currentDatabase() AND is_initial_query AND type != 'QueryStart' AND exception_code IN (48, 291)
+    AND query_kind != 'AsyncInsertFlush'
 ORDER BY event_time_microseconds;
 
 DROP TABLE t_query;

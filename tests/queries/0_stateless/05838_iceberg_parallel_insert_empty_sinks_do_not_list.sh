@@ -28,6 +28,7 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT count(), uniqExact(ProfileEvents['S3ListObjects'])
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
+        AND query_kind != 'AsyncInsertFlush'
         AND log_comment LIKE '${CLICKHOUSE_TEST_UNIQUE_NAME}\_%'"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE ${TABLE}"
