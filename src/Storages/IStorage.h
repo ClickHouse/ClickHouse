@@ -1105,4 +1105,14 @@ bool isModificationHashIntrospection();
 /// on only some columns would let a cached result keep returning a column after its grant is revoked.
 bool canComputeModificationHash(const ContextPtr & context, const String & database, const String & table, const ColumnsDescription & columns);
 
+/// Whether a reader that a cluster connection starts for the user of `context` runs with the roles this user has
+/// enabled now. The reader is either the same user authenticated again (a cluster without an inter-server secret
+/// whose configured user is the caller), or the initial user passed with the secret (`cluster_has_secret`).
+/// With the secret, the current roles are forwarded and enabled instead of the default ones, if
+/// `push_external_roles_in_interserver_queries` is on. Otherwise the new session enables the default roles of the
+/// user, so the roles are the same only when the caller has exactly its default roles enabled: after `SET ROLE` the
+/// reader would see other grants and row policies than the caller, and the modification hash computed under the
+/// caller's context would not describe what the reader reads.
+bool clusterReaderHasCallerRoles(const ContextPtr & context, bool cluster_has_secret);
+
 }

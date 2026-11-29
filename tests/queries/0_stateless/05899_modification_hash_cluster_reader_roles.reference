@@ -1,0 +1,5 @@
+Distributed, default roles	0
+Distributed, no roles	1
+parallel replicas over TCP, default roles	0
+parallel replicas over TCP, no roles	1
+local plan, no roles	0

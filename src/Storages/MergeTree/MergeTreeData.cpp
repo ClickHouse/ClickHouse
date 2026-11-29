@@ -16264,8 +16264,9 @@ MergeTreeData::getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata
 /// when its address is this server, and a profile edit of that user (e.g. `additional_table_filters` or `final`)
 /// changes the rows without changing the parts. So a local replica is accepted only when it is read in-process (the
 /// local plan of a single-replica cluster), or when it reads as the caller: the cluster passes the initial user with
-/// an inter-server secret, or the configured user is the caller itself. Then the replica's context is the caller's
-/// profile with the caller's settings shipped on top of it.
+/// an inter-server secret, or the configured user is the caller itself, and in both cases the replica enables the
+/// roles the caller has enabled. Then the replica's context is the caller's profile with the caller's settings
+/// shipped on top of it.
 static bool mayReadThroughRemoteParallelReplicas(const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
@@ -16299,17 +16300,19 @@ static bool mayReadThroughRemoteParallelReplicas(const ContextPtr & context)
         && ClusterProxy::canUseLocalPlanForParallelReplicas(context) && !ClusterProxy::leafTimeoutRequiresRemoteOnlyLeafReading(settings))
         return false;
 
-    /// Some local replica is read over TCP.
-    if (!cluster->getSecret().empty())
-        return false;
+    /// Some local replica is read over TCP. It must read as the caller, with the roles the caller has enabled:
+    /// the same user with other roles has other grants and row policies (see `clusterReaderHasCallerRoles`).
+    const bool cluster_has_secret = !cluster->getSecret().empty();
+    if (!cluster_has_secret)
+    {
+        const String caller = context->getUserName();
+        for (const auto & shard_addresses : shards_addresses)
+            for (const auto & address : shard_addresses)
+                if (address.user != caller)
+                    return true;
+    }
 
-    const String caller = context->getUserName();
-    for (const auto & shard_addresses : shards_addresses)
-        for (const auto & address : shard_addresses)
-            if (address.user != caller)
-                return true;
-
-    return false;
+    return !clusterReaderHasCallerRoles(context, cluster_has_secret);
 }
 
 std::optional<UInt128> MergeTreeData::getModificationHash(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const

@@ -1,6 +1,7 @@
 #include <Storages/IStorage.h>
 
 #include <Access/ContextAccess.h>
+#include <Access/User.h>
 #include <Disks/IStoragePolicy.h>
 #include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
@@ -34,6 +35,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool parallelize_output_from_storages;
+    extern const SettingsBool push_external_roles_in_interserver_queries;
     extern const SettingsBool distributed_aggregation_memory_efficient;
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsNonZeroUInt64 max_distributed_connections;
@@ -586,6 +588,29 @@ ModificationHashIntrospectionScope::~ModificationHashIntrospectionScope()
 bool isModificationHashIntrospection()
 {
     return modification_hash_introspection;
+}
+
+bool clusterReaderHasCallerRoles(const ContextPtr & context, bool cluster_has_secret)
+{
+    if (cluster_has_secret
+        && context->getSettingsRef()[Setting::push_external_roles_in_interserver_queries]
+        && context->getGlobalContext()->getSettingsRef()[Setting::push_external_roles_in_interserver_queries])
+        return true;
+
+    /// A context without a user (e.g. `SQL SECURITY NONE`) has no roles to compare.
+    const auto user = context->getAccess()->tryGetUser();
+    if (!user)
+        return false;
+
+    /// External roles (e.g. mapped from LDAP) belong to the caller's session, a new session does not get them.
+    if (!context->getExternalRoles().empty())
+        return false;
+
+    auto current_roles = context->getCurrentRoles();
+    auto default_roles = user->granted_roles.findGranted(user->default_roles);
+    std::sort(current_roles.begin(), current_roles.end());
+    std::sort(default_roles.begin(), default_roles.end());
+    return current_roles == default_roles;
 }
 
 bool canComputeModificationHash(const ContextPtr & context, const String & database, const String & table, const ColumnsDescription & columns)

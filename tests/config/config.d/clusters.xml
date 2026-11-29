@@ -37,6 +37,27 @@
                 </replica>
             </shard>
         </test_cluster_one_shard_remote>
+        <!-- The same single remote shard, and a single local one, connected as a dedicated user instead of
+             `default`. Unlike `default` (defined in `users.xml`), a test can create this user with SQL and
+             grant roles to it, to check what a cluster connection of the same user with other roles sees. -->
+        <test_cluster_one_shard_remote_as_user>
+            <shard>
+                <replica>
+                    <host>127.0.0.2</host>
+                    <port>9000</port>
+                    <user>test_cluster_reader</user>
+                </replica>
+            </shard>
+        </test_cluster_one_shard_remote_as_user>
+        <test_cluster_one_shard_local_as_user>
+            <shard>
+                <replica>
+                    <host>127.0.0.1</host>
+                    <port>9000</port>
+                    <user>test_cluster_reader</user>
+                </replica>
+            </shard>
+        </test_cluster_one_shard_local_as_user>
         <test_cluster_two_shards_different_databases>
              <shard>
                  <replica>

@@ -2243,12 +2243,20 @@ static std::optional<UInt128> getModificationHashOfRemoteTableInShard(
     /// the caller: a caller with `SELECT` on this wrapper only would observe the churn of columns of the
     /// remote table it cannot read. Keep the probe only when the shard runs it as the caller - the cluster
     /// passes the initial user with an inter-server secret, or the configured user is the caller itself -
-    /// and fail closed otherwise.
-    if (isModificationHashIntrospection() && cluster.getSecret().empty())
+    /// and with the roles the caller has enabled (after `SET ROLE` a new session of the same user would get
+    /// its default roles back, and with them the columns the caller cannot read now, see
+    /// `clusterReaderHasCallerRoles`). Fail closed otherwise.
+    if (isModificationHashIntrospection())
     {
-        const String caller = context->getUserName();
-        if (!shard_addresses || shard_addresses->empty()
-            || std::ranges::any_of(*shard_addresses, [&](const Cluster::Address & address) { return address.user != caller; }))
+        const bool cluster_has_secret = !cluster.getSecret().empty();
+        if (!cluster_has_secret)
+        {
+            const String caller = context->getUserName();
+            if (!shard_addresses || shard_addresses->empty()
+                || std::ranges::any_of(*shard_addresses, [&](const Cluster::Address & address) { return address.user != caller; }))
+                return {};
+        }
+        if (!clusterReaderHasCallerRoles(context, cluster_has_secret))
             return {};
     }
 
