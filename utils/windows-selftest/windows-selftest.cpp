@@ -493,6 +493,8 @@ void fileIdentityTellsFilesApartAndAWriteOnlyDescriptorSyncs()
             && GetTempFileNameA(temp_dir, "chs", 0, second_file) != 0,
         "two temporary file names can be made");
 
+    const std::string first_file_link = std::string(first_file) + ".link";
+
     const int first = DB::platformOpenFile(first_file, O_WRONLY);
     const int first_again = DB::platformOpenFile(first_file, O_WRONLY);
     const int second = DB::platformOpenFile(second_file, O_WRONLY);
@@ -515,6 +517,11 @@ void fileIdentityTellsFilesApartAndAWriteOnlyDescriptorSyncs()
 
         check(DB::platformFDataSync(first) == 0, "a write-only descriptor can be synced");
         check(DB::platformIsDescriptorUnlinked(first) == 0, "a file that still has its name is not reported as unlinked");
+
+        /// Removing the name the file was opened by leaves it reachable by its other hard link.
+        if (CreateHardLinkA(first_file_link.c_str(), first_file, nullptr) && DeleteFileA(first_file))
+            check(DB::platformIsDescriptorUnlinked(first) == 0,
+                "a file that lost one of its two hard links is not reported as unlinked");
     }
 
     for (int fd : {first, first_again, second})
@@ -522,6 +529,7 @@ void fileIdentityTellsFilesApartAndAWriteOnlyDescriptorSyncs()
             ::_close(fd);
 
     DeleteFileA(first_file);
+    DeleteFileA(first_file_link.c_str());
     DeleteFileA(second_file);
 }
 

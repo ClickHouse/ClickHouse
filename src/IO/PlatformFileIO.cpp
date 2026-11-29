@@ -425,7 +425,10 @@ int platformIsDescriptorUnlinked(int fd)
         errno = EIO;
         return -1;
     }
-    return info.DeletePending || info.NumberOfLinks == 0;
+    /// Not `DeletePending`: it is about the link this handle was opened by, and is set as soon as that
+    /// one name is removed, while the file may still be reachable by another hard link. `NumberOfLinks`
+    /// does not count the links whose delete is pending, so it is zero exactly when no name is left.
+    return info.NumberOfLinks == 0;
 }
 
 int platformOpenDirectory(const std::string & path)
