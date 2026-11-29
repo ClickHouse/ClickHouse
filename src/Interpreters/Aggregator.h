@@ -186,6 +186,18 @@ public:
         bool bucket_top_k_ascending = false;
         size_t bucket_top_k_rank_index = 0;
 
+        /// Bucket-local Top-K of the final conversion by the result of any other aggregate, set by the same plan
+        /// optimization when the rank of `ORDER BY ... LIMIT n` is not one `bucket_top_k` reads as a count (`sum`,
+        /// `avg`, `uniq`, `max` of a `Float64`, ...). Each two-level bucket finalizes the rank of every group, selects
+        /// its n best by the comparison of the sort itself (`result_bucket_top_k_direction` and
+        /// `result_bucket_top_k_nulls_direction`, never a collation), and materializes only those. Exact for the same
+        /// reason as `bucket_top_k`. These ranks bound nothing by the rows of a group, so the adaptive aggregation does
+        /// not prune by them. Zero disables. Kept out of the constructor and off the wire, like `bucket_top_k`.
+        size_t result_bucket_top_k = 0;
+        int result_bucket_top_k_direction = 1;
+        int result_bucket_top_k_nulls_direction = 1;
+        size_t result_bucket_top_k_rank_index = 0;
+
         /// The largest `bucket_top_k` the plan optimization sets. The per-bucket selection scans every cell anyway; past
         /// this many candidate rows per bucket the saved materialization no longer pays for the selection scan.
         static constexpr size_t max_bucket_top_k = 65536;
@@ -1801,6 +1813,18 @@ private:
         UntruncatedAggregationKeys * untruncated_keys,
         bool keep_table_buffer,
         std::optional<UInt64> top_k_threshold) const;
+
+    /// The bucket-local Top-K conversion by the result of the rank aggregate (see `Params::result_bucket_top_k`):
+    /// finalizes that aggregate for every group of the bucket, keeping the states, selects the bucket's n best groups
+    /// by the sort's comparison, and materializes only their keys and aggregates. The other states are destroyed.
+    template <typename Method>
+    requires MapAggregationMethod<Method>
+    AggregatedChunk convertOneBucketToChunkResultTopK(
+        Method & method,
+        Arena * arena,
+        Arenas & pools_for_output,
+        Int32 bucket,
+        bool keep_table_buffer) const;
 
     /// The rank count of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact` or
     /// `uniqExactIf`: the aggregate's result, finalized into `scratch`, a `ColumnUInt64` emptied first.

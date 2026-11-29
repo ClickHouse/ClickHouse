@@ -1,7 +1,7 @@
 -- The bucket top-K plan optimization ranks the groups of each two-level bucket by a count it reads from their states
 -- without converting them: a lone `count()`, or the exact distinct count of `uniqExact`, which `COUNT(DISTINCT)`
 -- resolves to, also as `uniqExactIf`. The first cells check the plan flag in `EXPLAIN actions = 1`; the estimate of
--- `uniq` stays on the ordinary conversion.
+-- `uniq` is not a count of rows, so it takes the selection by its finalized result instead (see 05898).
 --
 -- The other cells run the classic two-level conversion and print the top. Group k of the source has 100 rows with
 -- j = 0..99 and the distinct values j % (k + 1) for k < 10, j % (k - 19900) for k >= 19990, and j % 50 otherwise, so
@@ -25,7 +25,7 @@ WHERE explain LIKE '%Bucket top-K: 10 descending%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT number % 1000 AS k, uniqExactIf(number, number % 3 = 0) AS u FROM numbers(100000) GROUP BY k ORDER BY u DESC LIMIT 10)
 WHERE explain LIKE '%Bucket top-K: 10 descending%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT number % 1000 AS k, uniq(number) AS u FROM numbers(100000) GROUP BY k ORDER BY u DESC LIMIT 10)
-WHERE explain LIKE '%Bucket top-K%';
+WHERE explain LIKE '%Bucket top-K: %';
 
 SELECT 'distinct count', arraySort(groupArray((u, k))) FROM (
     WITH intDiv(number, 20000) AS j

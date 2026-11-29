@@ -3163,6 +3163,16 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
     if (final && params.bucket_top_k && !method.data.impls[bucket].empty())
         return convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
 
+    /// The selection by the result of another rank aggregate. A bucket of at most n groups keeps all of them, and the
+    /// dataflow statistics (`untruncated_keys`) describe the conversion of every group, so both convert as usual.
+    if constexpr (MapAggregationMethod<Method>)
+    {
+        if (final && params.result_bucket_top_k && !untruncated_keys
+            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled
+            && method.data.impls[bucket].size() > params.result_bucket_top_k)
+            return convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer);
+    }
+
     const bool allow_having_prefilter = final && params.having_prefilter_op != Params::HavingPrefilterOp::Disabled;
 
     auto result = convertToBlockImpl(
@@ -3462,6 +3472,183 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
 #endif
         chunk = insertResultsIntoColumns(places, std::move(out_cols), arena, /*has_null_key_data=*/false, use_compiled_functions);
     }
+
+    finishConvertedTable(data, keep_table_buffer);
+    return AggregatedChunk{std::move(chunk), bucket};
+}
+
+template <typename Method>
+requires MapAggregationMethod<Method>
+Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
+    Method & method, Arena * arena, Arenas & pools_for_output, Int32 bucket, bool keep_table_buffer) const
+{
+    auto & data = method.data.impls[bucket];
+    const size_t rank_index = params.result_bucket_top_k_rank_index;
+    const size_t limit = params.result_bucket_top_k;
+    chassert(rank_index < params.aggregates_size && limit > 0);
+    ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
+
+    /// The key is stored as whatever the cells hand out, as in `convertOneBucketToChunkTopKImpl`.
+    using TableKey = std::decay_t<decltype(std::declval<const typename std::decay_t<decltype(data)>::cell_type &>().getKey())>;
+    struct Candidate
+    {
+        TableKey key{};
+        /// Where the table holds the group's states, which the scan does not move.
+        AggregateDataPtr * mapped = nullptr;
+    };
+
+    std::vector<size_t> nontrivial_destructors;
+    for (size_t i = 0; i < params.aggregates_size; ++i)
+        if (!aggregate_functions[i]->hasTrivialDestructor())
+            nontrivial_destructors.push_back(i);
+    const auto discard = [&](AggregateDataPtr * mapped)
+    {
+        for (const auto i : nontrivial_destructors)
+            aggregate_functions[i]->destroy(*mapped + offsets_of_aggregate_states[i]);
+        *mapped = nullptr;
+    };
+
+    const auto & rank_function = *aggregate_functions[rank_index];
+    const size_t rank_offset = offsets_of_aggregate_states[rank_index];
+    /// The comparison of the sort itself: its direction and `nulls_direction`, which also places NaN.
+    const int direction = params.result_bucket_top_k_direction;
+    const int nulls_direction = params.result_bucket_top_k_nulls_direction;
+    const auto sort_direction
+        = direction == -1 ? IColumn::PermutationSortDirection::Descending : IColumn::PermutationSortDirection::Ascending;
+
+    /// The candidates and their ranks, at most `2 * limit` between compactions. A compaction keeps the `limit` best in
+    /// order, so its row `limit - 1` is the worst of the best so far; the candidates admitted later are appended after
+    /// it. A later group becomes a candidate only if it ranks strictly before that row. On a tie the earlier group
+    /// stays, which is exact for `LIMIT`: any correct top set is valid, and the sort above orders it.
+    auto kept_ranks = rank_function.getResultType()->createColumn();
+    kept_ranks->reserve(2 * limit);
+    std::vector<Candidate> kept;
+    kept.reserve(2 * limit);
+    bool has_threshold = false;
+
+    const auto compact = [&]
+    {
+        IColumn::Permutation best;
+        kept_ranks->getPermutation(sort_direction, IColumn::PermutationSortStability::Unstable, limit, nulls_direction, best);
+        const size_t keep = std::min(limit, kept.size());
+        PODArray<UInt8> selected(kept.size(), 0);
+        for (size_t i = 0; i < keep; ++i)
+            selected[best[i]] = 1;
+        for (size_t i = 0; i < kept.size(); ++i)
+            if (!selected[i])
+                discard(kept[i].mapped);
+
+        auto ranks = kept_ranks->cloneEmpty();
+        ranks->reserve(2 * limit);
+        std::vector<Candidate> candidates;
+        candidates.reserve(2 * limit);
+        for (size_t i = 0; i < keep; ++i)
+        {
+            ranks->insertFrom(*kept_ranks, best[i]);
+            candidates.push_back(kept[best[i]]);
+        }
+        kept_ranks = std::move(ranks);
+        kept = std::move(candidates);
+        has_threshold = kept.size() == limit;
+    };
+
+    /// The ranks are finalized in batches. Every state is prefetched when the scan reaches its cell: the states sit in
+    /// arena memory in the order they were created, unrelated to the cell order, so finalizing them in cell order
+    /// would stall on a cache miss for nearly every group. A batch is compared with the threshold at once, and a group
+    /// that cannot rank is destroyed while its states are still in the cache.
+    static constexpr size_t batch_size = 128;
+    std::array<Candidate, batch_size> batch;
+    PaddedPODArray<AggregateDataPtr> batch_places;
+    batch_places.reserve(batch_size);
+    auto batch_ranks = rank_function.getResultType()->createColumn();
+    batch_ranks->reserve(batch_size);
+    PaddedPODArray<Int8> compare_results;
+    const size_t rank_state_lines = std::min<size_t>(4, (rank_function.sizeOfData() + CH_CACHE_LINE_SIZE - 1) / CH_CACHE_LINE_SIZE);
+
+    const auto flush = [&]
+    {
+        const size_t rows = batch_places.size();
+        if (!rows)
+            return;
+        rank_function.insertResultIntoBatchWithoutDestroying(0, rows, batch_places.data(), rank_offset, *batch_ranks, arena);
+        /// A compaction in the middle of the batch only tightens the threshold, so the comparison with the one of its
+        /// start admits a superset of the groups that can rank, which the next compaction trims.
+        const bool filter = has_threshold;
+        if (filter)
+        {
+            compare_results.clear();
+            batch_ranks->compareColumn(*kept_ranks, limit - 1, nullptr, compare_results, direction, nulls_direction);
+        }
+        for (size_t i = 0; i < rows; ++i)
+        {
+            if (filter && compare_results[i] >= 0)
+            {
+                discard(batch[i].mapped);
+                continue;
+            }
+            kept_ranks->insertFrom(*batch_ranks, i);
+            kept.push_back(batch[i]);
+            if (kept.size() == 2 * limit)
+                compact();
+        }
+        batch_ranks->popBack(rows);
+        batch_places.clear();
+    };
+
+    const auto offer = [&](const TableKey & key, AggregateDataPtr * mapped)
+    {
+        for (size_t line = 0; line < rank_state_lines; ++line)
+            __builtin_prefetch(*mapped + rank_offset + line * CH_CACHE_LINE_SIZE);
+        batch[batch_places.size()] = {key, mapped};
+        batch_places.push_back(*mapped);
+        if (batch_places.size() == batch_size)
+            flush();
+    };
+
+    /// The NULL key, which the method of one `Nullable` or `LowCardinality` key keeps in a slot of its own, is offered
+    /// under a default key.
+    AggregateDataPtr * null_key_place = nullptr;
+    if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
+    {
+        if (data.hasNullKeyData())
+        {
+            null_key_place = &data.getNullKeyData();
+            offer(TableKey{}, null_key_place);
+        }
+    }
+    data.forEachValue([&](const auto & key, auto & mapped) { offer(key, &mapped); });
+    flush();
+    if (kept.size() > limit)
+        compact();
+
+    const size_t keep = kept.size();
+    auto out_cols = prepareOutputBlockColumns(params, aggregate_functions, key_types, aggregate_state_types, pools_for_output, /*final=*/true, keep);
+    auto shuffled_key_sizes = method.shuffleKeyColumns(out_cols.raw_key_columns, key_sizes);
+    const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
+    IColumn::SerializationSettings serialization_settings{
+        .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
+
+    PaddedPODArray<AggregateDataPtr> places;
+    places.reserve(keep);
+    for (const auto & candidate : kept)
+    {
+        if (candidate.mapped == null_key_place)
+            out_cols.key_columns[0]->insertDefault();
+        else
+            method.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref, &serialization_settings);
+        places.push_back(*candidate.mapped);
+    }
+
+    /// All keys are materialized before the table gives up the winners' states, so it still owns every state if a key
+    /// insertion throws. `insertResultsIntoColumns` destroys the winners' states after inserting their results.
+    for (const auto & candidate : kept)
+        *candidate.mapped = nullptr;
+
+    bool use_compiled_functions = false;
+#if USE_EMBEDDED_COMPILER
+    use_compiled_functions = compiled_aggregate_functions_holder != nullptr && !Method::low_cardinality_optimization;
+#endif
+    Chunk chunk = insertResultsIntoColumns(places, std::move(out_cols), arena, /*has_null_key_data=*/false, use_compiled_functions);
 
     finishConvertedTable(data, keep_table_buffer);
     return AggregatedChunk{std::move(chunk), bucket};

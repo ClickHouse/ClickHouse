@@ -177,7 +177,19 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         const bool distinct_count = (name == "uniqExact" || name == "uniqExactIf") && aggregate.parameters.empty()
             && WhichDataType(function.getResultType()).isUInt64();
         if (!lone_count && !distinct_count)
+        {
+            /// Any other rank is selected by its finalized result (`result_bucket_top_k`), compared like the sort
+            /// compares it: by the direction and the `nulls_direction` of its description. A collation is not part
+            /// of that comparison, and a result without an order of its own, like an aggregate state, cannot be
+            /// selected. The adaptive aggregation does not prune by such a rank. Not in a distributed plan, for the
+            /// reason given below.
+            const auto & sort_column = description.front();
+            if (sort_column.collator || !function.getResultType()->isComparable() || settings.make_distributed_plan)
+                return 0;
+
+            aggregating->enableResultBucketTopK(n, sort_column.direction, sort_column.nulls_direction, i);
             return 0;
+        }
 
         /// The conversion-stage selection by the count (`bucket_top_k`) is enabled alongside the
         /// threshold merge; at run time they are mutually exclusive per bucket. For the lone count
