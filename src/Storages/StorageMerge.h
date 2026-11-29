@@ -307,6 +307,7 @@ private:
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
         Aliases & aliases,
+        bool cast_drifted_columns,
         std::unordered_map<String, QueryTreeNodePtr> & missing_column_defaults,
         std::unordered_map<String, QueryTreeNodePtr> & subcolumn_conversions) const;
 
