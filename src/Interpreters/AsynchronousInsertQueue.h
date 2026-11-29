@@ -4,7 +4,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Processors/Chunk.h>
 #include <Common/Logger.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/SettingsChanges.h>
 #include <Common/SharedMutex.h>
@@ -15,6 +15,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <base/defines.h>
 
+#include <functional>
 #include <future>
 #include <optional>
 #include <variant>
@@ -85,7 +86,13 @@ public:
     void flush(const std::vector<StorageID> & tables);
 
     PushResult pushQueryWithInlinedData(ASTPtr query, ContextPtr query_context);
-    PushResult pushQueryWithBlock(ASTPtr query, Block && block, ContextPtr query_context, std::unique_ptr<MemoryTracker> queued_data_tracker = nullptr);
+    /// `on_success` is called by the flush once the block is stored.
+    PushResult pushQueryWithBlock(
+        ASTPtr query,
+        Block && block,
+        ContextPtr query_context,
+        std::unique_ptr<MemoryTracker> queued_data_tracker = nullptr,
+        std::function<void()> on_success = {});
     size_t getPoolSize() const { return pool_size; }
 
     /// This method should be called manually because it's not flushed automatically in dtor
@@ -222,6 +229,8 @@ private:
             const std::unique_ptr<MemoryTracker> queued_data_tracker;
             const std::chrono::time_point<std::chrono::system_clock> create_time;
             NameToNameMap query_parameters;
+            /// Called once by the flush after the entry's data is stored, before the flush is logged.
+            std::function<void()> on_success;
 
             Entry(
                 DataChunk && chunk_,
@@ -231,6 +240,7 @@ private:
                 std::unique_ptr<MemoryTracker> queued_data_tracker_);
 
             void resetChunk();
+            void runOnSuccess();
             void finish(ResultProgress result = {});
             void finish(std::exception_ptr exception_);
 
@@ -265,7 +275,7 @@ private:
                 entry->resetChunk();
 
             {
-                MemoryTrackerBlockerInThread queued_data_not_charged_to_the_flush;
+                ServerOwnedMemoryScope queued_data_not_charged_to_the_flush;
                 entries.clear();
             }
 
@@ -370,7 +380,12 @@ private:
 
     LoggerPtr log = getLogger("AsynchronousInsertQueue");
 
-    PushResult pushDataChunk(ASTPtr query, DataChunk && chunk, ContextPtr query_context, std::unique_ptr<MemoryTracker> queued_data_tracker);
+    PushResult pushDataChunk(
+        ASTPtr query,
+        DataChunk && chunk,
+        ContextPtr query_context,
+        std::unique_ptr<MemoryTracker> queued_data_tracker,
+        std::function<void()> on_success = {});
 
     Milliseconds getBusyWaitTimeoutMs(
         const Settings & settings,
