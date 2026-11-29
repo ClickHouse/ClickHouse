@@ -259,7 +259,6 @@ const DateLUTImpl & DateLUT::getImplementation(std::string_view time_zone) const
             return *it->second;
     }
 
-    /// Before the table is allocated, so that lookups of invalid names allocate nothing.
     if (!DateLUTImpl::isSupportedTimeZoneName(time_zone))
         throw DB::Exception(
             DB::ErrorCodes::BAD_ARGUMENTS,
