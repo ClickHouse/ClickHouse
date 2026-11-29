@@ -13,13 +13,13 @@ echo 'fire-and-forget:'
 ${CLICKHOUSE_CURL} -vsS "${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=0" \
     -d "INSERT INTO t_async_summary VALUES (1), (2), (3), (4)" 2>&1 \
     | grep "X-ClickHouse-Summary" | grep -v "Access-Control-Expose-Headers" | sed 's/,\"elapsed_ns[^}]*//' | sed 's/,\"memory_usage[^}]*//' \
-    | sed -E 's/"(read_bytes|written_bytes|result_bytes|accepted_bytes)":"[1-9][0-9]*"/"\1":"positive"/g'
+    | sed -E 's/"(read_bytes|written_bytes|result_bytes|async_accepted_bytes)":"[1-9][0-9]*"/"\1":"positive"/g'
 
 echo 'waited:'
 ${CLICKHOUSE_CURL} -vsS "${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=1" \
     -d "INSERT INTO t_async_summary VALUES (5), (6), (7), (8)" 2>&1 \
     | grep "X-ClickHouse-Summary" | grep -v "Access-Control-Expose-Headers" | sed 's/,\"elapsed_ns[^}]*//' | sed 's/,\"memory_usage[^}]*//' \
-    | sed -E 's/"(read_bytes|written_bytes|result_bytes|accepted_bytes)":"[1-9][0-9]*"/"\1":"positive"/g'
+    | sed -E 's/"(read_bytes|written_bytes|result_bytes|async_accepted_bytes)":"[1-9][0-9]*"/"\1":"positive"/g'
 
 echo 'progress headers must not contain accepted fields:'
 ${CLICKHOUSE_CURL} -vsS "${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=1&send_progress_in_http_headers=1&http_headers_progress_interval_ms=1" \
@@ -40,7 +40,7 @@ echo 'empty fire-and-forget must not emit a counterless progress header:'
 ${CLICKHOUSE_CURL} -vsS "${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=0&send_progress_in_http_headers=1&http_headers_progress_interval_ms=0&query=INSERT%20INTO%20t_async_summary%20FORMAT%20JSONEachRow" \
     --data-binary '' 2>&1 | grep '^< X-ClickHouse-Progress:' | grep -c -E ':[[:space:]]*\{\}|accepted' || true
 
-echo 'low-priority fire-and-forget still reports accepted_bytes and is not preempted after enqueue:'
+echo 'low-priority fire-and-forget still reports async_accepted_bytes and is not preempted after enqueue:'
 high_priority_query_id="high_priority_${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CLIENT} --query_id="$high_priority_query_id" --priority=1 --query "SELECT sleep(3) FORMAT Null" &
 for _ in $(seq 1 100); do
@@ -50,7 +50,7 @@ done
 insert_query_id="low_priority_insert_${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CURL} -vsS "${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=0&priority=2&query_id=$insert_query_id" \
     -d "INSERT INTO t_async_summary VALUES (13), (14)" 2>&1 \
-    | grep "X-ClickHouse-Summary" | grep -v "Access-Control-Expose-Headers" | grep -c '"accepted_bytes":"[1-9][0-9]*"'
+    | grep "X-ClickHouse-Summary" | grep -v "Access-Control-Expose-Headers" | grep -c '"async_accepted_bytes":"[1-9][0-9]*"'
 wait
 for _ in $(seq 1 60); do
     ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
@@ -60,16 +60,16 @@ for _ in $(seq 1 60); do
 done
 echo "QueryPreempted: ${preempted:-missing}"
 
-echo 'queued INSERT SELECT reports accepted_bytes (wait 0, wait 1, then the same from input):'
+echo 'queued INSERT SELECT reports async_accepted_bytes (wait 0, wait 1, then the same from input):'
 for wait in 0 1; do
     ${CLICKHOUSE_CURL} -vsS "${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=$wait" \
         -d "INSERT INTO t_async_summary SELECT number + 100 FROM numbers(3)" 2>&1 \
-        | grep "X-ClickHouse-Summary" | grep -v "Access-Control-Expose-Headers" | grep -c '"accepted_bytes":"[1-9][0-9]*"'
+        | grep "X-ClickHouse-Summary" | grep -v "Access-Control-Expose-Headers" | grep -c '"async_accepted_bytes":"[1-9][0-9]*"'
 done
 for wait in 0 1; do
     ${CLICKHOUSE_CURL} -vsS "${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=$wait&query=INSERT%20INTO%20t_async_summary%20SELECT%20x%20FROM%20input(%27x%20UInt64%27)%20FORMAT%20JSONEachRow" \
         --data-binary '{"x":200} {"x":201} {"x":202}' 2>&1 \
-        | grep "X-ClickHouse-Summary" | grep -v "Access-Control-Expose-Headers" | grep -c '"accepted_bytes":"[1-9][0-9]*"'
+        | grep "X-ClickHouse-Summary" | grep -v "Access-Control-Expose-Headers" | grep -c '"async_accepted_bytes":"[1-9][0-9]*"'
 done
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH ASYNC INSERT QUEUE t_async_summary"

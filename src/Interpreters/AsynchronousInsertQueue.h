@@ -64,7 +64,7 @@ public:
         std::future<ResultProgress> future{};
 
         /// Size of the data accepted into the buffer.
-        size_t accepted_bytes = 0;
+        size_t async_accepted_bytes = 0;
 
         /// Read buffer that contains extracted
         /// from query data in case of too much data.

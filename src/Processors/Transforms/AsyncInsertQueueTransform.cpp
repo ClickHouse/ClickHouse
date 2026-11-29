@@ -301,7 +301,7 @@ AsyncInsertQueueTransform::GenerateResult AsyncInsertQueueTransform::getRemainin
         if (auto progress_callback = context->getProgressCallback())
         {
             Progress accepted_progress;
-            accepted_progress.accepted_bytes = result.accepted_bytes;
+            accepted_progress.async_accepted_bytes = result.async_accepted_bytes;
             progress_callback(accepted_progress);
         }
 

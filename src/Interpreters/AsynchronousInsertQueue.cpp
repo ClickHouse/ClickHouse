@@ -955,7 +955,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     {
         .status = PushResult::OK,
         .future = std::move(progress_future),
-        .accepted_bytes = entry_data_size,
+        .async_accepted_bytes = entry_data_size,
         .insert_data_buffer = nullptr,
     };
 }

@@ -3495,7 +3495,7 @@ static BlockIO executeQueryImpl(
                 /// Report buffered data size so X-ClickHouse-Summary is not all-zero (issue #57768).
                 /// Not via QueryStatus::updateProgressIn: it may block on `priority` after the data is already queued.
                 Progress accepted_progress;
-                accepted_progress.accepted_bytes = result.accepted_bytes;
+                accepted_progress.async_accepted_bytes = result.async_accepted_bytes;
                 if (auto progress_callback = context->getProgressCallback())
                     progress_callback(accepted_progress);
 
