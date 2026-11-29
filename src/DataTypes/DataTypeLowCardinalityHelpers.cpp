@@ -125,13 +125,24 @@ static ColumnPtr recursiveRemoveLowCardinalityImpl(const ColumnPtr & column, boo
     }
     else if (const auto * column_tuple = typeid_cast<const ColumnTuple *>(column.get()))
     {
-        auto columns = column_tuple->getColumns();
-        if (columns.empty())
-            return column;
+        /// Do not copy the elements and do not create a new `ColumnTuple` until an element changes:
+        /// this is called for every column of every chunk on some paths (for example, in `PullingOutputFormat`),
+        /// and rebuilding every level of a deeply nested `Tuple` that has nothing to convert is expensive for small chunks.
+        const auto & elements = column_tuple->getColumns();
+        TupleColumns converted_elements;
+        for (size_t i = 0; i < elements.size(); ++i)
+        {
+            auto element_no_lc = recursiveRemoveLowCardinalityImpl(elements[i], remove_native);
+            if (element_no_lc.get() == elements[i].get())
+                continue;
 
-        for (auto & element : columns)
-            element = recursiveRemoveLowCardinalityImpl(element, remove_native);
-        res = ColumnTuple::create(columns);
+            if (converted_elements.empty())
+                converted_elements = elements;
+            converted_elements[i] = std::move(element_no_lc);
+        }
+
+        if (!converted_elements.empty())
+            res = ColumnTuple::create(converted_elements);
     }
     else if (const auto * column_map = typeid_cast<const ColumnMap *>(column.get()))
     {
