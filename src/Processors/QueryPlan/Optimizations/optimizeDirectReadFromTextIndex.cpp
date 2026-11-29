@@ -662,6 +662,7 @@ private:
     {
         String index_name;
         const TextIndexReadInfo * info = nullptr;
+        TextSearchQueryPtr search_query;
         /// The virtual column replacing the function. An empty name means the inject-only rewrite (no direct read).
         IndexReadTask::Column virtual_column;
         bool haystack_is_index_expression = false;
@@ -747,6 +748,7 @@ private:
             {
                 .index_name = index_name,
                 .info = &info,
+                .search_query = search_query,
                 .virtual_column = {},
                 .haystack_is_index_expression = !canonical_node.children.empty() && text_index_condition.isIndexExpression(*canonical_node.children.front()),
             };
@@ -830,6 +832,11 @@ private:
         const bool has_postprocessor = postprocessor && postprocessor->hasActions();
         const auto * tokenizer = condition_text.getTokenizer();
         auto function_name = function_node.function_base->getName();
+
+        /// A key-existence query (`mapContainsKey`, `JSONPathExists`) comes from an index on the keys or paths,
+        /// not on the searched value, so its transforms do not apply.
+        if (condition.search_query->getFunctionName() != function_name)
+            return &function_node;
 
         /// All three transforms follow the index definition, so they apply to every occurrence of the function.
         const bool apply_preprocessor = needApplyPreprocessor(function_name) && preprocessor && preprocessor->hasActions();

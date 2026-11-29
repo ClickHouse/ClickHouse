@@ -145,7 +145,7 @@ SELECT count() FROM tab WHERE hasAnyTokens(v, 'FOO') SETTINGS query_plan_enable_
 
 DROP TABLE tab;
 
--- A function of `m['a']` matches the index on `mapKeys(m)`, and one of `j.a` the index on `JSONAllPaths(j)`, also when computed below.
+-- An index on `mapKeys(m)` or `JSONAllPaths(j)` does not change a token search on a function of `m['a']` or `j.a`, also when computed below.
 CREATE TABLE tab
 (
     m Map(String, String),
@@ -159,11 +159,16 @@ ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO tab(m, j) VALUES (map('a', 'FOO-QUX '), '{"a" : "FOO-QUX "}');
 
+SELECT hasAnyTokens(v, 'FOO'), hasAnyTokens(w, 'FOO') FROM tab;
+SELECT count() FROM tab WHERE hasAnyTokens(v, 'FOO') AND hasAnyTokens(w, 'FOO');
+-- The key and path indexes still skip granules.
+SELECT countIf(explain LIKE '%__text_index_idx_m_mapContainsKey%') > 0, countIf(explain LIKE '%__text_index_idx_j_JSONPathExists%') > 0, countIf(explain LIKE '%splitByString%') = 0
+FROM (EXPLAIN actions = 1 SELECT count() FROM tab WHERE hasAnyTokens(v, 'FOO') AND hasAnyTokens(w, 'FOO') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1);
 SELECT hasAnyTokens(v, 'FOO'), hasAnyTokens(w, 'FOO') FROM tab SETTINGS query_plan_enable_optimizations = 0;
 SELECT hasAnyTokens(v, 'FOO'), hasAnyTokens(w, 'FOO') FROM (SELECT v, w FROM tab ORDER BY v LIMIT 1);
 SELECT count() FROM tab WHERE hasAnyTokens(v, 'FOO') SETTINGS query_plan_enable_optimizations = 0, use_skip_indexes = 0;
 SELECT count() FROM tab WHERE hasAnyTokens(w, 'FOO') SETTINGS query_plan_enable_optimizations = 0, use_skip_indexes = 0;
--- Matching a step expands its own shared subexpressions, also over a column renamed in a step below.
+-- The same over shared subexpressions of a step above a column renamed below.
 WITH if(x = 'a', 'b', x) AS y1, if(y1 = 'a', 'b', y1) AS y2, if(y2 = 'a', 'b', y2) AS y3, if(y3 = 'a', 'b', y3) AS y4, if(y4 = 'a', 'b', y4) AS y5, if(y5 = 'a', 'b', y5) AS y6, if(y6 = 'a', 'b', y6) AS y7, if(y7 = 'a', 'b', y7) AS y8, if(y8 = 'a', 'b', y8) AS y9, if(y9 = 'a', 'b', y9) AS y10 SELECT hasAnyTokens(y10, 'FOO') FROM (SELECT j.a AS x FROM tab ORDER BY x LIMIT 1);
 
 DROP TABLE tab;
