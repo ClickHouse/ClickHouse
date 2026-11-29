@@ -919,9 +919,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (!params.enable_packed_string_keys && method_chosen == AggregatedDataVariants::Type::key_packed_string)
         method_chosen = AggregatedDataVariants::Type::key_string;
 
-    /// Without the methods of fixed-width keys and one `String` key, a nullable key (also `LowCardinality(Nullable)`)
-    /// takes `nullable_prealloc_serialized`, as `chooseMethod` picks it for nullable keys otherwise: it serializes the
-    /// null maps, while `prealloc_serialized` is never given a `Nullable` column, whose rows it would size wrongly.
+    /// Nullable keys fall back to `nullable_prealloc_serialized`: `prealloc_serialized` would size their rows wrongly.
     const bool has_nullable_keys
         = std::ranges::any_of(key_types, [](const DataTypePtr & type) { return removeLowCardinality(type)->isNullable(); });
     if (AggregatedDataVariants::isKeysAndPackedString(method_chosen)
@@ -1030,8 +1028,6 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     merge_blocks_method = chooseMergeBlocksMethod(method_chosen, has_nullable_keys);
     merge_blocks_state_cache = AggregatedDataVariants::createCache(merge_blocks_method, cache_settings);
 
-    /// The keys of fixed-width values and one `String` with a nullable key store a byte of null flags after the
-    /// fixed-width values (see `HashMethodKeysAndPackedString`).
     if (params.enable_adaptive_aggregator)
         adaptive_packed_key_bytes = std::accumulate(key_sizes.begin(), key_sizes.end(), size_t{0})
             + (has_nullable_keys && AggregatedDataVariants::isKeysAndPackedString(method_chosen) ? 1 : 0);
@@ -2655,11 +2651,10 @@ bool Aggregator::executeOnBlock(Columns columns,
             /// `LowCardinality` key can be serialized from its dictionary without being copied into a full
             /// column first. The methods of fixed-width keys and one `String` take non-nullable
             /// `LowCardinality` keys as they are too, as in the merge: they read the string through its
-            /// dictionary and materialize a fixed-width key themselves (see `HashMethodKeysAndPackedString`),
-            /// and so they take `LowCardinality(Nullable)` keys, whose NULL is the dictionary entry 0. For the
-            /// serialized methods, `LowCardinality(Nullable)` keys need the materialized representation, which
-            /// carries their null map, and so does an active top-K heap, whose ranked columns are built from the
-            /// key columns.
+            /// dictionary and materialize a fixed-width key themselves (see `HashMethodKeysAndPackedString`).
+            /// They take `LowCardinality(Nullable)` keys as they are too. For the serialized methods,
+            /// `LowCardinality(Nullable)` keys need the materialized representation, which carries their null
+            /// map, and so does an active top-K heap, whose ranked columns are built from the key columns.
             const bool keys_and_packed_string = AggregatedDataVariants::isKeysAndPackedString(result.type);
             const bool reads_low_cardinality_in_place = result.isSerialized() || keys_and_packed_string;
             if (reads_low_cardinality_in_place && !top_k_active)

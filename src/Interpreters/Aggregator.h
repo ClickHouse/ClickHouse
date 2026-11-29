@@ -279,18 +279,14 @@ public:
         /// that is why it also matters for merge-only aggregators (`convertBlockToTwoLevel`).
         bool enable_packed_string_keys = true;
 
-        /// Use the `KeysAndPackedStringHashTable`-based hash tables for fixed-width keys and one `String` key
-        /// (`keys32_packed_string`, `keys64_packed_string`, `keys128_packed_string`); if false, fall back to
-        /// `prealloc_serialized`, or to `nullable_prealloc_serialized` when a key is nullable. As for
-        /// `enable_packed_string_keys`, the methods hash keys differently, so all participants of a distributed
-        /// query must agree on this value.
+        /// Use the `KeysAndPackedStringHashTable`-based hash tables for fixed-width keys and one
+        /// `String` key (`keys32_packed_string`, `keys64_packed_string`, `keys128_packed_string`); if false, fall
+        /// back to `prealloc_serialized`. As for `enable_packed_string_keys`, the methods hash keys differently,
+        /// so all participants of a distributed query must agree on this value.
         bool enable_fixed_and_packed_string_keys = true;
 
-        /// Whether these methods take nullable keys, also `LowCardinality(Nullable)`, with a byte of null flags (see
-        /// `HashMethodKeysAndPackedString`). If false, such keys use `nullable_prealloc_serialized`, as a server that
-        /// predates it does. It is false only for a step of a serialized query plan whose initiator did not write the
-        /// plan setting `enable_nullable_keys_in_fixed_and_packed_string_aggregation` (see
-        /// `AggregatingStep::serializeSettings`).
+        /// Whether these methods take nullable keys. Nullable keys that they do not take use `nullable_prealloc_serialized`.
+        /// False only for a deserialized step whose plan lacks `enable_nullable_keys_in_fixed_and_packed_string_aggregation`.
         bool enable_nullable_fixed_and_packed_string_keys = true;
 
         /// Set for aggregation in order (`AggregatingInOrderTransform`). In that mode a fresh
@@ -813,9 +809,8 @@ private:
     /// The record layout of the staged aggregate arguments; set when the adaptive aggregation is engaged and the
     /// query has aggregate functions.
     std::unique_ptr<const AdaptiveArgumentLayout> adaptive_argument_layout;
-    /// The sum of `key_sizes`, plus the byte of null flags of the methods of fixed-width keys and one `String` key when
-    /// a key is nullable, from which the staged records take the stored width of a packed key (see
-    /// `stagedFixedKeyBytes`).
+    /// The sum of `key_sizes`, from which the staged records take the stored width of a packed key (see
+    /// `stagedFixedKeyBytes`), plus the byte of null flags of a packed-string method with a nullable key.
     size_t adaptive_packed_key_bytes = 0;
     /// Per-query aggregate metadata used to estimate the cost of retaining states and merging them.
     size_t adaptive_state_bytes_per_distinct_input = 0;
@@ -858,7 +853,7 @@ private:
     /// The method of `mergeBlocks`, which merges with a better hash function where the chosen method has one
     /// (see `chooseMergeBlocksMethod`), and the context of its hashing states: the two methods can differ in
     /// the type of the state, as `keys64_packed_string` does from its replacement
-    /// `prealloc_serialized_hash64`, or `nullable_prealloc_serialized_hash64` with a nullable key.
+    /// `prealloc_serialized_hash64`.
     AggregatedDataVariants::Type merge_blocks_method = AggregatedDataVariants::Type::EMPTY;
     HashMethodContextPtr merge_blocks_state_cache;
 

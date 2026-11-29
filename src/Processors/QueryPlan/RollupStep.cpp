@@ -108,7 +108,6 @@ void RollupStep::serializeSettings(QueryPlanSerializationSettings & settings, UI
         && version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, {}))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
-    /// The same for a nullable key in these methods (see `AggregatingStep::serializeSettings`).
     if (params.enable_fixed_and_packed_string_keys && params.enable_nullable_fixed_and_packed_string_keys
         && version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_KEYS_IN_FIXED_AND_PACKED_STRING_SETTING
         && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), params.keys, {}))

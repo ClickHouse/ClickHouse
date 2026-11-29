@@ -1463,8 +1463,7 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
 
-    /// The same for a nullable key, also `LowCardinality(Nullable)`, which these methods take with a byte of null
-    /// flags: the plan default `false` keeps such keys on `nullable_prealloc_serialized`.
+    /// The same for nullable keys, which the plan default `false` keeps on `nullable_prealloc_serialized`.
     if (params.enable_fixed_and_packed_string_keys && params.enable_nullable_fixed_and_packed_string_keys
         && (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_KEYS_IN_FIXED_AND_PACKED_STRING_SETTING
             || params.group_by_two_level_threshold != 0 || params.group_by_two_level_threshold_bytes != 0)

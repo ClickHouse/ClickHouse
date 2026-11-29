@@ -314,8 +314,7 @@ void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & s
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
 
-    /// The same for a nullable key in these methods (see `AggregatingStep::serializeSettings`), also without a
-    /// two-level condition.
+    /// The same for nullable keys, also without a two-level condition.
     if (params.enable_fixed_and_packed_string_keys && params.enable_nullable_fixed_and_packed_string_keys
         && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), params.keys, grouping_sets_params))
         settings[QueryPlanSerializationSetting::enable_nullable_keys_in_fixed_and_packed_string_aggregation] = true;

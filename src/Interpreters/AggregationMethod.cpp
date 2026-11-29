@@ -188,8 +188,7 @@ void AggregationMethodKeysAndPackedString<TData>::insertKeyIntoColumns(
     const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings *)
 {
     /// The caller has already shuffled the columns into the order of the key's bytes (see
-    /// `shuffleKeyColumns`): the fixed-width values map onto the columns sequentially, and the `String` column,
-    /// which has no value size, is the last one.
+    /// `shuffleKeyColumns`), so the fixed-width values map onto the columns sequentially and the `String` column is last.
     const char * fixed_values = reinterpret_cast<const char *>(&key.keys);
     const char * const fixed_end = fixed_values + sizeof(key.keys);
     const size_t string_column = key_columns.size() - 1;
@@ -201,9 +200,8 @@ void AggregationMethodKeysAndPackedString<TData>::insertKeyIntoColumns(
         fixed_values += key_sizes[i];
     }
 
-    /// With a nullable key, the byte after the fixed-width values holds a null flag for each column, in this order (see
-    /// `HashMethodKeysAndPackedString`). Without one, that byte is zero, or past the end of the fixed-width part. The
-    /// default of a `Nullable` or `LowCardinality(Nullable)` column is NULL.
+    /// The byte after the fixed-width values holds the null flags in this order: zero, or past the end of `keys`, without
+    /// a nullable key. The default of a `Nullable` or `LowCardinality(Nullable)` column is NULL.
     const unsigned null_flags = fixed_values < fixed_end ? static_cast<UInt8>(*fixed_values) : 0;
 
     /// The column of a `LowCardinality(String)` key is a `ColumnLowCardinality`, which inserts the string into its
@@ -214,7 +212,6 @@ void AggregationMethodKeysAndPackedString<TData>::insertKeyIntoColumns(
     else
         key_columns[string_column]->insertData(str.data() ? str.data() : "", str.size());
 
-    /// The value of a NULL fixed-width key is zero bytes: replace it with the NULL.
     if (unlikely(null_flags & ((1u << string_column) - 1)))
     {
         for (size_t i = 0; i < string_column; ++i)
