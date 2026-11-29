@@ -1,6 +1,10 @@
 dst
+apply	600	600	180300
+apply_param	1	0	61
+apply_plain	600	600	180900
 centroid	600	0	700
 centroid_alias	600	0	700
+centroid_ident	600	0	700
 db	600	600	180300
 dict	600	0	1803000
 in_column	600	0	600
@@ -15,7 +19,9 @@ shadow_param	600	0	180300
 shadow
 centroids_dict
 loc
+apply_dict	600	0	1803000
 centroid	600	0	700
+centroid_ident	600	0	700
 db	600	600	180300
 dict	600	0	1803000
 dict_alias	600	0	1803000
@@ -29,6 +35,7 @@ forwarded
 05951_2	1
 05951_2a	1
 05951_2e	1
+05951_2n	1
 05951_3	1
 05951_4	1
 05951_4a	1

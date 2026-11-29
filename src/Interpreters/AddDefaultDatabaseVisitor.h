@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/typeid_cast.h>
+#include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryWithTableAndOutput.h>
@@ -453,6 +454,22 @@ private:
         return false;
     }
 
+    /// A `currentDatabase()` call, a function whose arguments the binder rewrites, a subquery, or an `APPLY`, whose members it does not walk.
+    static bool hasNameToBind(const IAST & ast)
+    {
+        const auto * function = ast.as<ASTFunction>();
+        if ((function && (isCurrentDatabaseFunction(*function) || isFunctionWithBoundArgumentsName(function->name)))
+            || ast.as<ASTSelectWithUnionQuery>() || ast.as<ASTColumnsApplyTransformer>())
+            return true;
+
+        for (const auto & child : ast.children)
+        {
+            if (hasNameToBind(*child))
+                return true;
+        }
+        return false;
+    }
+
     /// A call of a function with such a name may resolve to a lambda of the query: one aliased with it, directly or through
     /// an identifier, or a parameter of a lambda, which may be given a lambda.
     static bool hasNameThatMayResolveToLambda(const IAST & ast, bool (*is_name)(const String &))
@@ -487,6 +504,11 @@ private:
     /// first. A dictionary name literal with an alias is also the value of that alias.
     static bool hasArgumentThatCannotBeBound(const IAST & ast)
     {
+        /// The lambda and the parameters of `APPLY` are not in `children`, so no pass of the binder reaches them.
+        if (const auto * apply = ast.as<ASTColumnsApplyTransformer>();
+            apply && ((apply->lambda && hasNameToBind(*apply->lambda)) || (apply->parameters && hasNameToBind(*apply->parameters))))
+            return true;
+
         if (const auto * function = ast.as<ASTFunction>(); function && function->arguments)
         {
             const auto & arguments = function->arguments->children;
@@ -501,7 +523,8 @@ private:
             if (functionIsDictGet(function->name) && !arguments.empty()
                 && (is_bare_identifier(arguments[0]) || !arguments[0]->tryGetAlias().empty()))
                 return true;
-            if (function->name == "assignCentroid" && arguments.size() > 1 && !arguments[1]->tryGetAlias().empty())
+            if (function->name == "assignCentroid" && arguments.size() > 1
+                && (is_bare_identifier(arguments[1]) || !arguments[1]->tryGetAlias().empty()))
                 return true;
         }
 

@@ -39,7 +39,7 @@ CREATE TABLE dist AS loc ENGINE = Distributed(test_cluster_two_shards_localhost,
 -- Into a Replicated table.
 INSERT INTO dst SELECT 'db', currentDatabase() AS d, x
 FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
-WHERE d = DATABASE()
+WHERE d = DATABASE() AND d = SCHEMA()
 SETTINGS parallel_distributed_insert_select = 2, log_comment = '05951_1';
 
 INSERT INTO dst SELECT 'dict', '', dictGetUInt64('dct', 'v', x)
@@ -88,6 +88,24 @@ INSERT INTO dst SELECT 'centroid_alias', nm, assignCentroid([toFloat32(x), toFlo
 FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
 SETTINGS parallel_distributed_insert_select = 2, log_comment = '05951_2k';
 
+INSERT INTO dst SELECT 'centroid_ident', 'centroids_dict' AS d, assignCentroid([toFloat32(x), toFloat32(x)], d)
+FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
+SETTINGS parallel_distributed_insert_select = 2, log_comment = '05951_2o';
+
+-- A name to bind in the lambda or the parameters of `APPLY` is not bound: these queries are not forwarded.
+INSERT INTO dst SELECT 'apply', * APPLY (v -> currentDatabase()), x
+FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
+SETTINGS parallel_distributed_insert_select = 2, log_comment = '05951_2l';
+
+INSERT INTO dst SELECT 'apply_param', '', * APPLY quantileExact(if(currentDatabase() = 'default', 0.9, 0.1))
+FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
+SETTINGS parallel_distributed_insert_select = 2, log_comment = '05951_2m';
+
+-- An `APPLY` lambda with nothing to bind is forwarded.
+INSERT INTO dst SELECT 'apply_plain', currentDatabase(), * APPLY (v -> v + 1)
+FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
+SETTINGS parallel_distributed_insert_select = 2, log_comment = '05951_2n';
+
 INSERT INTO dst SELECT 'renamed', currentDatabase(), x AS database
 FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
 SETTINGS parallel_distributed_insert_select = 2, log_comment = '05951_2d';
@@ -95,7 +113,7 @@ SETTINGS parallel_distributed_insert_select = 2, log_comment = '05951_2d';
 -- Into a Distributed table.
 INSERT INTO dist SELECT 'db', currentDatabase() AS d, x
 FROM fileCluster('test_cluster_two_shards_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
-WHERE d = DATABASE()
+WHERE d = DATABASE() AND d = current_database()
 SETTINGS parallel_distributed_insert_select = 2, log_comment = '05951_3';
 
 INSERT INTO dist SELECT 'dict', '', dictGetUInt64('dct', 'v', x)
@@ -117,6 +135,14 @@ SETTINGS parallel_distributed_insert_select = 2, distributed_foreground_insert =
 INSERT INTO dist SELECT 'dict_ident', 'centroids_dict' AS dct, dictHas(dct, x)
 FROM fileCluster('test_cluster_two_shards_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
 SETTINGS parallel_distributed_insert_select = 2, distributed_foreground_insert = 1, log_comment = '05951_4d';
+
+INSERT INTO dist WITH 'centroids_dict' AS d SELECT 'centroid_ident', '', assignCentroid([toFloat32(x), toFloat32(x)], d)
+FROM fileCluster('test_cluster_two_shards_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
+SETTINGS parallel_distributed_insert_select = 2, distributed_foreground_insert = 1, log_comment = '05951_4f';
+
+INSERT INTO dist SELECT 'apply_dict', '', * APPLY (v -> dictGetUInt64('dct', 'v', v))
+FROM fileCluster('test_cluster_two_shards_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
+SETTINGS parallel_distributed_insert_select = 2, distributed_foreground_insert = 1, log_comment = '05951_4e';
 
 INSERT INTO dist SELECT 'in_subquery', '', x
 FROM fileCluster('test_cluster_two_shards_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
