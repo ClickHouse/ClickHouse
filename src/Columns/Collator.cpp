@@ -113,8 +113,7 @@ bool AvailableCollationLocales::isCollationSupported(const std::string & locale_
 /// The ranks of the ASCII bytes in one collation, see `compareByRanks`.
 struct CollationRanks
 {
-    /// How `Collator::compare` orders strings whose bytes have ranks and the same primary ranks up to the first pair of
-    /// different bytes (these differ only in case).
+    /// How to order strings of ranked bytes whose first different bytes have the same primary rank (differ in case).
     enum class TieOrder : unsigned char
     {
         /// ICU decides from that pair on.
@@ -130,8 +129,7 @@ struct CollationRanks
     /// The rank of a contraction starter whose contractions all continue with a non-ASCII character. It is valid where
     /// the starter is followed by an ASCII byte or ends the string, because no contraction can start there.
     std::array<unsigned char, 256> conditional{};
-    /// Ranked bytes with the same primary weight, ordered by the level that orders them: the case level if the collation
-    /// has one, otherwise the tertiary level (case). Used if `ties` is `Ranks`.
+    /// The order of a ranked byte at the case level if the collation has one, else the tertiary level. Used if `ties` is `Ranks`.
     std::array<unsigned char, 256> tie{};
     TieOrder ties = TieOrder::Icu;
     /// Whether ICU can start comparing two strings at this byte if they are equal up to it: the byte is in no contraction
@@ -169,8 +167,7 @@ USetPtr openEmptySet(const std::string & locale)
     return set;
 }
 
-/// The parts of the sort key of one character: the primary weight, then the secondary, case and tertiary ones as far as
-/// the collation compares them.
+/// The sort key levels of one character. A level the collation does not compare stays empty.
 struct SortKeyLevels
 {
     std::string primary;
@@ -220,11 +217,9 @@ int collateSingleBytes(const std::string & locale, const UCollator * collator, u
     return result;
 }
 
-/// Ranks the ASCII bytes by their primary collation weights. A byte gets no rank (0) if its collation elements can
-/// depend on its neighbours or if it has no single primary weight: the first character of a contraction that can
-/// continue with an ASCII character (e.g. 'c' of the Czech "ch"), the character a prefix rule applies to, an expansion,
-/// a byte without a primary weight (a control character, or a space or punctuation with "alternate = shifted"), and a
-/// digit with numeric collation. Non-ASCII bytes never get a rank.
+/// Ranks the ASCII bytes by primary weight. No rank (0) for a byte whose weights can depend on its neighbours or that has
+/// no single primary weight: a contraction starter that ASCII can continue (Czech "ch"), a prefix rule target, an expansion,
+/// a byte without a primary weight (controls; space, punctuation with alternate=shifted), a digit with numeric collation.
 CollationRanks computeRanks(const std::string & locale, const UCollator * collator)
 {
     CollationRanks ranks;
@@ -330,12 +325,9 @@ CollationRanks computeRanks(const std::string & locale, const UCollator * collat
         ranks.cut_safe[c] = !in_context[c] && !(numeric && c >= '0' && c <= '9');
     }
 
-    /// Two strings of ranked bytes with the same primary weight at every position (a tie) differ only in the lower levels
-    /// of those bytes. If all ranked bytes have the same secondary weight (ASCII has no accents), the secondary level of
-    /// a tie is equal in either direction (French accent order reverses it), and a tie is decided by the case level if
-    /// the collation has one, else by the tertiary level, else it is equal. ICU decides ties at quaternary or identical
-    /// strength, if the secondary weights differ, and if a case level cannot tell apart bytes with different tertiary
-    /// weights.
+    /// A tie (the same primary ranks at every position) of bytes with one secondary weight is equal at the secondary level,
+    /// also backwards (French), so the case level decides it, else the tertiary level, else it is equal. ICU decides it at
+    /// quaternary or identical strength, or if a case level does not separate different tertiary weights.
     if (levels.empty() || (strength != UCOL_PRIMARY && strength != UCOL_SECONDARY && strength != UCOL_TERTIARY))
         return ranks;
     for (const auto & [byte_levels, c] : levels)
@@ -396,7 +388,6 @@ const CollationRanks & getRanks(const std::string & locale, const UCollator * co
     if (ranks_by_locale.size() >= max_locales)
         return no_ranks;
     const CollationRanks computed = computeRanks(locale, collator);
-    /// Lives as long as the process, not the query that first named this locale.
     ServerOwnedMemoryScope not_charged_to_the_query;
     return *ranks_by_locale.emplace(locale, std::make_unique<const CollationRanks>(computed)).first->second;
 }
@@ -412,7 +403,6 @@ ALWAYS_INLINE unsigned char rankAt(const CollationRanks & ranks, const char * st
     return 0;
 }
 
-/// Returned by `compareByRanks` if ICU must compare the strings.
 constexpr int undecided = 2;
 
 /// The last byte at most 8 bytes before `length` where ICU can start comparing two strings whose first `length` bytes are
@@ -425,11 +415,9 @@ size_t resumePosition(const CollationRanks & ranks, const char * str, size_t len
     return 0;
 }
 
-/// The collation compares all primary weights before any secondary or tertiary one, and a ranked byte has one primary
-/// weight that does not depend on its neighbours. So while both strings have ranked bytes, the first pair of bytes with
-/// different ranks decides the comparison at every strength. ICU is needed only for a byte without a rank, or for a pair
-/// of different bytes with the same primary weight when `ties` cannot order them. Then ICU compares the strings from
-/// `resume`, so that it does not compare their equal beginning again.
+/// A collation compares all primary weights before any lower level, and a ranked byte has one primary weight independent
+/// of its neighbours, so the first pair of ranked bytes with different ranks decides at every strength. Returns `undecided`
+/// at a byte without a rank or at different bytes of one rank that `ties` cannot order; ICU then compares from `resume`.
 NO_INLINE int compareByRanks(const CollationRanks & ranks, const char * str1, size_t length1, const char * str2, size_t length2, size_t & resume)
 {
     const size_t min_length = std::min(length1, length2);
@@ -443,9 +431,8 @@ NO_INLINE int compareByRanks(const CollationRanks & ranks, const char * str1, si
     };
     if (min_length >= 8 && unalignedLoad<UInt64>(str1) == unalignedLoad<UInt64>(str2))
     {
-        /// A long equal prefix, e.g. equal strings: skip it a word at a time. ICU decides if the prefix or the first
-        /// different bytes are not ASCII. Otherwise no contraction can start in the prefix, so each of its bytes needs a
-        /// primary or conditional rank.
+        /// Skip a long equal prefix a word at a time. ICU decides if it or the first different bytes are not ASCII;
+        /// otherwise no contraction can start in it, so each of its bytes needs a primary or conditional rank.
         UInt64 ascii_bits = unalignedLoad<UInt64>(str1);
         pos = 8;
         bool found_difference = false;
@@ -619,7 +606,6 @@ int Collator::compare(const char * str1, size_t length1, const char * str2, size
                             "Cannot compare a string of {} bytes with collation '{}', the maximum is {} bytes",
                             std::max(length1, length2), locale, max_length);
 
-    /// The ranks decide most comparisons of ASCII text, see `compareByRanks`. ICU decides the rest.
     size_t resume = 0;
     int result = undecided;
     if (length1 == 0 || length2 == 0 || ((static_cast<unsigned char>(str1[0]) | static_cast<unsigned char>(str2[0])) & 0x80) == 0)
