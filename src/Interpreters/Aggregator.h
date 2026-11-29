@@ -198,7 +198,6 @@ public:
         /// this many candidate rows per bucket the saved materialization no longer pays for the selection scan.
         static constexpr size_t max_bucket_top_k = 65536;
 
-        /// The largest `result_bucket_top_k` the plan optimization sets: above it the selection costs more than it saves.
         static constexpr size_t max_result_bucket_top_k = 50;
 
         /// Whether the adaptive aggregation prunes its merge by the top-K of `bucket_top_k` (see
