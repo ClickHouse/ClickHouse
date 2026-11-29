@@ -2398,6 +2398,36 @@ def test_postgres_delete_cancellation_during_lock(started_cluster):
     cursor.execute("DROP TABLE test_delete_lock")
 
 
+def test_postgres_delete_nested_comparison_rejected(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_nested")
+    cursor.execute(
+        "CREATE TABLE test_delete_nested (a integer, b integer, id integer NOT NULL, s text NOT NULL)"
+    )
+    cursor.execute("INSERT INTO test_delete_nested VALUES (NULL, NULL, 1, 'a')")
+
+    # A comparison may enclose another comparison. The inner null test / text ordering must still be
+    # validated on its own semantics, not bypassed by the outer `=`: isNull on a tuple and text
+    # ordering both diverge between the engines, so a predicate that nests them is rejected (for both
+    # delete syntaxes).
+    node1.query(
+        f"CREATE TABLE test.pg_delete_nested (a Nullable(Int32), b Nullable(Int32), id Int32, s String) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_nested', 'postgres', '{pg_pass}')"
+    )
+    for query in (
+        "DELETE FROM test.pg_delete_nested WHERE isNull(tuple(a, b)) = (id = 1)",
+        "ALTER TABLE test.pg_delete_nested DELETE WHERE isNull(tuple(a, b)) = (id = 1)",
+        "DELETE FROM test.pg_delete_nested WHERE (s < 'Z') = (id = 1)",
+    ):
+        error = node1.query_and_get_error(query)
+        assert "cannot be pushed down" in error or "NULL test" in error
+    cursor.execute("SELECT count(*) FROM test_delete_nested")
+    assert cursor.fetchall() == [(1,)]
+
+    node1.query("DROP TABLE test.pg_delete_nested")
+    cursor.execute("DROP TABLE test_delete_nested")
+
+
 def test_postgres_delete_non_deterministic_collation_rejected(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_ci")

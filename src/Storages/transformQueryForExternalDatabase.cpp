@@ -1688,63 +1688,91 @@ String transformMutationPredicateForExternalDatabase(
     /// is already fully translatable and un-widened here, so the only remaining way a pushed-down delete
     /// can diverge is a column whose remote type/collation evaluates a comparison differently (e.g. a
     /// `String`-declared column that is really a remote `integer`, or a non-deterministic text collation).
-    /// `isCompatible` restricts the operators to the set below, so a comparison's operands are only
-    /// identifiers, literals and tuples of them.
+    /// Validate every column against the usage of the comparison that directly compares it. The
+    /// predicate is a tree of boolean combinators (`and`/`or`/`not`) and comparisons; `isCompatible`
+    /// also allows a comparison whose operand is itself a comparison (e.g. `(a < b) = (c = d)`), so the
+    /// walk must descend into every operator and classify each one on its own — reporting a column only
+    /// with the usage of its immediate comparison — rather than treat a comparison's operands as leaves.
     if (column_checker)
     {
+        const auto classify = [](const String & name) -> std::optional<ExternalDatabaseMutationColumnUsage>
+        {
+            if (name == "equals" || name == "notEquals" || name == "in" || name == "notIn")
+                return ExternalDatabaseMutationColumnUsage::Equality;
+            if (name == "less" || name == "greater" || name == "lessOrEquals" || name == "greaterOrEquals")
+                return ExternalDatabaseMutationColumnUsage::Ordering;
+            if (name == "like" || name == "notLike")
+                return ExternalDatabaseMutationColumnUsage::Pattern;
+            if (name == "isNull" || name == "isNotNull")
+                return ExternalDatabaseMutationColumnUsage::IsNull;
+            return {};
+        };
+
         std::function<void(const IAST *)> visit = [&](const IAST * node)
         {
-            if (const auto * function = node->as<ASTFunction>())
+            /// Reached here (not as a comparison operand) a bare column is used as a truth value
+            /// (`WHERE flag`); its remote semantics are not validated by any comparison, so fail closed.
+            if (const auto * bare = node->as<ASTIdentifier>())
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "The mutation predicate '{}' uses column '{}' directly as a condition; only a "
+                    "comparison on a supported column can be pushed down to the external database",
+                    predicate.formatForErrorMessage(), bare->name());
+
+            const auto * function = node->as<ASTFunction>();
+            const auto usage = function ? classify(function->name) : std::nullopt;
+
+            if (!function || !usage || !function->arguments)
             {
-                std::optional<ExternalDatabaseMutationColumnUsage> usage;
-                const String & name = function->name;
-                if (name == "equals" || name == "notEquals" || name == "in" || name == "notIn")
-                    usage = ExternalDatabaseMutationColumnUsage::Equality;
-                else if (name == "less" || name == "greater" || name == "lessOrEquals" || name == "greaterOrEquals")
-                    usage = ExternalDatabaseMutationColumnUsage::Ordering;
-                else if (name == "like" || name == "notLike")
-                    usage = ExternalDatabaseMutationColumnUsage::Pattern;
-                else if (name == "isNull" || name == "isNotNull")
-                    usage = ExternalDatabaseMutationColumnUsage::IsNull;
+                /// `and`/`or`/`not` and any other node: descend to the comparisons beneath it.
+                for (const auto & child : node->children)
+                    visit(child.get());
+                return;
+            }
 
-                if (usage && function->arguments)
+            const auto & args = function->arguments->children;
+
+            /// `isNull`/`isNotNull` renders as a SQL row-null test when its operand is a tuple
+            /// (`(a, b) IS NULL` tests the individual fields), while ClickHouse tests whether the tuple
+            /// value itself is null, so the two match different rows. Only a plain-column null test is
+            /// equivalent; reject anything else rather than push a divergent predicate.
+            if (*usage == ExternalDatabaseMutationColumnUsage::IsNull)
+            {
+                const auto * identifier = args.size() == 1 ? args[0]->as<ASTIdentifier>() : nullptr;
+                if (!identifier)
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "A NULL test (IS NULL / IS NOT NULL) in the mutation predicate '{}' can be pushed "
+                        "down to the external database only on a plain column, not on a tuple or "
+                        "expression, because the two engines evaluate it differently",
+                        predicate.formatForErrorMessage());
+                column_checker(identifier->name(), *usage);
+                return;
+            }
+
+            /// A comparison. Each operand is a column, a literal, a row value (tuple) of those, or a
+            /// nested comparison. A column operand is checked with this comparison's usage; a nested
+            /// comparison/boolean is re-visited so it is validated on its own operator, so neither a
+            /// nested null test (`isNull(tuple(a,b)) = (id=1)`) nor a nested ordering (`(s<'Z')=(id=1)`)
+            /// can slip past the per-operator checks.
+            std::function<void(const IAST *)> handle_operand = [&](const IAST * operand)
+            {
+                if (const auto * identifier = operand->as<ASTIdentifier>())
                 {
-                    /// `isNull`/`isNotNull` renders as a SQL row-null test when its operand is a tuple
-                    /// (`(a, b) IS NULL` tests the individual fields), while ClickHouse tests whether the
-                    /// tuple value itself is null, so the two match different rows. Only a plain-column
-                    /// null test is equivalent; reject anything else rather than push a divergent predicate.
-                    if (*usage == ExternalDatabaseMutationColumnUsage::IsNull)
-                    {
-                        const auto & args = function->arguments->children;
-                        const auto * identifier = args.size() == 1 ? args[0]->as<ASTIdentifier>() : nullptr;
-                        if (!identifier)
-                            throw Exception(ErrorCodes::INCORRECT_QUERY,
-                                "A NULL test (IS NULL / IS NOT NULL) in the mutation predicate '{}' can be pushed "
-                                "down to the external database only on a plain column, not on a tuple or "
-                                "expression, because the two engines evaluate it differently",
-                                predicate.formatForErrorMessage());
-                        column_checker(identifier->name(), *usage);
-                        return;
-                    }
-
-                    /// Report every column appearing in the comparison (recursing through row-value
-                    /// tuples such as `(a, b) < (1, 2)`); the other operands are literals.
-                    std::function<void(const IAST *)> report_operand = [&](const IAST * operand)
-                    {
-                        if (const auto * identifier = operand->as<ASTIdentifier>())
-                            column_checker(identifier->name(), *usage);
-                        else
-                            for (const auto & child : operand->children)
-                                report_operand(child.get());
-                    };
-                    for (const auto & argument : function->arguments->children)
-                        report_operand(argument.get());
+                    column_checker(identifier->name(), *usage);
                     return;
                 }
-                /// `and`/`or`/`not`/`tuple`: no type-sensitive comparison here, recurse into the children.
-            }
-            for (const auto & child : node->children)
-                visit(child.get());
+                if (const auto * nested = operand->as<ASTFunction>();
+                    nested && (classify(nested->name) || nested->name == "and" || nested->name == "or" || nested->name == "not"))
+                {
+                    visit(operand);
+                    return;
+                }
+                /// A row value (`tuple(...)` or the cleared-name row form) or other container: its
+                /// elements are columns/literals compared positionally under this comparison's usage.
+                for (const auto & child : operand->children)
+                    handle_operand(child.get());
+            };
+            for (const auto & argument : args)
+                handle_operand(argument.get());
         };
         visit(where.get());
     }
