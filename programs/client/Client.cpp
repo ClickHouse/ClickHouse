@@ -54,6 +54,7 @@
 #include <Parsers/ASTQueryWithTableAndOutput.h>
 #include <Parsers/ASTUseQuery.h>
 #include <Parsers/SecretArguments.h>
+#include <Parsers/WhatIf/ASTHypotheticalObjectQuery.h>
 
 #include <Client/JWTProvider.h>
 #include <Client/ClientBaseHelpers.h>
@@ -174,6 +175,7 @@ bool hasSessionOnlyEffects(const ASTPtr & ast)
 
     const auto * set_role = ast->as<ASTSetRoleQuery>();
     if (ast->as<ASTSetQuery>() || ast->as<ASTUseQuery>() || ast->as<ASTTransactionControl>()
+        || ast->as<ASTHypotheticalObjectQuery>()
         || (set_role && set_role->kind != ASTSetRoleQuery::Kind::SET_DEFAULT_ROLE))
         return true;
 

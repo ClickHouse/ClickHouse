@@ -241,6 +241,27 @@ submit {\bg EXECUTE AS default}
 expect -ex {A background job cannot run a statement whose effects are limited to its private session}
 expect ":) "
 
+# Hypothetical indexes and projections are kept in the session, so the prompt would never see them.
+submit {\bg CREATE HYPOTHETICAL INDEX i_05227 ON t_05227 (x) TYPE minmax}
+expect -ex {A background job cannot run a statement whose effects are limited to its private session}
+expect ":) "
+
+submit {\bg DROP ALL HYPOTHETICAL INDEXES}
+expect -ex {A background job cannot run a statement whose effects are limited to its private session}
+expect ":) "
+
+submit {\bg CREATE HYPOTHETICAL PROJECTION p_05227 ON t_05227 (SELECT x ORDER BY x)}
+expect -ex {A background job cannot run a statement whose effects are limited to its private session}
+expect ":) "
+
+submit {\bg DROP ALL HYPOTHETICAL PROJECTIONS}
+expect -ex {A background job cannot run a statement whose effects are limited to its private session}
+expect ":) "
+
+submit {\jobs}
+expect -ex {No background jobs.}
+expect ":) "
+
 submit {\bg SELECT 1 SETTINGS run_query_in_background = 1}
 expect -ex {The run_query_in_background server setting cannot be combined with a client background job}
 expect ":) "
