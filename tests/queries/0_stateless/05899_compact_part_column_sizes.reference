@@ -18,3 +18,8 @@ b	0
 The cheap condition runs first
 1
 2000
+A subcolumn costs its column when statistics are not loaded
+1
+1
+A String path heavier than its type estimate runs after a cheaper measured column
+1

@@ -2979,7 +2979,10 @@ static void finalizeMutatedPart(
     new_data_part->index_granularity = source_part->index_granularity;
     if (auto * compact_part = dynamic_cast<MergeTreeDataPartCompact *>(new_data_part.get()))
         if (const auto * source_compact_part = dynamic_cast<const MergeTreeDataPartCompact *>(source_part.get()))
+        {
+            ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
             compact_part->copyColumnCompressedSizes(*source_compact_part);
+        }
     new_data_part->setMinMaxIndex(std::move(new_minmax_index));
     new_data_part->modification_time = time(nullptr);
 

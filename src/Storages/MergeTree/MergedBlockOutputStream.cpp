@@ -389,13 +389,13 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
         /// dedicated arena directly, rather than assigning and re-homing with a second copy later.
         ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
         new_part->checksums = checksums;
+        if (auto * compact_part = dynamic_cast<MergeTreeDataPartCompact *>(new_part.get()))
+            if (const auto * compact_writer = dynamic_cast<const MergeTreeDataPartWriterCompact *>(writer.get()))
+                compact_part->setColumnCompressedSizes(compact_writer->getColumnCompressedSizes());
     }
     new_part->setBytesOnDisk(checksums.getTotalSizeOnDisk());
     new_part->setBytesUncompressedOnDisk(checksums.getTotalSizeUncompressedOnDisk());
     new_part->index_granularity = writer->getIndexGranularity();
-    if (auto * compact_part = dynamic_cast<MergeTreeDataPartCompact *>(new_part.get()))
-        if (const auto * compact_writer = dynamic_cast<const MergeTreeDataPartWriterCompact *>(writer.get()))
-            compact_part->setColumnCompressedSizes(compact_writer->getColumnCompressedSizes());
     new_part->calculateColumnsAndSecondaryIndicesSizesOnDisk();
 
     if ((*new_part->storage.getSettings())[MergeTreeSetting::enable_index_granularity_compression])

@@ -212,6 +212,15 @@ ColumnSize MergeTreeDataPartCompact::getUnlistedColumnSize(const String & column
     return ColumnSize{.data_compressed = column_compressed_sizes[*position]};
 }
 
+std::vector<ColumnSize> MergeTreeDataPartCompact::calculateSubcolumnSizes(const NamesAndTypesList & subcolumns) const
+{
+    std::vector<ColumnSize> sizes;
+    sizes.reserve(subcolumns.size());
+    for (const auto & subcolumn : subcolumns)
+        sizes.push_back(getColumnSize(subcolumn.getNameInStorage()));
+    return sizes;
+}
+
 void MergeTreeDataPartCompact::setColumnCompressedSizes(const std::vector<std::pair<String, UInt64>> & sizes)
 {
     std::vector<UInt64> new_sizes(getColumns().size());

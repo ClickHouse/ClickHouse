@@ -93,6 +93,9 @@ protected:
     /// Not listed by `calculateEachColumnSizes`, so `getColumnSizes` still has none of them.
     ColumnSize getUnlistedColumnSize(const String & column_name) const override;
 
+    /// A subcolumn of a Compact part is charged the compressed size of its column.
+    std::vector<ColumnSize> calculateSubcolumnSizes(const NamesAndTypesList & subcolumns) const override;
+
 private:
      /// Loads marks index granularity into memory
      void loadIndexGranularity() override;
