@@ -26,6 +26,7 @@ namespace ErrorCodes
 {
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
     extern const int CANNOT_SCHEDULE_TASK;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace FailPoints
@@ -64,6 +65,7 @@ void RemoteTaskTracker::registerTask(const String & stage_name, RunningTaskInfo 
 {
     auto task_name = task_info.task_id;
     std::lock_guard g(lock);
+    registered_tasks.try_emplace(task_name, RegisteredTask{stage_name, task_info});
     stage_tasks[stage_name][task_name] = std::move(task_info);
 
     if (!all_stages.contains(stage_name))
@@ -268,7 +270,7 @@ void RemoteTaskTracker::checkStatusFunc(const String & stage_name, const Running
     UInt32 wait_milliseconds = 300;
 
     auto task_status = getTaskStatus(task.endpoint_uri, task.task_id, wait_milliseconds, context);
-    if (!applyTaskUpdate(stage_name, task, std::move(task_status)))
+    if (!applyTaskUpdate(task.task_id, std::move(task_status)))
     {
         /// Add the task back to the end of the queue
         addTaskToCheckQueue(stage_name, task.task_id);
@@ -281,8 +283,18 @@ void RemoteTaskTracker::checkStatusFunc(const String & stage_name, const Running
     tryForgetTask(task);
 }
 
-bool RemoteTaskTracker::applyTaskUpdate(const String & stage_name, const RunningTaskInfo & task, DistributedQueryTaskStatus update)
+bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, DistributedQueryTaskStatus update)
 {
+    RegisteredTask registered;
+    {
+        std::lock_guard g(lock);
+        auto it = registered_tasks.find(unique_task_id);
+        if (it == registered_tasks.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Got a status of task {}, which was never registered", unique_task_id);
+        registered = it->second;
+    }
+    const auto & task = registered.info;
+
     handleWorkerLogs(task, update);
 
     auto progress_callback = context->getProgressCallback();
@@ -297,7 +309,7 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & stage_name, const Running
         return false;
 
     if (finished)
-        setTaskFinished(stage_name, task.task_id);
+        setTaskFinished(registered.stage_name, task.task_id);
     return true;
 }
 

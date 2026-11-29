@@ -57,8 +57,7 @@ public:
 
     /// Applies a status of the task: forwards its progress and logs, records its failure, and counts it finished, which wakes
     /// its stage's waiter. Returns whether the task has ended.
-    /// TODO AI made this decision: takes the stage and the task's worker, which the poller has, rather than only the task id.
-    bool applyTaskUpdate(const String & stage_name, const RunningTaskInfo & task, DistributedQueryTaskStatus update);
+    bool applyTaskUpdate(const String & unique_task_id, DistributedQueryTaskStatus update);
 
 private:
     /// Record a task's failed status under the worker's error code, so the client sees it and the
@@ -127,6 +126,14 @@ private:
     std::mutex lock;
     UnorderedMapWithMemoryTracking<String, StageInfoPtr> all_stages TSA_GUARDED_BY(lock);
     UnorderedMapWithMemoryTracking<String, MapWithMemoryTracking<String, RunningTaskInfo>> stage_tasks TSA_GUARDED_BY(lock);
+    struct RegisteredTask
+    {
+        String stage_name;
+        RunningTaskInfo info;
+    };
+    /// Every registered task by its unique id, kept until the query ends, so `applyTaskUpdate` finds a task that already left
+    /// `stage_tasks`.
+    UnorderedMapWithMemoryTracking<String, RegisteredTask> registered_tasks TSA_GUARDED_BY(lock);
     /// Per task: where the next batch should start and how many worker drops were already reported.
     /// Kept after the task ends, so a late poll reads as "nothing new".
     struct WorkerLogCursor
