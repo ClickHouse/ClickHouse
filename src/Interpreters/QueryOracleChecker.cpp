@@ -1939,15 +1939,18 @@ bool QueryOracleChecker::checkNoREC(const ASTSelectQuery & select, const Context
     if (clauseDefinesAliasUsedElsewhere(select, select.where(), context->getQueryParameters()))
         return false;
 
-    /// The `countIf` rewrite drops the SELECT list. If the predicate
-    /// references an alias defined there (the fuzzer produces e.g.
+    /// The `countIf` rewrite drops the SELECT list. If the predicate or the
+    /// FROM clause (e.g. JOIN ON) references an alias defined there (the fuzzer produces e.g.
     /// `SELECT indexOf([1025 AS x, ...], ...) ... WHERE x = 1`), the
     /// reference silently rebinds to the table column in the rewritten
     /// query — different semantics, false mismatch.
     {
         std::unordered_set<String> select_aliases;
         collectAliases(select.select(), select_aliases);
-        if (!select_aliases.empty() && referencesAnyAlias(select.where(), select_aliases, context->getQueryParameters()))
+        const auto & query_parameters = context->getQueryParameters();
+        if (!select_aliases.empty()
+            && (referencesAnyAlias(select.where(), select_aliases, query_parameters)
+                || referencesAnyAlias(select.tables(), select_aliases, query_parameters)))
             return false;
     }
 
