@@ -1198,7 +1198,7 @@ std::pair<ColumnPtr, DataTypePtr> pushDownVisibilityOnlyNulls(
 /// `type` without `Nullable` and `LowCardinality` at every level: what `pushDownVisibilityOnlyNulls` can change.
 DataTypePtr typeWithoutNullability(const DataTypePtr & type)
 {
-    const DataTypePtr stripped = removeNullable(recursiveRemoveLowCardinality(type));
+    DataTypePtr stripped = removeNullable(recursiveRemoveLowCardinality(type));
     if (const auto * array = typeid_cast<const DataTypeArray *>(stripped.get()))
         return std::make_shared<DataTypeArray>(typeWithoutNullability(array->getNestedType()));
     if (const auto * map = typeid_cast<const DataTypeMap *>(stripped.get()))
@@ -1302,6 +1302,24 @@ bool isDeclaredSubcolumn(const DataTypePtr & type, std::string_view subcolumn, b
             return true;
     }
     return false;
+}
+
+/// The spelling the type declares for `subcolumn`, as `NestedColumnExtractHelper` resolves it: a declared
+/// spelling is itself, and with case-insensitive matching another one is the declared one that differs from it
+/// only by case.
+String declaredSubcolumnName(const DataTypePtr & type, std::string_view subcolumn, bool case_insensitive)
+{
+    if (!case_insensitive)
+        return String(subcolumn);
+    const auto names = type->getSubcolumnNames();
+    if (std::ranges::find(names, subcolumn) != names.end())
+        return String(subcolumn);
+    for (const auto & name : names)
+    {
+        if (boost::iequals(name, subcolumn))
+            return name;
+    }
+    return String(subcolumn);
 }
 
 /// The type a column of the decoded type `type` gets when its raw bytes are reinterpreted for `hint` (see
@@ -1776,15 +1794,26 @@ Chunk ArrowIPC::buildChunk(
                         {
                             column = *own;
                             read_from_nested = true;
-                            if (auto with_hidden_rows = extractors_it->second.hidden_rows.second->extractColumn(header_column.name))
+                            /// Only a subcolumn whose raw bytes are converted needs the hidden rows. Any other one
+                            /// is taken as it is resolved: the column that tells the hidden rows has them among
+                            /// the nulls of its leaves, so there the null map of a leaf (`t.s.null`) is not the
+                            /// one the leaf has in the file, and exists for a leaf that is not `Nullable`.
+                            const bool converts = !typeConvertedByHint(own->type, header_column.type, case_insensitive, format_settings)->equals(*own->type);
+                            if (converts)
                             {
-                                /// The two columns differ only by the nulls of the leaves, so the name resolves to
-                                /// the same subcolumn in both, unless a field is named as a subcolumn of another one
-                                /// that only one of the columns has (a field `s.null` next to a field `s`).
-                                if (!typeWithoutNullability(with_hidden_rows->type)->equals(*typeWithoutNullability(own->type)))
+                                /// The same subcolumn of the column that tells the hidden rows, by the spelling
+                                /// resolved above: there a leaf that became `Nullable` has a `null` subcolumn, which
+                                /// would be taken instead of a field that differs from it only by case (a field
+                                /// `s.NULL` next to a field `s`). A field spelled exactly as that subcolumn
+                                /// (`s.null`) cannot be told from it, and cannot be converted.
+                                const std::string_view subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
+                                const String declared_name = nested_table_name + "." + declaredSubcolumnName(
+                                    extractors_it->second.own_nulls.first->getByPosition(0).type, subcolumn, case_insensitive);
+                                auto with_hidden_rows = extractors_it->second.hidden_rows.second->extractColumn(declared_name);
+                                if (!with_hidden_rows || !typeWithoutNullability(with_hidden_rows->type)->equals(*typeWithoutNullability(own->type)))
                                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                        "The requested column {} is ambiguous: it names both a field of the type {} and a subcolumn of the type {}",
-                                        backQuote(header_column.name), own->type->getName(), with_hidden_rows->type->getName());
+                                        "The requested column {} is ambiguous: it names both a field of the type {} and the null map of another field",
+                                        backQuote(header_column.name), own->type->getName());
                                 reinterpretRawByteColumnsImpl(*with_hidden_rows, header_column.type, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
                                 std::tie(column.column, column.type) = restoreOwnNulls(
                                     with_hidden_rows->column, with_hidden_rows->type, own->column, own->type);
