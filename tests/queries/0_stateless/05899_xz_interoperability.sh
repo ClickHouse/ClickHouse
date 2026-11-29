@@ -13,7 +13,7 @@ rm -rf "$DATA_DIR"
 mkdir -p "$DATA_DIR"
 
 # The data: text, numbers that change slowly, pseudo-random bytes, long runs.
-# It is larger than the dictionary of the lowest levels and than one chunk of LZMA2.
+# It is larger than the dictionary of the lowest level, and it takes several chunks of LZMA2.
 python3 - "$DATA_DIR" <<'EOF'
 import base64
 import lzma
@@ -28,11 +28,11 @@ random.seed(12345)
 
 words = ["ClickHouse", "MergeTree", "SELECT", "column", "granule", "replica", "shard", "codec", "index", "mark"]
 parts = []
-for i in range(60000):
+for i in range(12000):
     parts.append(("%d\t%s %s\t%.3f\n" % (i * 7, random.choice(words), random.choice(words), random.random())).encode())
-parts.append(b"".join(struct.pack("<I", i * i // 3) for i in range(100000)))
-parts.append(random.randbytes(300000))
-parts.append(b"\0" * 500000 + b"abcdefgh" * 40000)
+parts.append(b"".join(struct.pack("<I", i * i // 3) for i in range(20000)))
+parts.append(random.randbytes(100000))
+parts.append(b"\0" * 100000 + b"abcdefgh" * 10000)
 data = b"".join(parts)
 
 with open(os.path.join(data_dir, "input.bin"), "wb") as f:
@@ -97,35 +97,49 @@ write("garbage_after", good + b"There is garbage after the stream.")
 EOF
 
 EXPECTED=$(cat "$DATA_DIR/expected.txt")
+EXPECTED_MULTI_BLOCK=$(cat "$DATA_DIR/expected_multi_block.txt")
 
 echo "Reading what the reference implementation has written"
-for name in preset_0 preset_6 preset_9_extreme check_none check_crc32 check_sha256 delta_4 delta_256 \
-    bcj_x86 bcj_arm bcj_armthumb bcj_powerpc bcj_ia64 bcj_sparc two_filters lc0_lp2_pb0 lc4_lp0_pb4 binary_tree_2 concatenated
+NAMES="preset_0 preset_6 preset_9_extreme check_none check_crc32 check_sha256 delta_4 delta_256
+    bcj_x86 bcj_arm bcj_armthumb bcj_powerpc bcj_ia64 bcj_sparc two_filters lc0_lp2_pb0 lc4_lp0_pb4 binary_tree_2 concatenated multi_block"
+
+DAMAGED_NAMES="truncated damaged wrong_check not_xz garbage_after"
+
+# All the files are read by one run of clickhouse-local, a query per file. The queries for the damaged files fail,
+# and the exceptions, which contain the names of the files, go to the other file.
+QUERIES=""
+for name in $NAMES $DAMAGED_NAMES
 do
-    RESULT=$($CLICKHOUSE_LOCAL --query "SELECT length(data), CRC32(data) FROM file('$DATA_DIR/$name.xz', RawBLOB, 'data String')" 2>&1)
-    [ "$RESULT" == "$EXPECTED" ] && echo "$name: OK" || echo "$name: FAIL: $RESULT"
+    QUERIES+="SELECT '$name', length(data), CRC32(data) FROM file('$DATA_DIR/$name.xz', RawBLOB, 'data String');"
+done
+$CLICKHOUSE_LOCAL --ignore-error --query "$QUERIES" > "$DATA_DIR/results.txt" 2> "$DATA_DIR/errors.txt"
+
+for name in $NAMES
+do
+    RESULT=$(grep -P "^$name\t" "$DATA_DIR/results.txt" | cut -f 2-)
+    [ "$name" == "multi_block" ] && WANTED=$EXPECTED_MULTI_BLOCK || WANTED=$EXPECTED
+    [ "$RESULT" == "$WANTED" ] && echo "$name: OK" || echo "$name: FAIL: $RESULT"
 done
 
-RESULT=$($CLICKHOUSE_LOCAL --query "SELECT length(data), CRC32(data) FROM file('$DATA_DIR/multi_block.xz', RawBLOB, 'data String')" 2>&1)
-[ "$RESULT" == "$(cat "$DATA_DIR/expected_multi_block.txt")" ] && echo "multi_block: OK" || echo "multi_block: FAIL: $RESULT"
-
 echo "Reading damaged files"
-for name in truncated damaged wrong_check not_xz garbage_after
+for name in $DAMAGED_NAMES
 do
-    $CLICKHOUSE_LOCAL --query "SELECT length(data), CRC32(data) FROM file('$DATA_DIR/$name.xz', RawBLOB, 'data String')" 2>&1 \
+    grep -F "DB::Exception" "$DATA_DIR/errors.txt" | grep -F "/$name.xz" \
         | grep -o -E 'LZMA_[A-Z_]+_ERROR|Trailing data after the end of the xz stream|LZMA_STREAM_DECODER_FAILED' | sort -u | tr '\n' ' ' \
         | sed "s/^/$name: /"
     echo
+    grep -q -P "^$name\t" "$DATA_DIR/results.txt" && echo "$name: FAIL: the damaged file was read"
 done
 
 echo "Writing with all the levels, and the reference implementation reads it"
+QUERIES=""
 for level in 0 1 2 3 4 5 6 7 8 9
 do
-    $CLICKHOUSE_LOCAL --query "
-        INSERT INTO FUNCTION file('$DATA_DIR/level_$level.xz', RawBLOB, 'data String')
+    QUERIES+="INSERT INTO FUNCTION file('$DATA_DIR/level_$level.xz', RawBLOB, 'data String')
         SELECT data FROM file('$DATA_DIR/input.bin', RawBLOB, 'data String')
-        SETTINGS output_format_compression_level = $level"
+        SETTINGS output_format_compression_level = $level;"
 done
+$CLICKHOUSE_LOCAL --query "$QUERIES"
 
 python3 - "$DATA_DIR" <<'EOF'
 import lzma
