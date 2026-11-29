@@ -9,6 +9,7 @@
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/FailPoint.h>
+#include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
 #include <Core/DecimalFunctions.h>
@@ -35,6 +36,11 @@
 
 #include <chrono>
 
+
+namespace ProfileEvents
+{
+    extern const Event PrometheusRemoteWriteDroppedExemplars;
+}
 
 namespace DB
 {
@@ -360,10 +366,14 @@ void forceDeliveryToShards(
     context->setSetting("insert_expected_column_types", Field{Map{Tuple{String(samples_column), samples_type->getName()}}});
 }
 
-void insertBlock(Block block, const IStorage & storage, const ContextMutablePtr & context)
+/// Calls `on_accepted` once the block is stored; for an async insert that is when its flush succeeds.
+void insertBlock(Block block, const IStorage & storage, const ContextMutablePtr & context, std::function<void()> on_accepted)
 {
     if (!block.rows())
+    {
+        on_accepted();
         return;
+    }
 
     auto insert_query = make_intrusive<ASTInsertQuery>();
     insert_query->table_id = storage.getStorageID();
@@ -385,7 +395,7 @@ void insertBlock(Block block, const IStorage & storage, const ContextMutablePtr 
     {
         if (async_insert)
         {
-            auto result = queue->pushQueryWithBlock(ast, std::move(block), context);
+            auto result = queue->pushQueryWithBlock(ast, std::move(block), context, /*queued_data_tracker=*/ nullptr, std::move(on_accepted));
             if (result.status != AsynchronousInsertQueue::PushResult::OK)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected result of pushing a block to the asynchronous insert queue");
 
@@ -421,6 +431,7 @@ void insertBlock(Block block, const IStorage & storage, const ContextMutablePtr 
             executor.start();
             executor.push(std::move(block));
             executor.finish();
+            on_accepted();
         }
     }
     catch (...)
@@ -491,10 +502,18 @@ void PrometheusRemoteWriteProtocol::write(
         checkPrometheusQueryDistributedWrite(*time_series_storage, *distributed_target, getContext(), block);
     }
 
+    size_t num_exemplars = 0;
+    for (const auto & element : time_series)
+        num_exemplars += element.exemplars_size();
+
     FailPointInjection::pauseFailPoint(FailPoints::prometheus_remote_write_before_insert);
     try
     {
-        insertBlock(std::move(block), *time_series_storage, getContext());
+        insertBlock(std::move(block), *time_series_storage, getContext(), [num_exemplars]
+        {
+            if (num_exemplars)
+                ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedExemplars, num_exemplars);
+        });
     }
     catch (const Exception & e)
     {
@@ -516,10 +535,11 @@ void PrometheusRemoteWriteProtocol::write(
 
     LOG_TRACE(
         log,
-        "{}: {} time series and {} metrics metadata written",
+        "{}: {} time series and {} metrics metadata written, {} exemplars dropped",
         storage_id.getNameForLogs(),
         time_series.size(),
-        metrics_metadata.size());
+        metrics_metadata.size(),
+        num_exemplars);
 }
 
 }
