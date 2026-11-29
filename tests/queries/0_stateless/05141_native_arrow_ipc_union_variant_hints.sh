@@ -128,6 +128,22 @@ do
     done
 done
 
+echo "--- the keys and values of a Map branch are under no struct, so a defined empty one is parsed as in a plain column ---"
+for format in Arrow ArrowStream
+do
+    ${CLICKHOUSE_CLIENT} --query "
+        INSERT INTO FUNCTION file('${DATA}/rt_map_empty.${format}', ${format}, 'v Variant(Map(String, String), Int32), k Variant(Map(String, Int32), String)')
+            SETTINGS engine_file_truncate_on_insert = 1, output_format_arrow_string_as_string = 0
+            SELECT CAST(map('empty', '', 'valid', unhex('00000000000000000000000000000001')), 'Variant(Map(String, String), Int32)'),
+                   CAST(map('', toInt32(1)), 'Variant(Map(String, Int32), String)')"
+    for column in 'v Variant(Map(String, IPv6), Int32)' 'k Variant(Map(IPv6, Int32), String)'
+    do
+        ${CLICKHOUSE_CLIENT} --query "
+            SELECT ${column%% *} FROM file('${DATA}/rt_map_empty.${format}', ${format}, '${column}')
+            SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_PARSE_IPV6' | head -1
+    done
+done
+
 echo "--- there a NULL struct holds the decoded default, so a field reads only where it converts to the requested default, and the branch is refused otherwise ---"
 for format in Arrow ArrowStream
 do
@@ -170,6 +186,24 @@ do
     do
         ${CLICKHOUSE_CLIENT} --query "
             SELECT ${column%% *} FROM file('${DATA}/rt_null_valid.${format}', ${format}, '${column}')
+            SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
+    done
+    echo "${format}, a struct the request leaves unchanged beside a widened field is checked as well: it reads as in a plain column"
+    ${CLICKHOUSE_CLIENT} --query "
+        SELECT p, t FROM file('${DATA}/rt_null_default.${format}', ${format},
+            'p Tuple(x Int64, s Tuple(a Int32, e Int8)), t Variant(Tuple(x Int64, s Tuple(a Int32, e Int8)), String)')
+        SETTINGS enable_nullable_tuple_type = 0"
+    ${CLICKHOUSE_CLIENT} --query "
+        INSERT INTO FUNCTION file('${DATA}/rt_null_unchanged.${format}', ${format},
+                't Variant(Tuple(x Int32, s Nullable(Tuple(a Nullable(Int32)))), String), a Variant(Array(Tuple(x Int32, s Nullable(Tuple(a Nullable(Int32))))), String), m Variant(Map(String, Tuple(x Int32, s Nullable(Tuple(a Nullable(Int32))))), String)')
+            SETTINGS engine_file_truncate_on_insert = 1, enable_nullable_tuple_type = 1
+            SELECT p, [p], map('k', p)
+            FROM (SELECT CAST(tuple(number, if(number = 0, nullIf(CAST(tuple(7), 'Tuple(a Nullable(Int32))'), CAST(tuple(7), 'Tuple(a Nullable(Int32))')), CAST(tuple(7), 'Tuple(a Nullable(Int32))'))), 'Tuple(x Int32, s Nullable(Tuple(a Nullable(Int32))))') AS p FROM numbers(2))"
+    echo "${format}, and refused where a valid Nullable slot under its NULL struct would read as a value"
+    for column in "t Variant(Tuple(x Int64, s Tuple(a Nullable(Int32))), String)" "a Variant(Array(Tuple(x Int64, s Tuple(a Nullable(Int32)))), String)" "m Variant(Map(String, Tuple(x Int64, s Tuple(a Nullable(Int32)))), String)"
+    do
+        ${CLICKHOUSE_CLIENT} --query "
+            SELECT ${column%% *} FROM file('${DATA}/rt_null_unchanged.${format}', ${format}, '${column}')
             SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
     done
     ${CLICKHOUSE_CLIENT} --query "

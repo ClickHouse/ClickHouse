@@ -391,7 +391,7 @@ bool variantElementPrefersType(const DataTypePtr & decoded, const DataTypePtr & 
 enum class DroppedStructNulls : uint8_t
 {
     Impossible, /// Not inside a `Variant` element, or structs keep their null maps.
-    Element,    /// A `Variant` element itself: the union keeps the null map of its child.
+    Element,    /// Never NULL itself: a `Variant` element (the union keeps its child's null map) or the entries of a Map.
     Possible,   /// Inside a `Variant` element, in rows no struct covers: an Array or Map empties the range of an undefined row.
     Above,      /// In the rows of a struct inside a `Variant` element.
 };
@@ -445,6 +445,9 @@ bool variantElementCompositeMatchesType(
             return false;
         if (child_nulls == DroppedStructNulls::Above && !decodedDefaultConverts(from_child, to_child))
             return false;
+        /// The cast copies an unchanged struct, Array or Map with whatever its NULL structs hold.
+        if (child_nulls != DroppedStructNulls::Impossible && (isTuple(from_leaf) || isArray(from_leaf) || isMap(from_leaf)))
+            return variantElementCompositeMatchesType(from_leaf, ArrowIPC::stripHint(to_child), case_insensitive, child_nulls);
         return variantElementMatchesType(from_leaf, to_child, case_insensitive, child_nulls);
     };
 
@@ -788,20 +791,19 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
         const DataTypePtr entries_target = ArrowIPC::mapEntriesHint(to_type);
         if (!entries_target)
             return {col, from_type};
-        const auto & col_map = assert_cast<const ColumnMap &>(*col);
-        /// A Map is physically an Array(Tuple(key, value)); recurse into that shape so raw-byte keys/values
-        /// convert, then rewrap.
-        auto from_nested = std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeTuple>(DataTypes{from_map->getKeyType(), from_map->getValueType()}));
-        auto to_nested = std::make_shared<DataTypeArray>(entries_target);
-        auto [new_nested, new_nested_type] = reinterpretRawBytes(
-            col_map.getNestedColumnPtr(), from_nested, to_nested, ancestor_nulls, case_insensitive, field, format_settings,
-            repair_variants, dropped_struct_nulls);
-        if (new_nested.get() == col_map.getNestedColumnPtr().get() && new_nested_type.get() == from_nested.get())
+        const auto & col_entries = assert_cast<const ColumnMap &>(*col).getNestedColumn();
+        /// A Map is physically an Array(Tuple(key, value)); recurse into the entries so raw-byte keys/values
+        /// convert, then rewrap. The entries are never NULL, so no struct covers the keys and values.
+        auto from_entries = std::make_shared<DataTypeTuple>(DataTypes{from_map->getKeyType(), from_map->getValueType()});
+        auto [new_entries, new_entries_type] = reinterpretRawBytes(
+            col_entries.getDataPtr(), from_entries, entries_target, /*ancestor_nulls=*/nullptr, case_insensitive,
+            childField(field, 0), format_settings, repair_variants,
+            dropped_struct_nulls == DroppedStructNulls::Impossible ? dropped_struct_nulls : DroppedStructNulls::Element);
+        if (new_entries.get() == col_entries.getDataPtr().get() && new_entries_type.get() == from_entries.get())
             return {col, from_type};
-        const auto & new_tuple = assert_cast<const DataTypeTuple &>(*assert_cast<const DataTypeArray &>(*new_nested_type).getNestedType());
+        const auto & new_tuple = assert_cast<const DataTypeTuple &>(*new_entries_type);
         auto new_map_type = std::make_shared<DataTypeMap>(new_tuple.getElement(0), new_tuple.getElement(1));
-        return {ColumnMap::create(new_nested), std::move(new_map_type)};
+        return {ColumnMap::create(ColumnArray::create(new_entries, col_entries.getOffsetsPtr())), std::move(new_map_type)};
     }
 
     if (const auto * from_variant = typeid_cast<const DataTypeVariant *>(from_no_null.get()))

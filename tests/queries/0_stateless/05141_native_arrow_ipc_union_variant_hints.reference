@@ -39,6 +39,11 @@ ArrowStream, enable_nullable_tuple_type = 0
 ArrowStream, enable_nullable_tuple_type = 1
 (('::'))	(('::'))	[('::')]	{'k':('::')}
 (('::1'))	(('::1'))	[('::1')]	{'k':('::1')}
+--- the keys and values of a Map branch are under no struct, so a defined empty one is parsed as in a plain column ---
+CANNOT_PARSE_IPV6
+CANNOT_PARSE_IPV6
+CANNOT_PARSE_IPV6
+CANNOT_PARSE_IPV6
 --- there a NULL struct holds the decoded default, so a field reads only where it converts to the requested default, and the branch is refused otherwise ---
 Arrow, a Int64, e Enum8('z' = 0, 'b' = 1), and the branch's own field x as Nullable(Int32)
 (0,(0,'z'))	(0,(0,'z'))	[(0,'z')]	{'k':(0,'z')}
@@ -55,6 +60,13 @@ Arrow, a Nullable(Int32) field whose slot under the NULL struct is valid, as Int
 ((0))	((0))	[(0)]	{'k':(0)}
 ((7))	((7))	[(7)]	{'k':(7)}
 Arrow, the same field as Nullable(Int64)
+CANNOT_CONVERT_TYPE
+CANNOT_CONVERT_TYPE
+CANNOT_CONVERT_TYPE
+Arrow, a struct the request leaves unchanged beside a widened field is checked as well: it reads as in a plain column
+(0,(0,0))	(0,(0,0))
+(1,(1,1))	(1,(1,1))
+Arrow, and refused where a valid Nullable slot under its NULL struct would read as a value
 CANNOT_CONVERT_TYPE
 CANNOT_CONVERT_TYPE
 CANNOT_CONVERT_TYPE
@@ -77,6 +89,13 @@ ArrowStream, a Nullable(Int32) field whose slot under the NULL struct is valid, 
 ((0))	((0))	[(0)]	{'k':(0)}
 ((7))	((7))	[(7)]	{'k':(7)}
 ArrowStream, the same field as Nullable(Int64)
+CANNOT_CONVERT_TYPE
+CANNOT_CONVERT_TYPE
+CANNOT_CONVERT_TYPE
+ArrowStream, a struct the request leaves unchanged beside a widened field is checked as well: it reads as in a plain column
+(0,(0,0))	(0,(0,0))
+(1,(1,1))	(1,(1,1))
+ArrowStream, and refused where a valid Nullable slot under its NULL struct would read as a value
 CANNOT_CONVERT_TYPE
 CANNOT_CONVERT_TYPE
 CANNOT_CONVERT_TYPE
