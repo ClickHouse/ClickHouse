@@ -77,6 +77,7 @@ namespace FailPoints
     extern const char replicated_merge_tree_restore_attach_retry[];
     extern const char rmt_delay_commit_part[];
     extern const char rmt_delay_dedup_conflict_resolution[];
+    extern const char rmt_dedup_cache_keeps_vanished_hash[];
     extern const char rmt_dedup_conflict_node_missing[];
     extern const char rmt_dedup_conflict_part_name_missing[];
     extern const char merge_tree_sink_on_start_random_sleep[];
@@ -821,7 +822,11 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         {
             /// truncate() spares later inserts the vanished hash, but an in-flight cache update can still
             /// republish it, so this retry skips the cache and asks Keeper.
-            storage.deduplication_hashes_cache.truncate();
+            bool simulate_republished_hash = false;
+            fiu_do_on(FailPoints::rmt_dedup_cache_keeps_vanished_hash, { simulate_republished_hash = true; });
+
+            if (!simulate_republished_hash)
+                storage.deduplication_hashes_cache.truncate();
             retry_context.skip_cache_prefilter = true;
             return CommitRetryContext::LOCK_AND_COMMIT;
         }
