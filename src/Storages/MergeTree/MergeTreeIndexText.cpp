@@ -24,7 +24,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
@@ -2718,31 +2717,15 @@ std::optional<String> getNormalizedIndexColumnName(const IndexDescription & inde
 }
 
 /// Returns the subcolumn `t.<element>` that `optimize_functions_to_subcolumns` reads instead of the index expression
-/// `tupleElement(t, element)`, named as on the query side, or `std::nullopt` for another expression.
+/// `tupleElement(t, element)` or a chain of it, named as on the query side, or `std::nullopt` for another expression.
 std::optional<String> getIndexTupleElementSubcolumnName(const IndexDescription & index)
 {
     if (!index.expression_list_ast || index.expression_list_ast->children.size() != 1)
         return {};
 
-    const auto * function = index.expression_list_ast->children.front()->as<ASTFunction>();
-    if (!function || function->name != "tupleElement" || !function->arguments || function->arguments->children.size() != 2)
-        return {};
-
-    const auto * tuple_identifier = function->arguments->children[0]->as<ASTIdentifier>();
-    const auto * element_literal = function->arguments->children[1]->as<ASTLiteral>();
-    if (!tuple_identifier || !element_literal)
-        return {};
-
-    const auto tuple_column = index.expression->getRequiredColumnsWithTypes().tryGetByName(tuple_identifier->name());
-    if (!tuple_column)
-        return {};
-
-    /// The subcolumn of a `Nullable` tuple keeps the values under NULL, `tupleElement` replaces them if it cannot return NULL.
-    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(tuple_column->type).get());
-    if (!tuple_type || (tuple_column->type->isNullable() && !canContainNull(*index.data_types.front())))
-        return {};
-
-    return getTupleElementSubcolumnName(tuple_column->name, *tuple_type, element_literal->value);
+    /// The same rule as on the query side, also for a chain such as `tupleElement(tupleElement(t, 'n'), 'k')`.
+    const auto * node = index.expression->getActionsDAG().tryFindInOutputs(index.column_names.front());
+    return node ? getTupleElementChainSubcolumnName(*node) : std::nullopt;
 }
 
 }

@@ -147,6 +147,9 @@ class DataTypeTuple;
 /// Returns the subcolumn `t.<element>` that reads `tupleElement(t, element)`, or `std::nullopt` if there is none.
 std::optional<String> getTupleElementSubcolumnName(const String & tuple_column_name, const DataTypeTuple & tuple_type, const Field & element);
 
+/// Returns the subcolumn of a table column that a chain of `tupleElement` reads, e.g. `t.n.k` for `t.1.1`, or `std::nullopt`.
+std::optional<String> getTupleElementChainSubcolumnName(const ActionsDAG::Node & node);
+
 /// Condition for text index.
 /// Unlike conditions for other indexes, it can be used after analysis
 /// of granules on reading from text index step (see MergeTreeReaderTextIndex)

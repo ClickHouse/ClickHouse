@@ -2623,6 +2623,28 @@ std::optional<String> getTupleElementSubcolumnName(const String & tuple_column_n
     return tuple_column_name + "." + name;
 }
 
+std::optional<String> getTupleElementChainSubcolumnName(const ActionsDAG::Node & node)
+{
+    const auto * function = node.getWithoutAlias();
+    if (function->type != ActionsDAG::ActionType::FUNCTION || !function->function_base
+        || function->function_base->getName() != "tupleElement" || function->children.size() != 2)
+        return {};
+
+    const auto * parent = function->children[0]->getWithoutAlias();
+    const auto * element = function->children[1]->getWithoutAlias();
+    if (parent->column || !element->column)
+        return {};
+
+    /// The subcolumn of a `Nullable` tuple keeps the values under NULL, `tupleElement` replaces them if it cannot return NULL.
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(parent->result_type).get());
+    if (!tuple_type || (parent->result_type->isNullable() && !canContainNull(*function->result_type)))
+        return {};
+
+    auto parent_name = parent->type == ActionsDAG::ActionType::INPUT ? std::optional<String>(parent->result_name)
+                                                                      : getTupleElementChainSubcolumnName(*parent);
+    return parent_name ? getTupleElementSubcolumnName(*parent_name, *tuple_type, element->column->getField()) : std::nullopt;
+}
+
 bool MergeTreeIndexConditionText::hasIndexForElementSubcolumn(const RPNBuilderTreeNode & node) const
 {
     /// A column of that name cannot be created next to the tuple, so it is the element subcolumn.
@@ -2663,13 +2685,8 @@ bool MergeTreeIndexConditionText::hasIndexForElementSubcolumn(const RPNBuilderTr
             || (is_table_column && hasIndexForColumn(*subcolumn_name) && !is_column_shadowing_map_subcolumn(*subcolumn_name));
     }
 
-    /// The subcolumn of a `Nullable` tuple keeps the values under NULL, `tupleElement` replaces them if it cannot return NULL.
-    const auto & parent_type = parent_dag_node->result_type;
-    if (!is_table_column || (parent_type->isNullable() && !canContainNull(*node.getDAGNode()->result_type)))
-        return false;
-
-    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(parent_type).get());
-    auto subcolumn_name = tuple_type ? getTupleElementSubcolumnName(parent_node.getColumnName(), *tuple_type, key) : std::nullopt;
+    /// A chain such as `tupleElement(tupleElement(t, 'n'), 'k')` reads the subcolumn `t.n.k` of a table column.
+    auto subcolumn_name = getTupleElementChainSubcolumnName(*node.getDAGNode());
     return subcolumn_name && (subcolumn_name == tuple_element_subcolumn_name || hasIndexForColumn(*subcolumn_name));
 }
 

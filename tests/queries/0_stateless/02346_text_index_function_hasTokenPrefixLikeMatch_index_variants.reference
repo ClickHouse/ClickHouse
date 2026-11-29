@@ -218,6 +218,73 @@ nullable tuple array	0
 nullable tuple array	16
 nullable tuple array	16
 nullable tuple array	16
+nested full scan	16	16	16
+nested sub index table tupleElement(tupleElement(t, n), k) hasTokenPrefix	16	16	16	16
+nested sub index table tupleElement(tupleElement(t, n), k) hasTokenLike	16	16	16	16
+nested sub index table tupleElement(tupleElement(t, n), k) hasTokenMatch	16	16	16	16
+nested sub index table t.n.k hasTokenPrefix	16	16	16	16
+nested sub index table t.n.k hasTokenLike	16	16	16	16
+nested sub index table t.n.k hasTokenMatch	16	16	16	16
+nested sub index table tupleElement(t.n, k) hasTokenPrefix	16	16	16	16
+nested sub index table tupleElement(t.n, k) hasTokenLike	16	16	16	16
+nested sub index table tupleElement(t.n, k) hasTokenMatch	16	16	16	16
+nested sub index table t.1.1 hasTokenPrefix	16	16	16	16
+nested sub index table t.1.1 hasTokenLike	16	16	16	16
+nested sub index table t.1.1 hasTokenMatch	16	16	16	16
+nested sub index merge tupleElement(tupleElement(t, n), k) hasTokenPrefix	16	16	16	16
+nested sub index merge tupleElement(tupleElement(t, n), k) hasTokenLike	16	16	16	16
+nested sub index merge tupleElement(tupleElement(t, n), k) hasTokenMatch	16	16	16	16
+nested sub index merge t.n.k hasTokenPrefix	16	16	16	16
+nested sub index merge t.n.k hasTokenLike	16	16	16	16
+nested sub index merge t.n.k hasTokenMatch	16	16	16	16
+nested sub index merge tupleElement(t.n, k) hasTokenPrefix	16	16	16	16
+nested sub index merge tupleElement(t.n, k) hasTokenLike	16	16	16	16
+nested sub index merge tupleElement(t.n, k) hasTokenMatch	16	16	16	16
+nested sub index merge t.1.1 hasTokenPrefix	16	16	16	16
+nested sub index merge t.1.1 hasTokenLike	16	16	16	16
+nested sub index merge t.1.1 hasTokenMatch	16	16	16	16
+nested chain index table tupleElement(tupleElement(t, n), k) hasTokenPrefix	16	16	16	16
+nested chain index table tupleElement(tupleElement(t, n), k) hasTokenLike	16	16	16	16
+nested chain index table tupleElement(tupleElement(t, n), k) hasTokenMatch	16	16	16	16
+nested chain index table t.n.k hasTokenPrefix	16	16	16	16
+nested chain index table t.n.k hasTokenLike	16	16	16	16
+nested chain index table t.n.k hasTokenMatch	16	16	16	16
+nested chain index table tupleElement(t.n, k) hasTokenPrefix	16	16	16	16
+nested chain index table tupleElement(t.n, k) hasTokenLike	16	16	16	16
+nested chain index table tupleElement(t.n, k) hasTokenMatch	16	16	16	16
+nested chain index table t.1.1 hasTokenPrefix	16	16	16	16
+nested chain index table t.1.1 hasTokenLike	16	16	16	16
+nested chain index table t.1.1 hasTokenMatch	16	16	16	16
+nested chain index merge tupleElement(tupleElement(t, n), k) hasTokenPrefix	16	16	16	16
+nested chain index merge tupleElement(tupleElement(t, n), k) hasTokenLike	16	16	16	16
+nested chain index merge tupleElement(tupleElement(t, n), k) hasTokenMatch	16	16	16	16
+nested chain index merge t.n.k hasTokenPrefix	16	16	16	16
+nested chain index merge t.n.k hasTokenLike	16	16	16	16
+nested chain index merge t.n.k hasTokenMatch	16	16	16	16
+nested chain index merge tupleElement(t.n, k) hasTokenPrefix	16	16	16	16
+nested chain index merge tupleElement(t.n, k) hasTokenLike	16	16	16	16
+nested chain index merge tupleElement(t.n, k) hasTokenMatch	16	16	16	16
+nested chain index merge t.1.1 hasTokenPrefix	16	16	16	16
+nested chain index merge t.1.1 hasTokenLike	16	16	16	16
+nested chain index merge t.1.1 hasTokenMatch	16	16	16	16
+nested computed tuple hasTokenPrefix	0
+nested computed tuple hasTokenLike	0
+nested computed tuple hasTokenMatch	0
+nested nullable tuple table t.n.k hasTokenPrefix	16	16	16	16
+nested nullable tuple table t.n.k hasTokenLike	16	16	16	16
+nested nullable tuple table t.n.k hasTokenMatch	16	16	16	16
+nested nullable tuple table t.1.1 hasTokenPrefix	16	16	16	16
+nested nullable tuple table t.1.1 hasTokenLike	16	16	16	16
+nested nullable tuple table t.1.1 hasTokenMatch	16	16	16	16
+nested nullable tuple merge tupleElement(tupleElement(t, n), k) hasTokenPrefix	16	16	16	16
+nested nullable tuple merge tupleElement(tupleElement(t, n), k) hasTokenLike	16	16	16	16
+nested nullable tuple merge tupleElement(tupleElement(t, n), k) hasTokenMatch	16	16	16	16
+nested nullable tuple array table tupleElement(tupleElement(t, n), k) hasTokenPrefix	16	16	16	16
+nested nullable tuple array table tupleElement(tupleElement(t, n), k) hasTokenLike	16	16	16	16
+nested nullable tuple array table tupleElement(tupleElement(t, n), k) hasTokenMatch	16	16	16	16
+nested nullable tuple array table t.n.k hasTokenPrefix	0	0	0	0
+nested nullable tuple array table t.n.k hasTokenLike	0	0	0	0
+nested nullable tuple array table t.n.k hasTokenMatch	0	0	0	0
 Enum key other spelling	16
 Enum key other spelling	16
 Enum key other spelling	16
