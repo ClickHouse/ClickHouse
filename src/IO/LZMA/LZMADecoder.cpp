@@ -110,16 +110,21 @@ struct RangeDecoder
     {
         normalize();
         log.save(prob);
-        UInt32 bound = (range >> RC_BIT_MODEL_TOTAL_BITS) * p;
-        bool bit = code >= bound;
-        UInt32 new_range_0 = bound;
-        UInt32 new_range_1 = range - bound;
-        UInt32 new_code_1 = code - bound;
-        UInt32 new_prob_0 = p + ((RC_BIT_MODEL_TOTAL - p) >> RC_MOVE_BITS);
-        UInt32 new_prob_1 = p - (p >> RC_MOVE_BITS);
-        range = bit ? new_range_1 : new_range_0;
-        code = bit ? new_code_1 : code;
-        prob = static_cast<Probability>(bit ? new_prob_1 : new_prob_0);
+        const UInt32 bound = (range >> RC_BIT_MODEL_TOTAL_BITS) * p;
+        const UInt32 new_range_1 = range - bound;
+        /// The borrow of this subtraction is the negation of the bit: everything below is selected by it.
+        UInt32 new_code_1;
+        const bool bit = !__builtin_sub_overflow(code, bound, &new_code_1);
+        range = __builtin_unpredictable(bit) ? new_range_1 : bound;
+        code = __builtin_unpredictable(bit) ? new_code_1 : code;
+
+        /** The probability moves towards zero by p >> 5 if the bit is one, and towards 2048 by (2048 - p) >> 5 if it is zero.
+          * Both are p - ((p + offset) >> 5) in the arithmetic modulo 2^16, with the offset of 0 or of 31 - 2048,
+          * so one value is selected instead of two, and the rest is the same for both: this is less work for x86-64.
+          */
+        static constexpr UInt32 offset_for_zero = (1U << RC_MOVE_BITS) - 1 - RC_BIT_MODEL_TOTAL;
+        const UInt32 moved = __builtin_unpredictable(bit) ? p : p + offset_for_zero;
+        prob = static_cast<Probability>(p - (moved >> RC_MOVE_BITS));
         return bit;
     }
 
@@ -127,7 +132,9 @@ struct RangeDecoder
     template <size_t bits, typename Log>
     ALWAYS_INLINE UInt32 decodeBitTree(Probability * tree, Log & log)
     {
-        UInt32 symbol = 1;
+        /// The index is of the size of a pointer, so it does not have to be extended for every access,
+        /// and the bit is added to it, so it can come directly from the carry flag on x86-64.
+        size_t symbol = 1;
         UInt32 p = tree[1];
         for (size_t i = 0; i < bits; ++i)
         {
@@ -138,18 +145,18 @@ struct RangeDecoder
                 next_p0 = tree[2 * symbol];
                 next_p1 = tree[2 * symbol + 1];
             }
-            UInt32 bit = decodeBitBranchless(tree[symbol], p, log);
-            symbol = (symbol << 1) | bit;
-            p = bit ? next_p1 : next_p0;
+            const UInt32 bit = decodeBitBranchless(tree[symbol], p, log);
+            symbol = 2 * symbol + bit;
+            p = __builtin_unpredictable(bit) ? next_p1 : next_p0;
         }
-        return symbol;
+        return static_cast<UInt32>(symbol);
     }
 
     /// Decodes `bits` bits, the lowest first, and adds them to `value`.
     template <typename Log>
     ALWAYS_INLINE UInt32 decodeReverseBitTree(Probability * tree, UInt32 bits, UInt32 value, Log & log)
     {
-        UInt32 index = 1;
+        size_t index = 1;
         UInt32 bit_value = 1;
         UInt32 p = tree[1];
         do
@@ -161,10 +168,10 @@ struct RangeDecoder
                 next_p0 = tree[2 * index];
                 next_p1 = tree[2 * index + 1];
             }
-            UInt32 bit = decodeBitBranchless(tree[index], p, log);
-            index = (index << 1) | bit;
-            p = bit ? next_p1 : next_p0;
-            value += bit ? bit_value : 0;
+            const UInt32 bit = decodeBitBranchless(tree[index], p, log);
+            index = 2 * index + bit;
+            p = __builtin_unpredictable(bit) ? next_p1 : next_p0;
+            value += __builtin_unpredictable(bit) ? bit_value : 0;
             bit_value <<= 1;
         } while (--bits);
         return value;
@@ -174,49 +181,53 @@ struct RangeDecoder
     template <typename Log>
     ALWAYS_INLINE UInt32 decodeMatchedLiteral(Probability * coder, UInt32 match_byte, Log & log)
     {
-        UInt32 symbol = 1;
+        /** There are three tables of 0x100 probabilities: for the bits after the first difference from the match byte,
+          * and for the bits before it when the bit of the match byte is zero and when it is one.
+          * `offset` is 0x100 until the first difference and zero after it.
+          */
+        size_t symbol = 1;
         UInt32 offset = 0x100;
         match_byte <<= 1;
         UInt32 match_bit = match_byte & offset;
-        UInt32 index = offset + match_bit + symbol;
+        size_t index = offset + match_bit + symbol;
         UInt32 p = coder[index];
         for (size_t i = 0; i < 8; ++i)
         {
-            /// Both candidates for the next bit.
+            /// Both candidates for the next bit: the context of the match byte is kept by the bit that is equal to its bit.
             match_byte <<= 1;
-            UInt32 offset_0 = offset & ~match_bit;
-            UInt32 offset_1 = offset & match_bit;
-            UInt32 index_0 = offset_0 + (match_byte & offset_0) + 2 * symbol;
-            UInt32 index_1 = offset_1 + (match_byte & offset_1) + 2 * symbol + 1;
+            const UInt32 offset_0 = offset ^ match_bit;
+            const UInt32 offset_1 = match_bit;
             UInt32 next_p0 = 0;
             UInt32 next_p1 = 0;
             if (i + 1 < 8)
             {
-                next_p0 = coder[index_0];
-                next_p1 = coder[index_1];
+                next_p0 = coder[offset_0 + (match_byte & offset_0) + 2 * symbol];
+                next_p1 = coder[offset_1 + (match_byte & offset_1) + 2 * symbol + 1];
             }
 
-            UInt32 bit = decodeBitBranchless(coder[index], p, log);
-            symbol = (symbol << 1) | bit;
-            offset = bit ? offset_1 : offset_0;
-            index = bit ? index_1 : index_0;
-            p = bit ? next_p1 : next_p0;
+            const UInt32 bit = decodeBitBranchless(coder[index], p, log);
+            symbol = 2 * symbol + bit;
+            offset = __builtin_unpredictable(bit) ? offset_1 : offset_0;
+            p = __builtin_unpredictable(bit) ? next_p1 : next_p0;
             match_bit = match_byte & offset;
+            index = offset + match_bit + symbol;
         }
-        return symbol - 256;
+        return static_cast<UInt32>(symbol) - 256;
     }
 
     /// Bits with the fixed probability of one half.
     ALWAYS_INLINE UInt32 decodeDirectBits(UInt32 value, UInt32 count)
     {
+        /// A short loop without branches on the data is better than what the unrolling makes of it.
+        #pragma clang loop unroll(disable)
         do
         {
             normalize();
             range >>= 1;
-            code -= range;
-            UInt32 mask = 0 - (code >> 31);
-            code += range & mask;
-            value = (value << 1) + (mask + 1);
+            UInt32 new_code;
+            const bool bit = !__builtin_sub_overflow(code, range, &new_code);
+            code = __builtin_unpredictable(bit) ? new_code : code;
+            value = (value << 1) + bit;
         } while (--count);
         return value;
     }
