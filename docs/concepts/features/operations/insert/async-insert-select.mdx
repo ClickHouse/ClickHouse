@@ -44,8 +44,8 @@ To help a `SELECT` produce the single block the async route requires: [`optimize
 The write side is attributed to the flush query, not to the original `INSERT ... SELECT`:
 
 - The flush query owns the write `ProfileEvents` (`InsertedRows`, `InsertedBytes`) and gets its own write-side `system.query_log` row. The original `INSERT ... SELECT` row reads `0` for those `ProfileEvents`. To see the flush's own write numbers, read its row in `system.query_log` and `system.asynchronous_insert_log`.
-- With `wait_for_async_insert = 1` (the default), the query's own `written_rows` and `written_bytes` (and the HTTP `X-ClickHouse-Summary` header) report the rows and bytes accepted from the `SELECT`, not the flush query's own total. A failed flush still surfaces as an error to the client.
-- With `wait_for_async_insert = 0`, those numbers are not reported, because the query returns before the flush result exists.
+- With `wait_for_async_insert = 1` (the default), the query's own `written_rows` and `written_bytes` (and the HTTP `X-ClickHouse-Summary` header) report the rows and bytes accepted from the `SELECT`, not the flush query's own total. The summary also has `async_accepted_rows` and `async_accepted_bytes`. A failed flush still surfaces as an error to the client.
+- With `wait_for_async_insert = 0`, `written_rows` and `written_bytes` are not reported, because the query returns before the flush result exists. `X-ClickHouse-Summary` reports only `async_accepted_bytes`, the size of the queued block.
 - The `WRITTEN_BYTES` quota is charged once, on the flush path, and is not rolled back if the flush fails.
 
 ## Cancellation and timeouts {#cancellation-and-timeouts}
