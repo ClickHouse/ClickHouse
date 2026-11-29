@@ -272,7 +272,7 @@ void LZMAEncoder::updateLengthPrices(const LengthProbabilities & probs_len, Leng
     const UInt32 b1 = a1 + bit1Price(probs_len.choice2);
     UInt32 * const table = prices.prices[pos_state];
 
-    UInt32 i;
+    UInt32 i = 0;
     for (i = 0; i < table_size && i < LEN_LOW_SYMBOLS; ++i)
         table[i] = a0 + bitTreePrice(probs_len.low[pos_state], LEN_LOW_BITS, i);
 
@@ -490,8 +490,8 @@ LZMAEncoder::Result LZMAEncoder::encode(MatchFinder & mf, UInt8 * out, size_t & 
                 break;
         }
 
-        UInt32 len;
-        UInt32 back;
+        UInt32 len = 0;
+        UInt32 back = 0;
 
         if (fast_mode)
             optimumFast(mf, back, len);
@@ -548,8 +548,8 @@ bool LZMAEncoder::reset(const LZMAOptions & options)
     resetRangeCoder();
 
     state = STATE_LIT_LIT;
-    for (size_t i = 0; i < REPS; ++i)
-        reps[i] = 0;
+    for (UInt32 & rep : reps)
+        rep = 0;
 
     probs.reset(options.lc, options.lp);
 
@@ -653,7 +653,7 @@ UInt32 LZMAEncoder::getShortRepPrice(UInt32 state_, UInt32 pos_state) const
 
 UInt32 LZMAEncoder::getPureRepPrice(UInt32 rep_index, UInt32 state_, UInt32 pos_state) const
 {
-    UInt32 price;
+    UInt32 price = 0;
 
     if (rep_index == 0)
     {
@@ -686,7 +686,7 @@ UInt32 LZMAEncoder::getRepPrice(UInt32 rep_index, UInt32 len, UInt32 state_, UIn
 UInt32 LZMAEncoder::getDistLenPrice(UInt32 dist, UInt32 len, UInt32 pos_state) const
 {
     const UInt32 dist_state = distState(len);
-    UInt32 price;
+    UInt32 price = 0;
 
     if (dist < FULL_DISTANCES)
     {
@@ -752,8 +752,8 @@ void LZMAEncoder::optimumFast(MatchFinder & mf, UInt32 & back_res, UInt32 & len_
 {
     const UInt32 nice_len = mf.nice_len;
 
-    UInt32 len_main;
-    UInt32 count;
+    UInt32 len_main = 0;
+    UInt32 count = 0;
     if (mf.read_ahead == 0)
     {
         len_main = mf.find(count, matches);
@@ -875,9 +875,9 @@ void LZMAEncoder::optimumFast(MatchFinder & mf, UInt32 & back_res, UInt32 & len_
 
     const UInt32 limit = std::max<UInt32>(2, len_main - 1);
 
-    for (UInt32 i = 0; i < REPS; ++i)
+    for (UInt32 rep : reps)
     {
-        if (memcmp(buf, buf - reps[i] - 1, limit) == 0)
+        if (memcmp(buf, buf - rep - 1, limit) == 0)
         {
             back_res = 0xFFFFFFFF;
             len_res = 1;
@@ -937,8 +937,8 @@ UInt32 LZMAEncoder::optimumNormalStart(MatchFinder & mf, UInt32 & back_res, UInt
 {
     const UInt32 nice_len = mf.nice_len;
 
-    UInt32 len_main;
-    UInt32 count;
+    UInt32 len_main = 0;
+    UInt32 count = 0;
 
     if (mf.read_ahead == 0)
     {
@@ -1109,7 +1109,7 @@ UInt32 LZMAEncoder::optimumNormalStep(
     UInt32 count = matches_count;
     UInt32 new_len = longest_match_length;
     UInt32 pos_prev = opts[cur].pos_prev;
-    UInt32 state_;
+    UInt32 state_ = 0;
 
     if (opts[cur].prev_1_is_literal)
     {
@@ -1145,7 +1145,7 @@ UInt32 LZMAEncoder::optimumNormalStep(
     }
     else
     {
-        UInt32 pos;
+        UInt32 pos = 0;
         if (opts[cur].prev_1_is_literal && opts[cur].prev_2)
         {
             pos_prev = opts[cur].pos_prev_2;
@@ -1165,7 +1165,7 @@ UInt32 LZMAEncoder::optimumNormalStep(
         {
             reps_[0] = opts[pos_prev].backs[pos];
 
-            UInt32 i;
+            UInt32 i = 0;
             for (i = 1; i <= pos; ++i)
                 reps_[i] = opts[pos_prev].backs[i - 1];
 
@@ -1459,7 +1459,7 @@ void LZMAEncoder::optimumNormal(MatchFinder & mf, UInt32 & back_res, UInt32 & le
     UInt32 local_reps[REPS];
     memcpy(local_reps, reps, sizeof(local_reps));
 
-    UInt32 cur;
+    UInt32 cur = 0;
     for (cur = 1; cur < len_end; ++cur)
     {
         longest_match_length = mf.find(matches_count, matches);

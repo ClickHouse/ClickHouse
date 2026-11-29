@@ -245,7 +245,7 @@ Status RawEncoder::encodeLZMA1(UInt8 *& out, UInt8 * out_end)
 void RawEncoder::writeLZMA2Header()
 {
     /// The header is written right before the compressed data, and its size depends on whether the properties are needed.
-    size_t pos;
+    size_t pos = 0;
 
     if (need_properties)
     {
@@ -336,7 +336,7 @@ Status RawEncoder::encodeLZMA2(UInt8 *& out, UInt8 * out_end)
             {
                 /// How much more uncompressed data the chunk can take.
                 const UInt32 left = LZMA2_UNCOMPRESSED_MAX - static_cast<UInt32>(uncompressed_size);
-                UInt32 limit;
+                UInt32 limit = 0;
 
                 if (left < mf.match_len_max)
                     limit = 0;

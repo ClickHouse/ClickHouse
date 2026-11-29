@@ -291,7 +291,7 @@ bool calculateSizes(const MatchFinder::Options & options, Sizes & sizes)
     const UInt32 hash_bytes = hashBytes(options.type);
     const bool is_bt = isBinaryTree(options.type);
 
-    UInt32 hs;
+    UInt32 hs = 0;
     if (hash_bytes == 2)
     {
         hs = 0xFFFF;
@@ -491,9 +491,7 @@ UInt32 MatchFinder::find(UInt32 & count, Match * matches)
         /// The match finder does not look further than `nice_len`, but the match can be longer.
         if (len_best == nice_len)
         {
-            UInt32 limit = avail() + 1;
-            if (limit > match_len_max)
-                limit = match_len_max;
+            const UInt32 limit = std::min(avail() + 1, match_len_max);
 
             const UInt8 * p1 = ptr() - 1;
             const UInt8 * p2 = p1 - matches[count - 1].dist - 1;
@@ -696,7 +694,7 @@ UInt32 MatchFinder::findInHashChainBatch(
             break;
 
         const UInt8 * const next_cur = cur + i;
-        UInt32 next_match;
+        UInt32 next_match = 0;
         if constexpr (hash_bytes == 3)
             next_match = hash[FIX_3_HASH_SIZE + Hash3(next_cur, hash_mask).hash_value];
         else
@@ -868,8 +866,7 @@ UInt32 MatchFinder::findHC4(Match * matches)
         }
     }
 
-    if (len_best < 3)
-        len_best = 3;
+    len_best = std::max<UInt32>(len_best, 3);
 
     if (isBatchSearchEnabled(pos))
     {
@@ -1044,8 +1041,7 @@ UInt32 MatchFinder::findBT4(Match * matches)
         }
     }
 
-    if (len_best < 3)
-        len_best = 3;
+    len_best = std::max<UInt32>(len_best, 3);
 
     matches_count = static_cast<UInt32>(
         findInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best) - matches);

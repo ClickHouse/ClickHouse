@@ -23,16 +23,30 @@ Status Coder::code(const UInt8 *& in, const UInt8 * in_end, UInt8 *& out, UInt8 
     else if (finishing)
         return Status::ProgramError;
 
-    const UInt8 * const in_before = in;
-    const UInt8 * const out_before = out;
+    /** A caller that has no input or no room for the output can pass null pointers.
+      * They are replaced, because the functions for copying memory do not accept null pointers, even with zero sizes.
+      */
+    static constexpr UInt8 no_input = 0;
+    static UInt8 no_output = 0;
 
-    Status status = codeImpl(in, in_end, out, out_end, action);
+    const UInt8 * const in_before = in ? in : &no_input;
+    UInt8 * const out_before = out ? out : &no_output;
+    const UInt8 * in_pos = in_before;
+    UInt8 * out_pos = out_before;
+
+    Status status = codeImpl(in_pos, in ? in_end : in_before, out_pos, out ? out_end : out_before, action);
+
+    const bool has_progress = in_pos != in_before || out_pos != out_before;
+    if (in)
+        in = in_pos;
+    if (out)
+        out = out_pos;
 
     switch (status)
     {
         case Status::Ok:
             /// It is normal to make no progress once, for example, when the caller has no more input yet.
-            if (in == in_before && out == out_before)
+            if (!has_progress)
             {
                 if (allow_buffer_error)
                     status = Status::BufferError;
@@ -83,7 +97,7 @@ public:
     {
     }
 
-    UInt64 memoryUsage() const override { return memory_usage; }
+    [[nodiscard]] UInt64 memoryUsage() const override { return memory_usage; }
 
 private:
     enum class Sequence : UInt8
@@ -349,8 +363,8 @@ private:
     UInt64 uncompressed_limit = 0;
 
     size_t pos = 0;
-    UInt8 buffer[BLOCK_HEADER_SIZE_MAX];
-    UInt8 calculated_check[Check::MAX_SIZE];
+    UInt8 buffer[BLOCK_HEADER_SIZE_MAX]{};
+    UInt8 calculated_check[Check::MAX_SIZE]{};
 };
 
 
@@ -363,7 +377,7 @@ public:
     {
     }
 
-    UInt64 memoryUsage() const override { return memory_usage; }
+    [[nodiscard]] UInt64 memoryUsage() const override { return memory_usage; }
 
 private:
     Status codeImpl(const UInt8 *& in, const UInt8 * in_end, UInt8 *& out, UInt8 * out_end, Action) override
@@ -405,7 +419,7 @@ private:
 
     const UInt64 memory_limit;
     UInt64 memory_usage = 32768;
-    UInt8 header[13];
+    UInt8 header[13]{};
     size_t pos = 0;
     std::unique_ptr<LZMA1Decoder> decoder;
 };
@@ -420,7 +434,7 @@ public:
         return raw.init(filters);
     }
 
-    UInt64 memoryUsage() const override { return memory_usage; }
+    [[nodiscard]] UInt64 memoryUsage() const override { return memory_usage; }
 
 private:
     Status codeImpl(const UInt8 *& in, const UInt8 * in_end, UInt8 *& out, UInt8 * out_end, Action) override

@@ -440,15 +440,15 @@ bool encodeBlockHeader(BlockHeader & header, UInt8 * out)
 }
 
 
-void IndexHash::Info::append(UInt64 unpadded_size, UInt64 uncompressed_size_)
+void IndexHash::Info::append(UInt64 unpadded_size_, UInt64 uncompressed_size_)
 {
-    blocks_size += roundUpTo4(unpadded_size);
+    blocks_size += roundUpTo4(unpadded_size_);
     uncompressed_size += uncompressed_size_;
-    index_list_size += sizeOfVLI(unpadded_size) + sizeOfVLI(uncompressed_size_);
+    index_list_size += sizeOfVLI(unpadded_size_) + sizeOfVLI(uncompressed_size_);
     ++count;
 
     UInt8 sizes[16];
-    unalignedStoreLittleEndian<UInt64>(sizes, unpadded_size);
+    unalignedStoreLittleEndian<UInt64>(sizes, unpadded_size_);
     unalignedStoreLittleEndian<UInt64>(sizes + 8, uncompressed_size_);
     hash.update(sizes, sizeof(sizes));
 }
@@ -514,8 +514,8 @@ Status IndexHash::decode(const UInt8 *& in, const UInt8 * in_end)
             case Sequence::Unpadded:
             case Sequence::Uncompressed:
             {
-                UInt64 & size = sequence == Sequence::Unpadded ? unpadded_size : uncompressed_size;
-                status = decodeVLI(size, pos, in, in_end);
+                UInt64 & value = sequence == Sequence::Unpadded ? unpadded_size : uncompressed_size;
+                status = decodeVLI(value, pos, in, in_end);
                 if (status != Status::StreamEnd)
                 {
                     update_crc();
@@ -592,6 +592,65 @@ Status IndexHash::decode(const UInt8 *& in, const UInt8 * in_end)
 
     update_crc();
     return Status::Ok;
+}
+
+
+bool getStreamUncompressedSize(const UInt8 * data, size_t size, UInt64 & uncompressed_size)
+{
+    if (size < 2 * STREAM_HEADER_SIZE)
+        return false;
+
+    /// The footer tells the size of the index, which is located right before it.
+    const UInt8 * const footer = data + size - STREAM_HEADER_SIZE;
+    StreamFlags flags;
+    if (decodeStreamFooter(flags, footer) != Status::Ok)
+        return false;
+
+    if (flags.backward_size < BACKWARD_SIZE_MIN || flags.backward_size > size - 2 * STREAM_HEADER_SIZE)
+        return false;
+
+    const size_t index_size = static_cast<size_t>(flags.backward_size);
+    const UInt8 * pos = footer - index_size;
+    const UInt8 * const index_end = footer - sizeof(UInt32);
+
+    if (crc32(pos, index_size - sizeof(UInt32)) != unalignedLoadLittleEndian<UInt32>(index_end))
+        return false;
+
+    if (*pos != INDEX_INDICATOR)
+        return false;
+    ++pos;
+
+    UInt64 count = 0;
+    if (!decodeVLI(count, pos, index_end))
+        return false;
+
+    UInt64 total = 0;
+    for (UInt64 i = 0; i < count; ++i)
+    {
+        UInt64 unpadded_size = 0;
+        UInt64 block_uncompressed_size = 0;
+        if (!decodeVLI(unpadded_size, pos, index_end) || !decodeVLI(block_uncompressed_size, pos, index_end))
+            return false;
+        if (unpadded_size < UNPADDED_SIZE_MIN || unpadded_size > UNPADDED_SIZE_MAX)
+            return false;
+
+        total += block_uncompressed_size;
+        if (total > VLI_MAX)
+            return false;
+    }
+
+    /// The padding, up to three zero bytes.
+    if (index_end - pos > 3)
+        return false;
+    while (pos != index_end)
+    {
+        if (*pos != 0x00)
+            return false;
+        ++pos;
+    }
+
+    uncompressed_size = total;
+    return true;
 }
 
 }

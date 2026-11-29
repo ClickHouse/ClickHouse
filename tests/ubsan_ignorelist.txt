@@ -45,3 +45,9 @@ src:*/widechar_width/*
 # attributes and one more chance to miss a sibling.
 src:*/Client/BuzzHouse/Utils/HugeInt.cpp
 src:*/Client/BuzzHouse/Utils/UHugeInt.cpp
+
+# The implementation of LZMA: the range coder with its branchless updates of probabilities,
+# the hash functions and the cyclic positions of the match finders, CRC32, CRC64 and SHA-256,
+# the BCJ filters converting between relative and absolute addresses - all of it is arithmetic
+# modulo 2^32 or 2^64 by construction, in almost every function of the library.
+src:*/IO/LZMA/*

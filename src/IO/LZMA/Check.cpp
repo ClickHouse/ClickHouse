@@ -205,7 +205,7 @@ UInt64 crc64Folding(const UInt8 * data, size_t size, UInt64 crc)
     v0 = exclusiveOr(exclusiveOr(v0, v2), v1);
     crc = getHigh(v0);
 
-    return crcBytes(crc64_tables, data + blocks * 16, size % 16, crc);
+    return crc64Generic(data + blocks * 16, size % 16, crc);
 }
 
 #endif
@@ -226,7 +226,7 @@ UInt32 crc32Folding(const UInt8 * data, size_t size, UInt32 crc)
     v0 = exclusiveOr(v0, v1);
     crc = static_cast<UInt32>(_mm_extract_epi32(v0, 2));
 
-    return crcBytes(crc32_tables, data + blocks * 16, size % 16, crc);
+    return crc32Generic(data + blocks * 16, size % 16, crc);
 }
 
 #endif
@@ -255,7 +255,7 @@ UInt32 crc32(const UInt8 * data, size_t size, UInt32 crc)
     if (size >= 16)
         crc = crc32Folding(data, size, crc);
     else
-        crc = crcBytes(crc32_tables, data, size, crc);
+        crc = crc32Generic(data, size, crc);
 #else
     crc = crc32Generic(data, size, crc);
 #endif
@@ -269,7 +269,7 @@ UInt64 crc64(const UInt8 * data, size_t size, UInt64 crc)
     if (size >= 16)
         crc = crc64Folding(data, size, crc);
     else
-        crc = crcBytes(crc64_tables, data, size, crc);
+        crc = crc64Generic(data, size, crc);
 #else
     crc = crc64Generic(data, size, crc);
 #endif

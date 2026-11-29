@@ -32,7 +32,7 @@ struct Dictionary
     /// Set by the decoder to request forgetting the history after the decoded data is taken out.
     bool need_reset = false;
 
-    bool empty() const { return pos == 0 && !wrapped; }
+    [[nodiscard]] bool empty() const { return pos == 0 && !wrapped; }
 };
 
 /// What liblzma reports as the memory usage of its LZMA decoder: the probabilities and the state.
@@ -62,7 +62,7 @@ private:
     /// 22 bits coded with probabilities and 26 direct bits.
     static constexpr size_t MAX_SYMBOL_INPUT = 20;
 
-    Probabilities probs;
+    Probabilities probs{};
 
     UInt32 range = 0xFFFFFFFF;
     UInt32 code = 0;
@@ -90,7 +90,7 @@ private:
     bool end_marker_seen = false;
 
     /// The input bytes of an incomplete symbol, kept until more input arrives.
-    UInt8 tail[MAX_SYMBOL_INPUT];
+    UInt8 tail[MAX_SYMBOL_INPUT]{};
     UInt32 tail_size = 0;
 };
 

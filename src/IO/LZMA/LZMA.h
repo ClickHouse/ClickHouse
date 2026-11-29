@@ -12,7 +12,13 @@
   * The library is self-contained: it depends only on the headers from `base`, does not throw exceptions by itself
   * (the only exceptions that can leave it come from memory allocations), and reports errors with `Status`.
   * The wrappers for the rest of the code are `LZMAInflatingReadBuffer` and `LZMADeflatingWriteBuffer`.
-  * Third-party C libraries (`libarchive`, `minizip-ng`) use it through the facade in `compat/lzma.h`.
+  * Third-party libraries (`libarchive`, `minizip-ng`, `avro`) use it through the facade in `compat/lzma.h`.
+  *
+  * The formats and the algorithms are by Igor Pavlov (LZMA SDK) and Lasse Collin (XZ Utils), both of which
+  * were released into the public domain (the recent versions of XZ Utils are under the 0BSD license).
+  * To give the same output, the encoder makes the same decisions as the encoder of XZ Utils 5.8,
+  * and the tables of the prices of bits and the constants for folding CRC with carry-less multiplication
+  * are the same as there.
   */
 namespace DB::LZMA
 {
@@ -104,9 +110,8 @@ inline constexpr size_t FILTERS_MAX = 4;
 /// Options of the LZMA1 and LZMA2 filters.
 struct LZMAOptions
 {
+    /// Preset dictionaries are not supported.
     UInt32 dict_size = DICT_SIZE_DEFAULT;
-    const UInt8 * preset_dict = nullptr;
-    UInt32 preset_dict_size = 0;
     /// The number of literal context bits, literal position bits, and position bits.
     UInt32 lc = 3;
     UInt32 lp = 0;
@@ -151,7 +156,7 @@ struct FilterChain
     }
 
     /// Whether the chain has a supported structure and options.
-    bool isValid() const;
+    [[nodiscard]] bool isValid() const;
 };
 
 /// A streaming coder. Every call consumes some input and produces some output, advancing both pointers.
@@ -169,7 +174,7 @@ public:
     Status code(const UInt8 *& in, const UInt8 * in_end, UInt8 *& out, UInt8 * out_end, Action action);
 
     /// An estimation of the memory used by the coder.
-    virtual UInt64 memoryUsage() const { return 0; }
+    [[nodiscard]] virtual UInt64 memoryUsage() const { return 0; }
 
 protected:
     virtual Status codeImpl(const UInt8 *& in, const UInt8 * in_end, UInt8 *& out, UInt8 * out_end, Action action) = 0;
@@ -215,5 +220,12 @@ UInt64 rawEncoderMemoryUsage(const FilterChain & filters);
   */
 ssize_t encodeFilterProperties(const Filter & filter, UInt8 * out);
 bool decodeFilterProperties(Filter & filter, const UInt8 * props, size_t props_size);
+
+/** The total size of the uncompressed data of an `.xz` stream that is completely in memory.
+  * It is taken from the index at the end of the stream, without decompression.
+  * If there are several concatenated streams, this is the size of the last one.
+  * Returns false if the end of the data does not look like a valid stream.
+  */
+bool getStreamUncompressedSize(const UInt8 * data, size_t size, UInt64 & uncompressed_size);
 
 }

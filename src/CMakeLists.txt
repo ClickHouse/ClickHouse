@@ -806,7 +806,7 @@ if (TARGET ch_contrib::simdcomp)
 endif()
 
 target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::zstd)
-target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::xz)
+target_link_libraries(clickhouse_common_io PUBLIC clickhouse_lzma)
 
 if (TARGET ch_contrib::pocketfft)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::pocketfft)

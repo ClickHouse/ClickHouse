@@ -23,9 +23,9 @@ public:
     void finish(UInt8 * digest);
 
 private:
-    UInt32 state[8];
+    UInt32 state[8]{};
     UInt64 total_size = 0;
-    UInt8 block[64];
+    UInt8 block[64]{};
 };
 
 /// The check of the uncompressed data of a block.

@@ -1,7 +1,6 @@
 #include <IO/CompressionLibraryErrors.h>
 
 #include <fmt/format.h>
-#include <lzma.h>
 
 #include "config.h"
 
@@ -31,24 +30,23 @@ std::string bzip2ErrorToString(int code)
 }
 #endif
 
-std::string lzmaErrorToString(int code, bool is_encoder)
+std::string lzmaErrorToString(LZMA::Status status, bool is_encoder)
 {
-    switch (code)
+    switch (status)
     {
-        case LZMA_NO_CHECK: return "No integrity check (LZMA_NO_CHECK)";
-        case LZMA_UNSUPPORTED_CHECK: return "Unsupported type of integrity check (LZMA_UNSUPPORTED_CHECK)";
-        case LZMA_MEM_ERROR: return "Cannot allocate memory (LZMA_MEM_ERROR)";
-        case LZMA_MEMLIMIT_ERROR: return "Memory usage limit reached (LZMA_MEMLIMIT_ERROR)";
-        case LZMA_FORMAT_ERROR: return "Not an xz stream (LZMA_FORMAT_ERROR)";
-        case LZMA_OPTIONS_ERROR: return "Unsupported options (LZMA_OPTIONS_ERROR)";
-        case LZMA_DATA_ERROR:
+        case LZMA::Status::Ok: return "No error (LZMA_OK)";
+        case LZMA::Status::StreamEnd: return "End of stream (LZMA_STREAM_END)";
+        case LZMA::Status::MemoryLimitError: return "Memory usage limit reached (LZMA_MEMLIMIT_ERROR)";
+        case LZMA::Status::FormatError: return "Not an xz stream (LZMA_FORMAT_ERROR)";
+        case LZMA::Status::OptionsError: return "Unsupported options (LZMA_OPTIONS_ERROR)";
+        case LZMA::Status::DataError:
             return is_encoder ? "Data exceeds the size limits of the xz format (LZMA_DATA_ERROR)"
                               : "Compressed data is corrupt (LZMA_DATA_ERROR)";
-        case LZMA_BUF_ERROR:
+        case LZMA::Status::BufferError:
             return is_encoder ? "No progress is possible (LZMA_BUF_ERROR)" : "Unexpected end of input (LZMA_BUF_ERROR)";
-        case LZMA_PROG_ERROR: return "Invalid arguments (LZMA_PROG_ERROR)";
-        default: return fmt::format("Unknown error code {}", code);
+        case LZMA::Status::ProgramError: return "Invalid arguments (LZMA_PROG_ERROR)";
     }
+    return fmt::format("Unknown error code {}", static_cast<int>(status));
 }
 
 }

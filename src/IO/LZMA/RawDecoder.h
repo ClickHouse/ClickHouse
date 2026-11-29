@@ -27,7 +27,7 @@ public:
     Status decode(const UInt8 *& in, const UInt8 * in_end, UInt8 *& out, UInt8 * out_end);
 
     /// Whether there is decoded data that did not fit to the output.
-    bool hasPendingOutput() const { return pending_pos < pending_size; }
+    [[nodiscard]] bool hasPendingOutput() const { return pending_pos < pending_size; }
 
     static UInt64 memoryUsage(const FilterChain & chain);
 

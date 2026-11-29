@@ -1,0 +1,46 @@
+<!--
+    Reading and writing files with the `xz` compression method: LZMA2 with the x86 BCJ filter and CRC64
+    in the `.xz` container, implemented in `src/IO/LZMA`.
+    The data is text (`URL` and `Title` of `hits_10m_single` in `TSV`) and binary columns (integers in `RowBinary`).
+    The files to read are written by the fill queries with the default level, once per server.
+    The timed writes go to `/dev/null`, so nothing is left of them, and the levels cover both kinds of match finders:
+    hash chains (levels 1 and 3) and binary trees (level 6).
+    Everything is in one thread, so the order of rows and the compressed data are the same in every run.
+-->
+<test>
+
+<preconditions>
+    <table_exists>hits_10m_single</table_exists>
+</preconditions>
+
+<settings>
+    <max_threads>1</max_threads>
+    <max_insert_threads>1</max_insert_threads>
+    <output_format_parallel_formatting>0</output_format_parallel_formatting>
+    <input_format_parallel_parsing>0</input_format_parallel_parsing>
+</settings>
+
+<substitutions>
+    <substitution>
+        <name>level</name>
+        <values>
+            <value>1</value>
+            <value>3</value>
+            <value>6</value>
+        </values>
+    </substitution>
+</substitutions>
+
+<fill_query>INSERT INTO FUNCTION file('perf_xz_text.tsv.xz', 'TSV', 'URL String, Title String') SELECT URL, Title FROM hits_10m_single LIMIT 500000 SETTINGS engine_file_truncate_on_insert = 1</fill_query>
+<fill_query>INSERT INTO FUNCTION file('perf_xz_binary.bin.xz', 'RowBinary', 'WatchID Int64, EventTime DateTime, RegionID UInt32, UserID Int64, URLHash Int64') SELECT WatchID, EventTime, RegionID, UserID, URLHash FROM hits_10m_single LIMIT 1000000 SETTINGS engine_file_truncate_on_insert = 1</fill_query>
+
+<query>SELECT count() FROM file('perf_xz_text.tsv.xz', 'LineAsString', 'line String')</query>
+<query>SELECT sum(WatchID), sum(UserID) FROM file('perf_xz_binary.bin.xz', 'RowBinary', 'WatchID Int64, EventTime DateTime, RegionID UInt32, UserID Int64, URLHash Int64')</query>
+
+<query>INSERT INTO FUNCTION file('/dev/null', 'TSV', 'URL String, Title String', 'xz') SELECT URL, Title FROM hits_10m_single LIMIT 30000 SETTINGS output_format_compression_level = {level}</query>
+<query>INSERT INTO FUNCTION file('/dev/null', 'RowBinary', 'WatchID Int64, EventTime DateTime, RegionID UInt32, UserID Int64, URLHash Int64', 'xz') SELECT WatchID, EventTime, RegionID, UserID, URLHash FROM hits_10m_single LIMIT 100000 SETTINGS output_format_compression_level = {level}</query>
+
+<drop_query>INSERT INTO FUNCTION file('perf_xz_text.tsv.xz', 'TSV', 'URL String, Title String') SELECT '', '' FROM numbers(0) SETTINGS engine_file_truncate_on_insert = 1</drop_query>
+<drop_query>INSERT INTO FUNCTION file('perf_xz_binary.bin.xz', 'RowBinary', 'WatchID Int64, EventTime DateTime, RegionID UInt32, UserID Int64, URLHash Int64') SELECT 0, 0, 0, 0, 0 FROM numbers(0) SETTINGS engine_file_truncate_on_insert = 1</drop_query>
+
+</test>

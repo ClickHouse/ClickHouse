@@ -95,7 +95,7 @@ public:
     Status decode(const UInt8 *& in, const UInt8 * in_end);
 
     /// The size of the index according to the decoded blocks.
-    UInt64 size() const { return indexSize(blocks.count, blocks.index_list_size); }
+    [[nodiscard]] UInt64 size() const { return indexSize(blocks.count, blocks.index_list_size); }
 
 private:
     struct Info
@@ -106,7 +106,7 @@ private:
         UInt64 index_list_size = 0;
         SHA256 hash;
 
-        void append(UInt64 unpadded_size, UInt64 uncompressed_size_);
+        void append(UInt64 unpadded_size_, UInt64 uncompressed_size_);
     };
 
     enum class Sequence : UInt8

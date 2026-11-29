@@ -104,7 +104,7 @@ size_t filterX86(UInt32 & prev_mask_ref, UInt32 & prev_pos_ref, UInt32 now_pos, 
             UInt32 src = (static_cast<UInt32>(b) << 24) | (static_cast<UInt32>(buffer[buffer_pos + 3]) << 16)
                 | (static_cast<UInt32>(buffer[buffer_pos + 2]) << 8) | buffer[buffer_pos + 1];
 
-            UInt32 dest;
+            UInt32 dest = 0;
             while (true)
             {
                 if (is_encoder)
@@ -147,7 +147,7 @@ size_t filterX86(UInt32 & prev_mask_ref, UInt32 & prev_pos_ref, UInt32 now_pos, 
 size_t filterARM(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t size)
 {
     size &= ~static_cast<size_t>(3);
-    size_t i;
+    size_t i = 0;
     for (i = 0; i < size; i += 4)
     {
         /// The BL instruction.
@@ -156,7 +156,7 @@ size_t filterARM(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t size)
             UInt32 src = (static_cast<UInt32>(buffer[i + 2]) << 16) | (static_cast<UInt32>(buffer[i + 1]) << 8) | buffer[i];
             src <<= 2;
 
-            UInt32 dest;
+            UInt32 dest = 0;
             if (is_encoder)
                 dest = now_pos + static_cast<UInt32>(i) + 8 + src;
             else
@@ -177,7 +177,7 @@ size_t filterARMThumb(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t si
         return 0;
 
     size -= 4;
-    size_t i;
+    size_t i = 0;
     for (i = 0; i <= size; i += 2)
     {
         if ((buffer[i + 1] & 0xF8) == 0xF0 && (buffer[i + 3] & 0xF8) == 0xF8)
@@ -186,7 +186,7 @@ size_t filterARMThumb(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t si
                 | ((static_cast<UInt32>(buffer[i + 3]) & 7) << 8) | buffer[i + 2];
             src <<= 1;
 
-            UInt32 dest;
+            UInt32 dest = 0;
             if (is_encoder)
                 dest = now_pos + static_cast<UInt32>(i) + 4 + src;
             else
@@ -206,7 +206,7 @@ size_t filterARMThumb(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t si
 size_t filterARM64(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t size)
 {
     size &= ~static_cast<size_t>(3);
-    size_t i;
+    size_t i = 0;
     for (i = 0; i < size; i += 4)
     {
         UInt32 pc = now_pos + static_cast<UInt32>(i);
@@ -251,7 +251,7 @@ size_t filterARM64(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t size)
 size_t filterPowerPC(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t size)
 {
     size &= ~static_cast<size_t>(3);
-    size_t i;
+    size_t i = 0;
     for (i = 0; i < size; i += 4)
     {
         /// The branch with the link: the opcode is 18, AA is 0, LK is 1.
@@ -260,7 +260,7 @@ size_t filterPowerPC(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t siz
             const UInt32 src = ((static_cast<UInt32>(buffer[i]) & 3) << 24) | (static_cast<UInt32>(buffer[i + 1]) << 16)
                 | (static_cast<UInt32>(buffer[i + 2]) << 8) | (static_cast<UInt32>(buffer[i + 3]) & ~3U);
 
-            UInt32 dest;
+            UInt32 dest = 0;
             if (is_encoder)
                 dest = now_pos + static_cast<UInt32>(i) + src;
             else
@@ -285,7 +285,7 @@ size_t filterIA64(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t size)
         4, 4, 0, 0, 4, 4, 0, 0};
 
     size &= ~static_cast<size_t>(15);
-    size_t i;
+    size_t i = 0;
     for (i = 0; i < size; i += 16)
     {
         const UInt32 instr_template = buffer[i] & 0x1F;
@@ -312,7 +312,7 @@ size_t filterIA64(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t size)
                 src |= static_cast<UInt32>((inst_norm >> 36) & 1) << 20;
                 src <<= 4;
 
-                UInt32 dest;
+                UInt32 dest = 0;
                 if (is_encoder)
                     dest = now_pos + static_cast<UInt32>(i) + src;
                 else
@@ -338,7 +338,7 @@ size_t filterIA64(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t size)
 size_t filterSPARC(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t size)
 {
     size &= ~static_cast<size_t>(3);
-    size_t i;
+    size_t i = 0;
     for (i = 0; i < size; i += 4)
     {
         /// The CALL instruction with a small displacement.
@@ -347,7 +347,7 @@ size_t filterSPARC(UInt32 now_pos, bool is_encoder, UInt8 * buffer, size_t size)
             UInt32 src = unalignedLoadBigEndian<UInt32>(buffer + i);
             src <<= 2;
 
-            UInt32 dest;
+            UInt32 dest = 0;
             if (is_encoder)
                 dest = now_pos + static_cast<UInt32>(i) + src;
             else
@@ -378,7 +378,7 @@ size_t filterRISCVEncode(UInt32 now_pos, UInt8 * buffer, size_t size)
         return 0;
 
     size -= 8;
-    size_t i;
+    size_t i = 0;
     for (i = 0; i <= size; i += 2)
     {
         UInt32 inst = buffer[i];
@@ -457,7 +457,7 @@ size_t filterRISCVDecode(UInt32 now_pos, UInt8 * buffer, size_t size)
         return 0;
 
     size -= 8;
-    size_t i;
+    size_t i = 0;
     for (i = 0; i <= size; i += 2)
     {
         UInt32 inst = buffer[i];
@@ -483,7 +483,7 @@ size_t filterRISCVDecode(UInt32 now_pos, UInt8 * buffer, size_t size)
         }
         else if ((inst & 0x7F) == 0x17)
         {
-            UInt32 inst2;
+            UInt32 inst2 = 0;
 
             inst |= static_cast<UInt32>(buffer[i + 1]) << 8;
             inst |= static_cast<UInt32>(buffer[i + 2]) << 16;

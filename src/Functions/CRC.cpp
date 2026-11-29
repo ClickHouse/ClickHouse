@@ -1,5 +1,5 @@
 #include <zlib.h>
-#include <lzma.h>
+#include <IO/LZMA/Check.h>
 #include <base/unaligned.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -67,13 +67,10 @@ struct CRC64ECMAImpl : public CRCImpl<UInt64, CRC64_ECMA>
 
     static UInt64 makeCRC(const unsigned char * buf, size_t size)
     {
-#if defined(__x86_64__)
-        /// xz uses PCLMUL on x86 and is faster at every length. Elsewhere it has only a slice-by-4 table, slower than ours.
-        /// xz starts from and finally inverts `~0`.
-        return ~lzma_crc64(buf, size, ~0ULL);
-#else
-        return CRCImpl::makeCRC(buf, size);
-#endif
+        /// The implementation for the `.xz` format uses carry-less multiplication on x86-64 and AArch64,
+        /// and the same slicing-by-8 table as here for short strings and on other platforms.
+        /// It starts from and finally inverts `~0`.
+        return ~DB::LZMA::crc64(reinterpret_cast<const UInt8 *>(buf), size, ~0ULL);
     }
 };
 

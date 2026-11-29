@@ -40,7 +40,7 @@ private:
 
     /// The state of the delta filter: the latest `delta_distance` bytes of the original data.
     UInt32 delta_distance = 0;
-    UInt8 delta_history[256];
+    UInt8 delta_history[256]{};
 };
 
 /** Several filters that are applied one after another to the data in a buffer.
@@ -63,7 +63,7 @@ public:
     /// `filters_` are in the order of application. Returns false if something is not supported.
     bool init(const Filter * filters_, size_t count_, bool is_encoder);
 
-    size_t size() const { return count; }
+    [[nodiscard]] size_t size() const { return count; }
 
     size_t putTails(UInt8 * buffer);
     UInt8 * apply(UInt8 * buffer, UInt8 * end, bool is_last);
@@ -71,7 +71,7 @@ public:
 private:
     InPlaceFilter filters[MAX_FILTERS];
     size_t count = 0;
-    UInt8 tails[MAX_FILTERS][InPlaceFilter::MAX_LOOKAHEAD];
+    UInt8 tails[MAX_FILTERS][InPlaceFilter::MAX_LOOKAHEAD]{};
     size_t tail_sizes[MAX_FILTERS] = {};
     /// The offsets of the tails in the buffer, set by `putTails`.
     size_t starts[MAX_FILTERS] = {};

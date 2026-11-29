@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <vector>
 
 
 namespace DB::LZMA
@@ -58,7 +57,7 @@ public:
         return Status::Ok;
     }
 
-    UInt64 memoryUsage() const override { return memory_usage; }
+    [[nodiscard]] UInt64 memoryUsage() const override { return memory_usage; }
 
 private:
     enum class Sequence : UInt8
@@ -73,11 +72,9 @@ private:
         StreamFooter,
     };
 
-    struct IndexRecord
-    {
-        UInt64 unpadded_size;
-        UInt64 uncompressed_size;
-    };
+    /// Without the actions that flush a block, a stream has one block, or none if the input is empty.
+    /// So the index has at most one record: the indicator, the number of records, two sizes, the padding, and CRC32.
+    static constexpr size_t INDEX_SIZE_MAX = 1 + 1 + 2 * VLI_BYTES_MAX + 3 + 4;
 
     Status codeImpl(const UInt8 *& in, const UInt8 * in_end, UInt8 *& out, UInt8 * out_end, Action action) override
     {
@@ -113,6 +110,10 @@ private:
                         sequence = Sequence::Index;
                         break;
                     }
+
+                    /// More input after the end of the block: the input was continued after `Action::Finish`.
+                    if (has_block)
+                        return Status::ProgramError;
 
                     if (!block_encoder_is_initialized)
                     {
@@ -187,20 +188,21 @@ private:
                         return Status::Ok;
                     buffer_pos = 0;
 
-                    index.push_back({block.header_size + compressed_size + Check::size(check_id), uncompressed_size});
+                    has_block = true;
+                    block_unpadded_size = block.header_size + compressed_size + Check::size(check_id);
                     sequence = Sequence::BlockInit;
                     break;
                 }
 
                 case Sequence::Index:
                 {
-                    flushBuffer(index_data.data(), buffer_pos, index_data.size(), out, out_end);
-                    if (buffer_pos < index_data.size())
+                    flushBuffer(index_data, buffer_pos, index_size, out, out_end);
+                    if (buffer_pos < index_size)
                         return Status::Ok;
 
                     StreamFlags flags;
                     flags.check = check_id;
-                    flags.backward_size = index_data.size();
+                    flags.backward_size = index_size;
                     encodeStreamFooter(flags, buffer);
                     buffer_size = STREAM_HEADER_SIZE;
                     buffer_pos = 0;
@@ -215,28 +217,22 @@ private:
 
     void encodeIndex()
     {
-        index_data.clear();
-        index_data.push_back(INDEX_INDICATOR);
+        index_size = 0;
+        index_data[index_size++] = INDEX_INDICATOR;
+        /// The number of records.
+        index_data[index_size++] = has_block ? 1 : 0;
 
-        UInt8 vli[VLI_BYTES_MAX];
-        size_t size = encodeVLI(index.size(), vli);
-        index_data.insert(index_data.end(), vli, vli + size);
-
-        for (const IndexRecord & record : index)
+        if (has_block)
         {
-            size = encodeVLI(record.unpadded_size, vli);
-            index_data.insert(index_data.end(), vli, vli + size);
-            size = encodeVLI(record.uncompressed_size, vli);
-            index_data.insert(index_data.end(), vli, vli + size);
+            index_size += encodeVLI(block_unpadded_size, index_data + index_size);
+            index_size += encodeVLI(uncompressed_size, index_data + index_size);
         }
 
-        while (index_data.size() & 3)
-            index_data.push_back(0x00);
+        while (index_size & 3)
+            index_data[index_size++] = 0x00;
 
-        UInt32 crc = crc32(index_data.data(), index_data.size());
-        UInt8 crc_bytes[4];
-        unalignedStoreLittleEndian<UInt32>(crc_bytes, crc);
-        index_data.insert(index_data.end(), crc_bytes, crc_bytes + 4);
+        unalignedStoreLittleEndian<UInt32>(index_data + index_size, crc32(index_data, index_size));
+        index_size += 4;
 
         buffer_pos = 0;
     }
@@ -256,12 +252,14 @@ private:
     UInt64 uncompressed_size = 0;
     UInt64 padded_size = 0;
 
-    std::vector<IndexRecord> index;
-    std::vector<UInt8> index_data;
+    bool has_block = false;
+    UInt64 block_unpadded_size = 0;
+    UInt8 index_data[INDEX_SIZE_MAX]{};
+    size_t index_size = 0;
 
     size_t buffer_pos = 0;
     size_t buffer_size = 0;
-    UInt8 buffer[BLOCK_HEADER_SIZE_MAX];
+    UInt8 buffer[BLOCK_HEADER_SIZE_MAX]{};
 };
 
 
@@ -302,7 +300,7 @@ public:
         return raw.init(chain);
     }
 
-    UInt64 memoryUsage() const override { return memory_usage; }
+    [[nodiscard]] UInt64 memoryUsage() const override { return memory_usage; }
 
 private:
     Status codeImpl(const UInt8 *& in, const UInt8 * in_end, UInt8 *& out, UInt8 * out_end, Action action) override
@@ -319,7 +317,7 @@ private:
 
     RawEncoder raw;
     UInt64 memory_usage = 0;
-    UInt8 header[13];
+    UInt8 header[13]{};
     size_t header_pos = 0;
 };
 
@@ -333,7 +331,7 @@ public:
         return raw.init(filters);
     }
 
-    UInt64 memoryUsage() const override { return memory_usage; }
+    [[nodiscard]] UInt64 memoryUsage() const override { return memory_usage; }
 
 private:
     Status codeImpl(const UInt8 *& in, const UInt8 * in_end, UInt8 *& out, UInt8 * out_end, Action action) override

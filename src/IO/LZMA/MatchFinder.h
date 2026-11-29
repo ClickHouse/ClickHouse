@@ -72,13 +72,13 @@ public:
     static UInt64 memoryUsage(const Options & options);
 
     /// The current position in the window.
-    const UInt8 * ptr() const { return buffer + read_pos; }
+    [[nodiscard]] const UInt8 * ptr() const { return buffer + read_pos; }
 
     /// The number of the bytes after the current position.
-    UInt32 avail() const { return write_pos - read_pos; }
+    [[nodiscard]] UInt32 avail() const { return write_pos - read_pos; }
 
     /// The number of the bytes that were not encoded yet, including the ones that the match finder has already processed.
-    UInt32 unencoded() const { return write_pos - read_pos + read_ahead; }
+    [[nodiscard]] UInt32 unencoded() const { return write_pos - read_pos + read_ahead; }
 
     /** Finds the matches for the current position and moves to the next one.
       * The matches are sorted by the length, and every next one has a larger distance.
@@ -142,7 +142,7 @@ private:
     void normalize();
 
     struct ChainSearch;
-    ALWAYS_INLINE bool isBatchSearchEnabled(UInt32 pos) const;
+    [[nodiscard]] ALWAYS_INLINE bool isBatchSearchEnabled(UInt32 pos) const;
     ALWAYS_INLINE bool stepChainSearch(ChainSearch & search);
     template <UInt32 hash_bytes>
     ALWAYS_INLINE UInt32 findInHashChainBatch(
@@ -210,7 +210,7 @@ private:
         UInt32 count = 0;
         /// The lengths are increasing, and they start from the minimum possible initial best length,
         /// so they have to be filtered by the actual one.
-        Match found[MATCH_LEN_MAX_FOR_SEARCH + 1];
+        Match found[MATCH_LEN_MAX_FOR_SEARCH + 1]{};
     };
 
     std::unique_ptr<SavedSearch[]> saved_searches;

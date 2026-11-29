@@ -40,7 +40,7 @@ struct NoUndoLog
   * the changes of the probabilities are reverted. This way the same code decodes symbols in both cases,
   * and the fast path has no checks for the end of input.
   */
-struct UndoLog
+struct UndoLog /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 {
     struct Entry
     {
@@ -48,7 +48,7 @@ struct UndoLog
         Probability value;
     };
 
-    /// A symbol updates at most 23 probabilities.
+    /// A symbol updates at most 23 probabilities. The log is created for every symbol, so the entries are not cleared.
     Entry entries[32];
     UInt32 size = 0;
 
@@ -248,9 +248,8 @@ struct SymbolContext
 
 ALWAYS_INLINE inline UInt8 byteAtDistance(const UInt8 * buf, size_t pos, size_t size, UInt32 distance)
 {
-    size_t index = pos - distance - 1;
-    if (distance >= pos)
-        index += size;
+    /// If the distance goes before the beginning of the buffer, the byte is at its end.
+    const size_t index = distance < pos ? pos - distance - 1 : pos + size - distance - 1;
     return buf[index];
 }
 
@@ -268,7 +267,7 @@ ALWAYS_INLINE inline Symbol decodeSymbol(
 
     if (!rc.decodeBit(probs.is_match[state][pos_state], log))
     {
-        Probability * coder = probs.literal + literalCoderOffset(ctx.lc, ctx.literal_mask, static_cast<UInt32>(pos), ctx.buf[pos - 1]);
+        Probability * coder = probs.literal + literalCoderOffset(ctx.lc, ctx.literal_mask, static_cast<UInt32>(pos), (ctx.buf + pos)[-1]);
         if (isLiteralState(state))
             value = rc.decodeBitTree<8>(coder, log) - 256;
         else
@@ -277,7 +276,7 @@ ALWAYS_INLINE inline Symbol decodeSymbol(
         return Symbol::Literal;
     }
 
-    UInt32 len;
+    UInt32 len = 0;
     if (!rc.decodeBit(probs.is_rep[state], log))
     {
         /// A match with a new distance.
@@ -312,10 +311,11 @@ ALWAYS_INLINE inline Symbol decodeSymbol(
                   * and what follows it depends on the copied data, so start loading it as early as possible.
                   */
                 {
-                    size_t index = pos - distance - ALIGN_SIZE;
-                    if (distance + ALIGN_SIZE > pos)
-                        index += ctx.size;
-                    __builtin_prefetch(ctx.buf + index);
+                    /// The distance is not validated yet: in damaged data it can be larger than the dictionary.
+                    const size_t back = static_cast<size_t>(distance) + ALIGN_SIZE;
+                    const size_t end = back <= pos ? pos : pos + ctx.size;
+                    if (back <= end) [[likely]]
+                        __builtin_prefetch(ctx.buf + (end - back));
                 }
                 distance = rc.decodeReverseBitTree(probs.dist_align, ALIGN_BITS, distance, log);
                 if (distance == 0xFFFFFFFF)
@@ -344,7 +344,7 @@ ALWAYS_INLINE inline Symbol decodeSymbol(
         }
         else
         {
-            UInt32 distance;
+            UInt32 distance = 0;
             if (!rc.decodeBit(probs.is_rep1[state], log))
             {
                 distance = rep1;
@@ -433,7 +433,7 @@ ALWAYS_INLINE inline void copyMatchFast(UInt8 * buf, size_t pos, size_t size, UI
     }
 
     /// The source wraps around the end of the buffer.
-    size_t index = pos - distance - 1 + size;
+    size_t index = pos + size - distance - 1;
     do
     {
         *dst = buf[index];
@@ -473,11 +473,11 @@ NO_INLINE Symbol decodeFast(const SymbolContext & ctx, LocalState & local, const
     UInt8 * const buf = const_cast<UInt8 *>(ctx.buf);
     const size_t size = ctx.size;
     NoUndoLog log;
-    Symbol symbol;
+    Symbol symbol = Symbol::Corrupted;
 
     do
     {
-        UInt32 value;
+        UInt32 value = 0;
         symbol = decodeSymbol(ctx, rc, pos, state, rep0, rep1, rep2, rep3, value, log);
         if (symbol == Symbol::Literal)
         {
@@ -509,9 +509,7 @@ NO_INLINE Symbol decodeFast(const SymbolContext & ctx, LocalState & local, const
 inline void copyMatchExact(UInt8 * buf, size_t pos, size_t size, UInt32 distance, size_t len)
 {
     UInt8 * dst = buf + pos;
-    size_t index = pos - distance - 1;
-    if (distance >= pos)
-        index += size;
+    size_t index = distance < pos ? pos - distance - 1 : pos + size - distance - 1;
     while (len)
     {
         *dst = buf[index];
@@ -683,7 +681,7 @@ Status LZMADecoder::decode(Dictionary & dict, const UInt8 *& in_ref, const UInt8
             end_marker_valid = true;
         }
 
-        Symbol symbol;
+        Symbol symbol = Symbol::Corrupted;
         UInt32 value = 0;
         size_t in_avail = static_cast<size_t>(in_end - rc.in);
 

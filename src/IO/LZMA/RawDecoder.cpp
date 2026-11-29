@@ -94,7 +94,7 @@ Status RawDecoder::decode(const UInt8 *& in, const UInt8 * in_end, UInt8 *& out,
 
         const UInt8 * const in_before = in;
         size_t produced = 0;
-        Status status;
+        Status status = Status::Ok;
 
         if (static_cast<size_t>(out_end - out) >= MIN_DIRECT_OUTPUT)
         {

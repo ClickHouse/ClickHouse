@@ -58,7 +58,7 @@ public:
     Result encode(MatchFinder & mf, UInt8 * out, size_t & out_pos, size_t out_size, UInt32 limit);
 
     /// The number of the bytes that the range coder holds back because of a possible carry.
-    size_t pendingBytes() const { return static_cast<size_t>(cache_size) + 5 - 1; }
+    [[nodiscard]] size_t pendingBytes() const { return static_cast<size_t>(cache_size) + 5 - 1; }
 
 private:
     static constexpr UInt32 OPTS = 1U << 12;
@@ -115,11 +115,11 @@ private:
     void fillDistPrices();
     void fillAlignPrices();
 
-    ALWAYS_INLINE UInt32 getLiteralPrice(UInt32 pos, UInt32 prev_byte, bool match_mode, UInt32 match_byte, UInt32 symbol) const;
-    ALWAYS_INLINE UInt32 getShortRepPrice(UInt32 state_, UInt32 pos_state) const;
-    ALWAYS_INLINE UInt32 getPureRepPrice(UInt32 rep_index, UInt32 state_, UInt32 pos_state) const;
-    ALWAYS_INLINE UInt32 getRepPrice(UInt32 rep_index, UInt32 len, UInt32 state_, UInt32 pos_state) const;
-    ALWAYS_INLINE UInt32 getDistLenPrice(UInt32 dist, UInt32 len, UInt32 pos_state) const;
+    [[nodiscard]] ALWAYS_INLINE UInt32 getLiteralPrice(UInt32 pos, UInt32 prev_byte, bool match_mode, UInt32 match_byte, UInt32 symbol) const;
+    [[nodiscard]] ALWAYS_INLINE UInt32 getShortRepPrice(UInt32 state_, UInt32 pos_state) const;
+    [[nodiscard]] ALWAYS_INLINE UInt32 getPureRepPrice(UInt32 rep_index, UInt32 state_, UInt32 pos_state) const;
+    [[nodiscard]] ALWAYS_INLINE UInt32 getRepPrice(UInt32 rep_index, UInt32 len, UInt32 state_, UInt32 pos_state) const;
+    [[nodiscard]] ALWAYS_INLINE UInt32 getDistLenPrice(UInt32 dist, UInt32 len, UInt32 pos_state) const;
 
     /// The choice of the symbols. `back` is the index of the repeated distance, or the distance plus `REPS`,
     /// or all ones for a literal.
@@ -145,7 +145,7 @@ private:
     UInt32 reps[REPS] = {};
 
     /// The matches for the current position, and for the next position if the match finder has run ahead.
-    Match matches[MATCH_LEN_MAX + 1];
+    Match matches[MATCH_LEN_MAX + 1]{};
     UInt32 matches_count = 0;
     UInt32 longest_match_length = 0;
 
@@ -157,22 +157,22 @@ private:
     UInt32 literal_context_bits = 0;
     UInt32 literal_mask = 0;
 
-    Probabilities probs;
+    Probabilities probs{};
 
-    LengthPrices match_len_prices;
-    LengthPrices rep_len_prices;
+    LengthPrices match_len_prices{};
+    LengthPrices rep_len_prices{};
 
-    UInt32 dist_slot_prices[DIST_STATES][DIST_SLOTS];
-    UInt32 dist_prices[DIST_STATES][FULL_DISTANCES];
+    UInt32 dist_slot_prices[DIST_STATES][DIST_SLOTS]{};
+    UInt32 dist_prices[DIST_STATES][FULL_DISTANCES]{};
     UInt32 dist_table_size = 0;
     UInt32 match_price_count = 0;
 
-    UInt32 align_prices[ALIGN_SIZE];
+    UInt32 align_prices[ALIGN_SIZE]{};
     UInt32 align_price_count = 0;
 
     UInt32 opts_end_index = 0;
     UInt32 opts_current_index = 0;
-    Optimal opts[OPTS];
+    Optimal opts[OPTS]{};
 };
 
 }
