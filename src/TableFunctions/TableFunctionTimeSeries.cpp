@@ -8,6 +8,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/StorageTimeSeries.h>
+#include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/TableFunctionPrometheusQuery.h>
@@ -88,6 +89,9 @@ template <ViewTarget::Kind target_kind>
 StoragePtr TableFunctionTimeSeriesTarget<target_kind>::getTargetTableWithAccess(const ContextPtr & context, AccessType access_type) const
 {
     context->checkAccess(access_type, time_series_storage_id);
+    /// The planner applies the filters of the returned target, not those of the TimeSeries table, so a read refuses them.
+    if (access_type == AccessType::SELECT)
+        checkTimeSeriesSelectorSource(time_series_storage_id, context);
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
     auto target_table = time_series_storage->getTargetTable(target_kind, context);
     /// An inner target belongs to the TimeSeries table, like the inner table of a materialized view. An external target

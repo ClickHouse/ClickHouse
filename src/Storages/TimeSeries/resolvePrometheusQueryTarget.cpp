@@ -151,15 +151,15 @@ void checkTimeSeriesSelectorSource(const StorageID & storage_id, const ContextPt
     if (hasRowPolicy(storage_id, context))
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
-            "Selecting time series is not supported from TimeSeries table {} while a row policy applies to it: "
-            "the selector reads its inner tables and the policy would not be applied",
+            "Reading the target tables of TimeSeries table {} is not supported while a row policy applies to it: "
+            "they are read directly and the policy would not be applied",
             storage_id.getNameForLogs());
 
     if (hasRestrictiveAdditionalFilter(storage_id, context))
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
-            "Selecting time series is not supported from TimeSeries table {} with an additional_table_filters entry for it: "
-            "the selector reads its inner tables and the filter would not be applied",
+            "Reading the target tables of TimeSeries table {} is not supported with an additional_table_filters entry for it: "
+            "they are read directly and the filter would not be applied",
             storage_id.getNameForLogs());
 }
 
