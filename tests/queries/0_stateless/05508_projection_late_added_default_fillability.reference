@@ -97,3 +97,16 @@ joinget-dep force projection	2	91
 shadowed-virtual-dep read after drift	1	stored
 shadowed-virtual-dep read after merge	1	stored
 shadowed-virtual-dep forced after merge	1	stored
+shadowed-virtual-required read after drift	1	8
+shadowed-virtual-required read after merge	1	8
+shadowed-virtual-required forced after merge	1	8
+shadowed-virtual-unprojected read	1	late
+omitted-dep part columns	a
+omitted-dep read after drift	1	2
+omitted-dep read after drift	2	2
+omitted-dep read after merge	1	1	2
+omitted-dep read after merge	2	1	2
+omitted-dep forced after merge	1	1	2
+omitted-dep forced after merge	2	1	2
+omitted-merge forced after merge	1	2
+omitted-merge forced after merge	2	2

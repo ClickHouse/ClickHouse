@@ -1698,7 +1698,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
                         continue;
 
                     /// Drift: the parent part still stores it, or it is not a parent table column.
-                    if (part->tryGetColumn(column.name)
+                    if (partStoresColumn(*part, parent_table_columns, column.name)
                         || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
                         projection_part_misses_column = true;
 

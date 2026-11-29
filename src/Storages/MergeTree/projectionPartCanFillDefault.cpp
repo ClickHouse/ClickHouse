@@ -72,7 +72,7 @@ bool canFillDefault(
         /// Otherwise fillable only as a late-add: a stored table column the parent part lacks too, still
         /// required by the projection, whose own default is fillable. A column the parent part stores
         /// would be filled here with a value that differs from the parent read.
-        if (parent_part.tryGetColumn(identifier)
+        if (partStoresColumn(parent_part, parent_table_columns, identifier)
             || !projection_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, identifier)
             || !canFillDefault(projection_part, parent_part, projection, parent_table_columns, identifier, resolving, known_fillable))
             return false;
@@ -82,6 +82,15 @@ bool canFillDefault(
     return true;
 }
 
+}
+
+bool partStoresColumn(const IMergeTreeDataPart & part, const ColumnsDescription & table_columns, const String & column_name)
+{
+    if (part.tryGetColumn(column_name))
+        return true;
+
+    auto column = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+    return column && part.getSerializationInfos().isMissingColumn(column->getNameInStorage());
 }
 
 bool projectionPartCanFillDefault(

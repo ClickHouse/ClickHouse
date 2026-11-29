@@ -769,6 +769,8 @@ SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 DROP TABLE t_proj_joinget_default_dep;
 DROP TABLE t_proj_joinget_source;
 
+SET allow_reserved_column_names = 1;
+
 -- a physical column may shadow a virtual name such as `_part`; a default over it follows the rules of any
 -- other stored column, so the projection part, which does not store it, cannot fill that default
 DROP TABLE IF EXISTS t_proj_shadowed_virtual_dep;
@@ -802,3 +804,130 @@ SELECT 'shadowed-virtual-dep forced after merge', a, c FROM t_proj_shadowed_virt
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 DROP TABLE t_proj_shadowed_virtual_dep;
+
+-- the late-added column may itself shadow a virtual name: the projection must not take it for the virtual,
+-- so its default, which reads `f` the projection part does not store, sends the read to the parent
+DROP TABLE IF EXISTS t_proj_shadowed_virtual_required;
+
+CREATE TABLE t_proj_shadowed_virtual_required
+(
+    a UInt64,
+    f UInt64,
+    c String ALIAS toString(a),
+    PROJECTION p (SELECT a, c ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a;
+
+INSERT INTO t_proj_shadowed_virtual_required (a, f) VALUES (1, 8);
+
+ALTER TABLE t_proj_shadowed_virtual_required ADD COLUMN _part String DEFAULT toString(f);
+ALTER TABLE t_proj_shadowed_virtual_required MODIFY COLUMN c String ALIAS _part;
+
+-- served from the parent: c = _part = toString(f) = '8'
+SELECT 'shadowed-virtual-required read after drift', a, c FROM t_proj_shadowed_virtual_required ORDER BY a;
+
+SELECT a, c FROM t_proj_shadowed_virtual_required ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+OPTIMIZE TABLE t_proj_shadowed_virtual_required FINAL;
+
+SELECT 'shadowed-virtual-required read after merge', a, c FROM t_proj_shadowed_virtual_required ORDER BY a;
+
+SELECT 'shadowed-virtual-required forced after merge', a, c FROM t_proj_shadowed_virtual_required ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+DROP TABLE t_proj_shadowed_virtual_required;
+
+-- a shadowing column the projection does not have at all would be read there as the virtual (the part name)
+DROP TABLE IF EXISTS t_proj_shadowed_virtual_unprojected;
+
+CREATE TABLE t_proj_shadowed_virtual_unprojected
+(
+    a UInt64,
+    PROJECTION p (SELECT a ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a;
+
+INSERT INTO t_proj_shadowed_virtual_unprojected (a) VALUES (1);
+
+ALTER TABLE t_proj_shadowed_virtual_unprojected ADD COLUMN _part String DEFAULT 'late';
+
+SELECT 'shadowed-virtual-unprojected read', a, _part FROM t_proj_shadowed_virtual_unprojected ORDER BY a;
+
+SELECT a, _part FROM t_proj_shadowed_virtual_unprojected ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+DROP TABLE t_proj_shadowed_virtual_unprojected;
+
+-- a column omitted on insert by `skip_empty_columns_on_insert` is not a late-add: the parent part reads it as
+-- the type default it holds, while the projection part would fill its current default
+DROP TABLE IF EXISTS t_proj_omitted_on_insert_dep;
+
+CREATE TABLE t_proj_omitted_on_insert_dep
+(
+    a UInt64,
+    x UInt64,
+    c UInt64 ALIAS a + 1,
+    e UInt64 ALIAS a + 2,
+    PROJECTION p (SELECT a, c, e ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+
+INSERT INTO t_proj_omitted_on_insert_dep (a, x) VALUES (1, 0), (2, 0);
+
+-- the parent part omits the all-zero `x`
+SELECT 'omitted-dep part columns', column FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_proj_omitted_on_insert_dep' AND active ORDER BY column;
+
+ALTER TABLE t_proj_omitted_on_insert_dep MODIFY COLUMN x UInt64 DEFAULT 5;
+ALTER TABLE t_proj_omitted_on_insert_dep ADD COLUMN d UInt64 DEFAULT x * 10 + 1;
+ALTER TABLE t_proj_omitted_on_insert_dep MODIFY COLUMN c UInt64 ALIAS d;
+ALTER TABLE t_proj_omitted_on_insert_dep MODIFY COLUMN e UInt64 ALIAS x + 2;
+
+-- served from the parent: e = x + 2 = 2 (the projection part would fill x = 5)
+SELECT 'omitted-dep read after drift', a, e FROM t_proj_omitted_on_insert_dep ORDER BY a;
+
+SELECT a, e FROM t_proj_omitted_on_insert_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+-- the default of `d` reads the omitted `x`, so it is not fillable on the projection part either
+SELECT a, c FROM t_proj_omitted_on_insert_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+-- the merge rebuilds the projection from the parent: c = d = x * 10 + 1 = 1, e = 2 on both paths
+OPTIMIZE TABLE t_proj_omitted_on_insert_dep FINAL;
+
+SELECT 'omitted-dep read after merge', a, c, e FROM t_proj_omitted_on_insert_dep ORDER BY a
+SETTINGS optimize_use_projections = 0;
+
+SELECT 'omitted-dep forced after merge', a, c, e FROM t_proj_omitted_on_insert_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+DROP TABLE t_proj_omitted_on_insert_dep;
+
+-- the merge-side counterpart: with `x` itself a projection column, merging the stale part would bake in x = 5
+DROP TABLE IF EXISTS t_proj_omitted_on_insert_merge;
+
+CREATE TABLE t_proj_omitted_on_insert_merge
+(
+    a UInt64,
+    x UInt64,
+    e UInt64 ALIAS a + 2,
+    PROJECTION p (SELECT a, e ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+
+INSERT INTO t_proj_omitted_on_insert_merge (a, x) VALUES (1, 0), (2, 0);
+
+ALTER TABLE t_proj_omitted_on_insert_merge MODIFY COLUMN x UInt64 DEFAULT 5;
+ALTER TABLE t_proj_omitted_on_insert_merge MODIFY COLUMN e UInt64 ALIAS x + 2;
+
+OPTIMIZE TABLE t_proj_omitted_on_insert_merge FINAL;
+
+-- e = x + 2 = 2 from the rebuilt projection
+SELECT 'omitted-merge forced after merge', a, e FROM t_proj_omitted_on_insert_merge ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+DROP TABLE t_proj_omitted_on_insert_merge;
