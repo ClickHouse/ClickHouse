@@ -112,10 +112,18 @@ ${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --query "
 "
 report "${ROOT}/both" 0
 
-echo "-- a zero limit is rejected up front"
+# Versions and data files on disk, counted without another clickhouse-local process.
+files_on_disk() {
+    local path="$1"
+    echo "versions: $(($(find "${path}/_delta_log" -name '*.json' | wc -l | tr -d ' ') - 1)), data files: $(find "${path}" -name '*.parquet' | wc -l | tr -d ' ')"
+}
+
+echo "-- a zero limit is rejected up front: the table keeps its one version and four data files"
 ${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --query "
     INSERT INTO FUNCTION deltaLakeLocal('${ROOT}/both') SELECT 1 AS id, 'x' AS s, 0 AS p SETTINGS delta_lake_insert_max_rows_in_data_file = 0;
 " 2>&1 | grep -oE '\([A-Z_]+\)' | head -1
+files_on_disk "${ROOT}/both"
 ${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --query "
     INSERT INTO FUNCTION deltaLakeLocal('${ROOT}/both') SELECT 1 AS id, 'x' AS s, 0 AS p SETTINGS delta_lake_insert_max_bytes_in_data_file = 0;
 " 2>&1 | grep -oE '\([A-Z_]+\)' | head -1
+files_on_disk "${ROOT}/both"

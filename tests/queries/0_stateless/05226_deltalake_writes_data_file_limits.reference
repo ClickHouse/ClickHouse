@@ -36,6 +36,8 @@ versions: 1
 data files in latest commit: 4
 rows per file: 50000,50000,50000,50000
 readable rows: 200000
--- a zero limit is rejected up front
+-- a zero limit is rejected up front: the table keeps its one version and four data files
 (BAD_ARGUMENTS)
+versions: 1, data files: 4
 (BAD_ARGUMENTS)
+versions: 1, data files: 4
