@@ -3057,8 +3057,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
       */
 
     /** A `Distributed` child read past FetchColumns can return fewer columns, the same columns in another order, or the
-      * inputs of an `ALIAS` body instead of the `ALIAS` column (see `buildShardCollapseFanOut`). The name-or-position
-      * matching below cannot rebuild these, so map by translated name first, as the planner does for a direct read.
+      * inputs of an `ALIAS` body instead of the `ALIAS` column, which the name-or-position matching below cannot rebuild.
       */
     if (child.plan.getCurrentHeader()->getNames() != header.getNames())
     {
