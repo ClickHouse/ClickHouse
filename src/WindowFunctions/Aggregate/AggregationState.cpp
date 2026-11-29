@@ -23,8 +23,11 @@ namespace
 
 constexpr size_t arena_replace_bytes = 16 << 20;
 
-/// The most units a single finalization is charged: at least 64 finalizations per cancellation check.
-constexpr Int64 max_finalization_units = CancellationBudget::units_per_check / 64;
+/// The most units a single finalization is charged: at least 512 finalizations per cancellation check.
+/// The check reads the clock, so with a cheap finalization (e.g. `sum` over an unbounded preceding frame)
+/// a check every 64 rows was a measurable slowdown, while with a costly one (e.g. `quantileExact` over
+/// tens of thousands of rows) 512 finalizations still take a fraction of a second.
+constexpr Int64 max_finalization_units = CancellationBudget::units_per_check / 512;
 
 [[noreturn]] NO_INLINE void throwNotCreated()
 {
