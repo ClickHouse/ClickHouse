@@ -1436,8 +1436,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
     QueryStatusPtr query_status = context->getProcessListElementSafe();
 
-    /// Whether a child would return an aggregate state over its own type of a drifted column that does not convert to the `Merge`
-    /// one (master: CANNOT_CONVERT_TYPE). Decided once, so that every child of such a query reads all its drifted columns in the `Merge` type.
+    /// Decided per query: if any child would return an unconvertible aggregate state, every child casts all its drifted columns.
     bool cast_drifted_columns = false;
     if (common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.query_tree && query_info.table_expression)
     {
