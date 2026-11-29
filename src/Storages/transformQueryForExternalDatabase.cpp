@@ -1748,11 +1748,24 @@ String transformMutationPredicateForExternalDatabase(
                 return;
             }
 
-            /// A comparison. Each operand is a column, a literal, a row value (tuple) of those, or a
-            /// nested comparison. A column operand is checked with this comparison's usage; a nested
-            /// comparison/boolean is re-visited so it is validated on its own operator, so neither a
-            /// nested null test (`isNull(tuple(a,b)) = (id=1)`) nor a nested ordering (`(s<'Z')=(id=1)`)
-            /// can slip past the per-operator checks.
+            /// Whether a subtree references any table column (an identifier). Used to tell a row value
+            /// that carries columns (`(a, b)`) from a pure-literal operand (an `IN` set, a literal row).
+            std::function<bool(const IAST *)> references_column = [&](const IAST * subtree) -> bool
+            {
+                if (subtree->as<ASTIdentifier>())
+                    return true;
+                for (const auto & child : subtree->children)
+                    if (references_column(child.get()))
+                        return true;
+                return false;
+            };
+
+            /// A comparison. Each operand is a scalar column, a literal (possibly a literal set / row),
+            /// a row value of columns, or a nested comparison. Pushdown is restricted to scalar-column
+            /// comparisons: a column operand is checked with this comparison's usage; a nested
+            /// comparison/boolean is re-visited so it is validated on its own operator (so a nested null
+            /// test `isNull(tuple(a,b))=(id=1)` or ordering `(s<'Z')=(id=1)` cannot slip past the checks);
+            /// a pure-literal operand is ignored; and a row value that references a column is rejected.
             std::function<void(const IAST *)> handle_operand = [&](const IAST * operand)
             {
                 if (const auto * identifier = operand->as<ASTIdentifier>())
@@ -1766,10 +1779,17 @@ String transformMutationPredicateForExternalDatabase(
                     visit(operand);
                     return;
                 }
-                /// A row value (`tuple(...)` or the cleared-name row form) or other container: its
-                /// elements are columns/literals compared positionally under this comparison's usage.
-                for (const auto & child : operand->children)
-                    handle_operand(child.get());
+                /// A tuple/row value that references a column compares as a composite, whose NULL,
+                /// membership and ordering semantics differ between ClickHouse and PostgreSQL (aligned
+                /// NULLs compare equal, row `IN` yields UNKNOWN, ...) and cannot be made equivalent by
+                /// checking the scalar parts. Only scalar-column comparisons are pushed down. A
+                /// pure-literal operand (an `IN` set or a literal row) carries no column and is ignored.
+                if (references_column(operand))
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "The mutation predicate '{}' compares a tuple/row value that references a column; "
+                        "only scalar-column comparisons can be pushed down to the external database, "
+                        "because row comparison and membership evaluate NULLs differently in the two engines",
+                        predicate.formatForErrorMessage());
             };
             for (const auto & argument : args)
                 handle_operand(argument.get());

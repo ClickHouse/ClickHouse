@@ -2428,6 +2428,39 @@ def test_postgres_delete_nested_comparison_rejected(started_cluster):
     cursor.execute("DROP TABLE test_delete_nested")
 
 
+def test_postgres_delete_row_value_rejected(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_row")
+    cursor.execute("CREATE TABLE test_delete_row (a integer, b integer, id integer NOT NULL)")
+    cursor.execute("INSERT INTO test_delete_row VALUES (NULL, 2, 1), (1, 2, 2)")
+
+    # Row/tuple comparisons evaluate NULLs differently in the two engines (aligned NULLs compare equal,
+    # row IN yields UNKNOWN), and cannot be made equivalent by checking the scalar parts — so pushdown
+    # is restricted to scalar-column comparisons and every row-value form is rejected.
+    node1.query(
+        f"CREATE TABLE test.pg_delete_row (a Nullable(Int32), b Nullable(Int32), id Int32) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_row', 'postgres', '{pg_pass}')"
+    )
+    for query in (
+        "DELETE FROM test.pg_delete_row WHERE (a, b) IN ((1, 2), (3, 4))",
+        "DELETE FROM test.pg_delete_row WHERE (a, b) NOT IN ((1, 2), (3, 4))",
+        "DELETE FROM test.pg_delete_row WHERE ((a, id), id) = ((b, id), id)",
+        "ALTER TABLE test.pg_delete_row DELETE WHERE (a, b) NOT IN ((1, 2), (3, 4))",
+    ):
+        error = node1.query_and_get_error(query)
+        assert "scalar-column" in error or "cannot be pushed down" in error
+    cursor.execute("SELECT count(*) FROM test_delete_row")
+    assert cursor.fetchall() == [(2,)]
+
+    # A scalar column compared against a literal IN set is still pushed down.
+    node1.query("DELETE FROM test.pg_delete_row WHERE id IN (1, 2)")
+    cursor.execute("SELECT count(*) FROM test_delete_row")
+    assert cursor.fetchall() == [(0,)]
+
+    node1.query("DROP TABLE test.pg_delete_row")
+    cursor.execute("DROP TABLE test_delete_row")
+
+
 def test_postgres_delete_non_deterministic_collation_rejected(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_ci")
