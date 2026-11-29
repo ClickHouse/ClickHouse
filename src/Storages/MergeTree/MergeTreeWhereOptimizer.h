@@ -31,8 +31,7 @@ using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
  *
  *  If there are "good" conditions present in WHERE, the one with minimal summary column size is transferred to PREWHERE.
  *  Otherwise any condition with minimal summary column size can be transferred to PREWHERE.
- *  If column sizes are unknown (in compact parts whose columns share compressed blocks), the number of columns,
- *  participating in condition is used instead.
+ *  If column sizes are unknown (in compact parts), the number of columns, participating in condition is used instead.
  */
 
 class ConditionSelectivityEstimator;

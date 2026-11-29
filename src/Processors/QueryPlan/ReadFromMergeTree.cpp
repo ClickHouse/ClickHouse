@@ -7432,8 +7432,8 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         }
     }
 
-    /// `Compact` parts whose columns share compressed blocks do not publish per-column sizes, so a selection made only of them
-    /// measures nothing, while the wide parts that were pruned away would still describe the relative column sizes.
+    /// Some `Compact` parts do not publish per-column sizes, so a selection made only of them measures nothing,
+    /// while the wide parts that were pruned away would still describe the relative column sizes.
     /// Keep the table-wide estimate in that case, exactly as when no parts are pruned.
     const bool nothing_measured = std::ranges::all_of(result, [](const auto & entry) { return entry.second.data_compressed == 0; });
     if (!parts.empty() && nothing_measured)

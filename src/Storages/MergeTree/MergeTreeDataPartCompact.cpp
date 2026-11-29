@@ -260,7 +260,6 @@ std::vector<std::optional<size_t>> MergeTreeDataPartCompact::getColumnOfEachMark
         return column_of_mark;
     }
 
-    /// A mark for each substream of each column.
     const auto & columns_substreams = getColumnsSubstreams();
     const auto substreams_columns = columns_substreams.getColumnNames();
     column_of_mark.reserve(columns_substreams.getTotalSubstreams());

@@ -41,7 +41,6 @@ public:
 
     size_t getNumberOfOpenStreams() const override { return 1; }
 
-    /// The compressed size of each written column, empty if unknown or before `fillChecksums`.
     std::vector<std::pair<String, UInt64>> getColumnCompressedSizes() const;
 
 private:

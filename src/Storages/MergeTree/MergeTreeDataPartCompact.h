@@ -5,18 +5,14 @@
 namespace DB
 {
 
-/// Calculates the compressed size of each column of a Compact part from its marks, fed in the order of the marks file: the bytes
-/// from the offset of a mark to the next larger offset belong to the column of that mark. If a column starts inside a compressed
-/// block of another column, or the sizes do not add up to the size of the data file, the sizes are unknown.
+/// The compressed size of each column of a Compact part from its marks, empty if a compressed block holds several columns.
 class CompactPartColumnSizesFromMarks
 {
 public:
     explicit CompactPartColumnSizesFromMarks(size_t num_columns);
 
-    /// `column` is the position of the column of the mark, `std::nullopt` if it is unknown.
     void addMark(std::optional<size_t> column, UInt64 offset_in_compressed_file, UInt64 offset_in_decompressed_block);
 
-    /// The sizes in the order of the column positions, empty if they are unknown.
     std::vector<UInt64> finish(UInt64 data_file_size);
 
 private:
@@ -82,7 +78,6 @@ public:
         const std::vector<std::optional<size_t>> * column_of_mark = nullptr,
         CompactPartColumnSizesFromMarks * column_sizes = nullptr);
 
-    /// Sets the compressed sizes of the columns calculated by the writer of the part.
     void setColumnCompressedSizes(const std::vector<std::pair<String, UInt64>> & sizes);
     /// Takes the compressed sizes of the columns of `source`, whose data files this part has.
     void copyColumnCompressedSizes(const MergeTreeDataPartCompact & source);
@@ -90,20 +85,16 @@ public:
 protected:
     void doCheckConsistency(bool require_part_metadata) const override;
 
-    /// Not listed by `calculateEachColumnSizes`, so `getColumnSizes` still has none of them.
     ColumnSize getUnlistedColumnSize(const String & column_name) const override;
 
-    /// A subcolumn of a Compact part is charged the compressed size of its column.
     std::vector<ColumnSize> calculateSubcolumnSizes(const NamesAndTypesList & subcolumns) const override;
 
 private:
      /// Loads marks index granularity into memory
      void loadIndexGranularity() override;
 
-     /// Only the total size: the compressed sizes of the columns are served by `getUnlistedColumnSize`.
      void calculateEachColumnSizes(ColumnSizeByName & each_columns_size, ColumnSize & total_size) const override;
 
-     /// The position of the column of each mark of a granule, empty if the columns do not match the marks.
      std::vector<std::optional<size_t>> getColumnOfEachMark() const;
 
      /// In the order of `getColumns`, empty if unknown. Set before the part is used and not changed after.
