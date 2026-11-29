@@ -86,7 +86,8 @@ ${CLICKHOUSE_CLIENT} ${SETTINGS} --query "DELETE FROM t WHERE k = 1000;"
 [ "$(latest_metadata "${LAKE}/t")" = "${before}" ] && echo "no new metadata"
 
 echo "-- UPDATE"
-${CLICKHOUSE_CLIENT} ${SETTINGS} --query "ALTER TABLE t UPDATE v = 'updated' WHERE k IN (4, 106) SETTINGS mutations_sync = 1;"
+# A Replicated database runs the ALTER once per shard on the same files, so a second run must match no rows.
+${CLICKHOUSE_CLIENT} ${SETTINGS} --query "ALTER TABLE t UPDATE v = 'updated' WHERE k IN (4, 106) AND v != 'updated' SETTINGS mutations_sync = 1;"
 print_deletes t 2>&1
 ${CLICKHOUSE_CLIENT} --query "SELECT k, v, _row_id, _last_updated_sequence_number FROM icebergLocal('${LAKE}/t') WHERE k IN (3, 4, 5, 6, 105, 106, 107) ORDER BY k"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM icebergLocal('${LAKE}/t')"
