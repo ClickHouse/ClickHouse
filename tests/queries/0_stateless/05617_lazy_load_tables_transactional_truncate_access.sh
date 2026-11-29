@@ -29,7 +29,7 @@ ${CLICKHOUSE_CLIENT} -m -q "
     INSERT INTO \`${DB}\`.log VALUES (1);
     CREATE TABLE \`${DB}\`.mt (id UInt64) ENGINE = MergeTree ORDER BY id;
     INSERT INTO \`${DB}\`.mt VALUES (1);
-    DETACH DATABASE \`${DB}\`;
+    DETACH DATABASE \`${DB}\` SYNC;
     ATTACH DATABASE \`${DB}\`;
     CREATE USER \`${USER}\` IDENTIFIED WITH no_password;
     GRANT SHOW TABLES ON \`${DB}\`.* TO \`${USER}\`;
