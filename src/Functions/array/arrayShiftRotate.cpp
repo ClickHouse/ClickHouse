@@ -2,6 +2,7 @@
 #include <utility>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsCommon.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -183,11 +184,31 @@ public:
                 if (!elem_type->isNullable() && default_argument.type->isNullable())
                 {
                     auto materialized_default_column = default_argument.column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated();
+                    const auto nested_default_type = removeNullable(default_argument.type);
                     if (const auto * nullable_default_column = checkAndGetColumn<ColumnNullable>(materialized_default_column.get()))
-                        materialized_default_column = nullable_default_column->getNestedColumnWithDefaultOnNull();
+                    {
+                        const auto & null_map = nullable_default_column->getNullMapData();
+                        if (nested_default_type->isDefaultInsertTrivial() || memoryIsZero(null_map.data(), 0, null_map.size()))
+                            materialized_default_column = nullable_default_column->getNestedColumnWithDefaultOnNull();
+                        else
+                        {
+                            /// The default of an `Enum` is its first value, not the column zero.
+                            const auto & nested_default_column = nullable_default_column->getNestedColumn();
+                            auto filled_default_column = nested_default_column.cloneEmpty();
+                            filled_default_column->reserve(nested_default_column.size());
+                            for (size_t row = 0; row < nested_default_column.size(); ++row)
+                            {
+                                if (null_map[row])
+                                    nested_default_type->insertDefaultInto(*filled_default_column);
+                                else
+                                    filled_default_column->insertFrom(nested_default_column, row);
+                            }
+                            materialized_default_column = std::move(filled_default_column);
+                        }
+                    }
 
                     default_argument.column = std::move(materialized_default_column);
-                    default_argument.type = removeNullable(default_argument.type);
+                    default_argument.type = nested_default_type;
                 }
 
                 default_column = castColumn(default_argument, elem_type);
@@ -223,13 +244,18 @@ struct ArrayRotateImpl
             const size_t offset = offsets[i];
             const size_t nested_size = offset - current_offset;
             const auto [count, actual_direction] = readShiftCount<direction>(*shift_num_column, i, shift_is_uint64);
-            if (nested_size == 0)
-                continue;
-            size_t shift_num = count < nested_size ? count : count % nested_size;
 
-            // Rotating left to N is the same as shifting right to (size - N).
-            if (actual_direction == ShiftRotateDirection::Right)
-                shift_num = nested_size - shift_num;
+            size_t shift_num = count;
+            /// An empty array is rotated by nothing at all: the loop below does not run, and
+            /// `nested_size - shift_num` would underflow here, having had no size to reduce against.
+            if (nested_size > 0)
+            {
+                shift_num %= nested_size;
+
+                // Rotating left to N is the same as shifting right to (size - N).
+                if (actual_direction == ShiftRotateDirection::Right)
+                    shift_num = nested_size - shift_num;
+            }
 
             for (size_t j = 0; j < nested_size; ++j)
                 permutation[current_offset + j] = current_offset + (j + shift_num) % nested_size;
