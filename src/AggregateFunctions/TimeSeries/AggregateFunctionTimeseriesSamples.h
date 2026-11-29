@@ -8,10 +8,12 @@
 
 #include <absl/container/inlined_vector.h>
 
+#include <base/inplaceMergeWithBuffer.h>
 #include <base/sort.h>
 
 #include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/Exception.h>
+#include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -140,10 +142,8 @@ public:
         }
         else
         {
-            /// Overlapping ranges: the prefix samples are appended and merged into this buffer in place.
-            const size_t tail_begin = buffer.size();
-            buffer.insert(buffer.end(), other_prefix_begin, other_prefix_end);
-            mergeSortedTail(buffer, tail_begin);
+            /// Overlapping ranges: the prefix samples are merged into this buffer right from the buffer of `other`.
+            mergeSortedSamples(buffer, other_prefix_begin, other_prefix_end);
         }
 
         if (other_prefix_end != other.buffer.end())
@@ -277,10 +277,7 @@ private:
     static constexpr size_t PARTITION_SORT_GROUP_SIZE = 8;
 
     /// Some buckets hold a single sample - the inline capacity of 1 keeps it in the state itself with no heap allocation.
-    using Buffer = absl::InlinedVector<
-        std::pair<TimestampType, ValueType>,
-        /* N = */ 1,
-        AllocatorWithMemoryTracking<std::pair<TimestampType, ValueType>>>;
+    using Buffer = absl::InlinedVector<Sample, /* N = */ 1, AllocatorWithMemoryTracking<Sample>>;
 
     static void writeSamples(std::span<const Sample> samples, WriteBuffer & buf)
     {
@@ -292,10 +289,8 @@ private:
         }
     }
 
-    static bool lessByTimestamp(const std::pair<TimestampType, ValueType> & lhs, const std::pair<TimestampType, ValueType> & rhs)
-    {
-        return lhs.first < rhs.first;
-    }
+    /// A lambda and not a function, so the comparison is inlined into the algorithms it is passed to.
+    static constexpr auto lessByTimestamp = [](const Sample & lhs, const Sample & rhs) { return lhs.first < rhs.first; };
 
     /// Collapses each run of adjacent samples with equal timestamps into one sample with `timeseriesMaxValueForDuplicateTimestamp`.
     /// Samples before `start_pos` are already unique.
@@ -314,29 +309,80 @@ private:
             buf.resize(last_unique + 1);
     }
 
+    /// Memory for merging runs. One buffer serves all the merges of one sort, and it is allocated only when a merge needs it.
+    using MergeBuffer = PODArray<Sample>;
+
+    /// Sorts an unsorted tail. It usually consists of a few ascending runs (the samples of one series or of one part each),
+    /// so the runs are found and merged; a tail with too many runs for its size is sorted the usual way.
+    static void sortTail(Sample * samples, size_t size, MergeBuffer & merge_buffer)
+    {
+        /// Merging beats `::sort` while `num_runs <= sqrt(size) / 2`, which is checked as `4 * num_runs * num_runs <= size`.
+        Sample * const end = samples + size;
+        /// The beginnings of the runs, followed by the end of the last run.
+        Sample * run_begins[MAX_RUNS_TO_MERGE + 1];
+        size_t num_runs = 0;
+        for (Sample * pos = samples; pos != end;)
+        {
+            if (num_runs == MAX_RUNS_TO_MERGE || 4 * (num_runs + 1) * (num_runs + 1) > size)
+            {
+                ::sort(samples, end, lessByTimestamp);
+                return;
+            }
+            run_begins[num_runs++] = pos;
+            pos = std::is_sorted_until(pos, end, lessByTimestamp);
+        }
+        run_begins[num_runs] = end;
+
+        /// The tail is empty or already sorted, so there is nothing to merge.
+        if (num_runs <= 1)
+            return;
+
+        /// Adjacent runs are merged pairwise until one run is left: at first the found runs, then the runs made of `step` found runs each.
+        auto for_each_merge = [&](auto && f)
+        {
+            for (size_t step = 1; step < num_runs; step *= 2)
+                for (size_t i = 0; i + step < num_runs; i += 2 * step)
+                    f(run_begins[i], run_begins[i + step], run_begins[std::min(i + 2 * step, num_runs)]);
+        };
+
+        /// The memory for all the merges is allocated at once: a merge copies the shorter of its two runs.
+        size_t largest_copy_size = 0;
+        for_each_merge([&](Sample * run_begin, Sample * run_middle, Sample * run_end)
+        {
+            largest_copy_size = std::max(largest_copy_size, std::min<size_t>(run_middle - run_begin, run_end - run_middle));
+        });
+        merge_buffer.resize_exact(std::max(merge_buffer.size(), largest_copy_size));
+
+        for_each_merge([&](Sample * run_begin, Sample * run_middle, Sample * run_end)
+        {
+            inplaceMergeWithTempBuffer(run_begin, run_middle, run_end, merge_buffer, lessByTimestamp);
+        });
+    }
+
     /// Sorts the tail `[start_pos, size)` of a buffer whose prefix `[0, start_pos)` is sorted and unique, and merges the tail into the prefix.
     static void sortBuffer(Buffer & buf, size_t start_pos = 0)
     {
         chassert(start_pos <= buf.size());
+        MergeBuffer merge_buffer;
         if constexpr (compacting)
         {
             /// The tail of a whole state is made of long sorted runs (one per part read), which are merged instead of sorted.
             if (!mergeTailRuns(buf, start_pos))
             {
                 sortSamples(buf.data() + start_pos, buf.data() + buf.size());
-                std::inplace_merge(buf.begin(), buf.begin() + start_pos, buf.end(), lessByTimestamp);
+                inplaceMergeWithTempBuffer(buf.begin(), buf.begin() + start_pos, buf.end(), merge_buffer, lessByTimestamp);
             }
             deduplicateSorted(buf);
             return;
         }
-        ::sort(buf.begin() + start_pos, buf.end(), lessByTimestamp);
+        sortTail(buf.data() + start_pos, buf.size() - start_pos, merge_buffer);
         /// Many series with equal timestamps in one bucket collapse to the distinct timestamps here; only those are merged into the prefix.
         deduplicateSorted(buf, start_pos);
-        mergeSortedTail(buf, start_pos);
+        mergeSortedTail(buf, start_pos, merge_buffer);
     }
 
     /// Merges the sorted and unique tail `[tail_begin, size)` into the sorted and unique prefix `[0, tail_begin)` in place.
-    static void mergeSortedTail(Buffer & buf, size_t tail_begin)
+    static void mergeSortedTail(Buffer & buf, size_t tail_begin, MergeBuffer & merge_buffer)
     {
         chassert(tail_begin <= buf.size());
         if (tail_begin == buf.size())
@@ -356,8 +402,22 @@ private:
         /// With the tail after the prefix there is nothing to merge, and a unique tail leaves nothing to deduplicate.
         if (merge_begin == tail)
             return;
-        std::inplace_merge(merge_begin, tail, buf.end(), lessByTimestamp);
+        inplaceMergeWithTempBuffer(merge_begin, tail, buf.end(), merge_buffer, lessByTimestamp);
         deduplicateSorted(buf, merge_begin - buf.begin());
+    }
+
+    /// Merges the sorted and unique samples `[other_begin, other_end)` of another buffer into the sorted and unique buffer `buf`.
+    /// The buffer is grown first, and then the samples are merged into it starting from its end, so no other memory is needed.
+    static void mergeSortedSamples(Buffer & buf, const Sample * other_begin, const Sample * other_end)
+    {
+        chassert(other_begin != other_end);
+        const size_t old_size = buf.size();
+        /// The samples before `merge_begin` are less than every sample of `other`, so they keep their positions,
+        /// and the merge and the deduplication start at `merge_begin`.
+        const size_t merge_begin = std::lower_bound(buf.begin(), buf.end(), *other_begin, lessByTimestamp) - buf.begin();
+        buf.resize(old_size + (other_end - other_begin));
+        inplaceMergeWithOtherBuffer(buf.data() + merge_begin, buf.data() + old_size, buf.data() + buf.size(), other_begin, other_end, lessByTimestamp);
+        deduplicateSorted(buf, merge_begin);
     }
 
     /// Sorts the samples in [first, last) by timestamp. A long range is first split into groups of consecutive timestamps
@@ -726,6 +786,9 @@ private:
         if (buffer.size() > buffer.capacity() / 2)
             buffer.reserve(std::max(buffer.size() + extra, 2 * buffer.capacity()));
     }
+
+    /// The most runs of an unsorted tail that are merged, whatever its size.
+    static constexpr size_t MAX_RUNS_TO_MERGE = 64;
 
     /// Buffers with a smaller capacity grow without sorting the unsorted tail first.
     static constexpr size_t MIN_CAPACITY_TO_COMPACT = 64;
