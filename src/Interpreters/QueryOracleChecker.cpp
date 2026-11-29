@@ -2438,10 +2438,10 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
         }
     }
 
-    /// The partition queries replace the SELECT list but keep FROM, GROUP BY and the aggregate arguments.
+    /// The partition queries replace the SELECT list but keep WITH, FROM, GROUP BY and the aggregate arguments.
     /// WHERE is not checked: the three partitions cover every row whatever the predicate binds to.
     {
-        ASTs kept_parts = {select.tables(), select.groupBy()};
+        ASTs kept_parts = {select.with(), select.tables(), select.groupBy()};
         kept_parts.insert(kept_parts.end(), agg_data.aggregates.begin(), agg_data.aggregates.end());
         if (referencesSelectAlias(select, kept_parts, context->getQueryParameters()))
             return false;
