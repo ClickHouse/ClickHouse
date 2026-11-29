@@ -55,6 +55,8 @@ FROM file(currentDatabase() || '_05829_stats.parquet', Parquet)
 WHERE t3 >= toTime64(1234, 3) AND t6 < toTime64(5678, 6)
 SETTINGS input_format_parquet_filter_push_down = 1, input_format_parquet_page_filter_push_down = 1;
 
+SET schema_inference_make_columns_nullable = 3;
+
 -- Real nulls and nested values must reach the same primitive conversion.
 INSERT INTO FUNCTION file(currentDatabase() || '_05829_nulls.parquet', Parquet)
 SELECT CAST(if(number = 0, NULL, '12:30:00.123'), 'Nullable(Time64(3))') AS t,
@@ -70,8 +72,6 @@ SELECT toTime(0) AS t, toTime64('23:59:59.999', 3) AS t3,
 SELECT t, t3, t6, t9 FROM file(currentDatabase() || '_05829_endpoints.parquet', Parquet,
     't Time, t3 Time64(3), t6 Time64(6), t9 Time64(9)');
 
-SET schema_inference_make_columns_nullable = 3;
-
 -- Nullable `Time` and `Time64` preserve their inferred types.
 INSERT INTO FUNCTION file(currentDatabase() || '_05829_nullable.parquet', Parquet, 't Nullable(Time), t64 Nullable(Time64(3))')
     SELECT cast(toTime(86399), 'Nullable(Time)'), cast(toTime64('23:59:59.999', 3), 'Nullable(Time64(3))');
@@ -86,4 +86,5 @@ INSERT INTO FUNCTION file(currentDatabase() || '_05829_time_stats.parquet', Parq
 SELECT count() FROM file(currentDatabase() || '_05829_time_stats.parquet') WHERE t > toTime(4);
 
 -- A `Time` value outside the Parquet time-of-day range must be rejected.
-SELECT cast(3000000, 'Time') AS t FORMAT Parquet; -- { clientError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+INSERT INTO FUNCTION file(currentDatabase() || '_05829_out_of_range.parquet', Parquet)
+SELECT cast(3000000, 'Time') AS t; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
