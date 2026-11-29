@@ -912,6 +912,9 @@ public:
 
     FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
     {
+        /// This overrides `IFunctionOverloadResolver::build`, which checks the privileges.
+        checkPrivilegesOnBuild();
+
         DataTypePtr json_return_type = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
         NullPresence null_presence = getNullPresense(arguments);
         DataTypePtr return_type = wrapReturnType(arguments, json_return_type, null_presence);

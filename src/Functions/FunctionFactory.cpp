@@ -131,16 +131,8 @@ bool FunctionFactory::has(const std::string & name) const
 }
 
 FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
-    const std::string & name,
-    ContextPtr context) const
-{
-    return tryGetImpl(name, context, /*check_access=*/ true);
-}
-
-FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
     const std::string & name_param,
-    ContextPtr context,
-    bool check_access) const
+    ContextPtr context) const
 {
     String name = getAliasToOrName(name_param);
     FunctionOverloadResolverPtr res;
@@ -192,10 +184,10 @@ FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
         }
     }
 
-    /// Every way to obtain a function for a query leads here, so this is the place to check the `FUNCTION` grant.
-    /// It is checked for the function which is returned: after the replacement above it is not the requested one.
-    if (check_access)
-        checkFunctionAccess(context, name);
+    /// The `FUNCTION` grant is checked when the function is built, not here: functions are also created only to look
+    /// at their properties. It is required for the function which is returned, which after the replacement above is
+    /// not the requested one.
+    requireFunctionGrantIfListed(*res, context, name);
 
     if (canonical_creator)
         res->setFactoryHandle(canonical_creator);
@@ -209,13 +201,6 @@ FunctionOverloadResolverPtr FunctionFactory::tryGet(
 {
     auto impl = tryGetImpl(name, context);
     return impl ? std::move(impl) : nullptr;
-}
-
-FunctionOverloadResolverPtr FunctionFactory::tryGetWithoutAccessCheck(
-    const std::string & name,
-    ContextPtr context) const
-{
-    return tryGetImpl(name, context, /*check_access=*/ false);
 }
 
 FunctionFactory & FunctionFactory::instance()

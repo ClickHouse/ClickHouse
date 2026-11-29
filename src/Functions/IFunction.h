@@ -38,6 +38,7 @@ using FieldIntervalPtr = std::shared_ptr<FieldInterval>;
 
 class IFunctionOverloadResolver;
 using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
+class FunctionAccessCheck;
 using FunctionCreator = std::function<FunctionOverloadResolverPtr(ContextPtr)>;
 
 /// The simplest executable object.
@@ -478,6 +479,14 @@ public:
     /// also only to read their properties (for example, `isDeterministic`), and this must not throw.
     virtual void checkAccessOnBuild() const {}
 
+    /// `checkAccessOnBuild` and the `FUNCTION` grant required by `requireFunctionGrantOnBuild`. `build` calls it, and
+    /// so must the code which checks the privileges of a function without building it.
+    void checkPrivilegesOnBuild() const;
+
+    /// Makes `build` require `GRANT FUNCTION ON <function_name>` from the user of `access_check`. `FunctionFactory`
+    /// sets it for the functions listed in `access_control_improvements.functions_requiring_grant`.
+    void requireFunctionGrantOnBuild(std::shared_ptr<const FunctionAccessCheck> access_check, String function_name);
+
     void getLambdaArgumentTypes(DataTypes & arguments) const;
 
     void checkNumberOfArguments(size_t number_of_arguments) const;
@@ -654,6 +663,9 @@ private:
 
     /// mutable beacuse it's set after construction by FunctionFactory, resolvers themselves are otherwise immutable
     mutable const FunctionCreator * factory_handle = nullptr;
+
+    std::shared_ptr<const FunctionAccessCheck> function_grant_check;
+    String function_grant_name;
 };
 
 /// Old function interface. Check documentation in IFunction.h.

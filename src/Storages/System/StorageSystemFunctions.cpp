@@ -125,10 +125,9 @@ namespace
             {
                 /// `fillData` runs under `SuppressQueryFactoriesInfoScope`, so the normal
                 /// resolution path does not register names in `query_log.used_functions`.
-                /// The factory resolves aliases to the canonical function (so aliases inherit
+                /// `tryGet` resolves aliases to the canonical function (so aliases inherit
                 /// its metadata) and honors `use_legacy_to_time`, unlike a duplicated lookup.
-                /// Listing a function is not calling it, so its grant is not needed.
-                if (auto resolver = factory.tryGetWithoutAccessCheck(name, context))
+                if (auto resolver = factory.tryGet(name, context))
                 {
                     signature = resolver->getSignatureString();
                     is_deterministic = resolver->isDeterministic();

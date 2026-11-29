@@ -62,7 +62,7 @@ void expandTextIndexTransformAliases(const ASTPtr & arguments, const ColumnsDesc
     });
 }
 
-/// Resolving a name gives the function's resolver, and `checkAccessOnBuild` checks its privileges with no
+/// Resolving a name gives the function's resolver, and `checkPrivilegesOnBuild` checks its privileges with no
 /// arguments. Names only: building the expression would report its type errors from here, not from the validator.
 ///
 /// A transform is analysed under the global context, so reading a table or a dictionary during analysis
@@ -87,7 +87,7 @@ void checkFunctionsAsUser(const ASTPtr & ast, const ContextPtr & context)
         /// Only the name, which for `dictGet` and the like does not touch the dictionary; analysis would.
         if (auto resolver = FunctionFactory::instance().tryGet(function->name, context))
         {
-            resolver->checkAccessOnBuild();
+            resolver->checkPrivilegesOnBuild();
 
             if (!resolver->isDeterministic())
                 throw Exception(ErrorCodes::INCORRECT_QUERY,

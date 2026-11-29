@@ -1011,8 +1011,8 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
     if (node.name == "lambda")
         throw Exception(ErrorCodes::UNEXPECTED_EXPRESSION, "Unexpected lambda expression");
 
-    /// `FunctionFactory` checks the grant for the functions it creates, but user defined functions do not come
-    /// from it, and neither do the functions which the branches below build themselves (`indexHint`, ...).
+    /// The functions which `FunctionFactory` creates check the grant when they are built, but user defined functions
+    /// do not come from it, and neither do the functions which the branches below build themselves (`indexHint`, ...).
     checkFunctionAccess(data.getContext(), node.name);
 
     /// Function arrayJoin.

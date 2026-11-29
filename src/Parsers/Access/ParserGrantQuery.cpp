@@ -1067,8 +1067,8 @@ Aggregate functions, window functions and table functions are out of scope: they
 other factories that this privilege does not cover. Listing an aggregate name is rejected when the
 configuration is loaded, so it never looks protected while it is not.
 
-The grant is required to create a listed function for a query, whatever part of the server creates it, so
-it is checked for the function which is executed. A SQL user-defined function that calls a listed function
+The grant is checked when a listed function is built for a query, whatever part of the server builds it, so
+it is required for the function which is executed. A SQL user-defined function that calls a listed function
 requires the grant for that inner function. When a setting makes a call execute another function, the grant
 is required for that one: under `use_legacy_to_time` a call of `toTime` executes `toTimeWithFixedDate`. To
 restrict some functionality, list every function that provides it.
