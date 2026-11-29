@@ -181,8 +181,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
             /// Any other rank with an ordered result is selected by that result, compared like the sort without its
             /// collation. Not in a distributed plan, for the reason given below.
             const auto & sort_column = description.front();
-            if (sort_column.collator || !function.getResultType()->isComparable() || settings.make_distributed_plan
-                || n > Aggregator::Params::max_result_bucket_top_k)
+            if (sort_column.collator || !function.getResultType()->isComparable() || settings.make_distributed_plan)
                 return 0;
 
             aggregating->enableResultBucketTopK(n, sort_column.direction, sort_column.nulls_direction, i);

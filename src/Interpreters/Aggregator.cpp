@@ -3166,9 +3166,12 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
     /// The dataflow statistics (`untruncated_keys`) describe the conversion of every group, so the bucket converts as usual.
     if constexpr (MapAggregationMethod<Method>)
     {
-        if (final && params.result_bucket_top_k && !untruncated_keys
-            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled
-            && method.data.impls[bucket].size() > params.result_bucket_top_k)
+        const size_t result_top_k = params.result_bucket_top_k;
+        const size_t groups = method.data.impls[bucket].size();
+        if (final && result_top_k && !untruncated_keys
+            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && groups > result_top_k
+            && (result_top_k <= Params::result_bucket_top_k_any_bucket_limit
+                || groups >= Params::result_bucket_top_k_min_groups_per_row * result_top_k))
             return convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer);
     }
 

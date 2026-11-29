@@ -2,11 +2,12 @@
 -- no-fasttest: COLLATE needs ICU, which the Fast test build does not have
 -- The bucket-local Top-K by the result of a rank aggregate that is not a count (`result_bucket_top_k`) keeps only each
 -- two-level bucket's best groups by the sort's own comparison. It must return what the plain conversion and sort return.
--- The EXPLAIN block checks the cap on n, the limit plus the offset (50). The last block checks that the selection ran
--- (`AggregationBucketTopKConversions`) for every case of the first half but three: `small buckets`, whose buckets hold
+-- The EXPLAIN block checks that n is the limit plus the offset. The last block checks that the selection ran
+-- (`AggregationBucketTopKConversions`) for every case of the first half but four: `small buckets`, whose buckets hold
 -- fewer groups than the limit (its twin with `LIMIT 1` selects), `adaptive off`, where the threshold merge serves `max`
--- of an integer first, and `many groups limit 1000`, above the cap. A query without the optimization is the negative
--- control. The cases with at most about 20000 groups freeze the adaptive tables at once
+-- of an integer first, and `many groups limit 1000` and `many groups classic limit 100`, whose buckets hold fewer than
+-- 64 groups per selected row above a limit of 50 (`many groups classic limit 51` selects). A query without the
+-- optimization is the negative control. The cases with at most about 20000 groups freeze the adaptive tables at once
 -- (`adaptive_aggregator_freeze_threshold = 0`), so that they take the bucket conversion.
 
 DROP TABLE IF EXISTS t_bucket_top_k_result;
@@ -41,8 +42,8 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT k, min(s) AS r FROM t_bucket_top
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k, count() AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K by result%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10 SETTINGS query_plan_aggregation_bucket_top_k = 0) WHERE explain LIKE '%Bucket top-K by result%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 50) WHERE explain LIKE '%Bucket top-K by result: 50 descending%';
-SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 51) WHERE explain LIKE '%Bucket top-K by result%';
-SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 46 OFFSET 5) WHERE explain LIKE '%Bucket top-K by result%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 1000) WHERE explain LIKE '%Bucket top-K by result: 1000 descending%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 46 OFFSET 5) WHERE explain LIKE '%Bucket top-K by result: 51 descending%';
 
 -- Every query runs with the optimization and without it; the two halves of the reference are equal.
 SELECT 'on';
@@ -52,6 +53,8 @@ SELECT 'many groups limit 50', cityHash64(groupArray(r)) FROM (SELECT number % 4
 SELECT 'many groups limit 1000', cityHash64(groupArray(r)) FROM (SELECT number % 400000 AS g, sum(toInt64(intHash64(number) % 1000003) - 500000) AS r FROM numbers_mt(2000000) GROUP BY g ORDER BY r DESC LIMIT 1000) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_many_groups_limit_1000';
 SELECT 'many groups max asc limit 50', cityHash64(groupArray(r)) FROM (SELECT number % 400000 AS g, max(intHash64(number) % 1000003) AS r FROM numbers_mt(2000000) GROUP BY g ORDER BY r ASC LIMIT 50) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_many_groups_max_asc_limit_50';
 SELECT 'many groups classic limit 50', cityHash64(groupArray(r)) FROM (SELECT number % 400000 AS g, sum(toInt64(intHash64(number) % 1000003) - 500000) AS r FROM numbers_mt(2000000) GROUP BY g ORDER BY r DESC LIMIT 50) SETTINGS enable_adaptive_aggregator = 0, log_comment = '05909_aggregation_bucket_top_k_by_result_on_many_groups_classic_limit_50';
+SELECT 'many groups classic limit 51', cityHash64(groupArray(r)) FROM (SELECT number % 1000000 AS g, sum(toInt64(intHash64(number) % 1000003) - 500000) AS r FROM numbers_mt(2000000) GROUP BY g ORDER BY r DESC LIMIT 51) SETTINGS enable_adaptive_aggregator = 0, log_comment = '05909_aggregation_bucket_top_k_by_result_on_many_groups_classic_limit_51';
+SELECT 'many groups classic limit 100', cityHash64(groupArray(r)) FROM (SELECT number % 1000000 AS g, sum(toInt64(intHash64(number) % 1000003) - 500000) AS r FROM numbers_mt(2000000) GROUP BY g ORDER BY r DESC LIMIT 100) SETTINGS enable_adaptive_aggregator = 0, log_comment = '05909_aggregation_bucket_top_k_by_result_on_many_groups_classic_limit_100';
 SELECT 'max v desc', groupArray((k, r)) FROM (SELECT k, max(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_max_v_desc';
 SELECT 'min v asc', groupArray((k, r)) FROM (SELECT k, min(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r ASC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_min_v_asc';
 SELECT 'argMax desc', groupArray((k, r)) FROM (SELECT k, argMax(u, v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_argMax_desc';
@@ -86,6 +89,8 @@ SELECT 'many groups limit 50', cityHash64(groupArray(r)) FROM (SELECT number % 4
 SELECT 'many groups limit 1000', cityHash64(groupArray(r)) FROM (SELECT number % 400000 AS g, sum(toInt64(intHash64(number) % 1000003) - 500000) AS r FROM numbers_mt(2000000) GROUP BY g ORDER BY r DESC LIMIT 1000);
 SELECT 'many groups max asc limit 50', cityHash64(groupArray(r)) FROM (SELECT number % 400000 AS g, max(intHash64(number) % 1000003) AS r FROM numbers_mt(2000000) GROUP BY g ORDER BY r ASC LIMIT 50);
 SELECT 'many groups classic limit 50', cityHash64(groupArray(r)) FROM (SELECT number % 400000 AS g, sum(toInt64(intHash64(number) % 1000003) - 500000) AS r FROM numbers_mt(2000000) GROUP BY g ORDER BY r DESC LIMIT 50) SETTINGS enable_adaptive_aggregator = 0;
+SELECT 'many groups classic limit 51', cityHash64(groupArray(r)) FROM (SELECT number % 1000000 AS g, sum(toInt64(intHash64(number) % 1000003) - 500000) AS r FROM numbers_mt(2000000) GROUP BY g ORDER BY r DESC LIMIT 51) SETTINGS enable_adaptive_aggregator = 0;
+SELECT 'many groups classic limit 100', cityHash64(groupArray(r)) FROM (SELECT number % 1000000 AS g, sum(toInt64(intHash64(number) % 1000003) - 500000) AS r FROM numbers_mt(2000000) GROUP BY g ORDER BY r DESC LIMIT 100) SETTINGS enable_adaptive_aggregator = 0;
 SELECT 'max v desc', groupArray((k, r)) FROM (SELECT k, max(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10);
 SELECT 'min v asc', groupArray((k, r)) FROM (SELECT k, min(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r ASC LIMIT 10);
 SELECT 'argMax desc', groupArray((k, r)) FROM (SELECT k, argMax(u, v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10);

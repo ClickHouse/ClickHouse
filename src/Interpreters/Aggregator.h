@@ -198,7 +198,10 @@ public:
         /// this many candidate rows per bucket the saved materialization no longer pays for the selection scan.
         static constexpr size_t max_bucket_top_k = 65536;
 
-        static constexpr size_t max_result_bucket_top_k = 50;
+        /// `result_bucket_top_k` selects in every bucket up to this n, and above it only in a bucket with at least
+        /// `result_bucket_top_k_min_groups_per_row` groups per selected row. A smaller bucket converts as usual.
+        static constexpr size_t result_bucket_top_k_any_bucket_limit = 50;
+        static constexpr size_t result_bucket_top_k_min_groups_per_row = 64;
 
         /// Whether the adaptive aggregation prunes its merge by the top-K of `bucket_top_k` (see
         /// `AdaptiveTopKPruning`): the count bins bound the ranks from above, which serves a descending
