@@ -22,3 +22,10 @@ src	4	8	888	pre
 dst	0
 DONE
 dst	4	8	888	pre
+case 4: a replica that has not merged the parts of the moving part
+DESTINATION_FETCH	2
+PART_IS_TEMPORARILY_LOCKED
+DONE
+dst	5	9	900	a
+dst	5	10	1000	b
+src_r2	0

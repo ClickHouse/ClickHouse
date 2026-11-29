@@ -88,36 +88,43 @@ void PartMovesBetweenShardsOrchestrator::shutdown()
     LOG_TRACE(log, "PartMovesBetweenShardsOrchestrator thread finished");
 }
 
-void PartMovesBetweenShardsOrchestrator::syncStateFromZK()
+std::vector<PartMovesBetweenShardsOrchestrator::Entry> PartMovesBetweenShardsOrchestrator::readEntries(const zkutil::ZooKeeperPtr & zk) const
 {
-    std::lock_guard lock(state_mutex);
-
-    std::vector<Entry> new_entries;
-
-    auto zk = storage.getZooKeeper();
-
     /// A replicated table whose Keeper tree is absent stays attached in read-only mode instead of
     /// failing to attach, so it can have no task node at all, and then it has no moves to report.
     Strings task_names;
     zk->tryGetChildren(entries_znode_path, task_names);
-    for (auto const & task_name : task_names)
+
+    Strings paths;
+    paths.reserve(task_names.size());
+    for (const auto & task_name : task_names)
+        paths.push_back(entries_znode_path + "/" + task_name);
+
+    auto responses = zk->get(paths);
+
+    std::vector<Entry> new_entries;
+    new_entries.reserve(task_names.size());
+    for (size_t i = 0; i < task_names.size(); ++i)
     {
-        PartMovesBetweenShardsOrchestrator::Entry e;
-        Coordination::Stat stat;
+        Entry e;
+        e.fromString(responses[i].data);
 
-        e.znode_path = entries_znode_path + "/" + task_name;
-
-        auto entry_str = zk->get(e.znode_path, &stat);
-        e.fromString(entry_str);
-
-        e.version = stat.version;
-        e.znode_name = task_name;
+        e.version = responses[i].stat.version;
+        e.znode_name = task_names[i];
+        e.znode_path = paths[i];
 
         new_entries.push_back(std::move(e));
     }
 
+    return new_entries;
+}
+
+void PartMovesBetweenShardsOrchestrator::syncStateFromZK()
+{
+    std::lock_guard lock(state_mutex);
+
     // Replace in-memory state.
-    entries = new_entries;
+    entries = readEntries(storage.getZooKeeper());
 }
 
 bool PartMovesBetweenShardsOrchestrator::step()
@@ -275,16 +282,26 @@ PartMovesBetweenShardsOrchestrator::Entry PartMovesBetweenShardsOrchestrator::st
 
             /// The move copies the part without its patches, so a patch committed before the pins would be lost.
             auto part_info = MergeTreePartInfo::fromPartName(entry.part_name, storage.format_version);
-            if (auto patch_parts = storage.getUnappliedPatchPartsOnAnyReplica(zk, part_info); !patch_parts.empty())
+            auto patch_parts = storage.getUnappliedPatchPartsOnAnyReplica(zk, part_info);
+
+            /// On this path the part is unpinned only by an unfinished cancel.
+            PinnedPartUUIDs src_pins;
+            src_pins.fromString(zk->get(zookeeper_path + "/pinned_part_uuids", &src_pins.stat));
+
+            if (!patch_parts.empty() || !src_pins.part_uuids.contains(entry.part_uuid))
             {
                 removePins(entry, zk);
                 entry.rollback = true;
                 entry.state = EntryState::CANCELLED;
-                entry.last_exception_msg = fmt::format(
-                    "The move is cancelled, because partition {} has unapplied patch parts ({}) that part {} does not carry. "
-                    "Run ALTER TABLE {} APPLY PATCHES IN PARTITION ID '{}', then move the part again",
-                    part_info.getPartitionId(), fmt::join(patch_parts, ", "), entry.part_name,
-                    storage.getStorageID().getFullTableName(), part_info.getPartitionId());
+                if (patch_parts.empty())
+                    entry.last_exception_msg = fmt::format(
+                        "The move is cancelled, because part {} is not pinned anymore. Move the part again", entry.part_name);
+                else
+                    entry.last_exception_msg = fmt::format(
+                        "The move is cancelled, because partition {} has unapplied patch parts ({}) that part {} does not carry. "
+                        "Run ALTER TABLE {} APPLY PATCHES IN PARTITION ID '{}', then move the part again",
+                        part_info.getPartitionId(), fmt::join(patch_parts, ", "), entry.part_name,
+                        storage.getStorageID().getFullTableName(), part_info.getPartitionId());
                 return entry;
             }
 

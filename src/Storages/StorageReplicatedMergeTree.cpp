@@ -9531,8 +9531,8 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
             "is not finished. Wait until it finishes, or kill it", fmt::join(mutations, ", "));
     }
 
-    /// A move between shards copies a pinned part without its patches. The pins are read before the snapshot is taken,
-    /// the snapshot must hold no pinned part, and the patch commit fails if the pins change meanwhile.
+    /// A move between shards copies a part without its patches: refuse partitions with a part being moved (lagging
+    /// replicas hold its rows in other parts) or a pinned part in the snapshot; the commit fails if the pins change.
     PinnedPartUUIDs pinned;
     if (String pinned_str; zookeeper->tryGet(fs::path(zookeeper_path) / "pinned_part_uuids", pinned_str, &pinned.stat))
     {
@@ -9551,12 +9551,28 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
     auto [pipeline, patch_metadata] = updateLightweightImpl(commands, context_copy);
 
     if (!pinned.part_uuids.empty())
+    {
+        auto throw_part_is_moving = [](const String & part_name, const String & partition_id)
+        {
+            throw Exception(ErrorCodes::PART_IS_TEMPORARILY_LOCKED,
+                "Cannot execute a lightweight update, because part {} of partition {} is being moved between shards. "
+                "Wait until the move finishes (see system.part_moves_between_shards), or cancel it with KILL PART_MOVE_TO_SHARD",
+                part_name, partition_id);
+        };
+
+        for (const auto & move : part_moves_between_shards_orchestrator.readEntries(zookeeper))
+        {
+            if (!pinned.part_uuids.contains(move.part_uuid))
+                continue;
+            auto partition_id = MergeTreePartInfo::fromPartName(move.part_name, format_version).getPartitionId();
+            if (block_numbers.contains(partition_id))
+                throw_part_is_moving(move.part_name, partition_id);
+        }
+
         for (const auto & part : getDataPartsVectorForInternalUsage({MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated}))
             if (block_numbers.contains(part->info.getPartitionId()) && pinned.part_uuids.contains(part->uuid))
-                throw Exception(ErrorCodes::PART_IS_TEMPORARILY_LOCKED,
-                    "Cannot execute a lightweight update, because part {} of partition {} is being moved between shards. "
-                    "Wait until the move finishes (see system.part_moves_between_shards), or cancel it with KILL PART_MOVE_TO_SHARD",
-                    part->name, part->info.getPartitionId());
+                throw_part_is_moving(part->name, part->info.getPartitionId());
+    }
 
     auto sink = std::make_shared<ReplicatedMergeTreeSinkPatch>(
         *this,

@@ -29,7 +29,8 @@ function wait_for()
 DST="/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst"
 COLUMNS="part_key Int64, id Int64, val Int64, tag String"
 SETTINGS="PARTITION BY part_key ORDER BY (part_key, id) SETTINGS assign_part_uuids = 1, part_moves_between_shards_enable = 1,
-    part_moves_between_shards_delay_seconds = 0, enable_block_number_column = 1, enable_block_offset_column = 1"
+    part_moves_between_shards_delay_seconds = 0, enable_block_number_column = 1, enable_block_offset_column = 1,
+    always_fetch_merged_part = 0"
 CLIENT="$CLICKHOUSE_CLIENT --enable_lightweight_update=1 --apply_patch_parts=1 --insert_keeper_fault_injection_probability=0"
 LOCKED="grep -o -m1 PART_IS_TEMPORARILY_LOCKED"
 
@@ -129,6 +130,36 @@ wait_for "$(move_state "$PART")" DONE
 $CLIENT -q "
 SELECT ($(move_state "$PART"));
 SELECT 'dst', * FROM dst WHERE part_key = 4;
+"
+
+echo "case 4: a replica that has not merged the parts of the moving part"
+# The second replica keeps the rows of the moving part in the two parts it was merged from.
+$CLIENT -q "
+SYSTEM STOP MERGES src;
+SYSTEM STOP MERGES src_r2;
+INSERT INTO src VALUES (5, 9, 900, 'a');
+INSERT INTO src VALUES (5, 10, 1000, 'b');
+SYSTEM SYNC REPLICA src_r2 LIGHTWEIGHT;
+SYSTEM START MERGES src;
+OPTIMIZE TABLE src PARTITION 5 FINAL SETTINGS alter_sync = 1;
+SYSTEM STOP FETCHES dst;
+"
+PART=$(part_of 5)
+$CLIENT -q "ALTER TABLE src MOVE PART '$PART' TO SHARD '$DST'"
+wait_for "SELECT count() > 0 FROM system.replication_queue
+    WHERE database = currentDatabase() AND table = 'dst' AND type = 'CLONE_PART_FROM_SHARD'" 1
+$CLIENT -q "SELECT ($(move_state "$PART")), (SELECT count() FROM system.parts
+    WHERE database = currentDatabase() AND table = 'src_r2' AND active AND partition_id = '5')"
+$CLIENT -q "UPDATE src_r2 SET val = 999, tag = 'UPDATED' WHERE part_key = 5 AND id = 9" 2>&1 | $LOCKED
+
+$CLIENT -q "SYSTEM START FETCHES dst"
+wait_for "$(move_state "$PART")" DONE
+$CLIENT -q "
+SYSTEM START MERGES src_r2;
+SELECT ($(move_state "$PART"));
+SELECT 'dst', * FROM dst WHERE part_key = 5 ORDER BY id;
+SYSTEM SYNC REPLICA src_r2;
+SELECT 'src_r2', count() FROM src_r2 WHERE part_key = 5;
 DROP TABLE src SYNC;
 DROP TABLE src_r2 SYNC;
 DROP TABLE dst SYNC;
