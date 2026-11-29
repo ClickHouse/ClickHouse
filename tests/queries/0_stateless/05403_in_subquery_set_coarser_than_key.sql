@@ -1,5 +1,7 @@
 -- Tags: no-parallel-replicas
 -- no-parallel-replicas: the EXPLAIN checks read the local key analysis.
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
+-- force_primary_key_reverse_order: the EXPLAIN checks count the granules of an ascending key.
 
 -- `IN (subquery)` casts the key into the subquery's type, while index analysis casts the subquery values into
 -- the key type; when the first cast merges distinct keys the index must not prune (#124823).
