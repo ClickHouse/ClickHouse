@@ -1434,13 +1434,13 @@ WHERE string_search_function(column_with_text_index)
 
 직접 읽기는 두 가지 설정으로 제어됩니다.
 
-* Setting [query&#95;plan&#95;direct&#95;read&#95;from&#95;text&#95;index](/ko/reference/settings/session-settings/query-plan#query_plan_direct_read_from_text_index) (기본값은 true)는 직접 읽기를 전반적으로 활성화할지 지정합니다.
-* Setting [use&#95;skip&#95;indexes&#95;on&#95;data&#95;read](/ko/reference/settings/session-settings/use-skip-indexes#use_skip_indexes_on_data_read)는 ClickHouse 버전 &lt; 26.4에서 직접 읽기를 사용하기 위한 prerequisite였습니다.
+* 설정 [query&#95;plan&#95;direct&#95;read&#95;from&#95;text&#95;index](/ko/reference/settings/session-settings/query-plan#query_plan_direct_read_from_text_index) (기본값은 true)는 직접 읽기를 전반적으로 활성화할지 지정합니다.
+* 설정 [use&#95;skip&#95;indexes&#95;on&#95;data&#95;read](/ko/reference/settings/session-settings/use-skip-indexes#use_skip_indexes_on_data_read)는 ClickHouse 버전 &lt; 26.4에서 직접 읽기를 사용하기 위한 prerequisite였습니다.
 
 **지원되는 함수**
 
 직접 읽기 최적화는 `hasToken`, `hasAllTokens`, `hasAnyTokens` 함수를 지원합니다.
-텍스트 인덱스가 `array` 토크나이저로 정의된 경우에는 `equals`, `has`, `hasAny`, `hasAll`, `mapContainsKey`, `mapContainsValue` 함수에도 직접 읽기가 지원됩니다.
+텍스트 인덱스가 `array` 토크나이저로 정의된 경우에는 `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey`, `mapContainsValue` 함수에도 직접 읽기가 지원됩니다. 단, `IN`의 경우 좌변은 인덱싱된 컬럼 자체여야 하며(튜플이나 `Nullable`이 아니어야 함), 집합은 상수 값 목록이어야 합니다.
 텍스트 인덱스가 `keyValuePairs` 토크나이저로 정의된 경우에는 맵 원소에 대한 `equals` 및 `IN`(`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`)과 `mapContainsKeyValue`에 직접 읽기가 지원됩니다. 단, `IN`에 사용하는 집합은 상수 값 목록이어야 합니다.
 이 함수들은 `AND`, `OR`, `NOT` 연산자로 조합할 수도 있습니다.
 `WHERE` 또는 `PREWHERE` 절에는 추가적인 비텍스트 검색 함수 필터(텍스트 컬럼 또는 다른 컬럼에 대한 필터)도 포함될 수 있습니다. 이 경우에도 직접 읽기 최적화는 사용되지만 효과는 다소 떨어집니다(지원되는 텍스트 검색 함수에만 적용됩니다).
@@ -1503,7 +1503,7 @@ WHERE 필터 절에 텍스트 검색 함수만 포함되어 있으면 쿼리는 
 
 지원되는 함수는 `like`, `startsWith`, `endsWith`, `equals`, `has`, `hasPhrase`, `mapContainsKey`, `mapContainsValue`입니다.
 
-이 추가 필터는 다른 필터와 함께 사용될 때 결과 집합을 더 좁히는 추가 선택도를 제공할 수 있으며, 다른 컬럼에서 읽는 데이터 양을 줄이는 데 도움이 됩니다.
+추가 필터는 다른 필터와 함께 결과 집합을 한층 더 좁힐 수 있도록 추가 선택도(Selectivity)를 제공하므로, 다른 컬럼에서 읽어야 하는 데이터 양을 줄이는 데 도움이 됩니다.
 
 힌트로 사용하는 직접 읽기는 [query&#95;plan&#95;text&#95;index&#95;add&#95;hint](/ko/reference/settings/session-settings/query-plan#query_plan_text_index_add_hint) 설정으로 제어하며, 기본적으로 활성화되어 있습니다.
 

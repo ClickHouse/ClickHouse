@@ -1439,7 +1439,7 @@ WHERE string_search_function(column_with_text_index)
 **支持的函数**
 
 直接读取优化支持 `hasToken`、`hasAllTokens` 和 `hasAnyTokens` 函数。
-如果文本索引是使用 `array` 分词器定义的，则直接读取还支持 `equals`、`has`、`hasAny`、`hasAll`、`mapContainsKey` 和 `mapContainsValue` 函数。
+如果文本索引是使用 `array` 分词器定义的，则直接读取还支持 `equals`、`IN`、`has`、`hasAny`、`hasAll`、`mapContainsKey` 和 `mapContainsValue` 函数；对于 `IN`，左侧必须是被索引的列本身 (不能是元组，也不能是 `Nullable`) ，且集合必须是常量值列表。
 如果文本索引是使用 `keyValuePairs` 分词器定义的，则直接读取支持针对 map 元素的 `equals` 和 `IN` (`map['key'] = 'value'`、`map['key'] IN ('value1', 'value2')`) ，以及 `mapContainsKeyValue`；对于 `IN`，集合必须是常量值列表。
 这些函数也可以通过 `AND`、`OR` 和 `NOT` 运算符进行组合。
 `WHERE` 或 `PREWHERE` 子句中也可以包含额外的非文本搜索函数过滤器 (针对文本列或其他列) ——在这种情况下，仍会使用直接读取优化，但效果会打一些折扣 (它仅适用于受支持的文本搜索函数) 。
@@ -1502,7 +1502,7 @@ Positions:
 
 支持的函数包括：`like`、`startsWith`、`endsWith`、`equals`、`has`、`hasPhrase`、`mapContainsKey` 和 `mapContainsValue`。
 
-这个额外的过滤器可以与其他过滤器结合，进一步提高选择性、限制结果集，并帮助减少从其他列读取的数据量。
+该附加过滤器可提供额外的选择性，与其他过滤器结合以进一步缩小结果集，从而有助于减少从其他列读取的数据量。
 
 作为提示的直接读取由设置 [query&#95;plan&#95;text&#95;index&#95;add&#95;hint](/zh/reference/settings/session-settings/query-plan#query_plan_text_index_add_hint) 控制 (默认启用) 。
 

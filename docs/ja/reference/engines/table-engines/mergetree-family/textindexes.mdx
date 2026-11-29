@@ -1440,8 +1440,8 @@ direct read は 2 つの設定で制御されます。
 **サポートされる関数**
 
 direct read 最適化は、`hasToken`、`hasAllTokens`、`hasAnyTokens` 関数をサポートします。
-テキスト索引が `array` トークナイザーで定義されている場合、direct read は `equals`、`has`、`hasAny`、`hasAll`、`mapContainsKey`、`mapContainsValue` 関数でもサポートされます。
-テキスト索引が `keyValuePairs` トークナイザーで定義されている場合、direct read は map の要素に対する `equals` および `IN` (`map['key'] = 'value'`、`map['key'] IN ('value1', 'value2')`) と、`mapContainsKeyValue` でサポートされます。`IN` の場合、集合は定数値のリストである必要があります。
+テキスト索引が `array` トークナイザーで定義されている場合、direct read は `equals`、`IN`、`has`、`hasAny`、`hasAll`、`mapContainsKey`、`mapContainsValue` 関数でもサポートされます。`IN` の場合、左辺は索引対象のカラムそのもの (タプルや `Nullable` ではないもの) である必要があり、集合は定数値のリストである必要があります。
+テキスト索引が `keyValuePairs` トークナイザーで定義されている場合、direct read は マップ要素に対する `equals` および `IN` (`map['key'] = 'value'`、`map['key'] IN ('value1', 'value2')`) と、`mapContainsKeyValue` でサポートされます。`IN` の場合、集合は定数値のリストである必要があります。
 これらの関数は、`AND`、`OR`、`NOT` 演算子で組み合わせることもできます。
 `WHERE` 句または `PREWHERE` 句には、追加の非テキスト検索関数のフィルタ (テキストカラムまたは他のカラムに対するフィルタ) を含めることもできます。この場合でも direct read 最適化は使用されますが、効果はやや低下します (適用されるのはサポート対象のテキスト検索関数のみです) 。
 
@@ -1496,14 +1496,14 @@ Positions:
 WHERE フィルタ句にテキスト検索関数しか含まれていない場合、クエリはカラムデータをまったく読み取らずに済むため、direct read によるパフォーマンス上のメリットを最大限に得られます。
 ただし、クエリ内のほかの箇所でテキストカラムにアクセスしている場合でも、direct read によってパフォーマンス改善は得られます。
 
-**ヒントとしての direct read**
+**ヒントとしての直接読み取り**
 
-ヒントとしての direct read は、通常の direct read と同じ原理に基づきますが、基になるテキストカラムを除外する代わりに、テキスト索引データから構築した追加のフィルタを加えます。
+ヒントとしての直接読み取りは、通常の direct read と同じ原理に基づきますが、基になるテキストカラムを除外する代わりに、テキスト索引データから構築した追加のフィルタを加えます。
 これは、テキスト索引だけを読み取ると偽陽性が発生する関数で使用されます。
 
 サポートされている関数は次のとおりです: `like`, `startsWith`, `endsWith`, `equals`, `has`, `hasPhrase`, `mapContainsKey`, `mapContainsValue`。
 
-この追加フィルタは、ほかのフィルタと組み合わせることで結果セットをさらに絞り込むための選択性を高め、他のカラムから読み取るデータ量の削減に役立ちます。
+この追加のフィルタは、他のフィルタと組み合わせることで選択度をさらに高めて結果セットを絞り込み、他のカラムから読み取るデータ量の削減に役立ちます。
 
 ヒントとしての直接読み取りは、設定 [query&#95;plan&#95;text&#95;index&#95;add&#95;hint](/ja/reference/settings/session-settings/query-plan#query_plan_text_index_add_hint) (デフォルトで有効) で制御されます。
 

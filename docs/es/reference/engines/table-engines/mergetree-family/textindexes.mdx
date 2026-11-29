@@ -1440,7 +1440,7 @@ Lectura directa se controla con dos ajustes:
 **Funciones compatibles**
 
 La optimización de lectura directa admite las funciones `hasToken`, `hasAllTokens` y `hasAnyTokens`.
-Si el índice de texto se define con un tokenizador `array`, lectura directa también es compatible con las funciones `equals`, `has`, `hasAny`, `hasAll`, `mapContainsKey` y `mapContainsValue`.
+Si el índice de texto se define con un tokenizador `array`, lectura directa también es compatible con las funciones `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey` y `mapContainsValue`; para `IN`, el lado izquierdo debe ser la propia columna indexada (no una tupla, ni `Nullable`) y el conjunto debe ser una lista de valores constantes.
 Si el índice de texto se define con un tokenizador `keyValuePairs`, lectura directa es compatible con `equals` e `IN` sobre un elemento de un map (`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`) y con `mapContainsKeyValue`; para `IN`, el conjunto debe ser una lista de valores constantes.
 Estas funciones también pueden combinarse mediante los operadores `AND`, `OR` y `NOT`.
 Las cláusulas `WHERE` o `PREWHERE` también pueden contener filtros adicionales distintos de las funciones de búsqueda de texto (para columnas de texto u otras columnas); en ese caso, la optimización de lectura directa seguirá utilizándose, pero será menos eficaz (solo se aplica a las funciones de búsqueda de texto compatibles).
@@ -1503,7 +1503,7 @@ Se utiliza en funciones para las que leer solo desde el índice de texto produci
 
 Las funciones compatibles son: `like`, `startsWith`, `endsWith`, `equals`, `has`, `hasPhrase`, `mapContainsKey` y `mapContainsValue`.
 
-El filtro adicional puede aportar más selectividad y, en combinación con otros filtros, restringir aún más el conjunto de resultados, lo que ayuda a reducir la cantidad de datos leídos de otras columnas.
+El filtro adicional puede aportar más selectividad para restringir aún más el conjunto de resultados en combinación con otros filtros, lo que ayuda a reducir la cantidad de datos leídos de otras columnas.
 
 La lectura directa como sugerencia se controla mediante el parámetro de configuración [query&#95;plan&#95;text&#95;index&#95;add&#95;hint](/es/reference/settings/session-settings/query-plan#query_plan_text_index_add_hint) (habilitado de forma predeterminada).
 

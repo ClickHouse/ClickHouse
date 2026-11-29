@@ -1440,7 +1440,7 @@ A leitura direta é controlada por duas configurações:
 **Funções compatíveis**
 
 A otimização de leitura direta oferece suporte às funções `hasToken`, `hasAllTokens` e `hasAnyTokens`.
-Se o índice de texto for definido com um tokenizer `array`, a leitura direta também terá suporte para as funções `equals`, `has`, `hasAny`, `hasAll`, `mapContainsKey` e `mapContainsValue`.
+Se o índice de texto for definido com um tokenizer `array`, a leitura direta também terá suporte para as funções `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey` e `mapContainsValue`; no caso de `IN`, o lado esquerdo deve ser a própria coluna indexada (não uma tupla, nem `Nullable`) e o conjunto deve ser uma lista de valores constantes.
 Se o índice de texto for definido com um tokenizer `keyValuePairs`, a leitura direta terá suporte para `equals` e `IN` em um elemento de map (`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`) e para `mapContainsKeyValue`; no caso de `IN`, o conjunto deve ser uma lista de valores constantes.
 Essas funções também podem ser combinadas com os operadores `AND`, `OR` e `NOT`.
 As cláusulas `WHERE` ou `PREWHERE` também podem conter filtros adicionais de funções que não sejam de busca textual (para colunas de texto ou outras colunas) - nesse caso, a otimização de leitura direta ainda será usada, mas será menos eficaz (ela se aplica apenas às funções de busca textual compatíveis).
@@ -1496,14 +1496,14 @@ Se essa coluna estiver presente, a leitura direta será usada.
 Se a cláusula de filtro WHERE contiver apenas funções de busca textual, a consulta poderá evitar completamente a leitura dos dados da coluna e obter o maior ganho de desempenho com a leitura direta.
 No entanto, mesmo que a coluna de texto seja acessada em outra parte da consulta, a leitura direta ainda proporcionará melhoria de desempenho.
 
-**Leitura direta como indicação**
+**Leitura direta como dica**
 
-A leitura direta como indicação se baseia nos mesmos princípios da leitura direta normal, mas adiciona um filtro extra construído a partir dos dados do índice de texto, sem remover a coluna de texto subjacente.
+A leitura direta como dica se baseia nos mesmos princípios da leitura direta normal, mas adiciona um filtro extra construído a partir dos dados do índice de texto, sem remover a coluna de texto subjacente.
 Ela é usada para funções em que ler apenas do índice de texto produziria falsos positivos.
 
 As funções compatíveis são: `like`, `startsWith`, `endsWith`, `equals`, `has`, `hasPhrase`, `mapContainsKey` e `mapContainsValue`.
 
-O filtro adicional pode oferecer seletividade extra para restringir ainda mais o conjunto de resultados em combinação com outros filtros, ajudando a reduzir a quantidade de dados lidos de outras colunas.
+O filtro adicional pode oferecer seletividade extra para restringir ainda mais o conjunto de resultados, em combinação com outros filtros, ajudando a reduzir a quantidade de dados lidos de outras colunas.
 
 A leitura direta como dica é controlada pela configuração [query&#95;plan&#95;text&#95;index&#95;add&#95;hint](/pt-BR/reference/settings/session-settings/query-plan#query_plan_text_index_add_hint) (habilitada por padrão).
 
