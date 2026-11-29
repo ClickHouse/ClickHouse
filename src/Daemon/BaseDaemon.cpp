@@ -40,7 +40,6 @@
 #include <Common/ErrnoException.h>
 #include <Common/Jemalloc.h>
 #include <Common/getMultipleKeysFromConfig.h>
-#include <Common/CoverageCollection.h>
 #include <Common/ClickHouseRevision.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/SymbolIndex.h>
@@ -245,22 +244,10 @@ void BaseDaemon::initialize(Application & self)
     bool is_daemon = config().getBool("application.runAsDaemon", false);
     if (is_daemon)
     {
-        /// Resolve relative paths from the command line against the directory the server was started from:
-        /// `ServerApplication::run` has already changed the current directory to `/` in daemon mode.
-        /// The command line arguments are stored in a read-only layer, so put the resolved paths into a layer above it.
-        ///
-        /// Every key here names a file the daemon opens after the `chdir` below. `config-file`, `pid`,
-        /// `logger.log` and `logger.errorlog` have their own options; `logger.stderr` and `logger.stdout` have
-        /// no option of their own and arrive through `argsToConfig` as `-- --logger.stderr=...`, but they are
-        /// read further down in this function just the same, after the `chdir`, so they need resolving too.
-        ///
-        /// An empty value is not a path: for `logger.log` and `logger.errorlog` it disables the
-        /// corresponding file channel, and for the other keys it is rejected where the file is opened.
-        /// Either way, prepending the start directory would turn it into the directory itself, so it is
-        /// left alone. The start directory is only prepended, never normalized lexically, because
-        /// collapsing `..` changes which file a path names as soon as a component is a symlink: started from
-        /// `/srv/launch`, with `conf` pointing to `/srv/releases/r1/conf`, `conf/../config.xml` is
-        /// `/srv/releases/r1/config.xml` and not `/srv/launch/config.xml`.
+        /// `--daemon` changes the current directory, so resolve the relative file paths from the command line
+        /// against the directory the server was started from before the `chdir` below. The command line
+        /// arguments sit in a read-only layer, so the resolved paths go into a layer above it. An empty value
+        /// is not a path: it disables the `logger.log` and `logger.errorlog` file channels, so leave it alone.
         Poco::AutoPtr<Poco::Util::MapConfiguration> absolute_paths = new Poco::Util::MapConfiguration;
         for (const auto * key : {"config-file", "pid", "logger.log", "logger.errorlog", "logger.stderr", "logger.stdout"})
         {
@@ -283,11 +270,6 @@ void BaseDaemon::initialize(Application & self)
     }
 
     loadConfiguration();
-
-#if defined(__ELF__) && !defined(OS_FREEBSD) && WITH_COVERAGE_DEPTH
-    /// As early as possible, so that the coverage of the startup (and of its failure) is attributed too.
-    initCoverageFromEnvironment(config().getString("logger.log", ""));
-#endif
 
 #if USE_JEMALLOC
     Jemalloc::setup(
