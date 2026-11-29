@@ -110,6 +110,7 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
+#include <Interpreters/ExpandedASTBudget.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -2386,8 +2387,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// default database, not against the database of whoever replays it.
     if (create.storage && create.storage->ttl_table && isFreshTableDefinition(mode, create.attach_short_syntax))
     {
-        AddDefaultDatabaseVisitor visitor(getContext(), current_database);
         ASTPtr ttl_table = create.storage->ttl_table->ptr();
+        /// Expand CTEs before filling the default database, otherwise a CTE name is qualified as if it were a table.
+        ExpandedASTBudget expansion_budget(getContext()->getSettingsRef()[Setting::max_expanded_ast_elements], *ttl_table);
+        ApplyWithSubqueryVisitor::visit(ttl_table, getContext(), expansion_budget);
+        AddDefaultDatabaseVisitor visitor(getContext(), current_database);
         visitor.visit(ttl_table);
     }
 
