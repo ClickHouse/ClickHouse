@@ -492,12 +492,17 @@ add_custom_command(
     WORKING_DIRECTORY "${KRB5_SOURCE_DIR}/util/et"
 )
 
+# The generators write their arguments into the header, so the output paths are relative to their working directories:
+# with absolute paths, the binary would depend on the directory of the checkout.
+file(RELATIVE_PATH KRB5_ERROR_MAP_H "${KRB5_SOURCE_DIR}/lib/gssapi/krb5" "${KRB5_ET_BIN_DIR}/error_map.h")
+file(RELATIVE_PATH KRB5_ERRMAP_H "${KRB5_SOURCE_DIR}/lib/gssapi/generic" "${KRB5_ET_BIN_DIR}/errmap.h")
+
 add_custom_command(
     OUTPUT "${KRB5_ET_BIN_DIR}/error_map.h"
     COMMAND perl
     -I../../../util
     ../../../util/gen-map.pl
-    -o${KRB5_ET_BIN_DIR}/error_map.h
+    -o${KRB5_ERROR_MAP_H}
     NAME=gsserrmap
     KEY=OM_uint32
     VALUE=char*
@@ -515,7 +520,7 @@ add_custom_target(
 
 add_custom_command(
     OUTPUT "${KRB5_ET_BIN_DIR}/errmap.h"
-    COMMAND perl -w -I../../../util  ../../../util/gen.pl bimap ${KRB5_ET_BIN_DIR}/errmap.h NAME=mecherrmap LEFT=OM_uint32 RIGHT=struct\ mecherror LEFTPRINT=print_OM_uint32 RIGHTPRINT=mecherror_print LEFTCMP=cmp_OM_uint32 RIGHTCMP=mecherror_cmp
+    COMMAND perl -w -I../../../util  ../../../util/gen.pl bimap ${KRB5_ERRMAP_H} NAME=mecherrmap LEFT=OM_uint32 RIGHT=struct\ mecherror LEFTPRINT=print_OM_uint32 RIGHTPRINT=mecherror_print LEFTCMP=cmp_OM_uint32 RIGHTCMP=mecherror_cmp
     WORKING_DIRECTORY "${KRB5_SOURCE_DIR}/lib/gssapi/generic"
 )
 

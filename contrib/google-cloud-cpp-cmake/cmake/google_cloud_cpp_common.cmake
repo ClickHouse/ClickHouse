@@ -28,8 +28,8 @@ string(TOUPPER "${CMAKE_BUILD_TYPE}" GOOGLE_CLOUD_CPP_BUILD_TYPE_UPPER)
 # The flags contain the paths of the checkout (`-isystem`, `--sysroot`): replace them with `.`, as for `system.build_options`,
 # so that the binary does not depend on the directory of the checkout.
 block()
-    string(REPLACE "${PROJECT_SOURCE_DIR}" "." CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
-    string(REPLACE "${PROJECT_SOURCE_DIR}" "." CMAKE_CXX_FLAGS_${GOOGLE_CLOUD_CPP_BUILD_TYPE_UPPER} "${CMAKE_CXX_FLAGS_${GOOGLE_CLOUD_CPP_BUILD_TYPE_UPPER}}")
+    string(REPLACE "${ClickHouse_SOURCE_DIR}" "." CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    string(REPLACE "${ClickHouse_SOURCE_DIR}" "." CMAKE_CXX_FLAGS_${GOOGLE_CLOUD_CPP_BUILD_TYPE_UPPER} "${CMAKE_CXX_FLAGS_${GOOGLE_CLOUD_CPP_BUILD_TYPE_UPPER}}")
     configure_file(${GOOGLE_CLOUD_CPP_COMMON_DIR}/internal/build_info.cc.in internal/build_info.cc)
 endblock()
 
