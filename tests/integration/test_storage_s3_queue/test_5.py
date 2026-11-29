@@ -2710,6 +2710,105 @@ def test_committing_select_reading_ordered_queue_twice(started_cluster):
     node.query(f"DROP TABLE {table_name} SYNC")
 
 
+def test_committing_selects_on_two_tables_with_one_keeper_path(started_cluster):
+    """
+    Two tables with one keeper path share the processed pointer of one queue.
+    A committing query reading both is rejected before it reads anything, and
+    committing SELECTs through the two tables run one at a time: both must
+    succeed and every row must be returned exactly once.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    suffix = generate_random_string()
+    first, second = [f"test_one_keeper_path_{i}_{suffix}" for i in range(2)]
+    files_path = f"{first}_data"
+    big_rows = 500000
+    small_rows = 10
+
+    for table_name in (first, second):
+        create_table(
+            started_cluster,
+            node,
+            table_name,
+            "ordered",
+            files_path,
+            additional_settings={
+                "keeper_path": f"/clickhouse/test_{first}",
+                "s3queue_processing_threads_num": 1,
+                "commit_on_select": 1,
+                "enable_hash_ring_filtering": 0,
+            },
+        )
+
+    def s3_function(file_name):
+        return (
+            f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/"
+            f"{started_cluster.minio_bucket}/{files_path}/{file_name}',"
+            f" 'minio', '{minio_secret_key}')"
+        )
+
+    node.query(
+        f"INSERT INTO FUNCTION {s3_function('a.csv')} "
+        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({big_rows})"
+    )
+    node.query(
+        f"INSERT INTO FUNCTION {s3_function('b.csv')} "
+        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({small_rows})"
+    )
+
+    error = node.query_and_get_error(
+        f"SELECT count() FROM {first} UNION ALL SELECT count() FROM {second}"
+    )
+    assert "QUERY_NOT_ALLOWED" in error and "more than once" in error, error
+
+    results = {}
+
+    def run_select(table_name):
+        results[table_name] = node.query_and_get_answer_with_error(
+            f"SELECT count() FROM {table_name}"
+        )
+
+    threads = {
+        table_name: threading.Thread(target=run_select, args=(table_name,))
+        for table_name in (first, second)
+    }
+
+    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_sleep_in_generate")
+    try:
+        threads[first].start()
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if int(
+                node.query(
+                    f"SELECT count() FROM system.s3queue_metadata_cache "
+                    f"WHERE zookeeper_path ilike '%{first}%' "
+                    f"AND file_name ilike '%a.csv' "
+                    f"AND status = 'Processing' AND rows_processed > 0"
+                )
+            ):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("the first SELECT did not start reading a.csv")
+
+        threads[second].start()
+        for thread in threads.values():
+            thread.join(timeout=120)
+    finally:
+        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_sleep_in_generate")
+
+    for table_name in (first, second):
+        answer, error = results[table_name]
+        assert not error, f"SELECT from {table_name} failed: {error}"
+
+    # The first SELECT lists both files, so it takes both. The second one waits for it and finds nothing left.
+    assert int(results[first][0]) + int(results[second][0]) == big_rows + small_rows
+    for table_name in (first, second):
+        assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
+
+    for table_name in (first, second):
+        node.query(f"DROP TABLE {table_name} SYNC")
+
+
 def test_committing_select_with_global_in_over_ordered_queue(started_cluster):
     """
     The initiator plans a `GLOBAL IN` subquery over a `remote` table more than
