@@ -1150,6 +1150,10 @@ def main():
         # Strip ELF executables and shared libraries to reduce archive size
         # (relocations from --emit-relocs and LTO symbols are no longer needed).
         # Check the ELF magic to skip scripts (Python, Perl, shell) that strip cannot handle.
+        # The executables are stripped with `llvm-strip`: BOLT puts the program header table of
+        # `clang` into the segment it adds, and GNU `strip` moves that segment in the file
+        # (`section `.eh_frame_hdr' can't be allocated in segment`), after which `clang` does
+        # not start. `llvm-strip` keeps the layout of the segments.
         if res:
             results.append(
                 Result.from_commands_run(
@@ -1157,7 +1161,7 @@ def main():
                     command=(
                         f"find {STAGE2_INSTALL_DIR}/bin -type f -executable | while read -r f; do"
                         f" {shell_is_elf('$f')} || continue;"
-                        f' strip --strip-unneeded "$f" || exit 1;'
+                        f' llvm-strip-{LLVM_VERSION} --strip-unneeded "$f" || exit 1;'
                         f" done"
                         f" && find {STAGE2_INSTALL_DIR}/lib -name '*.so*' -type f"
                         f" -exec strip --strip-unneeded {{}} +"
