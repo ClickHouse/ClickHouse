@@ -50,6 +50,7 @@ void RabbitMQConsumer::updateChannel()
     const bool is_reconnect = channel_id_counter > 0;
     state = State::ERROR;
     last_commited_delivery_tag = 0;
+    last_skipped_delivery_tag = 0;
     /// A delivery of the old channel can no longer be acked and the broker redelivers it.
     pending.reset();
 
@@ -98,9 +99,13 @@ bool RabbitMQConsumer::receive(UInt64 timeout_ms)
         return false;
     }
 
-    /// Empty messages are skipped, as before.
+    /// Empty messages yield no rows. They are acknowledged with the next commit (deliveries arrive in the order of their
+    /// tags, so everything before one was consumed or skipped already), otherwise they would stay unacknowledged.
     if (pending && pending->body.empty())
+    {
+        last_skipped_delivery_tag = pending->delivery_tag;
         pending.reset();
+    }
 
     return pending.has_value();
 }
@@ -168,11 +173,13 @@ bool RabbitMQConsumer::ackMessages(const CommitInfo & commit_info)
     /// Do not send ack to server if message's channel is not the same as
     /// current running channel because delivery tags are scoped per channel,
     /// so if channel fails, all previous delivery tags become invalid.
-    if (commit_info.channel_id != channel_id)
+    /// A commit without consumed messages (no channel) can still acknowledge skipped empty messages of the current channel.
+    if (!commit_info.channel_id.empty() && commit_info.channel_id != channel_id)
     {
         LOG_TEST(log, "Channel ID changed {} -> {}, will not ack messages", commit_info.channel_id, channel_id);
         return false;
     }
+    const UInt64 ack_delivery_tag = std::max(commit_info.channel_id.empty() ? 0 : commit_info.delivery_tag, last_skipped_delivery_tag);
 
     try
     {
@@ -183,10 +190,10 @@ bool RabbitMQConsumer::ackMessages(const CommitInfo & commit_info)
         }
 
         /// Duplicate ack?
-        if (commit_info.delivery_tag > last_commited_delivery_tag)
+        if (ack_delivery_tag > last_commited_delivery_tag)
         {
-            connection.get().ack(commit_info.delivery_tag, /* multiple */ true);
-            last_commited_delivery_tag = commit_info.delivery_tag;
+            connection.get().ack(ack_delivery_tag, /* multiple */ true);
+            last_commited_delivery_tag = ack_delivery_tag;
 
             LOG_TRACE(
                 log, "Consumer committed messages with deliveryTags up to {} on channel {}",

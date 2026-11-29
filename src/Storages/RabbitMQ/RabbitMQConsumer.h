@@ -109,6 +109,8 @@ private:
     MessageData current;
 
     UInt64 last_commited_delivery_tag = 0;
+    /// The last empty message of the current channel: it yields no rows and is acknowledged with the next commit.
+    UInt64 last_skipped_delivery_tag = 0;
 };
 
 }
