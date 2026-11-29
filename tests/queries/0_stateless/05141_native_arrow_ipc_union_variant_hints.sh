@@ -153,6 +153,25 @@ do
                 SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
         done
     done
+    ${CLICKHOUSE_CLIENT} --query "
+        INSERT INTO FUNCTION file('${DATA}/rt_null_valid.${format}', ${format},
+                'p Tuple(s Nullable(Tuple(a Nullable(Int32)))), t Variant(Tuple(s Nullable(Tuple(a Nullable(Int32)))), String), a Variant(Array(Nullable(Tuple(a Nullable(Int32)))), String), m Variant(Map(String, Nullable(Tuple(a Nullable(Int32)))), String)')
+            SETTINGS engine_file_truncate_on_insert = 1, enable_nullable_tuple_type = 1
+            SELECT CAST(tuple(if(number = 0, nullIf(CAST(tuple(7), 'Tuple(a Nullable(Int32))'), CAST(tuple(7), 'Tuple(a Nullable(Int32))')), CAST(tuple(7), 'Tuple(a Nullable(Int32))'))), 'Tuple(s Nullable(Tuple(a Nullable(Int32))))') AS p,
+                   p, [p.s], map('k', p.s)
+            FROM numbers(2)"
+    echo "${format}, a Nullable(Int32) field whose slot under the NULL struct is valid, as Int64"
+    ${CLICKHOUSE_CLIENT} --query "
+        SELECT * FROM file('${DATA}/rt_null_valid.${format}', ${format},
+            'p Tuple(s Tuple(a Int64)), t Variant(Tuple(s Tuple(a Int64)), String), a Variant(Array(Tuple(a Int64)), String), m Variant(Map(String, Tuple(a Int64)), String)')
+        SETTINGS enable_nullable_tuple_type = 0"
+    echo "${format}, the same field as Nullable(Int64)"
+    for column in "t Variant(Tuple(s Tuple(a Nullable(Int64))), String)" "a Variant(Array(Tuple(a Nullable(Int64))), String)" "m Variant(Map(String, Tuple(a Nullable(Int64))), String)"
+    do
+        ${CLICKHOUSE_CLIENT} --query "
+            SELECT ${column%% *} FROM file('${DATA}/rt_null_valid.${format}', ${format}, '${column}')
+            SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
+    done
 done
 
 # usage: round_trip <format> <type> <value>...; writes the values with the native writer and reads them back

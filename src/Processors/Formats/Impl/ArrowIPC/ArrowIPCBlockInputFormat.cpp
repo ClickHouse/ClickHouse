@@ -412,10 +412,11 @@ DroppedStructNulls belowArray(DroppedStructNulls state)
 bool decodedDefaultConverts(const DataTypePtr & from, const DataTypePtr & to)
 {
     const DataTypePtr from_leaf = ArrowIPC::stripHint(from);
-    const Field from_default = from->getDefault();
-    /// A NULL converts as in a plain column, a struct is checked field by field, and an Array or Map default is empty.
-    if (from_default.isNull() || isTuple(from_leaf) || isArray(from_leaf) || isMap(from_leaf))
+    /// A struct is checked field by field, and an Array or Map default is empty.
+    if (isTuple(from_leaf) || isArray(from_leaf) || isMap(from_leaf))
         return true;
+    /// A nullable field keeps its own null map, which can mark such a slot valid: it then holds the nested default.
+    const Field from_default = from_leaf->getDefault();
     const DataTypePtr to_leaf = ArrowIPC::stripHint(to);
     const WhichDataType which(to_leaf);
     /// A raw-byte field is re-declared, and its empty or zero value reads as the default.
