@@ -31,6 +31,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/IFunctionDateOrDateTime.h>
 #include <Functions/geometryConverters.h>
+#include <Common/CurrentThread.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/HashTable/HashTable.h>
@@ -39,6 +40,7 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/MortonUtils.h>
 #include <Common/likePatternToRegexp.h>
+#include <Common/ThreadStatus.h>
 #include <Common/typeid_cast.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <DataTypes/DataTypeArray.h>
@@ -63,6 +65,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
+#include <base/getThreadId.h>
 #include <base/itoa.h>
 
 #include <algorithm>
@@ -87,7 +90,6 @@ namespace Setting
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
     extern const SettingsUInt64 max_threads_for_indexes;
     extern const SettingsTimezone session_timezone;
-    extern const SettingsBool use_constant_folding_in_index_analysis;
     extern const SettingsBool validate_enum_literals_in_operators;
 }
 
@@ -109,11 +111,12 @@ namespace
 
 size_t getMaxThreadsForIndexAnalysis(const Context & context)
 {
-    const auto & settings = context.getSettingsRef();
-    /// With constant folding, a condition is built for each partition on the threads that already analyze parts in parallel.
-    if (settings[Setting::use_constant_folding_in_index_analysis])
+    /// Only the thread that runs the query sorts on several threads: its other threads (part analysis, readers) build conditions concurrently.
+    const auto thread_group = CurrentThread::getGroup();
+    if (!thread_group || thread_group->master_thread_id != getThreadId())
         return 1;
 
+    const auto & settings = context.getSettingsRef();
     size_t max_threads = getEffectiveMaxThreads(context);
     if (settings[Setting::max_threads_for_indexes])
         max_threads = std::min<size_t>(max_threads, settings[Setting::max_threads_for_indexes]);

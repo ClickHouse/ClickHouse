@@ -66,30 +66,44 @@ FROM
 
 SELECT 'Constant folding';
 -- With `use_constant_folding_in_index_analysis`, each partition gets its own condition, built on a thread of the parallel
--- per-part analysis, so the set is sorted on the `SortBlock` pool only without it.
--- A set whose rows are already in order, ascending or descending, is sorted on one thread.
-CREATE TABLE t_partitioned (k UInt64) ENGINE = MergeTree PARTITION BY intDiv(k, 100000) ORDER BY k SETTINGS index_granularity = 1024;
-INSERT INTO t_partitioned SELECT number FROM numbers(600000);
+-- per-part analysis. Such a condition sorts its own copy of the set of a tuple on one thread, so the query runs at most
+-- `max_threads_for_indexes` sort jobs at a time.
+-- A set whose rows are already in order, ascending or descending, is sorted on one thread, and so is any set with
+-- `max_threads_for_indexes = 1`.
+CREATE TABLE t_partitioned (p UInt8, k UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY k SETTINGS index_granularity = 1024;
+INSERT INTO t_partitioned SELECT intDiv(number, 100000), number FROM numbers(600000);
 SET log_queries = 1, log_query_threads = 1, log_queries_min_query_duration_ms = 0;
 SELECT count() FROM t_partitioned WHERE k IN (SELECT x FROM set_numbers)
 SETTINGS max_threads = 4, max_threads_for_indexes = 4, use_query_condition_cache = 0, use_constant_folding_in_index_analysis = 0, log_comment = '05629_no_folding';
-SELECT count() FROM t_partitioned WHERE k IN (SELECT x FROM set_numbers)
+SELECT count() FROM t_partitioned WHERE (k, p) IN (SELECT x, intDiv(x, 100000) FROM set_numbers)
 SETTINGS max_threads = 4, max_threads_for_indexes = 4, use_query_condition_cache = 0, use_constant_folding_in_index_analysis = 1, log_comment = '05629_folding';
 SELECT count() FROM t_partitioned WHERE k IN (SELECT number * 2 FROM numbers(300000))
 SETTINGS max_threads = 4, max_threads_for_indexes = 4, use_query_condition_cache = 0, use_constant_folding_in_index_analysis = 0, log_comment = '05629_sorted';
 SELECT count() FROM t_partitioned WHERE k IN (SELECT (299999 - number) * 2 FROM numbers(300000))
 SETTINGS max_threads = 4, max_threads_for_indexes = 4, use_query_condition_cache = 0, use_constant_folding_in_index_analysis = 0, log_comment = '05629_reversed';
+SELECT count() FROM t_partitioned WHERE k IN (SELECT x FROM set_numbers)
+SETTINGS max_threads = 4, max_threads_for_indexes = 1, use_query_condition_cache = 0, use_constant_folding_in_index_analysis = 0, log_comment = '05629_one_index_thread';
 SYSTEM FLUSH LOGS query_log, query_thread_log;
+-- A row of `query_thread_log` spans one job of the pool, so the running sum over its starts and ends counts the concurrent jobs.
 SELECT
     log_comment,
-    query_id IN (
-        SELECT query_id
-        FROM system.query_thread_log
-        WHERE event_date >= yesterday() AND current_database = currentDatabase() AND thread_name = 'SortBlock'
-    ) AS sorted_on_pool
+    coalesce(peak_sort_jobs, 0) > 0 AS sorted_on_pool,
+    coalesce(peak_sort_jobs, 0) <= 4 AS within_max_threads_for_indexes
 FROM system.query_log
+LEFT JOIN
+(
+    SELECT initial_query_id, max(running) AS peak_sort_jobs
+    FROM
+    (
+        SELECT initial_query_id, sum(delta) OVER (PARTITION BY initial_query_id ORDER BY time, delta) AS running
+        FROM system.query_thread_log
+        ARRAY JOIN [query_start_time_microseconds, event_time_microseconds] AS time, [1, -1] AS delta
+        WHERE event_date >= yesterday() AND thread_name = 'SortBlock'
+    )
+    GROUP BY initial_query_id
+) AS sorts ON query_log.query_id = sorts.initial_query_id
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('05629_no_folding', '05629_folding', '05629_sorted', '05629_reversed')
+    AND log_comment IN ('05629_no_folding', '05629_folding', '05629_sorted', '05629_reversed', '05629_one_index_thread')
 ORDER BY log_comment DESC;
 
 DROP VIEW set_numbers;

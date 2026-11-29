@@ -15,7 +15,9 @@ Constant folding
 300000
 300000
 300000
-05629_sorted	0
-05629_reversed	0
-05629_no_folding	1
-05629_folding	0
+300000
+05629_sorted	0	1
+05629_reversed	0	1
+05629_one_index_thread	0	1
+05629_no_folding	1	1
+05629_folding	1	1
