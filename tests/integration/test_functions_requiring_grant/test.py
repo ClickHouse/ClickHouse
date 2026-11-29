@@ -210,6 +210,24 @@ def test_function_selected_by_setting_requires_grant():
     assert instance.query(query, user="A") == instance.query(query)
 
 
+def test_function_built_by_optimizer_requires_grant():
+    """`optimize_rewrite_array_exists_to_has` replaces `arrayExists` with `has`, which the
+    optimizer builds itself, not the function factory. Otherwise `has` is not called."""
+    instance.query("CREATE USER A")
+
+    query = (
+        "SELECT arrayExists(x -> x = 1, [number]) FROM numbers(3) "
+        "SETTINGS enable_analyzer = 1, optimize_rewrite_array_exists_to_has = {}"
+    )
+    assert "Not enough privileges" in instance.query_and_get_error(
+        query.format(1), user="A"
+    )
+    assert instance.query(query.format(0), user="A") == "0\n1\n0\n"
+
+    instance.query("GRANT FUNCTION ON has TO A")
+    assert instance.query(query.format(1), user="A") == "0\n1\n0\n"
+
+
 def test_system_functions_readable_without_grant():
     """Listing functions is not calling them, so it shows the listed ones in full to a user who
     cannot execute them."""

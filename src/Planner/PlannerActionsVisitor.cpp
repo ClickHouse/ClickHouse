@@ -29,6 +29,7 @@
 #include <Functions/indexHint.h>
 
 #include <Interpreters/ExpressionActionsSettings.h>
+#include <Interpreters/checkFunctionAccess.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Set.h>
@@ -1307,6 +1308,12 @@ void markFoldedSecretConstants(const FunctionNode & function_node, const Actions
 PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitFunction(const QueryTreeNodePtr & node)
 {
     const auto & function_node = node->as<FunctionNode &>();
+
+    /// The optimizations of the query tree build some functions themselves, without `FunctionFactory`: `has`
+    /// in `RewriteArrayExistsToHasPass`, `if` in `MultiIfToIfPass`. Every function which the query executes
+    /// comes here, so the grant is checked here as well, in the context of its query, which for a view with
+    /// `SQL SECURITY DEFINER` is the context of the definer.
+    checkFunctionAccess(planner_context->getQueryContext(), function_node.getFunctionName());
 
     if (function_node.getFunctionName() == "indexHint")
         return visitIndexHintFunction(node);

@@ -21,7 +21,8 @@ namespace DB
 /// What `FunctionFactory` does not check is checked by name where a call is resolved: user defined functions
 /// and calls which are handled without creating their function, in `QueryAnalyzer::resolveFunction`,
 /// `ActionsVisitor` and `UserDefinedSQLFunctionVisitor`, and an identifier which turns out to be a call of
-/// a function without parentheses (`SELECT currentUser`), in `QueryAnalyzer`.
+/// a function without parentheses (`SELECT currentUser`), in `QueryAnalyzer`. The functions which the
+/// optimizations of the query tree build themselves are checked by name in `PlannerActionsVisitor`.
 void checkFunctionAccess(const ContextPtr & context, const String & function_name);
 
 }
