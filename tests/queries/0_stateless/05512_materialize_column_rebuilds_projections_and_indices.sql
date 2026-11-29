@@ -72,7 +72,8 @@ SELECT count() FROM t_materialize_column_subcolumn WHERE m.x >= 100 SETTINGS use
 SELECT count() FROM t_materialize_column_subcolumn WHERE m.x >= 100 SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'idx_m_x';
 DROP TABLE t_materialize_column_subcolumn;
 
--- The TTL rules over the column are not run: the new part keeps the TTL infos of the source part.
+-- The TTL rules over the column are not run, as on master, so the mutation keeps every row. The part's TTL
+-- infos are not recalculated from the new values either; that is a separate, pre-existing problem (`UPDATE` has it too).
 SELECT 'rows TTL';
 DROP TABLE IF EXISTS t_materialize_column_rows_ttl;
 CREATE TABLE t_materialize_column_rows_ttl
