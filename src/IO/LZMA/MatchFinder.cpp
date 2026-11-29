@@ -1,0 +1,950 @@
+#include <IO/LZMA/MatchFinder.h>
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+
+
+namespace DB::LZMA
+{
+
+namespace
+{
+
+constexpr UInt32 EMPTY_HASH_VALUE = 0;
+
+constexpr UInt32 HASH_2_SIZE = 1U << 10;
+constexpr UInt32 HASH_3_SIZE = 1U << 16;
+constexpr UInt32 HASH_2_MASK = HASH_2_SIZE - 1;
+constexpr UInt32 HASH_3_MASK = HASH_3_SIZE - 1;
+constexpr UInt32 FIX_3_HASH_SIZE = HASH_2_SIZE;
+constexpr UInt32 FIX_4_HASH_SIZE = HASH_2_SIZE + HASH_3_SIZE;
+
+/// The bytes are mixed with the table of CRC32: it has to be the same hash function as in liblzma
+/// to find exactly the same matches.
+constexpr std::array<UInt32, 256> makeHashTable()
+{
+    std::array<UInt32, 256> table{};
+    for (UInt32 i = 0; i < 256; ++i)
+    {
+        UInt32 value = i;
+        for (size_t bit = 0; bit < 8; ++bit)
+            value = (value & 1) ? (value >> 1) ^ 0xEDB88320U : value >> 1;
+        table[i] = value;
+    }
+    return table;
+}
+
+constexpr std::array<UInt32, 256> hash_table = makeHashTable();
+
+ALWAYS_INLINE inline UInt32 hash2(const UInt8 * cur)
+{
+    return static_cast<UInt32>(cur[0]) | (static_cast<UInt32>(cur[1]) << 8);
+}
+
+struct Hash3
+{
+    UInt32 hash_2_value;
+    UInt32 hash_value;
+
+    ALWAYS_INLINE Hash3(const UInt8 * cur, UInt32 hash_mask)
+    {
+        const UInt32 temp = hash_table[cur[0]] ^ cur[1];
+        hash_2_value = temp & HASH_2_MASK;
+        hash_value = (temp ^ (static_cast<UInt32>(cur[2]) << 8)) & hash_mask;
+    }
+};
+
+struct Hash4
+{
+    UInt32 hash_2_value;
+    UInt32 hash_3_value;
+    UInt32 hash_value;
+
+    ALWAYS_INLINE Hash4(const UInt8 * cur, UInt32 hash_mask)
+    {
+        const UInt32 temp = hash_table[cur[0]] ^ cur[1];
+        hash_2_value = temp & HASH_2_MASK;
+        hash_3_value = (temp ^ (static_cast<UInt32>(cur[2]) << 8)) & HASH_3_MASK;
+        hash_value = (temp ^ (static_cast<UInt32>(cur[2]) << 8) ^ (hash_table[cur[3]] << 5)) & hash_mask;
+    }
+};
+
+/** Walks the chain of the previous positions with the same hash.
+  * Every found match is longer than the previous one.
+  */
+template <typename OnStep>
+ALWAYS_INLINE inline Match * findInHashChain(
+    const UInt32 len_limit, const UInt32 pos, const UInt8 * const cur, UInt32 cur_match, UInt32 depth,
+    UInt32 * const son, const UInt32 cyclic_pos, const UInt32 cyclic_size, Match * matches, UInt32 len_best, OnStep && on_step)
+{
+    son[cyclic_pos] = cur_match;
+
+    while (true)
+    {
+        const UInt32 delta = pos - cur_match;
+        if (depth-- == 0 || delta >= cyclic_size)
+            return matches;
+
+        on_step();
+
+        const UInt8 * const pb = cur - delta;
+        cur_match = son[cyclic_pos - delta + (delta > cyclic_pos ? cyclic_size : 0)];
+
+        if (pb[len_best] == cur[len_best] && pb[0] == cur[0])
+        {
+            const UInt32 len = commonPrefixLength(pb, cur, 1, len_limit);
+            if (len_best < len)
+            {
+                len_best = len;
+                matches->len = len;
+                matches->dist = delta - 1;
+                ++matches;
+
+                if (len == len_limit)
+                    return matches;
+            }
+        }
+    }
+}
+
+/** Descends the binary tree of the previous positions with the same hash, ordered by the data that follows them,
+  * and at the same time rebuilds it so the current position becomes the root.
+  */
+ALWAYS_INLINE inline Match * findInBinaryTree(
+    const UInt32 len_limit, const UInt32 pos, const UInt8 * const cur, UInt32 cur_match, UInt32 depth,
+    UInt32 * const son, const UInt32 cyclic_pos, const UInt32 cyclic_size, Match * matches, UInt32 len_best)
+{
+    UInt32 * ptr0 = son + (cyclic_pos << 1) + 1;
+    UInt32 * ptr1 = son + (cyclic_pos << 1);
+
+    UInt32 len0 = 0;
+    UInt32 len1 = 0;
+
+    while (true)
+    {
+        const UInt32 delta = pos - cur_match;
+        if (depth-- == 0 || delta >= cyclic_size)
+        {
+            *ptr0 = EMPTY_HASH_VALUE;
+            *ptr1 = EMPTY_HASH_VALUE;
+            return matches;
+        }
+
+        UInt32 * const pair = son + ((cyclic_pos - delta + (delta > cyclic_pos ? cyclic_size : 0)) << 1);
+
+        const UInt8 * const pb = cur - delta;
+        UInt32 len = std::min(len0, len1);
+
+        if (pb[len] == cur[len])
+        {
+            len = commonPrefixLength(pb, cur, len + 1, len_limit);
+
+            if (len_best < len)
+            {
+                len_best = len;
+                matches->len = len;
+                matches->dist = delta - 1;
+                ++matches;
+
+                if (len == len_limit)
+                {
+                    *ptr1 = pair[0];
+                    *ptr0 = pair[1];
+                    return matches;
+                }
+            }
+        }
+
+        if (pb[len] < cur[len])
+        {
+            *ptr1 = cur_match;
+            ptr1 = pair + 1;
+            cur_match = *ptr1;
+            len1 = len;
+        }
+        else
+        {
+            *ptr0 = cur_match;
+            ptr0 = pair;
+            cur_match = *ptr0;
+            len0 = len;
+        }
+    }
+}
+
+/// The same as the search, but without collecting the matches.
+ALWAYS_INLINE inline void skipInBinaryTree(
+    const UInt32 len_limit, const UInt32 pos, const UInt8 * const cur, UInt32 cur_match, UInt32 depth,
+    UInt32 * const son, const UInt32 cyclic_pos, const UInt32 cyclic_size)
+{
+    UInt32 * ptr0 = son + (cyclic_pos << 1) + 1;
+    UInt32 * ptr1 = son + (cyclic_pos << 1);
+
+    UInt32 len0 = 0;
+    UInt32 len1 = 0;
+
+    while (true)
+    {
+        const UInt32 delta = pos - cur_match;
+        if (depth-- == 0 || delta >= cyclic_size)
+        {
+            *ptr0 = EMPTY_HASH_VALUE;
+            *ptr1 = EMPTY_HASH_VALUE;
+            return;
+        }
+
+        UInt32 * pair = son + ((cyclic_pos - delta + (delta > cyclic_pos ? cyclic_size : 0)) << 1);
+        const UInt8 * pb = cur - delta;
+        UInt32 len = std::min(len0, len1);
+
+        if (pb[len] == cur[len])
+        {
+            len = commonPrefixLength(pb, cur, len + 1, len_limit);
+
+            if (len == len_limit)
+            {
+                *ptr1 = pair[0];
+                *ptr0 = pair[1];
+                return;
+            }
+        }
+
+        if (pb[len] < cur[len])
+        {
+            *ptr1 = cur_match;
+            ptr1 = pair + 1;
+            cur_match = *ptr1;
+            len1 = len;
+        }
+        else
+        {
+            *ptr0 = cur_match;
+            ptr0 = pair;
+            cur_match = *ptr0;
+            len0 = len;
+        }
+    }
+}
+
+bool isBinaryTree(MatchFinderType type)
+{
+    return (static_cast<UInt32>(type) & 0x10) != 0;
+}
+
+UInt32 hashBytes(MatchFinderType type)
+{
+    return static_cast<UInt32>(type) & 0x0F;
+}
+
+bool isSupported(MatchFinderType type)
+{
+    switch (type)
+    {
+        case MatchFinderType::HC3:
+        case MatchFinderType::HC4:
+        case MatchFinderType::BT2:
+        case MatchFinderType::BT3:
+        case MatchFinderType::BT4:
+            return true;
+    }
+    return false;
+}
+
+struct Sizes
+{
+    UInt32 keep_size_before = 0;
+    UInt32 keep_size_after = 0;
+    UInt32 size = 0;
+    UInt32 cyclic_size = 0;
+    UInt32 hash_mask = 0;
+    UInt32 hash_count = 0;
+    UInt32 sons_count = 0;
+    UInt32 depth = 0;
+};
+
+bool calculateSizes(const MatchFinder::Options & options, Sizes & sizes)
+{
+    /// The dictionary can be up to 1.5 GiB.
+    if (options.dict_size < DICT_SIZE_MIN || options.dict_size > (1ULL << 30) + (1ULL << 29) || options.nice_len > options.match_len_max
+        || !isSupported(options.type))
+        return false;
+
+    sizes.keep_size_before = static_cast<UInt32>(options.before_size + options.dict_size);
+    sizes.keep_size_after = static_cast<UInt32>(options.after_size + options.match_len_max);
+
+    /// Extra space in the window, so the data does not have to be moved too often.
+    UInt32 reserve = static_cast<UInt32>(options.dict_size / 2);
+    if (reserve > (1U << 30))
+        reserve /= 2;
+    reserve += static_cast<UInt32>((options.before_size + options.match_len_max + options.after_size) / 2 + (1U << 19));
+
+    sizes.size = sizes.keep_size_before + reserve + sizes.keep_size_after;
+    sizes.cyclic_size = static_cast<UInt32>(options.dict_size) + 1;
+
+    const UInt32 hash_bytes = hashBytes(options.type);
+    const bool is_bt = isBinaryTree(options.type);
+
+    UInt32 hs;
+    if (hash_bytes == 2)
+    {
+        hs = 0xFFFF;
+    }
+    else
+    {
+        /// Round the dictionary size up to 2^n - 1 and use half of it, but at least 64 Ki elements.
+        hs = static_cast<UInt32>(options.dict_size) - 1;
+        hs |= hs >> 1;
+        hs |= hs >> 2;
+        hs |= hs >> 4;
+        hs |= hs >> 8;
+        hs >>= 1;
+        hs |= 0xFFFF;
+
+        if (hs > (1U << 24))
+        {
+            if (hash_bytes == 3)
+                hs = (1U << 24) - 1;
+            else
+                hs >>= 1;
+        }
+    }
+
+    sizes.hash_mask = hs;
+
+    ++hs;
+    if (hash_bytes > 2)
+        hs += HASH_2_SIZE;
+    if (hash_bytes > 3)
+        hs += HASH_3_SIZE;
+
+    sizes.hash_count = hs;
+    sizes.sons_count = sizes.cyclic_size;
+    if (is_bt)
+        sizes.sons_count *= 2;
+
+    sizes.depth = options.depth;
+    if (sizes.depth == 0)
+    {
+        if (is_bt)
+            sizes.depth = 16 + static_cast<UInt32>(options.nice_len) / 2;
+        else
+            sizes.depth = 4 + static_cast<UInt32>(options.nice_len) / 4;
+    }
+
+    return true;
+}
+
+}
+
+
+UInt64 MatchFinder::memoryUsage(const Options & options)
+{
+    Sizes sizes;
+    if (!calculateSizes(options, sizes))
+        return UNKNOWN_SIZE;
+    return (static_cast<UInt64>(sizes.hash_count) + sizes.sons_count) * sizeof(UInt32) + sizes.size + MATCH_FINDER_PADDING;
+}
+
+bool MatchFinder::init(const Options & options)
+{
+    Sizes sizes;
+    if (!calculateSizes(options, sizes))
+        return false;
+
+    type = options.type;
+    keep_size_before = sizes.keep_size_before;
+    keep_size_after = sizes.keep_size_after;
+    match_len_max = static_cast<UInt32>(options.match_len_max);
+    nice_len = static_cast<UInt32>(options.nice_len);
+    cyclic_size = sizes.cyclic_size;
+    hash_mask = sizes.hash_mask;
+    depth = sizes.depth;
+
+    if (!buffer_holder || size != sizes.size)
+    {
+        buffer_holder.reset();
+        buffer_holder = std::make_unique_for_overwrite<UInt8[]>(static_cast<size_t>(sizes.size) + MATCH_FINDER_PADDING);
+    }
+    size = sizes.size;
+    buffer = buffer_holder.get();
+    memset(buffer + size, 0, MATCH_FINDER_PADDING);
+
+    if (!hash || hash_count != sizes.hash_count || sons_count != sizes.sons_count)
+    {
+        hash.reset();
+        son.reset();
+        /// The hash table is zeroed, the other table does not have to be: its elements are written before they are read.
+        hash = std::make_unique<UInt32[]>(sizes.hash_count);
+        son = std::make_unique_for_overwrite<UInt32[]>(sizes.sons_count);
+    }
+    else
+    {
+        memset(hash.get(), 0, static_cast<size_t>(sizes.hash_count) * sizeof(UInt32));
+    }
+    hash_count = sizes.hash_count;
+    sons_count = sizes.sons_count;
+
+    offset = cyclic_size;
+    read_pos = 0;
+    read_ahead = 0;
+    read_limit = 0;
+    write_pos = 0;
+    pending = 0;
+    cyclic_pos = 0;
+    finishing = false;
+
+    for (Walker & walker : walkers)
+        walker = Walker();
+    look_ahead_possible = !isBinaryTree(type) && options.dict_size >= LOOK_AHEAD_MIN_DICT_SIZE && depth >= LOOK_AHEAD_MIN_DEPTH;
+
+    return true;
+}
+
+void MatchFinder::moveWindow()
+{
+    /// The offset is aligned, so the alignment of the data relative to the buffer does not change.
+    const UInt32 move_offset = (read_pos - keep_size_before) & ~15U;
+    const size_t move_size = write_pos - move_offset;
+
+    memmove(buffer, buffer + move_offset, move_size);
+
+    offset += move_offset;
+    read_pos -= move_offset;
+    read_limit -= move_offset;
+    write_pos -= move_offset;
+}
+
+void MatchFinder::normalize()
+{
+    /// The positions in the tables are about to overflow: subtract a constant from all of them.
+    const UInt32 subvalue = 0xFFFFFFFF - cyclic_size;
+
+    for (UInt32 i = 0; i < hash_count; ++i)
+    {
+        if (hash[i] <= subvalue)
+            hash[i] = EMPTY_HASH_VALUE;
+        else
+            hash[i] -= subvalue;
+    }
+
+    for (UInt32 i = 0; i < sons_count; ++i)
+    {
+        if (son[i] <= subvalue)
+            son[i] = EMPTY_HASH_VALUE;
+        else
+            son[i] -= subvalue;
+    }
+
+    offset -= subvalue;
+
+    /// The positions have changed.
+    for (Walker & walker : walkers)
+        walker = Walker();
+}
+
+void MatchFinder::movePos()
+{
+    if (++cyclic_pos == cyclic_size)
+        cyclic_pos = 0;
+
+    ++read_pos;
+
+    if (unlikely(read_pos + offset == 0xFFFFFFFF))
+        normalize();
+}
+
+void MatchFinder::movePending()
+{
+    ++read_pos;
+    ++pending;
+}
+
+UInt32 MatchFinder::find(UInt32 & count, Match * matches)
+{
+    count = findImpl(matches);
+
+    UInt32 len_best = 0;
+
+    if (count > 0)
+    {
+        len_best = matches[count - 1].len;
+
+        /// The match finder does not look further than `nice_len`, but the match can be longer.
+        if (len_best == nice_len)
+        {
+            UInt32 limit = avail() + 1;
+            if (limit > match_len_max)
+                limit = match_len_max;
+
+            const UInt8 * p1 = ptr() - 1;
+            const UInt8 * p2 = p1 - matches[count - 1].dist - 1;
+            len_best = commonPrefixLength(p1, p2, len_best, limit);
+        }
+    }
+
+    ++read_ahead;
+    return len_best;
+}
+
+UInt32 MatchFinder::findImpl(Match * matches)
+{
+    switch (type)
+    {
+        case MatchFinderType::HC3: return findHC3(matches);
+        case MatchFinderType::HC4: return findHC4(matches);
+        case MatchFinderType::BT2: return findBT2(matches);
+        case MatchFinderType::BT3: return findBT3(matches);
+        case MatchFinderType::BT4: return findBT4(matches);
+    }
+    return 0;
+}
+
+void MatchFinder::skipImpl(UInt32 amount)
+{
+    switch (type)
+    {
+        case MatchFinderType::HC3: skipHC3(amount); break;
+        case MatchFinderType::HC4: skipHC4(amount); break;
+        case MatchFinderType::BT2: skipBT2(amount); break;
+        case MatchFinderType::BT3: skipBT3(amount); break;
+        case MatchFinderType::BT4: skipBT4(amount); break;
+    }
+}
+
+/** The common beginning of the search functions: how far the matches can go.
+  * If there is not enough data for the hash, the position is processed later, when more data arrives or the input ends.
+  */
+#define MATCH_FINDER_HEADER(len_min, action_if_not_enough) \
+    UInt32 len_limit = avail(); \
+    if (nice_len <= len_limit) \
+    { \
+        len_limit = nice_len; \
+    } \
+    else if (len_limit < (len_min)) \
+    { \
+        movePending(); \
+        action_if_not_enough; \
+    } \
+    const UInt8 * cur = ptr(); \
+    const UInt32 pos = read_pos + offset
+
+bool MatchFinder::isLookAheadEnabled(UInt32 pos) const
+{
+    /// The positions start from `cyclic_size`.
+    return look_ahead_possible && pos - cyclic_size >= LOOK_AHEAD_MIN_PROCESSED;
+}
+
+template <UInt32 hash_bytes>
+void MatchFinder::startWalkers(UInt32 first_pos)
+{
+    for (UInt32 i = 0; i < LOOK_AHEAD; ++i)
+    {
+        const UInt32 walker_pos = first_pos + i;
+        Walker & walker = walkers[walker_pos % LOOK_AHEAD];
+
+        /// The walk for this position is already going on, or it is finished.
+        if (walker.pos == walker_pos)
+            continue;
+
+        walker.pos = walker_pos;
+        walker.depth_left = 0;
+
+        const UInt32 index = walker_pos - offset;
+        if (index + hash_bytes > write_pos)
+            continue;
+
+        const UInt8 * const data = buffer + index;
+        if constexpr (hash_bytes == 3)
+            walker.cur_match = hash[FIX_3_HASH_SIZE + Hash3(data, hash_mask).hash_value];
+        else
+            walker.cur_match = hash[FIX_4_HASH_SIZE + Hash4(data, hash_mask).hash_value];
+        walker.depth_left = depth;
+    }
+}
+
+void MatchFinder::stepWalkers(UInt32 pos)
+{
+    const UInt8 * const cur = buffer + read_pos;
+    const UInt32 * const chain = son.get();
+
+    /// The steps of the different walks are independent, so the CPU waits for their cache misses at the same time.
+    for (Walker & walker : walkers)
+    {
+        if (!walker.depth_left)
+            continue;
+
+        /// The distance from the current position, not from the position of the walk.
+        const UInt32 back = pos - walker.cur_match;
+        if (walker.pos - walker.cur_match >= cyclic_size || back >= cyclic_size)
+        {
+            walker.depth_left = 0;
+            continue;
+        }
+
+        --walker.depth_left;
+        __builtin_prefetch(cur - back);
+        walker.cur_match = chain[cyclic_pos - back + (back > cyclic_pos ? cyclic_size : 0)];
+    }
+}
+
+UInt32 MatchFinder::findHC3(Match * matches)
+{
+    MATCH_FINDER_HEADER(3, return 0);
+    UInt32 matches_count = 0;
+
+    const Hash3 h(cur, hash_mask);
+
+    const UInt32 delta2 = pos - hash[h.hash_2_value];
+    const UInt32 cur_match = hash[FIX_3_HASH_SIZE + h.hash_value];
+
+    hash[h.hash_2_value] = pos;
+    hash[FIX_3_HASH_SIZE + h.hash_value] = pos;
+
+    UInt32 len_best = 2;
+
+    if (delta2 < cyclic_size && *(cur - delta2) == *cur)
+    {
+        len_best = commonPrefixLength(cur - delta2, cur, len_best, len_limit);
+
+        matches[0].len = len_best;
+        matches[0].dist = delta2 - 1;
+        matches_count = 1;
+
+        if (len_best == len_limit)
+        {
+            son[cyclic_pos] = cur_match;
+            movePos();
+            return 1;
+        }
+    }
+
+    if (isLookAheadEnabled(pos))
+    {
+        /** The next position is going to be searched too, unless a long match is found right now.
+          * If its walk was not started yet, start it together with the walks for a few more positions,
+          * so they overlap with each other and with the search for the current position.
+          * Otherwise do not start anything new: every started walk has to be waited for.
+          */
+        walkers[pos % LOOK_AHEAD].depth_left = 0;
+        if (walkers[(pos + 1) % LOOK_AHEAD].pos != pos + 1)
+            startWalkers<3>(pos + 1);
+        matches_count = static_cast<UInt32>(
+            findInHashChain(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best,
+                [&] { stepWalkers(pos); }) - matches);
+    }
+    else
+    {
+        matches_count = static_cast<UInt32>(
+            findInHashChain(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best,
+                [] {}) - matches);
+    }
+    movePos();
+    return matches_count;
+}
+
+void MatchFinder::skipHC3(UInt32 amount)
+{
+    /// The search will continue from the position after the skipped ones.
+    const bool look_ahead = isLookAheadEnabled(read_pos + offset);
+    if (look_ahead)
+        startWalkers<3>(read_pos + offset + amount);
+
+    do
+    {
+        if (avail() < 3)
+        {
+            movePending();
+            continue;
+        }
+
+        const UInt8 * cur = ptr();
+        const UInt32 pos = read_pos + offset;
+
+        if (look_ahead)
+            for (UInt32 step = 0; step < LOOK_AHEAD_STEPS_PER_SKIP; ++step)
+                stepWalkers(pos);
+
+        const Hash3 h(cur, hash_mask);
+
+        const UInt32 cur_match = hash[FIX_3_HASH_SIZE + h.hash_value];
+
+        hash[h.hash_2_value] = pos;
+        hash[FIX_3_HASH_SIZE + h.hash_value] = pos;
+
+        son[cyclic_pos] = cur_match;
+        movePos();
+    } while (--amount != 0);
+}
+
+UInt32 MatchFinder::findHC4(Match * matches)
+{
+    MATCH_FINDER_HEADER(4, return 0);
+    UInt32 matches_count = 0;
+
+    const Hash4 h(cur, hash_mask);
+
+    UInt32 delta2 = pos - hash[h.hash_2_value];
+    const UInt32 delta3 = pos - hash[FIX_3_HASH_SIZE + h.hash_3_value];
+    const UInt32 cur_match = hash[FIX_4_HASH_SIZE + h.hash_value];
+
+    hash[h.hash_2_value] = pos;
+    hash[FIX_3_HASH_SIZE + h.hash_3_value] = pos;
+    hash[FIX_4_HASH_SIZE + h.hash_value] = pos;
+
+    UInt32 len_best = 1;
+
+    if (delta2 < cyclic_size && *(cur - delta2) == *cur)
+    {
+        len_best = 2;
+        matches[0].len = 2;
+        matches[0].dist = delta2 - 1;
+        matches_count = 1;
+    }
+
+    if (delta2 != delta3 && delta3 < cyclic_size && *(cur - delta3) == *cur)
+    {
+        len_best = 3;
+        matches[matches_count++].dist = delta3 - 1;
+        delta2 = delta3;
+    }
+
+    if (matches_count != 0)
+    {
+        len_best = commonPrefixLength(cur - delta2, cur, len_best, len_limit);
+
+        matches[matches_count - 1].len = len_best;
+
+        if (len_best == len_limit)
+        {
+            son[cyclic_pos] = cur_match;
+            movePos();
+            return matches_count;
+        }
+    }
+
+    if (len_best < 3)
+        len_best = 3;
+
+    if (isLookAheadEnabled(pos))
+    {
+        /** The next position is going to be searched too, unless a long match is found right now.
+          * If its walk was not started yet, start it together with the walks for a few more positions,
+          * so they overlap with each other and with the search for the current position.
+          * Otherwise do not start anything new: every started walk has to be waited for.
+          */
+        walkers[pos % LOOK_AHEAD].depth_left = 0;
+        if (walkers[(pos + 1) % LOOK_AHEAD].pos != pos + 1)
+            startWalkers<4>(pos + 1);
+        matches_count = static_cast<UInt32>(
+            findInHashChain(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best,
+                [&] { stepWalkers(pos); }) - matches);
+    }
+    else
+    {
+        matches_count = static_cast<UInt32>(
+            findInHashChain(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best,
+                [] {}) - matches);
+    }
+    movePos();
+    return matches_count;
+}
+
+void MatchFinder::skipHC4(UInt32 amount)
+{
+    /// The search will continue from the position after the skipped ones.
+    const bool look_ahead = isLookAheadEnabled(read_pos + offset);
+    if (look_ahead)
+        startWalkers<4>(read_pos + offset + amount);
+
+    do
+    {
+        if (avail() < 4)
+        {
+            movePending();
+            continue;
+        }
+
+        const UInt8 * cur = ptr();
+        const UInt32 pos = read_pos + offset;
+
+        if (look_ahead)
+            for (UInt32 step = 0; step < LOOK_AHEAD_STEPS_PER_SKIP; ++step)
+                stepWalkers(pos);
+
+        const Hash4 h(cur, hash_mask);
+
+        const UInt32 cur_match = hash[FIX_4_HASH_SIZE + h.hash_value];
+
+        hash[h.hash_2_value] = pos;
+        hash[FIX_3_HASH_SIZE + h.hash_3_value] = pos;
+        hash[FIX_4_HASH_SIZE + h.hash_value] = pos;
+
+        son[cyclic_pos] = cur_match;
+        movePos();
+    } while (--amount != 0);
+}
+
+UInt32 MatchFinder::findBT2(Match * matches)
+{
+    MATCH_FINDER_HEADER(2, return 0);
+
+    const UInt32 hash_value = hash2(cur);
+
+    const UInt32 cur_match = hash[hash_value];
+    hash[hash_value] = pos;
+
+    UInt32 matches_count = static_cast<UInt32>(
+        findInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches, 1) - matches);
+    movePos();
+    return matches_count;
+}
+
+void MatchFinder::skipBT2(UInt32 amount)
+{
+    do
+    {
+        MATCH_FINDER_HEADER(2, continue);
+
+        const UInt32 hash_value = hash2(cur);
+
+        const UInt32 cur_match = hash[hash_value];
+        hash[hash_value] = pos;
+
+        skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
+        movePos();
+    } while (--amount != 0);
+}
+
+UInt32 MatchFinder::findBT3(Match * matches)
+{
+    MATCH_FINDER_HEADER(3, return 0);
+    UInt32 matches_count = 0;
+
+    const Hash3 h(cur, hash_mask);
+
+    const UInt32 delta2 = pos - hash[h.hash_2_value];
+    const UInt32 cur_match = hash[FIX_3_HASH_SIZE + h.hash_value];
+
+    hash[h.hash_2_value] = pos;
+    hash[FIX_3_HASH_SIZE + h.hash_value] = pos;
+
+    UInt32 len_best = 2;
+
+    if (delta2 < cyclic_size && *(cur - delta2) == *cur)
+    {
+        len_best = commonPrefixLength(cur, cur - delta2, len_best, len_limit);
+
+        matches[0].len = len_best;
+        matches[0].dist = delta2 - 1;
+        matches_count = 1;
+
+        if (len_best == len_limit)
+        {
+            skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
+            movePos();
+            return 1;
+        }
+    }
+
+    matches_count = static_cast<UInt32>(
+        findInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best) - matches);
+    movePos();
+    return matches_count;
+}
+
+void MatchFinder::skipBT3(UInt32 amount)
+{
+    do
+    {
+        MATCH_FINDER_HEADER(3, continue);
+
+        const Hash3 h(cur, hash_mask);
+
+        const UInt32 cur_match = hash[FIX_3_HASH_SIZE + h.hash_value];
+
+        hash[h.hash_2_value] = pos;
+        hash[FIX_3_HASH_SIZE + h.hash_value] = pos;
+
+        skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
+        movePos();
+    } while (--amount != 0);
+}
+
+UInt32 MatchFinder::findBT4(Match * matches)
+{
+    MATCH_FINDER_HEADER(4, return 0);
+    UInt32 matches_count = 0;
+
+    const Hash4 h(cur, hash_mask);
+
+    UInt32 delta2 = pos - hash[h.hash_2_value];
+    const UInt32 delta3 = pos - hash[FIX_3_HASH_SIZE + h.hash_3_value];
+    const UInt32 cur_match = hash[FIX_4_HASH_SIZE + h.hash_value];
+
+    hash[h.hash_2_value] = pos;
+    hash[FIX_3_HASH_SIZE + h.hash_3_value] = pos;
+    hash[FIX_4_HASH_SIZE + h.hash_value] = pos;
+
+    UInt32 len_best = 1;
+
+    if (delta2 < cyclic_size && *(cur - delta2) == *cur)
+    {
+        len_best = 2;
+        matches[0].len = 2;
+        matches[0].dist = delta2 - 1;
+        matches_count = 1;
+    }
+
+    if (delta2 != delta3 && delta3 < cyclic_size && *(cur - delta3) == *cur)
+    {
+        len_best = 3;
+        matches[matches_count++].dist = delta3 - 1;
+        delta2 = delta3;
+    }
+
+    if (matches_count != 0)
+    {
+        len_best = commonPrefixLength(cur, cur - delta2, len_best, len_limit);
+
+        matches[matches_count - 1].len = len_best;
+
+        if (len_best == len_limit)
+        {
+            skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
+            movePos();
+            return matches_count;
+        }
+    }
+
+    if (len_best < 3)
+        len_best = 3;
+
+    matches_count = static_cast<UInt32>(
+        findInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size, matches + matches_count, len_best) - matches);
+    movePos();
+    return matches_count;
+}
+
+void MatchFinder::skipBT4(UInt32 amount)
+{
+    do
+    {
+        MATCH_FINDER_HEADER(4, continue);
+
+        const Hash4 h(cur, hash_mask);
+
+        const UInt32 cur_match = hash[FIX_4_HASH_SIZE + h.hash_value];
+
+        hash[h.hash_2_value] = pos;
+        hash[FIX_3_HASH_SIZE + h.hash_3_value] = pos;
+        hash[FIX_4_HASH_SIZE + h.hash_value] = pos;
+
+        skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
+        movePos();
+    } while (--amount != 0);
+}
+
+#undef MATCH_FINDER_HEADER
+
+}
