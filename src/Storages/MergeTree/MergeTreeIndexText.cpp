@@ -1613,6 +1613,10 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
     readVarUInt(info.header, istr);
     readVarUInt(info.cardinality, istr);
 
+    /// Writers store a token only with its rows, and readers need the row range of at least one block.
+    if (info.cardinality == 0)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data in text index: posting list has no row ids");
+
     /// Position metadata is always right after (header, cardinality),
     /// before any posting data, to keep the layout consistent for all token types.
     if (info.header & EmbeddedPositions)
@@ -1646,7 +1650,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
         {
             skipVarUInts(istr, info.cardinality);
         }
-        else if (info.cardinality != 0)
+        else
         {
             readVarUInts(istr, info.cardinality, info.embedded_postings);
             info.offsets.emplace_back(0);
@@ -1660,7 +1664,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
         if (!(info.header & SingleBlock))
             readVarUInt(num_postings_blocks, istr);
 
-        if (num_postings_blocks == 0 && info.cardinality != 0)
+        if (num_postings_blocks == 0)
         {
             throw Exception(ErrorCodes::CORRUPTED_DATA,
                 "Corrupted data in text index: posting list with {} row ids has no blocks", info.cardinality);
