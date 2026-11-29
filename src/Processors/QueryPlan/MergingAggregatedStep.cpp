@@ -106,8 +106,7 @@ MergingAggregatedStep::MergingAggregatedStep(
     /// The ordinary merging path (`MergingAggregatedTransform` -> `Aggregator::convertToChunks`) does
     /// not count the merged groups of each bucket before pruning them, unlike
     /// `ConvertingAggregatedToChunksWithMergingSource`. With a `throw` group limit, pruning there could
-    /// return rows instead of throwing on the true merged group count. Drop `bucket_top_k` and
-    /// `result_bucket_top_k` in that case.
+    /// return rows instead of throwing on the true merged group count. Drop it in that case.
     if (params.max_rows_to_group_by != 0 && params.group_by_overflow_mode == OverflowMode::THROW)
     {
         params.bucket_top_k = 0;
@@ -122,8 +121,8 @@ void MergingAggregatedStep::applyOrder(SortDescription input_sort_description)
 
     /// The memory-bound merging path (`FinishAggregatingInOrderTransform`, `MergingAggregatedBucketTransform`)
     /// converts through `Aggregator::mergeBlocks` and never reaches `Aggregator::convertOneBucketToChunk`,
-    /// so the bucket-local Top-K conversions (`bucket_top_k` and `result_bucket_top_k`) would be a silent no-op
-    /// there. Drop them, like the constructor does for the memory-efficient merging.
+    /// so the bucket-local Top-K conversions would be a silent no-op there. Drop them, like the constructor does
+    /// for the memory-efficient merging.
     if (memoryBoundMergingWillBeUsed())
     {
         params.bucket_top_k = 0;

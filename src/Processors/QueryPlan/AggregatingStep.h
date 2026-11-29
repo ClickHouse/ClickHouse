@@ -105,8 +105,7 @@ public:
         params.bucket_top_k_rank_index = rank_index;
     }
 
-    /// See `Aggregator::Params::result_bucket_top_k`; called by the plan optimization. `direction` and
-    /// `nulls_direction` are those of the sort description.
+    /// See `Aggregator::Params::result_bucket_top_k`; called by the plan optimization with the sort's directions.
     void enableResultBucketTopK(size_t n, int direction, int nulls_direction, size_t rank_index)
     {
         params.result_bucket_top_k = n;

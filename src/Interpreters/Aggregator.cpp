@@ -3163,8 +3163,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
     if (final && params.bucket_top_k && !method.data.impls[bucket].empty())
         return convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
 
-    /// The selection by the result of another rank aggregate. A bucket of at most n groups keeps all of them, and the
-    /// dataflow statistics (`untruncated_keys`) describe the conversion of every group, so both convert as usual.
+    /// The dataflow statistics (`untruncated_keys`) describe the conversion of every group, so the bucket converts as usual.
     if constexpr (MapAggregationMethod<Method>)
     {
         if (final && params.result_bucket_top_k && !untruncated_keys
@@ -3488,12 +3487,10 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
     chassert(rank_index < params.aggregates_size && limit > 0);
     ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
 
-    /// The key is stored as whatever the cells hand out, as in `convertOneBucketToChunkTopKImpl`.
     using TableKey = std::decay_t<decltype(std::declval<const typename std::decay_t<decltype(data)>::cell_type &>().getKey())>;
     struct Candidate
     {
         TableKey key{};
-        /// Where the table holds the group's states, which the scan does not move.
         AggregateDataPtr * mapped = nullptr;
     };
 
@@ -3516,10 +3513,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
     const auto sort_direction
         = direction == -1 ? IColumn::PermutationSortDirection::Descending : IColumn::PermutationSortDirection::Ascending;
 
-    /// The candidates and their ranks, at most `2 * limit` between compactions. A compaction keeps the `limit` best in
-    /// order, so its row `limit - 1` is the worst of the best so far; the candidates admitted later are appended after
-    /// it. A later group becomes a candidate only if it ranks strictly before that row. On a tie the earlier group
-    /// stays, which is exact for `LIMIT`: any correct top set is valid, and the sort above orders it.
+    /// After a compaction, row `limit - 1` of `kept_ranks` is the threshold. On a tie the earlier group stays: exact for `LIMIT`.
     auto kept_ranks = rank_function.getResultType()->createColumn();
     kept_ranks->reserve(2 * limit);
     VectorWithMemoryTracking<Candidate> kept;
@@ -3552,10 +3546,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
         has_threshold = kept.size() == limit;
     };
 
-    /// The ranks are finalized in batches. Every state is prefetched when the scan reaches its cell: the states sit in
-    /// arena memory in the order they were created, unrelated to the cell order, so finalizing them in cell order
-    /// would stall on a cache miss for nearly every group. A batch is compared with the threshold at once, and a group
-    /// that cannot rank is destroyed while its states are still in the cache.
+    /// The states sit in the arena in creation order, not in cell order, so they are prefetched and finalized in batches.
     static constexpr size_t batch_size = 128;
     std::array<Candidate, batch_size> batch;
     PaddedPODArray<AggregateDataPtr> batch_places;
@@ -3571,8 +3562,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
         if (!rows)
             return;
         rank_function.insertResultIntoBatchWithoutDestroying(0, rows, batch_places.data(), rank_offset, *batch_ranks, arena);
-        /// A compaction in the middle of the batch only tightens the threshold, so the comparison with the one of its
-        /// start admits a superset of the groups that can rank, which the next compaction trims.
+        /// A compaction inside the batch only tightens the threshold, so the one of the batch start admits a superset.
         const bool filter = has_threshold;
         if (filter)
         {
@@ -3605,8 +3595,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
             flush();
     };
 
-    /// The NULL key, which the method of one `Nullable` or `LowCardinality` key keeps in a slot of its own, is offered
-    /// under a default key.
+    /// The method of one `Nullable` or `LowCardinality` key keeps the NULL key in a slot of its own.
     AggregateDataPtr * null_key_place = nullptr;
     if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
     {
