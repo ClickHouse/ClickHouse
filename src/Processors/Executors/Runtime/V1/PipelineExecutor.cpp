@@ -70,6 +70,7 @@ bool isQueryTimeLimitBreak(const std::exception_ptr & exception)
     }
     catch (...)
     {
+        /// Ok: any other exception is not a time-limit break; the caller fails the query with it.
         return false;
     }
 }
