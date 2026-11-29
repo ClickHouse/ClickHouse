@@ -183,6 +183,7 @@ WrittenDeletionVectorsFile writeDeletionVectorsFile(
 RewrittenDeleteManifest rewriteDeleteManifest(
     const ManifestFileCacheKey & source,
     const std::unordered_set<String> & data_files_with_replaced_vectors,
+    const std::unordered_set<String> & replaced_position_delete_files,
     Int64 new_snapshot_id,
     FileNamesGenerator & filename_generator,
     const IcebergPathResolver & path_resolver,
@@ -192,7 +193,7 @@ RewrittenDeleteManifest rewriteDeleteManifest(
     if (source.content_type != ManifestFileContentType::DELETE)
         throw Exception(
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-            "Manifest {} holds a deletion vector, but it is not a delete manifest",
+            "Manifest {} holds a replaced delete file, but it is not a delete manifest",
             source.manifest_file_path.serialize());
 
     const String source_path = source.manifest_file_path.serialize();
@@ -241,9 +242,14 @@ RewrittenDeleteManifest rewriteDeleteManifest(
             const auto & data_file = entry.field(f_data_file).value<avro::GenericRecord>();
             const Int64 record_count = getRequired<int64_t>(data_file, f_record_count, avro::AVRO_LONG, source_path);
             const auto referenced_data_file = getOptionalString(data_file, f_referenced_data_file, source_path);
-            const bool is_replaced = getRequired<int32_t>(data_file, f_content, avro::AVRO_INT, source_path) == static_cast<Int32>(FileContentType::POSITION_DELETE)
-                && Poco::toLower(getRequired<std::string>(data_file, f_file_format, avro::AVRO_STRING, source_path)) == "puffin"
-                && referenced_data_file && data_files_with_replaced_vectors.contains(*referenced_data_file);
+            const bool is_position_delete
+                = getRequired<int32_t>(data_file, f_content, avro::AVRO_INT, source_path) == static_cast<Int32>(FileContentType::POSITION_DELETE);
+            const bool is_deletion_vector
+                = Poco::toLower(getRequired<std::string>(data_file, f_file_format, avro::AVRO_STRING, source_path)) == "puffin";
+            const bool is_replaced = is_position_delete
+                && (is_deletion_vector
+                    ? referenced_data_file && data_files_with_replaced_vectors.contains(*referenced_data_file)
+                    : replaced_position_delete_files.contains(getRequired<std::string>(data_file, f_file_path, avro::AVRO_STRING, source_path)));
 
             if (is_replaced)
             {

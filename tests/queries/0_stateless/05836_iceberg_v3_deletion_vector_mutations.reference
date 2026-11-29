@@ -29,8 +29,8 @@ even	[6,8,10,12,14,16,18]
 odd	[7,9,13,15,17,19]
 odd	[7,9,13,15,17,19]
 -- position delete files of a table upgraded from format-version 2 are merged into the deletion vector
-operation=overwrite added-delete-files=1 removed-delete-files=- added-position-deletes=4 removed-position-deletes=- total-delete-files=3 total-position-deletes=7
-entries	1	Parquet	2	3
+operation=overwrite added-delete-files=1 removed-delete-files=2 added-position-deletes=4 removed-position-deletes=3 total-delete-files=1 total-position-deletes=4
 entries	1	puffin	1	4
+entries	2	Parquet	2	3
 max live vectors per data file	1
 [2,3,4,6,7,8]

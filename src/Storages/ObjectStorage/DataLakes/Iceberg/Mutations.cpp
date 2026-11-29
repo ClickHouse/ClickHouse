@@ -732,6 +732,10 @@ struct DeletionVectorPlan
 {
     std::map<String, MatchedDataFile> matched_files;
     std::vector<ProcessedManifestFileEntryPtr> replaced_deletion_vectors;
+    /// Position delete files of a single matched data file, left from format-version 2. The new deletion vector holds
+    /// their rows, so they leave the snapshot. The ones with rows of several data files stay: readers ignore them for
+    /// a data file with a deletion vector.
+    std::vector<ProcessedManifestFileEntryPtr> replaced_position_delete_files;
     std::vector<ManifestFileCacheKey> manifests_to_rewrite;
     std::unordered_set<String> manifests_to_carry_forward;
 };
@@ -829,6 +833,12 @@ static DeletionVectorPlan planDeletionVectors(
             else
             {
                 object_info->addPositionDeleteFile(position_delete, resolved_delete_path, scope == PositionDeleteScope::ThisFile);
+                const auto & lower = delete_entry.lower_reference_data_file_path;
+                if (lower.has_value() && lower == delete_entry.upper_reference_data_file_path)
+                {
+                    plan.replaced_position_delete_files.push_back(position_delete);
+                    manifests_to_rewrite.insert(manifest_of_position_delete.at(position_delete.get()));
+                }
             }
         };
 
@@ -977,6 +987,9 @@ static std::vector<DeleteManifestListEntry> writeDeletionVectorManifests(
     std::unordered_set<String> data_files_with_replaced_vectors;
     for (const auto & replaced : plan.replaced_deletion_vectors)
         data_files_with_replaced_vectors.insert(replaced->parsed_entry->referenced_data_file_path->serialize());
+    std::unordered_set<String> replaced_position_delete_files;
+    for (const auto & replaced : plan.replaced_position_delete_files)
+        replaced_position_delete_files.insert(replaced->parsed_entry->file_path_key.serialize());
 
     const Int64 new_snapshot_id = new_snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
     Int64 removed_files = 0;
@@ -984,7 +997,7 @@ static std::vector<DeleteManifestListEntry> writeDeletionVectorManifests(
     for (const auto & manifest : plan.manifests_to_rewrite)
     {
         auto rewritten = rewriteDeleteManifest(
-            manifest, data_files_with_replaced_vectors, new_snapshot_id, filename_generator, path_resolver,
+            manifest, data_files_with_replaced_vectors, replaced_position_delete_files, new_snapshot_id, filename_generator, path_resolver,
             object_storage, context);
         written_manifests.push_back(path_resolver.resolve(rewritten.manifest_list_entry.path));
         removed_files += rewritten.removed_files;
@@ -992,12 +1005,12 @@ static std::vector<DeleteManifestListEntry> writeDeletionVectorManifests(
         manifest_list_entries.push_back(std::move(rewritten.manifest_list_entry));
     }
 
-    const Int64 replaced_files = static_cast<Int64>(plan.replaced_deletion_vectors.size());
-    const Int64 replaced_rows = sumRecordCounts(plan.replaced_deletion_vectors);
+    const Int64 replaced_files = static_cast<Int64>(plan.replaced_deletion_vectors.size() + plan.replaced_position_delete_files.size());
+    const Int64 replaced_rows = sumRecordCounts(plan.replaced_deletion_vectors) + sumRecordCounts(plan.replaced_position_delete_files);
     if (removed_files != replaced_files || removed_rows != replaced_rows)
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
-            "Rewritten Iceberg delete manifests remove {} deletion vectors with {} rows, but {} with {} rows are replaced",
+            "Rewritten Iceberg delete manifests remove {} delete files with {} rows, but {} with {} rows are replaced",
             removed_files,
             removed_rows,
             replaced_files,
@@ -1076,8 +1089,9 @@ static bool writeMetadataFiles(
         for (const auto & [_, vector] : deletion_vectors->file.vectors)
             delete_rows += static_cast<Int64>(vector.cardinality);
 
-        removals.position_delete_files = static_cast<Int64>(deletion_vectors->plan.replaced_deletion_vectors.size());
-        removals.position_deletes = sumRecordCounts(deletion_vectors->plan.replaced_deletion_vectors);
+        const auto & plan = deletion_vectors->plan;
+        removals.position_delete_files = static_cast<Int64>(plan.replaced_deletion_vectors.size() + plan.replaced_position_delete_files.size());
+        removals.position_deletes = sumRecordCounts(plan.replaced_deletion_vectors) + sumRecordCounts(plan.replaced_position_delete_files);
     }
 
     auto result = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(

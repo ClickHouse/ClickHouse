@@ -54,6 +54,7 @@ struct RewrittenDeleteManifest
 RewrittenDeleteManifest rewriteDeleteManifest(
     const ManifestFileCacheKey & source,
     const std::unordered_set<String> & data_files_with_replaced_vectors,
+    const std::unordered_set<String> & replaced_position_delete_files,
     Int64 new_snapshot_id,
     FileNamesGenerator & filename_generator,
     const IcebergPathResolver & path_resolver,
