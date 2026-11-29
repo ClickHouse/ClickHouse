@@ -876,7 +876,6 @@ bool isSortedByIdentityWithinKeys(const Block & block, const KeyDescription & so
         if (makeBlockIdentity(block_number_data[i - 1], block_offset_data[i - 1]) <= makeBlockIdentity(block_number_data[i], block_offset_data[i]))
             continue;
 
-        /// The identity may decrease only where the sort key changes.
         if (compareSortKeyRows(sorting_key_columns, i - 1, sorting_key_columns, i, sorting_key.reverse_flags) == 0)
             return false;
     }
