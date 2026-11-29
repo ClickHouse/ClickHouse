@@ -1,4 +1,4 @@
-SET enable_analyzer = 1, enable_parallel_replicas = 0, serialize_query_plan = 0;
+SET enable_parallel_replicas = 0, serialize_query_plan = 0;
 SET join_algorithm = 'hash', hash_join_layout = 'serial', experimental_join_fingerprint_mode = 4;
 SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 0, query_plan_convert_join_to_in = 0;
 SET query_plan_optimize_join_order_randomize = 0;

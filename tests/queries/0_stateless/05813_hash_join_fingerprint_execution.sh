@@ -16,7 +16,7 @@ import uuid
 client = shlex.split(os.environ["CLICKHOUSE_CLIENT"])
 prefix = "fp_execution_" + uuid.uuid4().hex
 common = dict(
-    enable_analyzer=1, enable_parallel_replicas=0, join_algorithm="hash", hash_join_layout="serial",
+    enable_parallel_replicas=0, join_algorithm="hash", hash_join_layout="serial",
     max_threads=1, max_block_size=65536, preferred_block_size_bytes=0,
     query_plan_join_shard_by_pk_ranges=0, query_plan_read_in_order_through_join=0,
     query_plan_join_swap_table=0, query_plan_optimize_join_order_limit=1, query_plan_convert_join_to_in=0,
