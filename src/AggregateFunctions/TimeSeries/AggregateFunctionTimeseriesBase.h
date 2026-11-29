@@ -482,8 +482,7 @@ protected:
             /// A flat state keeps its samples in one sorted buffer instead of buckets: they are walked once, and each bucket's
             /// run of them is fed to the aggregator.
             const std::span<const Sample> samples = data(place)->samples.getSortedSamples();
-            /// Each populated bucket holds at least one sample, so this bounds their number.
-            auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(std::min(samples.size(), bucket_count)));
+            auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(samples));
 
             /// Stores the results of `count` grid points starting at `start_grid_index`. The buckets that left the window of the next
             /// grid point are dropped right after a result is stored, before any bucket enters that window, as in the bucket map path:
@@ -531,7 +530,7 @@ protected:
         else
         {
             const auto & buckets = data(place)->buckets;
-            auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(buckets.size()));
+            auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(buckets));
 
             /// Visit the populated buckets in ascending index order, feeding each into the sliding window when its
             /// grid point's window reaches it. When most bucket slots are populated (`use_range_scan`) looking each
@@ -1200,13 +1199,25 @@ private:
         return bucketTimeRangeFromGridScale(end_time - (bucket_width - 1), end_time);
     }
 
-    /// Chooses the two-stacks queue size for a sliding aggregator that combines per-bucket `Traits::Summary`
-    /// values with a non-invertible `SlidingSum`; the result is passed to the derived class's `createAggregator`.
-    /// Traits opt into the two-stacks strategy by defining the thresholds; otherwise the stack size is unused and 0 is returned.
+    /// Chooses the two-stacks queue size for a sliding aggregator with a non-invertible `SlidingSum`, 0 for the recompute strategy.
+    [[nodiscard]] size_t getStackSizeForTwoStacks(const TimeSeriesBucketsMap<Bucket> & buckets) const requires (!flat_samples)
+    {
+        /// The populated buckets of a bucket map are its entries.
+        return getStackSizeForTwoStacksImpl(buckets.size());
+    }
+
+    /// The same for a flat state.
+    [[nodiscard]] size_t getStackSizeForTwoStacks(std::span<const Sample> samples) const requires flat_samples
+    {
+        /// A flat state does not count its populated buckets: there are at most as many as samples, and at most `bucket_count`.
+        /// The bound errs toward two-stacks, whose cost is bounded, while recompute's grows with the window.
+        return getStackSizeForTwoStacksImpl(std::min(samples.size(), bucket_count));
+    }
+
     /// The enable threshold is compared to the average number of populated buckets per window (not the dense
     /// maximum), so sparse data stays on the cheaper recompute path; the hard cap still forces two-stacks
     /// for large windows, where a low average can hide a locally dense window.
-    [[nodiscard]] size_t getStackSizeForTwoStacks(size_t num_populated_buckets) const
+    [[nodiscard]] size_t getStackSizeForTwoStacksImpl(size_t num_populated_buckets) const
     {
         if constexpr (requires { Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS; Traits::BPW_TO_FORCE_TWO_STACKS; })
         {

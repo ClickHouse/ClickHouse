@@ -70,72 +70,33 @@ public:
         for (size_t i = 0; i < count; ++i)
             appended[i] = {timestamps[i], values[i]};
 
-        if (!isSorted())
-            return;
-
-        if (old_size && appended[-1].first >= timestamps[0])
-        {
-            unsorted_begin = old_size;
-            return;
-        }
-
-        for (size_t i = 1; i < count; ++i)
-        {
-            if (timestamps[i - 1] >= timestamps[i])
-            {
-                unsorted_begin = old_size + i;
-                return;
-            }
-        }
+        if (isSorted())
+            unsorted_begin = findUnsortedBegin(old_size);
     }
 
+    /// Appends the samples of another state. Like out-of-order samples of `addMany`, they are sorted into place when the
+    /// buffer grows or is read: merging each state right away would cost the whole buffer per merged state.
     void merge(const AggregateFunctionTimeseriesSamples & other)
     {
         if (other.buffer.empty())
-        {
-            /// Nothing to merge: the state is left as is (a rare unsorted state stays unsorted until a later operation sorts it).
             return;
-        }
 
-        if (buffer.empty())
+        compactBeforeGrowth(other.buffer.size());
+        const size_t old_size = buffer.size();
+        buffer.insert(buffer.end(), other.buffer.begin(), other.buffer.end());
+
+        /// The unsorted tail of `other` is sorted where it lands, so the tail of this buffer stays made of long runs, which are
+        /// merged rather than sorted when the buffer is compacted.
+        if (!other.isSorted())
         {
-            buffer = other.buffer;
-            unsorted_begin = other.unsorted_begin;
-            sort();
-            return;
+            const size_t other_tail_begin = old_size + other.unsorted_begin;
+            MergeBuffer merge_buffer;
+            sortTail(buffer.data() + other_tail_begin, buffer.size() - other_tail_begin, merge_buffer);
+            deduplicateSorted(buffer, other_tail_begin);
         }
 
-        sort();
-
-        /// Both the prefix and the tail of `other` are inserted; one reservation saves a second reallocation.
-        buffer.reserve(buffer.size() + other.buffer.size());
-
-        /// The sorted prefix of `other` is merged first, so its order is kept; the unsorted tail of `other`, if any, then becomes the tail of this buffer.
-        /// `other` belongs to another state and is kept intact.
-        const auto other_prefix_begin = other.buffer.begin();
-        const auto other_prefix_end = other.isSorted() ? other.buffer.end() : other.buffer.begin() + other.unsorted_begin;
-
-        /// Partial states often cover disjoint timestamp ranges - then the merge is a plain append or prepend.
-        if (buffer.back().first < other_prefix_begin->first)
-        {
-            buffer.insert(buffer.end(), other_prefix_begin, other_prefix_end);
-        }
-        else if ((other_prefix_end - 1)->first < buffer.front().first)
-        {
-            buffer.insert(buffer.begin(), other_prefix_begin, other_prefix_end);
-        }
-        else
-        {
-            /// Overlapping ranges: the prefix samples are merged into this buffer right from the buffer of `other`.
-            mergeSortedSamples(buffer, other_prefix_begin, other_prefix_end);
-        }
-
-        if (other_prefix_end != other.buffer.end())
-        {
-            unsorted_begin = buffer.size();
-            buffer.insert(buffer.end(), other_prefix_end, other.buffer.end());
-            sort();
-        }
+        if (isSorted())
+            unsorted_begin = findUnsortedBegin(old_size);
     }
 
     void serialize(WriteBuffer & buf) const
@@ -326,18 +287,6 @@ private:
 
     /// Merges the sorted and unique samples `[other_begin, other_end)` of another buffer into the sorted and unique buffer `buf`.
     /// The buffer is grown first, and then the samples are merged into it starting from its end, so no other memory is needed.
-    static void mergeSortedSamples(Buffer & buf, const Sample * other_begin, const Sample * other_end)
-    {
-        chassert(other_begin != other_end);
-        const size_t old_size = buf.size();
-        /// The samples before `merge_begin` are less than every sample of `other`, so they keep their positions,
-        /// and the merge and the deduplication start at `merge_begin`.
-        const size_t merge_begin = std::lower_bound(buf.begin(), buf.end(), *other_begin, lessByTimestamp) - buf.begin();
-        buf.resize(old_size + (other_end - other_begin));
-        inplaceMergeWithOtherBuffer(buf.data() + merge_begin, buf.data() + old_size, buf.data() + buf.size(), other_begin, other_end, lessByTimestamp);
-        deduplicateSorted(buf, merge_begin);
-    }
-
     /// Restores the invariant in place after out-of-order `add`s; no-op in the common (already sorted) case.
     void sort()
     {
@@ -348,6 +297,16 @@ private:
     }
 
     [[nodiscard]] bool isSorted() const { return unsorted_begin == NO_UNSORTED; }
+
+    /// Returns where the order breaks among the samples appended at `start_pos` to a sorted buffer, or `NO_UNSORTED`:
+    /// the sorted prefix takes in the appended samples up to the first one out of order.
+    [[nodiscard]] size_t findUnsortedBegin(size_t start_pos) const
+    {
+        for (size_t i = std::max<size_t>(start_pos, 1); i < buffer.size(); ++i)
+            if (buffer[i - 1].first >= buffer[i].first)
+                return i;
+        return NO_UNSORTED;
+    }
 
     /// Duplicates (the same timestamps coming from many series) can make the unsorted tail much longer than the number of distinct timestamps.
     /// So before the buffer would be reallocated, the unsorted tail is sorted and deduplicated, which can leave enough room to avoid growing.

@@ -27,6 +27,15 @@ SELECT
 FROM (SELECT * FROM ts_flat ORDER BY k DESC)
 SETTINGS max_threads = 1;
 
+-- 2000 partial states merged newest first, in a shuffled order and interleaved must match one pass over the samples.
+SELECT 'many merged states (1 1 1):';
+WITH (SELECT timeSeriesRateToGrid(0, 20000, 100, 300)(toDateTime64(number, 3, 'UTC'), (number % 1000)::Float64) FROM numbers(20000)) AS expected
+SELECT
+    (SELECT timeSeriesRateToGridMerge(0, 20000, 100, 300)(s) FROM (SELECT intDiv(number, 10) AS c, timeSeriesRateToGridState(0, 20000, 100, 300)(toDateTime64(number, 3, 'UTC'), (number % 1000)::Float64) AS s FROM numbers(20000) GROUP BY c ORDER BY c DESC)) = expected,
+    (SELECT timeSeriesRateToGridMerge(0, 20000, 100, 300)(s) FROM (SELECT intDiv(number, 10) AS c, timeSeriesRateToGridState(0, 20000, 100, 300)(toDateTime64(number, 3, 'UTC'), (number % 1000)::Float64) AS s FROM numbers(20000) GROUP BY c ORDER BY cityHash64(c))) = expected,
+    (SELECT timeSeriesRateToGridMerge(0, 20000, 100, 300)(s) FROM (SELECT number % 2000 AS c, timeSeriesRateToGridState(0, 20000, 100, 300)(toDateTime64(number, 3, 'UTC'), (number % 1000)::Float64) AS s FROM numbers(20000) GROUP BY c ORDER BY c DESC)) = expected
+SETTINGS max_threads = 1;
+
 -- A state with more samples than are reserved before reading grows while it is read.
 SELECT 'serialized big state (1):';
 SELECT finalizeAggregation(CAST(CAST(timeSeriesRateToGridState(0, 70000, 1000, 1000)(toDateTime64(number, 3, 'UTC'), number::Float64) AS String) AS AggregateFunction(timeSeriesRateToGrid(0, 70000, 1000, 1000), DateTime64(3, 'UTC'), Float64)))
@@ -46,6 +55,12 @@ SETTINGS max_threads = 1, max_memory_usage = 20000000;
 SELECT 'sample in a gap:';
 SELECT finalizeAggregation(CAST(substring(s, 1, 18) || unhex('289A010000000000') || substring(s, 27) AS AggregateFunction(timeSeriesRateToGrid(100, 400, 20, 10), DateTime64(3, 'UTC'), Float64)))
 FROM (SELECT CAST(timeSeriesRateToGridState(100, 400, 20, 10)(toDateTime64(100, 3, 'UTC'), 1.) AS String) AS s);
+
+-- A dense burst in two buckets of a wide grid: the sliding aggregator must not reserve space for every sample.
+SELECT 'dense burst under a memory limit:';
+SELECT timeSeriesSumToGrid(100000, 100001, 1, 100000)(fromUnixTimestamp64Micro(100000000000 + number), 1.)
+FROM numbers(100000)
+SETTINGS max_threads = 1, max_memory_usage = 8000000;
 
 -- A parallel GROUP BY merges the thread states of every key into one buffer; the merged states serialize like the single-threaded ones.
 SELECT 'parallel GROUP BY (1 1):';
