@@ -224,7 +224,7 @@ single byte and a few merges, one of which is `banana`.
         {"Tokenize a string", "SELECT tokenizeBPE('a banana', 'example_vocabulary')", "[97,32,260]"},
         {"Count the tokens of a string", "SELECT length(tokenizeBPE('a banana', 'example_vocabulary'))", "3"},
     };
-    FunctionDocumentation::IntroducedIn introduced_in_tokenize = {26, 11};
+    FunctionDocumentation::IntroducedIn introduced_in_tokenize = {26, 12};
     FunctionDocumentation::Category category_tokenize = FunctionDocumentation::Category::StringSplitting;
     FunctionDocumentation documentation_tokenize = {description_tokenize, syntax_tokenize, arguments_tokenize, {}, returned_value_tokenize, examples_tokenize, introduced_in_tokenize, category_tokenize};
 
@@ -243,7 +243,7 @@ Turns the token ids of a byte pair encoding vocabulary back into text. It is the
     FunctionDocumentation::Examples examples_detokenize = {
         {"Round trip", "SELECT detokenizeBPE(tokenizeBPE('a banana', 'example_vocabulary'), 'example_vocabulary')", "a banana"},
     };
-    FunctionDocumentation::IntroducedIn introduced_in_detokenize = {26, 11};
+    FunctionDocumentation::IntroducedIn introduced_in_detokenize = {26, 12};
     FunctionDocumentation::Category category_detokenize = FunctionDocumentation::Category::StringSplitting;
     FunctionDocumentation documentation_detokenize = {description_detokenize, syntax_detokenize, arguments_detokenize, {}, returned_value_detokenize, examples_detokenize, introduced_in_detokenize, category_detokenize};
 
