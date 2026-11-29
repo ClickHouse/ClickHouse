@@ -54,6 +54,21 @@ StoragePtr resolveLazyStandIn(const StoragePtr & storage)
     return storage;
 }
 
+/// The metadata of the target to read it with. The storage snapshot of the alias is built from the metadata of
+/// the target, because `getInMemoryMetadataPtr` and `getStorageSnapshot` forward to it, and a data lake pins
+/// there the table state selected for the `SELECT` (e.g. by `iceberg_snapshot_id`). Two `SELECT`s of one query
+/// can pin different states, so the current metadata of the target may belong to another `SELECT`.
+StorageMetadataPtr getTargetMetadataForRead(const StoragePtr & target, const StorageSnapshotPtr & alias_snapshot, const ContextPtr & context)
+{
+    if (alias_snapshot && alias_snapshot->metadata && alias_snapshot->metadata->datalake_table_state)
+        return alias_snapshot->metadata;
+
+    /// The handle itself cannot be converted as an rvalue, which `StorageMetadataHandle` forbids.
+    const auto metadata_handle = target->getInMemoryMetadataPtr(context, false);
+    StorageMetadataPtr target_metadata = metadata_handle;
+    return target_metadata;
+}
+
 }
 
 StorageAlias::StorageAlias(
@@ -342,7 +357,7 @@ private:
 void StorageAlias::read(
     QueryPlan & query_plan,
     const Names & column_names,
-    const StorageSnapshotPtr & /*storage_snapshot*/,
+    const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & query_info,
     ContextPtr local_context,
     QueryProcessingStage::Enum processed_stage,
@@ -353,7 +368,7 @@ void StorageAlias::read(
     /// the lookup, which could otherwise tell them whether the target exists or fail to load its metadata.
     /// The column-level check below needs the target's metadata, so it is done once the target is known.
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::SHOW_TABLES});
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    const auto target_metadata = getTargetMetadataForRead(target_storage, storage_snapshot, local_context);
 
     /// Resolve subcolumns against the same target metadata snapshot the read below uses, so the
     /// authorized columns are exactly the ones that are read.
@@ -729,11 +744,11 @@ void StorageAlias::rename(const String & /* new_path_to_table_data */, const Sto
 QueryProcessingStage::Enum StorageAlias::getQueryProcessingStage(
     ContextPtr local_context,
     QueryProcessingStage::Enum to_stage,
-    const StorageSnapshotPtr & /* storage_snapshot */,
+    const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & query_info) const
 {
     auto target_storage = getTargetTable();
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    const auto target_metadata = getTargetMetadataForRead(target_storage, storage_snapshot, local_context);
     auto target_snapshot = target_storage->getStorageSnapshot(target_metadata, local_context);
     return target_storage->getQueryProcessingStage(local_context, to_stage, target_snapshot, query_info);
 }

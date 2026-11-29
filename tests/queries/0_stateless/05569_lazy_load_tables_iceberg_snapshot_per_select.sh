@@ -19,6 +19,7 @@ CREATE TABLE ${DB_LAZY}.t (id Int64) ENGINE = IcebergLocal('${DIR}', 'Parquet');
 INSERT INTO ${DB_LAZY}.t VALUES (100);
 INSERT INTO ${DB_LAZY}.t VALUES (7);
 CREATE TABLE ${DB_LAZY}.tf (id Int64) AS icebergLocal('${DIR}', 'Parquet');
+CREATE TABLE ${DB_LAZY}.a ENGINE = Alias(${DB_LAZY}, t);
 "
 
 S1=$($CLICKHOUSE_CLIENT -q "SELECT snapshot_id FROM system.iceberg_history WHERE database = '${DB_LAZY}' AND table = 't' ORDER BY made_current_at LIMIT 1")
@@ -62,6 +63,24 @@ SELECT * FROM
     (SELECT 'new', sum(id) FROM ${DB_LAZY}.tf SETTINGS iceberg_snapshot_id = ${S2})
     UNION ALL
     (SELECT 'old', sum(id) FROM ${DB_LAZY}.tf SETTINGS iceberg_snapshot_id = ${S1})
+)
+ORDER BY 1;
+
+-- An alias reads its target with the snapshot that its own query pinned as well.
+SELECT 'alias';
+SELECT * FROM
+(
+    (SELECT 'old', sum(id) FROM ${DB_LAZY}.a SETTINGS iceberg_snapshot_id = ${S1})
+    UNION ALL
+    (SELECT 'new', sum(id) FROM ${DB_LAZY}.a SETTINGS iceberg_snapshot_id = ${S2})
+)
+ORDER BY 1;
+
+SELECT * FROM
+(
+    (SELECT 'new', sum(id) FROM ${DB_LAZY}.a SETTINGS iceberg_snapshot_id = ${S2})
+    UNION ALL
+    (SELECT 'old', sum(id) FROM ${DB_LAZY}.a SETTINGS iceberg_snapshot_id = ${S1})
 )
 ORDER BY 1;
 "
