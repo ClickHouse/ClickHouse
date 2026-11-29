@@ -356,6 +356,10 @@ public:
     /// getIndexes(), in unspecified order. Requires offset + limit <= getIndexes().size().
     PaddedPODArray<UInt64> getDistinctIndexes(size_t offset, size_t limit) const;
 
+    /// Filters the rows of this column as the elements of arrays delimited by `offsets`, in place, as
+    /// `ColumnArray::filter` does, and `offsets` too. The dictionary does not change.
+    void filterArrayElements(IColumn::Offsets & offsets, const Filter & filt);
+
     ///void setIndexes(MutableColumnPtr && indexes_) { indexes = std::move(indexes_); }
 
     /// Set shared ColumnUnique for empty low cardinality column.

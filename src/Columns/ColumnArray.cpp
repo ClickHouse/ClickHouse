@@ -1452,14 +1452,16 @@ void ColumnArray::filterNullable(const Filter & filt)
 
 void ColumnArray::filterLowCardinality(const Filter & filt)
 {
-    if (getOffsets().empty())
+    size_t size = getOffsets().size();
+    if (size != filt.size())
+        throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size);
+
+    if (size == 0)
         return;
 
-    /// The temporary array shares the offsets with this column, so filtering it in-place filters both
-    /// the indexes and the offsets. The dictionary does not change.
-    auto & low_cardinality = assert_cast<ColumnLowCardinality &>(*data);
-    ColumnArray array_of_indexes(low_cardinality.getIndexesPtr()->assumeMutable(), getOffsetsPtr()->assumeMutable());
-    array_of_indexes.filter(filt);
+    /// Filter the indexes as arrays of numbers, directly in the buffers of this column: a temporary
+    /// `ColumnArray` over them would share their ownership, and in-place filtering requires it unique.
+    assert_cast<ColumnLowCardinality &>(*data).filterArrayElements(getOffsets(), filt);
 }
 
 void ColumnArray::filterGeneric(const Filter & filt)
