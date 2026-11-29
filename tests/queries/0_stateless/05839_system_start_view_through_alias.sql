@@ -1,3 +1,7 @@
+-- Tags: no-random-detach, no-replicated-database
+-- Tag no-random-detach: attaching the view starts its refresher anew, which loses the stopped state the test checks.
+-- Tag no-replicated-database: a refreshable materialized view without `APPEND` over a non-replicated table is rejected there.
+
 -- `SYSTEM STOP VIEW` and `SYSTEM PAUSE VIEW` through an `Alias` of a refreshable materialized view with an
 -- inner table stop the refresher of the view. `SYSTEM START VIEW` through the same `Alias` has to resume it:
 -- the action belongs to the view rather than to its inner table, which holds no lock for it.

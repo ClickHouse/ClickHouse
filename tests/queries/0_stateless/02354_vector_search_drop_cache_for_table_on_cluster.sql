@@ -1,4 +1,5 @@
--- Tags: no-fasttest, no-parallel, no-parallel-replicas
+-- Tags: no-fasttest, no-parallel, no-parallel-replicas, no-random-detach
+-- no-random-detach: reattaching the table loads its vector similarity indexes anew, which turns the cache hits expected below into misses
 -- no-fasttest: the fast test build has no vector similarity indexes, because it is built without the `usearch` library
 -- no-parallel: other tests clear the whole vector similarity index cache, which would turn the cache hits expected below into
 --     misses. Also, the test creates a table in the `default` database, and its name is the same in every run.
