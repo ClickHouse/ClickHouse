@@ -15,10 +15,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # `parts_to_throw_insert = 1` that nested `INSERT` used to run the check, count the part holding B's
 # own rows, and reject B in the middle of the query.
 #
-# B reads its two blocks from the two parts of a source table in a single stream, so that the one-row
-# block comes first regardless of how many threads the query is granted. (Two branches of a `UNION ALL`
-# do not give that: when the query gets a single thread, the sleeping branch can run first, and the
-# one-row block reaches the buffer only together with the second one.) The interleaving still depends
+# B reads its two blocks from a `Memory` source table in a single stream, so that the one-row block
+# comes first regardless of how many threads the query is granted. (Two branches of a `UNION ALL` do
+# not give that: when the query gets a single thread, the sleeping branch can run first, and the
+# one-row block reaches the buffer only together with the second one.) A `Memory` table returns the
+# blocks exactly as they were inserted. The parts of a `MergeTree` table do not give that either: with
+# the randomized settings of the tests the three-row part can be read as several smaller blocks, which
+# go through the buffer instead of skipping it, and B then flushes the rows of query A - a write that
+# is rightly rejected by the limit, but is not the scenario of the test. The interleaving still depends
 # on timing: when it is not reached, query A runs only after B, see below.
 
 ${CLICKHOUSE_CLIENT} -q "
@@ -26,11 +30,10 @@ ${CLICKHOUSE_CLIENT} -q "
     DROP TABLE IF EXISTS t_05054_buf;
     DROP TABLE IF EXISTS t_05054_src;
 
-    -- Two parts: the first one holds a single row, the second one three rows.
-    CREATE TABLE t_05054_src (n UInt64) ENGINE = MergeTree ORDER BY n;
-    SYSTEM STOP MERGES t_05054_src;
-    INSERT INTO t_05054_src VALUES (0);
-    INSERT INTO t_05054_src VALUES (10), (11), (12);
+    -- Two blocks: the first one holds a single row, the second one three rows.
+    CREATE TABLE t_05054_src (n UInt64) ENGINE = Memory;
+    INSERT INTO t_05054_src SELECT number FROM numbers(1) SETTINGS async_insert = 0;
+    INSERT INTO t_05054_src SELECT number + 10 FROM numbers(3) SETTINGS async_insert = 0, max_block_size = 65536;
 
     CREATE TABLE t_05054_dst (n UInt64) ENGINE = MergeTree ORDER BY n
         SETTINGS parts_to_throw_insert = 1;
@@ -41,8 +44,8 @@ ${CLICKHOUSE_CLIENT} -q "
         ENGINE = Buffer(currentDatabase(), t_05054_dst, 1, 1000000, 1000000, 1000000, 2, 1000000000, 1000000000);
 "
 
-# Query B: every block sleeps for half a second per row, so the single-row block of the first part is
-# buffered after 0.5 seconds, and the three-row block of the second part is written 1.5 seconds later.
+# Query B: every block sleeps for half a second per row, so the single-row block is buffered after
+# 0.5 seconds, and the three-row block is written 1.5 seconds later.
 ${CLICKHOUSE_CLIENT} -q "
     INSERT INTO t_05054_buf
     SELECT n + ignore(sleepEachRow(0.5)) FROM t_05054_src
