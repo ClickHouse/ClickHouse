@@ -3374,9 +3374,11 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
             /// projection (plus `_row_exists` when present). This avoids retaining
             /// unrelated wide source columns in the pre-calculate squash buffer.
             Block slim_block;
+            /// A required subcolumn (`j.a`) is taken from its parent column when only the parent is in the
+            /// block, as it is when the parent column is updated or cleared.
             for (const auto & name : pre_calculate_required_columns)
-                if (cur_block.has(name))
-                    slim_block.insert(cur_block.getByName(name));
+                if (auto column = cur_block.findColumnOrSubcolumnByName(name))
+                    slim_block.insert(std::move(*column));
             if (cur_block.has(RowExistsColumn::name))
                 slim_block.insert(cur_block.getByName(RowExistsColumn::name));
 

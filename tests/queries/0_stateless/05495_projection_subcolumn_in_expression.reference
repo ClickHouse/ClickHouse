@@ -57,6 +57,18 @@ UPDATE of the parent column (Tuple)
 3	1
 4	1
 8	5
+UPDATE of the parent column in a Wide part
+0	15
+1	7
+2	13
+7	10
+0	15
+1	7
+2	13
+7	10
+CLEAR COLUMN of the parent column
+0	10
+0	10
 Projection parts
 t_dynamic	p	2
 t_json	p	3

@@ -11,6 +11,8 @@ DROP TABLE IF EXISTS t_dynamic;
 DROP TABLE IF EXISTS t_where;
 DROP TABLE IF EXISTS t_update;
 DROP TABLE IF EXISTS t_update_tuple;
+DROP TABLE IF EXISTS t_update_wide;
+DROP TABLE IF EXISTS t_clear;
 
 SELECT 'JSON typed path';
 CREATE TABLE t_json (id UInt64, j JSON(a UInt64)) ENGINE = MergeTree ORDER BY id;
@@ -72,6 +74,26 @@ ALTER TABLE t_update_tuple UPDATE t = tuple(7, 'y') WHERE id < 5 SETTINGS mutati
 SELECT t.a + 1 AS k, count() FROM t_update_tuple GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 SELECT t.a + 1 AS k, count() FROM t_update_tuple GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
 DROP TABLE t_update_tuple;
+
+SELECT 'UPDATE of the parent column in a Wide part';
+CREATE TABLE t_update_wide (id UInt64, x UInt64, j JSON(a UInt64)) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_update_wide SELECT number, number, '{"a":' || toString(number % 3) || '}' FROM numbers(10);
+ALTER TABLE t_update_wide ADD PROJECTION p (SELECT j.a::UInt64 AS k, sum(x) GROUP BY k);
+ALTER TABLE t_update_wide MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+ALTER TABLE t_update_wide UPDATE j = '{"a":7}' WHERE id < 5 SETTINGS mutations_sync = 2;
+SELECT j.a::UInt64 AS k, sum(x) FROM t_update_wide GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT j.a::UInt64 AS k, sum(x) FROM t_update_wide GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
+DROP TABLE t_update_wide;
+
+SELECT 'CLEAR COLUMN of the parent column';
+CREATE TABLE t_clear (id UInt64, j JSON(a UInt64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_clear SELECT number, '{"a":' || toString(number % 3) || '}' FROM numbers(10);
+ALTER TABLE t_clear ADD PROJECTION p (SELECT j.a::UInt64 AS k, count() GROUP BY k);
+ALTER TABLE t_clear MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+ALTER TABLE t_clear CLEAR COLUMN j SETTINGS mutations_sync = 2;
+SELECT j.a::UInt64 AS k, count() FROM t_clear GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT j.a::UInt64 AS k, count() FROM t_clear GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
+DROP TABLE t_clear;
 
 SELECT 'Projection parts';
 SELECT table, name, rows FROM system.projection_parts WHERE database = currentDatabase() AND active ORDER BY table, name;

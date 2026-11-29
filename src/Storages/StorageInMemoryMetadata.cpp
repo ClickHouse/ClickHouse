@@ -535,8 +535,19 @@ ColumnDependencies StorageInMemoryMetadata::getColumnDependencies(
 
     for (const auto & projection : getProjections())
     {
-        if (has_dependency(projection.name, ColumnDependency::PROJECTION))
-            add_dependent_columns(projection.getRequiredColumns(), projections_columns, true);
+        if (!has_dependency(projection.name, ColumnDependency::PROJECTION))
+            continue;
+
+        /// A projection can require a subcolumn (`j.a`) of an updated column (`j`). Its new value is taken from
+        /// the updated column, so that column is the dependency; reading the subcolumn would give the old value.
+        Names required_columns;
+        for (const auto & column : projection.getRequiredColumns())
+        {
+            auto column_in_storage = getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+            String name_in_storage = column_in_storage ? column_in_storage->getNameInStorage() : column;
+            required_columns.push_back(updated_columns.contains(name_in_storage) ? std::move(name_in_storage) : column);
+        }
+        add_dependent_columns(required_columns, projections_columns, true);
     }
 
     auto add_for_rows_ttl = [&](const auto & expression, auto & to_set)

@@ -1765,8 +1765,11 @@ void MutationsInterpreter::prepare(bool dry_run)
                     { return col == command.column_name || clear_name_in_storage(col) == command.column_name; });
                 if (depends_on_cleared)
                 {
+                    /// A subcolumn of the cleared column is taken from its cleared value, not read from the part.
                     for (const auto & col : projection_cols)
-                        dependencies.emplace(col, ColumnDependency::PROJECTION);
+                        dependencies.emplace(
+                            clear_name_in_storage(col) == command.column_name ? command.column_name : col,
+                            ColumnDependency::PROJECTION);
                     cleared_columns_with_dependencies.insert(command.column_name);
                     materialized_projections.insert(projection.name);
                 }
