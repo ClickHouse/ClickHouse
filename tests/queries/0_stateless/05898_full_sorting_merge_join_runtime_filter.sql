@@ -158,16 +158,17 @@ CREATE TABLE l (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS index_granula
 INSERT INTO l SELECT number FROM numbers(2000000);
 OPTIMIZE TABLE l FINAL;
 
--- The query of issue #55058 without its `WHERE`. Without virtual rows the left side reads ahead before the filter is complete.
-SELECT * FROM l INNER JOIN (SELECT id AS id2, t FROM Values('id UInt64, t UInt64', (4, 1), (1, 2), (1, 3), (1, 4), (1, 5))) AS t2 ON l.id = t2.id2 ORDER BY t SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 2, read_in_order_use_virtual_row = 1, log_comment = '05898_issue';
-SELECT count() FROM l INNER JOIN (SELECT k FROM Values('k UInt64', (1), (222223), (444445), (666667), (888889), (1111111), (1333333), (1555555), (1777777), (1999999))) AS r ON l.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 2, read_in_order_use_virtual_row = 1, log_comment = '05898_spread';
+-- The query of issue #55058 without its `WHERE`. Its keys are in the first granule, so the join may end before anything is pruned.
+SELECT * FROM l INNER JOIN (SELECT id AS id2, t FROM Values('id UInt64, t UInt64', (4, 1), (1, 2), (1, 3), (1, 4), (1, 5))) AS t2 ON l.id = t2.id2 ORDER BY t SETTINGS join_algorithm = 'full_sorting_merge';
+-- Without virtual rows the left side reads ahead before the filter is complete. The rows read before a deferred pruning grow with `max_block_size`.
+SELECT count() FROM l INNER JOIN (SELECT k FROM Values('k UInt64', (1), (222223), (444445), (666667), (888889), (1111111), (1333333), (1555555), (1777777), (1999999))) AS r ON l.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 2, read_in_order_use_virtual_row = 1, max_block_size = 8192, log_comment = '05898_spread';
 -- The right side completes after the index of the left part is read, and the left side is not read ahead of the merge: only the deferred pruning prunes it.
-SELECT count() FROM l INNER JOIN (SELECT k + 0 * sleepEachRow(0.1) AS k FROM Values('k UInt64', (1), (999999), (1999999))) AS r ON l.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 2, read_in_order_use_virtual_row = 1, prefer_external_sort_block_bytes = 1, log_comment = '05898_deferred';
+SELECT count() FROM l INNER JOIN (SELECT k + 0 * sleepEachRow(0.1) AS k FROM Values('k UInt64', (1), (999999), (1999999))) AS r ON l.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 2, read_in_order_use_virtual_row = 1, prefer_external_sort_block_bytes = 1, max_block_size = 8192, log_comment = '05898_deferred';
 
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['RuntimeFilterGranulesDropped'] > 0, read_rows < 1000000
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05898_deferred', '05898_issue', '05898_spread')
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05898_deferred', '05898_spread')
 ORDER BY log_comment;
 
 DROP TABLE c;
