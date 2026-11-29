@@ -2381,8 +2381,10 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     }
 
     /// The table TTL is analyzed without the session database when the table is created, loaded and merged,
-    /// so a table name in it, e.g. `DELETE WHERE v IN t`, is stored qualified, as in the columns.
-    if (create.storage && create.storage->ttl_table)
+    /// so a table name in its expressions and `WHERE`, e.g. `DELETE WHERE v IN t`, is stored qualified, as in
+    /// the columns. A replayed definition is left as stored: a bare name in it was resolved against the server
+    /// default database, not against the database of whoever replays it.
+    if (create.storage && create.storage->ttl_table && isFreshTableDefinition(mode, create.attach_short_syntax))
     {
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
         ASTPtr ttl_table = create.storage->ttl_table->ptr();
