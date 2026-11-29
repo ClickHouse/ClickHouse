@@ -9,14 +9,17 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 
 namespace DB
 {
 
 /// A consumer with its own connection to NATS. Messages are read from the socket only while the consumer is used.
-/// A consumer has a single owner at a time and needs no locking: the storage while it is in its pool, or the source
-/// that took it out with `popConsumer` until it gives it back with `pushConsumer`.
+/// A consumer has a single owner at a time: the storage while it is in its pool, or the source that took it out with
+/// `popConsumer` until it gives it back with `pushConsumer`. A source holds `lockForUse` while it uses the consumer, so
+/// that the storage can keep the connection alive with `serviceWhileOwned` in between (e.g. while a slow materialized
+/// view processes the block of the source).
 class INATSConsumer
 {
 public:
@@ -37,6 +40,15 @@ public:
     };
 
     [[nodiscard]] bool isSubscribed() const { return subscribed; }
+
+    /// Held by a source while it uses the consumer.
+    [[nodiscard]] std::unique_lock<std::mutex> lockForUse() { return std::unique_lock(use_mutex); }
+
+    /// For a consumer that a source holds: if the source does not use it right now, answers the `PING` of the server and
+    /// reads what has arrived into the buffer of the connection. Otherwise the server closes a connection that nobody reads
+    /// while the source waits for the rest of the pipeline, and core NATS messages published meanwhile are lost.
+    /// Does not touch the state of the owner. Does not throw.
+    void serviceWhileOwned();
 
     /// A direct `SELECT` handed the consumer back still subscribed while the table has no views. Its subscription and
     /// what it received meanwhile are replaced when the streaming starts, see `StorageNATS::subscribeConsumers`.
@@ -154,6 +166,11 @@ private:
 
     bool subscribed = false;
     bool subscription_stale = false;
+
+    std::mutex use_mutex;
+    /// The number of messages dropped because `buffered` was full.
+    UInt64 num_dropped_messages = 0;
+    bool dropping_messages = false;
 
     DequeWithMemoryTracking<MessageData> buffered;
     MessageData current;

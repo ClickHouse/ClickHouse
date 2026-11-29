@@ -90,6 +90,8 @@ NATSSource::~NATSSource()
     if (!consumer)
         return;
 
+    std::unique_lock consumer_lock = consumer->lockForUse();
+
     /// What a direct `SELECT` committed is acknowledged by `generate` already, so whatever it still
     /// holds goes back to the broker while the subscription is alive; otherwise the broker hides it
     /// until the ACK deadline.
@@ -115,6 +117,8 @@ NATSSource::~NATSSource()
         consumer->dropConsumed();
     }
 
+    /// Released before the consumer is given back, which takes the lock of the pool.
+    consumer_lock.unlock();
     storage.pushConsumer(consumer);
 }
 
@@ -144,6 +148,16 @@ bool NATSSource::checkTimeLimit() const
 
 Chunk NATSSource::generate()
 {
+    if (!consumer)
+    {
+        auto timeout = std::chrono::milliseconds(context->getSettingsRef()[Setting::rabbitmq_max_wait_ms].totalMilliseconds());
+        consumer = storage.popConsumer(timeout);
+        if (!consumer)
+            return {};
+    }
+
+    /// Between the calls (e.g. while the rest of the pipeline processes the block), the storage keeps the connection alive.
+    auto consumer_lock = consumer->lockForUse();
     auto chunk = generateImpl();
 
     if (!chunk && commit_on_select && !consumption_aborted && consumer)
@@ -154,20 +168,14 @@ Chunk NATSSource::generate()
 
 Chunk NATSSource::generateImpl()
 {
-    if (!consumer)
-    {
-        auto timeout = std::chrono::milliseconds(context->getSettingsRef()[Setting::rabbitmq_max_wait_ms].totalMilliseconds());
-        consumer = storage.popConsumer(timeout);
-
-        if (consumer && !consumer->isSubscribed())
-        {
-            consumer->subscribe();
-            unsubscribe_on_destroy = true;
-        }
-    }
-
-    if (!consumer || is_finished)
+    if (is_finished)
         return {};
+
+    if (!consumer->isSubscribed() && !unsubscribe_on_destroy)
+    {
+        consumer->subscribe();
+        unsubscribe_on_destroy = true;
+    }
 
     is_finished = true;
 

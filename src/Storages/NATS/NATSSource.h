@@ -31,7 +31,13 @@ public:
 
     Chunk generate() override;
 
-    bool queueEmpty() const { return !consumer || consumer->queueEmpty(); }
+    bool queueEmpty() const
+    {
+        if (!consumer)
+            return true;
+        auto lock = consumer->lockForUse();
+        return consumer->queueEmpty();
+    }
 
     void setTimeLimit(Poco::Timespan max_execution_time_) { max_execution_time = max_execution_time_; }
 

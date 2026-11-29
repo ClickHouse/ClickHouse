@@ -17,6 +17,8 @@ namespace ErrorCodes
 static constexpr UInt64 WAIT_SLICE_MS = 100;
 /// A consumer that nobody reads from requests more messages only while it buffers fewer than this.
 static constexpr size_t MAX_BUFFERED_WHILE_IDLE = 10000;
+/// The limit of the messages that a consumer keeps, also across reconnects: each connection buffers at most as many too.
+static constexpr size_t MAX_BUFFERED_MESSAGES = 100000;
 
 INATSConsumer::INATSConsumer(
     const NATSConfiguration & configuration,
@@ -78,8 +80,28 @@ void INATSConsumer::discardUnreadCoreMessages()
         LOG_DEBUG(log, "Discarded {} messages that were received but not read before unsubscribing", num_discarded);
 }
 
+void INATSConsumer::serviceWhileOwned()
+{
+    std::unique_lock lock(use_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || connection.hasFailed())
+        return;
+    /// Reads what has arrived and answers `PING`. A lost connection is noticed and handled by the owner.
+    connection.isConnected();
+}
+
 void INATSConsumer::addReceived(NATSClient::Message message)
 {
+    if (!message.data.empty() && buffered.size() >= MAX_BUFFERED_MESSAGES)
+    {
+        /// As at the limit of a connection: core NATS cannot redeliver, as with a slow consumer of the previous client,
+        /// and JetStream redelivers what is not acknowledged.
+        ++num_dropped_messages;
+        if (!std::exchange(dropping_messages, true))
+            LOG_WARNING(log, "{} messages from NATS are not read, dropping the new ones (dropped {} in total)", buffered.size(), num_dropped_messages);
+        return;
+    }
+    dropping_messages = false;
+
     if (!message.data.empty())
     {
         buffered.push_back(MessageData{.message = std::move(message.data), .subject = std::move(message.subject), .reply = std::move(message.reply)});

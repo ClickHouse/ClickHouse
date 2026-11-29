@@ -103,6 +103,8 @@ private:
     Poco::Semaphore semaphore;
     std::mutex consumers_mutex;
     std::vector<INATSConsumerPtr> consumers; /// available NATS consumers
+    /// All the consumers, also those that sources hold, see `serviceConsumersInUse`.
+    std::vector<INATSConsumerPtr> created_consumers;
 
     /// Whether the consumers in the pool were connected when they were checked last, see `maintainIdleConsumers`.
     std::atomic<bool> consumers_connected{false};
@@ -150,6 +152,8 @@ private:
     /// subscribes again) the ones that lost their connection. Returns the error of the first consumer that cannot
     /// connect, empty if all of them are connected.
     String maintainIdleConsumers();
+    /// Keeps alive the connections of the consumers that sources hold, see `INATSConsumer::serviceWhileOwned`.
+    void serviceConsumersInUse();
     /// With `discard_unread`, the core NATS messages that were received but not read are dropped (a deliberate unsubscribe).
     void unsubscribeConsumers(bool discard_unread);
     /// Unsubscribes the consumers in the pool which are still subscribed, without touching `consumers_ready`.

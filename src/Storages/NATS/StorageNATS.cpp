@@ -448,7 +448,12 @@ void StorageNATS::createConsumers()
 
     for (size_t i = 0; i < num_consumers; ++i)
     {
-        pushConsumer(createConsumer());
+        auto consumer = createConsumer();
+        {
+            std::lock_guard lock(consumers_mutex);
+            created_consumers.push_back(consumer);
+        }
+        pushConsumer(consumer);
         ++num_created_consumers;
     }
 }
@@ -557,7 +562,16 @@ void StorageNATS::idleConsumersFunc()
     if (shutdown_called)
         return;
     maintainIdleConsumers();
+    serviceConsumersInUse();
     idle_consumers_task->scheduleAfter(RESCHEDULE_MS);
+}
+
+void StorageNATS::serviceConsumersInUse()
+{
+    std::lock_guard lock(consumers_mutex);
+    for (const auto & consumer : created_consumers)
+        if (std::find(consumers.begin(), consumers.end(), consumer) == consumers.end())
+            consumer->serviceWhileOwned();
 }
 
 
@@ -1059,7 +1073,10 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
         if (source->wasConsumptionAborted())
             continue;
         if (auto source_consumer = source->getConsumer())
+        {
+            auto consumer_lock = source_consumer->lockForUse();
             source_consumer->ackConsumed();
+        }
     }
 
     if (!consumers_connected)
