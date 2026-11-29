@@ -1,0 +1,8 @@
+#include <Interpreters/AdaptiveAggregation/MergeImpl.h>
+
+namespace DB
+{
+
+APPLY_FOR_AGGREGATOR_VARIANT_GROUP_SERIALIZED(AGGREGATOR_INSTANTIATE_ADAPTIVE_MERGE)
+
+}
