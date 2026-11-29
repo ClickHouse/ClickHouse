@@ -1865,14 +1865,27 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         }
         if (arguments.size() == 3)
         {
-            return withValue(arguments[1], [&](const ASTPtr & position)
+            /// The array is used twice as well, so it is bound once too.
+            return withValue(arguments[0], [&](const ASTPtr & array)
             {
-                /// Mongo counts the position from zero, ClickHouse from one, and a negative position
-                /// counts from the end in both.
-                auto positive = makeASTFunction("greaterOrEquals", position->clone(), makeLiteral(Field(UInt64(0))));
-                auto offset = makeASTFunction(
-                    "if", positive, makeASTFunction("plus", position->clone(), makeLiteral(Field(UInt64(1)))), position->clone());
-                return makeASTFunction("arraySlice", arguments[0], offset, arguments[2]);
+                return withValue(arguments[1], [&](const ASTPtr & position)
+                {
+                    /** Mongo counts the position from zero, ClickHouse from one, and a negative
+                      * position counts from the end in both. A negative position that reaches
+                      * before the beginning of the array starts at the beginning in Mongo:
+                      * `[[1, 2, 3], -15, 2]` is `[1, 2]`. `arraySlice` takes the elements that
+                      * are out of the array off the count instead, and would return `[]`, so the
+                      * position is clamped to the length of the array.
+                      */
+                    auto positive = makeASTFunction("greaterOrEquals", position->clone(), makeLiteral(Field(UInt64(0))));
+                    auto from_end = makeASTFunction(
+                        "greatest",
+                        position->clone(),
+                        makeASTFunction("negate", makeASTFunction("toInt64", makeASTFunction("length", array->clone()))));
+                    auto offset = makeASTFunction(
+                        "if", positive, makeASTFunction("plus", position->clone(), makeLiteral(Field(UInt64(1)))), std::move(from_end));
+                    return makeASTFunction("arraySlice", array->clone(), std::move(offset), arguments[2]);
+                });
             });
         }
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'$slice' takes two or three arguments, got {}", arguments.size());

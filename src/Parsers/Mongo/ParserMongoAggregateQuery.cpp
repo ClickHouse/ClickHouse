@@ -838,9 +838,10 @@ ASTPtr makeArrayJoin(ASTPtr expressions)
 }
 
 /** Whether `$unwind` treats the field as a single value rather than unwinds it, which Mongo does for
-  * a field that is not an array: a constant condition on the type of the column. A `Map`, a `Dynamic`
-  * and a `Variant` are left to the `ARRAY JOIN` as they are: whether a `Dynamic` or a `Variant` holds
-  * an array differs from row to row, so wrapping it would silently keep an array in one piece.
+  * a field that is not an array: a constant condition on the type of the column. A `Map` is such a
+  * field: it is a document in a reply, although an `ARRAY JOIN` would unwind it into its key and
+  * value pairs. A `Dynamic` and a `Variant` are left to the `ARRAY JOIN` as they are: whether one
+  * holds an array differs from row to row, so wrapping it would silently keep an array in one piece.
   */
 ASTPtr makeIsSingleValue(const std::string & path)
 {
@@ -850,7 +851,7 @@ ASTPtr makeIsSingleValue(const std::string & path)
             "startsWith", makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(path)), makeLiteral(Field(String(prefix))));
     };
     auto is_left_as_is = makeASTFunction(
-        "or", has_type_prefix("Array("), has_type_prefix("Map("), has_type_prefix("Dynamic"), has_type_prefix("Variant("));
+        "or", has_type_prefix("Array("), has_type_prefix("Dynamic"), has_type_prefix("Variant("));
     return makeASTFunction("not", std::move(is_left_as_is));
 }
 
@@ -1088,36 +1089,44 @@ void translateReplaceRoot(SelectChain & chain, const rapidjson::Value & new_root
     chain.select_list = std::move(select_list);
 }
 
-/** The BSON type category of a type named by `type_name`, as far as `$unionWith` cares: `1` for a
-  * `Bool`, `2` for a number and `0` for anything else. A SQL `UNION ALL` converts the values of a
-  * column to a common type of its branches, which turns a boolean into a number when the other
-  * branch holds a number, while `$unionWith` appends the documents as they are.
+/** The BSON type categories of the booleans and the numbers a type named by `type_name` holds, as
+  * far as `$unionWith` cares: an array with `1` for every `Bool` and `0` for every number the name
+  * of the type mentions, in order, and nothing for the other types. A SQL `UNION ALL` converts the
+  * values of a column to a common type of its branches, which turns a boolean into a number when
+  * the other branch holds a number, while `$unionWith` appends the documents as they are. The
+  * common type of two composite types is found element by element, so a boolean inside a `Tuple`,
+  * a `Map` or an array of them is converted the same way: `Tuple(flag Bool)` and
+  * `Tuple(flag Int32)` have `[1]` and `[0]`.
   */
 ASTPtr makeTypeCategory(const ASTPtr & type_name)
 {
-    return makeASTFunction(
-        "multiIf",
-        makeASTFunction("match", type_name->clone(), makeLiteral(Field(String(R"(^((Array|Nullable|LowCardinality)\()*Bool\)*$)")))),
-        makeLiteral(Field(UInt64(1))),
-        makeASTFunction(
-            "match",
-            type_name->clone(),
-            makeLiteral(Field(String(R"(^((Array|Nullable|LowCardinality)\()*(U?Int\d+|B?Float\d+|Decimal\d*\(.*\))\)*$)")))),
-        makeLiteral(Field(UInt64(2))),
-        makeLiteral(Field(UInt64(0))));
-}
-
-/// Whether two arrays of the categories of `makeTypeCategory`, of the same length, pair a boolean
-/// with a number.
-ASTPtr makePairsBooleanWithNumber(ASTPtr ours, ASTPtr theirs)
-{
     auto lambda = makeASTFunction(
         "lambda",
-        makeASTFunction("tuple", make_intrusive<ASTIdentifier>("__mongo_ours"), make_intrusive<ASTIdentifier>("__mongo_theirs")),
+        makeASTFunction("tuple", make_intrusive<ASTIdentifier>("__mongo_type")),
+        makeASTFunction("equals", make_intrusive<ASTIdentifier>("__mongo_type"), makeLiteral(Field(String("Bool")))));
+    return makeASTFunction(
+        "arrayMap",
+        std::move(lambda),
         makeASTFunction(
-            "equals",
-            makeASTFunction("plus", make_intrusive<ASTIdentifier>("__mongo_ours"), make_intrusive<ASTIdentifier>("__mongo_theirs")),
-            makeLiteral(Field(UInt64(3)))));
+            "extractAll", type_name->clone(), makeLiteral(Field(String(R"(\b(?:Bool|U?Int\d+|B?Float\d+|Decimal\d*)\b)")))));
+}
+
+/** Whether two arrays of the categories of `makeTypeCategory`, of the same length, pair a boolean
+  * with a number: the two types of some pair hold the same number of booleans and numbers, and one
+  * of them has a boolean where the other one has a number. Types that hold different numbers of
+  * them do not have the same shape, and have no common type that would convert one into the other.
+  */
+ASTPtr makePairsBooleanWithNumber(ASTPtr ours, ASTPtr theirs)
+{
+    auto our_type = make_intrusive<ASTIdentifier>("__mongo_ours");
+    auto their_type = make_intrusive<ASTIdentifier>("__mongo_theirs");
+    auto lambda = makeASTFunction(
+        "lambda",
+        makeASTFunction("tuple", our_type->clone(), their_type->clone()),
+        makeASTFunction(
+            "and",
+            makeASTFunction("equals", makeASTFunction("length", our_type->clone()), makeASTFunction("length", their_type->clone())),
+            makeASTFunction("notEquals", our_type->clone(), their_type->clone())));
     return makeASTFunction("arrayExists", std::move(lambda), std::move(ours), std::move(theirs));
 }
 
@@ -1259,7 +1268,7 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
             auto size = makeASTFunction(
                 "greatest", makeASTFunction("length", our_columns->clone()), makeASTFunction("length", their_columns->clone()));
             auto resized = [&](const ASTPtr & columns)
-            { return makeASTFunction("arrayResize", elements(columns, 2), size->clone(), makeLiteral(Field(UInt64(0)))); };
+            { return makeASTFunction("arrayResize", elements(columns, 2), size->clone(), makeASTFunction("emptyArrayUInt8")); };
             auto incompatible = makeASTFunction(
                 "or",
                 makeASTFunction("notEquals", elements(our_columns, 1), elements(their_columns, 1)),
