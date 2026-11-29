@@ -81,7 +81,7 @@ $CLICKHOUSE_CLIENT --query "
 # check runs inside those nested inserts. They share the outer query's gate, so the rejection check
 # still runs exactly once for the whole query, and the single row delays once in the branch that
 # received it (before the fix every branch performed the check on start: 64).
-$CLICKHOUSE_CLIENT --async_insert 0 --allow_experimental_alias_table_engine 1 --query "
+$CLICKHOUSE_CLIENT --async_insert 0 --query "
     CREATE TABLE alias_target (x UInt64) ENGINE = MergeTree ORDER BY tuple()
         SETTINGS parts_to_delay_insert = 1, parts_to_throw_insert = 1000, min_delay_to_insert_ms = 0;
     CREATE TABLE alias_front ENGINE = Alias('alias_target');
