@@ -498,7 +498,7 @@ set (COMPILER_FLAGS "${COMPILER_FLAGS} -fno-math-errno")
 
 # `-fno-math-errno` lets the compiler fold, hoist, and eliminate libm calls. That can remove the
 # last `src/`-side references to a libm function, leaving its only references in contrib objects
-# (e.g. usearch, arrow) that are linked after our in-tree `glibc-compatibility` math archive. Since
+# (e.g. usearch) that are linked after our in-tree `glibc-compatibility` math archive. Since
 # an archive member is pulled only to satisfy an already-undefined symbol, the in-tree object is
 # never extracted and the reference binds to shared glibc's newer symbol version, which the
 # compatibility check rejects (max allowed GLIBC version is 2.4 on amd64, 2.18 on aarch64). Force
@@ -659,6 +659,13 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--lto-whole-program-visibility")
         # ThinLTO generates code in the linker, which does not see -falign-loops.
         set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-align-loops=32")
+        # lld caches the native object of each ThinLTO backend job, so a later link optimizes only the modules whose inputs changed.
+        option (ENABLE_THINLTO_CACHE "Cache the ThinLTO backend results of lld between links" ON)
+        set (THINLTO_CACHE_DIR "${CMAKE_BINARY_DIR}/thinlto-cache" CACHE PATH "Directory of the ThinLTO cache")
+        if (ENABLE_THINLTO_CACHE)
+            # lld removes the least recently used entries above this size after each link.
+            set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--thinlto-cache-dir=${THINLTO_CACHE_DIR} -Wl,--thinlto-cache-policy=prune_interval=0s:cache_size_bytes=40g")
+        endif ()
     endif()
 
     if (ENABLE_CFI)
