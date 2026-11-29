@@ -60,6 +60,13 @@ void INATSConsumer::sendPendingResponses()
     }
     catch (...)
     {
+        /// Kept for the next connection if this one failed meanwhile: it is not known which of them reached the server.
+        if (connection.hasFailed())
+        {
+            LOG_INFO(log, "The connection failed while sending {} responses to messages received on a previous connection, "
+                "they are sent again after connecting again: {}", pending_responses.size(), getCurrentExceptionMessage(false));
+            return;
+        }
         LOG_WARNING(log, "Failed to send {} responses to messages received on a previous connection (the server may redeliver them): {}",
             pending_responses.size(), getCurrentExceptionMessage(false));
     }
@@ -358,6 +365,17 @@ void INATSConsumer::respond(std::vector<String> & messages, std::string_view pay
     }
     catch (...)
     {
+        if (connection.hasFailed())
+        {
+            /// It is not known which of them reached the server: all of them are sent again after connecting again.
+            /// An acknowledgement sent twice is the same as once.
+            LOG_INFO(log, "The connection failed while sending {} for {} messages, they are sent again after connecting again: {}",
+                payload, messages.size(), getCurrentExceptionMessage(false));
+            for (auto & reply : messages)
+                pending_responses.emplace_back(std::move(reply), String(payload));
+            messages.clear();
+            return;
+        }
         LOG_WARNING(log, "Failed to send {} for {} messages (the server may redeliver them): {}",
             payload, messages.size(), getCurrentExceptionMessage(false));
     }
