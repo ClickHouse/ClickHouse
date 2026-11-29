@@ -59,12 +59,14 @@ print(sys.argv[1] + '/metadata/' + os.path.basename(snapshot['manifest-list']))
 }
 
 # Two inserts add two manifests with the schema 0 of metadata.json, which can be consolidated.
-$CLICKHOUSE_LOCAL --session_timezone UTC --allow_insert_into_iceberg 1 --allow_experimental_iceberg_compaction 1 --query "
+# `allow_experimental_iceberg_compaction` is enabled only for the `OPTIMIZE` query: enabled for the session that creates the table,
+# it would also allow a build with background compaction of Iceberg tables to rewrite the data files and the manifests by itself.
+$CLICKHOUSE_LOCAL --session_timezone UTC --allow_insert_into_iceberg 1 --query "
     CREATE TABLE t ENGINE = IcebergLocal('$T');
     INSERT INTO t VALUES (101, 'Zoe', 'click', '2020-01-01 09:00:00');
     INSERT INTO t VALUES (102, 'Zoe', 'click', '2020-01-01 09:00:00');
     SELECT 'before', count(), sum(id), arraySort(groupUniqArray(user_name)) FROM t;
-    OPTIMIZE TABLE t MANIFEST SETTINGS iceberg_manifest_min_count_to_compact = 2, iceberg_insert_single_manifest_for_all_partitions = 1;
+    OPTIMIZE TABLE t MANIFEST SETTINGS allow_experimental_iceberg_compaction = 1, iceberg_manifest_min_count_to_compact = 2, iceberg_insert_single_manifest_for_all_partitions = 1;
     SELECT 'after', count(), sum(id), arraySort(groupUniqArray(user_name)) FROM t;
 " < /dev/null
 echo "manifests: $(count_manifests)"
