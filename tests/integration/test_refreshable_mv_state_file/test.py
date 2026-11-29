@@ -1066,3 +1066,80 @@ def test_a_view_waiting_for_an_unknown_cluster_can_be_stopped_and_shut_down():
         node.exec_in_container(["rm", "-f", config_path])
         for table in [view, distributed, buffered, durable, remote_target]:
             node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+def test_a_view_that_cannot_write_its_state_can_be_stopped_and_shut_down():
+    """A failed state write is retried, and meanwhile a stopped view can still be joined.
+
+    One view cannot write its initial state, the other the state of a finished refresh. A shutdown
+    that cannot join them exits without flushing `Buffer`.
+    """
+    initial = "rmv_unwritable_initial"
+    finished = "rmv_unwritable_finished"
+    durable = "rmv_unwritable_durable"
+    buffered = "rmv_unwritable_buffer"
+    initial_uuid = str(uuid.uuid4())
+    server_uuid = node.query("SELECT serverUUID()").strip()
+    initial_blocker = (
+        f"{DB_DISK_PATH}/store/{initial_uuid[:3]}/{initial_uuid}"
+        f"/refresh_state.{server_uuid}.txt.tmp"
+    )
+    blockers = [initial_blocker]
+    try:
+        create_slow_rmv(finished)
+        state_files = find_refresh_state_files(DB_DISK_PATH)
+        assert len(state_files) == 1
+        blockers.append(state_files[0] + ".tmp")
+        finished_uuid = node.query(
+            f"SELECT uuid FROM system.tables WHERE database = 'default' AND name = '{finished}'"
+        ).strip()
+        node.query(f"SYSTEM REFRESH VIEW {finished}")
+        wait_for_refresh_info(
+            finished,
+            "status",
+            lambda x: x == "Running",
+            retry_count=300,
+            sleep_time=0.1,
+        )
+        node.exec_in_container(["bash", "-c", f"mkdir {blockers[1]}"], user="root")
+        assert refresh_info(finished, "status") == "Running"
+        node.wait_for_log_line(
+            f"Failed to persist refresh state .*{finished_uuid}", timeout=60
+        )
+
+        node.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"mkdir -p {initial_blocker} && chown -R --reference={DB_DISK_PATH} {DB_DISK_PATH}/store",
+            ],
+            user="root",
+        )
+        node.query(
+            f"CREATE MATERIALIZED VIEW {initial} UUID '{initial_uuid}' REFRESH EVERY 1 DAY "
+            f"(a DateTime) ENGINE = MergeTree ORDER BY tuple() EMPTY AS SELECT now() a"
+        )
+        node.wait_for_log_line(f"Failed to persist refresh state .*{initial_uuid}")
+
+        node.query(f"CREATE TABLE {durable} (k UInt64) ENGINE = MergeTree ORDER BY k")
+        node.query(
+            f"CREATE TABLE {buffered} (k UInt64) ENGINE = Buffer(default, {durable}, "
+            f"1, 3600, 3600, 1000000, 1000000, 1000000000, 1000000000)"
+        )
+
+        for view in [initial, finished]:
+            node.query(f"SYSTEM STOP VIEW {view}")
+            node.query(f"SYSTEM WAIT VIEW {view}", settings={"max_execution_time": 10})
+            wait_for_refresh_info(view, "status", lambda x: x == "Disabled")
+
+        # Started again, so only the shutdown stops them.
+        for view in [initial, finished]:
+            node.query(f"SYSTEM START VIEW {view}")
+        node.query(f"INSERT INTO {buffered} VALUES (1)")
+        node.restart_clickhouse()
+        assert node.query(f"SELECT count() FROM {durable}").strip() == "1"
+    finally:
+        for blocker in blockers:
+            node.exec_in_container(["bash", "-c", f"rm -rf {blocker}"], user="root")
+        for table in [initial, finished, buffered, durable]:
+            node.query(f"DROP TABLE IF EXISTS {table} SYNC")

@@ -1065,7 +1065,7 @@ void RefreshTask::doScheduling(bool is_shutdown)
                 return;
             if (!saved)
             {
-                scheduling_task->scheduleAfter(5000);
+                retryLocalStateSave(context, lock);
                 return;
             }
             scheduling.local_state_save_pending = false;
@@ -2232,7 +2232,7 @@ bool RefreshTask::updateCoordinationState(CoordinationZnode root, bool running, 
         lock.lock();
         if (!saved)
         {
-            scheduling_task->scheduleAfter(5000);
+            retryLocalStateSave(context, lock);
             return false;
         }
     }
@@ -2319,6 +2319,14 @@ bool RefreshTask::saveLocalCoordinationState(const ContextPtr & context, const L
         ProfileEvents::increment(ProfileEvents::RefreshableViewStatePersistFailed);
         return false;
     }
+}
+
+void RefreshTask::retryLocalStateSave(const ContextPtr & context, std::unique_lock<std::mutex> & lock)
+{
+    /// A stopped view keeps retrying, but must not stay in `Scheduling`: shutdown waits for that to end.
+    if (scheduling.stop_requested || context->getRefreshSet().refreshesStopped())
+        setState(RefreshState::Disabled, lock);
+    scheduling_task->scheduleAfter(5000);
 }
 
 void RefreshTask::interruptExecution()

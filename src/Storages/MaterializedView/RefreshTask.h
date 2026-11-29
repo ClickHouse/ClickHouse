@@ -494,6 +494,7 @@ private:
     /// Starts from what was read from `local_state`: the persisted schedule, or a stopped view if it is unreadable.
     void applyLoadedLocalState(LoadedLocalState loaded, const std::unique_lock<std::mutex> & lock);
     bool saveLocalCoordinationState(const ContextPtr & context, const LocalStateLocation & location, const String & data);
+    void retryLocalStateSave(const ContextPtr & context, std::unique_lock<std::mutex> & lock);
     /// Update the root znode and create/remove-if-exists the 'running' znode,
     /// atomically, conditionally on the root znode version number.
     /// If `only_running_znode`, the root znode is not updated, but its version is still checked.
