@@ -9922,9 +9922,28 @@ void StorageReplicatedMergeTree::clearBlocksInPartition(
         if (!Coordination::isUserError(response.error))
             throw zkutil::KeeperException(response.error);
 
-        size_t failed_op_index = zkutil::getFailedOpIndex(response.error, response.responses);
-        LOG_WARNING(log, "Error while deleting ZooKeeper path `{}`: {}, ignoring.", batch.ops[failed_op_index]->getPath(), response.error);
-        num_failed += batch.ops.size();
+        /// The whole `Multi` fails if one of its nodes was removed concurrently, so remove the nodes of the batch one by one.
+        std::vector<zkutil::ZooKeeper::FutureRemove> futures;
+        futures.reserve(batch.ops.size());
+        for (const auto & op : batch.ops)
+            futures.push_back(zookeeper.asyncTryRemoveNoThrow(op->getPath()));
+
+        for (size_t i = 0; i < futures.size(); ++i)
+        {
+            auto error = futures[i].get().error;
+            if (error == Coordination::Error::ZNOTEMPTY)
+                error = zookeeper.tryRemoveRecursive(batch.ops[i]->getPath());
+
+            if (error == Coordination::Error::ZOK)
+                ++num_deleted;
+            else if (!Coordination::isUserError(error))
+                throw zkutil::KeeperException::fromPath(error, batch.ops[i]->getPath());
+            else if (error != Coordination::Error::ZNONODE)
+            {
+                LOG_WARNING(log, "Error while deleting ZooKeeper path `{}`: {}, ignoring.", batch.ops[i]->getPath(), error);
+                ++num_failed;
+            }
+        }
     };
 
     for (size_t batch_start = 0; batch_start < delete_requests.size(); batch_start += zkutil::MULTI_BATCH_SIZE)
