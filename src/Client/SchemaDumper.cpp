@@ -582,6 +582,14 @@ using NamedCollectionMap = std::map<String, std::map<String, String>>;
 /// Returns them, reading the server on first use, because most dumps name no collection.
 using NamedCollectionsReader = std::function<const NamedCollectionMap &()>;
 
+/// What a local dictionary source gets from the server: the database its query session starts in, and whether a dictionary
+/// that does not say otherwise is loaded on first use instead of at CREATE.
+struct ServerDefaults
+{
+    String database;
+    bool dictionaries_lazy_load = true;
+};
+
 /// Cluster and server metadata used to classify distributed references as local dependencies.
 struct ClusterLocality
 {
@@ -600,6 +608,7 @@ struct ClusterLocality
     NamedCollectionsReader named_collections;
     /// Server hostnames and local cluster replica addresses considered local dependencies.
     std::function<const std::set<String> &()> local_hostnames;
+    std::function<const ServerDefaults &()> server_defaults;
     /// For mirroring the server's constant folding of `cluster*` name/table arguments.
     ContextPtr context;
 };
@@ -1366,16 +1375,22 @@ ASTPtr parseDictionarySourceQuery(const ASTDictionary & dictionary, const String
 /// The query a dictionary's `CLICKHOUSE` source runs, read the way the source reads it, and the address it runs on.
 struct DictionarySourceQuery
 {
-    ASTPtr ast;
+    /// For `parseDictionarySourceQuery`.
+    String query;
     String host = "localhost";
     std::optional<UInt64> port;
     UInt64 secure = 0;
     /// A port or a flag that cannot be read, which does not show the source to be this server.
     bool unreadable_address = false;
+    /// The named collection the source reads its keys from, when this session cannot read them; `query` is then empty.
+    String unreadable_collection;
 };
 
-/// Empty for any other source or one without a query; throws when the query does not parse.
-std::optional<DictionarySourceQuery> readDictionarySourceQuery(const ASTDictionary & dictionary, const ASTExpressionList * attributes)
+/// Empty for any other source or one without a query. The table form reads a table named without a database from
+/// `dictionary_database`.
+std::optional<DictionarySourceQuery> readDictionarySourceQuery(
+    const ASTDictionary & dictionary, const ASTExpressionList * attributes, const String & dictionary_database,
+    const ClusterLocality & clusters)
 {
     const auto * source = dictionary.source;
     if (!source || !source->elements || !equalsCaseInsensitive(source->name, "clickhouse"))
@@ -1386,30 +1401,66 @@ std::optional<DictionarySourceQuery> readDictionarySourceQuery(const ASTDictiona
     String table;
     String where;
     std::set<String> seen;
+    std::map<String, Field> values;
+    String collection;
     for (const auto & element : source->elements->children)
     {
         const auto * pair = element->as<ASTPair>();
         /// The source reads the first of the pairs with the same key.
-        if (!pair || !seen.insert(Poco::toLower(pair->first)).second)
+        if (!pair || !seen.insert(Poco::toLower(pair->first)).second || !pair->second)
             continue;
-        const auto * literal = pair->second ? pair->second->as<ASTLiteral>() : nullptr;
-        if (!literal)
-            continue;
-        if (equalsCaseInsensitive(pair->first, "port") || equalsCaseInsensitive(pair->first, "secure"))
+        const auto * literal = pair->second->as<ASTLiteral>();
+        if (equalsCaseInsensitive(pair->first, "name"))
         {
-            const bool is_port = equalsCaseInsensitive(pair->first, "port");
+            if (literal && literal->value.getType() == Field::Types::String)
+                collection = literal->value.safeGet<String>();
+            else
+                tryGetIdentifierNameInto(pair->second, collection);
+        }
+        else if (literal)
+            values.emplace(Poco::toLower(pair->first), literal->value);
+    }
+    /// With `NAME` the source reads the collection's keys under the pairs written here, and `hostname` and `database` too.
+    if (!collection.empty())
+    {
+        const auto & collections = clusters.named_collections();
+        const auto it = collections.find(collection);
+        if (it == collections.end())
+        {
+            res.unreadable_collection = collection;
+            return res;
+        }
+        for (const auto & [key, value] : it->second)
+            if (!seen.contains(key))
+                values.emplace(key, value);
+        for (const auto & [key, alias] : {std::pair{"host", "hostname"}, std::pair{"db", "database"}})
+            if (!values.contains(key) && values.contains(alias))
+                values.emplace(key, values.at(alias));
+        for (const char * key : {"host", "port", "secure", "db", "table", "query", "where"})
+            if (const auto value = values.find(key); value != values.end() && value->second.getType() == Field::Types::String
+                && value->second.safeGet<String>() == "[HIDDEN]")
+            {
+                res.unreadable_collection = collection;
+                return res;
+            }
+    }
+    for (const auto & [key, value] : values)
+    {
+        if (key == "port" || key == "secure")
+        {
+            const bool is_port = key == "port";
             /// The source reads both from text, so a quoted number or a quoted flag counts as well.
             std::optional<UInt64> number;
             bool flag = false;
             unsigned parsed = 0;
-            const bool is_text = literal->value.getType() == Field::Types::String;
-            if (literal->value.getType() == Field::Types::UInt64)
-                number = literal->value.safeGet<UInt64>();
-            else if (literal->value.getType() == Field::Types::Bool)
-                number = literal->value.safeGet<bool>();
-            else if (is_text && is_port && Poco::NumberParser::tryParseUnsigned(literal->value.safeGet<String>(), parsed))
+            const bool is_text = value.getType() == Field::Types::String;
+            if (value.getType() == Field::Types::UInt64)
+                number = value.safeGet<UInt64>();
+            else if (value.getType() == Field::Types::Bool)
+                number = value.safeGet<bool>();
+            else if (is_text && is_port && Poco::NumberParser::tryParseUnsigned(value.safeGet<String>(), parsed))
                 number = parsed;
-            else if (is_text && !is_port && Poco::NumberParser::tryParseBool(literal->value.safeGet<String>(), flag))
+            else if (is_text && !is_port && Poco::NumberParser::tryParseBool(value.safeGet<String>(), flag))
                 number = flag;
             if (!number)
                 res.unreadable_address = true;
@@ -1419,19 +1470,19 @@ std::optional<DictionarySourceQuery> readDictionarySourceQuery(const ASTDictiona
                 res.secure = *number;
             continue;
         }
-        if (literal->value.getType() != Field::Types::String)
+        if (value.getType() != Field::Types::String)
             continue;
-        const String & value = literal->value.safeGet<String>();
-        if (equalsCaseInsensitive(pair->first, "host"))
-            res.host = value;
-        else if (equalsCaseInsensitive(pair->first, "query"))
-            query = value;
-        else if (equalsCaseInsensitive(pair->first, "db"))
-            database = value;
-        else if (equalsCaseInsensitive(pair->first, "table"))
-            table = value;
-        else if (equalsCaseInsensitive(pair->first, "where"))
-            where = value;
+        const String & text = value.safeGet<String>();
+        if (key == "host")
+            res.host = text;
+        else if (key == "query")
+            query = text;
+        else if (key == "db")
+            database = text;
+        else if (key == "table")
+            table = text;
+        else if (key == "where")
+            where = text;
     }
     /// The table form selects the attribute expressions from the table with its WHERE, and all of them can read other tables.
     /// A string expression is selected as the SQL it holds.
@@ -1443,28 +1494,42 @@ std::optional<DictionarySourceQuery> readDictionarySourceQuery(const ASTDictiona
                 if (const auto * attribute = child->as<ASTDictionaryAttributeDeclaration>(); attribute && attribute->expression)
                     expressions += (expressions.empty() ? "(" : ", (") + getAttributeExpression(attribute) + ")";
         query = "SELECT " + (expressions.empty() ? "1" : expressions) + " FROM "
-            + (database.empty() ? "" : backQuoteIfNeed(database) + ".") + backQuoteIfNeed(table) + (where.empty() ? "" : " WHERE " + where);
+            + backQuoteIfNeed(database.empty() ? dictionary_database : database) + "." + backQuoteIfNeed(table)
+            + (where.empty() ? "" : " WHERE " + where);
     }
     if (query.empty())
         return {};
     /// The source replaces `{condition}` before it runs the query, so the query parses only without it.
-    res.ast = parseDictionarySourceQuery(dictionary, removeWhereConditionPlaceholder(query));
+    res.query = removeWhereConditionPlaceholder(query);
     return res;
+}
+
+/// Whether CREATE loads the dictionary, as `StorageDictionary` decides it.
+bool dictionaryLoadsAtCreate(const ASTDictionary & dictionary, const ClusterLocality & clusters)
+{
+    if (dictionary.dict_settings)
+        if (const Field * value = dictionary.dict_settings->changes.tryGet("dictionary_lazy_load"))
+            if (const auto lazy = SettingFieldBoolAuto(*value).valueOrNullopt())
+                return !*lazy;
+    return !clusters.server_defaults().dictionaries_lazy_load;
 }
 
 /// The query of a dictionary's local `CLICKHOUSE` source, which an eager dictionary runs at CREATE; null for any other source.
 /// `unproven_host` is set when the metadata does not show the host to be this server: the query is then only checked for a warning.
+/// `owner` is the dictionary.
 ASTPtr localDictionarySourceQuery(
-    const ASTDictionary & dictionary, const ASTExpressionList * attributes, const ClusterLocality & clusters, String & unproven_host)
+    const ASTDictionary & dictionary, const ASTExpressionList * attributes, const ClusterLocality & clusters,
+    const std::pair<String, String> & owner, String & unproven_host)
 {
-    std::optional<DictionarySourceQuery> source;
-    try
+    const auto source = readDictionarySourceQuery(dictionary, attributes, owner.first, clusters);
+    if (source && !source->unreadable_collection.empty())
     {
-        source = readDictionarySourceQuery(dictionary, attributes);
-    }
-    catch (const Exception &)
-    {
-        return nullptr;
+        if (!dictionaryLoadsAtCreate(dictionary, clusters))
+            return nullptr;
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot order {}.{} for --dump-schema: it is loaded at CREATE, and its CLICKHOUSE source reads named collection {}, "
+            "whose values this session cannot read, so the tables that source reads cannot be ordered before it",
+            backQuoteIfNeed(owner.first), backQuoteIfNeed(owner.second), backQuoteIfNeed(source->unreadable_collection));
     }
     /// A port or a flag that cannot be read is not shown to be this server's.
     if (!source || source->unreadable_address)
@@ -1475,7 +1540,14 @@ ASTPtr localDictionarySourceQuery(
     const String & host = source->host;
     if (remoteAddressLocality(host.contains(':') ? "[" + host + "]" : host, source->secure != 0, clusters) != Locality::Local)
         unproven_host = host;
-    return source->ast;
+    try
+    {
+        return parseDictionarySourceQuery(dictionary, source->query);
+    }
+    catch (const Exception &)
+    {
+        return nullptr;
+    }
 }
 
 /// Tables (name -> engine) of the databases left out of the dump, and the external ones among them, whose tables are not listed.
@@ -2127,8 +2199,8 @@ void collectNamedCollectionsFromTableExpressions(
 }
 
 void collectDictionaryNamedCollection(
-    const ASTDictionary & dictionary, const ASTExpressionList * attributes, const ClusterLocality & clusters,
-    NamedCollectionDependencies & dependencies)
+    const ASTDictionary & dictionary, const ASTExpressionList * attributes, const String & dictionary_database,
+    const ClusterLocality & clusters, NamedCollectionDependencies & dependencies)
 {
     static constexpr std::string_view source_names[] = {
         "clickhouse",
@@ -2145,10 +2217,11 @@ void collectDictionaryNamedCollection(
 
     /// A `CLICKHOUSE` source runs its query, read as for the table order, and its `invalidate_query` under the dictionary's
     /// settings, so a table function in one resolves its collection on load.
+    const auto query = readDictionarySourceQuery(dictionary, attributes, dictionary_database, clusters);
     try
     {
-        if (const auto query = readDictionarySourceQuery(dictionary, attributes))
-            collectNamedCollectionsFromTableExpressions(*query->ast, clusters, dependencies);
+        if (query && !query->query.empty())
+            collectNamedCollectionsFromTableExpressions(*parseDictionarySourceQuery(dictionary, query->query), clusters, dependencies);
     }
     catch (const Exception &)
     {
@@ -2272,7 +2345,8 @@ NamedCollectionDependencies namedCollectionsOfCreate(const String & create_query
     if (create->columns_list)
         collectNamedCollectionsFromTableExpressions(*create->columns_list, clusters, dependencies);
     if (create->dictionary)
-        collectDictionaryNamedCollection(*create->dictionary, create->dictionary_attributes_list, clusters, dependencies);
+        collectDictionaryNamedCollection(
+            *create->dictionary, create->dictionary_attributes_list, create->getDatabase(), clusters, dependencies);
     return dependencies;
 }
 
@@ -2770,6 +2844,8 @@ std::vector<TableInfo> resolveTables(
         ASTPtr select_ast;
         /// Set for a dictionary source on a host not shown to be this server: what it reads only warns.
         String unproven_source;
+        /// Set for a dictionary source: its query session starts in this database, which its database-less names resolve against.
+        String source_database;
         if ((row.engine == "Distributed" || row.engine == "Proxy") && !row.create_query.empty()
             && !database_info.at(row.database).is_external)
         {
@@ -2813,11 +2889,13 @@ std::vector<TableInfo> resolveTables(
             if (create && create->dictionary)
             {
                 String unproven_host;
-                select_ast = localDictionarySourceQuery(*create->dictionary, create->dictionary_attributes_list, clusters, unproven_host);
+                select_ast = localDictionarySourceQuery(
+                    *create->dictionary, create->dictionary_attributes_list, clusters, {row.database, row.name}, unproven_host);
                 if (!select_ast)
                     continue;
                 if (!unproven_host.empty())
                     unproven_source = "the dictionary source CLICKHOUSE(HOST " + quoteString(unproven_host) + " ...)";
+                source_database = clusters.server_defaults().database;
             }
             else if (create && create->columns_list)
             {
@@ -2950,10 +3028,12 @@ std::vector<TableInfo> resolveTables(
 
         std::vector<TableReference> references;
         std::vector<String> unproven_unchecked_references;
+        const String & session_database = source_database.empty() ? row.database : source_database;
         const auto visit = [&](const IAST & node, bool in_table_expression, const EvalQuery * eval_query)
         {
-            /// The server qualifies the tables a stored query names, but not the ones in the query `eval` generates: those
-            /// resolve against the session database like a database-less name, unless a `WITH` subquery in scope has the name.
+            /// The server qualifies the tables a stored query names, but not the ones in the query `eval` generates or a
+            /// dictionary source runs: those resolve against the session database like a database-less name, unless a `WITH`
+            /// subquery in scope has the name.
             if (const auto * table_id = node.as<ASTTableIdentifier>())
             {
                 if (!table_id->getDatabaseName().empty())
@@ -2962,11 +3042,11 @@ std::vector<TableInfo> resolveTables(
                     references.push_back({"", table_id->shortName()});
             }
             /// A bare name after `IN` there is read as a column or an alias first, so it counts only when it names a table
-            /// of the owning database, which replay resolves it against.
+            /// of the session database, which replay resolves it against.
             if (const auto * function = node.as<ASTFunction>(); eval_query && function && functionIsInOrGlobalInOperator(function->name)
                 && function->arguments && function->arguments->children.size() == 2)
                 if (const auto * identifier = function->arguments->children[1]->as<ASTIdentifier>(); identifier && !identifier->compound()
-                    && !eval_query->cte_reads.contains(identifier) && known_tables.contains({row.database, identifier->name()}))
+                    && !eval_query->cte_reads.contains(identifier) && known_tables.contains({session_database, identifier->name()}))
                     references.push_back({"", identifier->name()});
             /// A parameterized view is called like a table function, by its `[db.]name`, which the analyzer splits at the dot.
             const auto * table_expression = node.as<ASTTableExpression>();
@@ -2977,8 +3057,8 @@ std::vector<TableInfo> resolveTables(
                 const size_t dot = call->name.find('.');
                 if (dot == String::npos)
                 {
-                    /// The server stores the name as written, and replay resolves it in the owning database.
-                    if (known_tables.contains({row.database, call->name}))
+                    /// The server stores the name as written, and replay resolves it in the session database.
+                    if (known_tables.contains({session_database, call->name}))
                         references.push_back({"", call->name});
                 }
                 else if (call->name.find('.', dot + 1) == String::npos)
@@ -2989,13 +3069,23 @@ std::vector<TableInfo> resolveTables(
                 node, all_table_names_by_db, undumped_databases, omitted_tables, row.database,
                 clusters.context, references, unproven_source.empty() ? row.unchecked_references : unproven_unchecked_references);
         };
+        /// A dictionary source query is scoped like the query `eval` generates.
+        EvalQuery source_scope;
+        if (!source_database.empty())
+        {
+            source_scope.ast = select_ast;
+            std::vector<WithScope> scopes;
+            collectWithSubqueryReads(
+                *select_ast, scopes, clusters.context->getSettingsRef()[Setting::enable_global_with_statement], source_scope.cte_reads);
+        }
+        const EvalQuery * scope = source_scope.ast ? &source_scope : nullptr;
         if (unproven_source.empty())
-            visitLocalAST(select_ast.get(), clusters, {row.database, row.name}, visit);
+            visitLocalAST(select_ast.get(), clusters, {row.database, row.name}, visit, false, scope);
         else
         {
             try
             {
-                visitLocalAST(select_ast.get(), clusters, {row.database, row.name}, visit);
+                visitLocalAST(select_ast.get(), clusters, {row.database, row.name}, visit, false, scope);
             }
             catch (const Exception &) // NOLINT(bugprone-empty-catch)
             {
@@ -3004,6 +3094,10 @@ std::vector<TableInfo> resolveTables(
             for (auto & candidate : references)
                 candidate.remote_via = unproven_source;
         }
+        if (!source_database.empty())
+            for (auto & candidate : references)
+                if (candidate.database.empty())
+                    candidate.database = source_database;
         for (const auto & candidate : references)
             add_dependency(candidate);
     }
@@ -3183,6 +3277,20 @@ std::vector<TableInfo> fetchTables(
                 if (e.code() != ErrorCodes::ACCESS_DENIED)
                     throw;
             }
+        }
+        return *cached;
+    };
+    clusters.server_defaults = [&, cached = std::optional<ServerDefaults>{}]() mutable -> const ServerDefaults &
+    {
+        if (!cached)
+        {
+            const auto values = fetchStringColumn(connection, timeouts, client_info,
+                "SELECT value FROM system.server_settings WHERE name IN ('default_database', 'dictionaries_lazy_load') ORDER BY name",
+                context->getSettingsRef());
+            cached = ServerDefaults{.database = values.at(0), .dictionaries_lazy_load = values.at(1) != "0"};
+            /// clickhouse-local starts its sessions in the `--database` one, which the server setting does not show.
+            if (context->getApplicationType() == Context::ApplicationType::LOCAL)
+                cached->database = context->getGlobalContext()->getCurrentDatabase();
         }
         return *cached;
     };
