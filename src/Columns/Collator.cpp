@@ -15,6 +15,7 @@
 
 #include <Common/Exception.h>
 #include <Common/ServerOwnedMemory.h>
+#include <Common/quoteString.h>
 #include <Poco/String.h>
 #include <base/sort.h>
 #include <base/unaligned.h>
@@ -45,6 +46,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int TOO_LARGE_STRING_SIZE;
     extern const int CANNOT_ALLOCATE_MEMORY;
+    extern const int LOGICAL_ERROR;
 }
 }
 
@@ -548,6 +550,18 @@ NO_INLINE int compareByRanks(const CollationRanks & ranks, const char * str1, si
     return give_up(same_bytes ? min_length : first_difference);
 }
 
+ALWAYS_INLINE int collate(const UCollator * collator, const char * str1, size_t length1, const char * str2, size_t length2)
+{
+    UErrorCode status = U_ZERO_ERROR;
+    const UCollationResult result = ucol_strcollUTF8(
+        collator, str1, static_cast<int32_t>(length1), str2, static_cast<int32_t>(length2), &status);
+    if (U_FAILURE(status))
+        throw DB::Exception(DB::ErrorCodes::COLLATION_COMPARISON_FAILED, "ICU collation comparison failed with error code: {}",
+                            std::string(u_errorName(status)));
+    /// UCOL_LESS = -1, UCOL_EQUAL = 0, UCOL_GREATER = 1.
+    return result;
+}
+
 }
 #endif
 
@@ -607,32 +621,25 @@ int Collator::compare(const char * str1, size_t length1, const char * str2, size
 
     /// The ranks decide most comparisons of ASCII text, see `compareByRanks`. ICU decides the rest.
     size_t resume = 0;
+    int result = undecided;
     if (length1 == 0 || length2 == 0 || ((static_cast<unsigned char>(str1[0]) | static_cast<unsigned char>(str2[0])) & 0x80) == 0)
-    {
-        const int result = compareByRanks(*ranks, str1, length1, str2, length2, resume);
-        if (result != undecided)
-            return result;
-    }
+        result = compareByRanks(*ranks, str1, length1, str2, length2, resume);
+    if (result == undecided)
+        result = collate(collator, str1 + resume, length1 - resume, str2 + resume, length2 - resume);
 
-    UErrorCode status = U_ZERO_ERROR;
-    UCollationResult compare_result = ucol_strcollUTF8(
-        collator,
-        str1 + resume,
-        static_cast<int32_t>(length1 - resume),
-        str2 + resume,
-        static_cast<int32_t>(length2 - resume),
-        &status);
-
-    if (U_FAILURE(status))
-        throw DB::Exception(DB::ErrorCodes::COLLATION_COMPARISON_FAILED, "ICU collation comparison failed with error code: {}",
-                            std::string(u_errorName(status)));
-
-    /** Values of enum UCollationResult are equals to what exactly we need:
-     *     UCOL_EQUAL = 0
-     *     UCOL_GREATER = 1
-     *     UCOL_LESS = -1
-     */
-    return compare_result;
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    /// The ranks and the resume point must not change ICU's result on the whole strings.
+    if (const int expected = collate(collator, str1, length1, str2, length2); result != expected)
+        throw DB::Exception(
+            DB::ErrorCodes::LOGICAL_ERROR,
+            "Collation '{}' compares {} and {} as {}, but ICU compares them as {}",
+            locale,
+            DB::quoteString(std::string_view(str1, length1)),
+            DB::quoteString(std::string_view(str2, length2)),
+            result,
+            expected);
+#endif
+    return result;
 #else
     (void)str1;
     (void)length1;
