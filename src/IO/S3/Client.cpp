@@ -294,7 +294,6 @@ ProviderType deduceProviderType(std::string_view url)
     return ProviderType::UNKNOWN;
 }
 
-/// For a client of the global endpoint `s3.amazonaws.com`, the regional endpoint of a bucket in `region`.
 std::optional<S3::URI> getRegionalURIForGlobalEndpoint(
     std::string_view initial_endpoint, std::string_view bucket, std::string_view region, bool use_virtual_addressing)
 {
