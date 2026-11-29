@@ -403,21 +403,26 @@ void HTTPHandler::processQuery(
         static const NameSet reserved_param_names{"compress", "decompress", "user", "password", "quota_key", "query_id", "stacktrace", "role",
             "buffer_size", "wait_end_of_query", "session_id", "session_timeout", "session_check", "client_protocol_version", "close_session"};
 
-        if (reserved_param_names.contains(name))
-            return true;
+        return reserved_param_names.contains(name);
+    };
 
-        if (has_external_data)
+    /// For external data we have unspecified parameters which literally are {'<temp_table_name>_format', '<temp_table_name>_types', '<temp_table_name>_structure', '<temp_table_name>_decompress', '<temp_table_name>_disable_checksum'}.
+    /// That parameters are not supposed to be used in the query as a settings. They have to be skipped.
+    /// But we could not just skip all parameters with suffixes '_format', '_types', '_structure',
+    /// because some of them are used in the query as a settings, like 'date_time_input_format',
+    /// This is checked only after `customizeQueryParam` has had a chance to claim the parameter, so
+    /// that a query parameter (`param_<name>`) or a parameter declared by a handler whose name
+    /// happens to end with one of these suffixes is not discarded as the metadata of an external table.
+    auto is_external_table_metadata = [&] (const String & name)
+    {
+        if (!has_external_data)
+            return false;
+
+        static const Names reserved_param_suffixes = {"_format", "_types", "_structure", "_decompress", "_disable_checksum"};
+        for (const String & suffix : reserved_param_suffixes)
         {
-            /// For external data we have unspecified parameters which literally are {'<temp_table_name>_format', '<temp_table_name>_types', '<temp_table_name>_structure', '<temp_table_name>_decompress', '<temp_table_name>_disable_checksum'}.
-            /// That parameters are not supposed to be used in the query as a settings. They have to be skipped.
-            /// But we could not just skip all parameters with suffixes '_format', '_types', '_structure',
-            /// because some of them are used in the query as a settings, like 'date_time_input_format',
-            static const Names reserved_param_suffixes = {"_format", "_types", "_structure", "_decompress", "_disable_checksum"};
-            for (const String & suffix : reserved_param_suffixes)
-            {
-                if (endsWith(name, suffix))
-                    return (!access_control.isSettingNameAllowed(name));
-            }
+            if (endsWith(name, suffix))
+                return !access_control.isSettingNameAllowed(name);
         }
 
         return false;
@@ -450,6 +455,8 @@ void HTTPHandler::processQuery(
         if (param_could_be_skipped(key))
             continue;
         if (customizeQueryParam(query_parameters, key, value))
+            continue;
+        if (is_external_table_metadata(key))
             continue;
         /// `filter` is a construction setting, but the HTTP interface allows multiple `?filter=`
         /// parameters combined with AND, so collect them here rather than letting the single-valued
