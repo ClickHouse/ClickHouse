@@ -1,6 +1,6 @@
    ┌─number─┬─count()─┐
 1. │      0 │       1 │
-   ─ ─ ─ ─ ─ ─ ─ ─ ─ ─
+   ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ 
 5. │      4 │       1 │
    └────────┴─────────┘
 Showed 2 out of 5 rows.
@@ -11,7 +11,7 @@ Totals:
    └────────┴─────────┘
    ┌─number─┐
 1. │      0 │
-   ─ ─ ─ ─ ─
+   ─ ─ ─ ─ ─ 
 5. │      4 │
    └────────┘
 Showed 2 out of 5 rows.
@@ -21,3 +21,46 @@ Extremes:
 1. │      0 │
 2. │      4 │
    └────────┘
+Row 1:
+──────
+number: 0
+n:      1
+
+Row 2:
+──────
+number: 1
+n:      1
+
+Totals:
+Row 1:
+──────
+number: 0
+n:      5
+
+Extremes:
+Row 1:
+──────
+number: 0
+n:      1
+
+Row 2:
+──────
+number: 4
+n:      1
+   ┌─number─┬─n─┐
+1. │      0 │ 1 │
+   ─ ─ ─ ─ ─ ─ ─ 
+5. │      4 │ 1 │
+   └────────┴───┘
+Showed 2 out of 5 rows.
+
+Totals:
+   ┌─number─┬─n─┐
+1. │      0 │ 5 │
+   └────────┴───┘
+
+Extremes:
+   ┌─number─┬─n─┐
+1. │      0 │ 1 │
+2. │      4 │ 1 │
+   └────────┴───┘

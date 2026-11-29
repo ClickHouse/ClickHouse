@@ -539,6 +539,7 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
     /// either the table width is larger than the max_value_width or any of the values contain a newline.
     if (format_settings.pretty.fallback_to_vertical
         && displayed_rows == 0
+        && !layout_chosen
         && num_rows <= format_settings.pretty.fallback_to_vertical_max_rows_per_chunk
         && num_columns >= format_settings.pretty.fallback_to_vertical_min_columns
         && (table_width >= format_settings.pretty.fallback_to_vertical_min_table_width || has_newlines))
@@ -1198,22 +1199,29 @@ void PrettyBlockOutputFormat::consume(Chunk chunk)
     write(std::move(chunk), PortKind::Main);
 }
 
-void PrettyBlockOutputFormat::consumeTotals(Chunk chunk)
+void PrettyBlockOutputFormat::startTotalsOrExtremes()
 {
     total_rows = 0;
     /// The row budget counts only the main output: Totals and Extremes print below it, and the
     /// `displayed_rows < max_rows` guard would otherwise hide their rows for good once the main
     /// output has used the budget up (issue #104839).
+    if (displayed_rows > 0)
+        layout_chosen = true;
     displayed_rows = 0;
+    /// The nested Vertical formatter keeps its own row counter and hides the rows past `max_rows`.
+    vertical_format_fallback.reset();
+}
+
+void PrettyBlockOutputFormat::consumeTotals(Chunk chunk)
+{
+    startTotalsOrExtremes();
     writeCString("\nTotals:\n", out);
     write(std::move(chunk), PortKind::Totals);
 }
 
 void PrettyBlockOutputFormat::consumeExtremes(Chunk chunk)
 {
-    total_rows = 0;
-    /// Same as Totals above: give the Extremes section its own row budget.
-    displayed_rows = 0;
+    startTotalsOrExtremes();
     writeCString("\nExtremes:\n", out);
     write(std::move(chunk), PortKind::Extremes);
 }

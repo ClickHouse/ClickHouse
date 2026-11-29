@@ -56,6 +56,7 @@ protected:
     void writeMonoChunkIfNeeded();
     void writeSuffix() override;
     void writeSuffixImpl();
+    void startTotalsOrExtremes();
 
     void onRowsReadBeforeUpdate() override;
 
@@ -89,6 +90,7 @@ protected:
         total_rows = 0;
         displayed_rows = 0;
         use_vertical_format = false;
+        layout_chosen = false;
     }
 
     static bool cutInTheMiddle(size_t row_num, size_t num_rows, size_t max_rows);
@@ -104,6 +106,8 @@ private:
     /// Fallback to Vertical format for wide but short tables.
     std::unique_ptr<IRowOutputFormat> vertical_format_fallback;
     bool use_vertical_format = false;
+    /// An earlier section (the main output or Totals) displayed rows, so Totals and Extremes keep its table or Vertical layout.
+    bool layout_chosen = false;
 
     /// True iff `format_settings.pretty.use_nbsp_for_padding` AND charset is `UTF-8`.
     bool use_nbsp_for_padding = false;
