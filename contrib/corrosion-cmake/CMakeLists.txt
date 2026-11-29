@@ -547,6 +547,11 @@ function(clickhouse_config_crate_env target_name)
     if (RUST_PRQLC_VERSION)
         corrosion_set_env_vars(${target_name} "VERGEN_GIT_DESCRIBE=${RUST_PRQLC_VERSION}")
     endif()
+    # Build scripts must not depend on the Git repository around the sources: the one of `cranelift-codegen` appends
+    # `git rev-parse HEAD` to its version, which is the commit of the submodule, of ClickHouse for a copy of the sources
+    # without the `.git` of the submodule, or nothing without Git. With `GIT_DIR` set to something that is not a
+    # repository, Git commands in build scripts fail, and the version is the version of the crate.
+    corrosion_set_env_vars(${target_name} "GIT_DIR=/dev/null")
     # The build script of `delta_kernel_ffi` runs `cargo metadata` (cbindgen), which finds the vendored sources only through this.
     corrosion_set_env_vars(${target_name} "CARGO_HOME=${CMAKE_BINARY_DIR}/contrib/corrosion-cmake/")
     # Empty, so that `openssl-sys` does not bundle a copy of OpenSSL into the archive:
