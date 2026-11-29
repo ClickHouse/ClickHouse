@@ -46,6 +46,15 @@ GROUP BY key aggregate	300	300	65235
 GROUP BY key aggregate	1	1	65534
 GROUP BY key aggregate	2	2	65533
 GROUP BY key aggregate	300	300	65235
+expression argument	3	1
+expression argument	1	3
+expression argument	3	1
+expression argument alone	3
+expression argument alone	3
+conditional	2
+conditional	2
+expression only	65534
+expression only	65534
 type-dependent filter	1	3
 type-dependent filter	1	3
 type-dependent key	0	1
@@ -56,6 +65,7 @@ type-dependent key	2	300
 type-dependent key	6	2
 other drifted column	1	3
 other drifted column	1	3
+count of a drifted key	1	1
 count of a drifted key	1	1
 _CAST	1	1	3
 _CAST rows	1	1

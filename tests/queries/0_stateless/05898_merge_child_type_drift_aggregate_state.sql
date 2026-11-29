@@ -94,6 +94,15 @@ SELECT 'ALIAS not read', min(n), max(n), sum(n), count() FROM (SELECT n FROM mer
 SELECT 'GROUP BY key aggregate', n, max(n), max(bitNot(n)) FROM q_mc GROUP BY n ORDER BY n SETTINGS optimize_aggregators_of_group_by_keys = 0;
 SELECT 'GROUP BY key aggregate', n, max(n), max(bitNot(n)) FROM q_mc GROUP BY n ORDER BY n SETTINGS optimize_aggregators_of_group_by_keys = 1;
 SELECT 'GROUP BY key aggregate', n, max(n), max(bitNot(n)) FROM (SELECT n FROM q_mc) GROUP BY n ORDER BY n;
+SELECT 'expression argument', maxIntersections(n, bitNot(n)), min(n) FROM q_mc;
+SELECT 'expression argument', min(n), maxIntersections(n, bitNot(n)) FROM q_mc;
+SELECT 'expression argument', maxIntersections(n, bitNot(n)), min(n) FROM (SELECT n FROM q_mc);
+SELECT 'expression argument alone', maxIntersections(n, bitNot(n)) FROM q_mc;
+SELECT 'expression argument alone', maxIntersections(n, bitNot(n)) FROM (SELECT n FROM q_mc);
+SELECT 'conditional', minIf(n, n > 1) FROM q_mc;
+SELECT 'conditional', minIf(n, n > 1) FROM (SELECT n FROM q_mc);
+SELECT 'expression only', max(bitNot(n)) FROM q_mc;
+SELECT 'expression only', max(bitNot(n)) FROM (SELECT n FROM q_mc);
 -- A filter pushed into a Distributed child is computed in the child type even in the subquery form, so the oracle keeps it after the conversion.
 SELECT 'type-dependent filter', min(n), count() FROM q_mc WHERE bitNot(n) > 65000;
 SELECT 'type-dependent filter', min(n), count() FROM (SELECT n FROM q_mc) WHERE bitNot(n) > 65000 SETTINGS query_plan_filter_push_down = 0;
@@ -103,6 +112,7 @@ SELECT 'other drifted column', min(n), count() FROM q2_m WHERE bitNot(m) > 65000
 SELECT 'other drifted column', min(n), count() FROM (SELECT n, m FROM q2_m) WHERE bitNot(m) > 65000 SETTINGS query_plan_filter_push_down = 0;
 -- A count state converts between argument types, so such a query keeps the child query and its primary key analysis.
 SELECT 'count of a drifted key', count(d), count() FROM p_m WHERE d = toDecimal64('7.77', 2) SETTINGS force_primary_key = 1;
+SELECT 'count of a drifted key', countIf(d, d > 0), count() FROM p_m WHERE d = toDecimal64('7.77', 2) SETTINGS force_primary_key = 1;
 
 -- A column the query passes to the internal `_CAST` to its `Merge` type itself is computed in the child type, as before.
 SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mc; -- { serverError CANNOT_CONVERT_TYPE }

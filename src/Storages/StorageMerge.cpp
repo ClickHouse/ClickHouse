@@ -767,22 +767,68 @@ bool castsColumnToMergeType(const QueryTreeNodePtr & node, const QueryTreeNodePt
     return false;
 }
 
-/// Whether an aggregate function takes a column of `table_expression` named in `types` as an argument as is, with a state over
-/// the child type that does not convert to its state over the `Merge` type (see `FunctionCast::createAggregateFunctionWrapper`).
-bool hasUnconvertibleAggregateState(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
+/// Whether the tree reads a column of `table_expression` named in `types`. Subqueries are other scopes.
+bool readsColumn(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
 {
-    if (const auto * function = node->as<FunctionNode>(); function && function->isAggregationCall())
+    if (const auto * column = node->as<ColumnNode>())
+        return column->getColumnSourceOrNull() == table_expression && types.contains(column->getColumnName());
+
+    for (const auto & child : node->getChildren())
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION
+            && readsColumn(child, table_expression, types))
+            return true;
+    return false;
+}
+
+/// The type of `node` when the columns of `table_expression` named in `types` have their child types, as the child resolves it,
+/// or nullptr when `node` is not built of columns of `table_expression`, constants and `FunctionFactory` functions.
+DataTypePtr getChildResultType(
+    const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types, const ContextPtr & context)
+{
+    if (const auto * column = node->as<ColumnNode>())
+    {
+        if (column->getColumnSourceOrNull() != table_expression)
+            return nullptr;
+        auto it = types.find(column->getColumnName());
+        return it != types.end() ? it->second.first : column->getColumnType();
+    }
+    if (const auto * constant = node->as<ConstantNode>())
+        return constant->hasSourceExpression() && readsColumn(constant->getSourceExpression(), table_expression, types)
+            ? nullptr : node->getResultType();
+
+    const auto * function = node->as<FunctionNode>();
+    if (!function || !function->isOrdinaryCall())
+        return nullptr;
+    const auto resolver = FunctionFactory::instance().tryGet(function->getFunctionName(), context);
+    if (!resolver)
+        return nullptr;
+    auto arguments = function->getArgumentColumns();
+    const auto & argument_nodes = function->getArguments().getNodes();
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        auto type = getChildResultType(argument_nodes[i], table_expression, types, context);
+        if (!type)
+            return nullptr;
+        if (!argument_nodes[i]->as<ConstantNode>())
+            arguments[i].type = std::move(type);
+    }
+    return resolver->build(arguments)->getResultType();
+}
+
+/// Whether an aggregate function over a column of `table_expression` named in `types` has a state over the child types that does
+/// not convert to its state over the `Merge` types (see `FunctionCast::createAggregateFunctionWrapper`). An aggregate with an
+/// argument `getChildResultType` cannot resolve is not probed.
+bool hasUnconvertibleAggregateState(
+    const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types, const ContextPtr & context)
+{
+    if (const auto * function = node->as<FunctionNode>();
+        function && function->isAggregationCall() && readsColumn(function->getArgumentsNode(), table_expression, types))
     {
         DataTypes child_types;
-        bool reads_drifted_column = false;
         for (const auto & argument : function->getArguments().getNodes())
-        {
-            const auto * column = argument->as<ColumnNode>();
-            auto it = column && column->getColumnSourceOrNull() == table_expression ? types.find(column->getColumnName()) : types.end();
-            reads_drifted_column |= it != types.end();
-            child_types.push_back(it != types.end() ? it->second.first : argument->getResultType());
-        }
-        if (reads_drifted_column)
+            if (auto type = getChildResultType(argument, table_expression, types, context))
+                child_types.push_back(std::move(type));
+        if (child_types.size() == function->getArguments().getNodes().size())
         {
             const auto aggregate = function->getAggregateFunction();
             AggregateFunctionProperties properties;
@@ -795,7 +841,7 @@ bool hasUnconvertibleAggregateState(const QueryTreeNodePtr & node, const QueryTr
 
     for (const auto & child : node->getChildren())
         if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION
-            && hasUnconvertibleAggregateState(child, table_expression, types))
+            && hasUnconvertibleAggregateState(child, table_expression, types, context))
             return true;
     return false;
 }
@@ -1457,7 +1503,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     && !recursiveRemoveLowCardinality(child_column.type)->equals(*recursiveRemoveLowCardinality(merge_column->type)))
                     drifted.emplace(child_column.name, std::pair{child_column.type, merge_column->type});
             if (!cast_drifted_columns && !drifted.empty())
-                cast_drifted_columns = hasUnconvertibleAggregateState(query_info.query_tree, query_info.table_expression, drifted);
+                cast_drifted_columns = hasUnconvertibleAggregateState(query_info.query_tree, query_info.table_expression, drifted, context);
             all_drifted.insert(drifted.begin(), drifted.end());
         }
         cast_drifted_columns = cast_drifted_columns
