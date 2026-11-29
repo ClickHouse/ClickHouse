@@ -13,6 +13,8 @@ DROP TABLE IF EXISTS t_update;
 DROP TABLE IF EXISTS t_update_tuple;
 DROP TABLE IF EXISTS t_update_wide;
 DROP TABLE IF EXISTS t_clear;
+DROP TABLE IF EXISTS t_update_materialize;
+DROP TABLE IF EXISTS t_update_materialize_tuple;
 
 SELECT 'JSON typed path';
 CREATE TABLE t_json (id UInt64, j JSON(a UInt64)) ENGINE = MergeTree ORDER BY id;
@@ -94,6 +96,24 @@ ALTER TABLE t_clear CLEAR COLUMN j SETTINGS mutations_sync = 2;
 SELECT j.a::UInt64 AS k, count() FROM t_clear GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 SELECT j.a::UInt64 AS k, count() FROM t_clear GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
 DROP TABLE t_clear;
+
+SELECT 'UPDATE of the parent column with MATERIALIZE PROJECTION';
+CREATE TABLE t_update_materialize (id UInt64, j JSON(a UInt64)) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_update_materialize SELECT number, '{"a":' || toString(number % 3) || '}' FROM numbers(10);
+ALTER TABLE t_update_materialize ADD PROJECTION p (SELECT j.a::UInt64 AS k, count() GROUP BY k);
+ALTER TABLE t_update_materialize UPDATE j = '{"a":7}' WHERE id < 5, MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+SELECT j.a::UInt64 AS k, count() FROM t_update_materialize GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT j.a::UInt64 AS k, count() FROM t_update_materialize GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
+DROP TABLE t_update_materialize;
+
+SELECT 'UPDATE of the parent column with MATERIALIZE PROJECTION (Tuple)';
+CREATE TABLE t_update_materialize_tuple (id UInt64, t Tuple(a UInt32, b String)) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_update_materialize_tuple SELECT number, tuple(number % 4, 'x') FROM numbers(10);
+ALTER TABLE t_update_materialize_tuple ADD PROJECTION p (SELECT t.a + 1 AS k, count() GROUP BY k);
+ALTER TABLE t_update_materialize_tuple UPDATE t = tuple(7, 'y') WHERE id < 5, MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+SELECT t.a + 1 AS k, count() FROM t_update_materialize_tuple GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT t.a + 1 AS k, count() FROM t_update_materialize_tuple GROUP BY k ORDER BY k SETTINGS optimize_use_projections = 0;
+DROP TABLE t_update_materialize_tuple;
 
 SELECT 'Projection parts';
 SELECT table, name, rows FROM system.projection_parts WHERE database = currentDatabase() AND active ORDER BY table, name;

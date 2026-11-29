@@ -69,6 +69,26 @@ UPDATE of the parent column in a Wide part
 CLEAR COLUMN of the parent column
 0	10
 0	10
+UPDATE of the parent column with MATERIALIZE PROJECTION
+0	2
+1	1
+2	2
+7	5
+0	2
+1	1
+2	2
+7	5
+UPDATE of the parent column with MATERIALIZE PROJECTION (Tuple)
+1	1
+2	2
+3	1
+4	1
+8	5
+1	1
+2	2
+3	1
+4	1
+8	5
 Projection parts
 t_dynamic	p	2
 t_json	p	3
