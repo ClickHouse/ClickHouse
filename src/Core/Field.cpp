@@ -1178,6 +1178,40 @@ Field Field::restoreFromDump(std::string_view dump_)
         return str;
     }
 
+    /// `FieldVisitorDump` writes these as `UUID_'...'`, `IPv4_'...'`, `IPv6_'...'`.
+    prefix = std::string_view{"UUID_"};
+    if (dump.starts_with(prefix))
+    {
+        UUID value;
+        ReadBufferFromString buf{dump.substr(prefix.length())};
+        readQuoted(value, buf);
+        if (!buf.eof())
+            show_error();
+        return value;
+    }
+
+    prefix = std::string_view{"IPv4_"};
+    if (dump.starts_with(prefix))
+    {
+        IPv4 value;
+        ReadBufferFromString buf{dump.substr(prefix.length())};
+        readQuoted(value, buf);
+        if (!buf.eof())
+            show_error();
+        return value;
+    }
+
+    prefix = std::string_view{"IPv6_"};
+    if (dump.starts_with(prefix))
+    {
+        IPv6 value;
+        ReadBufferFromString buf{dump.substr(prefix.length())};
+        readQuoted(value, buf);
+        if (!buf.eof())
+            show_error();
+        return value;
+    }
+
     prefix = std::string_view{"Bool_"};
     if (dump.starts_with(prefix))
     {
@@ -1198,24 +1232,23 @@ Field Field::restoreFromDump(std::string_view dump_)
     prefix = std::string_view{"AggregateFunctionState_("};
     if (dump.starts_with(prefix))
     {
-        std::string_view after_prefix = dump.substr(prefix.length());
-        size_t comma = findEndOfLeafDump(after_prefix);
-        if (comma == std::string_view::npos || after_prefix[comma] != ',')
-            show_error();
-        std::string_view name_view = after_prefix.substr(0, comma);
-        std::string_view rest = after_prefix.substr(comma + 1);
-        size_t end = findEndOfLeafDump(rest);
-        if (end == std::string_view::npos || rest[end] != ')' || end != rest.length() - 1)
-            show_error();
-        std::string_view data_view = rest.substr(0, end);
-        trim(name_view);
-        trim(data_view);
-        ReadBufferFromString name_buf{name_view};
-        ReadBufferFromString data_buf{data_view};
+        /// `FieldVisitorDump` writes `AggregateFunctionState_('name', 'data')`. Both quoted strings
+        /// may legitimately contain embedded `,` (e.g. `quantiles(0.5, 0.9)` as the name) or `)`
+        /// (binary bytes in the serialized aggregate state), so a raw search for `,` / `)` is
+        /// quote-unaware and rejects valid round-trips. Parse the two quoted strings in order and
+        /// then require the closing paren and EOF.
+        ReadBufferFromString buf{dump.substr(prefix.length())};
         AggregateFunctionStateData res;
-        readQuotedString(res.name, name_buf);
-        readQuotedString(res.data, data_buf);
-        if (!name_buf.eof() || !data_buf.eof())
+        readQuotedString(res.name, buf);
+        skipWhitespaceIfAny(buf);
+        if (!checkChar(',', buf))
+            show_error();
+        skipWhitespaceIfAny(buf);
+        readQuotedString(res.data, buf);
+        skipWhitespaceIfAny(buf);
+        if (!checkChar(')', buf))
+            show_error();
+        if (!buf.eof())
             show_error();
         return res;
     }
