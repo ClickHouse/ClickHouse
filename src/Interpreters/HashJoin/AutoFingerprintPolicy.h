@@ -47,7 +47,7 @@ struct AutoFingerprintPolicy
 
         /// Add eight possible hits as a conservative score, not an IID confidence interval over the future stream.
         const double hit_rate = static_cast<double>(sample_hits + 8) / static_cast<double>(sample_rows + 8);
-        if (hit_rate > 0.02)
+        if (hit_rate > 0.10)
             return Reason::HighMatchRate;
 
         /// Relative work units: miss saving 1, hit penalty 8, preparation 2 per allocated slot.
