@@ -139,6 +139,7 @@ namespace Setting
     extern const SettingsBool optimize_throw_if_noop;
     extern const SettingsBool parallel_replicas_for_non_replicated_merge_tree;
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
+    extern const SettingsBool truncate_removes_parts_immediately;
     extern const SettingsUInt64 max_parts_to_move;
     extern const SettingsUpdateParallelMode update_parallel_mode;
 }
@@ -292,6 +293,8 @@ void StorageMergeTree::startup()
     /// before the re-check of `shutdown_called` below could unwind them.
     if (shutdown_called.load())
         return;
+
+    delayMergesAfterStartup();
 
     const bool readonly = isTableReadonly();
     if (!readonly)
@@ -538,6 +541,8 @@ StorageMergeTree::write(const ASTPtr & /*query*/, const StorageMetadataPtr & met
             "UNIQUE KEY is not supported for table {}: a disk of its storage policy does not support transactions",
             getStorageID().getNameForLogs());
 
+    stopDelayingMergesAfterStartup();
+
     const auto & settings = local_context->getSettingsRef();
     return std::make_shared<MergeTreeSink>(*this, metadata_snapshot, settings[Setting::max_partitions_per_insert_block], local_context);
 }
@@ -611,7 +616,10 @@ void StorageMergeTree::alter(
 
     auto maybe_mutation_commands = commands.getMutationCommands(new_metadata, query_settings[Setting::materialize_ttl_after_modify], local_context, /*with_alters*/ false, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets]);
     if (!maybe_mutation_commands.empty())
+    {
+        stopDelayingMergesAfterStartup();
         delayMutationOrThrowIfNeeded(nullptr, local_context);
+    }
 
     Int64 mutation_version = -1;
 
@@ -981,6 +989,7 @@ void StorageMergeTree::alter(
                         if (it != current_mutations_by_version.end())
                         {
                             decrementMutationsCounters(mutation_counters, *it->second.commands);
+                            rememberUnfinishedRemovedMutation(it->first);
                             held_version = it->first;
                             held_entry.emplace(std::move(it->second));
                             current_mutations_by_version.erase(it);
@@ -1328,6 +1337,7 @@ Int64 StorageMergeTree::startMutation(PreparedMutationEntry prepared, ContextPtr
             if (it != current_mutations_by_version.end())
             {
                 decrementMutationsCounters(mutation_counters, *it->second.commands);
+                rememberUnfinishedRemovedMutation(it->first);
                 rolled_back_entry.emplace(std::move(it->second));
                 current_mutations_by_version.erase(it);
             }
@@ -1490,6 +1500,7 @@ void StorageMergeTree::setMutationCSN(const String & mutation_id, CSN csn)
 void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr query_context)
 {
     assertNotReadonly();
+    stopDelayingMergesAfterStartup();
 
     delayMutationOrThrowIfNeeded(nullptr, query_context);
 
@@ -1586,6 +1597,7 @@ std::unique_ptr<PlainLightweightUpdateLock> StorageMergeTree::getLockForLightwei
 QueryPipeline StorageMergeTree::updateLightweight(const MutationCommands & commands, ContextPtr query_context)
 {
     assertNotReadonly();
+    stopDelayingMergesAfterStartup();
     auto context_copy = Context::createCopy(query_context);
 
     /// Unlike `StorageReplicatedMergeTree::updateLightweight`, the partitions of the scoped commands are
@@ -1602,6 +1614,9 @@ QueryPipeline StorageMergeTree::updateLightweight(const MutationCommands & comma
 
     size_t timeout_ms = saturatedMilliseconds(context_copy->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds()).count();
     waitForCommittingInsertsAndMutations(block_number, timeout_ms);
+    auto metadata_snapshot_handle = getInMemoryMetadataPtr(context_copy, false);
+    StorageMetadataPtr metadata_snapshot = metadata_snapshot_handle;
+    assertNoUnfinishedClearOfBlockColumns(block_number, metadata_snapshot);
 
     /// Here the block number of the update is reserved in `committing_blocks`, but its patch part is not committed yet.
     FailPointInjection::pauseFailPoint(FailPoints::mt_lightweight_update_pause_after_block_allocation);
@@ -1650,6 +1665,34 @@ bool comparator(const PartVersionWithName & f, const PartVersionWithName & s)
 
 }
 
+void StorageMergeTree::rememberUnfinishedRemovedMutation(UInt64 version)
+{
+    unfinished_removed_mutation_versions.insert(version);
+    if (unfinished_removed_mutation_versions.size() > max_remembered_unfinished_removed_mutations)
+        unfinished_removed_mutation_versions.erase(unfinished_removed_mutation_versions.begin());
+}
+
+void StorageMergeTree::assertNoUnfinishedClearOfBlockColumns(Int64 block_number, const StorageMetadataPtr & metadata_snapshot) const
+{
+    /// The patch of the update would store the values of `_block_number` and `_block_offset` of the parts the mutation has
+    /// not rewritten yet, and it would be applied to the rewritten parts, which have other values: to other rows or to none.
+    std::unique_lock lock(currently_processing_in_background_mutex);
+    for (const auto & [version, entry] : current_mutations_by_version)
+    {
+        if (static_cast<Int64>(version) >= block_number)
+            break;
+
+        if (!std::ranges::any_of(*entry.commands, [&](const MutationCommand & command) { return command.isClearOfBlockColumns(*metadata_snapshot); }))
+            continue;
+
+        auto status = getIncompleteMutationsStatusUnlocked(version, lock, nullptr, /*from_another_mutation=*/ true);
+        if (status && !status->is_done)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Cannot execute a lightweight update, because mutation {} that clears columns `_block_number` and `_block_offset` "
+                "is not finished. Wait until it finishes, or kill it", entry.file_name);
+    }
+}
+
 std::optional<MergeTreeMutationStatus> StorageMergeTree::getIncompleteMutationsStatus(
     Int64 mutation_version, std::set<String> * mutation_ids, bool from_another_mutation) const
 {
@@ -1661,9 +1704,19 @@ std::optional<MergeTreeMutationStatus> StorageMergeTree::getIncompleteMutationsS
     Int64 mutation_version, std::unique_lock<std::mutex> & /*lock*/, std::set<String> * mutation_ids, bool from_another_mutation) const
 {
     auto current_mutation_it = current_mutations_by_version.find(mutation_version);
-    /// Killed
     if (current_mutation_it == current_mutations_by_version.end())
+    {
+        /// The entry of a finished mutation may be already removed by `clearOldMutations`
+        /// (it is removed right away if `finished_mutations_to_keep` is zero).
+        /// A later mutation that is finished and removed does not make a killed mutation finished.
+        if (mutation_version > 0
+            && static_cast<UInt64>(mutation_version) <= max_cleared_finished_mutation_version
+            && !unfinished_removed_mutation_versions.contains(static_cast<UInt64>(mutation_version)))
+            return MergeTreeMutationStatus{.is_done = true};
+
+        /// Killed
         return {};
+    }
 
     MergeTreeMutationStatus result{.is_done = false};
 
@@ -1889,7 +1942,10 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
         if (it != current_mutations_by_version.end())
         {
             if (!it->second.is_done)
+            {
                 decrementMutationsCounters(mutation_counters, *it->second.commands);
+                rememberUnfinishedRemovedMutation(it->first);
+            }
 
             to_kill.emplace(std::move(it->second));
             current_mutations_by_version.erase(it);
@@ -2822,6 +2878,8 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
 
     cleanup_thread.wakeupEarlierIfNeeded();
 
+    const bool merges_delayed_after_startup = areMergesDelayedAfterStartup();
+
     StorageMetadataPtr metadata_snapshot;  // assigned under the lock below; used later when constructing the merge task
     MergeMutateSelectedEntryPtr merge_entry;
     MergeMutateSelectedEntryPtr mutate_entry;
@@ -2832,6 +2890,10 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
     MergeTreeTransactionPtr txn;
     if (transactions_enabled.load(std::memory_order_relaxed))
     {
+        /// A transactional commit also removes the outdated parts covered by its new part, so it must not miss unloaded ones.
+        if (!outdated_data_parts_loading_finished)
+            return false;
+
         /// TODO Transactions: avoid beginning transaction if there is nothing to merge.
         txn = TransactionManager::instance().beginTransaction();
         transaction_for_merge = MergeTreeTransactionHolder{txn, /* autocommit = */ false};
@@ -2850,6 +2912,11 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
         if (merger_mutator.merges_blocker.isCancelled())
             return false;
 
+        if (merges_delayed_after_startup)
+        {
+            LOG_TRACE(LogFrequencyLimiter(log.load(), 300), "Didn't start merge: merges are delayed after the table startup");
+        }
+        else
         {
             if (auto merge_select_result = selectPartsToMerge(metadata_snapshot, false, {}, false, shared_lock, lock, txn))
                 merge_entry = std::move(merge_select_result.value());
@@ -2947,7 +3014,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
     }
     if (mutate_entry)
     {
-        if (is_cancelled(mutate_entry))
+        if (is_cancelled(mutate_entry) || (mutate_entry->txn && !outdated_data_parts_loading_finished))
             return false;
 
         /// We take new metadata snapshot here. It's because mutation commands can be executed only with metadata snapshot
@@ -3201,11 +3268,7 @@ size_t StorageMergeTree::clearOldMutations(bool truncate)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::clearOldMutations");
 
-    size_t finished_mutations_to_keep = (*getSettings())[MergeTreeSetting::finished_mutations_to_keep];
-    if (!truncate && !finished_mutations_to_keep)
-        return 0;
-
-    finished_mutations_to_keep = truncate ? 0 : finished_mutations_to_keep;
+    size_t finished_mutations_to_keep = truncate ? 0 : (*getSettings())[MergeTreeSetting::finished_mutations_to_keep];
     std::vector<MergeTreeMutationEntry> mutations_to_delete;
     {
         std::lock_guard lock(currently_processing_in_background_mutex);
@@ -3224,6 +3287,9 @@ size_t StorageMergeTree::clearOldMutations(bool truncate)
             if (!tid.isNonTransactional() && !TransactionManager::getCSN(tid))
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove mutation {}, because transaction {} is not committed. It's a bug",
                                 it->first, tid);
+
+            /// Queries may still be waiting for this mutation, let them know that it was finished and not killed.
+            max_cleared_finished_mutation_version = std::max(max_cleared_finished_mutation_version, it->first);
 
             mutations_to_delete.push_back(std::move(it->second));
             it = current_mutations_by_version.erase(it);
@@ -3278,6 +3344,7 @@ bool StorageMergeTree::optimize(
     ContextPtr local_context)
 {
     assertNotReadonly();
+    stopDelayingMergesAfterStartup();
 
     auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
 
@@ -3310,6 +3377,10 @@ bool StorageMergeTree::optimize(
     auto txn = local_context->getCurrentTransaction();
     /// The merges run for this query, so it gets their counters.
     const ThreadGroupPtr query_thread_group = CurrentThread::getGroup();
+
+    /// See `scheduleDataProcessingJob`.
+    if (txn)
+        waitForOutdatedPartsToBeLoaded();
 
     PreformattedMessage disable_reason;
     auto merge_mutate_executor = getContext()->getMergeMutateExecutor();
@@ -3771,7 +3842,7 @@ void StorageMergeTree::removeRolledBackEmptyPartsAndRethrow(MutableDataPartsVect
 }
 
 
-DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction)
+DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction, bool remove_covered_parts_immediately)
 {
     DataPartsVector covered_parts;
     size_t next_part_index = 0;
@@ -3850,8 +3921,9 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(MutableDataPartsVect
              removed_parts.size(), covered_parts.size(), new_parts.size(), transaction.getTID());
 
     /// Remove covered parts without waiting for old_parts_lifetime seconds.
-    for (auto & part : removed_parts)
-        part->remove_time.store(0, std::memory_order_relaxed);
+    if (remove_covered_parts_immediately)
+        for (auto & part : removed_parts)
+            part->remove_time.store(0, std::memory_order_relaxed);
 
     if (deduplication_log)
         for (const auto & part : removed_parts)
@@ -3886,12 +3958,14 @@ void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
         Stopwatch watch;
         ProfileEventsScope profile_events_scope;
 
+        const bool remove_parts_immediately = query_context->getSettingsRef()[Setting::truncate_removes_parts_immediately];
+
         auto txn = query_context->getCurrentTransaction();
         if (txn)
         {
             auto data_parts_lock = lockParts();
             auto parts_to_remove = getVisibleDataPartsVectorUnlocked(query_context, data_parts_lock);
-            removePartsFromWorkingSet(txn.get(), parts_to_remove, true, data_parts_lock);
+            removePartsFromWorkingSet(txn.get(), parts_to_remove, /*clear_without_timeout=*/ remove_parts_immediately, data_parts_lock);
             LOG_INFO(log, "Removed {} parts: [{}]", parts_to_remove.size(), fmt::join(getPartsNames(parts_to_remove), ", "));
         }
         else
@@ -3916,7 +3990,7 @@ void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
                      transaction.getTID());
 
             auto [new_data_parts, tmp_dir_holders] = createEmptyDataParts(*this, future_parts, txn);
-            renameAndCommitEmptyParts(new_data_parts, transaction);
+            renameAndCommitEmptyParts(new_data_parts, transaction, remove_parts_immediately);
 
             PartLog::addNewParts(query_context, PartLog::createPartLogEntries(new_data_parts, watch.elapsed(), profile_events_scope.getSnapshot()));
 
@@ -3985,7 +4059,7 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
                          transaction.getTID());
 
                 auto [new_data_parts, tmp_dir_holders] = createEmptyDataParts(*this, future_parts, txn);
-                auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction);
+                auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, /*remove_covered_parts_immediately=*/ true);
 
                 if (detach)
                     clonePartsToDetached(removed_parts, query_context);
@@ -4110,7 +4184,7 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
 
 
             auto [new_data_parts, tmp_dir_holders] = createEmptyDataParts(*this, future_parts, txn);
-            auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction);
+            auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, /*remove_covered_parts_immediately=*/ true);
 
             if (detach)
                 clonePartsToDetached(removed_parts, query_context);

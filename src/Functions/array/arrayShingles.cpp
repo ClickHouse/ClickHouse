@@ -49,7 +49,7 @@ public:
         size_t pos2 = 0;
         for (size_t row = 0; row < input_rows_count; ++row)
         {
-            const size_t array_length = arr_offsets[row] - arr_offsets[row - 1];
+            const size_t array_length = arr_offsets[row] - arr_offsets[static_cast<ssize_t>(row) - 1];
             const size_t shingle_length = Field::dispatch([&]<typename T>(const T & length) -> size_t
             {
                 if constexpr (is_integer<T>)
@@ -66,7 +66,7 @@ public:
 
             for (size_t i = 0; i < array_length - shingle_length + 1; ++i)
             {
-                col_res_data->insertRangeFrom(arr_values, arr_offsets[row - 1] + i, shingle_length);
+                col_res_data->insertRangeFrom(arr_values, arr_offsets[static_cast<ssize_t>(row) - 1] + i, shingle_length);
                 pos1 += shingle_length;
                 out_offsets_2.push_back(pos1);
             }
