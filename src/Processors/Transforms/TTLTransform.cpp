@@ -5,6 +5,7 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -75,7 +76,8 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
     const MergeTreeData & storage,
     const StorageMetadataPtr & metadata_snapshot,
     const NameSet & reset_columns,
-    const NameSet & columns_to_leave_alone)
+    const NameSet & columns_to_leave_alone,
+    const NamesAndTypesList & part_columns)
 {
     const auto & storage_columns = metadata_snapshot->getColumns();
     const auto context = storage.getContext();
@@ -124,6 +126,9 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
     NameSet unrecomputable_columns = columns_to_leave_alone;
     unrecomputable_columns.merge(metadata_snapshot->getStorageColumnsRequiredForKeys());
 
+    const auto physical_columns = storage_columns.getAllPhysical();
+    const bool share_nested = (*storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+
     VectorWithMemoryTracking<VectorWithMemoryTracking<DependentMaterializedColumn>> levels(number_of_levels);
     for (const auto & column : storage_columns)
     {
@@ -133,7 +138,7 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
         /// The graph keeps its expression pristine for every caller, and `analyze` rewrites in place.
         auto expression_ast
             = addTypeConversionToAST(materialized_dependencies.findNode(column.name)->expression->clone(), column.type->getName());
-        auto syntax_result = TreeRewriter(context).analyze(expression_ast, storage_columns.getAllPhysical());
+        auto syntax_result = TreeRewriter(context).analyze(expression_ast, physical_columns);
         auto expression = ExpressionAnalyzer{expression_ast, syntax_result, context}.getActions(true);
 
         /// A non-deterministic expression would also change the rows the TTL did not touch.
@@ -142,6 +147,29 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
 
         levels[level_of[column.name]].push_back(
             {column.name, expression, expression_ast->getColumnName(), expression->getRequiredColumns()});
+    }
+
+    NameSet recomputed;
+    for (const auto & level : levels)
+        for (const auto & dependent : level)
+            recomputed.insert(dependent.name);
+
+    if (share_nested)
+    {
+        /// Only a member the part stores and no TTL recomputes keeps the sizes of a `Nested` column.
+        for (auto & level : levels)
+        {
+            for (auto & dependent : level)
+            {
+                auto table_name = Nested::extractTableName(dependent.name);
+                if (table_name == dependent.name || !isArray(storage_columns.get(dependent.name).type))
+                    continue;
+                dependent.keeps_nested_sizes = std::ranges::any_of(part_columns, [&](const auto & other)
+                {
+                    return !recomputed.contains(other.name) && isArray(other.type) && Nested::extractTableName(other.name) == table_name;
+                });
+            }
+        }
     }
 
     return levels;
@@ -280,7 +308,7 @@ TTLTransform::TTLTransform(
             expired_column_names.insert(expired_column.name);
 
         recompute_levels
-            = analyzeDependentMaterializedColumns(storage_, metadata_snapshot_, reset_columns, expired_column_names);
+            = analyzeDependentMaterializedColumns(storage_, metadata_snapshot_, reset_columns, expired_column_names, data_part->getColumns());
 
         for (const auto & level : recompute_levels)
             for (const auto & dependent : level)
@@ -348,7 +376,7 @@ static Block reorderColumns(Block block, const Block & header)
     return res;
 }
 
-void TTLTransform::recomputeDependentColumns(Block & block, const VectorWithMemoryTracking<DependentMaterializedColumn> & dependents)
+void TTLTransform::recomputeDependentColumns(Block & block, const VectorWithMemoryTracking<DependentMaterializedColumn> & dependents) const
 {
     if (block.empty())
         return;
@@ -368,8 +396,37 @@ void TTLTransform::recomputeDependentColumns(Block & block, const VectorWithMemo
             continue;
 
         auto recomputed = ITTLAlgorithm::executeExpressionAndGetColumn(dependent.expression, block, dependent.result_column_name);
-        if (recomputed)
-            block.getByName(dependent.name).column = recomputed->convertToFullColumnIfConst();
+        if (!recomputed)
+            continue;
+
+        auto & column = block.getByName(dependent.name);
+        ColumnPtr result = recomputed->convertToFullColumnIfConst();
+
+        /// A member shares its sizes with the stored members of its `Nested` column; a mutation may read none of them.
+        if (dependent.keeps_nested_sizes)
+        {
+            ColumnPtr stored = column.column->convertToFullColumnIfConst();
+            const auto * sibling = findNestedSiblingWithSizes(block, dependent.name, expired_columns_data);
+            ColumnPtr reference = sibling ? sibling->column->convertToFullColumnIfConst() : stored;
+
+            const auto & reference_array = assert_cast<const ColumnArray &>(*reference);
+            const auto & stored_array = assert_cast<const ColumnArray &>(*stored);
+            const auto & result_array = assert_cast<const ColumnArray &>(*result);
+            if (result_array.getOffsets() != reference_array.getOffsets())
+            {
+                auto kept = result->cloneEmpty();
+                kept->reserve(result->size());
+                for (size_t row = 0; row < result->size(); ++row)
+                {
+                    size_t size = reference_array.getSize(row);
+                    bool keep_stored = result_array.getSize(row) != size && stored_array.getSize(row) == size;
+                    kept->insertFrom(keep_stored ? *stored : *result, row);
+                }
+                result = std::move(kept);
+            }
+        }
+
+        column.column = std::move(result);
     }
 }
 
