@@ -5483,26 +5483,60 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     }
 }
 
-static bool findIdentifier(const QueryTreeNodePtr & node, const NameSet & lambda_arguments = {})
+/** Returns true if an unresolved SELECT expression can read a column of the table function.
+  * The check runs before the projection is resolved, so it is conservative: calls of lambda aliases and
+  * SQL user defined functions, and windows inherited from the `WINDOW` clause, are expanded later and count as reads.
+  */
+static bool mayReadTableFunctionColumns(const QueryTreeNodePtr & node, const ScopeAliases & aliases, const NameSet & lambda_arguments = {})
 {
+    if (!node)
+        return false;
+
     if (const auto * identifier = node->as<IdentifierNode>())
         return !lambda_arguments.contains(identifier->getIdentifier().front());
-    /// `COLUMNS` refers to the table function columns too. An asterisk is skipped, because `count(*)` reads no columns.
-    if (const auto * matcher = node->as<MatcherNode>())
-        return !matcher->isAsteriskMatcher();
+
+    /// Only a matcher over a lambda argument, as in `a -> a.COLUMNS('y')`, does not read the table function.
+    if (const auto * matcher = node->as<MatcherNode>();
+        matcher && (matcher->isUnqualified() || !lambda_arguments.contains(matcher->getQualifiedIdentifier().front())))
+        return true;
+
     if (const auto * lambda = node->as<LambdaNode>())
     {
         NameSet arguments = lambda_arguments;
         for (const auto & name : lambda->getArguments().getNames())
             arguments.insert(name);
-        return findIdentifier(lambda->getExpression(), arguments);
+        return mayReadTableFunctionColumns(lambda->getExpression(), aliases, arguments);
     }
+
     if (const auto * function = node->as<FunctionNode>())
     {
-        for (const auto & argument : function->getArguments())
-            if (findIdentifier(argument, lambda_arguments))
-                return true;
+        const auto & function_name = function->getFunctionName();
+        if (aliases.alias_name_to_lambda_node.contains(function_name) || UserDefinedSQLFunctionFactory::instance().has(function_name))
+            return true;
+
+        /// The analyzer removes an unqualified asterisk from the arguments of `count`, so `count(*)` reads no columns.
+        if (Poco::toLower(function_name) == "count")
+        {
+            for (const auto & argument : function->getArguments())
+            {
+                const auto * matcher = argument->as<MatcherNode>();
+                if (!(matcher && matcher->isAsteriskMatcher() && matcher->isUnqualified())
+                    && mayReadTableFunctionColumns(argument, aliases, lambda_arguments))
+                    return true;
+            }
+
+            return mayReadTableFunctionColumns(function->getParametersNode(), aliases, lambda_arguments)
+                || mayReadTableFunctionColumns(function->getWindowNode(), aliases, lambda_arguments);
+        }
     }
+
+    if (const auto * window = node->as<WindowNode>(); window && !window->getParentWindowName().empty())
+        return true;
+
+    for (const auto & child : node->getChildren())
+        if (mayReadTableFunctionColumns(child, aliases, lambda_arguments))
+            return true;
+
     return false;
 }
 
@@ -5776,6 +5810,22 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         {
             if (auto * identifier_node = (*expression)->as<IdentifierNode>())
             {
+                /// An alias, as in `WITH coalesce(COLUMNS('y'), 0) AS yy SELECT yy`, can hide any expression.
+                /// An alias of the identifier itself, as in `SELECT x AS x`, hides nothing.
+                if (use_structure_from_insertion_table_in_table_functions == 2)
+                {
+                    const auto & identifier = identifier_node->getIdentifier();
+                    const auto & aliases = scope.aliases.alias_name_to_expression_node;
+                    if (auto alias_it = aliases.find(identifier.front()); alias_it != aliases.end())
+                    {
+                        const auto * aliased_identifier = alias_it->second->as<IdentifierNode>();
+                        if (!aliased_identifier || aliased_identifier->getIdentifier().getFullName() != identifier.getFullName())
+                        {
+                            use_columns_from_insert_query = false;
+                            break;
+                        }
+                    }
+                }
 
                 if (!virtual_column_names.contains(identifier_node->getIdentifier().getFullName()))
                 {
@@ -5843,25 +5893,24 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     break;
                 }
 
-                asterisk = true;
-            }
-            else if ((*expression)->as<FunctionNode>() || (*expression)->as<MatcherNode>())
-            {
-                if (use_structure_from_insertion_table_in_table_functions == 2 && findIdentifier(*expression))
+                /// `APPLY` and `REPLACE` expressions can read columns that `EXCEPT` removed from the hint.
+                if (use_structure_from_insertion_table_in_table_functions == 2
+                    && mayReadTableFunctionColumns(matcher_node->getColumnTransformersNode(), scope.aliases))
                 {
                     use_columns_from_insert_query = false;
                     break;
                 }
 
-                /// Once we hit asterisk we want to find end of the range covered by asterisk
-                /// contributing every further SELECT expression to the tail of insert structure
-                if (asterisk)
-                    --insert_column_names_end;
-                else
-                    ++insert_column_name_it;
+                asterisk = true;
             }
             else
             {
+                if (use_structure_from_insertion_table_in_table_functions == 2 && mayReadTableFunctionColumns(*expression, scope.aliases))
+                {
+                    use_columns_from_insert_query = false;
+                    break;
+                }
+
                 /// Once we hit asterisk we want to find end of the range covered by asterisk
                 /// contributing every further SELECT expression to the tail of insert structure
                 if (asterisk)

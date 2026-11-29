@@ -18,3 +18,28 @@ asterisk with EXCEPT
 1	0
 Parquet
 a	[1,2]
+expression alias
+1	2
+lambda alias
+1	2
+alias of the identifier itself keeps the structure of the insertion table
+0123	[1]
+asterisk with REPLACE
+2
+asterisk with APPLY
+3
+asterisk inside a function
+1	(1,2)
+matcher over a lambda argument keeps the structure of the insertion table
+0123	[(2)]
+SQL user defined function
+1	2
+window
+1	2
+2	1
+named window
+1	2
+2	1
+count(*) and a window without columns keep the structure of the insertion table
+0123	1
+0123	1

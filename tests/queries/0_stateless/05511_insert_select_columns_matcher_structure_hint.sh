@@ -14,11 +14,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CSV_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.csv"
 PARQUET_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
 STRING_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}_string.csv"
+ORDER_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}_order.csv"
+UDF="f_05511_${CLICKHOUSE_DATABASE}"
 
 $CLICKHOUSE_CLIENT -q "
 INSERT INTO FUNCTION file('$CSV_FILE', CSVWithNames, 'x Int16, y Int16') SELECT 1, 2 SETTINGS engine_file_truncate_on_insert = 1;
 INSERT INTO FUNCTION file('$PARQUET_FILE', Parquet, '\`0\` Int64, \`1\` Int64, other String') SELECT 1, 2, 'a' SETTINGS engine_file_truncate_on_insert = 1;
 INSERT INTO FUNCTION file('$STRING_FILE', LineAsString) SETTINGS engine_file_truncate_on_insert = 1 VALUES ('s,n'), ('0123,1');
+INSERT INTO FUNCTION file('$ORDER_FILE', CSVWithNames, 'x Int16, y Int16') SELECT * FROM values((1, 20), (2, 10)) SETTINGS engine_file_truncate_on_insert = 1;
 "
 
 $CLICKHOUSE_CLIENT -q "
@@ -30,6 +33,16 @@ DROP TABLE IF EXISTS t_05511_string;
 CREATE TABLE t_05511 (x Int16, y Int16) ENGINE = Memory;
 CREATE TABLE t_05511_parquet (other String, arr Array(Int64)) ENGINE = Memory;
 CREATE TABLE t_05511_string (s String, arr Array(UInt8)) ENGINE = Memory;
+DROP TABLE IF EXISTS t_05511_x;
+DROP TABLE IF EXISTS t_05511_tuple;
+DROP TABLE IF EXISTS t_05511_tuple_arg;
+DROP TABLE IF EXISTS t_05511_count;
+DROP FUNCTION IF EXISTS $UDF;
+CREATE TABLE t_05511_x (x Int16) ENGINE = Memory;
+CREATE TABLE t_05511_tuple (x Int16, t Tuple(Int16, Int16)) ENGINE = Memory;
+CREATE TABLE t_05511_tuple_arg (s String, arr Array(Tuple(UInt8))) ENGINE = Memory;
+CREATE TABLE t_05511_count (s String, c UInt64) ENGINE = Memory;
+CREATE FUNCTION $UDF AS a -> a + coalesce(COLUMNS('y'), 0);
 
 SELECT 'COLUMNS regexp inside a function';
 INSERT INTO t_05511 SELECT x, coalesce(COLUMNS('y'), 0) FROM file('$CSV_FILE', CSVWithNames);
@@ -79,9 +92,67 @@ SELECT 'Parquet';
 INSERT INTO t_05511_parquet SELECT other, array(COLUMNS('^[0-9]{1,3}\$')) FROM file('$PARQUET_FILE');
 SELECT * FROM t_05511_parquet;
 
+SELECT 'expression alias';
+INSERT INTO t_05511 WITH coalesce(COLUMNS('y'), 0) AS yy SELECT x, yy FROM file('$CSV_FILE', CSVWithNames);
+SELECT * FROM t_05511;
+TRUNCATE TABLE t_05511;
+
+SELECT 'lambda alias';
+INSERT INTO t_05511 WITH a -> a + y AS f SELECT x, f(0) FROM file('$CSV_FILE', CSVWithNames);
+SELECT * FROM t_05511;
+TRUNCATE TABLE t_05511;
+
+SELECT 'alias of the identifier itself keeps the structure of the insertion table';
+TRUNCATE TABLE t_05511_string;
+INSERT INTO t_05511_string SELECT s AS s, [1] FROM file('$STRING_FILE', CSVWithNames);
+SELECT * FROM t_05511_string;
+
+SELECT 'asterisk with REPLACE';
+INSERT INTO t_05511_x SELECT * EXCEPT y REPLACE (coalesce(COLUMNS('y'), 0) AS x) FROM file('$CSV_FILE', CSVWithNames);
+SELECT * FROM t_05511_x;
+TRUNCATE TABLE t_05511_x;
+
+SELECT 'asterisk with APPLY';
+INSERT INTO t_05511_x SELECT * EXCEPT y APPLY (a -> a + coalesce(COLUMNS('y'), 0)) FROM file('$CSV_FILE', CSVWithNames);
+SELECT * FROM t_05511_x;
+TRUNCATE TABLE t_05511_x;
+
+SELECT 'asterisk inside a function';
+INSERT INTO t_05511_tuple SELECT x, tuple(*) FROM file('$CSV_FILE', CSVWithNames);
+SELECT * FROM t_05511_tuple;
+
+SELECT 'matcher over a lambda argument keeps the structure of the insertion table';
+INSERT INTO t_05511_tuple_arg SELECT s, arrayMap(a -> tuple(a.COLUMNS('y')), [CAST(tuple(2) AS Tuple(y UInt8))]) FROM file('$STRING_FILE', CSVWithNames);
+SELECT * FROM t_05511_tuple_arg;
+
+SELECT 'SQL user defined function';
+INSERT INTO t_05511 SELECT x, $UDF(0) FROM file('$CSV_FILE', CSVWithNames);
+SELECT * FROM t_05511;
+TRUNCATE TABLE t_05511;
+
+SELECT 'window';
+INSERT INTO t_05511 SELECT x, row_number() OVER (ORDER BY coalesce(COLUMNS('y'), 0)) FROM file('$ORDER_FILE', CSVWithNames);
+SELECT * FROM t_05511 ORDER BY x;
+TRUNCATE TABLE t_05511;
+
+SELECT 'named window';
+INSERT INTO t_05511 SELECT x, row_number() OVER w FROM file('$ORDER_FILE', CSVWithNames) WINDOW w AS (ORDER BY coalesce(COLUMNS('y'), 0));
+SELECT * FROM t_05511 ORDER BY x;
+TRUNCATE TABLE t_05511;
+
+SELECT 'count(*) and a window without columns keep the structure of the insertion table';
+INSERT INTO t_05511_count SELECT s, count(*) FROM file('$STRING_FILE', CSVWithNames) GROUP BY s;
+INSERT INTO t_05511_count SELECT s, row_number() OVER () FROM file('$STRING_FILE', CSVWithNames);
+SELECT * FROM t_05511_count;
+
+DROP FUNCTION $UDF;
 DROP TABLE t_05511;
 DROP TABLE t_05511_parquet;
 DROP TABLE t_05511_string;
+DROP TABLE t_05511_x;
+DROP TABLE t_05511_tuple;
+DROP TABLE t_05511_tuple_arg;
+DROP TABLE t_05511_count;
 "
 
-rm -f "${USER_FILES_PATH:?}/$CSV_FILE" "${USER_FILES_PATH:?}/$PARQUET_FILE" "${USER_FILES_PATH:?}/$STRING_FILE"
+rm -f "${USER_FILES_PATH:?}/$CSV_FILE" "${USER_FILES_PATH:?}/$PARQUET_FILE" "${USER_FILES_PATH:?}/$STRING_FILE" "${USER_FILES_PATH:?}/$ORDER_FILE"
