@@ -2528,7 +2528,6 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "functions",
         "driver",
         "lemmatizers",
-        "synonyms_extensions",
         "path_to_regions_hierarchy_file",
         "path_to_regions_names_files",
 
@@ -2747,6 +2746,8 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "format_alter_operations_with_parentheses",
         /// The CatBoost integration is removed, but a leftover `catboost_lib_path` must not prevent the server from starting.
         "catboost_lib_path",
+        /// The `synonyms` function is removed, but a leftover `synonyms_extensions` section must not prevent the server from starting.
+        "synonyms_extensions",
 
         /// Background pool settings (legacy, moved to merge_tree section)
         "background_processing_pool_thread_sleep_seconds",

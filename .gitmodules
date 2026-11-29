@@ -155,9 +155,6 @@
 [submodule "contrib/libstemmer_c"]
 	path = contrib/libstemmer_c
 	url = https://github.com/ClickHouse/libstemmer_c
-[submodule "contrib/wordnet-blast"]
-	path = contrib/wordnet-blast
-	url = https://github.com/ClickHouse/wordnet-blast
 [submodule "contrib/libpqxx"]
 	path = contrib/libpqxx
 	url = https://github.com/ClickHouse/libpqxx

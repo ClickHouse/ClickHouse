@@ -955,10 +955,6 @@ if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
 endif()
 
-if (ENABLE_NLP)
-    target_link_libraries(dbms PUBLIC ch_contrib::wnb)
-endif()
-
 if (TARGET ch_contrib::ulid)
     target_link_libraries(dbms PUBLIC ch_contrib::ulid)
 endif()

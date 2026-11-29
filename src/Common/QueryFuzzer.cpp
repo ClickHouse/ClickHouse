@@ -7110,7 +7110,7 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
              "detectLanguage",
              "detectLanguageMixed"},
             /// Word-level NLP (language/extension + word)
-            {"stem", "lemmatize", "synonyms"},
+            {"stem", "lemmatize"},
             /// AI functions over (text, const String arg, [params]): instruction / condition / language / model
             {"aiEmbed", "aiExtract", "aiFilter", "aiTranslate"},
             /// AI functions over (text, const Array(String) categories, [params])
