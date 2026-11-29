@@ -52,6 +52,9 @@ private:
         bool send_in_flight TSA_GUARDED_BY(mutex) = false;
     };
 
+    /// Appends each worker's part of the stage to that worker's last queued batch, or one batch per task when batching is off.
+    void appendStagesToBatches(StagePerWorker stage);
+
     /// A new queued batch of `worker`, with the query's fields.
     DistributedQueryTaskBatch & addBatch(WorkerIndex worker);
 

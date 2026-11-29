@@ -79,6 +79,17 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
 
 void RemoteTaskDispatcher::enqueueStage(StagePerWorker stage)
 {
+    appendStagesToBatches(std::move(stage));
+
+    if (stages_per_flush && ++stages_since_flush >= *stages_per_flush)
+    {
+        stages_since_flush = 0;
+        flush();
+    }
+}
+
+void RemoteTaskDispatcher::appendStagesToBatches(StagePerWorker stage)
+{
     for (auto & [worker, worker_stage] : stage)
     {
         if (batch_dispatch)
@@ -96,12 +107,6 @@ void RemoteTaskDispatcher::enqueueStage(StagePerWorker stage)
             batch_stage.serialized_query_plan = worker_stage.serialized_query_plan;
             batch_stage.tasks.push_back(std::move(task));
         }
-    }
-
-    if (stages_per_flush && ++stages_since_flush >= *stages_per_flush)
-    {
-        stages_since_flush = 0;
-        flush();
     }
 }
 
