@@ -871,6 +871,10 @@ void AlterCommand::apply(
     }
     else if (type == DROP_COLUMN)
     {
+        /// The table keeps the virtual columns, and so their implicit indices.
+        if (isClearOfBlockColumns(metadata))
+            return;
+
         metadata.dropImplicitIndicesForColumn(column_name);
 
         /// Otherwise just clear data on disk
@@ -1709,7 +1713,8 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
 
     if (type == DROP_COLUMN)
     {
-        decision.requires_mutation = metadata.columns.hasColumnOrNested(GetColumnsOptions::AllPhysical, column_name);
+        decision.requires_mutation = metadata.columns.hasColumnOrNested(GetColumnsOptions::AllPhysical, column_name)
+            || isClearOfBlockColumns(metadata);
         return decision;
     }
 
@@ -1777,6 +1782,11 @@ bool AlterCommand::isTTLAlter(const StorageInMemoryMetadata & metadata) const
 bool AlterCommand::isRemovingProperty() const
 {
     return to_remove != RemoveProperty::NO_PROPERTY;
+}
+
+bool AlterCommand::isClearOfBlockColumns(const StorageInMemoryMetadata & metadata) const
+{
+    return type == DROP_COLUMN && clear && DB::isClearOfBlockColumns(column_name, metadata);
 }
 
 bool AlterCommand::isDropOrRename() const
@@ -1954,7 +1964,7 @@ void AlterCommands::apply(
         auto partition_key = metadata_copy.partition_key.expression_list_ast->clone();
         FunctionNameNormalizer::visit(partition_key.get());
         metadata_copy.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
-            metadata_copy.columns, partition_key, minmax_columns, metadata_copy.primary_key, &metadata_copy.partition_key, key_context));
+            metadata_copy.columns, partition_key, minmax_columns, metadata_copy.primary_key, metadata_copy.sorting_key, &metadata_copy.partition_key, key_context));
     }
 
     // /// And in sample key expression
@@ -2226,7 +2236,7 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
                 || command.type == AlterCommand::COMMENT_COLUMN
                 || command.type == AlterCommand::RENAME_COLUMN)
         {
-            if (!has_column && command.if_exists)
+            if (!has_column && command.if_exists && !command.isClearOfBlockColumns(metadata))
                 command.ignore = true;
         }
         else if (command.type == AlterCommand::MODIFY_ORDER_BY)
@@ -2539,7 +2549,11 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         }
         else if (command.type == AlterCommand::DROP_COLUMN)
         {
-            if (all_columns.has(command.column_name) || (share_nested && all_columns.hasNested(command.column_name)))
+            if (command.isClearOfBlockColumns(*metadata))
+            {
+                /// Nothing to check: the columns stay in the table, the mutation only removes them from the parts.
+            }
+            else if (all_columns.has(command.column_name) || (share_nested && all_columns.hasNested(command.column_name)))
             {
                 if (!command.clear) /// CLEAR column is Ok even if there are dependencies.
                 {
