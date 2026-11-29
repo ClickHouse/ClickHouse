@@ -9,6 +9,8 @@ DROP TABLE IF EXISTS tp_ifnull;
 DROP TABLE IF EXISTS tn_ifnull;
 DROP TABLE IF EXISTS tp_nullif;
 DROP TABLE IF EXISTS tn_nullif;
+DROP TABLE IF EXISTS tp_if;
+DROP TABLE IF EXISTS tn_if;
 DROP TABLE IF EXISTS tp_nullif_str;
 DROP TABLE IF EXISTS tp_nullif_fs;
 DROP TABLE IF EXISTS tp_lc;
@@ -81,12 +83,18 @@ CREATE TABLE tp_nullif (id UInt32, s Nullable(String), INDEX tix s TYPE text(tok
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 CREATE TABLE tn_nullif (id UInt32, s Nullable(String), INDEX tix s TYPE text(tokenizer = splitByNonAlpha, preprocessor = nullIf(s, '')))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+CREATE TABLE tp_if (id UInt32, s Nullable(String), INDEX tix s TYPE text(tokenizer = splitByNonAlpha, preprocessor = if(isNull(s), 'fallback', s), postprocessor = lower(s)))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+CREATE TABLE tn_if (id UInt32, s Nullable(String), INDEX tix s TYPE text(tokenizer = splitByNonAlpha, preprocessor = if(isNull(s), 'fallback', s)))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 INSERT INTO tp_lower VALUES (1, NULL), (2, 'hello world'), (3, 'foo'), (4, '');
 INSERT INTO tn_lower VALUES (1, NULL), (2, 'hello world'), (3, 'foo'), (4, '');
 INSERT INTO tp_ifnull VALUES (1, NULL), (2, 'hello world'), (3, 'foo'), (4, '');
 INSERT INTO tn_ifnull VALUES (1, NULL), (2, 'hello world'), (3, 'foo'), (4, '');
 INSERT INTO tp_nullif VALUES (1, NULL), (2, 'hello world'), (3, 'foo'), (4, '');
 INSERT INTO tn_nullif VALUES (1, NULL), (2, 'hello world'), (3, 'foo'), (4, '');
+INSERT INTO tp_if VALUES (1, NULL), (2, 'hello world'), (3, 'foo'), (4, '');
+INSERT INTO tn_if VALUES (1, NULL), (2, 'hello world'), (3, 'foo'), (4, '');
 
 SELECT 'tp_lower', arraySort(groupArray(id)) FROM tp_lower WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 0;
 SELECT 'tn_lower', arraySort(groupArray(id)) FROM tn_lower WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 0;
@@ -97,6 +105,11 @@ SELECT 'tn_ifnull', arraySort(groupArray(id)) FROM tn_ifnull WHERE NOT hasAnyTok
 SELECT 'tp_nullif', arraySort(groupArray(id)) FROM tp_nullif WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 0;
 SELECT 'tn_nullif', arraySort(groupArray(id)) FROM tn_nullif WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 0;
 SELECT 'tp_nullif, direct read', arraySort(groupArray(id)) FROM tp_nullif WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+-- The preprocessor replaces the NULL but stays Nullable, so the NULL row is an ordinary non-match as well.
+SELECT 'tp_if', arraySort(groupArray(id)) FROM tp_if WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 0;
+SELECT 'tn_if', arraySort(groupArray(id)) FROM tn_if WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 0;
+SELECT 'tp_if, direct read', arraySort(groupArray(id)) FROM tp_if WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
+SELECT 'tn_if, direct read', arraySort(groupArray(id)) FROM tn_if WHERE NOT hasAnyTokens(s, 'hello') SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1;
 
 SELECT '3. String and FixedString with a NULL-producing preprocessor: the predicate is not Nullable.';
 
@@ -237,6 +250,8 @@ DROP TABLE tp_ifnull;
 DROP TABLE tn_ifnull;
 DROP TABLE tp_nullif;
 DROP TABLE tn_nullif;
+DROP TABLE tp_if;
+DROP TABLE tn_if;
 DROP TABLE tp_nullif_str;
 DROP TABLE tp_nullif_fs;
 DROP TABLE tp_lc;

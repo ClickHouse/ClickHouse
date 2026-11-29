@@ -180,6 +180,18 @@ bool expressionRemovesSourceNull(const ActionsDAG::Node & node)
     return !isNullableOrLowCardinalityNullable(effective.result_type);
 }
 
+/// True when the expression is NULL wherever its input is, e.g. `lower(str)` but not `if(isNull(str), 'x', str)`.
+bool expressionKeepsSourceNull(const ActionsDAG::Node & node)
+{
+    const auto & effective = peelWideningWrappers(node);
+
+    if (effective.type == ActionsDAG::ActionType::INPUT)
+        return true;
+
+    return isNullPropagating(effective)
+        && std::ranges::any_of(effective.children, [](const auto * child) { return expressionKeepsSourceNull(*child); });
+}
+
 }
 
 MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression_ast, const IndexDescription & index_description)
@@ -224,6 +236,9 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
 
         /// actions_for_constant runs on a plain non-nullable String, so a NULL can only come from the expression.
         produces_null = expressionCanSynthesizeNull(*actions_for_constant.getActionsDAG().getOutputs().front());
+
+        /// actions_for_index_column runs on the haystack, so this compares the NULLs before and after it.
+        keeps_null = !produces_null && expressionKeepsSourceNull(*actions_for_index_column.getActionsDAG().getOutputs().front());
 
         /// original_actions runs on the real source column, so its output is the effective haystack.
         if (isNullableOrLowCardinalityNullable(index_column_type))

@@ -726,9 +726,10 @@ private:
         const bool preprocessed = needApplyPreprocessor(function_name)
             && isNullableOrLowCardinalityNullable(function_node.result_type);
 
-        /// These NULLs are not in the argument's null map; only the rewritten haystack has them.
-        const bool preprocessor_makes_nulls
-            = preprocessed && anyPreprocessor(selected_conditions, [](const auto & p) { return p.producesNull(); });
+        /// The NULLs of e.g. `nullIf(str, '')` or `if(isNull(str), 'x', str)` are not the argument's;
+        /// only the rewritten haystack has them.
+        const bool preprocessor_moves_nulls = preprocessed
+            && anyPreprocessor(selected_conditions, [](const auto & p) { return !p.keepsNull() && !p.removesNull(); });
 
         /// `ifNull(str, '')` makes the predicate over a NULL row a plain 0: nothing to restore.
         if (preprocessed && anyPreprocessor(selected_conditions, [](const auto & p) { return p.removesNull(); }))
@@ -738,11 +739,11 @@ private:
         if (need_transform_function)
             node = processTextIndexFunction(*node, selected_conditions, rewritten_haystack, context);
 
-        if (preprocessor_makes_nulls)
+        if (preprocessor_moves_nulls)
             nullable_argument = rewritten_haystack;
 
         /// Nothing to restore them from: keep the original predicate so every part takes the row-level path.
-        const bool can_restore_nulls = !preprocessor_makes_nulls || nullable_argument;
+        const bool can_restore_nulls = !preprocessor_moves_nulls || nullable_argument;
 
         if (direct_read_from_text_index && can_restore_nulls)
             node = replaceFunctionsToVirtualColumns(
