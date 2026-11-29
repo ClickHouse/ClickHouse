@@ -11,7 +11,8 @@ INSERT INTO t_final_prewhere_bytes SELECT number, number % 1000, repeat(toString
 SETTINGS optimize_on_insert = 1;
 INSERT INTO t_final_prewhere_bytes SELECT number, number % 1000, 'new', 2 FROM numbers(50000, 1000);
 
-SET optimize_move_to_prewhere = 1, optimize_move_to_prewhere_if_final = 1, use_query_condition_cache = 0;
+-- `optimize_functions_to_subcolumns` would read only `payload.size` for `length(payload)`.
+SET optimize_move_to_prewhere = 1, optimize_move_to_prewhere_if_final = 1, use_query_condition_cache = 0, optimize_functions_to_subcolumns = 0;
 
 SELECT count(), sum(length(payload)) FROM t_final_prewhere_bytes FINAL WHERE v = 7
 SETTINGS optimize_move_to_prewhere_if_final_non_intersecting = 0, log_comment = '05456_off';
