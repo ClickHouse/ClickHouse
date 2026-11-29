@@ -47,9 +47,10 @@ function move_state()
     echo "SELECT state FROM system.part_moves_between_shards WHERE database = currentDatabase() AND table = 'src' AND part_name = '$1'"
 }
 
+# src_r2 never becomes leader, so only src runs the moves (case 6 needs a patch on another replica than that).
 $CLIENT -q "
 CREATE TABLE src ($COLUMNS) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src', 'r1') $SETTINGS;
-CREATE TABLE src_r2 ($COLUMNS) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src', 'r2') $SETTINGS;
+CREATE TABLE src_r2 ($COLUMNS) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src', 'r2') $SETTINGS, replicated_can_become_leader = 0;
 CREATE TABLE dst ($COLUMNS) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst', 'r1') $SETTINGS;
 "
 
@@ -74,7 +75,15 @@ $CLIENT -q "UPDATE src_r2 SET val = 999, tag = 'UPDATED' WHERE id = 1" 2>&1 | $L
 # Other partitions are not affected.
 $CLIENT -q "UPDATE src SET tag = 'other_updated' WHERE part_key = 2 AND id = 3"
 
-$CLIENT -q "SYSTEM START FETCHES dst"
+# src_r2 does not run the DROP_RANGE of SOURCE_DROP, which holds the move once the destination has attached the part.
+$CLIENT -q "SYSTEM STOP REPLICATION QUEUES src_r2; SYSTEM START FETCHES dst;"
+wait_for "SELECT state = 'SOURCE_DROP' FROM system.part_moves_between_shards
+    WHERE database = currentDatabase() AND table = 'src' AND part_name = '$PART'" 1
+$CLIENT -q "SELECT ($(move_state "$PART")), (SELECT count() FROM system.parts
+    WHERE database = currentDatabase() AND table = 'dst' AND active AND partition_id = '1')"
+$CLIENT -q "UPDATE dst SET val = 999, tag = 'UPDATED' WHERE id = 1" 2>&1 | $LOCKED
+$CLIENT -q "DELETE FROM dst WHERE id = 2 SETTINGS lightweight_delete_mode = 'lightweight_update_force'" 2>&1 | $LOCKED
+$CLIENT -q "SYSTEM START REPLICATION QUEUES src_r2"
 wait_for "$(move_state "$PART")" DONE
 $CLIENT -q "
 SELECT ($(move_state "$PART"));
@@ -193,6 +202,24 @@ SELECT state, last_exception LIKE '%is not pinned anymore%' FROM system.part_mov
     WHERE database = currentDatabase() AND table = 'src' AND part_name = '$PART';
 SELECT 'src', * FROM src WHERE part_key = 6;
 SELECT 'dst', count() FROM dst WHERE part_key = 6;
+"
+
+echo "case 6: a patch that only another replica has"
+$CLIENT -q "INSERT INTO src VALUES (7, 12, 1200, 'remote'); SYSTEM SYNC REPLICA src_r2;"
+PART=$(part_of 7)
+# src, which runs the move, does not fetch the patch that src_r2 commits.
+$CLIENT -q "SYSTEM STOP FETCHES src"
+$CLIENT -q "UPDATE src_r2 SET val = 1212 WHERE part_key = 7"
+$CLIENT -q "ALTER TABLE src MOVE PART '$PART' TO SHARD '$DST'" 2>/dev/null
+wait_for "SELECT count() FROM system.part_moves_between_shards WHERE database = currentDatabase() AND table = 'src'
+    AND part_name = '$PART' AND state NOT IN ('DONE', 'CANCELLED')" 0
+$CLIENT -q "
+SELECT countIf(state != 'CANCELLED'), countIf(state = 'CANCELLED' AND last_exception NOT LIKE '%APPLY PATCHES%')
+    FROM system.part_moves_between_shards WHERE database = currentDatabase() AND table = 'src' AND part_name = '$PART';
+SELECT 'dst', count() FROM dst WHERE part_key = 7;
+SYSTEM START FETCHES src;
+SYSTEM SYNC REPLICA src;
+SELECT 'src', * FROM src WHERE part_key = 7;
 "
 
 $CLIENT -q "
