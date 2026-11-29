@@ -168,6 +168,9 @@ private:
     bool subscription_stale = false;
 
     std::mutex use_mutex;
+    /// The total size of the messages in `buffered`.
+    size_t buffered_bytes = 0;
+    void recountBufferedBytes();
     /// The number of messages dropped because `buffered` was full.
     UInt64 num_dropped_messages = 0;
     bool dropping_messages = false;

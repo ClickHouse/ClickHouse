@@ -139,7 +139,11 @@ public:
     String newInbox();
 
     /// The messages of the subscriptions that were received but not returned yet. Works also after a failure.
-    DequeWithMemoryTracking<Message> takeReceived() { return std::exchange(messages, {}); }
+    DequeWithMemoryTracking<Message> takeReceived()
+    {
+        messages_bytes = 0;
+        return std::exchange(messages, {});
+    }
 
     /// Reads what is already there, answers `PING` of the server, and sends a `PING` when it is due.
     void processIncoming();
@@ -162,6 +166,8 @@ private:
     void writeLine(std::string_view line);
     String readLine(Clock::time_point deadline);
     void readExact(char * to, size_t size, Clock::time_point deadline);
+    /// Reads and discards `size` bytes.
+    void skipBytes(size_t size, Clock::time_point deadline);
 
     /// Reads one operation of the server, waiting for its start at most until `start_deadline`.
     /// Returns false if nothing arrived. Messages are buffered, `PING` is answered.
@@ -214,6 +220,8 @@ private:
     String permission_violation;
 
     DequeWithMemoryTracking<Message> messages;
+    /// The total size of the data of `messages`.
+    size_t messages_bytes = 0;
     DequeWithMemoryTracking<Message> replies;
 };
 

@@ -60,6 +60,8 @@ constexpr size_t OUTPUT_BUFFER_SIZE = 1024 * 1024;
 
 /// A connection stops reading messages once it has buffered this many: the server is back-pressured through TCP.
 constexpr size_t MAX_BUFFERED_MESSAGES = 100000;
+/// And at most this many bytes of their data: a few large messages must not take gigabytes.
+constexpr size_t MAX_BUFFERED_BYTES = 256 * 1024 * 1024;
 
 /// How many operations `processIncoming` reads at most in one call.
 constexpr size_t MAX_OPERATIONS_PER_PROCESSING = 100000;
@@ -772,6 +774,37 @@ bool Connection::readOperation(Clock::time_point start_deadline)
         if (header_size > total_size || total_size > max_payload + MAX_LINE_SIZE)
             fail(fmt::format("invalid size {} of a message, the maximum payload is {}", total_size, max_payload));
 
+        /// Decided before the payload is read, so that a message that is not kept is not allocated either.
+        bool keep = true;
+        if (replies_sid && message.sid == replies_sid)
+        {
+            /// Only the reply that `request` waits for is kept: anyone who can publish to the inbox could fill the memory.
+            keep = !awaited_reply.empty() && message.subject == awaited_reply;
+        }
+        else if (total_size > header_size
+            && (messages.size() >= MAX_BUFFERED_MESSAGES || messages_bytes + (total_size - header_size) > MAX_BUFFERED_BYTES))
+        {
+            /// A consumer that is not read from has a bounded buffer. The rest of the operations is still read, so that
+            /// `PING` and `PONG` keep the connection alive, and new messages are dropped, as by the previous client for a
+            /// slow consumer. JetStream redelivers them, as they are not acknowledged. Messages without data (e.g. the end of
+            /// a JetStream pull request) are always kept.
+            keep = false;
+            ++num_dropped_messages;
+            if (!std::exchange(dropping_messages, true))
+                LOG_WARNING(log, "{} messages ({} bytes) from NATS server {} are not read, dropping the new ones (dropped {} in total)",
+                    messages.size(), messages_bytes, server_for_log, num_dropped_messages);
+        }
+
+        if (!keep)
+        {
+            skipBytes(total_size, deadline);
+            char end[2];
+            readExact(end, 2, deadline);
+            if (end[0] != '\r' || end[1] != '\n')
+                fail("a message does not end with CRLF");
+            return true;
+        }
+
         String payload;
         payload.resize(total_size);
         readExact(payload.data(), total_size, deadline);
@@ -790,24 +823,13 @@ bool Connection::readOperation(Clock::time_point start_deadline)
 
         if (replies_sid && message.sid == replies_sid)
         {
-            /// Only the reply that `request` waits for is kept: anyone who can publish to the inbox could fill the memory.
-            if (!awaited_reply.empty() && message.subject == awaited_reply)
-                replies.push_back(std::move(message));
+            replies.push_back(std::move(message));
             return true;
         }
 
-        /// A consumer that is not read from has a bounded buffer. The rest of the operations is still read, so that
-        /// `PING` and `PONG` keep the connection alive, and new messages are dropped, as by the previous client for a slow
-        /// consumer. JetStream redelivers them, as they are not acknowledged.
-        if (messages.size() >= MAX_BUFFERED_MESSAGES)
-        {
-            ++num_dropped_messages;
-            if (!std::exchange(dropping_messages, true))
-                LOG_WARNING(log, "{} messages from NATS server {} are not read, dropping the new ones (dropped {} in total)",
-                    messages.size(), server_for_log, num_dropped_messages);
-            return true;
-        }
-        dropping_messages = false;
+        if (!message.data.empty())
+            dropping_messages = false;
+        messages_bytes += message.data.size();
         messages.push_back(std::move(message));
         return true;
     }
@@ -1026,7 +1048,8 @@ std::optional<Message> Connection::receive(Poco::Timespan timeout)
             /// Read what has arrived already as well: data left in the socket is lost if the server resets the connection,
             /// while received messages are kept by `takeReceived`.
             const auto now = Clock::now();
-            for (size_t i = 0; i < MAX_OPERATIONS_PER_PROCESSING && messages.size() < MAX_BUFFERED_MESSAGES; ++i)
+            for (size_t i = 0; i < MAX_OPERATIONS_PER_PROCESSING && messages.size() < MAX_BUFFERED_MESSAGES
+                 && messages_bytes < MAX_BUFFERED_BYTES; ++i)
             {
                 if (!readOperation(now))
                     break;
@@ -1040,7 +1063,19 @@ std::optional<Message> Connection::receive(Poco::Timespan timeout)
         return {};
     auto message = std::move(messages.front());
     messages.pop_front();
+    messages_bytes -= message.data.size();
     return message;
+}
+
+void Connection::skipBytes(size_t size, Clock::time_point deadline)
+{
+    char buffer[4096];
+    while (size > 0)
+    {
+        const size_t chunk = std::min(size, sizeof(buffer));
+        readExact(buffer, chunk, deadline);
+        size -= chunk;
+    }
 }
 
 String Connection::newInbox()

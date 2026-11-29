@@ -19,6 +19,8 @@ static constexpr UInt64 WAIT_SLICE_MS = 100;
 static constexpr size_t MAX_BUFFERED_WHILE_IDLE = 10000;
 /// The limit of the messages that a consumer keeps, also across reconnects: each connection buffers at most as many too.
 static constexpr size_t MAX_BUFFERED_MESSAGES = 100000;
+/// And of their size.
+static constexpr size_t MAX_BUFFERED_BYTES = 256 * 1024 * 1024;
 
 INATSConsumer::INATSConsumer(
     const NATSConfiguration & configuration,
@@ -76,8 +78,16 @@ void INATSConsumer::discardUnreadCoreMessages()
             ++num_discarded;
     }
     buffered = std::move(kept);
+    recountBufferedBytes();
     if (num_discarded)
         LOG_DEBUG(log, "Discarded {} messages that were received but not read before unsubscribing", num_discarded);
+}
+
+void INATSConsumer::recountBufferedBytes()
+{
+    buffered_bytes = 0;
+    for (const auto & message : buffered)
+        buffered_bytes += message.message.size();
 }
 
 void INATSConsumer::serviceWhileOwned()
@@ -91,7 +101,8 @@ void INATSConsumer::serviceWhileOwned()
 
 void INATSConsumer::addReceived(NATSClient::Message message)
 {
-    if (!message.data.empty() && buffered.size() >= MAX_BUFFERED_MESSAGES)
+    if (!message.data.empty()
+        && (buffered.size() >= MAX_BUFFERED_MESSAGES || buffered_bytes + message.data.size() > MAX_BUFFERED_BYTES))
     {
         /// As at the limit of a connection: core NATS cannot redeliver, as with a slow consumer of the previous client,
         /// and JetStream redelivers what is not acknowledged.
@@ -104,6 +115,7 @@ void INATSConsumer::addReceived(NATSClient::Message message)
 
     if (!message.data.empty())
     {
+        buffered_bytes += message.data.size();
         buffered.push_back(MessageData{.message = std::move(message.data), .subject = std::move(message.subject), .reply = std::move(message.reply)});
         return;
     }
@@ -293,6 +305,7 @@ ReadBufferPtr INATSConsumer::consume(std::optional<UInt64> timeout_ms)
 
     current = std::move(buffered.front());
     buffered.pop_front();
+    buffered_bytes -= current.message.size();
 
     if (needsAck())
         consumed_messages.push_back(current.reply);
@@ -355,6 +368,7 @@ void INATSConsumer::finishAndReturnUnprocessed(SkippedMessages skipped_messages_
             kept.push_back(std::move(message));
     }
     buffered = std::move(kept);
+    recountBufferedBytes();
     if (subscribed && !connection.hasFailed())
     {
         try

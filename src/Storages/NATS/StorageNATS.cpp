@@ -964,6 +964,13 @@ void StorageNATS::threadFunc()
     {
         if (stream_control.isBlocked() && consumers_ready)
             unsubscribeConsumers(/* discard_unread */ true);
+        else if (!is_connected || !deps_ready)
+        {
+            /// Nothing streams until all consumers are connected and the views are ready: the consumers that are still
+            /// subscribed would take messages (with core NATS, also from the other members of a queue group) meanwhile.
+            /// They subscribe again together once the table can stream. What they received is kept.
+            unsubscribeConsumers(/* discard_unread */ false);
+        }
 
         /// While paused/stopped/views unready/disconnected the loop above does no work, so reschedule with a delay to avoid
         /// busy-looping; SYSTEM START reschedules it promptly via `scheduleStreamingTasks`.
