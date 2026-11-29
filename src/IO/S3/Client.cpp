@@ -503,7 +503,7 @@ std::optional<S3::URI> Client::getURIForRequest(const RequestType & request) con
     const Poco::URI regional_endpoint(regional_uri->endpoint);
     if (!remote_host_filter.isBucketAllowed(regional_endpoint.getHost(), regional_endpoint.getPort(), String(bucket)))
     {
-        auto resolved_request = request;
+        auto resolved_request = request; // NOLINT(performance-unnecessary-copy-initialization): modified by the const overrideURI
         resolved_request.overrideURI(*regional_uri);
         auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
         auto resolved = endpoint_provider->ResolveEndpoint(resolved_request.GetEndpointContextParams());
@@ -562,7 +562,7 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
         }
     }
 
-    auto bucket_uri = getURIForBucket(bucket);
+    auto bucket_uri = getURIForRequest(request);
     if (!bucket_uri)
     {
         if (auto maybe_error = updateURIForBucketForHead(bucket); maybe_error.has_value())

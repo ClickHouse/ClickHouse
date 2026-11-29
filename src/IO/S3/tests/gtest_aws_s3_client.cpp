@@ -1872,8 +1872,9 @@ TEST(IOTestAwsS3Client, WrongSigningRegionBadRequest)
 namespace
 {
 
-/// Answers `HeadBucket` with region `us-west-2`, a `HEAD` of `bucket-f` outside it with a `301`, a `GET` outside it with
-/// a wrong-region `400`, else an empty object whose host it records.
+/// Answers `HeadBucket` with region `us-west-2`, a `HEAD` of `bucket-f` or `bucket-g` outside it with a `301` (naming the
+/// region only for `bucket-f`), a listing of `bucket-f` with a `403`, a `GET` outside it with a wrong-region `400`, else an
+/// empty object whose host it records.
 class BucketRegionHandler : public Poco::Net::HTTPRequestHandler
 {
 public:
@@ -1883,10 +1884,18 @@ public:
         const Poco::URI uri(request.getURI());
         const auto & path = uri.getPath();
         if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_HEAD && !uri.getHost().contains(".s3.us-west-2.")
-            && request.getURI().contains("bucket-f"))
+            && (request.getURI().contains("bucket-f") || request.getURI().contains("bucket-g")))
         {
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_MOVED_PERMANENTLY);
-            response.set("x-amz-bucket-region", "us-west-2");
+            if (request.getURI().contains("bucket-f"))
+                response.set("x-amz-bucket-region", "us-west-2");
+            response.setContentLength(0);
+            response.send();
+            return;
+        }
+        if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET && path == "/" && request.getURI().contains("bucket-f"))
+        {
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_FORBIDDEN);
             response.setContentLength(0);
             response.send();
             return;
@@ -2023,8 +2032,12 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
         host_of_request("us-east-1", "", "http://s3.amazonaws.com", "bucket-e", /* get_object = */ true),
         "bucket-e.s3.us-west-2.amazonaws.com");
 
-    /// An explicit wrong region is corrected by a `301` to a `HEAD`, and the `HEAD` is retried at the regional endpoint.
+    /// An explicit wrong region is corrected by a `301` to a `HEAD`, and the `HEAD` is retried at the regional endpoint
+    /// without listing the bucket.
     EXPECT_EQ(host_of_request("us-east-1", "", "http://s3.amazonaws.com", "bucket-f"), "bucket-f.s3.us-west-2.amazonaws.com");
+
+    /// A `301` that does not name the region: the listing learns it, and the `HEAD` is retried at the regional endpoint.
+    EXPECT_EQ(host_of_request("us-east-1", "", "http://s3.amazonaws.com", "bucket-g"), "bucket-g.s3.us-west-2.amazonaws.com");
 }
 
 namespace DB::ErrorCodes
