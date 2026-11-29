@@ -152,6 +152,12 @@ syslog, archive reading (`libarchive` needs a hand-written Windows `config.h`), 
 writes to the local object storage (they need `flock` on a directory and sub-second
 modification times), and the web terminal.
 
+**`clickhouse-disks` paths on non-local disks.** `DiskWithPath` joins and normalizes its virtual
+paths through `std::filesystem`, which on Windows also treats `\` as a separator. An object
+whose name contains a backslash on an object-storage disk therefore cannot be navigated to or
+completed by `clickhouse-disks.exe`. The fix is to do the path handling of `clickhouse-disks`
+in string space, with `std::filesystem` only for the `local` disk.
+
 **The `server` mode is rejected up front.** `clickhouse server` prints that the server is not
 supported on Windows and exits: its startup goes through `BaseDaemon`, which needs POSIX
 signals and `fork`. The `clickhouse-server` alias is not installed. `clickhouse-server-lib`
