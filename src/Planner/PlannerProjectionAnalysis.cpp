@@ -23,6 +23,9 @@
 #include <Parsers/ASTSubquery.h>
 #include <Storages/IStorage.h>
 
+#include <algorithm>
+#include <ranges>
+
 namespace DB
 {
 
@@ -45,8 +48,7 @@ ASTPtr makeStoredNameAST(const QueryTreeNodePtr & node, const ContextPtr & conte
 ASTPtr makeStoredNameASTs(const QueryTreeNodes & nodes, const ContextPtr & context)
 {
     auto list = make_intrusive<ASTExpressionList>();
-    for (const auto & node : nodes)
-        list->children.push_back(makeStoredNameAST(node, context));
+    list->children = nodes | std::views::transform([&](const auto & node) { return makeStoredNameAST(node, context); }) | std::ranges::to<ASTs>();
     return list;
 }
 
@@ -190,14 +192,7 @@ void removeConstantGroupByKeys(QueryNode & query_node, bool has_aggregate_functi
 
 bool hasSubquery(const ASTPtr & ast)
 {
-    if (ast->as<ASTSubquery>())
-        return true;
-
-    for (const auto & child : ast->children)
-        if (child && hasSubquery(child))
-            return true;
-
-    return false;
+    return ast->as<ASTSubquery>() || std::ranges::any_of(ast->children, [](const auto & child) { return child && hasSubquery(child); });
 }
 
 using ScalarSubqueryValues = std::unordered_map<const IAST *, ASTPtr>;
@@ -259,7 +254,7 @@ ContextMutablePtr createProjectionAnalysisContext(const ASTPtr & query_ast, cons
     auto query_context = Context::createCopy(context);
     query_context->setSetting("enable_positional_arguments", false);
     query_context->setSetting("rewrite_in_to_join", false);
-    query_context->resetSettingsToDefaultValue(Strings(kept_settings.begin(), kept_settings.end()));
+    query_context->resetSettingsToDefaultValue(kept_settings | std::ranges::to<Strings>());
     /// `*` in a projection never has `MATERIALIZED` and `ALIAS` columns
     query_context->setSetting("asterisk_include_materialized_columns", false);
     query_context->setSetting("asterisk_include_alias_columns", false);

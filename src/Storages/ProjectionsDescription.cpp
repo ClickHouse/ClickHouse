@@ -49,6 +49,8 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
+#include <ranges>
+
 namespace DB
 {
 
@@ -244,15 +246,15 @@ std::pair<ProjectionPlanner, NamesAndTypesList> planProjectionQuery(
 
     ProjectionPlanner planner(result.query_ast, table, context);
 
-    auto read_columns = planner.getSourceColumns();
-    NamesAndTypesList source_columns(read_columns.begin(), read_columns.end());
+    auto source_columns = planner.getSourceColumns() | std::ranges::to<NamesAndTypesList>();
     sortByPositionInTable(source_columns, columns);
 
     /// a part has no `EPHEMERAL` columns
     auto ephemeral_columns = columns.getEphemeral();
-    for (const auto & column : source_columns)
-        if (!ephemeral_columns.contains(column.name))
-            result.required_columns.push_back(column.name);
+    result.required_columns = source_columns
+        | std::views::transform(&NameAndTypePair::name)
+        | std::views::filter([&](const auto & name) { return !ephemeral_columns.contains(name); })
+        | std::ranges::to<Names>();
     /// one column is needed to count the rows
     if (result.required_columns.empty())
         result.required_columns.push_back(ExpressionActions::getSmallestColumn(columns.getAllPhysical()).name);

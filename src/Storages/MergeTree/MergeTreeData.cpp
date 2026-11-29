@@ -7402,9 +7402,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 {
                     /// a key can be an alias of the projection query, so the keys come from the resolved query
                     auto query_tree = buildProjectionQueryTree(projection.query_ast, projection.createQuerySource(old_metadata), local_context);
-                    ConvertToASTOptions ast_options;
-                    ast_options.fully_qualified_identifiers = false;
-                    uses_changed = ast_uses_changed_subcolumn(query_tree->as<QueryNode &>().getGroupByNode()->toAST(ast_options));
+                    uses_changed = ast_uses_changed_subcolumn(
+                        query_tree->as<QueryNode &>().getGroupByNode()->toAST({.fully_qualified_identifiers = false}));
                 }
 
                 /// A filtered projection's WHERE fixes the stored row set; a change that flips it leaves stale rows.
