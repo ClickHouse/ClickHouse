@@ -41,6 +41,8 @@ protected:
     /// Push nothing for the current input chunk, regardless of `skip_empty_chunks`.
     /// Called from `transform`.
     void dropOutput() { drop_output = true; }
+    /// Called by `prepare` when the output is finished. By default, stops reading the input.
+    virtual Status prepareOnOutputFinished();
 
 public:
     ISimpleTransform(Block input_header_, Block output_header_, bool skip_empty_chunks_);

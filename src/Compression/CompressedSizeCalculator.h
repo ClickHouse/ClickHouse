@@ -18,17 +18,9 @@ class CompressedSizeCalculator : public BufferWithOwnMemory<WriteBuffer>
 public:
     explicit CompressedSizeCalculator(CompressionCodecPtr codec_ = nullptr, size_t buf_size = DBMS_DEFAULT_BUFFER_SIZE);
 
-    /// Total on-disk size of the streamed input (not a single block). Call `finalize` first.
+    /// Total on-disk size of the streamed input, the open block included without flushing it.
     /// Per block: 16-byte checksum + block header + compressed payload.
-    UInt64 getCompressedBytes() const
-    {
-        chassert(isFinalized());
-        return compressed_total;
-    }
-
-    /// The size `getCompressedBytes` would report if the input ended now, without finalizing the buffer:
-    /// more input can be written after the call.
-    UInt64 peekCompressedBytes() const;
+    UInt64 getCompressedBytes() const;
 
     /// Size of the uncompressed input passed in via this buffer's `write`/streaming interface.
     UInt64 getUncompressedBytes() const { return count(); }

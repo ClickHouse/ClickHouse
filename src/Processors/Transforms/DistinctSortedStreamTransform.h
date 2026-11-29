@@ -73,6 +73,7 @@ private:
     ColumnNumbers other_columns_pos;
     Sizes other_columns_sizes;
     ColumnRawPtrs other_columns; // used during processing
+    Columns other_columns_holder; // owns the columns in `other_columns` with negative zeros replaced
     ColumnNumbers materialized_columns_pos;
 
     /// All the distinct key columns, for the standalone deduplication of query result previews.

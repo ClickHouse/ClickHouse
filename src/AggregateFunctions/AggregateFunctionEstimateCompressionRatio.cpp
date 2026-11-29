@@ -53,8 +53,7 @@ struct AggregationFunctionEstimateCompressionRatioData
 
     [[maybe_unused]] ~AggregationFunctionEstimateCompressionRatioData()
     {
-        /// Real cancellation can happen only in case of exception
-        /// In other cases the data will be read via finalizeAndGetSizes()
+        /// Only insertResultInto finalizes the calculator: serialize and merge read the sizes of an open one.
         if (calculator)
             calculator->cancel();
     }
@@ -73,17 +72,14 @@ private:
     {
         Data & data_ref = data(place);
 
-        /// When aggregating on windows transformed columns, the function WindowTransform::appendChunk
-        /// calls updateAggregationState + writeOutCurrentRow in a loop.
-        /// writeOutCurrentRow finalizes the buffer to flush and compute sizes, but doesn't deletes it.
-        /// Ideally on finalized buffers we could "reinitialize" without reconstructing the whole object buffer.
-        if (!data_ref.calculator || data_ref.calculator->isFinalized())
+        if (!data_ref.calculator)
             data_ref.calculator = std::make_unique<CompressedSizeCalculator>(
                 getCodecOrDefault(),
                 roundCompressBlockSizeToWholeValues(block_size_bytes.value_or(DBMS_DEFAULT_BUFFER_SIZE), *argument_types[0]));
     }
 
-    std::pair<UInt64, UInt64> finalizeAndGetSizes(ConstAggregateDataPtr __restrict place) const
+    /// Does not modify the state: serialize and merge may read one shared state from several threads at once.
+    std::pair<UInt64, UInt64> getSizes(ConstAggregateDataPtr __restrict place) const
     {
         const Data & data_ref = data(place);
 
@@ -92,28 +88,8 @@ private:
 
         if (data_ref.calculator)
         {
-            data_ref.calculator->finalize();
-
             uncompressed_size += data_ref.calculator->getUncompressedBytes();
             compressed_size += data_ref.calculator->getCompressedBytes();
-        }
-
-        return {uncompressed_size, compressed_size};
-    }
-
-    /// The same sizes as `finalizeAndGetSizes`, but the state is left as it is, so the aggregation can continue
-    /// into it: serialization is used to copy a live state, e.g. for query result previews.
-    std::pair<UInt64, UInt64> getSizesWithoutFinalizing(ConstAggregateDataPtr __restrict place) const
-    {
-        const Data & data_ref = data(place);
-
-        UInt64 uncompressed_size = data_ref.merged_uncompressed_size;
-        UInt64 compressed_size = data_ref.merged_compressed_size;
-
-        if (data_ref.calculator)
-        {
-            uncompressed_size += data_ref.calculator->getUncompressedBytes();
-            compressed_size += data_ref.calculator->peekCompressedBytes();
         }
 
         return {uncompressed_size, compressed_size};
@@ -204,7 +180,7 @@ public:
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
-        auto [uncompressed_size, compressed_size] = finalizeAndGetSizes(rhs);
+        auto [uncompressed_size, compressed_size] = getSizes(rhs);
 
         data(place).merged_uncompressed_size += uncompressed_size;
         data(place).merged_compressed_size += compressed_size;
@@ -212,7 +188,7 @@ public:
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t>) const override
     {
-        auto [uncompressed_size, compressed_size] = getSizesWithoutFinalizing(place);
+        auto [uncompressed_size, compressed_size] = getSizes(place);
 
         writeVarUInt(uncompressed_size, buf);
         writeVarUInt(compressed_size, buf);
@@ -226,7 +202,11 @@ public:
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
-        auto [uncompressed_size, compressed_size] = finalizeAndGetSizes(place);
+        /// Finalized here because the reset below must not destroy an open buffer.
+        if (data(place).calculator)
+            data(place).calculator->finalize();
+
+        auto [uncompressed_size, compressed_size] = getSizes(place);
 
         /// Persist finalized sizes so the next add()/resetCalculatorIfNeeded() cycle
         /// preserves all previously accumulated data. Without this, window functions

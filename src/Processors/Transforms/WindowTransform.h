@@ -68,10 +68,7 @@ class WindowTransform final : public IProcessor
     void releaseUnusedBlocks();
 
 public:
-    WindowTransform(
-        SharedHeader input_header_, SharedHeader output_header_,
-        const WindowDescription & window_description_, const VectorWithMemoryTracking<WindowFunctionDescription> & functions);
-
+    WindowTransform(SharedHeader input_header_, SharedHeader output_header_, const WindowTransformParams & params_);
     ~WindowTransform() override;
 
     String getName() const override { return "WindowTransform"; }
@@ -93,10 +90,9 @@ private:
     DequeWithMemoryTracking<Chunk> pending_outputs;
     bool input_is_finished = false;
 
-    /// For the standalone evaluation of query result previews (see `QueryResultPreview.h`):
-    /// a copy of the constructor argument to build the fresh one-shot transform, the diverted
-    /// input chunk, and the computed preview waiting for the output port.
-    VectorWithMemoryTracking<WindowFunctionDescription> window_functions_for_preview;
+    /// For the standalone evaluation of query result previews (see `QueryResultPreview.h`) by a fresh
+    /// one-shot transform built from `params`: the diverted input chunk, and the computed preview
+    /// waiting for the output port.
     Chunk query_result_preview_input;
     Chunk pending_query_result_preview;
 
