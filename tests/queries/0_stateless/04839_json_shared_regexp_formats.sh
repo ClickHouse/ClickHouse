@@ -13,7 +13,7 @@ show_paths_query='SELECT arraySort(JSONDynamicPaths(j)), arraySort(JSONSharedDat
 
 write_row_binary()
 {
-    $CLICKHOUSE_LOCAL --enable_json_type=1 -q \
+    $CLICKHOUSE_LOCAL -q \
         "SELECT '{\"foo\":1,\"foobar\":2,\"keep\":3}'::JSON(max_dynamic_paths=10) AS j
          FORMAT RowBinary
          SETTINGS output_format_binary_write_json_as_string=0"
@@ -23,7 +23,7 @@ write_native()
 {
     local type=$1
     local ambient_setting=$2
-    $CLICKHOUSE_LOCAL --enable_json_type=1 -q \
+    $CLICKHOUSE_LOCAL -q \
         "SELECT CAST('{\"foo\":1,\"foobar\":2,\"keep\":3}' AS $type) AS j
          FORMAT Native
          SETTINGS
@@ -34,23 +34,23 @@ write_native()
 
 printf '%s\n' 'JSONEachRow partial'
 printf '%s\n' "$json_row" |
-    $CLICKHOUSE_LOCAL --enable_json_type=1 --structure="j $partial_type" --input-format=JSONEachRow \
+    $CLICKHOUSE_LOCAL --structure="j $partial_type" --input-format=JSONEachRow \
         --type_json_use_partial_match_to_skip_paths_by_regexp=0 -q "$show_paths_query"
 
 printf '%s\n' 'RowBinary partial'
 write_row_binary |
-    $CLICKHOUSE_LOCAL --enable_json_type=1 --structure="j $partial_type" --input-format=RowBinary \
+    $CLICKHOUSE_LOCAL --structure="j $partial_type" --input-format=RowBinary \
         --type_json_use_partial_match_to_skip_paths_by_regexp=0 -q "$show_paths_query"
 
 # Round-trip both the rules and the data through Native's flattened encoding.
 printf '%s\n' 'Native flattened partial'
 write_native "$partial_type" 0 |
-    $CLICKHOUSE_LOCAL --enable_json_type=1 --input-format=Native -q "$show_paths_query"
+    $CLICKHOUSE_LOCAL --input-format=Native -q "$show_paths_query"
 
 # Insert a flattened Native column into a destination with the rules.
 printf '%s\n' 'Native flattened conversion'
 write_native 'JSON(max_dynamic_paths=10)' 0 |
-    $CLICKHOUSE_LOCAL --enable_json_type=1 --input-format=Native -m -q \
+    $CLICKHOUSE_LOCAL --input-format=Native -m -q \
         "CREATE TABLE dst (j $partial_type) ENGINE=Memory;
          INSERT INTO dst SELECT j FROM table;
          SELECT arraySort(JSONDynamicPaths(j)), arraySort(JSONSharedDataPaths(j)) FROM dst"
