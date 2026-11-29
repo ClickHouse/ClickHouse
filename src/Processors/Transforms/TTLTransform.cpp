@@ -317,6 +317,7 @@ TTLTransform::TTLTransform(
             return;
 
         auto [default_expression, default_column_name] = build_default_expr(name);
+        auto physical_column = storage_columns.tryGetPhysical(name);
         algorithms.emplace_back(std::make_unique<TTLColumnAlgorithm>(
             getExpressions(description, subqueries_for_sets, context),
             description,
@@ -327,7 +328,7 @@ TTLTransform::TTLTransform(
             default_expression,
             default_column_name,
             isCompactPart(data_part),
-            sharesNestedOffsets(storage_, storage_columns.getPhysical(name))));
+            physical_column && sharesNestedOffsets(storage_, *physical_column)));
     };
 
     /// The TTL of a column that nothing recomputes goes first: a dependent has to read the value that
