@@ -472,7 +472,6 @@ void SortingStep::addHierarchicalMergingSorted(
             limit,
             always_read_till_end,
             /*out_row_sources_buf=*/nullptr,
-            /*filter_column_name=*/std::nullopt,
             /*use_average_block_sizes=*/false,
             /*apply_virtual_row_conversions=*/true);
     };

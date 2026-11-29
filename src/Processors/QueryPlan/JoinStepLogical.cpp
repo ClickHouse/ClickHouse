@@ -3163,11 +3163,11 @@ static bool hasEqualityBetweenTables(const JoinOperator & join_operator)
     return false;
 }
 
-/// Only the full-sort algorithms (`full_sorting_merge`, `parallel_full_sorting_merge`) and `ie_join`
+/// Only the full-sort algorithms (`full_sorting_merge`, `parallel_full_sorting_merge`) and `inequality` (formerly `ie_join`)
 /// put local `SortingStep`s under a join, so only they consume `max_streams_per_hierarchical_merge`.
 /// The algorithms in `join_algorithm` are tried in order, so a sorting algorithm may be used only when
 /// the algorithms before it can decline the join:
-/// - `ie_join` listed first may claim the join; listed later, it is used only when the join has no
+/// - `inequality` listed first may claim the join; listed later, it is used only when the join has no
 ///   equality between the tables (otherwise the equalities are claimed as hash join keys);
 /// - `full_sorting_merge` and `parallel_full_sorting_merge` are never reached after `hash`,
 ///   `parallel_hash` (parsed as `hash`), `prefer_partial_merge`, `default` or `auto`, because those never
@@ -3193,7 +3193,7 @@ static bool joinMayBuildFullSort(const JoinSettings & join_settings, const JoinO
     bool full_sort_reachable = true;
     for (auto algorithm : join_settings.join_algorithms)
     {
-        if (algorithm == JoinAlgorithm::IE_JOIN && (is_first || !has_equality))
+        if (algorithm == JoinAlgorithm::INEQUALITY && (is_first || !has_equality))
             return true;
 
         if ((algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE)
