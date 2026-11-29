@@ -217,7 +217,6 @@ static bool supportsRuntimeFilter(JoinAlgorithm join_algorithm, bool can_run_gra
         (join_algorithm == JoinAlgorithm::GRACE_HASH && can_run_grace_hash && join_strictness != JoinStrictness::Asof);
 }
 
-/// Whether the input is a read from a MergeTree table, possibly behind expressions and filters.
 static bool isPlainMergeTreeRead(const QueryPlan::Node * node)
 {
     while (node)
@@ -234,7 +233,6 @@ static bool isPlainMergeTreeRead(const QueryPlan::Node * node)
     return false;
 }
 
-/// Whether the right side is known to produce at most `join_runtime_filter_exact_values_limit` rows.
 static bool fitsExactKeySet(QueryPlan::Node & build_side, const QueryPlanOptimizationSettings & optimization_settings)
 {
     const auto rows = estimateReadRowsCount(
@@ -362,9 +360,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         join_step->getPlannedAlgorithm() != JoinAlgorithm::FULL_SORTING_MERGE &&
         std::ranges::any_of(join_algorithms, supports_runtime_filter);
 
-    /// `full_sorting_merge` reads both sides at once: its filter prunes what the left side reads after it is built.
-    /// Only for a MergeTree left side, and not for a MergeTree right side, whose in-order read and shard-by-PK-ranges merge it would prevent.
-    /// Only for a right side known to fit the exact set: the merge waits for the whole right side, and a filter over a larger one delays it.
+    /// Not over a MergeTree right side: the filter would prevent its in-order read and shard-by-PK-ranges merge.
     const bool use_full_sorting_merge_runtime_filter =
         join_kind_supports_runtime_filter &&
         !use_hash_join_runtime_filter &&

@@ -71,7 +71,6 @@ public:
     /// or std::nullopt if the cache cannot be used for it. See `updateQueryConditionCache`.
     [[nodiscard]] std::optional<UInt64> getFilterConditionHashForQueryConditionCache() const;
 
-    /// Whether the in-source filters (see `makeSourceFilter`) cannot drop a row of the snapshot.
     [[nodiscard]] bool sourceFilterKeepsAllRows() const;
 
     /// Lazy materialization (see `optimizeLazyMaterialization2`).

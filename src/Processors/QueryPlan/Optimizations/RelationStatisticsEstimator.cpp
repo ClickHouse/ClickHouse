@@ -718,7 +718,6 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         if (!storage_snapshot || !storage_snapshot->data)
             return RelationStats{};
         const auto & storage = assert_cast<const StorageMemory &>(*reading->getStorage());
-        /// The read returns the blocks of its snapshot, unless the table is filled during the query.
         const UInt64 estimated_rows = assert_cast<const StorageMemory::SnapshotData &>(*storage_snapshot->data).rows;
         const bool rows_exact = !storage.isFilledDuringQueryExecution() && !filter && reading->sourceFilterKeepsAllRows()
             && !mayStopReadingEarly(reading->getQueryInfo());

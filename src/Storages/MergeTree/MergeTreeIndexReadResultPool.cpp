@@ -340,7 +340,6 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 granules_before - granules_after, granules_before, part_info->getPartName());
         }
 
-        /// Not all filters are complete: prune the granules not read yet by the primary key once they are.
         if (!runtime_filters_ready && prune_primary_key && dynamic_predicate_builder)
         {
             const size_t marks_count = part_info->getIndexGranularity().getMarksCountWithoutFinal();

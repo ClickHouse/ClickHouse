@@ -21,21 +21,17 @@ using DataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 
 struct SkipIndexReadInput;
 
-/// Pruning of the granules of a part by its primary key with JOIN runtime filters that were not complete when the index
-/// read result of the part was built. The read of the probe side may start before the build side is read, e.g. with
-/// `full_sorting_merge`, which reads both sides at once. The pruning is decided by the first check of a granule after
-/// the filters are complete, so the read skips the granules it has not reached by then.
+/// Primary key pruning of a part by JOIN runtime filters that were not complete when its index read result was built
+/// (`full_sorting_merge` reads both sides at once). Decided at the first check of a granule after they complete.
 class DeferredRuntimeFilterPruning
 {
 public:
-    /// Whether the filters are complete.
     using IsReady = std::function<bool()>;
     /// The selected granules of the part, or an empty vector if nothing is pruned. Called once, after `IsReady` is true.
     using Compute = std::function<std::vector<bool>()>;
 
     DeferredRuntimeFilterPruning(IsReady is_ready_, Compute compute_);
 
-    /// Whether the filters drop the granule. False while they are not complete.
     [[nodiscard]] bool isGranulePruned(size_t mark) const;
 
 private:
@@ -116,8 +112,7 @@ public:
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
 
-    /// Prunes by the primary key with the dynamic predicate also when it is not complete yet at the time the result of
-    /// a part is built (see `DeferredRuntimeFilterPruning`). `is_ready` tells when it is complete.
+    /// Also prunes by the primary key with filters not complete when the result of a part is built, see `DeferredRuntimeFilterPruning`.
     void setDeferredRuntimeFilterPruning(DeferredRuntimeFilterPruning::IsReady is_ready);
 
     void cancel() noexcept { is_cancelled = true; }
