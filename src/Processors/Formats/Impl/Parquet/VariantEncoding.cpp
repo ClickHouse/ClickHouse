@@ -1470,11 +1470,13 @@ private:
         VectorWithMemoryTracking<JSONNode> nodes(1);
         for (auto it = ColumnObject::SortedPathsIterator(object, row, /*skip_typed_nulls_=*/true); !it.end(); it.next())
         {
-            const auto path_info = it.getCurrentPathInfo();
-            if (path_info.column->isNullAt(path_info.row))
+            auto path_info = it.getCurrentPathInfo();
+            auto [value_column, value_row] = path_info.getColumnAndRow();
+            if (value_column.isNullAt(value_row))
                 continue;
 
-            const size_t levels = std::count(path_info.path.begin(), path_info.path.end(), '.') + 1;
+            const std::string_view path = path_info.getPath();
+            const size_t levels = std::count(path.begin(), path.end(), '.') + 1;
             checkNestingDepth(depth + levels);
 
             size_t node = 0;
@@ -1482,9 +1484,9 @@ private:
             while (true)
             {
                 if (nodes[node].value)
-                    throwJSONPathConflict(path_info.path);
-                const size_t end = path_info.path.find('.', begin);
-                String key(path_info.path.substr(begin, end == std::string_view::npos ? end : end - begin));
+                    throwJSONPathConflict(path);
+                const size_t end = path.find('.', begin);
+                String key(path.substr(begin, end == std::string_view::npos ? end : end - begin));
                 if (settings.escape_dots_in_json_keys)
                     key = unescapeDotInJSONKey(key);
                 const auto [child_it, inserted] = nodes[node].children.try_emplace(std::move(key), nodes.size());
@@ -1497,15 +1499,15 @@ private:
                 begin = end + 1;
             }
             if (nodes[node].value || !nodes[node].children.empty())
-                throwJSONPathConflict(path_info.path);
+                throwJSONPathConflict(path);
 
             auto & value = nodes[node].value.emplace();
             depth += levels;
             SCOPE_EXIT({ depth -= levels; });
-            if (path_info.type == ColumnObject::SortedPathsIterator::PathType::TYPED)
-                encode(*path_info.column, *type.getTypedPaths().at(String(path_info.path)), path_info.row, value);
+            if (path_info.getType() == ColumnObject::SortedPathsIterator::PathType::TYPED)
+                encode(value_column, *type.getTypedPaths().at(String(path)), value_row, value);
             else
-                encodeDynamic(assert_cast<const ColumnDynamic &>(*path_info.column), path_info.row, value);
+                encodeDynamic(assert_cast<const ColumnDynamic &>(value_column), value_row, value);
         }
         writeJSONNode(nodes, 0, out);
     }
