@@ -1,3 +1,4 @@
+#include <base/safeExit.h>
 #include <base/pathToString.h>
 #include <Client.h>
 #include <base/defines.h>
@@ -1322,7 +1323,8 @@ void Client::processOptions(
             auto exit_code = e.code() % 256;
             if (exit_code == 0)
                 exit_code = 255;
-            _exit(exit_code);
+            /// Not `_exit`: `safeExit` also gives back the state of the Windows console.
+            safeExit(exit_code, LeakCheck::SkipQuietly);
         }
     }
 

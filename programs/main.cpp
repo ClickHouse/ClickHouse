@@ -1,5 +1,6 @@
 #include <base/pathToString.h>
 #include <base/phdr_cache.h>
+#include <base/safeExit.h>
 #include <base/scope_guard.h>
 #include <base/defines.h>
 #include <base/sanitizer_options.h>
@@ -604,6 +605,26 @@ static bool getUtf8Argv(int & argc, char **& argv)
 }
 #endif
 
+#if defined(OS_WINDOWS)
+/// What `main` changed in the console, to be put back on exit. Plain data, set before the function below is
+/// registered and never changed after: the function runs on the console control handler's thread as well,
+/// possibly while the main thread is exiting too, so it only reads them, and restoring twice is harmless.
+static UINT original_console_output_code_page = 0;
+static UINT original_console_input_code_page = 0;
+static std::pair<HANDLE, DWORD> original_console_output_modes[2];
+static size_t original_console_output_modes_size = 0;
+
+static void restoreConsoleState()
+{
+    for (size_t i = original_console_output_modes_size; i > 0; --i)
+        SetConsoleMode(original_console_output_modes[i - 1].first, original_console_output_modes[i - 1].second);
+    if (original_console_input_code_page != 0)
+        SetConsoleCP(original_console_input_code_page);
+    if (original_console_output_code_page != 0)
+        SetConsoleOutputCP(original_console_output_code_page);
+}
+#endif
+
 /// This allows to implement assert to forbid initialization of a class in static constructors.
 /// Usage:
 ///
@@ -635,16 +656,16 @@ int main(int argc_, char ** argv_)
     /// Query results are written as UTF-8 bytes, and a console renders the bytes written to it in its
     /// output code page. Select UTF-8 for the lifetime of the process and restore the user's code page
     /// on exit. Redirected output has no console code page and receives the bytes as they are.
-    static const UINT original_console_output_code_page = GetConsoleOutputCP();
-    if (original_console_output_code_page != 0 && original_console_output_code_page != CP_UTF8 && SetConsoleOutputCP(CP_UTF8))
-        std::atexit([] { SetConsoleOutputCP(original_console_output_code_page); });
+    const UINT console_output_code_page = GetConsoleOutputCP();
+    if (console_output_code_page != 0 && console_output_code_page != CP_UTF8 && SetConsoleOutputCP(CP_UTF8))
+        original_console_output_code_page = console_output_code_page;
 
     /// The input code page is separate. It decides the bytes that narrow reads of the console
     /// (`ReadFile` of stdin, as by a `File` table over it in `clickhouse-local`) produce from the
     /// characters typed. Redirected input has no console code page and is read as it is.
-    static const UINT original_console_input_code_page = GetConsoleCP();
-    if (original_console_input_code_page != 0 && original_console_input_code_page != CP_UTF8 && SetConsoleCP(CP_UTF8))
-        std::atexit([] { SetConsoleCP(original_console_input_code_page); });
+    const UINT console_input_code_page = GetConsoleCP();
+    if (console_input_code_page != 0 && console_input_code_page != CP_UTF8 && SetConsoleCP(CP_UTF8))
+        original_console_input_code_page = console_input_code_page;
 
     /// Formatting of `Pretty` formats, the progress bar and cursor control are written as ANSI escape
     /// sequences, and a console interprets them only with `ENABLE_VIRTUAL_TERMINAL_PROCESSING` set on
@@ -653,7 +674,6 @@ int main(int argc_, char ** argv_)
     /// the flag) and restores exactly that after reading a query, so the query output keeps it too.
     /// Standard output and standard error usually share one screen buffer: the second one then
     /// already has the flag and is left alone. Redirected output is not a console and is skipped.
-    static std::vector<std::pair<HANDLE, DWORD>> original_console_output_modes;
     for (DWORD std_handle : {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE})
     {
         HANDLE handle = GetStdHandle(std_handle);
@@ -661,14 +681,14 @@ int main(int argc_, char ** argv_)
         if (handle == nullptr || handle == INVALID_HANDLE_VALUE || !GetConsoleMode(handle, &mode))
             continue;
         if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0 && SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
-            original_console_output_modes.emplace_back(handle, mode);
+            original_console_output_modes[original_console_output_modes_size++] = {handle, mode};
     }
-    if (!original_console_output_modes.empty())
-        std::atexit([]
-        {
-            for (auto it = original_console_output_modes.rbegin(); it != original_console_output_modes.rend(); ++it)
-                SetConsoleMode(it->first, it->second);
-        });
+
+    /// The console is shared with the parent process and keeps what was set after this process is gone,
+    /// so it is given back on every exit: `atexit` covers the normal one, and `safeExit`, which skips
+    /// `atexit`, is how the console control handler leaves on an interrupt.
+    std::atexit(restoreConsoleState);
+    setSafeExitCallback(restoreConsoleState);
 #endif
 
     /// PHDR cache is required for query profiler to work reliably
