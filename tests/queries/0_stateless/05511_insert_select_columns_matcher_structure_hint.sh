@@ -37,11 +37,17 @@ DROP TABLE IF EXISTS t_05511_x;
 DROP TABLE IF EXISTS t_05511_tuple;
 DROP TABLE IF EXISTS t_05511_tuple_arg;
 DROP TABLE IF EXISTS t_05511_count;
+DROP TABLE IF EXISTS t_05511_tag;
+DROP TABLE IF EXISTS t_05511_tag3;
+DROP TABLE IF EXISTS t_05511_sn;
 DROP FUNCTION IF EXISTS $UDF;
 CREATE TABLE t_05511_x (x Int16) ENGINE = Memory;
 CREATE TABLE t_05511_tuple (x Int16, t Tuple(Int16, Int16)) ENGINE = Memory;
 CREATE TABLE t_05511_tuple_arg (s String, arr Array(Tuple(UInt8))) ENGINE = Memory;
 CREATE TABLE t_05511_count (s String, c UInt64) ENGINE = Memory;
+CREATE TABLE t_05511_tag (s String, c String) ENGINE = Memory;
+CREATE TABLE t_05511_tag3 (s String, n String, c String) ENGINE = Memory;
+CREATE TABLE t_05511_sn (s String, n UInt8) ENGINE = Memory;
 CREATE FUNCTION $UDF AS a -> a + coalesce(COLUMNS('y'), 0);
 
 SELECT 'COLUMNS regexp inside a function';
@@ -83,10 +89,10 @@ INSERT INTO t_05511 SELECT * FROM file('$CSV_FILE', CSVWithNames);
 SELECT * FROM t_05511;
 TRUNCATE TABLE t_05511;
 
-SELECT 'asterisk with EXCEPT';
-INSERT INTO t_05511 (x) SELECT * EXCEPT y FROM file('$CSV_FILE', CSVWithNames);
-SELECT * FROM t_05511;
-TRUNCATE TABLE t_05511;
+SELECT 'asterisk with EXCEPT keeps the structure of the insertion table';
+TRUNCATE TABLE t_05511_string;
+INSERT INTO t_05511_string (s) SELECT * EXCEPT n FROM file('$STRING_FILE', CSVWithNames);
+SELECT * FROM t_05511_string;
 
 SELECT 'Parquet';
 INSERT INTO t_05511_parquet SELECT other, array(COLUMNS('^[0-9]{1,3}\$')) FROM file('$PARQUET_FILE');
@@ -145,6 +151,34 @@ INSERT INTO t_05511_count SELECT s, count(*) FROM file('$STRING_FILE', CSVWithNa
 INSERT INTO t_05511_count SELECT s, row_number() OVER () FROM file('$STRING_FILE', CSVWithNames);
 SELECT * FROM t_05511_count;
 
+SELECT 'alias of a constant keeps the structure of the insertion table';
+INSERT INTO t_05511_tag WITH 'tag' AS k SELECT s, k FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_tag3 SELECT s, 'tag' AS k, k FROM file('$STRING_FILE', CSVWithNames);
+SELECT * FROM t_05511_tag;
+SELECT * FROM t_05511_tag3;
+TRUNCATE TABLE t_05511_tag;
+TRUNCATE TABLE t_05511_tag3;
+
+SELECT 'scalar subquery keeps the structure of the insertion table';
+INSERT INTO t_05511_tag SELECT s, (SELECT 'tag') FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_tag SELECT s, (SELECT toString(max(number)) FROM numbers(3)) FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_tag3 SELECT *, (SELECT 'tag') FROM file('$STRING_FILE', CSVWithNames);
+SELECT * FROM t_05511_tag ORDER BY c;
+SELECT * FROM t_05511_tag3;
+
+SELECT 'correlated scalar subquery';
+INSERT INTO t_05511 SELECT x, (SELECT y) FROM file('$CSV_FILE', CSVWithNames);
+SELECT * FROM t_05511;
+TRUNCATE TABLE t_05511;
+
+SELECT 'asterisk with REPLACE of a covered column keeps the structure of the insertion table';
+INSERT INTO t_05511_sn SELECT * REPLACE (concat(s, '!') AS s) FROM file('$STRING_FILE', CSVWithNames);
+SELECT * FROM t_05511_sn;
+
+SELECT 'asterisk with REPLACE of a removed column';
+INSERT INTO t_05511_x SELECT * EXCEPT y REPLACE (x + y AS x) FROM file('$CSV_FILE', CSVWithNames);
+SELECT * FROM t_05511_x;
+
 DROP FUNCTION $UDF;
 DROP TABLE t_05511;
 DROP TABLE t_05511_parquet;
@@ -153,6 +187,9 @@ DROP TABLE t_05511_x;
 DROP TABLE t_05511_tuple;
 DROP TABLE t_05511_tuple_arg;
 DROP TABLE t_05511_count;
+DROP TABLE t_05511_tag;
+DROP TABLE t_05511_tag3;
+DROP TABLE t_05511_sn;
 "
 
 rm -f "${USER_FILES_PATH:?}/$CSV_FILE" "${USER_FILES_PATH:?}/$PARQUET_FILE" "${USER_FILES_PATH:?}/$STRING_FILE" "${USER_FILES_PATH:?}/$ORDER_FILE"

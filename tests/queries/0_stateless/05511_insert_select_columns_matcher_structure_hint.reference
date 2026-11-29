@@ -14,8 +14,8 @@ count(*)
 1	1
 asterisk
 1	2
-asterisk with EXCEPT
-1	0
+asterisk with EXCEPT keeps the structure of the insertion table
+0123	[]
 Parquet
 a	[1,2]
 expression alias
@@ -43,3 +43,16 @@ named window
 count(*) and a window without columns keep the structure of the insertion table
 0123	1
 0123	1
+alias of a constant keeps the structure of the insertion table
+0123	tag
+0123	tag	tag
+scalar subquery keeps the structure of the insertion table
+0123	2
+0123	tag
+0123	1	tag
+correlated scalar subquery
+1	2
+asterisk with REPLACE of a covered column keeps the structure of the insertion table
+0123!	1
+asterisk with REPLACE of a removed column
+3
