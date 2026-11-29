@@ -995,6 +995,10 @@ static const ActionsDAG::Node * tryRewriteCoalesceComparison(
         if (child->result_type->onlyNull())
             continue;
 
+        /// A repeated argument is `NULL` wherever its first occurrence is, so it is never the result.
+        if (std::ranges::find(normalized_args, child) != normalized_args.end())
+            continue;
+
         if (!canContainNull(*child->result_type))
         {
             /// Non-Nullable terminator: a non-constant column folds into `y_M` (no separate
