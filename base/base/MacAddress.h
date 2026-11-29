@@ -27,7 +27,7 @@ struct MacAddress : StrongTypedef<UInt64, struct MacAddressTag>
     constexpr explicit MacAddress(UInt64 value) : StrongTypedef(value & 0xFFFFFFFFFFFFULL) {}
 
     /// Get the underlying 48-bit value
-    constexpr UInt64 toUInt64() const { return toUnderType() & 0xFFFFFFFFFFFFULL; }
+    [[nodiscard]] constexpr UInt64 toUInt64() const { return toUnderType() & 0xFFFFFFFFFFFFULL; }
 
     /// Comparison operators
     bool operator<(const MacAddress & rhs) const { return toUInt64() < rhs.toUInt64(); }
@@ -38,22 +38,22 @@ struct MacAddress : StrongTypedef<UInt64, struct MacAddressTag>
     bool operator!=(const MacAddress & rhs) const { return !operator==(rhs); }
 
     /// Check if this is a broadcast address (all FF)
-    constexpr bool isBroadcast() const { return toUInt64() == 0xFFFFFFFFFFFFULL; }
+    [[nodiscard]] constexpr bool isBroadcast() const { return toUInt64() == 0xFFFFFFFFFFFFULL; }
 
     /// Check if this is a multicast address (least significant bit of first octet is 1)
-    constexpr bool isMulticast() const { return (toUInt64() & 0x010000000000ULL) != 0; }
+    [[nodiscard]] constexpr bool isMulticast() const { return (toUInt64() & 0x010000000000ULL) != 0; }
 
     /// Check if this is a unicast address
-    constexpr bool isUnicast() const { return !isMulticast(); }
+    [[nodiscard]] constexpr bool isUnicast() const { return !isMulticast(); }
 
     /// Check if this is a locally administered address (second least significant bit of first octet is 1)
-    constexpr bool isLocallyAdministered() const { return (toUInt64() & 0x020000000000ULL) != 0; }
+    [[nodiscard]] constexpr bool isLocallyAdministered() const { return (toUInt64() & 0x020000000000ULL) != 0; }
 
     /// Check if this is a universally administered address
-    constexpr bool isUniversallyAdministered() const { return !isLocallyAdministered(); }
+    [[nodiscard]] constexpr bool isUniversallyAdministered() const { return !isLocallyAdministered(); }
 
     /// Check if this is a zero address
-    constexpr bool isZero() const { return toUInt64() == 0; }
+    [[nodiscard]] constexpr bool isZero() const { return toUInt64() == 0; }
 };
 
 }
