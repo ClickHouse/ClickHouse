@@ -1195,7 +1195,7 @@ static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_d
             {
                 cluster = distributed->tryGetCluster();
             }
-            catch (...)
+            catch (...) // NOLINT(bugprone-empty-catch)
             {
                 /// Ok: a cluster that cannot be looked up is not known yet either.
             }
