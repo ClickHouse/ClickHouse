@@ -3999,11 +3999,12 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
         scanned_disks.insert(disk_ptr->getName());
     }
 
-    std::set<MergeTreePartInfo> listed_parts;
+    /// The disks each listed part is on.
+    std::map<MergeTreePartInfo, NameSet> listed_parts;
     ActiveDataPartSet top_listed_parts(format_version);
     for (const auto & part : parts_to_load)
     {
-        listed_parts.insert(part.info);
+        listed_parts[part.info].insert(part.disk->getName());
         std::ignore = top_listed_parts.tryAdd(part.name);
     }
 
@@ -4019,9 +4020,13 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
             /// A `Deleting` part that nobody holds was left by `grabOldParts` below: nothing removes it on read-only disks.
             for (auto state : {DataPartState::Active, DataPartState::Outdated, DataPartState::Deleting})
                 for (const auto & part : getDataPartsStateRange(state))
-                    if (scanned_disks.contains(part->getDataPartStorage().getDiskName()) && !listed_parts.contains(part->info)
+                {
+                    const auto disk_name = part->getDataPartStorage().getDiskName();
+                    auto listed = listed_parts.find(part->info);
+                    if (scanned_disks.contains(disk_name) && (listed == listed_parts.end() || !listed->second.contains(disk_name))
                         && should_forget(part->info) && (state != DataPartState::Deleting || isSharedPtrUnique(part)))
                         unlisted_parts.push_back(part);
+                }
 
             outdateRemovedPartsLocally(unlisted_parts, part_lock);
 
@@ -4041,11 +4046,14 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
         return !gone_parts.empty();
     };
 
-    auto is_uncovered = [&](const MergeTreePartInfo & info) { return top_listed_parts.getContainingPart(info).empty(); };
-
-    /// A part no listed part covers is forgotten first, so it does not cover its replacements. A writer can then reuse its name
-    /// (block numbers restart from the parts on disk), and the query condition cache still holds verdicts for that name.
-    if (forget_unlisted_parts(is_uncovered) && getStorageID().hasUUID())
+    /// Forgotten before loading: a part no listed part covers, so it does not cover its replacements, and a part listed only on
+    /// another disk (e.g. moved there), which would shadow that copy in `seed`. A writer can then reuse their names (block numbers
+    /// restart from the parts on disk), and the query condition cache still holds verdicts for them.
+    auto forget_first = [&](const MergeTreePartInfo & info)
+    {
+        return listed_parts.contains(info) || top_listed_parts.getContainingPart(info).empty();
+    };
+    if (forget_unlisted_parts(forget_first) && getStorageID().hasUUID())
         getContext()->clearQueryConditionCache();
 
     PartLoadingTreeNodes parts_to_add;

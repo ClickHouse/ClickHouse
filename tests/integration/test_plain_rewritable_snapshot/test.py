@@ -231,3 +231,26 @@ def test_snapshot_disabled(start_cluster):
     assert snapshot_etag("data/no_snapshot/__meta/snapshot.bin") is None
 
     writer.query("DROP TABLE t_disabled SYNC")
+
+
+def test_readonly_replica_follows_moved_part(start_cluster):
+    writer.query("DROP TABLE IF EXISTS t_move SYNC")
+    writer.query(
+        "CREATE TABLE t_move (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'two_disks', "
+        "old_parts_lifetime = 0, cleanup_delay_period = 0, max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0"
+    )
+    writer.query("INSERT INTO t_move SELECT number FROM numbers(10)")
+    table_uuid = writer.query("SELECT uuid FROM system.tables WHERE database = 'default' AND table = 't_move'").strip()
+
+    reader.query("DROP TABLE IF EXISTS t_move SYNC")
+    reader.query(f"ATTACH TABLE t_move UUID '{table_uuid}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'two_disks_readonly', refresh_parts_interval = 1")
+    active_disk = "SELECT disk_name FROM system.parts WHERE database = 'default' AND table = 't_move' AND active"
+    assert reader.query(active_disk) == "disk_move_1_readonly\n"
+
+    # Once the writer removes the moved part from the first disk, the reader loads it from the second one.
+    writer.query("ALTER TABLE t_move MOVE PART 'all_1_1_0' TO DISK 'disk_move_2'")
+    wait_for(lambda: reader.query(active_disk) == "disk_move_2_readonly\n")
+    assert reader.query("SELECT groupArray(id) FROM (SELECT id FROM t_move ORDER BY id)") == "[0,1,2,3,4,5,6,7,8,9]\n"
+
+    reader.query("DROP TABLE t_move SYNC")
+    writer.query("DROP TABLE t_move SYNC")
