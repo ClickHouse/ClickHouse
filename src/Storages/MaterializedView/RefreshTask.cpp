@@ -1007,6 +1007,13 @@ void RefreshTask::doScheduling(bool is_shutdown)
 
         if (scheduling.target_durability_pending && !is_shutdown)
         {
+            /// The decision stays pending: `start` and `setRefreshesStopped(false)` schedule this task again.
+            if (scheduling.stop_requested || view->getContext()->getRefreshSet().refreshesStopped())
+            {
+                setState(RefreshState::Disabled, lock);
+                return;
+            }
+
             /// The cluster of a `Distributed` table in the target was not known when the view started up,
             /// which is the case for a cluster from cluster discovery. A refresh cannot insert into such a
             /// table either, so wait for the cluster instead of refreshing without the persisted state.

@@ -1008,3 +1008,61 @@ def test_a_distributed_target_on_a_discovered_cluster_keeps_its_state_across_res
         node.query(f"DROP TABLE IF EXISTS {distributed} SYNC")
         node.query(f"DROP TABLE IF EXISTS {source} SYNC")
         discovered_node.query(f"DROP TABLE IF EXISTS {remote_target} SYNC")
+
+
+def test_a_view_waiting_for_an_unknown_cluster_can_be_stopped_and_shut_down():
+    """While the view waits for the cluster of its `Distributed` target, `SYSTEM STOP VIEW` and a
+    server shutdown still stop it. A shutdown that cannot join it exits without flushing `Buffer`.
+    """
+    config_path = "/etc/clickhouse-server/config.d/rmv_vanishing_cluster.xml"
+    config = (
+        "<clickhouse><remote_servers><vanishing_shard><shard><replica>"
+        "<host>127.0.0.2</host><port>9000</port>"
+        "</replica></shard></vanishing_shard></remote_servers></clickhouse>"
+    )
+    remote_target = "rmv_vanishing_remote_target"
+    distributed = "rmv_vanishing_distributed"
+    view = "rmv_vanishing_view"
+    durable = "rmv_vanishing_durable"
+    buffered = "rmv_vanishing_buffer"
+    try:
+        node.exec_in_container(
+            ["bash", "-c", f"cat > {config_path} << 'EOF'\n{config}\nEOF"]
+        )
+        node.query("SYSTEM RELOAD CONFIG")
+        node.query(
+            f"CREATE TABLE {remote_target} (k UInt64) ENGINE = MergeTree ORDER BY k"
+        )
+        node.query(
+            f"CREATE TABLE {distributed} (k UInt64) "
+            f"ENGINE = Distributed(vanishing_shard, default, {remote_target})"
+        )
+        node.query(
+            f"CREATE MATERIALIZED VIEW {view} REFRESH AFTER 1 DAY APPEND "
+            f"TO {distributed} EMPTY AS SELECT toUInt64(1) AS k"
+        )
+        node.query(f"CREATE TABLE {durable} (k UInt64) ENGINE = MergeTree ORDER BY k")
+        node.query(
+            f"CREATE TABLE {buffered} (k UInt64) ENGINE = Buffer(default, {durable}, "
+            f"1, 3600, 3600, 1000000, 1000000, 1000000000, 1000000000)"
+        )
+
+        # The cluster is gone after the restart, so the view waits for it.
+        node.exec_in_container(["rm", "-f", config_path])
+        node.restart_clickhouse()
+        wait_for_refresh_info(view, "status", lambda x: x == "Scheduling")
+        assert "Refreshes wait until" in refresh_info(view, "exception")
+
+        node.query(f"SYSTEM STOP VIEW {view}")
+        node.query(f"SYSTEM WAIT VIEW {view}", settings={"max_execution_time": 10})
+        assert refresh_info(view, "status") == "Disabled"
+
+        node.query(f"SYSTEM START VIEW {view}")
+        wait_for_refresh_info(view, "status", lambda x: x == "Scheduling")
+        node.query(f"INSERT INTO {buffered} VALUES (1)")
+        node.restart_clickhouse()
+        assert node.query(f"SELECT count() FROM {durable}").strip() == "1"
+    finally:
+        node.exec_in_container(["rm", "-f", config_path])
+        for table in [view, distributed, buffered, durable, remote_target]:
+            node.query(f"DROP TABLE IF EXISTS {table} SYNC")
