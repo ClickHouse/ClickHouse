@@ -44,11 +44,12 @@ public:
     /// Held by a source while it uses the consumer.
     [[nodiscard]] std::unique_lock<std::mutex> lockForUse() { return std::unique_lock(use_mutex); }
 
-    /// For a consumer that a source holds: if the source does not use it right now, answers the `PING` of the server and
-    /// reads what has arrived into the buffer of the connection. Otherwise the server closes a connection that nobody reads
-    /// while the source waits for the rest of the pipeline, and core NATS messages published meanwhile are lost.
-    /// Does not touch the state of the owner. Does not throw.
-    void serviceWhileOwned();
+    /// For a consumer that a source holds: if the source does not use it right now, does what `maintainConnection` does
+    /// for an idle consumer - answers the `PING` of the server, reads what has arrived, and connects and subscribes again
+    /// if the connection is lost. Otherwise the server closes a connection that nobody reads while the source waits for
+    /// the rest of the pipeline, or a restarted server is not subscribed to, and core NATS messages published meanwhile
+    /// are lost. Does not throw. Returns false if the consumer was subscribed and could not subscribe again.
+    bool serviceWhileOwned();
 
     /// A direct `SELECT` handed the consumer back still subscribed while the table has no views. Its subscription and
     /// what it received meanwhile are replaced when the streaming starts, see `StorageNATS::subscribeConsumers`.
@@ -166,6 +167,9 @@ private:
 
     bool subscribed = false;
     bool subscription_stale = false;
+    /// The connection of a subscribed consumer was lost, and connecting again failed: `maintainConnection` subscribes again
+    /// once it connects. Cleared by `subscribe`, `unsubscribe` and `disconnect`.
+    bool resubscribe_wanted = false;
 
     std::mutex use_mutex;
     /// The total size of the messages in `buffered`.

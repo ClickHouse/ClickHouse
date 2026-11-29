@@ -570,8 +570,8 @@ void StorageNATS::serviceConsumersInUse()
 {
     std::lock_guard lock(consumers_mutex);
     for (const auto & consumer : created_consumers)
-        if (std::find(consumers.begin(), consumers.end(), consumer) == consumers.end())
-            consumer->serviceWhileOwned();
+        if (std::find(consumers.begin(), consumers.end(), consumer) == consumers.end() && !consumer->serviceWhileOwned())
+            consumers_ready.store(false);
 }
 
 
@@ -962,8 +962,11 @@ void StorageNATS::threadFunc()
 
     if (num_views != 0)
     {
-        if (stream_control.isBlocked() && consumers_ready)
+        if (stream_control.isBlocked())
+        {
+            /// Also if a consumer failed meanwhile: a stopped or paused table drops what was received but not read.
             unsubscribeConsumers(/* discard_unread */ true);
+        }
         else if (!is_connected || !deps_ready)
         {
             /// Nothing streams until all consumers are connected and the views are ready: the consumers that are still

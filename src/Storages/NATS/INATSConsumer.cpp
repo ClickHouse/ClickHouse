@@ -90,13 +90,15 @@ void INATSConsumer::recountBufferedBytes()
         buffered_bytes += message.message.size();
 }
 
-void INATSConsumer::serviceWhileOwned()
+bool INATSConsumer::serviceWhileOwned()
 {
     std::unique_lock lock(use_mutex, std::try_to_lock);
-    if (!lock.owns_lock() || connection.hasFailed())
-        return;
-    /// Reads what has arrived and answers `PING`. A lost connection is noticed and handled by the owner.
-    connection.isConnected();
+    if (!lock.owns_lock())
+        return true;
+    const bool was_subscribed = subscribed;
+    String error;
+    maintainConnection(error);
+    return !was_subscribed || subscribed;
 }
 
 void INATSConsumer::addReceived(NATSClient::Message message)
@@ -168,7 +170,7 @@ bool INATSConsumer::maintainConnection(String & error)
         return true;
     }
 
-    const bool was_subscribed = subscribed;
+    const bool was_subscribed = subscribed || resubscribe_wanted;
     try
     {
         if (was_subscribed)
@@ -184,6 +186,8 @@ bool INATSConsumer::maintainConnection(String & error)
     catch (...)
     {
         subscribed = false;
+        /// The next attempt (e.g. once a restarting server is back) subscribes again.
+        resubscribe_wanted = was_subscribed;
         error = getCurrentExceptionMessage(false);
         LOG_WARNING(log, "Cannot connect to NATS {}: {}", connection.connectionInfoForLog(), error);
         return false;
@@ -197,6 +201,7 @@ void INATSConsumer::subscribe()
 
     connect();
     subscription_stale = false;
+    resubscribe_wanted = false;
     try
     {
         subscribeImpl();
@@ -215,6 +220,7 @@ void INATSConsumer::subscribe()
 void INATSConsumer::unsubscribe()
 {
     subscription_stale = false;
+    resubscribe_wanted = false;
     if (!subscribed)
         return;
 
@@ -244,6 +250,7 @@ void INATSConsumer::unsubscribe()
 void INATSConsumer::disconnect()
 {
     subscribed = false;
+    resubscribe_wanted = false;
     connection.disconnect();
 }
 
