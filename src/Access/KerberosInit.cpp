@@ -81,7 +81,11 @@ bool KerberosInit::hasFreshTicket() const
     match_creds.client = k5.me;
     match_creds.server = tgt_server;
     krb5_creds tgt {};
-    const krb5_error_code ret = krb5_cc_retrieve_cred(k5.ctx, k5.out_cc, 0, &match_creds, &tgt);
+    /// Only a ticket whose session key has an encryption type that the current configuration permits
+    /// counts. The library filters the same way when it renews the ticket or gets a service ticket,
+    /// so after an encryption policy change it cannot use the old ticket, and a new one has to be
+    /// obtained from the keytab.
+    const krb5_error_code ret = krb5_cc_retrieve_cred(k5.ctx, k5.out_cc, KRB5_TC_SUPPORTED_KTYPES, &match_creds, &tgt);
     krb5_free_principal(k5.ctx, tgt_server);
     if (ret)
         return false;
