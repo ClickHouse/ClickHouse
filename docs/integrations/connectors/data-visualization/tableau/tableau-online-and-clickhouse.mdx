@@ -64,6 +64,14 @@ Specify your connection details gathered during the ClickHouse setup.
 
 Tableau Online will introspect the database and provide a list of available tables. Drag the desired table to the canvas on the right. Additionally, you can click "Update Now" to preview the data, as well as fine-tune the introspected field types or names.
 
+<Note>
+Tableau uses `information_schema` while discovering available tables. For a least-privilege MySQL user, grant `SELECT` on `information_schema` in addition to the tables that the user needs to query:
+
+```sql
+GRANT SELECT ON information_schema.* TO mysql4<subdomain>_tableau;
+```
+</Note>
+
 <div className="ch-image-md">
 
 <Frame>
