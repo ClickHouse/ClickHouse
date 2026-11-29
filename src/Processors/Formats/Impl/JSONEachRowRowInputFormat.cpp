@@ -139,7 +139,7 @@ void JSONEachRowRowInputFormat::readField(size_t index, MutableColumns & columns
                 "Duplicate field found while parsing JSONEachRow format: {}. You can enable setting input_format_skip_duplicated_fields to keep the first value of a repeated field",
                 columnName(index));
 
-        skipJSONField(*in, columnName(index), format_settings.json);
+        skipJSONField(*in, columnName(index), skip_field_json_settings);
         return;
     }
 
