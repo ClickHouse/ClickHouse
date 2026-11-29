@@ -154,7 +154,13 @@ String validateNATSAddress(const String & address, const RemoteHostFilter & remo
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected character in the credentials of NATS address '{}'", address);
     }
 
-    return scheme + credentials + remote_host_filter.checkAndGetCanonicalHostAndPort(host_and_port, 4222, "NATS address");
+    String canonical = remote_host_filter.checkAndGetCanonicalHostAndPort(host_and_port, 4222, "NATS address");
+    /// The canonical form has an IPv6 address without brackets (`2001:db8::1:4222`), which the client cannot read back:
+    /// it needs `[2001:db8::1]:4222`.
+    if (const auto colon = canonical.rfind(':'); colon != String::npos && !canonical.starts_with('[')
+        && canonical.find(':') != colon)
+        canonical = "[" + canonical.substr(0, colon) + "]" + canonical.substr(colon);
+    return scheme + credentials + canonical;
 }
 
 }

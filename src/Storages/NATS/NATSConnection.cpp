@@ -167,8 +167,13 @@ void NATSConnection::disconnect()
 void NATSConnection::rememberDiscoveredServers()
 {
     const auto & advertised = connection->getDiscoveredServers();
+    /// The servers that the last connection advertised replace the earlier ones: a server that left the cluster is not
+    /// tried anymore. Without the check, the advertised servers are not used at all.
     if (advertised.empty() || !configuration.check_discovered_server)
+    {
+        discovered_servers.clear();
         return;
+    }
 
     std::vector<NATSClient::ServerAddress> allowed;
     for (auto server : advertised)

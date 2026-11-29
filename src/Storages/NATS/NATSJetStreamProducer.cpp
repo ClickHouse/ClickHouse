@@ -74,7 +74,8 @@ INATSProducer::PublishStatus NATSJetStreamProducer::publishMessage(const String 
     }
 
     if (acknowledgement->has("duplicate") && acknowledgement->getValue<bool>("duplicate"))
-        LOG_WARNING(log, "Duplicate message during publishing to NATS subject. Message: {}.", message);
+        LOG_WARNING(log, "The NATS JetStream stream reported a message of {} bytes published to subject {} as a duplicate",
+            message.size(), getSubject());
 
     return PublishStatus::Ok;
 }

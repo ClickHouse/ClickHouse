@@ -129,6 +129,7 @@ void NATSJetStreamConsumer::subscribeImpl()
     inbox = getConnection().newInbox();
     sid = getConnection().subscribe(inbox, "");
     pull_outstanding = false;
+    permanent_pull_error.clear();
     getConnection().flush();
 
     LOG_DEBUG(getLogger(), "Consumer subscribed to the JetStream consumer {} of stream {}", consumer_name, stream_name);
@@ -186,7 +187,7 @@ void NATSJetStreamConsumer::keepReceivingWhileIdle()
 {
     /// A pull request waits on the server, so that messages are delivered without a delay when the consumer is read
     /// from again, as with the previous client. They are not acknowledged until they are inserted.
-    if (sid == 0 || !canRequestPull())
+    if (sid == 0 || !permanent_pull_error.empty() || !canRequestPull())
         return;
     requestPull();
     getConnection().sendBuffered();
@@ -228,12 +229,11 @@ std::optional<NATSClient::Message> NATSJetStreamConsumer::acceptMessage(NATSClie
         if (message.status != 404 && message.status != 408)
         {
             LOG_DEBUG(getLogger(), "The JetStream pull request ended with status {} {}", message.status, message.status_description);
-            /// These do not go away by themselves: they are errors, not an empty queue.
+            /// These do not go away by themselves: they are errors, not an empty queue. Only recorded here, because this is
+            /// also called while servicing an idle consumer: `receiveImpl` throws it.
             if (message.status == 409
                 && (message.status_description.starts_with("Consumer Deleted") || message.status_description.starts_with("Consumer is push based")))
-                throw Exception(
-                    ErrorCodes::INVALID_STATE, "Cannot pull from the NATS JetStream consumer {} of stream {}: {} {}",
-                    consumer_name, stream_name, message.status, message.status_description);
+                permanent_pull_error = fmt::format("{} {}", message.status, message.status_description);
             pull_refused = true;
             pull_retry_after = std::chrono::steady_clock::now() + PULL_RETRY_DELAY;
         }
@@ -257,6 +257,11 @@ std::optional<NATSClient::Message> NATSJetStreamConsumer::receiveImpl(UInt64 tim
 
         if (auto accepted = acceptMessage(std::move(*message)))
             return accepted;
+
+        if (!permanent_pull_error.empty())
+            throw Exception(
+                ErrorCodes::INVALID_STATE, "Cannot pull from the NATS JetStream consumer {} of stream {}: {}",
+                consumer_name, stream_name, permanent_pull_error);
 
         /// Not requested again right away, so that a server that keeps refusing is not asked in a loop.
         if (std::exchange(pull_refused, false))

@@ -53,6 +53,8 @@ private:
     bool pull_refused = false;
     /// After a refusal (e.g. the consumer or the stream is gone), the next pull request is sent not before this time.
     std::chrono::steady_clock::time_point pull_retry_after;
+    /// The server refused pull requests for good (e.g. the consumer was deleted): reading fails with it until subscribing again.
+    String permanent_pull_error;
     size_t pull_remaining = 0;
     std::chrono::steady_clock::time_point pull_expires_at;
 };
