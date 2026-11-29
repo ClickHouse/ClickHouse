@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS t_null_minmax;
 DROP TABLE IF EXISTS t_null_set;
 DROP TABLE IF EXISTS t_null_json;
 DROP TABLE IF EXISTS t_null_sample;
+DROP TABLE IF EXISTS t_null_sample_prune;
 DROP TABLE IF EXISTS t_null_greatest;
 
 CREATE TABLE t_null_plain (x Nullable(UInt32), v UInt32) ENGINE = MergeTree ORDER BY tuple();
@@ -38,6 +39,10 @@ INSERT INTO t_null_json VALUES ('{"b":"y"}', 2);
 CREATE TABLE t_null_sample (x Nullable(UInt32), v UInt32) ENGINE = MergeTree ORDER BY toUInt32OrDefault(x) SAMPLE BY toUInt32OrDefault(x);
 INSERT INTO t_null_sample VALUES (1, 1), (2, 2), (3, 3), (NULL, 4);
 
+CREATE TABLE t_null_sample_prune (x Nullable(UInt32), v UInt32) ENGINE = MergeTree
+ORDER BY intHash32(toUInt32OrDefault(x)) SAMPLE BY intHash32(toUInt32OrDefault(x)) SETTINGS index_granularity = 1;
+INSERT INTO t_null_sample_prune SELECT if(number % 4 = 0, NULL, number), number FROM numbers(100);
+
 CREATE TABLE t_null_greatest (x Nullable(UInt32), y Nullable(UInt32), a UInt32, v UInt32, INDEX i_a greatest(a, v) TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY greatest(x, y) SETTINGS allow_nullable_key = 1, index_granularity = 1;
 INSERT INTO t_null_greatest VALUES (NULL, 1, 7, 2), (5, 1, 8, 1);
@@ -51,6 +56,10 @@ SELECT v FROM t_null_json WHERE JSON_VALUE(s, '$.a') = 'x' SETTINGS force_primar
 SELECT min(toUInt32OrDefault(x)), max(toUInt32OrDefault(x)) FROM t_null_pk;
 SELECT count() FROM t_null_sample SAMPLE 1/2 OFFSET 0;
 SELECT count() FROM t_null_sample SAMPLE 1/2 OFFSET 1/2;
+SELECT count() FROM t_null_sample_prune SAMPLE 1/10;
+SELECT count() FROM t_null_sample_prune SAMPLE 1/10 OFFSET 1/2;
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM t_null_sample_prune SAMPLE 1/10 SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%Condition: %intHash32(toUInt32OrDefault(x)) in %';
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM t_null_sample_prune SAMPLE 1/10 OFFSET 1/2 SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%Condition: %intHash32(toUInt32OrDefault(x)) in %';
 
 SELECT '-- cast_keep_nullable = 1: the NULL row is found, the same as without a key';
 SET cast_keep_nullable = 1;
@@ -67,6 +76,11 @@ SELECT min(toUInt32OrDefault(x)), max(toUInt32OrDefault(x)) FROM t_null_pk;
 SELECT '-- the two halves of a sample still cover every row';
 SELECT count() FROM t_null_sample SAMPLE 1/2 OFFSET 0;
 SELECT count() FROM t_null_sample SAMPLE 1/2 OFFSET 1/2;
+SELECT '-- the sample bounds are on the stored key, so they still prune it';
+SELECT count() FROM t_null_sample_prune SAMPLE 1/10;
+SELECT count() FROM t_null_sample_prune SAMPLE 1/10 OFFSET 1/2;
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM t_null_sample_prune SAMPLE 1/10 SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%Condition: %intHash32(toUInt32OrDefault(x)) in %';
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM t_null_sample_prune SAMPLE 1/10 OFFSET 1/2 SETTINGS enable_parallel_replicas = 0) WHERE explain ILIKE '%Condition: %intHash32(toUInt32OrDefault(x)) in %';
 SELECT '-- a key that does not depend on the setting stays usable';
 SELECT v FROM t_null_json WHERE JSON_VALUE(s, '$.a') = 'x' SETTINGS force_primary_key = 1;
 SET cast_keep_nullable = 0;
@@ -97,4 +111,5 @@ DROP TABLE t_null_minmax;
 DROP TABLE t_null_set;
 DROP TABLE t_null_json;
 DROP TABLE t_null_sample;
+DROP TABLE t_null_sample_prune;
 DROP TABLE t_null_greatest;

@@ -6,6 +6,10 @@
 0	5
 4
 0
+6
+6
+1
+1
 -- cast_keep_nullable = 1: the NULL row is found, the same as without a key
 2
 2
@@ -17,6 +21,11 @@
 -- the two halves of a sample still cover every row
 4
 0
+-- the sample bounds are on the stored key, so they still prune it
+6
+6
+1
+1
 -- a key that does not depend on the setting stays usable
 1
 -- function_json_value_return_type_allow_nullable = 1: the row without the path is found

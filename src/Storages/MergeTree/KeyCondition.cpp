@@ -1895,7 +1895,8 @@ KeyCondition::KeyCondition(
     for (const auto & name : getKeySubexpressionsWithSessionDependentValues(*key_expr_, context))
     {
         key_subexpr_names.erase(name);
-        key_columns.erase(name);
+        if (auto hidden = key_columns.extract(name))
+            session_dependent_key_columns.insert(std::move(hidden));
     }
 
     auto info = BuildInfo {
@@ -2100,6 +2101,9 @@ void KeyCondition::relaxAtomsOverNaNHidingColumns(const DataTypes & key_types)
 
 bool KeyCondition::addCondition(const String & column, const Range & range)
 {
+    if (auto hidden = session_dependent_key_columns.extract(column))
+        key_columns.insert(std::move(hidden));
+
     if (!key_columns.contains(column))
         return false;
     rpn.emplace_back(RPNElement::FUNCTION_IN_RANGE, std::vector<size_t>{key_columns[column]}, range);
