@@ -1,6 +1,6 @@
 -- Tags: no-parallel-replicas
-
-set enable_analyzer = 1;
+-- Commit order projection relies on physical _block_number/_block_offset which change under reversed sorting key.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS mt_replacing_test SYNC;
 
