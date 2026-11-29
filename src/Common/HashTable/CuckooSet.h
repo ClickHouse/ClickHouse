@@ -25,6 +25,15 @@ public:
     bool tryBuild(const PODArray<Key> & keys, size_t max_slot_bytes, size_t memory_budget, size_t & attempts);
 
     [[nodiscard]] bool empty() const { return slots.empty(); }
+
+    /// Calls `f` for each slot, so for every key at least once.
+    template <typename F>
+    void forEachKey(F && f) const
+    {
+        for (const Key & key : slots)
+            f(key);
+    }
+
     [[nodiscard]] size_t allocatedBytes() const { return slots.allocated_bytes(); }
 
     /// Sets `res[i]` to whether `get_key(i)` is in the set, for each of the `rows` rows.
@@ -41,6 +50,16 @@ public:
             for (size_t i = 0; i < rows; ++i)
                 res[i] = contains<false>(get_key(i));
         }
+    }
+
+    /// The same for keys that mostly repeat the previous row's: only a changed key is looked up.
+    template <typename GetKey>
+    void findEachRepeated(size_t rows, UInt8 * res, GetKey && get_key) const
+    {
+        if (mixed_hash)
+            findEachRepeatedImpl<true>(rows, res, get_key);
+        else
+            findEachRepeatedImpl<false>(rows, res, get_key);
     }
 
     /// The same for the `rows` keys stored at `values`, which need not be aligned.
@@ -104,6 +123,23 @@ private:
         const Key * data = slots.data();
         const auto [place1, place2] = places<mixed>(key);
         return static_cast<UInt8>(static_cast<UInt8>(data[place1] == key) | static_cast<UInt8>(data[place2] == key));
+    }
+
+    template <bool mixed, typename GetKey>
+    void findEachRepeatedImpl(size_t rows, UInt8 * res, GetKey & get_key) const
+    {
+        Key previous{};
+        UInt8 found = 0;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const Key key = get_key(i);
+            if (i == 0 || key != previous)
+            {
+                previous = key;
+                found = contains<mixed>(key);
+            }
+            res[i] = found;
+        }
     }
 
     template <bool mixed>

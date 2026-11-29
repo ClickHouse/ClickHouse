@@ -1,5 +1,5 @@
--- IN and NOT IN once the keys of the set are looked up in its lookup table, which is built after 16 probed rows per
--- key. Each check compares the result with an arithmetic oracle, so every line is 1.
+-- IN and NOT IN on sets that keep their keys in a lookup table instead of the hash table. Each check compares the
+-- result with an arithmetic oracle, so every line is 1.
 SET max_block_size = 1024, max_threads = 2, max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0;
 
 -- UInt64, set {0, 3, ..., 2997}.
@@ -91,3 +91,12 @@ INNER JOIN (SELECT toUInt32(number * 3) AS k FROM numbers(1000)) AS r ON l.k = r
 SELECT count() = (SELECT countIf(k >= 3000) FROM (SELECT toUInt32(intHash64(number) % 1100 * 3) AS k FROM numbers(40000)))
 FROM (SELECT toUInt32(intHash64(number) % 1100 * 3) AS k FROM numbers(40000)) AS l
 LEFT ANTI JOIN (SELECT toUInt32(number * 3) AS k FROM numbers(1000)) AS r ON l.k = r.k;
+
+-- A `Set` table moves its keys back to the hash table when it is inserted into again.
+DROP TABLE IF EXISTS set_05493;
+CREATE TABLE set_05493 (k UInt64) ENGINE = Set;
+INSERT INTO set_05493 SELECT number * 3 FROM numbers(1000);
+SELECT countIf(x IN set_05493) = countIf(x % 3 = 0 AND x < 3000) FROM (SELECT intHash64(number) % 6000 AS x FROM numbers(40000));
+INSERT INTO set_05493 SELECT number * 3 + 1 FROM numbers(1000);
+SELECT countIf(x IN set_05493) = countIf(x % 3 != 2 AND x < 3000) FROM (SELECT intHash64(number) % 6000 AS x FROM numbers(40000));
+DROP TABLE set_05493;
