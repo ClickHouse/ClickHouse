@@ -146,26 +146,31 @@ void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
 }
 
 /// Rename the references to the parameter `old_name` of a lambda in its body.
-/// `other_parameters` are the other parameters of this lambda and of the lambdas nested in it down to `ast`,
-/// `nested_parameters` are only the latter.
+/// `sibling_parameters` are the other parameters of this lambda, `nested_parameters` are the parameters of the lambdas
+/// nested in it down to `ast`.
 /// An identifier is resolved in the innermost lambda that binds it, by its full name or by its first part,
 /// and only then in the outer ones. Inside one lambda, the full name is looked up before the first part.
+/// So the parameters of the lambdas around this one do not matter here: this lambda binds the identifier before them.
 void renameLambdaParameterReferences(
-    ASTPtr & ast, const String & old_name, const String & new_name, const NameSet & other_parameters, const NameSet & nested_parameters = {})
+    ASTPtr & ast, const String & old_name, const String & new_name, const NameSet & sibling_parameters, const NameSet & nested_parameters = {})
 {
     checkStackSize();
 
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
+        /// With the parameters `p.x` of this lambda and `p` of a nested one,
+        /// the unquoted `p.x` is an element of the nested parameter.
+        if (isLambdaParameterReference(*identifier, nested_parameters))
+            return;
+
         if (identifier->name() == old_name)
         {
-            /// With the parameters `p.x` of the outer lambda and `p` of a nested one,
-            /// the unquoted `p.x` is an element of the nested parameter.
-            if (!(identifier->compound() && nested_parameters.contains(identifier->name_parts.front())))
-                replaceIdentifier(ast, {new_name});
+            replaceIdentifier(ast, {new_name});
         }
-        else if (identifier->compound() && identifier->name_parts.front() == old_name && !isLambdaParameterReference(*identifier, other_parameters))
+        else if (identifier->compound() && identifier->name_parts.front() == old_name && !sibling_parameters.contains(identifier->name()))
         {
+            /// An element of the parameter, such as `p.x` of the parameter `p`,
+            /// unless the lambda has a parameter `p.x` as well.
             auto name_parts = identifier->name_parts;
             name_parts.front() = new_name;
             replaceIdentifier(ast, std::move(name_parts));
@@ -175,7 +180,6 @@ void renameLambdaParameterReferences(
 
     if (auto * lambda = tryGetLambda(ast))
     {
-        NameSet parameters = other_parameters;
         NameSet nested = nested_parameters;
         for (const auto * parameter : getLambdaParameters(*lambda))
         {
@@ -183,15 +187,14 @@ void renameLambdaParameterReferences(
             /// The nested lambda has a parameter with the same name: its body refers to that one.
             if (parameter_name == old_name)
                 return;
-            parameters.insert(parameter_name);
             nested.insert(parameter_name);
         }
-        renameLambdaParameterReferences(lambda->arguments->children[1], old_name, new_name, parameters, nested);
+        renameLambdaParameterReferences(lambda->arguments->children[1], old_name, new_name, sibling_parameters, nested);
         return;
     }
 
     for (auto & child : ast->children)
-        renameLambdaParameterReferences(child, old_name, new_name, other_parameters, nested_parameters);
+        renameLambdaParameterReferences(child, old_name, new_name, sibling_parameters, nested_parameters);
 }
 
 /// Replace the identifiers `name` with `getSubcolumn(column_name, 'subcolumn_name')`.
@@ -237,8 +240,13 @@ void replaceIdentifierWithSubcolumnExtraction(
             while (used_names.contains(new_name))
                 new_name += "_";
 
+            NameSet sibling_parameters;
+            for (const auto * parameter : lambda_parameters_asts)
+                if (const auto & parameter_name = (*parameter)->as<ASTIdentifier &>().name(); parameter_name != column_name)
+                    sibling_parameters.insert(parameter_name);
+
             parameters.erase(column_name);
-            renameLambdaParameterReferences(body, column_name, new_name, parameters);
+            renameLambdaParameterReferences(body, column_name, new_name, sibling_parameters);
             for (auto * parameter : lambda_parameters_asts)
                 if ((*parameter)->as<ASTIdentifier &>().name() == column_name)
                     replaceIdentifier(*parameter, {new_name});

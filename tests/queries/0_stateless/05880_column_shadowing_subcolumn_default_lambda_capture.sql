@@ -51,3 +51,31 @@ INSERT INTO t_shadow_lambda_capture_nested (id, `p.x`) VALUES (2, [7]);
 SELECT id, `p.x`, d, k FROM t_shadow_lambda_capture_nested ORDER BY id;
 
 DROP TABLE t_shadow_lambda_capture_nested;
+
+-- The parameter `p` of the nested lambda is the one that is renamed, and the lambda around it has the parameter `p.x`.
+-- The unquoted `p.x` in the body is an element of the nested parameter, which binds it before the outer lambda does,
+-- so it is renamed along with it. The quoted `p.x` in `k` is the outer parameter.
+
+DROP TABLE IF EXISTS t_shadow_lambda_capture_inner;
+CREATE TABLE t_shadow_lambda_capture_inner
+(
+    id UInt8,
+    p Array(UInt64) DEFAULT [7],
+    d UInt64 DEFAULT arraySum(arrayMap(`p.x` ->
+        arraySum(arrayMap(p -> p.x + `p.size0`,
+            [CAST(tuple(toUInt64(10)), 'Tuple(x UInt64)')])),
+        [toUInt64(99)])),
+    k UInt64 DEFAULT arraySum(arrayMap(`p.x` ->
+        arraySum(arrayMap(p -> p.x + `p.x` + `p.size0`,
+            [CAST(tuple(toUInt64(10)), 'Tuple(x UInt64)')])),
+        [toUInt64(99)])),
+    m UInt64 DEFAULT arraySum(arrayMap((p, `p.x`) -> p.1 + `p.x` + `p.size0`, [(toUInt64(10), 'a')], [toUInt64(99)]))
+)
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_shadow_lambda_capture_inner (id) VALUES (1);
+INSERT INTO t_shadow_lambda_capture_inner (id, p) VALUES (2, [7]);
+
+SELECT id, p, d, k, m FROM t_shadow_lambda_capture_inner ORDER BY id;
+
+DROP TABLE t_shadow_lambda_capture_inner;
