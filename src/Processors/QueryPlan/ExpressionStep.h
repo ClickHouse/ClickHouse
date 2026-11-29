@@ -56,7 +56,7 @@ public:
     /// `transformPipeline` decides on its own whether the parallel evaluation is also safe,
     /// so this may be set on any expression.
     void setParallelizeSingleStream() { parallelize_single_stream = true; }
-    bool isSingleStreamParallelized() const { return parallelize_single_stream; }
+    [[nodiscard]] bool isSingleStreamParallelized() const { return parallelize_single_stream; }
 
 private:
     void updateOutputHeader() override;
