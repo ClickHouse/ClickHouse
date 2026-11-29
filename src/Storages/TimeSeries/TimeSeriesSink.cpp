@@ -1030,7 +1030,7 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
     tags_pipeline = createTargetPipeline(ViewTarget::Tags, tags_header);
     /// A TTL of the tags table removes rows without the cache knowing, so the cache is not used with it.
     if (!tags_target_metadata->hasAnyTTL() && !canBeTruncatedByAnotherReplica(time_series_storage, *tags_target))
-        tags_deduplication_cache = time_series_storage.getTagsDeduplicationCache();
+        tags_deduplication_cache = time_series_storage.getTagsDeduplicationCache(tags_target_metadata);
 
     /// The time ranges table (if any) receives the time range of every time series with samples.
     /// The types of `min_time` and `max_time` are the timestamp type of the input chunk, the same way as for
@@ -1310,7 +1310,7 @@ void TimeSeriesSink::initMetricFamiliesPipeline()
     auto metric_families_target = time_series_storage.getTargetTable(ViewTarget::MetricFamilies, getContext());
     auto metric_families_target_metadata = metric_families_target->getInMemoryMetadataPtr(getContext(), false);
     if (!metric_families_target_metadata->hasAnyTTL() && !canBeTruncatedByAnotherReplica(time_series_storage, *metric_families_target))
-        metric_families_deduplication_cache = time_series_storage.getMetricFamiliesDeduplicationCache();
+        metric_families_deduplication_cache = time_series_storage.getMetricFamiliesDeduplicationCache(metric_families_target_metadata);
 }
 
 
