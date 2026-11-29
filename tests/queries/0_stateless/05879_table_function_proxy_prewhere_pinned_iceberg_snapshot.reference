@@ -32,3 +32,34 @@ old	1	11
 new	1	11
 new	2	12
 old	1	11
+row policy, through Merge
+new	1	11
+new	2	12
+old	1	11
+new	1	11
+new	2	12
+old	1	11
+new	1	11
+new	2	12
+old	1	11
+new	1	11
+new	2	12
+old	1	11
+PREWHERE, through Merge
+ILLEGAL_PREWHERE
+ILLEGAL_PREWHERE
+new	1	11
+new	2	12
+old	1	11
+new	1	11
+new	2	12
+old	1	11
+PREWHERE, through Alias
+ILLEGAL_PREWHERE
+ILLEGAL_PREWHERE
+new	1	11
+new	2	12
+old	1	11
+new	1	11
+new	2	12
+old	1	11

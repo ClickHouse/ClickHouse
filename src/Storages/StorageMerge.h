@@ -67,6 +67,7 @@ public:
     bool supportsColumnsWithDynamicStructure() const override { return true; }
     bool supportsPrewhere() const override;
     std::optional<NameSet> supportedPrewhereColumns() const override;
+    std::optional<NameSet> supportedPrewhereColumnsForSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
     bool supportedPrewhereColumnsIncludeSubcolumns() const override;
 
     bool canMoveConditionsToPrewhere() const override;
@@ -161,6 +162,11 @@ private:
     using SourceMetadata = std::unordered_map<
         StorageID, InferredSourceMetadata, StorageID::DatabaseAndTableNameAndUUIDHash, StorageID::DatabaseAndTableNameAndUUIDEqual>;
     SourceMetadata inferred_source_metadata;
+
+    /// The metadata snapshot of a child table to read with. It may refresh the metadata of a data lake child, which can be slow.
+    [[nodiscard]] StorageMetadataPtr getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const;
+
+    std::optional<NameSet> supportedPrewhereColumnsImpl(const ContextPtr & query_context) const;
 
     template <typename F>
     StoragePtr traverseTablesUntil(F && predicate) const;
@@ -332,7 +338,8 @@ private:
         void addFilterTransform(QueryPlan &, ContextPtr) const;
 
         /// The policy AND-ed with `forwarded`, as the row-level filter of the `storage` read; null if it cannot evaluate it.
-        [[nodiscard]] FilterDAGInfoPtr makeRowLevelFilter(const IStorage & storage, const FilterDAGInfoPtr & forwarded, ContextPtr) const;
+        [[nodiscard]] FilterDAGInfoPtr makeRowLevelFilter(
+            const IStorage & storage, const StorageSnapshotPtr & storage_snapshot, const FilterDAGInfoPtr & forwarded, ContextPtr) const;
 
         void addCreatingSetsStep(QueryPlan &, ContextPtr) const;
 
