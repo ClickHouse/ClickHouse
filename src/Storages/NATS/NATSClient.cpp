@@ -781,13 +781,13 @@ bool Connection::readOperation(Clock::time_point start_deadline)
             /// Only the reply that `request` waits for is kept: anyone who can publish to the inbox could fill the memory.
             keep = !awaited_reply.empty() && message.subject == awaited_reply;
         }
-        else if (total_size > header_size
-            && (messages.size() >= MAX_BUFFERED_MESSAGES || messages_bytes + (total_size - header_size) > MAX_BUFFERED_BYTES))
+        else if (messages.size() >= MAX_BUFFERED_MESSAGES || messages_bytes + (total_size - header_size) > MAX_BUFFERED_BYTES)
         {
             /// A consumer that is not read from has a bounded buffer. The rest of the operations is still read, so that
             /// `PING` and `PONG` keep the connection alive, and new messages are dropped, as by the previous client for a
             /// slow consumer. JetStream redelivers them, as they are not acknowledged. Messages without data (e.g. the end of
-            /// a JetStream pull request) are always kept.
+            /// a JetStream pull request) count against the number of messages too; if such a one is dropped, the pull request
+            /// is considered finished after its expiry.
             keep = false;
             ++num_dropped_messages;
             if (!std::exchange(dropping_messages, true))
