@@ -40,6 +40,15 @@ sudo apt-get update
 sudo apt-get install build-essential git cmake ccache python3 ninja-build nasm yasm gawk lsb-release wget software-properties-common gnupg
 ```
 
+<Tip>
+  Ninja версии 1.12 или новее ускоряет чистую сборку при установленном Rust, поскольку запускает сборку Rust раньше.
+  В Ubuntu 24.04 поставляется Ninja 1.11.1.
+
+  Чтобы установить более новую версию, выполните `sudo apt-get install pipx` и `pipx install ninja`.
+  Эти команды установят `ninja` в `~/.local/bin` — этот каталог Ubuntu поставит в начало `PATH` при следующем входе в систему.
+  Убедитесь, что `ninja --version` выводит 1.12 или новее.
+</Tip>
+
 ## Установите компилятор Clang {#install-the-clang-compiler}
 
 Чтобы установить Clang на Ubuntu/Debian, используйте автоматический скрипт установки LLVM, доступный [здесь](https://apt.llvm.org/).

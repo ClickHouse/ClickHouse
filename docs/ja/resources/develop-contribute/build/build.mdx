@@ -40,6 +40,15 @@ sudo apt-get update
 sudo apt-get install build-essential git cmake ccache python3 ninja-build nasm yasm gawk lsb-release wget software-properties-common gnupg
 ```
 
+<Tip>
+  Rust がインストールされている場合、Ninja 1.12 以降を使用すると Rust のビルドがより早い段階で開始されるため、クリーンビルドが高速になります。
+  Ubuntu 24.04 に同梱されているのは Ninja 1.11.1 です。
+
+  より新しいバージョンを入手するには、`sudo apt-get install pipx` と `pipx install ninja` を実行してください。
+  これにより `ninja` が `~/.local/bin` にインストールされます。Ubuntu では、次回ログイン時にこのディレクトリが `PATH` の先頭に追加されます。
+  `ninja --version` の出力が 1.12 以降であることを確認してください。
+</Tip>
+
 ## Clang コンパイラをインストールする {#install-the-clang-compiler}
 
 Ubuntu/Debian に Clang をインストールするには、[こちら](https://apt.llvm.org/) にある LLVM の自動インストールスクリプトを使用してください。

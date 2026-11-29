@@ -31,14 +31,23 @@ Le tutoriel suppose que vous avez cloné en local le dépôt ClickHouse ainsi qu
 
 Commencez par consulter la [documentation générale sur les prérequis](/fr/resources/develop-contribute/introduction/developer-instruction).
 
-ClickHouse utilise CMake et Ninja pour la compilation.
+ClickHouse utilise CMake et Ninja pour la construction.
 
-Vous pouvez aussi installer ccache pour permettre à la compilation de réutiliser des fichiers objet déjà compilés.
+Vous pouvez aussi installer ccache pour permettre à la construction de réutiliser des fichiers objet déjà compilés.
 
 ```bash
 sudo apt-get update
 sudo apt-get install build-essential git cmake ccache python3 ninja-build nasm yasm gawk lsb-release wget software-properties-common gnupg
 ```
+
+<Tip>
+  Avec Ninja 1.12 ou une version ultérieure, une construction à partir de zéro est plus rapide lorsque Rust est installé, car la construction Rust démarre plus tôt.
+  Ubuntu 24.04 est livré avec Ninja 1.11.1.
+
+  Pour obtenir une version plus récente, exécutez `sudo apt-get install pipx` puis `pipx install ninja`.
+  `ninja` est alors installé dans `~/.local/bin`, qu&#39;Ubuntu place en tête du `PATH` lors de votre prochaine connexion.
+  Vérifiez que `ninja --version` affiche 1.12 ou une version ultérieure.
+</Tip>
 
 ## Installer le compilateur Clang {#install-the-clang-compiler}
 

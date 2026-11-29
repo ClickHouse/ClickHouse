@@ -33,12 +33,21 @@ doc_type: 'guide'
 
 يستخدم ClickHouse كلاً من CMake وNinja للبناء.
 
-يمكنك اختياريًا تثبيت ccache لتمكين عملية البناء من إعادة استخدام ملفات الكائن المُجمَّعة مسبقًا.
+يمكنك اختياريًا تثبيت ccache لتمكين عملية البناء من إعادة استخدام ملفات الكائن المُصرَّفة مسبقًا.
 
 ```bash
 sudo apt-get update
 sudo apt-get install build-essential git cmake ccache python3 ninja-build nasm yasm gawk lsb-release wget software-properties-common gnupg
 ```
+
+<Tip>
+  يُسرّع Ninja 1.12 أو أحدث عملية البناء النظيف عند تثبيت Rust، لأنه يبدأ بناء Rust في وقت أبكر.
+  يأتي Ubuntu 24.04 مزوّدًا بـ Ninja 1.11.1.
+
+  للحصول على إصدار أحدث، نفّذ `sudo apt-get install pipx` ثم `pipx install ninja`.
+  يُثبّت ذلك `ninja` في `~/.local/bin`، وهو المسار الذي يضعه Ubuntu في مقدمة `PATH` عند تسجيل الدخول في المرة القادمة.
+  تحقّق من أن الأمر `ninja --version` يعرض 1.12 أو أحدث.
+</Tip>
 
 ## تثبيت المصرّف Clang {#install-the-clang-compiler}
 

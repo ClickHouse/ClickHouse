@@ -27,9 +27,9 @@ ClickHouse는 다음 플랫폼에서 빌드할 수 있습니다.
 
 이 튜토리얼은 ClickHouse 리포지토리와 모든 서브모듈을 로컬에 체크아웃해 두었다고 가정합니다.
 
-## 필수 구성 요소 설치 {#install-prerequisites}
+## 사전 요구 사항 설치 {#install-prerequisites}
 
-먼저, 일반 [필수 구성 요소 문서](/ko/resources/develop-contribute/introduction/developer-instruction)를 확인하십시오.
+먼저, 일반 [사전 요구 사항 문서](/ko/resources/develop-contribute/introduction/developer-instruction)를 확인하십시오.
 
 ClickHouse는 빌드에 CMake와 Ninja를 사용합니다.
 
@@ -39,6 +39,15 @@ ClickHouse는 빌드에 CMake와 Ninja를 사용합니다.
 sudo apt-get update
 sudo apt-get install build-essential git cmake ccache python3 ninja-build nasm yasm gawk lsb-release wget software-properties-common gnupg
 ```
+
+<Tip>
+  Rust가 설치되어 있으면 Ninja 1.12 이상에서 Rust 빌드가 더 일찍 시작되므로 클린 빌드가 더 빨라집니다.
+  Ubuntu 24.04에는 Ninja 1.11.1이 포함되어 있습니다.
+
+  최신 버전을 설치하려면 `sudo apt-get install pipx`와 `pipx install ninja`를 실행하십시오.
+  이렇게 하면 `ninja`가 `~/.local/bin`에 설치되며, Ubuntu는 다음 로그인 시 이 경로를 `PATH`의 맨 앞에 추가합니다.
+  `ninja --version`의 출력이 1.12 이상인지 확인하십시오.
+</Tip>
 
 ## Clang 컴파일러 설치 {#install-the-clang-compiler}
 
