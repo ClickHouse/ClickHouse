@@ -5,7 +5,6 @@ SET enable_lightweight_update = 1;
 SET apply_patch_parts = 1;
 SET lightweight_delete_mode = 'lightweight_update_force';
 SET alter_update_mode = 'heavy';
-SET force_primary_key_reverse_order = 0;
 SET mutations_sync = 2;
 
 DROP TABLE IF EXISTS t_lwu_runs_tuple;
