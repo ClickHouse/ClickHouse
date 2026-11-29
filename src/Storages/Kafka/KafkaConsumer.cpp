@@ -229,7 +229,7 @@ void KafkaConsumer::commit()
         {
             try
             {
-                // See https://github.com/edenhill/librdkafka/issues/1470
+                // See https://github.com/confluentinc/librdkafka/issues/1470
                 // broker may reject commit if during offsets.commit.timeout.ms (5000 by default),
                 // there were not enough replicas available for the __consumer_offsets topic.
                 // also some other temporary issues like client-server connectivity problems are possible
@@ -632,7 +632,16 @@ KafkaConsumer::Stat KafkaConsumer::getStat() const
 
     if (consumer)
     {
-        cpp_assignments = consumer->get_assignment();
+        try
+        {
+            cpp_assignments = consumer->get_assignment();
+        }
+        catch (const cppkafka::HandleException & e)
+        {
+            /// A consumer with an empty `group.id` has no assignment, librdkafka reports it as an unknown group.
+            if (e.get_error() != RD_KAFKA_RESP_ERR__UNKNOWN_GROUP)
+                throw;
+        }
         cpp_offsets = consumer->get_offsets_position(cpp_assignments);
     }
 
