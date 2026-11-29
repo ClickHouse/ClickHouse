@@ -4,10 +4,10 @@
 #
 #     relative_source_path.sh [<launcher>...] <compiler> <arguments>... -c [<options>...] <source> [<arguments>...]
 #
-# It runs the command with the source file, the first argument after `-c` that is not an option, as in the commands of CMake
-# (`-c <source>`, sometimes followed by options of the source file) and of the `cc` crate (`-c <assembler options> <source>`),
-# given relative to the working directory, if both are in the source
-# directory, the parent of the directory of this script.
+# It runs the command with the paths in the source directory, the parent of the directory of this script, given relative to the
+# working directory, if it is in the source directory too: the source file (the first argument after `-c` that is not an
+# option, as in the commands of CMake, `-c <source>`, sometimes followed by options of the source file, and of the `cc` crate,
+# `-c <assembler options> <source>`) and the directories of headers (`-I`, `-isystem`, `--sysroot` and so on).
 #
 # Clang writes the path of the source file, exactly as it is on the command line, into the module as `source_filename`, and
 # `-ffile-prefix-map` does not apply to it. With LTO, the module goes into the object file, and the path into the hashes of the
@@ -42,41 +42,87 @@ do
     fi
 done
 
-args=("$@")
-source_index=-1
+# The path relative to the working directory for a path in the source directory, or nothing for another path.
+relative_path()
+{
+    case "$1" in
+        "$source_dir") result="${up:-.}" ;;
+        "$source_dir/"*) result="$up${1#"$source_dir/"}" ;;
+        "$physical_source_dir") result="${up:-.}" ;;
+        "$physical_source_dir/"*) result="$up${1#"$physical_source_dir/"}" ;;
+        *) result="" ;;
+    esac
+}
+
+args=()
+rewritten=0
 after_c=0
-for ((i = 0; i < ${#args[@]}; ++i))
+source_found=0
+expect_path=0
+for arg in "$@"
 do
-    if [ "$after_c" -eq 0 ]
+    if [ "$expect_path" -eq 1 ]
     then
-        if [ "${args[i]}" = "-c" ]
+        # The separate value of an option below.
+        expect_path=0
+        relative_path "$arg"
+        if [ -n "$result" ]
         then
-            after_c=1
+            arg="$result"
+            rewritten=1
         fi
-    elif [[ "${args[i]}" != -* ]]
-    then
-        source_index=$i
-        break
+    else
+        case "$arg" in
+            # Options with a path as the next argument. The headers found by them have the paths through which they are
+            # found, and the paths go into the module too, for example, in the names of the types of lambdas
+            # (`(lambda at <path>:<line>:<column>)`).
+            -I|-isystem|-iquote|-idirafter|-include|-imacros|-isysroot|--sysroot)
+                expect_path=1
+                ;;
+            -c)
+                after_c=1
+                ;;
+            -I/*|-isystem/*|-iquote/*|-idirafter/*|-isysroot/*|--sysroot=/*)
+                case "$arg" in
+                    --sysroot=*) option="--sysroot=" ;;
+                    -isystem*) option="-isystem" ;;
+                    -iquote*) option="-iquote" ;;
+                    -idirafter*) option="-idirafter" ;;
+                    -isysroot*) option="-isysroot" ;;
+                    *) option="-I" ;;
+                esac
+                relative_path "${arg#"$option"}"
+                if [ -n "$result" ]
+                then
+                    arg="$option$result"
+                    rewritten=1
+                fi
+                ;;
+            -*)
+                ;;
+            *)
+                # The source file: the first argument after `-c` that is not an option.
+                if [ "$after_c" -eq 1 ] && [ "$source_found" -eq 0 ]
+                then
+                    source_found=1
+                    relative_path "$arg"
+                    if [ -n "$result" ]
+                    then
+                        arg="$result"
+                        rewritten=1
+                    fi
+                fi
+                ;;
+        esac
     fi
+    args+=("$arg")
 done
 
-if [ "$source_index" -lt 0 ]
+if [ "$rewritten" -eq 0 ]
 then
     exec "$@"
 fi
 
-source="${args[source_index]}"
-relative=""
-case "$source" in
-    "$source_dir/"*) relative="${source#"$source_dir/"}" ;;
-    "$physical_source_dir/"*) relative="${source#"$physical_source_dir/"}" ;;
-esac
-if [ -z "$relative" ]
-then
-    exec "$@"
-fi
-
-args[source_index]="$up$relative"
 if [ -n "$up" ]
 then
     args+=("-ffile-prefix-map=$up=")

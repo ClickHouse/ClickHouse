@@ -25,7 +25,13 @@ set(GOOGLE_CLOUD_CPP_COMMON_DIR "${GOOGLE_CLOUD_CPP_DIR}/google/cloud")
 # Create the file that captures build information. Having access to the compiler
 # and build flags at runtime allows us to print better benchmark results.
 string(TOUPPER "${CMAKE_BUILD_TYPE}" GOOGLE_CLOUD_CPP_BUILD_TYPE_UPPER)
-configure_file(${GOOGLE_CLOUD_CPP_COMMON_DIR}/internal/build_info.cc.in internal/build_info.cc)
+# The flags contain the paths of the checkout (`-isystem`, `--sysroot`): replace them with `.`, as for `system.build_options`,
+# so that the binary does not depend on the directory of the checkout.
+block()
+    string(REPLACE "${PROJECT_SOURCE_DIR}" "." CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    string(REPLACE "${PROJECT_SOURCE_DIR}" "." CMAKE_CXX_FLAGS_${GOOGLE_CLOUD_CPP_BUILD_TYPE_UPPER} "${CMAKE_CXX_FLAGS_${GOOGLE_CLOUD_CPP_BUILD_TYPE_UPPER}}")
+    configure_file(${GOOGLE_CLOUD_CPP_COMMON_DIR}/internal/build_info.cc.in internal/build_info.cc)
+endblock()
 
 # the client library
 add_library(
