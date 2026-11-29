@@ -434,8 +434,8 @@ Aggregator::Params getAggregatorParams(const PlannerContextPtr & planner_context
             aggregate_description.argument_names.clear();
     }
 
-    /// For the trivial `GROUP BY ... LIMIT` shape, cap the aggregation at `LIMIT + OFFSET` keys
-    /// and enable the shared kept-keys cutoff, which keeps the aggregate values of the kept keys
+    /// For the trivial `GROUP BY ... LIMIT` shape, cap the aggregation at `LIMIT + OFFSET` keys.
+    /// With aggregate functions, enable the shared kept-keys cutoff, which keeps the values of the kept keys
     /// exact under parallel aggregation (see `Aggregator::Params::shared_kept_keys_for_overflow_any`).
     /// External aggregation stays configured as usual: before the kept keys are frozen a spill
     /// abandons the cutoff, and after the freeze a table already rebuilt to the kept keys still
@@ -457,7 +457,7 @@ Aggregator::Params getAggregatorParams(const PlannerContextPtr & planner_context
         && aggregation_analysis_result.aggregation_keys.empty() && aggregation_analysis_result.group_by_with_constant_keys)
         aggregator_params.empty_result_for_aggregation_by_empty_set = true;
 
-    aggregator_params.shared_kept_keys_for_overflow_any = trivial_group_by_limit.has_value();
+    aggregator_params.shared_kept_keys_for_overflow_any = trivial_group_by_limit.has_value() && !aggregate_descriptions.empty();
 
     return aggregator_params;
 }
@@ -1802,7 +1802,7 @@ void addWindowSteps(QueryPlan & query_plan,
             = settings[Setting::query_plan_enable_multithreading_after_window_functions] && ((i + 1) == window_descriptions_size);
 
         auto window_step
-            = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window_description, window_description.window_functions, streams_fan_out, sort_settings);
+            = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window_description, window_description.window_functions, streams_fan_out, sort_settings, WindowFunctionSettings::create(settings));
         window_step->setStepDescription("Window step for window '" + window_description.window_name + "'", max_step_description_length);
         query_plan.addStep(std::move(window_step));
     }

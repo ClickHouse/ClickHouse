@@ -422,6 +422,9 @@ struct Plan::Impl
     const NameSet absent_columns;
     /// The Iceberg `initial-default` of the absent columns that have one, by column position. Empty if there is none.
     VectorWithMemoryTracking<std::optional<Field>> absent_column_defaults;
+    /// The types of the columns of the header: a row that leaves a column without a value takes the default of its type,
+    /// which is not the default of the column for a type like `Enum`.
+    const DataTypes column_types;
     UnorderedSetWithMemoryTracking<UInt32> path;
     Action action;
     UInt64 committed_rows = 0;
@@ -435,7 +438,7 @@ struct Plan::Impl
          const FormatSettings & settings_, const NameSet & absent_columns_, ValueValidator value_validator_,
          const NameSet & absent_columns_without_default, const ColumnMapper * column_mapper)
         : found(header.columns()), may_miss(header.columns()), read_columns(header.columns()), initial_sizes(header.columns()),
-          missing_bases(header.columns()), absent_columns(absent_columns_), null_as_default(null_as_default_), settings(settings_),
+          missing_bases(header.columns()), absent_columns(absent_columns_), column_types(header.getDataTypes()), null_as_default(null_as_default_), settings(settings_),
           value_validator(std::move(value_validator_))
     {
         if (schema.root().kind() != AVRO_KIND_RECORD)
@@ -1554,7 +1557,9 @@ Plan::Impl::Reader Plan::Impl::createReaderImpl(Node node, const DataTypePtr & t
             {
                 const UInt32 sink = addSink(AVRO_SINK_FIXED_BYTES, size);
                 addNode(node, AVRO_ACTION_VALUE, sink);
-                return [this, sink, size, uuid = target.isUUID(), binary_uuid = size == 16 && node.logical() == AVRO_LOGICAL_UUID](IColumn & column)
+                /// A `fixed(16)` is the RFC 4122 binary form of a `UUID` (16 big-endian bytes), whether or not it is annotated
+                /// with the `uuid` logical type: the Iceberg data files are, and the legacy reader could not tell them apart.
+                return [this, sink, size, uuid = target.isUUID(), binary_uuid = size == sizeof(UUID)](IColumn & column)
                 {
                     const auto bytes = nextFixed(sink, size);
                     if (uuid)
@@ -1571,7 +1576,7 @@ Plan::Impl::Reader Plan::Impl::createReaderImpl(Node node, const DataTypePtr & t
                             if (size != 36)
                                 throw Exception(
                                     ErrorCodes::CANNOT_PARSE_UUID,
-                                    "Cannot parse UUID from type Fixed, because it's size ({}) is not equal to the size of UUID (36)", size);
+                                    "Cannot parse UUID from Avro type Fixed of size {}, expected size 16 (binary) or 36 (text)", size);
                             value = parseUUID({reinterpret_cast<const UInt8 *>(bytes.data()), bytes.size()});
                         }
                         assert_cast<DataTypeUUID::ColumnType &>(column).insertValue(value);
@@ -2106,7 +2111,7 @@ Plan::Impl::Outcome Plan::Impl::decode(
                             read_columns[i] = 1;
                         }
                         else
-                            columns[i]->insertDefault();
+                            insertTypeDefault(*columns[i], *column_types[i]);
                     }
                     missing[i][missing_bases[i] + row] = !read_columns[i];
                 }
