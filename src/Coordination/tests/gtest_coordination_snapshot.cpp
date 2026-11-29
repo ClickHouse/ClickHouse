@@ -6249,6 +6249,31 @@ TEST_P(CoordinationTest, SnapshotReaderRejectsImpossibleNodeCount)
     }
 }
 
+TEST_P(CoordinationTest, SnapshotReaderRejectsImpossibleNodePathSize)
+{
+    /// The path size is used as the size of an allocation before the path is read.
+    DB::WriteBufferFromOwnString out;
+    DB::writeBinary(static_cast<size_t>(0), out); /// The size of the ACL map.
+    DB::writeBinary(static_cast<size_t>(1), out); /// The node count.
+    DB::writeVarUInt(static_cast<uint64_t>(1) << 40, out); /// The size of the path of the first node.
+    out.finalize();
+
+    DB::KeeperSnapshotReader reader(std::make_unique<DB::ReadBufferFromOwnString>(out.str()), this->keeper_context);
+    reader.current_version = DB::MAX_SUPPORTED_SNAPSHOT_VERSION;
+    reader.readACLMapAndNodeCount();
+    auto streams = reader.createStreams(1);
+    try
+    {
+        size_t path_size = 0;
+        streams[0]->readNodePathSize(path_size);
+        FAIL() << "the node path size was accepted";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA);
+    }
+}
+
 TEST_P(CoordinationTest, MoveSnapshotCandidateHonorsBoolPublishCallback)
 {
     ChangelogDirTest snapshots("./snapshots");

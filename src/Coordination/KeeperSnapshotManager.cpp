@@ -1755,6 +1755,12 @@ bool KeeperSnapshotReader::Stream::readNodePathSize(size_t & out_path_size)
     readVarUInt(out_path_size, *in);
     if (out_path_size == 0)
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Snapshot contains an empty node path");
+
+    /// The caller allocates a buffer of this size before the path is read. A path arrives in a request
+    /// whose strings have a 32-bit length, so a longer one cannot have been written.
+    if (out_path_size > static_cast<size_t>(INT32_MAX))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node path size in snapshot is too big: {}", out_path_size);
+
     return true;
 }
 
