@@ -194,7 +194,7 @@ void MergeTreeIndexGranuleMinMax::initSerializations()
     }
     datatypes = index_sample_block.getDataTypes();
     /// A `Bool` column can hold any byte (e.g. `INSERT ... SELECT toUInt8(2)`), so its bounds are read as the stored
-    /// bytes rather than converted to `true`, and widened in `deserializeBinary`. The same holds for a `Bool` inside
+    /// bytes rather than converted to `true`, and widened in `widenBoolBounds`. The same holds for a `Bool` inside
     /// a `Tuple`, an `Array` or a `Map`. A `Bool` in a `Dynamic`, `Variant` or `JSON` value is compared as a `Bool`
     /// field, so it is still read as one (see `getBoolBoundsKind`).
     bool_format_settings.binary.read_bool_field_as_int = true;
@@ -282,30 +282,7 @@ void MergeTreeIndexGranuleMinMax::deserializeBinary(ReadBuffer & istr, MergeTree
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
         }
 
-        normalizeBoolFields(min_ref);
-        normalizeBoolFields(max_ref);
-
-        /// Some functions see the stored byte of a `Bool` (`b = true`, `toUInt8(b) = 2`), others see it converted to
-        /// 0 or 1 (`b IN (true)`). A granule with bytes in `[2, 2]` must match both `toUInt8(b) = 2` and `b IN (true)`,
-        /// so its range is widened to `[1, 2]`: the lower bound covers the converted value too. The upper bound
-        /// already does, and a granule of only 0 and 1 is not changed.
-        if (bool_columns[i] == SCALAR_BOOL_BOUNDS && min_ref.getType() == Field::Types::UInt64 && min_ref.safeGet<UInt64>() > 1)
-            min_ref = UInt64(1);
-
-        /// The same for a `Bool` inside a `Tuple`, an `Array` or a `Map`: `(2)` is read as `(2)` or as `(1)`. Such
-        /// values are ordered lexicographically, so replacing the byte in place would not give a lower bound for
-        /// the elements after it (`(3, 0)` is above `(2, 5)`, but `(1, 0)` is below `(1, 5)`). The lower bound is
-        /// dropped instead; the upper bound already covers the converted values, which are never greater.
-        ///
-        /// The row with the byte need not be the lower bound: a granule of several marks with `(1, 5)` and `(2, 0)`
-        /// has the bounds `[(1, 5), (2, 0)]`, and `(2, 0)` converted is `(1, 0)`. So the upper bound is checked as
-        /// well. A granule of only 0 and 1 between equal prefixes, e.g. `[(1, 0), (1, 5)]`, keeps its lower bound.
-        if (bool_columns[i] == NESTED_BOOL_BOUNDS)
-        {
-            const Field * max_bound = &max_ref;
-            if (convertedBoolMayBeBelowMin(min_ref, max_bound, *datatypes[i]))
-                min_ref = NEGATIVE_INFINITY;
-        }
+        widenBoolBounds(i, min_ref, max_ref);
 
         if (update_in_place)
         {
@@ -317,6 +294,40 @@ void MergeTreeIndexGranuleMinMax::deserializeBinary(ReadBuffer & istr, MergeTree
             hyperrectangle.emplace_back(min_val, true, max_val, true);
         }
     }
+}
+
+void MergeTreeIndexGranuleMinMax::widenBoolBounds(size_t i, Field & min, Field & max) const
+{
+    normalizeBoolFields(min);
+    normalizeBoolFields(max);
+
+    /// Some functions see the stored byte of a `Bool` (`b = true`, `toUInt8(b) = 2`), others see it converted to
+    /// 0 or 1 (`b IN (true)`). A granule with bytes in `[2, 2]` must match both `toUInt8(b) = 2` and `b IN (true)`,
+    /// so its range is widened to `[1, 2]`: the lower bound covers the converted value too. The upper bound
+    /// already does, and a granule of only 0 and 1 is not changed.
+    if (bool_columns[i] == SCALAR_BOOL_BOUNDS && min.getType() == Field::Types::UInt64 && min.safeGet<UInt64>() > 1)
+        min = UInt64(1);
+
+    /// The same for a `Bool` inside a `Tuple`, an `Array` or a `Map`: `(2)` is read as `(2)` or as `(1)`. Such
+    /// values are ordered lexicographically, so replacing the byte in place would not give a lower bound for
+    /// the elements after it (`(3, 0)` is above `(2, 5)`, but `(1, 0)` is below `(1, 5)`). The lower bound is
+    /// dropped instead; the upper bound already covers the converted values, which are never greater.
+    ///
+    /// The row with the byte need not be the lower bound: a granule of several marks with `(1, 5)` and `(2, 0)`
+    /// has the bounds `[(1, 5), (2, 0)]`, and `(2, 0)` converted is `(1, 0)`. So the upper bound is checked as
+    /// well. A granule of only 0 and 1 between equal prefixes, e.g. `[(1, 0), (1, 5)]`, keeps its lower bound.
+    if (bool_columns[i] == NESTED_BOOL_BOUNDS)
+    {
+        const Field * max_bound = &max;
+        if (convertedBoolMayBeBelowMin(min, max_bound, *datatypes[i]))
+            min = NEGATIVE_INFINITY;
+    }
+}
+
+void MergeTreeIndexGranuleMinMax::adjustLikeDeserialized()
+{
+    for (size_t i = 0; i < hyperrectangle.size(); ++i)
+        widenBoolBounds(i, static_cast<Field &>(hyperrectangle[i].left), static_cast<Field &>(hyperrectangle[i].right));
 }
 
 MergeTreeIndexAggregatorMinMax::MergeTreeIndexAggregatorMinMax(const String & index_name_, const Block & index_sample_block_)

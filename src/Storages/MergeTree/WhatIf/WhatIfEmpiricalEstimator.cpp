@@ -316,6 +316,8 @@ bool tryEstimateEmpirical(
                 if (baseline_marks_in_window == 0)
                     return;
                 auto granule = aggregator->getGranuleAndReset();
+                /// The condition has to see the granule as it is read from a part of a materialized index.
+                granule->adjustLikeDeserialized();
                 total_data_granules += baseline_marks_in_window;
                 const bool survives = condition->mayBeTrueOnGranule(granule, {});
                 if (!survives)

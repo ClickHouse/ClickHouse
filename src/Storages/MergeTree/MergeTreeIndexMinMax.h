@@ -33,14 +33,19 @@ struct MergeTreeIndexGranuleMinMax final : public IMergeTreeIndexGranule
     Serializations serializations;
     DataTypes datatypes;
     /// Whether the index column is or contains a `Bool`, whose stored bytes need not be 0 or 1
-    /// (see `deserializeBinary`). The values are of `BoolBoundsKind`.
+    /// (see `widenBoolBounds`). The values are of `BoolBoundsKind`.
     std::vector<UInt8> bool_columns;
     FormatSettings format_settings;
     /// For the `Bool` columns: the bounds are read as the stored bytes.
     FormatSettings bool_format_settings;
 
+    /// Widens the bounds built by an aggregator in the way `deserializeBinary` widens the ones read from a part.
+    void adjustLikeDeserialized() override;
+
 private:
     void initSerializations();
+    /// Makes the bounds of the index column `i` cover both the stored bytes of a `Bool` and their converted values.
+    void widenBoolBounds(size_t i, Field & min, Field & max) const;
 };
 
 
