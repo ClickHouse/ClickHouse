@@ -160,7 +160,7 @@ static void checkPulling(
             "Cannot create pulling QueryPipeline because its extremes port does not belong to any processor");
 }
 
-/// Processors that can output fewer rows than they read. A counter below one of them can count rows that do not reach the limit.
+/// Processors that can change the number of rows. A counter below one of them does not count the rows that reach the limit.
 static bool canDropRows(IProcessor * processor)
 {
     return typeid_cast<ArrayJoinTransform *>(processor) || typeid_cast<FilterTransform *>(processor)
