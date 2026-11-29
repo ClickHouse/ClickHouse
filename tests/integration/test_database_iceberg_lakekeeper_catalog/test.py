@@ -456,6 +456,83 @@ def test_static_credentials_when_vended_credentials_disabled(started_cluster):
     node.query(f"DROP DATABASE IF EXISTS {db_name}")
 
 
+def test_s3_named_collection_credentials(started_cluster):
+    """The storage credentials are taken from an S3 named collection, the second argument of the engine."""
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_s3_collection_{uuid.uuid4().hex[:8]}"
+    namespace = (f"{test_ref}_namespace",)
+    table_name = f"{test_ref}_table"
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(namespace)
+
+    schema = Schema(
+        NestedField(field_id=1, name="id", field_type=DoubleType(), required=False),
+        NestedField(field_id=2, name="data", field_type=StringType(), required=False),
+    )
+    table = catalog.create_table(
+        namespace + (table_name,),
+        schema=schema,
+        properties={"write.metadata.compression-codec": "none"},
+    )
+    table.append(pa.Table.from_pandas(pd.DataFrame({"id": [1.0, 2.0, 3.0], "data": ["a", "b", "c"]})))
+
+    db_name = f"{test_ref}_db"
+    collection = f"{test_ref}_collection"
+    settings = {"allow_database_iceberg": 1}
+    create_database = (
+        f"CREATE DATABASE {db_name} ENGINE = DataLakeCatalog('{BASE_URL}', {collection}) "
+        "SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://minio1:9001/warehouse-rest'"
+    )
+
+    try:
+        # The collection with a wrong key: the read must fail, the vended credentials must not replace it.
+        node.query(
+            f"CREATE NAMED COLLECTION {collection} AS url = 'http://minio1:9001/warehouse-rest/', "
+            f"access_key_id = '{minio_access_key}', secret_access_key = 'wrong_secret_key'"
+        )
+        node.query(create_database, settings=settings)
+        with pytest.raises(Exception):
+            node.query(f"SELECT id, data FROM {db_name}.`{namespace[0]}.{table_name}` ORDER BY id")
+
+        # The key of the collection is changed, and the same database reads the data without being attached again.
+        node.query(f"ALTER NAMED COLLECTION {collection} SET secret_access_key = '{minio_secret_key}'")
+        result = node.query(f"SELECT id, data FROM {db_name}.`{namespace[0]}.{table_name}` ORDER BY id FORMAT TSV")
+        assert result == "1\ta\n2\tb\n3\tc\n", f"unexpected result:\n{result}"
+
+        # The query contains the name of the collection, and not the secret.
+        show_result = node.query(f"SHOW CREATE DATABASE {db_name}")
+        assert collection in show_result
+        assert minio_secret_key not in show_result
+
+        # The database works after it is attached again.
+        node.query(f"DETACH DATABASE {db_name}")
+        node.query(f"ATTACH DATABASE {db_name}")
+        assert node.query(f"SELECT count() FROM {db_name}.`{namespace[0]}.{table_name}`") == "3\n"
+        node.query(f"DROP DATABASE {db_name}")
+
+        # A collection with a kind of authentication that cannot be applied is refused.
+        node.query(f"ALTER NAMED COLLECTION {collection} SET role_arn = 'arn:aws:iam::123456789012:role/some_role'")
+        error = node.query_and_get_error(create_database, settings=settings)
+        assert "BAD_ARGUMENTS" in error
+        assert "role_arn" in error
+
+        # A collection without the access key is refused.
+        node.query(f"DROP NAMED COLLECTION {collection}")
+        node.query(f"CREATE NAMED COLLECTION {collection} AS url = 'http://minio1:9001/warehouse-rest/'")
+        error = node.query_and_get_error(create_database, settings=settings)
+        assert "BAD_ARGUMENTS" in error
+        assert "access_key_id" in error
+
+        # A collection that does not exist is refused.
+        node.query(f"DROP NAMED COLLECTION {collection}")
+        error = node.query_and_get_error(create_database, settings=settings)
+        assert collection in error
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {db_name}")
+        node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
+
+
 def test_create_without_engine_arguments_vended_credentials(started_cluster):
     """A pathless CREATE lets the catalog choose the location and write the first metadata file."""
     node = started_cluster.instances["node1"]
