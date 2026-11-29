@@ -42,16 +42,40 @@ do
     fi
 done
 
+# The working directory relative to the source directory, such as `build/`, or nothing.
+working_dir_in_source="${physical_working_dir#"$physical_source_dir"}"
+working_dir_in_source="${working_dir_in_source#/}"
+if [ -n "$working_dir_in_source" ]
+then
+    working_dir_in_source+="/"
+fi
+
 # The path relative to the working directory for a path in the source directory, or nothing for another path.
+# A path in the working directory (the build directory), such as a generated header, is relative to it without `../`,
+# exactly as CMake names it in `build.ninja`: otherwise Ninja would see the header in the dependency file as another file
+# than the output of the command that generates it, and would not rebuild the objects after the header changes.
 relative_path()
 {
     case "$1" in
-        "$source_dir") result="${up:-.}" ;;
-        "$source_dir/"*) result="$up${1#"$source_dir/"}" ;;
-        "$physical_source_dir") result="${up:-.}" ;;
-        "$physical_source_dir/"*) result="$up${1#"$physical_source_dir/"}" ;;
-        *) result="" ;;
+        "$source_dir") in_source="" ;;
+        "$source_dir/"*) in_source="${1#"$source_dir/"}" ;;
+        "$physical_source_dir") in_source="" ;;
+        "$physical_source_dir/"*) in_source="${1#"$physical_source_dir/"}" ;;
+        *) result=""; return ;;
     esac
+    if [ -n "$working_dir_in_source" ] && [[ "$in_source/" == "$working_dir_in_source" ]]
+    then
+        result="."
+    elif [ -n "$working_dir_in_source" ] && [[ "$in_source" == "$working_dir_in_source"* ]]
+    then
+        result="${in_source#"$working_dir_in_source"}"
+        result="${result:-.}"
+    elif [ -n "$in_source" ]
+    then
+        result="$up$in_source"
+    else
+        result="${up:-.}"
+    fi
 }
 
 args=()
