@@ -25,6 +25,7 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Sources/NullSource.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -742,22 +743,24 @@ bool StorageObjectStorageQueue::supportsSubsetOfColumns(const ContextPtr & conte
 class StorageObjectStorageQueue::CommittingSelectLocks : public ICustomResourceHolder
 {
 public:
-    explicit CommittingSelectLocks(String query_id_) : query_id(std::move(query_id_)) {}
+    explicit CommittingSelectLocks(String key_) : key(std::move(key_)) {}
     ~CommittingSelectLocks() override;
 
     /// Returns the locks of the query and adds `storage` to them. A queue read twice in one query is rejected:
     /// both reads would take files and move the processed pointer on their own.
+    /// Returns nullptr for a secondary query reading a queue its initial query already reads: it must read nothing.
     static std::shared_ptr<CommittingSelectLocks> add(std::shared_ptr<StorageObjectStorageQueue> storage, const ContextPtr & context);
 
     /// Locks all queues added so far. Waits only while the query holds none of them.
-    void lock(const ContextPtr & context);
+    /// Returns false if the reading step must read nothing instead.
+    bool lock(const ContextPtr & context);
 
 private:
     static std::mutex mutex;
     static std::condition_variable cv;
     static std::unordered_map<String, std::weak_ptr<CommittingSelectLocks>> queries TSA_GUARDED_BY(mutex);
 
-    const String query_id;
+    const String key;
     /// The first `num_locked` queues are locked by this query. Both are guarded by `mutex`
     /// (not annotated: the analysis does not see `std::unique_lock` needed for waiting).
     std::vector<std::shared_ptr<StorageObjectStorageQueue>> queues;
@@ -865,11 +868,15 @@ void StorageObjectStorageQueue::read(
 
     /// Added while the plan is built, so that the query locks all queues it reads before building any pipeline.
     std::shared_ptr<CommittingSelectLocks> committing_select_locks;
+    bool read_nothing = false;
     if (do_commit_on_select)
     {
         auto metadata = tryGetFilesMetadata();
         if (metadata && metadata->getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED && !metadata->useBucketsForProcessing())
+        {
             committing_select_locks = CommittingSelectLocks::add(this_ptr, local_context);
+            read_nothing = !committing_select_locks;
+        }
     }
 
     auto read_from_format_info = prepareReadingFromFormat(
@@ -879,6 +886,12 @@ void StorageObjectStorageQueue::read(
         supportsSubsetOfColumns(local_context),
         /*supports_tuple_elements*/ false,
         PrepareReadingFromFormatHiveParams{file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
+
+    if (read_nothing)
+    {
+        query_plan.addStep(std::make_unique<ReadNothingStep>(std::make_shared<const Block>(read_from_format_info.source_header)));
+        return;
+    }
 
     auto reading = std::make_unique<ReadFromObjectStorageQueue>(
         column_names,
@@ -907,7 +920,13 @@ void ReadFromObjectStorageQueue::initializePipeline(QueryPipelineBuilder & pipel
 
     if (committing_select_locks)
     {
-        committing_select_locks->lock(context);
+        if (!committing_select_locks->lock(context))
+        {
+            auto source = std::make_shared<NullSource>(std::make_shared<const Block>(info.source_header));
+            processors.emplace_back(source);
+            pipeline.init(Pipe(std::move(source)));
+            return;
+        }
         /// The step keeps the locks too, so they are released even if the pipeline does not get them.
         fiu_do_on(FailPoints::object_storage_queue_fail_after_committing_select_lock, {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failed after locking the queue for a committing SELECT");
@@ -2182,7 +2201,7 @@ StorageObjectStorageQueue::CommittingSelectLocks::~CommittingSelectLocks()
         for (size_t i = 0; i < num_locked; ++i)
             queues[i]->committing_select_locked = false;
         /// The entry may already belong to a newer object of the same query.
-        if (auto it = queries.find(query_id); it != queries.end() && it->second.expired())
+        if (auto it = queries.find(key); it != queries.end() && it->second.expired())
             queries.erase(it);
     }
     cv.notify_all();
@@ -2192,28 +2211,39 @@ std::shared_ptr<StorageObjectStorageQueue::CommittingSelectLocks>
 StorageObjectStorageQueue::CommittingSelectLocks::add(std::shared_ptr<StorageObjectStorageQueue> storage, const ContextPtr & context)
 {
     /// Secondary queries (e.g. a loopback `remote`) share the locks of their initial query: they cannot wait for it.
-    String query_id = context->getInitialQueryId();
-    if (query_id.empty())
-        query_id = context->getCurrentQueryId();
+    /// The initial address and start time keep apart initial queries with the same id from different initiators.
+    const auto & client_info = context->getClientInfo();
+    String key = fmt::format("{}/{}/{}",
+        client_info.initial_query_id.empty() ? context->getCurrentQueryId() : client_info.initial_query_id,
+        client_info.initial_address ? client_info.initial_address->toString() : "",
+        client_info.initial_query_start_time_microseconds.value);
+    bool is_secondary = client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
     /// Declared before the lock: if this is the last reference, its destructor takes the mutex.
     std::shared_ptr<CommittingSelectLocks> locks;
     std::lock_guard guard(mutex);
-    if (auto it = queries.find(query_id); it != queries.end())
+    if (auto it = queries.find(key); it != queries.end())
         locks = it->second.lock();
     if (!locks)
     {
-        locks = std::make_shared<CommittingSelectLocks>(query_id);
-        queries[query_id] = locks;
+        locks = std::make_shared<CommittingSelectLocks>(key);
+        queries[key] = locks;
     }
     if (std::ranges::find(locks->queues, storage) != locks->queues.end())
+    {
+        /// The initial query may have committed files of this queue already, so its secondary query must not fail.
+        if (is_secondary)
+            return nullptr;
         throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
             "Cannot read {} more than once in one query with commit_on_select=1", storage->getStorageID().getNameForLogs());
+    }
     locks->queues.push_back(std::move(storage));
     return locks;
 }
 
-void StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & context)
+bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & context)
 {
+    bool is_secondary = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
+    auto process_list_element = context->getProcessListElement();
     std::unique_lock guard(mutex);
     while (true)
     {
@@ -2224,19 +2254,28 @@ void StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & c
             break;
         /// Waiting while holding a queue could deadlock with a query that waits for this queue.
         if (num_locked)
+        {
+            /// The initial query may have committed files already, so a secondary query reads nothing instead of failing.
+            if (is_secondary)
+                return false;
             throw Exception(ErrorCodes::DEADLOCK_AVOIDED,
                 "Cannot wait for another committing SELECT on a queue while holding a lock of another queue");
+        }
         for (const auto & queue : queues)
             if (queue->shutdown_called)
                 throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table {} is shutting down", queue->getStorageID());
         if (context->isCurrentQueryKilled())
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled while waiting for another committing SELECT");
+        /// With `timeout_overflow_mode = 'break'` a timeout does not cancel the query: it stops waiting and reads nothing.
+        if (process_list_element && !process_list_element->checkTimeLimit())
+            return false;
         cv.wait_for(guard, std::chrono::milliseconds(100));
     }
     /// Nothing below throws, so the destructor releases exactly the queues locked here.
     for (size_t i = num_locked; i < queues.size(); ++i)
         queues[i]->committing_select_locked = true;
     num_locked = queues.size();
+    return true;
 }
 
 ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectStorageQueueTableMetadata * table_metadata_) const

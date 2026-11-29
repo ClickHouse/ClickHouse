@@ -2754,9 +2754,10 @@ def test_committing_select_reading_ordered_queue_locally_and_remotely(started_cl
     """
     A loopback `remote` read is a secondary query with its own query id. If it
     took the queue lock on its own, it would wait for the queue held by the
-    local read of its initial query, which cannot finish before it, even with
-    an empty queue. It shares the locks of its initial query instead, so the
-    queue read twice in one query is rejected.
+    local read of its initial query, which cannot finish before it. It shares
+    the locks of its initial query instead and reads nothing from a queue its
+    initial query reads. It must not fail either: the local read may have
+    committed files by the time it starts. Every row is returned exactly once.
     """
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
     table_name = f"test_read_locally_and_remotely_{generate_random_string()}"
@@ -2776,15 +2777,18 @@ def test_committing_select_reading_ordered_queue_locally_and_remotely(started_cl
     )
 
     remote = f"remote('127.0.0.1', 'default', '{table_name}')"
-    error = node.query_and_get_error(
-        f"SELECT count() FROM {table_name} UNION ALL SELECT count() FROM {remote} "
-        "SETTINGS prefer_localhost_replica = 0, max_execution_time = 60",
-        timeout=120,
+    generate_random_files(started_cluster, files_path, 3, start_ind=0, row_num=10)
+    assert 30 == int(
+        node.query(
+            f"SELECT count() FROM (SELECT * FROM {table_name} UNION ALL SELECT * FROM {remote}) "
+            "SETTINGS prefer_localhost_replica = 0, max_execution_time = 60",
+            timeout=120,
+        )
     )
-    assert "QUERY_NOT_ALLOWED" in error and "more than once" in error, error
+    assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
 
     # A query reading the queue only through `remote` takes the lock as usual.
-    generate_random_files(started_cluster, files_path, 2, start_ind=0, row_num=10)
+    generate_random_files(started_cluster, files_path, 2, start_ind=3, row_num=10)
     assert 20 == int(
         node.query(
             f"SELECT count() FROM {remote} SETTINGS prefer_localhost_replica = 0",
@@ -2845,5 +2849,99 @@ def test_committing_select_on_ordered_queue_with_one_bucket(started_cluster):
         node.query(f"SELECT count() FROM {table_name}", timeout=120)
     )
     assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
+
+    node.query(f"DROP TABLE {table_name} SYNC")
+
+
+def test_committing_select_waiting_with_break_on_timeout(started_cluster):
+    """
+    With `timeout_overflow_mode = 'break'` a timeout does not cancel the query, so
+    a committing SELECT waiting for another one on an unbucketed ordered queue
+    stops waiting on its own: it reads nothing and leaves the files for a later read.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    table_name = f"test_select_wait_break_{generate_random_string()}"
+    files_path = f"{table_name}_data"
+    big_rows = 500000
+    small_rows = 10
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        additional_settings={
+            "s3queue_processing_threads_num": 1,
+            "commit_on_select": 1,
+            "enable_hash_ring_filtering": 0,
+        },
+    )
+
+    def s3_function(file_name):
+        return (
+            f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/"
+            f"{started_cluster.minio_bucket}/{files_path}/{file_name}',"
+            f" 'minio', '{minio_secret_key}')"
+        )
+
+    def insert(file_name, rows):
+        node.query(
+            f"INSERT INTO FUNCTION {s3_function(file_name)} "
+            f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({rows})"
+        )
+
+    insert("a.csv", big_rows)
+    insert("b.csv", small_rows)
+
+    results = {}
+
+    def run_first():
+        results["first"] = node.query_and_get_answer_with_error(
+            f"SELECT count() FROM {table_name}"
+        )
+
+    first = threading.Thread(target=run_first)
+
+    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_sleep_in_generate")
+    try:
+        first.start()
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if int(
+                node.query(
+                    f"SELECT count() FROM system.s3queue_metadata_cache "
+                    f"WHERE zookeeper_path ilike '%{table_name}%' "
+                    f"AND file_name ilike '%a.csv' "
+                    f"AND status = 'Processing' AND rows_processed > 0"
+                )
+            ):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("the first SELECT did not start reading a.csv")
+
+        # Not listed by the first SELECT, which is parked in a.csv.
+        insert("c.csv", small_rows)
+        answer = node.query(
+            f"SELECT * FROM {table_name} "
+            "SETTINGS max_execution_time = 1, timeout_overflow_mode = 'break'",
+            timeout=60,
+        )
+        # The first SELECT commits a.csv before it releases the queue, so this tells that the second one did not wait.
+        status_when_returned = node.query(
+            f"SELECT status FROM system.s3queue_metadata_cache "
+            f"WHERE zookeeper_path ilike '%{table_name}%' AND file_name ilike '%a.csv'"
+        ).strip()
+        first.join(timeout=120)
+    finally:
+        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_sleep_in_generate")
+
+    assert answer == "", answer
+    assert status_when_returned == "Processing", status_when_returned
+    answer, error = results["first"]
+    assert not error, f"first SELECT failed: {error}"
+    assert big_rows + small_rows == int(answer)
+    assert small_rows == int(node.query(f"SELECT count() FROM {table_name}"))
 
     node.query(f"DROP TABLE {table_name} SYNC")
