@@ -7,7 +7,7 @@
 
 # MOVE PART ... TO SHARD copies a part without its patch parts, so a lightweight update of a part that is
 # being moved is refused, an update that started before the move fails when it commits, and a patch that
-# was committed before the move cancels the move.
+# was committed before the move cancels the move, as does a missing pin.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -27,6 +27,7 @@ function wait_for()
 }
 
 DST="/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst"
+SRC="/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src"
 COLUMNS="part_key Int64, id Int64, val Int64, tag String"
 SETTINGS="PARTITION BY part_key ORDER BY (part_key, id) SETTINGS assign_part_uuids = 1, part_moves_between_shards_enable = 1,
     part_moves_between_shards_delay_seconds = 0, enable_block_number_column = 1, enable_block_offset_column = 1,
@@ -160,6 +161,37 @@ SELECT ($(move_state "$PART"));
 SELECT 'dst', * FROM dst WHERE part_key = 5 ORDER BY id;
 SYSTEM SYNC REPLICA src_r2;
 SELECT 'src_r2', count() FROM src_r2 WHERE part_key = 5;
+"
+
+echo "case 5: a move that an interrupted cancel left unpinned"
+$CLIENT -q "INSERT INTO src VALUES (6, 11, 1100, 'unpinned'); SYSTEM SYNC REPLICA src_r2;"
+PART=$(part_of 6)
+# src_r2 does not run the SYNC_PINNED_PART_UUIDS entry of SYNC_SOURCE, which holds the move before its checks.
+$CLIENT -q "SYSTEM STOP REPLICATION QUEUES src_r2"
+$CLIENT -q "ALTER TABLE src MOVE PART '$PART' TO SHARD '$DST'"
+wait_for "SELECT count() > 0 FROM system.replication_queue
+    WHERE database = currentDatabase() AND table = 'src_r2' AND type = 'SYNC_PINNED_PART_UUIDS'" 1
+# A cancel that removed the pins but did not store CANCELLED leaves the move in SYNC_SOURCE without pins.
+# This part's pin is the only one, so both pin lists are emptied.
+$CLIENT -q "
+SELECT ($(move_state "$PART")), (SELECT count() FROM system.zookeeper WHERE path IN ('$SRC', '$DST')
+    AND name = 'pinned_part_uuids' AND position(value, (SELECT toString(uuid) FROM system.parts
+        WHERE database = currentDatabase() AND table = 'src' AND name = '$PART')) > 0);
+INSERT INTO system.zookeeper (path, name, value)
+    SELECT path, name, concat(substring(value, 1, position(value, '[')), substring(value, position(value, ']')))
+    FROM system.zookeeper WHERE path IN ('$SRC', '$DST') AND name = 'pinned_part_uuids';
+SYSTEM START REPLICATION QUEUES src_r2;
+"
+wait_for "SELECT state IN ('DONE', 'CANCELLED') FROM system.part_moves_between_shards
+    WHERE database = currentDatabase() AND table = 'src' AND part_name = '$PART'" 1
+$CLIENT -q "
+SELECT state, last_exception LIKE '%is not pinned anymore%' FROM system.part_moves_between_shards
+    WHERE database = currentDatabase() AND table = 'src' AND part_name = '$PART';
+SELECT 'src', * FROM src WHERE part_key = 6;
+SELECT 'dst', count() FROM dst WHERE part_key = 6;
+"
+
+$CLIENT -q "
 DROP TABLE src SYNC;
 DROP TABLE src_r2 SYNC;
 DROP TABLE dst SYNC;

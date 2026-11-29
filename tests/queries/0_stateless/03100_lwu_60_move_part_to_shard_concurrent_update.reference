@@ -29,3 +29,8 @@ DONE
 dst	5	9	900	a
 dst	5	10	1000	b
 src_r2	0
+case 5: a move that an interrupted cancel left unpinned
+SYNC_SOURCE	2
+CANCELLED	1
+src	6	11	1100	unpinned
+dst	0
