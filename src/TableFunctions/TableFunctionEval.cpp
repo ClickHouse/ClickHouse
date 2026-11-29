@@ -77,8 +77,6 @@ public:
     /// parameters, settings, or time. There is no stable persisted representation, so forbid it.
     bool canBeUsedToCreateTable() const override { return false; }
 
-    bool dependsOnQueryParameters() const override { return true; }
-
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -159,8 +157,16 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
     /// generated query text, and the analyzer rejects a remaining `ASTQueryParameter`, so substitute
     /// them here, same as `executeQueryImpl` does right after parsing a usual query. The visitor
     /// scopes the `param_*` bindings of a `SETTINGS` clause to its own query, so a generated query
-    /// can also bind its own parameters.
-    const auto & query_parameters = context->getQueryParameters();
+    /// can also bind its own parameters. Only the parameters bound for the whole query are used: the caches
+    /// keyed on the tree hash of `eval` do not see a binding that an enclosing `SETTINGS` adds or changes.
+    NameToNameMap query_parameters;
+    if (context->hasQueryContext())
+    {
+        const auto & scope_parameters = context->getQueryParameters();
+        for (const auto & [parameter_name, value] : context->getQueryContext()->getQueryParameters())
+            if (auto it = scope_parameters.find(parameter_name); it != scope_parameters.end() && it->second == value)
+                query_parameters.emplace(parameter_name, value);
+    }
     ReplaceQueryParameterVisitor(query_parameters).visit(query);
 
     /// The generated query cannot disable the analyzer in a SETTINGS clause, the same way a usual

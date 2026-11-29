@@ -3942,23 +3942,6 @@ StoragePtr Context::executeTableFunction(
             settings_hash.update(change.name);
             applyVisitor(FieldVisitorHash(settings_hash), change.value);
         }
-        /// A `SETTINGS` clause can bind query parameters per scope without changing any setting.
-        if (table_function_ptr->dependsOnQueryParameters())
-        {
-            const auto & parameters = execution_context->getQueryParameters();
-            VectorWithMemoryTracking<const NameToNameMap::value_type *> sorted_parameters;
-            sorted_parameters.reserve(parameters.size());
-            for (const auto & parameter : parameters)
-                sorted_parameters.push_back(&parameter);
-            std::ranges::sort(sorted_parameters, {}, [](const auto * parameter) -> const String & { return parameter->first; });
-            for (const auto * parameter : sorted_parameters)
-            {
-                settings_hash.update(parameter->first.size());
-                settings_hash.update(parameter->first);
-                settings_hash.update(parameter->second.size());
-                settings_hash.update(parameter->second);
-            }
-        }
         key += '/' + toString(settings_hash.get128());
     }
 

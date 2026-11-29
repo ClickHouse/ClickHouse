@@ -72,5 +72,8 @@ SET param_y = '4';
 SELECT * FROM eval('SELECT {y:UInt64} AS n');
 SELECT * FROM eval('SELECT number FROM numbers(10) SETTINGS filter = ''number = {y:UInt64}''');
 SELECT * FROM eval('SELECT {unknown_parameter:UInt64} AS n'); -- { serverError UNKNOWN_QUERY_PARAMETER }
--- Identical `eval` calls with different scoped bindings do not share the cached storage.
-SELECT arraySort(groupArray(n)) FROM (SELECT n FROM (SELECT n FROM eval('SELECT {z:UInt64} AS n') SETTINGS param_z = '1') UNION ALL SELECT n FROM (SELECT n FROM eval('SELECT {z:UInt64} AS n') SETTINGS param_z = '2'));
+-- Only the parameters bound for the whole query are substituted, so identical `eval` calls cannot mix up the
+-- bindings that enclosing `SETTINGS` clauses add or change: such a placeholder stays unbound.
+SELECT n FROM (SELECT n FROM eval('SELECT {y:UInt64} AS n') SETTINGS param_other = '1');
+SELECT n FROM (SELECT n FROM eval('SELECT {z:UInt64} AS n') SETTINGS param_z = '1'); -- { serverError UNKNOWN_QUERY_PARAMETER }
+SELECT n FROM (SELECT n FROM eval('SELECT {y:UInt64} AS n') SETTINGS param_y = '5'); -- { serverError UNKNOWN_QUERY_PARAMETER }
