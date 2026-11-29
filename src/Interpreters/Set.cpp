@@ -159,7 +159,7 @@ public:
     }
 
     /// The keys in a hash table again, for a set that changes after it is built.
-    std::unique_ptr<SetVariants> toHashTable() const
+    [[nodiscard]] std::unique_ptr<SetVariants> toHashTable() const
     {
         auto variants = std::make_unique<SetVariants>();
         variants->init(type);
