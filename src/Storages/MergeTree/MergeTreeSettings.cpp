@@ -856,6 +856,14 @@ Older versions cannot read the statistics files of `V5`, so do not enable it bef
 the statistics of the parts written with it have to be rematerialized after a downgrade.
 )", 0, \
         {"26.12", false, false, "New setting"}) \
+    DECLARE(Bool, minmax_index_store_null_flag, false, R"(
+When enabled, a `minmax` skip index on a single `Nullable` or `LowCardinality(Nullable)` column is written in format v3
+(`.idx3` file): for each granule it stores the minimum and maximum of the non-NULL values and whether the granule has a NULL,
+so conditions like `=`, `<`, `>`, `BETWEEN` and `IN` can skip granules that contain NULL. Versions without format v3 do not
+use such an index, and a mutation of its column there leaves the index stale, so queries can return wrong results after
+upgrading back. Do not enable it while a downgrade to such a version is possible.
+)", 0, \
+        {"26.12", false, false, "New setting"}) \
     DECLARE(Bool, materialize_skip_indexes_on_merge, true, R"(
 When enabled, merges build and store skip indices for new parts.
 Otherwise they can be created/stored by explicit [MATERIALIZE INDEX](/reference/statements/alter/skipping-index#materialize-index)

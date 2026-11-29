@@ -1,0 +1,61 @@
+Setting off: the NULL in each granule hides its upper bound
+Parts: 1 | Granules: 6
+Granules: 100/100
+Granules: 6/100
+Setting on
+Parts: 1 | Granules: 1
+Granules: 100/100
+Granules: 1/100
+Parts: 1 | Granules: 1
+Granules: 100/100
+Granules: 1/100
+Parts: 1 | Granules: 1
+Granules: 100/100
+Granules: 1/100
+Parts: 1 | Granules: 100
+Granules: 100/100
+Granules: 100/100
+Results with and without the index
+b = 5001	1	1
+b = 5000	0	0
+b > 99000	990	990
+b < 150	148	148
+b != 5001	98999	98999
+NOT (b > 150)	149	149
+b BETWEEN	99	99
+b IN (7001, 42042)	2	2
+b IN (NULL, 7001)	1001	1001
+b IS NULL	1000	1000
+b IS NOT NULL	99000	99000
+b = 5001 OR b IS NULL	1001	1001
+ifNull(b, 0) = 0	1000	1000
+a = 70000 OR b = 5001	2	2
+a = 70000 OR b > 99990	10	10
+The index is rebuilt when its column is updated
+b = 1005001	1	1
+Parts: 1 | Granules: 1
+Granules: 100/100
+Granules: 1/100
+LowCardinality(Nullable(String))
+Parts: 1 | Granules: 1
+Granules: 20/20
+Granules: 1/20
+s = v005001	1	1
+s IS NULL	200	200
+s LIKE v0150%	99	99
+Nullable(Float64) with NaN
+f = 1	667	667
+f > 0	6607	6607
+f != 1	7606	7606
+isNaN(f)	1666	1666
+f IS NULL	1727	1727
+Index granule of several marks: all-NULL marks first or last
+Parts: 1 | Granules: 3
+Granules: 30/30
+Granules: 3/30
+Parts: 1 | Granules: 3
+Granules: 30/30
+Granules: 3/30
+b = 4500	1	1
+b = 19500	1	1
+b IS NULL	10000	10000

@@ -2336,7 +2336,7 @@ static NameToNameVector collectFilesForRenames(
     /// extension that substream declares: claiming a substream or extension the type does not write
     /// would protect, and so leak, a file of the index being dropped.
     static const std::array<String, 4> owned_substream_suffixes = {"", ".dct", ".pst", ".pos"};
-    static const std::array<String, 2> owned_index_extensions = {".idx2", ".idx"};
+    static const std::array<String, 3> owned_index_extensions = {".idx3", ".idx2", ".idx"};
 
     NameSet surviving_index_owned_files;
     {
@@ -2361,10 +2361,13 @@ static NameToNameVector collectFilesForRenames(
                 };
 
                 protect(substream.extension);
-                /// minmax changed `.idx` (v1) -> `.idx2` (v2), so an upgraded part may still carry
-                /// the legacy file for a substream that now declares `.idx2`.
-                if (substream.extension == ".idx2")
+                /// A part may hold another minmax version (`.idx`, `.idx2`, `.idx3`) than the substream declares.
+                if (substream.extension == ".idx2" || substream.extension == ".idx3")
+                {
                     protect(".idx");
+                    protect(".idx2");
+                    protect(".idx3");
+                }
                 protect(mrk_extension);
             }
         }
@@ -2378,7 +2381,7 @@ static NameToNameVector collectFilesForRenames(
         if (command.type == MutationCommand::Type::DROP_INDEX)
         {
             /// The index type is gone from metadata by now, so enumerate every suffix any skip
-            /// index can own (positional text adds `.pos` to `.dct`/`.pst`) and both minmax extensions.
+            /// index can own (positional text adds `.pos` to `.dct`/`.pst`) and every minmax extension.
             for (const auto & substream : owned_substream_suffixes)
             {
                 for (const auto & extension : owned_index_extensions)
@@ -5217,7 +5220,7 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
         /// the exact in-archive filenames the filter must remove (avoiding a prefix collision when
         /// two indices share a getIndexFileName prefix, e.g. `a` and `a.b` with `escape_index_filenames` = 0).
         static const std::array<String, 4> known_substream_suffixes = {"", ".dct", ".pst", ".pos"};
-        static const std::array<String, 2> known_index_extensions = {".idx2", ".idx"};
+        static const std::array<String, 3> known_index_extensions = {".idx3", ".idx2", ".idx"};
         const bool escape_filenames = ctx->metadata_snapshot->escape_index_filenames;
 
         /// Exact in-archive filenames owned by the surviving indices, so a speculative suffix never
@@ -5243,9 +5246,12 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
             for (const auto & substream : surviving_index->getSubstreams())
             {
                 surviving_index_owned_files.insert(surviving_file_name + substream.suffix + substream.extension);
-                /// An upgraded part may still carry minmax's legacy `.idx` for a `.idx2` substream.
-                if (substream.extension == ".idx2")
-                    surviving_index_owned_files.insert(surviving_file_name + substream.suffix + ".idx");
+                /// A part may hold another minmax version (`.idx`, `.idx2`, `.idx3`) than the substream declares.
+                if (substream.extension == ".idx2" || substream.extension == ".idx3")
+                {
+                    for (const char * extension : {".idx", ".idx2", ".idx3"})
+                        surviving_index_owned_files.insert(surviving_file_name + substream.suffix + extension);
+                }
                 surviving_index_owned_files.insert(surviving_file_name + substream.suffix + ctx->mrk_extension);
             }
         }

@@ -38,17 +38,25 @@ TEST(MergeTreeIndexPotentialSubstreams, MinMaxCoversLegacyExtension)
     description.name = "mm";
     description.type = "minmax";
 
-    MergeTreeIndexMinMax index(nullptr, description);
+    MergeTreeIndexMinMax index(nullptr, description, /*store_null_flag=*/ false);
+    MergeTreeIndexMinMax index_with_null_flag(nullptr, description, /*store_null_flag=*/ true);
 
-    /// Writers emit `.idx2` (v2) only, but a part written by an older version holds `.idx` (v1)
-    /// and `getPhysicalFormat` may return either, so both have to be evicted.
+    /// Writers emit `.idx2` (v2) or, under a setting, `.idx3` (v3), but a part written by an older
+    /// version or under another setting holds `.idx` (v1), `.idx2` or `.idx3`, and
+    /// `getPhysicalFormat` may return any of them, so all have to be evicted.
     EXPECT_TRUE(hasSubstream(index.getSubstreams(), MergeTreeIndexSubstream::Type::Regular, "", ".idx2"));
     EXPECT_FALSE(hasSubstream(index.getSubstreams(), MergeTreeIndexSubstream::Type::Regular, "", ".idx"));
+    EXPECT_TRUE(hasSubstream(index_with_null_flag.getSubstreams(), MergeTreeIndexSubstream::Type::Regular, "", ".idx3"));
+    EXPECT_EQ(index_with_null_flag.getSubstreams().size(), 1);
 
-    const auto potential = index.getPotentialSubstreams();
-    EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::Regular, "", ".idx2"));
-    EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::Regular, "", ".idx"));
-    EXPECT_EQ(potential.size(), 2);
+    for (const auto * minmax_index : {&index, &index_with_null_flag})
+    {
+        const auto potential = minmax_index->getPotentialSubstreams();
+        EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::Regular, "", ".idx3"));
+        EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::Regular, "", ".idx2"));
+        EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::Regular, "", ".idx"));
+        EXPECT_EQ(potential.size(), 3);
+    }
 }
 
 TEST(MergeTreeIndexPotentialSubstreams, TextCoversPositionsWhenDefinitionHasNone)

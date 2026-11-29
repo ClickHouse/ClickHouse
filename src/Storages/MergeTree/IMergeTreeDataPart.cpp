@@ -3975,7 +3975,8 @@ bool IMergeTreeDataPart::hasSecondaryIndex(const String & index_name, const Stor
 
     auto file_name = getIndexFileName(index_name, metadata->escape_index_filenames);
     return getStreamNameOrHashResolved(file_name, ".idx").has_value()
-        || getStreamNameOrHashResolved(file_name, ".idx2").has_value();
+        || getStreamNameOrHashResolved(file_name, ".idx2").has_value()
+        || getStreamNameOrHashResolved(file_name, ".idx3").has_value();
 }
 
 bool IMergeTreeDataPart::isSkipIndexInPackedArchive(const IMergeTreeIndex & skip_index) const

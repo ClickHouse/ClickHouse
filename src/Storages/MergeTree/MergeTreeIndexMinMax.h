@@ -15,7 +15,8 @@ struct MergeTreeIndexGranuleMinMax final : public IMergeTreeIndexGranule
     MergeTreeIndexGranuleMinMax(
         const String & index_name_,
         const Block & index_sample_block_,
-        Ranges && hyperrectangle_);
+        Ranges && hyperrectangle_,
+        std::optional<bool> has_null_);
 
     ~MergeTreeIndexGranuleMinMax() override = default;
 
@@ -29,7 +30,10 @@ struct MergeTreeIndexGranuleMinMax final : public IMergeTreeIndexGranule
     const String & index_name;
     const Block & index_sample_block;
 
+    /// Format v3 (a single Nullable column only) sets `has_null`, and `hyperrectangle` then holds the
+    /// bounds of the non-NULL values, `[+inf, +inf]` when there are none.
     Ranges hyperrectangle;
+    std::optional<bool> has_null;
     Serializations serializations;
     DataTypes datatypes;
     FormatSettings format_settings;
@@ -38,7 +42,7 @@ struct MergeTreeIndexGranuleMinMax final : public IMergeTreeIndexGranule
 
 struct MergeTreeIndexAggregatorMinMax final : IMergeTreeIndexAggregator
 {
-    MergeTreeIndexAggregatorMinMax(const String & index_name_, const Block & index_sample_block);
+    MergeTreeIndexAggregatorMinMax(const String & index_name_, const Block & index_sample_block, bool store_null_flag_);
     ~MergeTreeIndexAggregatorMinMax() override = default;
 
     [[nodiscard]] bool empty() const override { return hyperrectangle.empty(); }
@@ -47,6 +51,8 @@ struct MergeTreeIndexAggregatorMinMax final : IMergeTreeIndexAggregator
 
     String index_name;
     Block index_sample_block;
+    bool store_null_flag;
+    bool has_null = false;
     Ranges hyperrectangle;
 };
 
@@ -69,14 +75,16 @@ public:
 private:
     DataTypes index_data_types;
     KeyCondition condition;
+    const Hyperrectangle null_hyperrectangle;
 };
 
 
 class MergeTreeIndexMinMax : public IMergeTreeIndex
 {
 public:
-    MergeTreeIndexMinMax(StorageMetadataPtr metadata_snapshot_, const IndexDescription & index_)
+    MergeTreeIndexMinMax(StorageMetadataPtr metadata_snapshot_, const IndexDescription & index_, bool store_null_flag_)
         : IMergeTreeIndex(std::move(metadata_snapshot_), index_)
+        , store_null_flag(store_null_flag_)
     {}
 
     ~MergeTreeIndexMinMax() override = default;
@@ -87,17 +95,26 @@ public:
     MergeTreeIndexConditionPtr createIndexCondition(
         const ActionsDAG::Node * predicate, ContextPtr context) const override;
 
-    [[nodiscard]] MergeTreeIndexSubstreams getSubstreams() const override { return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}}; }
-    /// Format changed `.idx` (v1) -> `.idx2` (v2); a part may hold either.
+    [[nodiscard]] MergeTreeIndexSubstreams getSubstreams() const override
+    {
+        return {{MergeTreeIndexSubstream::Type::Regular, "", store_null_flag ? ".idx3" : ".idx2"}};
+    }
+    /// Format changed `.idx` (v1) -> `.idx2` (v2), and `.idx3` (v3) is written under a setting; a part may hold any.
     [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams() const override
     {
-        return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}, {MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
+        return {
+            {MergeTreeIndexSubstream::Type::Regular, "", ".idx3"},
+            {MergeTreeIndexSubstream::Type::Regular, "", ".idx2"},
+            {MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
     }
     using IMergeTreeIndex::getPhysicalFormat;
     [[nodiscard]] MergeTreeIndexFormat getPhysicalFormat(
         const MergeTreeDataPartChecksums & checksums,
         const IDataPartStorage & storage,
         const std::string & relative_path_prefix) const override;
+
+private:
+    bool store_null_flag;
 };
 
 struct MergeTreeIndexBulkGranulesMinMax final : public IMergeTreeIndexBulkGranules
