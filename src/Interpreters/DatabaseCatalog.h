@@ -414,7 +414,8 @@ private:
 /// Materializes a table that a database with `lazy_load_tables` has not loaded yet, if the user holds
 /// the given right on it (on at least one of its columns, for a right that can be granted per column). Commands
 /// that read the passive system tables need this to observe keys and indices. For an `Alias`, this is about
-/// the last table of its chain, whose metadata the alias reports.
+/// the last table of its chain, whose metadata the alias reports, and it is loaded only if the user also holds
+/// the right on every alias of the chain.
 void loadTableIfLazy(const StorageID & table_id, ContextPtr context, AccessType access);
 
 /// Whether `checkAccessBeforeLoadingLazyTable` follows an `Alias` to the last table of its chain.
@@ -429,7 +430,9 @@ enum class LazyTableThroughAlias : uint8_t
 /// Throws `ACCESS_DENIED` if `table` is a table that a database with `lazy_load_tables` has not loaded yet and
 /// the user holds none of `accesses` neither on it nor (for a right that can be granted per column) on any of its
 /// columns. The exception names the first of `accesses`. For an `Alias`, with `LazyTableThroughAlias::Check`,
-/// this is about the last table of its chain, since the alias loads it before checking the rights on it.
+/// this is about every table of its chain, since the alias loads the last one before checking the rights on them.
+/// If the chain is broken (a cycle or a missing target), the rights on every table of the chain are required too,
+/// so that a user without them gets `ACCESS_DENIED` instead of an error about a table they may not access.
 /// Loading constructs and starts the storage under the global context, which runs expensive initialization and
 /// background work, and reports errors from the table definition. So a command that names a table explicitly
 /// checks this before loading it, and keeps its precise checks (per column, per engine) for later.

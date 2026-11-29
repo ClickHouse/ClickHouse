@@ -2703,25 +2703,61 @@ bool isAnyAccessGranted(
     return std::ranges::any_of(accesses, [&](AccessType access) { return isAnyAccessGranted(table, table_id, context, access); });
 }
 
-/// The table that a command naming `table` loads if it is a lazily loaded one: for an `Alias`, the last table of its chain.
-/// Every `Alias` forwards the engine facts and the metadata to its target, which loads the target, but checks the rights on
-/// the target only when it reads or writes, after that. The rights on the last table of the chain are the ones its read or
-/// write eventually requires. Returns null if the chain has no last table (a cycle or a missing target).
-std::pair<StoragePtr, StorageID> resolveAliasTarget(const StoragePtr & table, const StorageID & table_id, const ContextPtr & context)
+/// Whether the user holds `access` on the table named `table_id` or on at least one of its columns (for a right that
+/// can be granted per column), judged by the grants alone, without the metadata of the table. This is for the tables
+/// of an `Alias` chain that are not the last one: they are aliases themselves, and their metadata is the one of the
+/// last table, which asking for may load it.
+bool isAnyAccessGrantedByName(const StorageID & table_id, const ContextPtr & context, AccessType access)
+{
+    const auto access_rights = context->getAccess();
+    if (access_rights->isGranted(access, table_id.database_name, table_id.table_name))
+        return true;
+
+    if (!AccessFlags::allFlagsGrantableOnColumnLevel().contains(AccessFlags(access)))
+        return false;
+
+    return !access_rights->getAccessRightsWithImplicit()->getColumnsWithExplicitGrantAndPrefix(
+        access, table_id.database_name, table_id.table_name, /*prefix=*/ "").empty();
+}
+
+bool isAnyAccessGrantedByName(const StorageID & table_id, const ContextPtr & context, std::initializer_list<AccessType> accesses)
+{
+    return std::ranges::any_of(accesses, [&](AccessType access) { return isAnyAccessGrantedByName(table_id, context, access); });
+}
+
+/// The tables that a command naming `table` reaches: for an `Alias`, every table of its chain, the last one included.
+/// Every `Alias` forwards the engine facts and the metadata to its target, which loads the target or reports errors
+/// about it, but checks the rights on the tables of the chain only when it reads or writes, after that. Its read or
+/// write eventually requires the rights on every table of the chain.
+struct AliasChain
+{
+    /// The tables of the chain before the last one, which are aliases.
+    std::vector<StorageID> intermediate;
+    /// The last table of the chain, not an alias. Null if the chain has no last table (a cycle or a missing target);
+    /// then `last_id` is the name the chain ends with.
+    StoragePtr last;
+    StorageID last_id = StorageID::createEmpty();
+};
+
+std::optional<AliasChain> resolveAliasChain(const StoragePtr & table, const ContextPtr & context)
 {
     const auto * alias = dynamic_cast<const StorageAlias *>(table.get());
     if (!alias)
-        return {table, table_id};
+        return std::nullopt;
 
+    AliasChain result;
     const auto chain = alias->getTargetChain();
     if (chain.empty())
-        return {nullptr, StorageID::createEmpty()};
+        return result;
 
-    StorageID target_id(chain.back().first, chain.back().second);
-    auto target = DatabaseCatalog::instance().tryGetTable(target_id, context);
-    if (!target || dynamic_cast<const StorageAlias *>(target.get()))
-        return {nullptr, StorageID::createEmpty()};
-    return {std::move(target), std::move(target_id)};
+    for (size_t i = 0; i + 1 < chain.size(); ++i)
+        result.intermediate.emplace_back(chain[i].first, chain[i].second);
+
+    result.last_id = StorageID(chain.back().first, chain.back().second);
+    auto target = DatabaseCatalog::instance().tryGetTable(result.last_id, context);
+    if (target && !dynamic_cast<const StorageAlias *>(target.get()))
+        result.last = std::move(target);
+    return result;
 }
 
 bool isUnloadedLazyTable(const StoragePtr & table)
@@ -2742,8 +2778,21 @@ void loadTableIfLazy(const StorageID & table_id, ContextPtr context, AccessType 
     if (!named_table)
         return;
 
-    auto [table, resolved_id] = resolveAliasTarget(named_table, table_id, context);
-    if (!table || !isUnloadedLazyTable(table))
+    StoragePtr table = named_table;
+    StorageID resolved_id = table_id;
+    if (auto chain = resolveAliasChain(named_table, context))
+    {
+        /// The alias reads the last table only if the user may read every table of the chain.
+        if (!chain->last)
+            return;
+        for (const auto & hop : chain->intermediate)
+            if (!isAnyAccessGrantedByName(hop, context, access))
+                return;
+        table = chain->last;
+        resolved_id = chain->last_id;
+    }
+
+    if (!isUnloadedLazyTable(table))
         return;
 
     if (!isAnyAccessGranted(*table, resolved_id, context, access))
@@ -2760,14 +2809,39 @@ void checkAccessBeforeLoadingLazyTable(
     LazyTableThroughAlias through_alias)
 {
     chassert(accesses.size() != 0);
-    auto [checked_table, checked_id] = through_alias == LazyTableThroughAlias::Check
-        ? resolveAliasTarget(table, table_id, context)
-        : std::pair{table, table_id};
-    if (!checked_table || !isUnloadedLazyTable(checked_table))
+    const auto deny = [&](const StorageID & id) { context->checkAccess(*accesses.begin(), id.database_name, id.table_name); };
+
+    std::optional<AliasChain> chain;
+    if (through_alias == LazyTableThroughAlias::Check)
+        chain = resolveAliasChain(table, context);
+
+    if (!chain)
+    {
+        if (isUnloadedLazyTable(table) && !isAnyAccessGranted(*table, table_id, context, accesses))
+            deny(table_id);
+        return;
+    }
+
+    /// A broken chain: asking the alias anything reports an error about the table it misses, which a user who
+    /// may not access the tables of the chain must not see either.
+    if (!chain->last)
+    {
+        for (const auto & hop : chain->intermediate)
+            if (!isAnyAccessGrantedByName(hop, context, accesses))
+                deny(hop);
+        if (!chain->last_id.empty() && !isAnyAccessGrantedByName(chain->last_id, context, accesses))
+            deny(chain->last_id);
+        return;
+    }
+
+    if (!isUnloadedLazyTable(chain->last))
         return;
 
-    if (!isAnyAccessGranted(*checked_table, checked_id, context, accesses))
-        context->checkAccess(*accesses.begin(), checked_id.database_name, checked_id.table_name);
+    for (const auto & hop : chain->intermediate)
+        if (!isAnyAccessGrantedByName(hop, context, accesses))
+            deny(hop);
+    if (!isAnyAccessGranted(*chain->last, chain->last_id, context, accesses))
+        deny(chain->last_id);
 }
 
 }
