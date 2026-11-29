@@ -23,7 +23,10 @@ docker pull clickhouse/clickhouse-server
 * Теги веток, такие как `22.2`, указывают на последний релиз соответствующей ветки.
 * Теги полной версии, такие как `22.2.3` и `22.2.3.5`, указывают на соответствующий релиз.
 * Тег `head` собирается из последнего коммита в ветке по умолчанию.
+* Теги без суффикса указывают на образ, собранный `FROM scratch`: он содержит только ClickHouse и несколько необходимых ему системных файлов, без командной оболочки, менеджера пакетов и coreutils. См. раздел [Образ без командной оболочки](#image-without-a-shell) ниже.
+* У каждого тега может быть необязательный суффикс `-ubuntu` для образа, собранного на основе `ubuntu`, с командной оболочкой и стандартными утилитами; такой образ запускает скрипт командной оболочки `entrypoint.sh`.
 * У каждого тега может быть необязательный суффикс `-alpine`, который указывает, что он собран на основе `alpine`.
+* У каждого тега может быть необязательный суффикс `-distroless` для образа, собранного на основе базового образа distroless; такой образ с самого начала работает от имени пользователя `clickhouse` (uid 101).
 
 ### Совместимость {#compatibility}
 
@@ -186,7 +189,7 @@ docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clic
 
 ## Как расширить этот образ {#how-to-extend-image}
 
-Чтобы выполнить дополнительную инициализацию в образе, производном от этого, добавьте один или несколько скриптов `*.sql`, `*.sql.gz` или `*.sh` в `/docker-entrypoint-initdb.d`. После того как entrypoint вызовет `initdb`, он выполнит все файлы `*.sql`, запустит все исполняемые скрипты `*.sh` и подключит все неисполняемые скрипты `*.sh`, найденные в этом каталоге, чтобы завершить инициализацию перед запуском сервиса.
+Чтобы выполнить дополнительную инициализацию в образе, производном от этого, добавьте один или несколько скриптов `*.sql`, `*.sql.gz` или `*.sh` в `/docker-entrypoint-initdb.d`. После того как точка входа вызовет `initdb`, она выполнит все файлы `*.sql`, запустит все исполняемые скрипты `*.sh` и подключит все неисполняемые скрипты `*.sh`, найденные в этом каталоге, чтобы завершить инициализацию перед запуском сервиса.
 
 <Note>
   Скрипты в `/docker-entrypoint-initdb.d` выполняются в **алфавитном порядке** по имени файла. Если ваши скрипты зависят друг от друга (например, скрипт, создающий представления, должен выполняться после скрипта, создающего таблицы, на которые они ссылаются), убедитесь, что имена файлов сортируются в правильном порядке.
@@ -206,3 +209,45 @@ clickhouse client -n <<-EOSQL
     ORDER BY ();
 EOSQL
 ```
+
+## Образ без командной оболочки {#image-without-a-shell}
+
+Образ по умолчанию (теги без суффикса) собирается `FROM scratch`. Он содержит статически скомпонованный бинарный файл `clickhouse`, его конфигурацию и несколько необходимых ему системных файлов: CA‑сертификаты и `/etc/passwd`. В нём нет командной оболочки, менеджера пакетов, библиотеки C и других программ, поэтому единственное ПО, которое нужно своевременно обновлять патчами, — это ClickHouse.
+
+Логика точки входа (подготовка каталогов, создание пользователя из `CLICKHOUSE_USER` и `CLICKHOUSE_PASSWORD`, создание `CLICKHOUSE_DB`, выполнение скриптов из `/docker-entrypoint-initdb.d`) встроена в бинарный файл в виде `clickhouse docker-init` и настраивается теми же переменными окружения. Отличия от образа `-ubuntu`:
+
+* Скрипты инициализации `*.sql` и `*.sql.gz` работают как обычно. Скрипту `*.sh` нужна командная оболочка: исполняемый скрипт запускается напрямую, а неисполняемый — через `sh -e` (а не подключается через `source`), поэтому выполнение прерывается на первой завершившейся с ошибкой команде, как при `set -e` в `entrypoint.sh`. Если командной оболочки нет, контейнер останавливается с ошибкой, а не запускается без инициализации.
+* `docker run clickhouse/clickhouse-server <command>` и `docker exec` могут запускать только инструменты ClickHouse, например `clickhouse-client` или `clickhouse-local`.
+
+Если вам нужна командная оболочка, например для устранения неполадок, смонтируйте её в контейнер. Она должна быть статически скомпонована — подойдёт, например, `busybox` из пакета `busybox-static` для Debian и Ubuntu:
+
+```bash
+docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
+# Or, to add a shell to a running server, for `docker exec` and the `*.sh` init scripts:
+docker run -d -v /bin/busybox:/bin/sh:ro --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+docker exec -it some-clickhouse-server /bin/sh
+```
+
+Либо используйте образ с суффиксом `-ubuntu`.
+
+### Пользовательские функции и исполняемые скрипты {#user-defined-functions-and-executable-scripts}
+
+[Исполняемые пользовательские функции](/ru/reference/functions/regular-functions/udf#executable-user-defined-functions), табличная функция [`executable`](/ru/reference/functions/table-functions/executable), движок таблицы [`Executable`](/ru/reference/engines/table-engines/special/executable) и исполняемые словари запускают программы из `user_scripts_path` (`/var/lib/clickhouse/user_scripts/`). Образ без командной оболочки может запускать только статически скомпонованные программы: в нём нет ни командной оболочки, ни интерпретатора (например, Python), ни библиотеки C. Смонтируйте в контейнер программы и конфигурацию функций (файл, соответствующий шаблону `*_function.*ml`):
+
+```bash
+docker run -d \
+    -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+    -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+    --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+Для запуска скриптов соберите собственный образ на основе образа с суффиксом `-ubuntu` и установите в него интерпретатор:
+
+```dockerfile
+FROM clickhouse/clickhouse-server:latest-ubuntu
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+В конфигурации сервера параметр [`filesystem_isolation`](/ru/reference/settings/server-settings/settings/other#filesystem_isolation) имеет значение `best_effort`. Docker не позволяет серверу создавать нужные ему пространства имён, если у контейнера нет `CAP_SYS_ADMIN`, поэтому по умолчанию сервер работает без изоляции и записывает предупреждение в журнал. Если у контейнера есть `CAP_SYS_ADMIN`, а его профиль безопасности разрешает монтировать файловые системы, сервер включает изоляцию, и тогда интерпретаторы, библиотеки и данные скриптов необходимо перечислить в `filesystem_isolation_paths`. [Пользовательским функциям на основе драйвера](/ru/reference/functions/regular-functions/udf#driver-based-executable-user-defined-functions) при включённой изоляции требуется, чтобы `dynamic_user_defined_executable_functions_path` был объявлен как `<read_write_executable>`, а также нужны инструменты, которые запускают драйверы. См. [Исполняемые UDF с изоляцией файловой системы](/ru/reference/functions/regular-functions/udf#filesystem-isolation).

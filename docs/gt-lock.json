@@ -7,42 +7,42 @@
       "versionId": "626f994624b93eb9edf478df58264b0784feb8e8423734cc7c78955f5ed4b4f7",
       "translations": {
         "zh": {
-          "updatedAt": "2026-11-28T23:34:20.004Z",
+          "updatedAt": "2026-11-29T01:42:38.185Z",
           "fileName": "docs.json",
           "postProcessHash": "05a29c778e7cd200c497df6db13ee4395fe29a54e15d2570e1d906f8fc3bc076"
         },
         "es": {
-          "updatedAt": "2026-11-28T23:34:19.715Z",
+          "updatedAt": "2026-11-29T01:42:37.903Z",
           "fileName": "docs.json",
           "postProcessHash": "05a29c778e7cd200c497df6db13ee4395fe29a54e15d2570e1d906f8fc3bc076"
         },
         "ja": {
-          "updatedAt": "2026-11-28T23:34:19.773Z",
+          "updatedAt": "2026-11-29T01:42:37.959Z",
           "fileName": "docs.json",
           "postProcessHash": "05a29c778e7cd200c497df6db13ee4395fe29a54e15d2570e1d906f8fc3bc076"
         },
         "fr": {
-          "updatedAt": "2026-11-28T23:34:20.115Z",
+          "updatedAt": "2026-11-29T01:42:38.295Z",
           "fileName": "docs.json",
           "postProcessHash": "05a29c778e7cd200c497df6db13ee4395fe29a54e15d2570e1d906f8fc3bc076"
         },
         "ru": {
-          "updatedAt": "2026-11-28T23:34:19.949Z",
+          "updatedAt": "2026-11-29T01:42:38.131Z",
           "fileName": "docs.json",
           "postProcessHash": "05a29c778e7cd200c497df6db13ee4395fe29a54e15d2570e1d906f8fc3bc076"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-28T23:34:19.894Z",
+          "updatedAt": "2026-11-29T01:42:38.077Z",
           "fileName": "docs.json",
           "postProcessHash": "05a29c778e7cd200c497df6db13ee4395fe29a54e15d2570e1d906f8fc3bc076"
         },
         "ar": {
-          "updatedAt": "2026-11-28T23:34:20.060Z",
+          "updatedAt": "2026-11-29T01:42:38.239Z",
           "fileName": "docs.json",
           "postProcessHash": "05a29c778e7cd200c497df6db13ee4395fe29a54e15d2570e1d906f8fc3bc076"
         },
         "ko": {
-          "updatedAt": "2026-11-28T23:34:19.840Z",
+          "updatedAt": "2026-11-29T01:42:38.015Z",
           "fileName": "docs.json",
           "postProcessHash": "05a29c778e7cd200c497df6db13ee4395fe29a54e15d2570e1d906f8fc3bc076"
         }
@@ -33886,47 +33886,47 @@
     },
     {
       "fileId": "89c928c37a92c9345190d0b9c75ad84bd0827ff00f615d8e75907ad6ccdc4d4c",
-      "versionId": "248ab1c58bde5d725adac8d5087ad2fc4a104fb1dfe4e390d3f0f54633f23ea9",
+      "versionId": "fd0d07138fc82254df663705b4ed06e4c4e05e6c7f45028c171e4ae3a20e5ad2",
       "translations": {
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:38.916Z",
-          "fileName": "ko/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "82065a13d3e4b613f6f72b1e8256b8f3efb9351d5cbebde443a1d7f7d5028443"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:38.923Z",
-          "fileName": "fr/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "a9550e9c96dca731cd03af90a715ae09df5fee14e5e8f866b15e3369424e9bd0"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:38.925Z",
-          "fileName": "ru/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "b2377a0510c60379514025899ff9a855aa5c6c70d2f5b5069649914fa4926800"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:38.931Z",
-          "fileName": "zh/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "552352eb6423cd71108cc79cfb2e7b1e62bb68178e8343fc5e4fb7b81ed4fb98"
+        "pt-BR": {
+          "updatedAt": "2026-11-29T01:42:39.659Z",
+          "fileName": "pt-BR/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "b4146f5be026516de5ebae8b594dc30ee7cefaec2a241e44cd1c00eab0f6bb5c"
         },
         "es": {
-          "updatedAt": "2026-11-25T16:59:39.055Z",
+          "updatedAt": "2026-11-29T01:42:39.660Z",
           "fileName": "es/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "2e12c997afafc01fdebd516d13f89ecb4309e23cc35e7a921c78f83a32208be9"
+          "postProcessHash": "61b8aca80b6fdc7615156053748a0d84fdcd221f85378dae658eef24a64c30b8"
+        },
+        "fr": {
+          "updatedAt": "2026-11-29T01:42:39.661Z",
+          "fileName": "fr/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "c9985464d1b13adb385ac890ea58562706db5f64f5b502ffe21ab64ef4a4718a"
         },
         "ja": {
-          "updatedAt": "2026-11-25T16:59:39.066Z",
+          "updatedAt": "2026-11-29T01:42:39.661Z",
           "fileName": "ja/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "f763e0031d054bf97ac589b827bf16b30c88583930309b87cb360b23a28761c2"
+          "postProcessHash": "e557925f0992d2daef3071c4ff6dfea16d60313a2a7cb81f4663b200ddda0df5"
         },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.171Z",
-          "fileName": "pt-BR/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "b7a9f011be1df3ea9ecc8631198e20666604a6d165acb698097b976bbf67a2fd"
+        "ko": {
+          "updatedAt": "2026-11-29T01:42:39.662Z",
+          "fileName": "ko/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "37e9792dedbf0c76816d473b18722ee329c108ea15b10cca5fda801f122b6d92"
+        },
+        "zh": {
+          "updatedAt": "2026-11-29T01:42:39.662Z",
+          "fileName": "zh/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "e9b6977820179635da5a8e9f39c6aebb2c7ced96d732b83b988c09698b8e467b"
+        },
+        "ru": {
+          "updatedAt": "2026-11-29T01:42:39.663Z",
+          "fileName": "ru/get-started/setup/self-managed/docker.mdx",
+          "postProcessHash": "0dffc2f7347f4922f728b110620f9b277af29b0e7619f3d031fc8ff371fbb503"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.278Z",
+          "updatedAt": "2026-11-29T01:42:39.664Z",
           "fileName": "ar/get-started/setup/self-managed/docker.mdx",
-          "postProcessHash": "85acfb3fe9f6d11bd0c577ab76986c6d61eae4bcf6b63f507beda1f0abbe14b9"
+          "postProcessHash": "f5dde3653df554875331e67e2f033fc67387677cdac2e08fcbc34060f15cc34c"
         }
       },
       "fileName": "get-started/setup/self-managed/docker.mdx"
@@ -61808,47 +61808,47 @@
     },
     {
       "fileId": "56d937c0bed74e5874784550f4b0e5d2761c9c681ea1276ce3605a5829e048e6",
-      "versionId": "0e7bac59ecf811071876e9c89d2d2c5f9f58f707e3bef79fe009831f8d3bca45",
+      "versionId": "393803b0aee1157400f47c1fb283e79fb6b6ed6c08fd32a6c89c59c95a637280",
       "translations": {
         "es": {
-          "updatedAt": "2026-11-17T19:23:08.477Z",
+          "updatedAt": "2026-11-29T01:42:39.663Z",
           "fileName": "es/reference/functions/regular-functions/udf.mdx",
-          "postProcessHash": "92cccd15b4fb485cc6ba322d18d5c26060d3e6581515ebd37bb3ad71bf8051fd"
+          "postProcessHash": "c66b015e06a8ce0644d6873033b4a45527bc524fbf2e7eec8cfa12c2a884918d"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:08.478Z",
+          "updatedAt": "2026-11-29T01:42:39.663Z",
           "fileName": "ja/reference/functions/regular-functions/udf.mdx",
-          "postProcessHash": "6949fb1c1060aa7554c5aa9eed1ebdb4d7147abb9ffd568cc56dbffb824cbf8f"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:08.478Z",
-          "fileName": "ko/reference/functions/regular-functions/udf.mdx",
-          "postProcessHash": "66edf2e5591f549fadd6b2fbe535d16f2666c3af08a388c65e70c78b73994ec9"
+          "postProcessHash": "8503088ba67e6c8e40f00429227de1adc70c33ca7a1da55e9e9a71f0c19ec878"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:08.478Z",
+          "updatedAt": "2026-11-29T01:42:39.664Z",
           "fileName": "pt-BR/reference/functions/regular-functions/udf.mdx",
-          "postProcessHash": "58fb1a97dfc6ce8f84ea8863437ee6beb9c17dddbdfef38fd1b4c716a5e55cd8"
+          "postProcessHash": "89cd459c220f7aeb7cf66a27f0529a955bde60d63680d71d5b45eb6fb0a5d94a"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:08.479Z",
+          "updatedAt": "2026-11-29T01:42:39.665Z",
           "fileName": "ru/reference/functions/regular-functions/udf.mdx",
-          "postProcessHash": "d8942e944a507dd35344389ffd8c18c1d393ec53604531a935e87c7f25bd62ff"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:08.479Z",
-          "fileName": "zh/reference/functions/regular-functions/udf.mdx",
-          "postProcessHash": "ed5f86d672d5877f615a9cdf3bb5ba695ca9dcf16e51cfd1f50a126580bbb3da"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:08.479Z",
-          "fileName": "ar/reference/functions/regular-functions/udf.mdx",
-          "postProcessHash": "3412380cd2029f8e81d935ab425aa1f441c0cfc0975a67da041c860270fbacd0"
+          "postProcessHash": "47f3fbdb70932463fcb8b5f4366f7be16161f6b128bb1c4cfa51c57c11e10e60"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:08.480Z",
+          "updatedAt": "2026-11-29T01:42:39.665Z",
           "fileName": "fr/reference/functions/regular-functions/udf.mdx",
-          "postProcessHash": "babc0aa87aa7fc9399ee567daf6a2777bee34b7b849fe971a8c9478656d02f70"
+          "postProcessHash": "c2b79ba835752fc562788e974a5f7d831fdf56264065826ce404bb61fd7614b0"
+        },
+        "zh": {
+          "updatedAt": "2026-11-29T01:42:39.665Z",
+          "fileName": "zh/reference/functions/regular-functions/udf.mdx",
+          "postProcessHash": "ba32d79fe533e6fdf5502d926f4957a5405fdaaca30d5c55a6b088e546d8c8aa"
+        },
+        "ko": {
+          "updatedAt": "2026-11-29T01:42:39.666Z",
+          "fileName": "ko/reference/functions/regular-functions/udf.mdx",
+          "postProcessHash": "da90b790fe68d4b367b635c117ba02b5176c6514522881d04a04a0b2609d81cd"
+        },
+        "ar": {
+          "updatedAt": "2026-11-29T01:42:39.666Z",
+          "fileName": "ar/reference/functions/regular-functions/udf.mdx",
+          "postProcessHash": "827718b9eff734be39464260ae4a99e97727554e55c08de4f538bcf69878df8e"
         }
       },
       "fileName": "reference/functions/regular-functions/udf.mdx"

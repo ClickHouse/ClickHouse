@@ -20,11 +20,14 @@ docker pull clickhouse/clickhouse-server
 
 ## الإصدارات {#versions}
 
-* تشير العلامة `latest` إلى أحدث إصدار من أحدث فرع مستقر.
-* تشير علامات الفروع مثل `22.2` إلى أحدث إصدار من الفرع المقابل.
-* تشير علامات الإصدار الكاملة مثل `22.2.3` و`22.2.3.5` إلى الإصدار المقابل.
-* تُبنى العلامة `head` من أحدث `commit` على الفرع الافتراضي.
-* تحمل كل علامة لاحقة اختيارية هي `-alpine` للدلالة على أنها مبنية على `alpine`.
+* يشير الوسم `latest` إلى أحدث إصدار من أحدث فرع مستقر.
+* تشير وسوم الفروع مثل `22.2` إلى أحدث إصدار من الفرع المقابل.
+* تشير وسوم الإصدار الكاملة مثل `22.2.3` و`22.2.3.5` إلى الإصدار المقابل.
+* يُبنى الوسم `head` من أحدث `commit` على الفرع الافتراضي.
+* تشير الوسوم التي لا تحمل لاحقة إلى الصورة المبنية `FROM scratch`، وهي لا تحتوي إلا على ClickHouse وعدد قليل من ملفات النظام التي يحتاجها، دون shell أو مدير حزم أو coreutils. راجع [صورة بدون shell](#image-without-a-shell) أدناه.
+* يحمل كل وسم لاحقة اختيارية هي `-ubuntu` للصورة المبنية على `ubuntu`، وهي صورة تتضمن shell والأدوات المعتادة، وتشغّل البرنامج النصي للصدفة `entrypoint.sh`.
+* يحمل كل وسم لاحقة اختيارية هي `-alpine` للدلالة على أنها مبنية على `alpine`.
+* يحمل كل وسم لاحقة اختيارية هي `-distroless` للصورة المبنية على صورة أساسية من نوع distroless، وهي صورة تعمل بصلاحيات المستخدم `clickhouse` (uid 101) منذ البداية.
 
 ### التوافق {#compatibility}
 
@@ -187,13 +190,13 @@ docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clic
 
 ## كيفية توسيع هذه الصورة {#how-to-extend-image}
 
-لإجراء تهيئة إضافية في صورة مشتقة من هذه الصورة، أضف نصًا برمجيًا واحدًا أو أكثر من النوع `*.sql` أو `*.sql.gz` أو `*.sh` ضمن `/docker-entrypoint-initdb.d`. بعد أن يستدعي entrypoint الأمر `initdb`، سيُنفِّذ أي ملفات `*.sql`، ويُشغِّل أي نصوص برمجية `*.sh` قابلة للتنفيذ، ويُضمِّن أي نصوص برمجية `*.sh` غير قابلة للتنفيذ موجودة في ذلك الدليل لإجراء مزيد من التهيئة قبل بدء الخدمة.
+لإجراء تهيئة إضافية في صورة مشتقة من هذه الصورة، أضف نصًا برمجيًا واحدًا أو أكثر من النوع `*.sql` أو `*.sql.gz` أو `*.sh` ضمن `/docker-entrypoint-initdb.d`. بعد أن تستدعي نقطة الدخول الأمر `initdb`، سيُنفِّذ أي ملفات `*.sql`، ويُشغِّل أي نصوص برمجية `*.sh` قابلة للتنفيذ، ويُضمِّن أي نصوص برمجية `*.sh` غير قابلة للتنفيذ موجودة في ذلك الدليل لإجراء مزيد من التهيئة قبل بدء الخدمة.
 
 <Note>
-  تُنفَّذ النصوص البرمجية الموجودة ضمن `/docker-entrypoint-initdb.d` بترتيب **أبجدي** حسب اسم الملف. إذا كانت نصوصك البرمجية تعتمد على بعضها بعضًا (على سبيل المثال، نص برمجي يُنشئ views يجب أن يعمل بعد النص البرمجي الذي يُنشئ الجداول المشار إليها)، فتأكَّد من أن أسماء الملفات مرتبة بالترتيب الصحيح.
+  تُنفَّذ النصوص البرمجية الموجودة ضمن `/docker-entrypoint-initdb.d` بترتيب **أبجدي** حسب اسم الملف. إذا كانت نصوصك البرمجية تعتمد على بعضها بعضًا (على سبيل المثال، نص برمجي يُنشئ views يجب أن يعمل بعد النص البرمجي الذي يُنشئ الجداول المشار إليها)، فتأكَّد من أن أسماء الملفات مرتبة بالترتيب الصحيح.
 </Note>
 
-يمكنك أيضًا توفير متغيرَي البيئة `CLICKHOUSE_USER` و`CLICKHOUSE_PASSWORD` لاستخدامهما مع clickhouse-client أثناء التهيئة.
+يمكنك أيضًا توفير متغيرَي البيئة `CLICKHOUSE_USER` &amp; `CLICKHOUSE_PASSWORD` لاستخدامهما مع clickhouse-client أثناء التهيئة.
 
 على سبيل المثال، لإضافة مستخدم آخر وقاعدة بيانات أخرى، أضف ما يلي إلى `/docker-entrypoint-initdb.d/init-db.sh`:
 
@@ -207,3 +210,45 @@ clickhouse client -n <<-EOSQL
     ORDER BY ();
 EOSQL
 ```
+
+## صورة بدون shell {#image-without-a-shell}
+
+تُبنى الصورة الافتراضية (الوسوم التي لا تحمل لاحقة) باستخدام `FROM scratch`. وتحتوي على الملف التنفيذي `clickhouse` المرتبط ارتباطًا ثابتًا، وتهيئته، وعدد قليل من ملفات النظام التي يحتاج إليها: شهادات المراجع المصدقة، و`/etc/passwd`. ولا تتضمن shell ولا مدير حزم ولا مكتبة C ولا أي برامج أخرى، لذا فإن البرنامج الوحيد الذي يلزم تحديثه بالتصحيحات هو ClickHouse.
+
+منطق نقطة الدخول (تجهيز الأدلة، وإنشاء المستخدم من `CLICKHOUSE_USER` و`CLICKHOUSE_PASSWORD`، وإنشاء `CLICKHOUSE_DB`، وتشغيل النصوص البرمجية من `/docker-entrypoint-initdb.d`) مدمج في الملف التنفيذي على هيئة `clickhouse docker-init`، وتتم تهيئته باستخدام متغيرات البيئة نفسها. وفيما يلي أوجه الاختلاف عن الصورة `-ubuntu`:
+
+* تعمل النصوص البرمجية للتهيئة الأولية `*.sql` و`*.sql.gz` كالمعتاد. أما النص البرمجي `*.sh` فيحتاج إلى shell: إذ يُشغَّل النص البرمجي القابل للتنفيذ مباشرةً، بينما يُشغَّل غير القابل للتنفيذ بواسطة `sh -e` (بدلًا من تحميله عبر source)، فيتوقف عند أول أمر يفشل، كما هو الحال مع `set -e` في `entrypoint.sh`. وإذا لم يتوفر shell، تتوقف الحاوية مع ظهور خطأ بدلًا من أن تبدأ دون إجراء التهيئة الأولية.
+* يقتصر `docker run clickhouse/clickhouse-server <command>` و`docker exec` على تشغيل أدوات ClickHouse فقط، مثل `clickhouse-client` أو `clickhouse-local`.
+
+إذا احتجت إلى shell، لاستكشاف الأخطاء وإصلاحها مثلًا، فاربطه داخل الحاوية. ويجب أن يكون مرتبطًا ارتباطًا ثابتًا، مثل `busybox` من الحزمة `busybox-static` في Debian وUbuntu:
+
+```bash
+docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
+# Or, to add a shell to a running server, for `docker exec` and the `*.sh` init scripts:
+docker run -d -v /bin/busybox:/bin/sh:ro --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+docker exec -it some-clickhouse-server /bin/sh
+```
+
+أو يمكنك بدلاً من ذلك استخدام الصورة التي تحمل اللاحقة `-ubuntu`.
+
+### الدوال المعرّفة من قِبل المستخدم والنصوص البرمجية القابلة للتنفيذ {#user-defined-functions-and-executable-scripts}
+
+تُشغِّل [الدوال القابلة للتنفيذ المعرّفة من قِبل المستخدم](/ar/reference/functions/regular-functions/udf#executable-user-defined-functions)، ودالة الجدول [`executable`](/ar/reference/functions/table-functions/executable)، ومحرك الجدول [`Executable`](/ar/reference/engines/table-engines/special/executable)، والقواميس القابلة للتنفيذ البرامجَ من `user_scripts_path` (`/var/lib/clickhouse/user_scripts/`). ولا يمكن للصورة التي لا تتضمن shell أن تشغّل إلا البرامج المربوطة ربطًا ثابتًا (statically linked)، إذ لا تحتوي على shell ولا على مُفسِّر مثل بايثون ولا على مكتبة C. اربط البرامج وملف تهيئة الدوال (ملف يطابق `*_function.*ml`) داخل الحاوية:
+
+```bash
+docker run -d \
+    -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+    -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+    --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+لاستخدام النصوص البرمجية، أنشئ صورة مبنية على الصورة ذات اللاحقة `-ubuntu` وثبّت فيها المفسّر:
+
+```dockerfile
+FROM clickhouse/clickhouse-server:latest-ubuntu
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+تضبط تهيئة الخادم الإعداد [`filesystem_isolation`](/ar/reference/settings/server-settings/settings/other#filesystem_isolation) على القيمة `best_effort`. لا يسمح Docker للخادم بإنشاء مساحات الأسماء التي يحتاجها ما لم تمتلك الحاوية الصلاحية `CAP_SYS_ADMIN`، لذا يعمل الخادم افتراضيًا دون عزل ويسجّل تحذيرًا. أما إذا كانت الحاوية تمتلك `CAP_SYS_ADMIN` وكان ملف تعريف الأمان الخاص بها يسمح بربط أنظمة الملفات، فإن الخادم يعزل نفسه، ويجب حينئذٍ إدراج المفسرات والمكتبات والبيانات التي تستخدمها النصوص البرمجية في `filesystem_isolation_paths`. وعندما يكون العزل مفعّلًا، تتطلب [الدوال المعرّفة من قِبل المستخدم المعتمدة على برامج التشغيل](/ar/reference/functions/regular-functions/udf#driver-based-executable-user-defined-functions) التصريح عن `dynamic_user_defined_executable_functions_path` بوصفه `<read_write_executable>`، كما تتطلب توفّر الأدوات التي تشغّلها برامج التشغيل. راجع [الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ مع عزل filesystem](/ar/reference/functions/regular-functions/udf#filesystem-isolation).

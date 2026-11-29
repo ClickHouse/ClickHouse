@@ -24,7 +24,10 @@ docker pull clickhouse/clickhouse-server
 * Las etiquetas de rama, como `22.2`, apuntan a la versión publicada más reciente de la rama correspondiente.
 * Las etiquetas de versión completa, como `22.2.3` y `22.2.3.5`, apuntan a la versión publicada correspondiente.
 * La etiqueta `head` se construye a partir del último commit de la rama `default`.
+* Las etiquetas sin sufijo apuntan a la imagen construida `FROM scratch`: contiene solo ClickHouse y los pocos archivos de sistema que necesita, sin shell, sin gestor de paquetes y sin coreutils. Consulte [Imagen sin shell](#image-without-a-shell) más abajo.
+* Cada etiqueta tiene un sufijo opcional `-ubuntu` para la imagen construida sobre `ubuntu`, que incluye un shell y las herramientas habituales y ejecuta el script de shell `entrypoint.sh`.
 * Cada etiqueta tiene un sufijo opcional `-alpine` para indicar que está construida sobre `alpine`.
+* Cada etiqueta tiene un sufijo opcional `-distroless` para la imagen construida sobre una imagen base distroless, que se ejecuta desde el principio como el usuario `clickhouse` (uid 101).
 
 ### Compatibilidad {#compatibility}
 
@@ -187,7 +190,7 @@ docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clic
 
 ## Cómo extender esta imagen {#how-to-extend-image}
 
-Para realizar una inicialización adicional en una imagen derivada de esta, agregue uno o más scripts `*.sql`, `*.sql.gz` o `*.sh` en `/docker-entrypoint-initdb.d`. Después de que el entrypoint llame a `initdb`, ejecutará todos los archivos `*.sql`, ejecutará todos los scripts `*.sh` ejecutables y hará `source` de todos los scripts `*.sh` no ejecutables que encuentre en ese directorio para realizar una inicialización adicional antes de iniciar el servicio.
+Para realizar una inicialización adicional en una imagen derivada de esta, agregue uno o más scripts `*.sql`, `*.sql.gz` o `*.sh` en `/docker-entrypoint-initdb.d`. Después de que el punto de entrada llame a `initdb`, ejecutará todos los archivos `*.sql`, ejecutará todos los scripts `*.sh` ejecutables y hará `source` de todos los scripts `*.sh` no ejecutables que encuentre en ese directorio para realizar una inicialización adicional antes de iniciar el servicio.
 
 <Note>
   Los scripts de `/docker-entrypoint-initdb.d` se ejecutan en **orden alfabético** según el nombre de archivo. Si sus scripts tienen dependencias entre sí (por ejemplo, un script que crea vistas debe ejecutarse después del script que crea las tablas a las que hacen referencia), asegúrese de que los nombres de archivo se ordenen correctamente.
@@ -207,3 +210,45 @@ clickhouse client -n <<-EOSQL
     ORDER BY ();
 EOSQL
 ```
+
+## Imagen sin shell {#image-without-a-shell}
+
+La imagen predeterminada (las etiquetas sin sufijo) se construye a partir de `FROM scratch`. Contiene el binario `clickhouse` enlazado estáticamente, su configuración y los pocos archivos del sistema que necesita: certificados de CA y `/etc/passwd`. No incluye shell, gestor de paquetes, biblioteca de C ni ningún otro programa, por lo que el único software que hay que mantener parcheado es ClickHouse.
+
+La lógica del punto de entrada (preparar los directorios, crear el usuario a partir de `CLICKHOUSE_USER` y `CLICKHOUSE_PASSWORD`, crear `CLICKHOUSE_DB` y ejecutar los scripts de `/docker-entrypoint-initdb.d`) está integrada en el binario como `clickhouse docker-init` y se configura con las mismas variables de entorno. Estas son las diferencias con respecto a la imagen `-ubuntu`:
+
+* Los scripts de inicialización `*.sql` y `*.sql.gz` funcionan como siempre. Un script `*.sh` requiere un shell: los scripts ejecutables se ejecutan directamente y los no ejecutables se ejecutan mediante `sh -e` (en lugar de cargarse con `source`), por lo que se detienen en el primer comando fallido, igual que con `set -e` en `entrypoint.sh`. Si no hay shell, el contenedor se detiene con un error en lugar de iniciarse sin la inicialización.
+* `docker run clickhouse/clickhouse-server <command>` y `docker exec` solo pueden ejecutar las herramientas de ClickHouse, como `clickhouse-client` o `clickhouse-local`.
+
+Si necesita un shell, por ejemplo para resolver problemas, monte uno en el contenedor. Debe estar enlazado estáticamente, como `busybox` del paquete `busybox-static` de Debian y Ubuntu:
+
+```bash
+docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
+# Or, to add a shell to a running server, for `docker exec` and the `*.sh` init scripts:
+docker run -d -v /bin/busybox:/bin/sh:ro --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+docker exec -it some-clickhouse-server /bin/sh
+```
+
+Como alternativa, utilice la imagen con el sufijo `-ubuntu`.
+
+### Funciones definidas por el usuario y scripts ejecutables {#user-defined-functions-and-executable-scripts}
+
+Las [funciones definidas por el usuario de tipo executable](/es/reference/functions/regular-functions/udf#executable-user-defined-functions), la función de tabla [`executable`](/es/reference/functions/table-functions/executable), el motor de tabla [`Executable`](/es/reference/engines/table-engines/special/executable) y los diccionarios de tipo executable inician programas desde `user_scripts_path` (`/var/lib/clickhouse/user_scripts/`). La imagen sin shell solo puede ejecutar programas enlazados estáticamente, ya que no incluye shell, ni intérpretes como Python, ni biblioteca de C. Monte en el contenedor los programas y la configuración de las funciones (un archivo que coincida con `*_function.*ml`):
+
+```bash
+docker run -d \
+    -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+    -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+    --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+Para los scripts, cree una imagen basada en la imagen con el sufijo `-ubuntu` e instale el intérprete:
+
+```dockerfile
+FROM clickhouse/clickhouse-server:latest-ubuntu
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+La configuración del servidor establece [`filesystem_isolation`](/es/reference/settings/server-settings/settings/other#filesystem_isolation) en `best_effort`. Docker no permite que el servidor cree los espacios de nombres que necesita a menos que el contenedor tenga `CAP_SYS_ADMIN`, por lo que, de forma predeterminada, el servidor se ejecuta sin aislamiento y registra una advertencia en el log. Si el contenedor tiene `CAP_SYS_ADMIN` y su perfil de seguridad permite montar sistemas de archivos, el servidor se aísla, y los intérpretes, las bibliotecas y los datos de los scripts deben indicarse en `filesystem_isolation_paths`. Cuando el aislamiento está activo, las [funciones definidas por el usuario basadas en controladores](/es/reference/functions/regular-functions/udf#driver-based-executable-user-defined-functions) requieren que `dynamic_user_defined_executable_functions_path` se declare como `<read_write_executable>`, además de las herramientas que ejecutan los controladores. Consulte [UDF ejecutables con aislamiento del sistema de archivos](/es/reference/functions/regular-functions/udf#filesystem-isolation).

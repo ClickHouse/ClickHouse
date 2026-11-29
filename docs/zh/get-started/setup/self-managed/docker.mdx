@@ -24,7 +24,10 @@ docker pull clickhouse/clickhouse-server
 * `22.2` 这类分支标签指向对应分支的最新发布版本。
 * `22.2.3` 和 `22.2.3.5` 这类完整版本标签指向对应的发布版本。
 * `head` 标签基于默认分支上的最新 commit 构建。
+* 不带后缀的标签指向以 `FROM scratch` 构建的镜像：其中仅包含 ClickHouse 及其所需的少量系统文件，不包含命令行环境、软件包管理器或 coreutils。请参阅下文的[不含命令行环境的镜像](#image-without-a-shell)。
+* 每个标签都可附带一个可选的 `-ubuntu` 后缀，表示基于 `ubuntu` 构建的镜像，该镜像包含命令行环境和常用工具，并运行命令行环境脚本 `entrypoint.sh`。
 * 每个标签都可附带一个可选的 `-alpine` 后缀，表示它是基于 `alpine` 构建的。
+* 每个标签都可附带一个可选的 `-distroless` 后缀，表示基于 distroless 基础镜像构建的镜像，该镜像从一开始即以 `clickhouse` 用户 (uid 101) 身份运行。
 
 ### 兼容性 {#compatibility}
 
@@ -207,3 +210,45 @@ clickhouse client -n <<-EOSQL
     ORDER BY ();
 EOSQL
 ```
+
+## 不含命令行环境的镜像 {#image-without-a-shell}
+
+默认镜像 (不带后缀的标签) 基于 `FROM scratch` 构建，仅包含静态链接的 `clickhouse` 二进制文件、其配置，以及运行所需的少量系统文件：CA 证书和 `/etc/passwd`。镜像中没有命令行环境、没有软件包管理器、没有 C 库，也没有其他任何程序，因此唯一需要持续打补丁的软件就是 ClickHouse。
+
+入口点的逻辑 (准备目录、根据 `CLICKHOUSE_USER` 和 `CLICKHOUSE_PASSWORD` 创建用户、创建 `CLICKHOUSE_DB`、运行 `/docker-entrypoint-initdb.d` 中的脚本) 以 `clickhouse docker-init` 的形式内置于二进制文件中，并通过相同的环境变量进行配置。与 `-ubuntu` 镜像相比，区别如下：
+
+* `*.sql` 和 `*.sql.gz` 初始化脚本照常运行。`*.sh` 脚本则需要命令行环境：可执行脚本会被直接运行，不可执行的脚本则由 `sh -e` 运行 (而非通过 source 加载) ，因此会在第一个失败的命令处停止，效果与 `entrypoint.sh` 中的 `set -e` 相同。如果没有命令行环境，容器会报错并停止，而不会跳过初始化直接启动。
+* `docker run clickhouse/clickhouse-server <command>` 和 `docker exec` 只能运行 ClickHouse 工具，例如 `clickhouse-client` 或 `clickhouse-local`。
+
+如果需要命令行环境 (例如用于故障排查) ，可将其挂载到容器中。该命令行环境必须是静态链接的，例如 Debian 和 Ubuntu 中 `busybox-static` 软件包提供的 `busybox`：
+
+```bash
+docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
+# Or, to add a shell to a running server, for `docker exec` and the `*.sh` init scripts:
+docker run -d -v /bin/busybox:/bin/sh:ro --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+docker exec -it some-clickhouse-server /bin/sh
+```
+
+或者，也可以使用带有 `-ubuntu` 后缀的镜像。
+
+### 用户自定义函数与可执行脚本 {#user-defined-functions-and-executable-scripts}
+
+[可执行用户自定义函数](/zh/reference/functions/regular-functions/udf#executable-user-defined-functions)、[`executable`](/zh/reference/functions/table-functions/executable) 表函数、[`Executable`](/zh/reference/engines/table-engines/special/executable) 表引擎以及可执行字典都会从 `user_scripts_path` (`/var/lib/clickhouse/user_scripts/`) 启动程序。不含命令行环境的镜像只能运行静态链接的程序，因为其中既没有命令行环境，也没有 Python 等解释器和 C 库。请将这些程序及函数配置 (即匹配 `*_function.*ml` 的文件) 挂载到容器中：
+
+```bash
+docker run -d \
+    -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+    -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+    --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+如需运行脚本，请以带有 `-ubuntu` 后缀的镜像为基础构建新镜像，并安装相应的解释器：
+
+```dockerfile
+FROM clickhouse/clickhouse-server:latest-ubuntu
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+服务器配置将 [`filesystem_isolation`](/zh/reference/settings/server-settings/settings/other#filesystem_isolation) 设置为 `best_effort`。除非容器具有 `CAP_SYS_ADMIN`，否则 Docker 不允许服务器创建所需的命名空间，因此默认情况下，服务器会在未启用隔离的情况下运行，并记录一条警告。如果容器具有 `CAP_SYS_ADMIN`，且其安全 profile 允许挂载文件系统，服务器就会启用自身隔离，此时必须在 `filesystem_isolation_paths` 中列出脚本所用的解释器、库和数据。隔离生效时，[基于驱动程序的用户自定义函数](/zh/reference/functions/regular-functions/udf#driver-based-executable-user-defined-functions)要求将 `dynamic_user_defined_executable_functions_path` 声明为 `<read_write_executable>`，并且需要提供驱动程序所调用的工具。请参阅[启用文件系统隔离的可执行用户定义函数](/zh/reference/functions/regular-functions/udf#filesystem-isolation)。

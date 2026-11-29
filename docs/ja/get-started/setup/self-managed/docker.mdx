@@ -22,8 +22,11 @@ docker pull clickhouse/clickhouse-server
 * `latest` タグは、最新の stable ブランチにおける最新リリースを指します。
 * `22.2` のようなブランチタグは、対応するブランチの最新リリースを指します。
 * `22.2.3` や `22.2.3.5` のようなフルバージョンのタグは、対応するリリースを指します。
-* `head` タグは、デフォルトブランチの最新コミットからビルドされます。
-* 各タグには、省略可能な `-alpine` 接尾辞があり、`alpine` ベースでビルドされていることを示します。
+* `head` タグは、デフォルトブランチの最新コミットから構築されます。
+* 接尾辞のないタグは、`FROM scratch` で構築されたイメージを指します。このイメージには ClickHouse と、その実行に必要な最小限のシステムファイルのみが含まれ、シェル、パッケージマネージャー、coreutils は含まれません。詳細は後述の[シェルを含まないイメージ](#image-without-a-shell)を参照してください。
+* 各タグには、省略可能な `-ubuntu` 接尾辞があり、`ubuntu` ベースで構築されたイメージを示します。このイメージにはシェルと一般的なツールが含まれており、シェルスクリプト `entrypoint.sh` を実行します。
+* 各タグには、省略可能な `-alpine` 接尾辞があり、`alpine` ベースで構築されていることを示します。
+* 各タグには、省略可能な `-distroless` 接尾辞があり、distroless ベースイメージ上で構築されたイメージを示します。このイメージは起動時から `clickhouse` ユーザー (uid 101) として実行されます。
 
 ### 互換性 {#compatibility}
 
@@ -186,7 +189,7 @@ docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clic
 
 ## このイメージを拡張する方法 {#how-to-extend-image}
 
-このイメージから派生したイメージで追加の初期化を行うには、`/docker-entrypoint-initdb.d` 配下に 1 つ以上の `*.sql`、`*.sql.gz`、または `*.sh` スクリプトを追加します。entrypoint が `initdb` を呼び出した後、サービスを起動する前に追加の初期化を行うため、このディレクトリ内で見つかった `*.sql` ファイルを実行し、実行可能な `*.sh` スクリプトを実行し、実行可能でない `*.sh` スクリプトを source します。
+このイメージから派生したイメージで追加の初期化を行うには、`/docker-entrypoint-initdb.d` 配下に 1 つ以上の `*.sql`、`*.sql.gz`、または `*.sh` スクリプトを追加します。エントリーポイント が `initdb` を呼び出した後、サービスを起動する前に追加の初期化を行うため、このディレクトリ内で見つかった `*.sql` ファイルを実行し、実行可能な `*.sh` スクリプトを実行し、実行可能でない `*.sh` スクリプトを source します。
 
 <Note>
   `/docker-entrypoint-initdb.d` 配下のスクリプトは、ファイル名の**アルファベット順**で実行されます。スクリプト同士に依存関係がある場合 (たとえば、ビューを作成するスクリプトは、その参照先のテーブルを作成するスクリプトの後に実行する必要がある場合) は、ファイル名が正しい順序でソートされるようにしてください。
@@ -206,3 +209,45 @@ clickhouse client -n <<-EOSQL
     ORDER BY ();
 EOSQL
 ```
+
+## シェルを含まないイメージ {#image-without-a-shell}
+
+デフォルトのイメージ (接尾辞のないタグ) は `FROM scratch` で構築されています。このイメージに含まれるのは、静的リンクされた `clickhouse` バイナリ、その設定、および必要最小限のシステムファイル (CA 証明書、`/etc/passwd`) だけです。シェル、パッケージマネージャー、C ライブラリ、その他のプログラムは一切含まれていないため、パッチを適用し続ける必要があるソフトウェアは ClickHouse のみです。
+
+エントリーポイントのロジック (ディレクトリの準備、`CLICKHOUSE_USER` と `CLICKHOUSE_PASSWORD` によるユーザーの作成、`CLICKHOUSE_DB` の作成、`/docker-entrypoint-initdb.d` 内のスクリプトの実行) は、`clickhouse docker-init` としてバイナリに組み込まれており、同じ環境変数で設定します。`-ubuntu` イメージとの違いは次のとおりです。
+
+* `*.sql` および `*.sql.gz` の初期化スクリプトは通常どおり動作します。`*.sh` スクリプトにはシェルが必要です。実行可能スクリプトは直接実行され、実行可能でないスクリプトは (source されるのではなく) `sh -e` によって実行されます。そのため、`entrypoint.sh` で `set -e` を使用した場合と同様に、最初に失敗したコマンドで停止します。シェルが存在しない場合、コンテナは初期化を行わないまま起動することはなく、エラーで停止します。
+* `docker run clickhouse/clickhouse-server <command>` および `docker exec` で実行できるのは、`clickhouse-client` や `clickhouse-local` などの ClickHouse ツールのみです。
+
+トラブルシューティングなどでシェルが必要な場合は、シェルをコンテナにマウントしてください。マウントするシェルは静的リンクされている必要があります。たとえば、Debian や Ubuntu の `busybox-static` パッケージに含まれる `busybox` を使用できます。
+
+```bash
+docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
+# Or, to add a shell to a running server, for `docker exec` and the `*.sh` init scripts:
+docker run -d -v /bin/busybox:/bin/sh:ro --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+docker exec -it some-clickhouse-server /bin/sh
+```
+
+または、接尾辞 `-ubuntu` が付いたイメージを使用してください。
+
+### ユーザー定義関数と実行可能スクリプト {#user-defined-functions-and-executable-scripts}
+
+[実行可能ユーザー定義関数](/ja/reference/functions/regular-functions/udf#executable-user-defined-functions)、[`executable`](/ja/reference/functions/table-functions/executable) テーブル関数、[`Executable`](/ja/reference/engines/table-engines/special/executable) テーブルエンジン、および実行可能辞書は、`user_scripts_path` (`/var/lib/clickhouse/user_scripts/`) にあるプログラムを起動します。シェルなしのイメージにはシェルも、Python などのインタープリターも、C ライブラリも含まれていないため、実行できるのは静的リンクされたプログラムのみです。プログラムと関数の設定 (`*_function.*ml` に一致するファイル) をコンテナにマウントしてください:
+
+```bash
+docker run -d \
+    -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+    -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+    --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+スクリプトを使用する場合は、`-ubuntu` 接尾辞が付いたイメージをベースにイメージをビルドし、インタープリターをインストールします。
+
+```dockerfile
+FROM clickhouse/clickhouse-server:latest-ubuntu
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+サーバーの設定では、[`filesystem_isolation`](/ja/reference/settings/server-settings/settings/other#filesystem_isolation) が `best_effort` に設定されています。Docker では、コンテナに `CAP_SYS_ADMIN` が付与されていない限り、サーバーは必要な名前空間を作成できません。そのため、デフォルトではサーバーは分離なしで動作し、警告をログに出力します。コンテナに `CAP_SYS_ADMIN` が付与されており、かつセキュリティプロファイルでファイルシステムのマウントが許可されている場合は、サーバーが自身を分離します。この場合、スクリプトが使用するインタープリター、ライブラリ、データを `filesystem_isolation_paths` に列挙する必要があります。分離が有効な場合、[Driver-based ユーザー定義関数](/ja/reference/functions/regular-functions/udf#driver-based-executable-user-defined-functions)を使用するには、`dynamic_user_defined_executable_functions_path` を `<read_write_executable>` として宣言し、さらにドライバーが実行するツールを用意する必要があります。詳しくは [ファイルシステム分離を伴う実行可能 UDF](/ja/reference/functions/regular-functions/udf#filesystem-isolation) を参照してください。

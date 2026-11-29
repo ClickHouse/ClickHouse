@@ -20,11 +20,14 @@ docker pull clickhouse/clickhouse-server
 
 ## Versions {#versions}
 
-* Le tag `latest` pointe vers la dernière version publiée de la branche stable la plus récente.
-* Les tags de branche comme `22.2` pointent vers la dernière version publiée de la branche correspondante.
-* Les tags de version complets comme `22.2.3` et `22.2.3.5` pointent vers la version publiée correspondante.
-* Le tag `head` est construit à partir du dernier commit de la branche `default`.
-* Chaque tag peut avoir le suffixe facultatif `-alpine`, indiquant qu&#39;il est construit sur `alpine`.
+* L’étiquette `latest` pointe vers la dernière version publiée de la branche stable la plus récente.
+* Les étiquettes de branche comme `22.2` pointent vers la dernière version publiée de la branche correspondante.
+* Les étiquettes de version complètes comme `22.2.3` et `22.2.3.5` pointent vers la version publiée correspondante.
+* L’étiquette `head` est construite à partir du dernier commit de la branche `default`.
+* Les étiquettes sans suffixe pointent vers l&#39;image construite `FROM scratch` : elle contient uniquement ClickHouse et les quelques fichiers système dont il a besoin, sans interpréteur de commandes, sans gestionnaire de paquets ni coreutils. Voir [Image sans interpréteur de commandes](#image-without-a-shell) ci-dessous.
+* Chaque étiquette peut avoir le suffixe facultatif `-ubuntu` pour l&#39;image construite sur `ubuntu`, avec un interpréteur de commandes et les outils habituels, qui exécute le script shell `entrypoint.sh`.
+* Chaque étiquette peut avoir le suffixe facultatif `-alpine`, indiquant qu&#39;elle est construite sur `alpine`.
+* Chaque étiquette peut avoir le suffixe facultatif `-distroless` pour l&#39;image construite sur une image de base distroless, qui s&#39;exécute dès le démarrage en tant qu&#39;utilisateur `clickhouse` (uid 101).
 
 ### Compatibilité {#compatibility}
 
@@ -195,7 +198,7 @@ Pour effectuer une initialisation supplémentaire dans une image dérivée de ce
 
 Vous pouvez également définir les variables d’environnement `CLICKHOUSE_USER` &amp; `CLICKHOUSE_PASSWORD`, qui seront utilisées par clickhouse-client pendant l’initialisation.
 
-Par exemple, pour ajouter un autre utilisateur et une autre base de données, ajoutez ce qui suit à `/docker-entrypoint-initdb.d/init-db.sh` :
+Par exemple, pour ajouter un autre utilisateur et une autre base de données, ajoutez ce qui suit à `/docker-entrypoint-initdb.d/init-db.sh` :
 
 ```bash
 #!/bin/bash
@@ -207,3 +210,45 @@ clickhouse client -n <<-EOSQL
     ORDER BY ();
 EOSQL
 ```
+
+## Image sans interpréteur de commandes {#image-without-a-shell}
+
+L’image par défaut (les étiquettes sans suffixe) est construite `FROM scratch`. Elle contient le binaire `clickhouse` lié statiquement, sa configuration et les quelques fichiers système dont il a besoin : les certificats de CA et `/etc/passwd`. Elle ne comporte ni interpréteur de commandes, ni gestionnaire de paquets, ni bibliothèque C, ni aucun autre programme : ClickHouse est donc le seul logiciel auquel appliquer des correctifs.
+
+La logique du point d’entrée (préparation des répertoires, création de l’utilisateur à partir de `CLICKHOUSE_USER` et `CLICKHOUSE_PASSWORD`, création de `CLICKHOUSE_DB`, exécution des scripts de `/docker-entrypoint-initdb.d`) est intégrée au binaire sous la forme de `clickhouse docker-init` et se configure avec les mêmes variables d’environnement. Différences par rapport à l’image `-ubuntu` :
+
+* Les scripts d’initialisation `*.sql` et `*.sql.gz` fonctionnent normalement. Un script `*.sh` nécessite un interpréteur de commandes : un script exécutable est lancé directement, tandis qu’un script non exécutable est lancé par `sh -e` (au lieu d’être chargé avec `source`) ; il s’arrête donc à la première commande en échec, comme avec `set -e` dans `entrypoint.sh`. En l’absence d’interpréteur de commandes, le conteneur s’arrête avec une erreur au lieu de démarrer sans initialisation.
+* `docker run clickhouse/clickhouse-server <command>` et `docker exec` ne peuvent exécuter que les outils ClickHouse, tels que `clickhouse-client` ou `clickhouse-local`.
+
+Si vous avez besoin d’un interpréteur de commandes, par exemple pour le dépannage, montez-en un dans le conteneur. Il doit être lié statiquement, comme `busybox`, fourni par le paquet `busybox-static` de Debian et d’Ubuntu :
+
+```bash
+docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
+# Or, to add a shell to a running server, for `docker exec` and the `*.sh` init scripts:
+docker run -d -v /bin/busybox:/bin/sh:ro --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+docker exec -it some-clickhouse-server /bin/sh
+```
+
+Vous pouvez également utiliser l&#39;image portant le suffixe `-ubuntu`.
+
+### Fonctions définies par l&#39;utilisateur et scripts exécutables {#user-defined-functions-and-executable-scripts}
+
+Les [fonctions définies par l&#39;utilisateur exécutables](/fr/reference/functions/regular-functions/udf#executable-user-defined-functions), la fonction de table [`executable`](/fr/reference/functions/table-functions/executable), le table engine [`Executable`](/fr/reference/engines/table-engines/special/executable) et les dictionnaires exécutables lancent des programmes depuis `user_scripts_path` (`/var/lib/clickhouse/user_scripts/`). L&#39;image sans interpréteur de commandes ne peut exécuter que des programmes liés statiquement, car elle ne contient ni interpréteur de commandes, ni interpréteur comme Python, ni bibliothèque C. Montez dans le conteneur les programmes ainsi que la configuration des fonctions (un fichier correspondant à `*_function.*ml`) :
+
+```bash
+docker run -d \
+    -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+    -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+    --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+Pour les scripts, construisez une image à partir de l&#39;image portant le suffixe `-ubuntu` et installez-y l&#39;interpréteur :
+
+```dockerfile
+FROM clickhouse/clickhouse-server:latest-ubuntu
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+La configuration du serveur définit [`filesystem_isolation`](/fr/reference/settings/server-settings/settings/other#filesystem_isolation) sur `best_effort`. Docker ne permet au serveur de créer les espaces de noms dont il a besoin que si le conteneur dispose de `CAP_SYS_ADMIN` ; par défaut, le serveur s&#39;exécute donc sans isolation et consigne un avertissement dans le journal. Si le conteneur dispose de `CAP_SYS_ADMIN` et que son profil de sécurité autorise le montage de systèmes de fichiers, le serveur s&#39;isole lui-même : les interpréteurs, bibliothèques et données des scripts doivent alors être répertoriés dans `filesystem_isolation_paths`. Lorsque l&#39;isolation est active, les [fonctions définies par l&#39;utilisateur basées sur un pilote](/fr/reference/functions/regular-functions/udf#driver-based-executable-user-defined-functions) exigent que `dynamic_user_defined_executable_functions_path` soit déclaré comme `<read_write_executable>`, et nécessitent les outils exécutés par les drivers. Consultez [UDF exécutables avec isolation du système de fichiers](/fr/reference/functions/regular-functions/udf#filesystem-isolation).
