@@ -3766,6 +3766,12 @@ static void addIndicesRecalculationTransform(QueryPipelineBuilder & builder, con
         = TreeRewriter(ctx->context).analyze(ctx->indices_recalc_expr_list, builder.getHeader().getNamesAndTypesList());
     auto expression = ExpressionAnalyzer(ctx->indices_recalc_expr_list, syntax_result, ctx->context).getActions(false);
 
+    /// The block has a rewritten column (`m`), not its old subcolumn (`m.x`), so an index over `m.x` extracts it from `m`.
+    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(builder.getHeader(), expression->getRequiredColumns(), ctx->context);
+    if (!extracting_subcolumns_dag.getNodes().empty())
+        expression = std::make_shared<ExpressionActions>(
+            ActionsDAG::merge(std::move(extracting_subcolumns_dag), expression->getActionsDAG().clone()));
+
     builder.addTransform(std::make_shared<ExpressionTransform>(builder.getSharedHeader(), expression));
     builder.addTransform(std::make_shared<MaterializingTransform>(builder.getSharedHeader()));
 }
