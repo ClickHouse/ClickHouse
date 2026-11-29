@@ -143,3 +143,20 @@ SELECT a, n FROM t_prewhere_stateful_projection WHERE a >= 5 ORDER BY a;
 SELECT a, n FROM t_prewhere_stateful_projection WHERE a >= 5 ORDER BY a SETTINGS optimize_use_projections = 0;
 
 DROP TABLE t_prewhere_stateful_projection;
+
+DROP TABLE IF EXISTS t_prewhere_stateful_pruned;
+CREATE TABLE t_prewhere_stateful_pruned (p UInt64, a UInt64, n UInt64 DEFAULT rowNumberInAllBlocks())
+ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+INSERT INTO t_prewhere_stateful_pruned (p, a, n) SELECT number % 2, number, 7 FROM numbers(10);
+SYSTEM STOP MERGES t_prewhere_stateful_pruned;
+ALTER TABLE t_prewhere_stateful_pruned CLEAR COLUMN n IN PARTITION 0 SETTINGS mutations_sync = 0, alter_sync = 0;
+
+SELECT '-- stateful default of a column missing only in a partition the query does not read';
+SELECT p, a, n FROM t_prewhere_stateful_pruned WHERE p = 1 AND a > 2 ORDER BY a;
+SELECT p, a, n FROM t_prewhere_stateful_pruned WHERE p = 1 AND a > 2 ORDER BY a SETTINGS optimize_move_to_prewhere = 0;
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT p, a, n FROM t_prewhere_stateful_pruned WHERE p = 1 AND a > 2)
+WHERE explain LIKE '%Prewhere filter column%';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT p, a, n FROM t_prewhere_stateful_pruned WHERE a > 2)
+WHERE explain LIKE '%Prewhere filter column%';
+
+DROP TABLE t_prewhere_stateful_pruned;

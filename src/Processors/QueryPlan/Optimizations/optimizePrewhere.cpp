@@ -277,7 +277,7 @@ static bool hasStatefulDefaultOfMissingColumn(
     return false;
 }
 
-bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const Names & columns)
+bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns)
 {
     const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
     ContextMutablePtr defaults_context;
@@ -285,7 +285,7 @@ bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const
     return std::ranges::any_of(columns, [&](const String & column)
     {
         return hasStatefulDefaultOfMissingColumn(
-            column, columns_description, reading.getParts(), reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
+            column, columns_description, parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
             visited_columns);
     });
 }
@@ -344,9 +344,6 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
 
     const auto & queried_columns = source_step_with_filter->requiredSourceColumns();
 
-    if (read_from_merge_tree_step && hasStatefulDefaultOfMissingColumns(*read_from_merge_tree_step, queried_columns))
-        return;
-
     /// Statistics are only used to reorder conditions, so skip if there is just one.
     const auto & filter_root_node = filter_step->getExpression().findInOutputs(filter_step->getFilterColumnName());
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
@@ -359,6 +356,13 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     ReadFromMergeTree::PartsForPrewhere prewhere_parts;
     if (use_pruned_parts)
         prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(has_multiple_conditions ? &queried_columns : nullptr);
+
+    /// Only the parts left after pruning are read, and building the default of a part that is not read may need privileges.
+    if (read_from_merge_tree_step
+        && hasStatefulDefaultOfMissingColumns(
+            *read_from_merge_tree_step, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(), queried_columns))
+        return;
+
     auto column_sizes = use_pruned_parts
         ? read_from_merge_tree_step->getColumnSizesForPrewhere(queried_columns, prewhere_parts.parts)
         : storage.getColumnSizes(queried_columns, settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);

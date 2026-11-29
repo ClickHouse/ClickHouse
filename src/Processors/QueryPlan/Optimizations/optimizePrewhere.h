@@ -10,6 +10,7 @@ namespace DB
 struct PrewhereInfo;
 using PrewhereInfoPtr = std::shared_ptr<PrewhereInfo>;
 class ReadFromMergeTree;
+struct RangesInDataParts;
 
 namespace QueryPlanOptimizations
 {
@@ -37,7 +38,7 @@ ActionsDAG splitAndFillPrewhereInfo(
 bool hasRowDependentFunctions(const ActionsDAG & dag);
 
 /// Whether the reader fills a stateful default after PREWHERE for one of the columns, because it is missing in some part.
-bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const Names & columns);
+bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns);
 
 }
 
