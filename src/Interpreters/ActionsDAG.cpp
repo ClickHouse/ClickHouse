@@ -40,7 +40,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <base/sort.h>
-#include <Common/CurrentThread.h>
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
 #include <Common/SipHash.h>
@@ -123,39 +122,6 @@ std::pair<ColumnsWithTypeAndName, bool> getFunctionArguments(const ActionsDAG::N
     return { std::move(arguments), all_const };
 }
 
-/// A constant folded from one the query folded from a non-deterministic expression differs in the next execution as
-/// well, so it gets a source too (see `QueryFoldedConstantsCache::recordSource`): `clock - INTERVAL 1 DAY` over a
-/// column `clock` that a subquery projects as `now()` folds here and not in the analyzer, and `removeUnusedActions`
-/// then drops the arguments that would have said where it came from.
-void recordFoldedFromSource(const ActionsDAG::Node & node, const ColumnsWithTypeAndName & arguments)
-{
-    const auto query_context = CurrentThread::tryGetQueryContext();
-    auto * folded_constants = query_context ? query_context->getQueryFoldedConstantsCache().get() : nullptr;
-    if (!folded_constants)
-        return;
-
-    bool from_source = false;
-    for (const auto & argument : arguments)
-        from_source |= argument.column && isColumnConst(*argument.column) && folded_constants->tryGetSource(*argument.column);
-    if (!from_source)
-        return;
-
-    SipHash source;
-    source.update(node.function_base->getName());
-    source.update(node.result_type->getName());
-    for (const auto & argument : arguments)
-    {
-        source.update(argument.type->getName());
-        if (!argument.column || !isColumnConst(*argument.column))
-            continue;
-        if (auto argument_source = folded_constants->tryGetSource(*argument.column))
-            source.update(argument_source);
-        else
-            argument.column->updateHashWithValue(0, source);
-    }
-    folded_constants->recordSource(*node.column, source.get64());
-}
-
 void tryFoldFunctionToConstant(
     ActionsDAG::Node & node,
     const ColumnsWithTypeAndName & arguments,
@@ -218,7 +184,6 @@ void tryFoldFunctionToConstant(
             node.column = ColumnConst::create(column_const->getDataColumnPtr(), 0);
         else
             node.column = column_const->getPtr();
-        recordFoldedFromSource(node, arguments);
     }
 }
 

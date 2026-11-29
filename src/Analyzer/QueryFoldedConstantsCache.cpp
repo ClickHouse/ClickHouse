@@ -4,6 +4,8 @@
 #include <Common/SipHash.h>
 #include <Parsers/IAST.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -11,19 +13,17 @@ namespace
 {
 
 /// A constant of a DAG often has no rows, but its data column always holds the value.
-const IColumn * getValueColumn(const IColumn & value)
+std::optional<UInt128> tryHashValue(const IColumn & value)
 {
     const IColumn * data = &value;
     if (const auto * column_const = typeid_cast<const ColumnConst *>(data))
         data = &column_const->getDataColumn();
-    return data->empty() ? nullptr : data;
-}
+    if (data->empty() || !data->valuesHaveFixedSize())
+        return {};
 
-UInt128 hashValue(const IColumn & data)
-{
     SipHash hash;
-    hash.update(data.getName());
-    data.updateHashWithValue(0, hash);
+    hash.update(data->getName());
+    data->updateHashWithValue(0, hash);
     return hash.get128();
 }
 
@@ -39,32 +39,22 @@ ColumnConstPtr QueryFoldedConstantsCache::shareValue(const IQueryTreeNode::Hash 
 
 void QueryFoldedConstantsCache::recordSource(const IColumn & value, const IAST & source)
 {
+    const auto value_hash = tryHashValue(value);
+    if (!value_hash)
+        return;
     SipHash source_hash;
     source.updateTreeHash(source_hash, /*ignore_aliases=*/true);
-    recordSource(value, source_hash.get64());
-}
-
-void QueryFoldedConstantsCache::recordSource(const IColumn & value, UInt64 source_hash)
-{
-    const auto * data = getValueColumn(value);
-    if (!data || !data->valuesHaveFixedSize())
-        return;
-    const auto value_hash = hashValue(*data);
     std::lock_guard lock(mutex);
-    sources.emplace(value_hash, source_hash);
-    has_sources = true;
+    sources.emplace(*value_hash, source_hash.get64());
 }
 
 UInt64 QueryFoldedConstantsCache::tryGetSource(const IColumn & value) const
 {
-    if (!has_sources)
+    const auto value_hash = tryHashValue(value);
+    if (!value_hash)
         return 0;
-    const auto * data = getValueColumn(value);
-    if (!data || !data->valuesHaveFixedSize())
-        return 0;
-    const auto value_hash = hashValue(*data);
     std::lock_guard lock(mutex);
-    auto it = sources.find(value_hash);
+    auto it = sources.find(*value_hash);
     return it == sources.end() ? 0 : it->second;
 }
 
