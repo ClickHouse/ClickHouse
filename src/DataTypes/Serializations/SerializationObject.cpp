@@ -1,4 +1,5 @@
 #include <DataTypes/Serializations/SerializationObject.h>
+#include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationString.h>
 #include <DataTypes/Serializations/DeserializationTask.h>
 #include <DataTypes/Serializations/SerializationObjectHelpers.h>
@@ -671,12 +672,8 @@ void SerializationObject::deserializeBinaryBulkStatePrefix(
             };
 
             auto task = std::make_shared<DeserializationTask>(std::move(deserialize));
-            static_cast<void>(settings.prefixes_deserialization_thread_pool->trySchedule([task_ptr = task, thread_group = CurrentThread::getGroup()]()
-            {
-                ThreadGroupSwitcher switcher(thread_group, ThreadName::PREFIX_READER);
-
-                task_ptr->tryExecute();
-            }));
+            static_cast<void>(settings.prefixes_deserialization_thread_pool->trySchedule(
+                attachedJob(ThreadName::PREFIX_READER, [task_ptr = task] { task_ptr->tryExecute(); })));
 
             tasks.push_back(task);
             caches.push_back(std::move(cache_copy));
@@ -761,7 +758,7 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationObject::deserializeOb
             for (size_t i = 0; i != paths_size; ++i)
             {
                 String path;
-                readStringBinary(path, *structure_stream);
+                readStringBinaryGrowing(path, *structure_stream);
                 structure_state->flattened_paths.push_back(std::move(path));
             }
 
@@ -797,7 +794,7 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationObject::deserializeOb
             for (size_t i = 0; i != dynamic_paths_size; ++i)
             {
                 String path;
-                readStringBinary(path, *structure_stream);
+                readStringBinaryGrowing(path, *structure_stream);
                 structure_state->sorted_dynamic_paths->push_back(std::move(path));
             }
             structure_state->dynamic_paths.insert(structure_state->sorted_dynamic_paths->begin(), structure_state->sorted_dynamic_paths->end());
@@ -971,8 +968,8 @@ void SerializationObject::serializeBinaryBulkWithMultipleStreams(
         /// Calculate statistics for paths in shared data.
         const auto [shared_data_paths, _] = column_object.getSharedDataPathsAndValues();
         const auto & shared_data_offsets = column_object.getSharedDataOffsets();
-        size_t start = shared_data_offsets[offset - 1];
-        size_t end = limit == 0 || offset + limit > shared_data_offsets.size() ? shared_data_paths->size() : shared_data_offsets[offset + limit - 1];
+        size_t start = shared_data_offsets[static_cast<ssize_t>(offset) - 1];
+        size_t end = limit == 0 || offset + limit > shared_data_offsets.size() ? shared_data_paths->size() : shared_data_offsets[static_cast<ssize_t>(offset + limit) - 1];
         for (size_t i = start; i != end; ++i)
         {
             auto path = shared_data_paths->getDataAt(i);
@@ -1101,7 +1098,7 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
         FormatSettings format_settings = settings.format_settings ? *settings.format_settings : FormatSettings{};
         for (size_t i = 0; i != limit; ++i)
         {
-            readStringBinary(data, *data_stream);
+            readStringBinaryGrowing(data, *data_stream);
             ReadBufferFromString buf(data);
             deserializeObject(column, data, format_settings);
         }
@@ -1260,35 +1257,45 @@ void SerializationObject::serializeBinary(const IColumn & col, size_t row_num, W
     using PathType = ColumnObject::SortedPathsIterator::PathType;
     for (auto it = ColumnObject::SortedPathsIterator(column_object, row_num); !it.end(); it.next())
     {
-        auto path_info = it.getCurrentPathInfo();
-        writeStringBinary(path_info.getPath(), ostr);
-        switch (path_info.getType())
+        auto path_info = it.getCurrentPathInfo(/*materialize_shared_data_value=*/ false);
+        writeStringBinary(path_info.path, ostr);
+        switch (path_info.type)
         {
             case PathType::SHARED_DATA:
             {
                 /// The value is already serialized in the Dynamic binary format, write it as is.
-                auto value = path_info.getSharedDataValue();
+                auto value = it.getCurrentSharedDataValue();
                 ostr.write(value.data(), value.size());
                 break;
             }
             case PathType::TYPED:
-            {
-                auto [column, row] = path_info.getColumnAndRow();
-                typed_paths_serializations.at(String(path_info.getPath()))->serializeBinary(column, row, ostr, settings);
+                typed_paths_serializations.at(String(path_info.path))->serializeBinary(*path_info.column, path_info.row, ostr, settings);
                 break;
-            }
             case PathType::DYNAMIC:
-            {
-                auto [column, row] = path_info.getColumnAndRow();
-                dynamic_serialization->serializeBinary(column, row, ostr, settings);
+                dynamic_serialization->serializeBinary(*path_info.column, path_info.row, ostr, settings);
                 break;
-            }
         }
     }
 }
 
 void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings & settings) const
 {
+    if (settings.binary.read_json_as_string)
+    {
+        UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_path_columns;
+        typed_path_columns.reserve(typed_paths_types.size());
+        for (const auto & [path, type] : typed_paths_types)
+            typed_path_columns[path] = type->createColumn();
+
+        auto column = ColumnObject::create(
+            std::move(typed_path_columns),
+            DataTypeObject::DEFAULT_MAX_DYNAMIC_PATHS,
+            assert_cast<const DataTypeDynamic &>(*dynamic_type).getMaxDynamicTypes());
+        deserializeBinary(*column, istr, settings);
+        field = (*column)[0];
+        return;
+    }
+
     Object object;
     size_t number_of_paths = 0;
     readVarUInt(number_of_paths, istr);
@@ -1304,7 +1311,7 @@ void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, co
     for (size_t i = 0; i != number_of_paths; ++i)
     {
         String path;
-        readStringBinary(path, istr);
+        readStringBinaryGrowing(path, istr);
         if (!shouldSkipPath(path))
         {
             if (auto it = typed_paths_serializations.find(path); it != typed_paths_serializations.end())
@@ -1330,30 +1337,29 @@ void SerializationObject::serializeForHashCalculation(const IColumn & column, si
     for (auto it = ColumnObject::SortedPathsIterator(column_object, row_num); !it.end(); it.next())
     {
         auto path_info = it.getCurrentPathInfo();
-        writeStringBinary(path_info.getPath(), ostr);
-        auto [value_column, value_row] = path_info.getColumnAndRow();
-        if (path_info.getType() == ColumnObject::SortedPathsIterator::PathType::TYPED)
+        writeStringBinary(path_info.path, ostr);
+        if (path_info.type == ColumnObject::SortedPathsIterator::PathType::TYPED)
         {
-            String path = String(path_info.getPath());
+            String path = String(path_info.path);
             /// We want to write values of typed paths the same as dynamic paths,
             /// so hash doesn't depend on the typed paths, only on the actual values.
             if (isDynamic(typed_paths_types.at(path)))
             {
-                typed_paths_serializations.at(path)->serializeForHashCalculation(value_column, value_row, ostr);
+                typed_paths_serializations.at(path)->serializeForHashCalculation(*path_info.column, path_info.row, ostr);
             }
             else
             {
                 SerializationDynamic::serializeVariantForHashCalculation(
-                    value_column,
+                    *path_info.column,
                     typed_paths_serializations.at(path),
                     typed_paths_types.at(path),
-                    value_row,
+                    path_info.row,
                     ostr);
             }
         }
         else
         {
-            dynamic_serialization->serializeForHashCalculation(value_column, value_row, ostr);
+            dynamic_serialization->serializeForHashCalculation(*path_info.column, path_info.row, ostr);
         }
     }
 }
@@ -1395,7 +1401,7 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
     if (settings.binary.read_json_as_string)
     {
         String data;
-        readStringBinary(data, istr);
+        readStringBinaryGrowing(data, istr);
         deserializeObject(col, data, settings);
         return;
     }
@@ -1416,7 +1422,7 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
         for (size_t i = 0; i != number_of_paths; ++i)
         {
             String path;
-            readStringBinary(path, istr);
+            readStringBinaryGrowing(path, istr);
             if (!shouldSkipPath(path))
             {
                 /// Check if we have this path in typed paths.
@@ -1428,6 +1434,10 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                     {
                         if (!settings.json.type_json_skip_duplicated_paths)
                             throw Exception(ErrorCodes::INCORRECT_DATA, "Found duplicated path during binary deserialization of JSON type: {}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert", path);
+
+                        /// Skip value of this path.
+                        auto tmp_column = typed_column->cloneEmpty();
+                        typed_it->second->deserializeBinary(*tmp_column, istr, settings);
                     }
                     else
                     {
@@ -1442,9 +1452,15 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                     {
                         if (!settings.json.type_json_skip_duplicated_paths)
                             throw Exception(ErrorCodes::INCORRECT_DATA, "Found duplicated path during binary deserialization of JSON type: {}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert", path);
-                    }
 
-                    dynamic_serialization->deserializeBinary(*dynamic_it->second, istr, settings);
+                        /// Skip value of this path.
+                        auto tmp_column = dynamic_it->second->cloneEmpty();
+                        dynamic_serialization->deserializeBinary(*tmp_column, istr, settings);
+                    }
+                    else
+                    {
+                        dynamic_serialization->deserializeBinary(*dynamic_it->second, istr, settings);
+                    }
                 }
                 /// Try to add a new dynamic paths.
                 else if (auto * dynamic_column = column_object.tryToAddNewDynamicPath(path))
@@ -1457,9 +1473,10 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                     String value;
                     Field field;
                     readParsedValueIntoString(value, istr, [&](ReadBuffer & buf){ dynamic_serialization->deserializeBinary(field, buf, settings); });
-                    /// Don't write nulls into shared data.
-                    if (!field.isNull())
-                        paths_and_values_for_shared_data.emplace_back(std::move(path), std::move(value));
+                    /// Keep nulls as empty values, so a later duplicate of this path is skipped too.
+                    if (field.isNull())
+                        value.clear();
+                    paths_and_values_for_shared_data.emplace_back(std::move(path), std::move(value));
                 }
             }
             else
@@ -1470,7 +1487,11 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
             }
         }
 
-        std::sort(paths_and_values_for_shared_data.begin(), paths_and_values_for_shared_data.end());
+        /// Sort by path only, so the first value of a duplicated path is kept.
+        std::stable_sort(
+            paths_and_values_for_shared_data.begin(),
+            paths_and_values_for_shared_data.end(),
+            [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
         for (size_t i = 0; i != paths_and_values_for_shared_data.size(); ++i)
         {
             const auto & [path, value] = paths_and_values_for_shared_data[i];
@@ -1479,31 +1500,32 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                 if (!settings.json.type_json_skip_duplicated_paths)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Found duplicated path during binary deserialization of JSON type: {}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert", path);
             }
-            else
+            /// Don't write nulls into shared data.
+            else if (!value.empty())
             {
                 shared_data_paths->insertData(path.data(), path.size());
                 shared_data_values->insertData(value.data(), value.size());
             }
         }
         shared_data_offsets.push_back(shared_data_paths->size());
+
+        /// Insert default to all remaining typed and dynamic paths.
+        for (auto & [path, column] : typed_paths)
+        {
+            if (column->size() == prev_size)
+                typed_paths_types.at(path)->insertDefaultInto(*column);
+        }
+
+        for (auto & [_, column] : column_object.getDynamicPathsPtrs())
+        {
+            if (column->size() == prev_size)
+                column->insertDefault();
+        }
     }
     catch (...)
     {
         restoreColumnObject(column_object, prev_size);
         throw;
-    }
-
-    /// Insert default to all remaining typed and dynamic paths.
-    for (auto & [_, column] : typed_paths)
-    {
-        if (column->size() == prev_size)
-            column->insertDefault();
-    }
-
-    for (auto & [_, column] : column_object.getDynamicPathsPtrs())
-    {
-        if (column->size() == prev_size)
-            column->insertDefault();
     }
 }
 

@@ -11,6 +11,7 @@
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -152,6 +153,7 @@ public:
     /// distribution between dynamic paths and shared data.
     void updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const override;
 
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override;
     void updateHashFast(SipHash & hash) const override;
 
@@ -223,6 +225,9 @@ public:
     const PathToDynamicColumnPtrMap & getDynamicPathsPtrs() const { return dynamic_paths_ptrs; }
     PathToDynamicColumnPtrMap & getDynamicPathsPtrs() { return dynamic_paths_ptrs; }
 
+    /// Dynamic path names in sorted order, so that all paths under a prefix form one range.
+    const SetWithMemoryTracking<std::string_view> & getSortedDynamicPaths() const { return sorted_dynamic_paths; }
+
     const StatisticsPtr & getStatistics() const { return statistics; }
     StatisticsPtr getOrCalculateStatistics() const;
     bool hasStatistics() const override { return true; }
@@ -291,7 +296,6 @@ public:
 
     static void serializePathAndValueIntoSharedData(ColumnString * shared_data_paths, ColumnString * shared_data_values, std::string_view path, const ColumnDynamic & column, size_t n);
     static void deserializeValueFromSharedData(const ColumnString * shared_data_values, size_t n, IColumn & column);
-    static void deserializeValueFromSharedData(std::string_view value, IColumn & column);
 
     /// Paths in shared data are sorted in each row. Use this method to find the lower bound for specific path in the row.
     static size_t findPathLowerBoundInSharedData(std::string_view path, const ColumnString & shared_data_paths, size_t start, size_t end);
@@ -326,39 +330,12 @@ public:
             SHARED_DATA,
         };
 
-        /// Information about a path and its value.
-        /// The value of a typed or dynamic path lives in a column of the object, the value of a path
-        /// in shared data is stored serialized in the Dynamic binary format. Callers that can work
-        /// with the serialized value take it with getSharedDataValue, callers that need a column use
-        /// getColumnAndRow, which deserializes a shared data value on demand.
-        class PathInfo
+        struct PathInfo
         {
-        public:
-            /// Value of a typed or dynamic path.
-            PathInfo(PathType type_, std::string_view path_, ColumnPtr column_, size_t row_);
-            /// Value of a path in shared data.
-            PathInfo(std::string_view path_, std::string_view shared_data_value_);
-
-            PathType getType() const { return type; }
-            std::string_view getPath() const { return path; }
-
-            /// Serialized value of the path in the Dynamic binary format.
-            /// Valid only for a path in shared data.
-            std::string_view getSharedDataValue() const;
-
-            /// Column and row holding the value of the path.
-            /// The returned reference is valid as long as this PathInfo is alive.
-            std::pair<const IColumn &, size_t> getColumnAndRow();
-
-        private:
-            PathType type;
+            PathType type{};
             std::string_view path;
-            /// Column with the value of a typed or dynamic path, or the temporary column with
-            /// a deserialized shared data value.
             ColumnPtr column;
-            size_t row = 0;
-            /// Set only for a path in shared data.
-            std::string_view shared_data_value;
+            size_t row{};
         };
 
         SortedPathsIterator(const ColumnObject & column_object_, size_t row_, bool skip_typed_nulls_ = false);
@@ -368,12 +345,17 @@ public:
 
         /// Compare paths and values of 2 iterators.
         /// Returns -1, 0, 1 if this iterator is less, equal or greater than rhs.
-        int compare(const SortedPathsIterator & rhs, int nan_direction_hint) const;
+        [[nodiscard]] int compare(const SortedPathsIterator & rhs, int nan_direction_hint) const;
 
-        PathInfo getCurrentPathInfo() const;
+        /// If `materialize_shared_data_value` is false, `column` is not set for a path in shared data; use `getCurrentSharedDataValue`.
+        [[nodiscard]] PathInfo getCurrentPathInfo(bool materialize_shared_data_value = true) const;
 
         /// Path string of the current entry.
-        std::string_view getCurrentPath() const;
+        [[nodiscard]] std::string_view getCurrentPath() const;
+
+        /// Raw serialized value of the current path when it is stored in shared data.
+        /// Only valid when current_path_type == PathType::SHARED_DATA.
+        [[nodiscard]] std::string_view getCurrentSharedDataValue() const;
 
         /// Serialize the current path's value into `buf`.
         ///
@@ -389,6 +371,7 @@ public:
 
     private:
         void setCurrentPath();
+        [[nodiscard]] std::pair<ColumnPtr, size_t> getCurrentPathColumnAndRow() const;
 
         const ColumnObject & column_object;
         VectorWithMemoryTracking<std::string_view>::const_iterator typed_paths_it;
