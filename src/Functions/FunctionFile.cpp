@@ -155,6 +155,7 @@ public:
             {
                 std::string_view filename = column_src->getDataAt(row);
                 String file_path_str(filename);
+                const size_t row_begin = res_chars.size();
 
                 try
                 {
@@ -229,6 +230,10 @@ public:
                     if (arguments.size() == 1)
                         throw;
 
+                    /// A read can fail after a part of the file is already copied (e.g. a remote read
+                    /// that fails on a later buffer). Discard it, so that the row is the default alone.
+                    res_chars.resize(row_begin);
+
                     if (vec_null_map_to)
                         (*vec_null_map_to)[row] = true;
                     else
@@ -257,6 +262,7 @@ public:
             /// Do not use fs::canonical or fs::weakly_canonical.
             /// Otherwise it will not allow to work with symlinks in `user_files_path` directory.
             file_path = fs::absolute(file_path).lexically_normal();
+            const size_t row_begin = res_chars.size();
 
             try
             {
@@ -271,6 +277,9 @@ public:
             {
                 if (arguments.size() == 1)
                     throw;
+
+                /// A read can fail after a part of the file is already copied. Discard it.
+                res_chars.resize(row_begin);
 
                 if (vec_null_map_to)
                     (*vec_null_map_to)[row] = true;
