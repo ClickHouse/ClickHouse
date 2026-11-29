@@ -10,6 +10,7 @@
 #include <Disks/DiskType.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Common/MultiVersion.h>
+#include <Common/SecretString.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 
 namespace DB
@@ -37,6 +38,9 @@ public:
 
     bool shouldBeEmptyOnDetach() const override { return false; }
     bool isDatalakeCatalog() const override { return true; }
+
+    /// validates the table path before CREATE performs any side effect
+    void checkMetadataFilenameAvailability(const String & table_name) const override;
 
     bool empty() const override;
 
@@ -112,8 +116,8 @@ private:
     /// SETTINGS from CREATE query.
     MultiVersion<DatabaseDataLakeSettings> database_settings;
     /// Database engine definition taken from initial CREATE DATABASE query.
-    ASTPtr database_engine_definition TSA_GUARDED_BY(mutex);
-    const ASTPtr table_engine_definition;
+    SecretString database_engine_definition TSA_GUARDED_BY(mutex);
+    const SecretString table_engine_definition;
     const LoggerPtr log;
     /// Crendetials to authenticate Iceberg Catalog.
     Poco::Net::HTTPBasicCredentials credentials;
