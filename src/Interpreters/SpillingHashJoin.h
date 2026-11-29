@@ -54,7 +54,8 @@ public:
         size_t max_num_buckets_,
         HashJoinBuildLayout build_layout_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
-        bool any_take_last_row_ = false);
+        bool any_take_last_row_ = false,
+        std::optional<UInt64> estimated_probe_rows_ = {});
 
     ~SpillingHashJoin() override;
 
@@ -109,6 +110,7 @@ public:
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
 
+    void invalidateAutoFingerprintProbeEstimate() override;
     void onBuildPhaseFinish() override;
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
 

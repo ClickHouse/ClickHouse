@@ -17,6 +17,17 @@
 #include <emmintrin.h>
 #endif
 
+namespace FingerprintHashTableDetails
+{
+inline constexpr size_t group_width = 16;
+
+/// One byte per cell followed by the prefix needed for a wrapping SIMD load.
+constexpr size_t indexBytes(size_t capacity)
+{
+    return capacity + group_width - 1;
+}
+}
+
 /// An experimental read index over the ordinary table's cells and collision chains.
 /// Build, payload construction, iteration and offsets retain the underlying table's contract.
 /// `prepareFingerprints` seals a snapshot after build; mutation invalidates that snapshot.
@@ -39,7 +50,7 @@ class FingerprintHashTable : public BaseTable
 
     std::unique_ptr<uint8_t, MetadataDeleter> metadata{nullptr, MetadataDeleter{}};
     mutable std::atomic<const uint8_t *> active_metadata{nullptr};
-    static constexpr size_t width = 16;
+    static constexpr size_t width = FingerprintHashTableDetails::group_width;
 
     void invalidateFingerprints()
     {
@@ -151,7 +162,7 @@ public:
         static_assert(std::is_nothrow_move_assignable_v<BaseTable>);
         const size_t capacity = source.getBufferSizeInCells();
         chassert(capacity >= width);
-        const size_t bytes = capacity + width - 1;
+        const size_t bytes = FingerprintHashTableDetails::indexBytes(capacity);
         std::unique_ptr<uint8_t, MetadataDeleter> next(
             static_cast<uint8_t *>(MetadataAllocator().alloc(bytes)), MetadataDeleter{bytes});
         std::memset(next.get(), 0, bytes);
@@ -205,7 +216,7 @@ public:
     {
         const size_t capacity = this->grower.bufSize();
         chassert(capacity >= width);
-        const size_t bytes = capacity + width - 1;
+        const size_t bytes = FingerprintHashTableDetails::indexBytes(capacity);
         std::unique_ptr<uint8_t, MetadataDeleter> next(
             static_cast<uint8_t *>(MetadataAllocator().alloc(bytes)), MetadataDeleter{bytes});
         for (size_t i = 0; i < capacity; ++i)

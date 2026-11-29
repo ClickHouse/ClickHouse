@@ -4,7 +4,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/IJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
@@ -172,9 +172,9 @@ static void invalidateAutoFingerprintProbeEstimates(QueryPlan::Node & root, bool
         }
         else if (const auto * physical = typeid_cast<const JoinStep *>(node.step.get()))
         {
-            if (auto * hash_join = typeid_cast<HashJoin *>(physical->getJoin().get());
-                hash_join && hash_join->getTableJoin().getFingerprintMode() == 4)
-                hash_join->invalidateAutoFingerprintProbeEstimate();
+            const auto & join = physical->getJoin();
+            if (join->getTableJoin().getFingerprintMode() == 4)
+                join->invalidateAutoFingerprintProbeEstimate();
         }
     });
 }

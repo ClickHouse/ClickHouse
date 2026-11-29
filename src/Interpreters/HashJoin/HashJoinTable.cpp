@@ -190,7 +190,7 @@ size_t HashJoinTable::fingerprintReservationBytes() const
     {
         auto pending = [](const auto & table)
         {
-            return table->getBufferSizeInCells() + 15 - table->fingerprintBytes();
+            return FingerprintHashTableDetails::indexBytes(table->getBufferSizeInCells()) - table->fingerprintBytes();
         };
         if (key_type == Type::fingerprint_key64)
             return pending(maps_.fingerprint_key64);

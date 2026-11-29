@@ -182,6 +182,9 @@ public:
      */
     virtual void initialize(const Block & /* left_sample_block */) {}
 
+    /// Planning only. A filter or early stop can invalidate the whole-stream budget for automatic fingerprints.
+    virtual void invalidateAutoFingerprintProbeEstimate() {}
+
     virtual void checkTypesOfKeys(const Block & block) const = 0;
 
     /// Join the block with data from left hand of JOIN to the right hand data (that was previously built by calls to addBlockToJoin).

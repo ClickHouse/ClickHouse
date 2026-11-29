@@ -42,7 +42,8 @@ SpillingHashJoin::SpillingHashJoin(
     size_t max_num_buckets_,
     HashJoinBuildLayout build_layout_,
     const HashJoinStatsCollectingParams & stats_collecting_params_,
-    bool any_take_last_row_)
+    bool any_take_last_row_,
+    std::optional<UInt64> estimated_probe_rows_)
     : log(getLogger("SpillingHashJoin"))
     , table_join(std::move(table_join_))
     , left_sample_block(std::move(left_sample_block_))
@@ -53,7 +54,7 @@ SpillingHashJoin::SpillingHashJoin(
     , any_take_last_row(any_take_last_row_)
     , max_bytes_before_external_join(table_join->maxBytesBeforeExternalJoin())
 {
-    hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
+    hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_, estimated_probe_rows_);
     /// Until the build phase ends this join may have to hand its right blocks to `GraceHashJoin`.
     hash_join->keepRightBlocksForAnotherAlgorithm();
     supports_parallel_non_joined_blocks_processing = hash_join->supportParallelNonJoinedBlocksProcessing();
@@ -329,6 +330,11 @@ void SpillingHashJoin::throwIfSwitchFailed() const
             "Switching the join to {} failed: {}",
             keep_left_block_order ? "MergeJoin" : "GraceHashJoin",
             switch_error_message);
+}
+
+void SpillingHashJoin::invalidateAutoFingerprintProbeEstimate()
+{
+    hash_join->invalidateAutoFingerprintProbeEstimate();
 }
 
 void SpillingHashJoin::onBuildPhaseFinish()

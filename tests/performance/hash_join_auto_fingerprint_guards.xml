@@ -45,4 +45,6 @@
     <query>SELECT count(), sum(l.id) FROM (SELECT id, if(id &lt; 65536, k100, k0) AS k FROM auto_fp_guards_probe ORDER BY id) AS l LEFT SEMI JOIN auto_fp_guards_build AS r ON l.k = r.k SETTINGS max_threads = 1</query>
     <!-- One match per 32 probes exercises the wider automatic entry cutoff. -->
     <query>SELECT count(), sum(l.id), sum(r.v) FROM auto_fp_guards_probe AS l ALL INNER JOIN auto_fp_guards_build AS r ON if(l.id % 32 = 0, l.k100, l.k0) = r.k</query>
+    <!-- The same low-match join retains its table under a positive spill budget. -->
+    <query>SELECT count(), sum(l.id), sum(r.v) FROM auto_fp_guards_probe AS l ALL INNER JOIN auto_fp_guards_build AS r ON if(l.id % 32 = 0, l.k100, l.k0) = r.k SETTINGS max_bytes_before_external_join = 1073741824</query>
 </test>

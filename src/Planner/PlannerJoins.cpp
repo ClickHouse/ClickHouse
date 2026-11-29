@@ -1262,7 +1262,8 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                 params.grace_hash_join_max_buckets,
                 build_layout,
                 stats_collecting_params,
-                params.join_any_take_last_row);
+                params.join_any_take_last_row,
+                params.probe_rows_estimation);
         }
 
         return HashJoin::create(
@@ -1323,7 +1324,8 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                 params.grace_hash_join_max_buckets,
                 build_layout,
                 stats_collecting_params,
-                params.join_any_take_last_row);
+                params.join_any_take_last_row,
+                params.probe_rows_estimation);
         }
 
         if (MergeJoin::isSupported(table_join))

@@ -21,6 +21,7 @@
 #include <Columns/ColumnString.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
+#include <Common/MemoryTrackerUtils.h>
 #include <Common/ThreadPool.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
@@ -463,9 +464,8 @@ HashJoin::HashJoin(
     const UInt64 fingerprint_mode = table_join->getFingerprintMode();
     if (fingerprint_mode > 4 || fingerprint_mode == 3)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `experimental_join_fingerprint_mode` must be 0, 1, 2 or 4");
-    /// A wrapping join owns spill decisions and may finish a bucket above its spill threshold.
     const bool fingerprint_eligible = fingerprint_mode && !build_layout.two_level && table_join->oneDisjunct()
-        && *selected_join_method == Type::key64 && !isUsedByAnotherAlgorithm();
+        && *selected_join_method == Type::key64;
     if (fingerprint_eligible && fingerprint_mode == 4 && query_context && query_context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY
         && table_join->getMixedJoinExpression() == nullptr
         && ((kind == JoinKind::Inner && strictness == JoinStrictness::All)
@@ -473,9 +473,9 @@ HashJoin::HashJoin(
     {
         auto_fingerprint = true;
         estimated_probe_rows = estimated_probe_rows_;
-        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCandidates);
     }
-    if (fingerprint_eligible && fingerprint_mode < 4 && strictness != JoinStrictness::Asof)
+    /// Forced modes choose the map before build. A wrapping algorithm owns its build and repartition limits.
+    if (fingerprint_eligible && fingerprint_mode < 4 && strictness != JoinStrictness::Asof && !isUsedByAnotherAlgorithm())
         *selected_join_method = fingerprint_mode == 2 ? Type::fingerprint_key64 : Type::scalar_fingerprint_key64;
 
     const auto maps_kind = getMapsKind();
@@ -736,6 +736,7 @@ bool HashJoin::mustKeepRightBlocks() const
 /// settled on this join, they are dead weight for the whole probe phase, so it says so and they go.
 void HashJoin::dropRightBlocksKeptForAnotherAlgorithm()
 {
+    right_blocks_may_be_taken = false;
     if (!data || getMapsKind() != JoinMapsKind::Set)
         return;
 
@@ -1591,6 +1592,7 @@ size_t countDistinctSampleKeys(std::span<UInt64> keys)
 
 void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & block)
 {
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCandidates);
     auto reject = [&](const char * reason)
     {
         ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintRejected);
@@ -1658,9 +1660,15 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
             instance_log_id, estimated_probe_rows.value_or(0), build_keys, capacity, hits, samples, static_cast<unsigned>(reason));
         if (reason != AutoFingerprintPolicy::Reason::Selected)
             return false;
-        const auto & limits = table_join->sizeLimits();
+        const size_t tag_bytes = FingerprintHashTableDetails::indexBytes(capacity);
         const size_t current_bytes = getTotalByteCount();
-        if (limits.max_bytes && (current_bytes >= limits.max_bytes || capacity + 15 > limits.max_bytes - current_bytes))
+        auto exceeds_limit = [&](size_t limit)
+        {
+            return limit && (current_bytes >= limit || tag_bytes > limit - current_bytes);
+        };
+        if (exceeds_limit(table_join->sizeLimits().max_bytes) || exceeds_limit(table_join->maxBytesBeforeExternalJoin()))
+            return false;
+        if (auto available = getCurrentQueryAvailableMemory(); available && tag_bytes > *available)
             return false;
 
         table.prepareAutoFingerprints();
@@ -1708,7 +1716,8 @@ JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block)
 {
     /// `JoiningTransform::transformHeader` dispatches an empty header before build.
     /// Leave `call_once` untouched there; every post-build reader must cross the barrier.
-    if (auto_fingerprint && build_phase_finished)
+    /// A retained in-memory join owns the whole probe stream. A repartitionable Grace bucket never does.
+    if (auto_fingerprint && build_phase_finished && !right_blocks_may_be_taken)
     {
         bool initialized_here = false;
         /// Every probe reader crosses this barrier before observing maps or their type.

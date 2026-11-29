@@ -294,8 +294,7 @@ public:
         size_t bucket_idx, size_t num_buckets) const override;
 
     void onBuildPhaseFinish() override;
-    /// Planning only: filtering or early termination invalidates the automatic lookup budget, not other estimates.
-    void invalidateAutoFingerprintProbeEstimate()
+    void invalidateAutoFingerprintProbeEstimate() override
     {
         estimated_probe_rows.reset();
     }
