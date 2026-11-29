@@ -1,3 +1,4 @@
+-- Tags: long
 -- A `JOIN` converted to `IN` puts the plan of its set back into the plan it was extracted from.
 -- The set plan must not copy the resources of the whole plan, or every conversion would add another copy.
 
