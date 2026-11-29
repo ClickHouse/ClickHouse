@@ -1,5 +1,6 @@
 #include <Server/GRPCServer.h>
 #include <deque>
+#include <list>
 #include <limits>
 #include <memory>
 #include <Poco/Net/SocketAddress.h>
@@ -8,6 +9,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/QueryScope.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/SettingsChanges.h>
@@ -97,9 +99,18 @@ namespace ServerSetting
     extern const ServerSettingsString default_session_user;
 }
 
+namespace FailPoints
+{
+    /// Throws once when the thread of an accepted gRPC call is started.
+    extern const char grpc_server_fail_to_start_call[];
+    /// Throws once when the gRPC server requests the next call after accepting one.
+    extern const char grpc_server_fail_to_rearm_accept[];
+}
+
 namespace ErrorCodes
 {
     extern const int AUTHENTICATION_FAILED;
+    extern const int FAULT_INJECTED;
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int INVALID_GRPC_QUERY_INFO;
     extern const int INVALID_SESSION_TIMEOUT;
@@ -699,7 +710,21 @@ namespace
     class CallResponder
     {
     public:
-        explicit CallResponder(std::unique_ptr<BaseResponder> responder_) : responder(std::move(responder_)) {}
+        /// A call is created without a responder, so that a failure to create or register the call
+        /// cannot destroy a started responder: the `AsyncNotifyWhenDone` tag is owned by the responder.
+        void attach(std::unique_ptr<BaseResponder> && responder_)
+        {
+            std::lock_guard lock{mutex};
+            chassert(!responder);
+            responder = std::move(responder_);
+        }
+
+        /// Takes the responder back if the thread of the call could not be started.
+        std::unique_ptr<BaseResponder> detach()
+        {
+            std::lock_guard lock{mutex};
+            return std::move(responder);
+        }
 
         Poco::Net::SocketAddress getClientAddress() const
         {
@@ -901,8 +926,13 @@ namespace
     class Call // NOLINT(clang-analyzer-optin.performance.Padding)
     {
     public:
-        Call(CallType call_type_, std::unique_ptr<BaseResponder> responder_, IServer & iserver_, LoggerRawPtr log_);
+        Call(CallType call_type_, IServer & iserver_, LoggerRawPtr log_);
         ~Call();
+
+        /// The responder is attached separately and can be taken back while the call is not started,
+        /// so that a started responder is never destroyed by an exception, see `Runner::dispatchNewCall`.
+        void attachResponder(std::unique_ptr<BaseResponder> && responder_) { call_responder->attach(std::move(responder_)); }
+        std::unique_ptr<BaseResponder> detachResponder() { return call_responder->detach(); }
 
         void start(const std::function<void()> & on_finish_call_callback);
 
@@ -1007,8 +1037,8 @@ namespace
         ThreadFromGlobalPool call_thread;
     };
 
-    Call::Call(CallType call_type_, std::unique_ptr<BaseResponder> responder_, IServer & iserver_, LoggerRawPtr log_)
-        : call_type(call_type_), call_responder(std::make_shared<CallResponder>(std::move(responder_))), iserver(iserver_), log(log_)
+    Call::Call(CallType call_type_, IServer & iserver_, LoggerRawPtr log_)
+        : call_type(call_type_), call_responder(std::make_shared<CallResponder>()), iserver(iserver_), log(log_)
     {
     }
 
@@ -1032,6 +1062,10 @@ namespace
             }
             on_finish_call_callback();
         };
+        fiu_do_on(FailPoints::grpc_server_fail_to_start_call,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Failed to start a call (failpoint `grpc_server_fail_to_start_call`)");
+        });
         call_thread = ThreadFromGlobalPool(runner_function);
     }
 
@@ -2209,53 +2243,126 @@ public:
     }
 
 private:
+    /// A responder is kept in a list node from its creation, so that its ownership is transferred without allocations.
+    using Responders = std::list<std::unique_ptr<BaseResponder>>;
+
     void startReceivingNewCalls()
     {
         std::lock_guard lock{mutex};
         responders_for_new_calls.resize(CALL_MAX);
-        /// After `stop` the accepts are not rearmed, so at most one responder per call type can be retained.
-        /// Reserve the space now, so that retaining them in `onNewCall` never allocates: an exception there
-        /// would escape from `run` and leave the remaining calls without the thread which delivers their tags.
-        cancelled_responders.reserve(CALL_MAX);
         for (CallType call_type : collections::range(CALL_MAX))
             makeResponderForNewCall(call_type);
     }
 
+    /// `mutex` is already locked. Either requests a new call, or throws and leaves no accept armed for `call_type`.
     void makeResponderForNewCall(CallType call_type)
     {
-        /// `mutex` is already locked.
-        responders_for_new_calls[call_type] = makeResponder(call_type);
+        /// The list node is allocated before the call is requested, so nothing can throw
+        /// after gRPC got the tags which point into the responder.
+        Responders new_responder;
+        new_responder.push_back(makeResponder(call_type));
 
-        responders_for_new_calls[call_type]->start(
+        new_responder.front()->start(
             owner.grpc_service, *owner.queue, *owner.queue,
             [this, call_type](bool ok) { onNewCall(call_type, ok); });
+
+        responders_for_new_calls[call_type].splice(responders_for_new_calls[call_type].end(), new_responder);
+    }
+
+    /// `mutex` is already locked. Requests new calls for the call types which have no accept armed.
+    /// A failure is not fatal: `run` retries it, and the completion queue keeps processing the other calls.
+    void rearmAccepts() noexcept
+    {
+        if (should_stop)
+            return;
+
+        for (CallType call_type : collections::range(CALL_MAX))
+        {
+            if (!responders_for_new_calls[call_type].empty())
+                continue;
+
+            try
+            {
+                fiu_do_on(FailPoints::grpc_server_fail_to_rearm_accept,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Failed to rearm an accept (failpoint `grpc_server_fail_to_rearm_accept`)");
+                });
+                makeResponderForNewCall(call_type);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, "Cannot accept new calls for now, will retry");
+                rearm_retry_time = std::chrono::system_clock::now() + rearm_retry_interval;
+                return;
+            }
+        }
+
+        rearm_retry_time.reset();
     }
 
     void onNewCall(CallType call_type, bool responder_started_ok)
     {
         std::lock_guard lock{mutex};
-        auto responder = std::move(responders_for_new_calls[call_type]);
+
+        /// Moving the list node never allocates, so the started responder is always owned by something
+        /// that survives an exception: gRPC will deliver the `AsyncNotifyWhenDone` tag owned by the responder.
+        Responders responder;
+        responder.splice(responder.end(), responders_for_new_calls[call_type]);
+
         if (should_stop)
         {
             /// A call which has started will deliver the `AsyncNotifyWhenDone` tag owned by the
             /// responder, so keep the responder until then.
             if (responder_started_ok)
-            {
-                responder->cancel();
-                chassert(cancelled_responders.size() < cancelled_responders.capacity());
-                cancelled_responders.push_back(std::move(responder));
-            }
+                cancelAndRetain(responder);
             return;
         }
-        makeResponderForNewCall(call_type);
+
+        rearmAccepts();
+
+        /// Connection established and the responder has been started.
+        /// So we pass this responder to a Call and make another responder for next connection.
         if (responder_started_ok)
+            dispatchNewCall(call_type, responder);
+    }
+
+    /// `mutex` is already locked. Cancels a started call which cannot be handled and keeps its responder
+    /// until `run` sees its `AsyncNotifyWhenDone` tag delivered. Never allocates.
+    void cancelAndRetain(Responders & responder) noexcept
+    {
+        responder.front()->cancel();
+        cancelled_responders.splice(cancelled_responders.end(), responder);
+    }
+
+    /// `mutex` is already locked. Creates a `Call` for the started `responder` and starts its thread.
+    /// If any of that fails, the call is cancelled and its responder is retained, see `cancelAndRetain`.
+    void dispatchNewCall(CallType call_type, Responders & responder) noexcept
+    {
+        Call * new_call_ptr = nullptr;
+        try
         {
-            /// Connection established and the responder has been started.
-            /// So we pass this responder to a Call and make another responder for next connection.
-            auto new_call = std::make_unique<Call>(call_type, std::move(responder), owner.iserver, owner.log);
-            auto * new_call_ptr = new_call.get();
-            current_calls[new_call_ptr] = std::move(new_call);
+            /// The call has no responder yet, so it is destroyed freely if it cannot be registered.
+            auto new_call = std::make_unique<Call>(call_type, owner.iserver, owner.log);
+            auto * call_ptr = new_call.get();
+            current_calls[call_ptr] = std::move(new_call);
+            new_call_ptr = call_ptr;
+
+            new_call_ptr->attachResponder(std::move(responder.front()));
             new_call_ptr->start([this, new_call_ptr]() { onFinishCall(new_call_ptr); });
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Cannot start a call, cancelling it");
+
+            if (new_call_ptr)
+            {
+                /// The thread of the call has not started, so nothing else uses the call and its responder.
+                if (!responder.front())
+                    responder.front() = new_call_ptr->detachResponder();
+                current_calls.erase(new_call_ptr);
+            }
+
+            cancelAndRetain(responder);
         }
     }
 
@@ -2279,14 +2386,44 @@ private:
         bool ok = false;
         void * tag = nullptr;
 
-        while (owner.queue->Next(&tag, &ok))
+        while (true)
         {
-            auto & callback = *static_cast<CompletionCallback *>(tag);
-            callback(ok);
+            /// Only this thread sets `rearm_retry_time`, so a retry cannot be missed while waiting without a deadline.
+            std::optional<std::chrono::system_clock::time_point> deadline;
+            {
+                std::lock_guard lock{mutex};
+                deadline = rearm_retry_time;
+            }
+
+            auto status = grpc::CompletionQueue::GOT_EVENT;
+            if (deadline)
+                status = owner.queue->AsyncNext(&tag, &ok, *deadline);
+            else if (!owner.queue->Next(&tag, &ok))
+                status = grpc::CompletionQueue::SHUTDOWN;
+
+            if (status == grpc::CompletionQueue::SHUTDOWN)
+                break;
+
+            if (status == grpc::CompletionQueue::GOT_EVENT)
+            {
+                /// A failure to handle one event must not stop the delivery of the tags of the other calls.
+                try
+                {
+                    auto & callback = *static_cast<CompletionCallback *>(tag);
+                    callback(ok);
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(log, "Cannot handle an event of the completion queue");
+                }
+            }
 
             std::lock_guard lock{mutex};
             finished_calls.clear(); /// Destroy finished calls.
             std::erase_if(cancelled_responders, [](const auto & responder) { return responder->isDone(); });
+
+            if (rearm_retry_time && std::chrono::system_clock::now() >= *rearm_retry_time)
+                rearmAccepts();
 
             /// If (should_stop == true) we continue processing while there are current calls.
             /// `grpc::Server::Shutdown` waits on another thread for all started calls to be released, so the cancelled
@@ -2339,11 +2476,17 @@ private:
     ThreadFromGlobalPool shutdown_thread;
     bool server_is_shut_down = false;
     bool queue_is_shut_down = false;
-    std::vector<std::unique_ptr<BaseResponder>> responders_for_new_calls;
+    static constexpr auto rearm_retry_interval = std::chrono::seconds(1);
+
+    /// For each call type, the responder of the armed accept, or nothing if the accept could not be rearmed.
+    std::vector<Responders> responders_for_new_calls;
+    /// Set while some accept is not armed, see `rearmAccepts`.
+    std::optional<std::chrono::system_clock::time_point> rearm_retry_time;
     std::map<Call *, std::unique_ptr<Call>> current_calls;
     std::vector<std::unique_ptr<Call>> finished_calls;
-    /// Responders of calls which started after `stop`, waiting for gRPC to deliver their `AsyncNotifyWhenDone` tag.
-    std::vector<std::unique_ptr<BaseResponder>> cancelled_responders;
+    /// Responders of the started calls which were cancelled without a `Call`: accepted after `stop`, or failed
+    /// to be dispatched. They wait for gRPC to deliver their `AsyncNotifyWhenDone` tag.
+    Responders cancelled_responders;
     bool should_stop = false;
     mutable std::mutex mutex;
 };

@@ -1013,6 +1013,50 @@ def test_grpc_streaming_read_ahead_is_bounded_while_waiting_in_queue(started_clu
     channel.close()
 
 
+def test_grpc_accept_dispatch_failure_keeps_other_calls_running(started_cluster):
+    """
+    A failure to start an accepted gRPC call, or to request the next call after accepting one,
+    must neither destroy the started responder (gRPC still owns its `AsyncNotifyWhenDone` tag)
+    nor stop the completion-queue thread: the failed call is cancelled, a call which is already
+    running finishes normally, and the server keeps accepting new calls.
+    """
+    channel = grpc.insecure_channel(f"{node.ip_address}:{GRPC_PORT}")
+    try:
+        grpc.channel_ready_future(channel).result(timeout=10)
+        stub = clickhouse_grpc_pb2_grpc.ClickHouseStub(channel)
+
+        running_query_id = f"grpc_dispatch_failure_running_{uuid.uuid4().hex[:8]}"
+        running_call = stub.ExecuteQuery.future(
+            clickhouse_grpc_pb2.QueryInfo(query="SELECT sleep(3)", query_id=running_query_id)
+        )
+        wait_for_query_start(node, running_query_id)
+
+        # The thread of the next accepted call fails to start: the call is cancelled.
+        node.query("SYSTEM ENABLE FAILPOINT grpc_server_fail_to_start_call")
+        with pytest.raises(grpc.RpcError) as failed_call:
+            stub.ExecuteQuery(clickhouse_grpc_pb2.QueryInfo(query="SELECT 1"), timeout=30)
+        assert failed_call.value.code() == grpc.StatusCode.CANCELLED
+
+        # The next call is accepted, but the server fails to request the call after it.
+        # The accepted call still runs, and the following one is accepted once the request is retried.
+        node.query("SYSTEM ENABLE FAILPOINT grpc_server_fail_to_rearm_accept")
+        for expected in (2, 3):
+            result = stub.ExecuteQuery(
+                clickhouse_grpc_pb2.QueryInfo(query=f"SELECT {expected}"), timeout=30
+            )
+            assert not result.HasField("exception"), result.exception.display_text
+            assert result.output == f"{expected}\n".encode()
+
+        # The call which was running all this time gets its result.
+        result = running_call.result(timeout=30)
+        assert not result.HasField("exception"), result.exception.display_text
+        assert result.output == b"0\n"
+    finally:
+        node.query("SYSTEM DISABLE FAILPOINT grpc_server_fail_to_start_call")
+        node.query("SYSTEM DISABLE FAILPOINT grpc_server_fail_to_rearm_accept")
+        channel.close()
+
+
 def check_client_disconnect_while_replacing_query(target):
     """
     Verify that a replacement query whose HTTP client disconnects while the old
