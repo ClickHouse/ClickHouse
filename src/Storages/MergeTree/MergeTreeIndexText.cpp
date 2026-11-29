@@ -21,7 +21,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
@@ -2588,6 +2587,13 @@ std::optional<String> getElementSubcolumnName(const IndexDescription & index, st
     if (!index.expression_list_ast || index.expression_list_ast->children.size() != 1)
         return {};
 
+    /// The same rule as on the query side, also for a chain such as `tupleElement(tupleElement(t, 'n'), 'k')`.
+    if (function_name == "tupleElement")
+    {
+        const auto * node = index.expression->getActionsDAG().tryFindInOutputs(index.column_names.front());
+        return node ? getTupleElementChainSubcolumnName(*node) : std::nullopt;
+    }
+
     const auto * function = index.expression_list_ast->children.front()->as<ASTFunction>();
     if (!function || function->name != function_name || !function->arguments || function->arguments->children.size() != 2)
         return {};
@@ -2601,18 +2607,8 @@ std::optional<String> getElementSubcolumnName(const IndexDescription & index, st
     if (!parent_column)
         return {};
 
-    if (function_name == "arrayElement")
-    {
-        const auto * map_type = typeid_cast<const DataTypeMap *>(parent_column->type.get());
-        return map_type ? DB::getMapElementSubcolumnName(parent_column->name, *map_type, key_literal->value) : std::nullopt;
-    }
-
-    /// The subcolumn of a `Nullable` tuple keeps the values under NULL, `tupleElement` replaces them if it cannot return NULL.
-    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(parent_column->type).get());
-    if (!tuple_type || (parent_column->type->isNullable() && !canContainNull(*index.data_types.front())))
-        return {};
-
-    return getTupleElementSubcolumnName(parent_column->name, *tuple_type, key_literal->value);
+    const auto * map_type = typeid_cast<const DataTypeMap *>(parent_column->type.get());
+    return map_type ? DB::getMapElementSubcolumnName(parent_column->name, *map_type, key_literal->value) : std::nullopt;
 }
 
 }
