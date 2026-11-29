@@ -3825,14 +3825,11 @@ static bool keyToSetConversionMayCollapse(const DataTypePtr & key_type, const Da
         return false;
 
     /// A value has one spelling, except a local `DateTime` (clocks going back), an out-of-range `Date32`, `Time` or `Time64`
-    /// (saturated) and a `Bool`, also inside any `SimpleAggregateFunction` over `Bool` (every nonzero byte is `true`).
+    /// (saturated) and a number with a custom serialization: `Bool`, inherited by any `SimpleAggregateFunction` over it,
+    /// prints every nonzero byte as `true`.
     if (set_which.isString())
-    {
-        const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(key_unwrapped->getCustomName());
-        const bool prints_as_bool = isBool(key_unwrapped) || (simple && isBool(simple->getArgumentsDataTypes().front()));
-        return !((key_which.isNumber() && !prints_as_bool) || key_which.isEnum() || key_which.isDate() || key_which.isUUID()
-            || key_which.isIPv4() || key_which.isIPv6());
-    }
+        return !((key_which.isNumber() && !key_unwrapped->getCustomSerialization()) || key_which.isEnum() || key_which.isDate()
+            || key_which.isUUID() || key_which.isIPv4() || key_which.isIPv6());
 
     /// `Set::execute` does not match a `DateTime64` key that the cast into such a type does not convert back unchanged.
     if (key_which.isDateTime64() && (set_which.isIntegerOrDecimal() || set_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()))

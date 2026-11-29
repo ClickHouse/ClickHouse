@@ -123,10 +123,14 @@ CREATE TABLE t_safb (b SimpleAggregateFunction(any, Bool)) ENGINE = MergeTree OR
 INSERT INTO t_safb SELECT reinterpret(toUInt8(number), 'Bool') FROM numbers(3);
 SELECT count() FROM t_safb WHERE b IN (SELECT 'true');
 SELECT countIf(b IN (SELECT 'true')) FROM t_safb;
--- A `SimpleAggregateFunction` over `Bool` whose function does not return `Bool` keeps the byte 2 of a plain insert.
+-- A `SimpleAggregateFunction` over `Bool` whose function does not return `Bool`, or one nested in another, keeps the byte 2 of a plain insert.
 CREATE TABLE t_safso (b SimpleAggregateFunction(sumWithOverflow, Bool)) ENGINE = MergeTree ORDER BY cityHash64(b) SETTINGS index_granularity = 1;
 INSERT INTO t_safso VALUES (0), (1), (2);
 SELECT count() FROM t_safso WHERE b IN (SELECT 'true');
+CREATE TABLE t_safn (b SimpleAggregateFunction(any, SimpleAggregateFunction(any, Bool))) ENGINE = MergeTree ORDER BY cityHash64(b) SETTINGS index_granularity = 1;
+INSERT INTO t_safn VALUES (0), (1), (2);
+SELECT count() FROM t_safn WHERE b IN (SELECT 'true');
+SELECT countIf(b IN (SELECT 'true')) FROM t_safn;
 
 -- An array of pairs is cast into the `Map` pair by pair, and the parse into `UInt8` merges the keys '01' and '1'.
 CREATE TABLE t_map (k Array(Tuple(String, String))) ENGINE = MergeTree PARTITION BY k ORDER BY k SETTINGS index_granularity = 1;
@@ -198,6 +202,7 @@ DROP TABLE t_time;
 DROP TABLE t_boolb;
 DROP TABLE t_safb;
 DROP TABLE t_safso;
+DROP TABLE t_safn;
 DROP TABLE t_map;
 DROP TABLE t_saf;
 DROP TABLE t_fz;
