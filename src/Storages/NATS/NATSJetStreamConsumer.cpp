@@ -86,6 +86,12 @@ void NATSJetStreamConsumer::subscribeImpl()
     {
         const auto config = info->getObject("config");
 
+        if (config->has("deliver_subject") && !config->getValue<String>("deliver_subject").empty())
+            throw Exception(
+                ErrorCodes::CANNOT_CONNECT_NATS,
+                "The NATS JetStream consumer {} of stream {} is a push consumer (it has a deliver subject): a pull consumer is needed",
+                consumer_name, stream_name);
+
         /// A consumer with filter subjects delivers only their messages, which must be exactly the subjects of the table:
         /// otherwise the table would consume, and acknowledge, messages of other subjects (an extra filter subject), or
         /// expect messages that the consumer never delivers (a missing one).
@@ -222,6 +228,12 @@ std::optional<NATSClient::Message> NATSJetStreamConsumer::acceptMessage(NATSClie
         if (message.status != 404 && message.status != 408)
         {
             LOG_DEBUG(getLogger(), "The JetStream pull request ended with status {} {}", message.status, message.status_description);
+            /// These do not go away by themselves: they are errors, not an empty queue.
+            if (message.status == 409
+                && (message.status_description.starts_with("Consumer Deleted") || message.status_description.starts_with("Consumer is push based")))
+                throw Exception(
+                    ErrorCodes::INVALID_STATE, "Cannot pull from the NATS JetStream consumer {} of stream {}: {} {}",
+                    consumer_name, stream_name, message.status, message.status_description);
             pull_refused = true;
             pull_retry_after = std::chrono::steady_clock::now() + PULL_RETRY_DELAY;
         }

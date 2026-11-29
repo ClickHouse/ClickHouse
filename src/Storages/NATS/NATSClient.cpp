@@ -705,7 +705,8 @@ void Connection::readExact(char * to, size_t size, Clock::time_point deadline)
 {
     while (size)
     {
-        if (!waitForInput(deadline))
+        /// Also if the server keeps sending a little: the deadline is not extended by what arrives.
+        if ((input_pos == input.size() && Clock::now() >= deadline) || !waitForInput(deadline))
             fail("timeout while reading from the server");
         const size_t bytes = std::min(size, input.size() - input_pos);
         memcpy(to, input.data() + input_pos, bytes);
@@ -720,7 +721,8 @@ String Connection::readLine(Clock::time_point deadline)
     String line;
     while (true)
     {
-        if (!waitForInput(deadline))
+        /// Also if the server keeps sending a little: the deadline is not extended by what arrives.
+        if ((input_pos == input.size() && Clock::now() >= deadline) || !waitForInput(deadline))
             fail("timeout while reading from the server");
 
         const char * begin = input.data() + input_pos;
@@ -1020,7 +1022,8 @@ void Connection::flush()
         const auto deadline = Clock::now() + std::chrono::microseconds(settings.request_timeout.totalMicroseconds());
         while (pongs_received < expected_pongs)
         {
-            if (!readOperation(deadline))
+            /// Other operations that keep arriving (e.g. messages) do not extend the deadline.
+            if (Clock::now() >= deadline || !readOperation(deadline))
                 fail("timeout while waiting for PONG");
         }
     });

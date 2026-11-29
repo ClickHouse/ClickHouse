@@ -128,11 +128,20 @@ void NATSConnection::connect()
                 settings.servers.begin(), settings.servers.end(),
                 [&](const auto & other) { return other.host == server.host && other.port == server.port; });
             if (configured == settings.servers.end())
+            {
                 settings.servers.push_back(server);
-            else
-                /// A server discovered through a connection that uses TLS uses it too, also if it is configured without:
-                /// a failover must not downgrade the connection to plain text.
-                configured->tls = configured->tls || server.tls;
+                continue;
+            }
+            /// A server discovered through a connection that uses TLS uses it too, also if it is configured without:
+            /// a failover must not downgrade the connection to plain text.
+            configured->tls = configured->tls || server.tls;
+            /// And the credentials it inherited, if the configured address has none of its own.
+            if (configured->user.empty() && configured->token.empty())
+            {
+                configured->user = server.user;
+                configured->password = server.password;
+                configured->token = server.token;
+            }
         }
         connection = std::make_unique<NATSClient::Connection>(settings, log);
         last_error.clear();

@@ -73,6 +73,11 @@ void INATSProducer::publish()
     size_t num_published = 0;
     for (size_t i = 0; i < BATCH; ++i)
     {
+        if (!pending_payload && !to_republish.empty())
+        {
+            pending_payload = std::move(to_republish.front());
+            to_republish.pop_front();
+        }
         if (!pending_payload)
         {
             String payload;
@@ -87,6 +92,8 @@ void INATSProducer::publish()
         const auto status = publishMessage(*pending_payload, error);
         if (status == PublishStatus::Ok)
         {
+            if (confirmedByFlush())
+                unconfirmed.push_back(std::move(*pending_payload));
             pending_payload.reset();
             pending_payload_retries = 0;
             ++num_published;
@@ -109,7 +116,10 @@ void INATSProducer::publish()
     /// Sends the batch and waits until the server has processed it, which also reports an error of the server.
     /// Without anything published, only answers the `PING` of the server.
     if (num_published)
+    {
         getConnection().flush();
+        unconfirmed.clear();
+    }
     else
         getConnection().processIncoming();
 }
@@ -123,10 +133,23 @@ void INATSProducer::startProducingTaskLoop()
 {
     try
     {
-        while (publish_error.empty() && !shutdown_called && (pending_payload || !payloads.isFinishedAndEmpty()))
+        while (publish_error.empty() && !shutdown_called
+               && (pending_payload || !unconfirmed.empty() || !to_republish.empty() || !payloads.isFinishedAndEmpty()))
         {
             if (!connection->isConnected())
             {
+                /// What the lost connection did not confirm is published again, first, in the same order.
+                if (!unconfirmed.empty())
+                {
+                    LOG_DEBUG(log, "Publishing {} messages again that the lost connection did not confirm", unconfirmed.size());
+                    if (pending_payload)
+                        unconfirmed.push_back(std::move(*pending_payload));
+                    pending_payload.reset();
+                    pending_payload_retries = 0;
+                    to_republish.insert(to_republish.begin(), std::make_move_iterator(unconfirmed.begin()), std::make_move_iterator(unconfirmed.end()));
+                    unconfirmed.clear();
+                }
+
                 if (cancelled)
                 {
                     publish_error = fmt::format("the connection is lost: {}", connection->lastErrorForLog());

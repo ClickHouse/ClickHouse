@@ -11,6 +11,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
+    extern const int INVALID_STATE;
 }
 
 /// Waiting for messages is done in slices of this length, to notice that the consumer is stopped.
@@ -297,7 +298,7 @@ bool INATSConsumer::receive(UInt64 timeout_ms)
     catch (const Exception & e)
     {
         /// The server refused something (e.g. a JetStream pull request): that is not an empty queue.
-        if (e.code() == ErrorCodes::ACCESS_DENIED)
+        if (e.code() == ErrorCodes::ACCESS_DENIED || e.code() == ErrorCodes::INVALID_STATE)
             throw;
         tryLogCurrentException(log, "Cannot receive messages from NATS");
     }

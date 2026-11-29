@@ -13,6 +13,7 @@ public:
 
 private:
     PublishStatus publishMessage(const String & message, String & error) override;
+    [[nodiscard]] bool confirmedByFlush() const override { return false; }
 };
 
 }
