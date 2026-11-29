@@ -2081,9 +2081,14 @@ AccessType getDropAccessType(const IStorage & table)
 
 /// `CREATE OR REPLACE VIEW` refuses to replace a table and its data, as `DROP VIEW` does.
 /// A dictionary keeps no data of its own and may still be replaced by a view.
+bool canBeReplacedByView(const IStorage & table)
+{
+    return table.isView() || table.isDictionary();
+}
+
 void checkCanBeReplacedByView(const IStorage & table)
 {
-    if (!table.isView() && !table.isDictionary())
+    if (!canBeReplacedByView(table))
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a View", table.getStorageID().getNameForLogs());
 }
 
@@ -4226,11 +4231,13 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
 
     /// Replicated and ON CLUSTER replays run with full access, so the drop privilege for the replaced
     /// table's kind must be required here, on its real name, while the query still runs as the user.
+    /// A view never replaces a table, so that query drops nothing and needs no drop privilege for it.
     if ((create.replace_table || create.create_or_replace || create.replace_view) && !create.isTemporary())
     {
         String database_name = getContext()->resolveDatabase(create.getDatabase());
         if (auto database = DatabaseCatalog::instance().tryGetDatabase(database_name))
-            if (auto table = database->tryGetTable(create.getTable(), getContext()))
+            if (auto table = database->tryGetTable(create.getTable(), getContext());
+                table && (!create.replace_view || canBeReplacedByView(*table)))
                 required_access.emplace_back(getDropAccessType(*table), database_name, create.getTable());
     }
 
