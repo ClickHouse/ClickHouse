@@ -163,7 +163,9 @@ if (${CMAKE_SYSTEM_NAME} STREQUAL ${CMAKE_HOST_SYSTEM_NAME} AND ${CMAKE_SYSTEM_P
 endif ()
 
 if (CMAKE_CROSSCOMPILING)
-    if (OS_LINUX OR OS_ANDROID)
+    if (OS_DARWIN)
+        # Nothing to disable.
+    elseif (OS_LINUX OR OS_ANDROID)
         if (ARCH_PPC64LE)
             set (ENABLE_GRPC OFF CACHE INTERNAL "")
             set (ENABLE_ARROW_FLIGHT OFF CACHE INTERNAL "")
