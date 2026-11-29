@@ -8,6 +8,7 @@ WHERE name IN (
     'parquet_metadata_cache_max_entries',
     'query_cache.max_entries',
     'query_cache.max_entry_size_in_bytes',
+    'skipping_index_cache_max_entries',
     'text_index_header_cache_max_entries',
     'text_index_postings_cache_max_entries',
     'text_index_tokens_cache_max_entries',

@@ -4022,6 +4022,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"columns_cache_size", {std::to_string(context->getColumnsCache() ? context->getColumnsCache()->configuredMaxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
             {"vector_similarity_index_cache_size", {std::to_string(context->getVectorSimilarityIndexCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
             {"skipping_index_cache_size", {std::to_string(context->getSkippingIndexCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
+            {"skipping_index_cache_max_entries", {std::to_string(context->getSkippingIndexCache()->maxCount()), ChangeableWithoutRestart::Yes}},
             {"vector_similarity_index_cache_max_entries", {std::to_string(context->getVectorSimilarityIndexCache()->maxCount()), ChangeableWithoutRestart::Yes}},
             {"text_index_tokens_cache_size", {std::to_string(context->getTextIndexTokensCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
             {"text_index_tokens_cache_max_entries", {std::to_string(context->getTextIndexTokensCache()->maxCount()), ChangeableWithoutRestart::Yes}},
