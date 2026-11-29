@@ -47,18 +47,24 @@ namespace
 /// parsing it as a date and time, otherwise garbage after the value would be silently dropped.
 ///
 /// The tolerated leftovers are the fractional seconds and the time zone indicator that SQLite allows
-/// in its date and time formats (https://www.sqlite.org/lang_datefunc.html#time_values): `Z` or
-/// `[+-]HH:MM`, optionally preceded by spaces. A plain `DateTime` has no place for subsecond precision,
-/// so the fraction is dropped; the time zone indicator is not applied either - the value is interpreted
-/// in the time zone of the ClickHouse column, as before - but neither may be treated as garbage.
+/// in its date and time formats (https://www.sqlite.org/lang_datefunc.html#time_values): `Z`, `z` or
+/// `[+-]HH:MM`, with optional whitespace before and after it, as in `parseTimezone` of SQLite.
+/// A plain `DateTime` has no place for subsecond precision, so the fraction is dropped; the time zone
+/// indicator is not applied either - the value is interpreted in the time zone of the ClickHouse column,
+/// as before - but neither may be treated as garbage.
 void assertSQLiteDateTimeFullyParsed(ReadBuffer & in)
 {
     skipDateTimeFractionalSeconds(in);
 
-    while (!in.eof() && *in.position() == ' ')
-        ++in.position();
+    auto skip_whitespace = [&in]
+    {
+        while (!in.eof() && isWhitespaceASCII(*in.position()))
+            ++in.position();
+    };
 
-    if (!in.eof() && *in.position() == 'Z')
+    skip_whitespace();
+
+    if (!in.eof() && (*in.position() == 'Z' || *in.position() == 'z'))
     {
         ++in.position();
     }
@@ -85,6 +91,7 @@ void assertSQLiteDateTimeFullyParsed(ReadBuffer & in)
             throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Invalid minutes in the time zone indicator of a date and time value");
     }
 
+    skip_whitespace();
     assertEOF(in);
 }
 
