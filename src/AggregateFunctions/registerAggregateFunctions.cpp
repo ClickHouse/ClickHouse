@@ -1,5 +1,4 @@
 #include <AggregateFunctions/registerAggregateFunctions.h>
-#include <WindowFunctions/registerWindowFunctions.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
@@ -238,8 +237,6 @@ void registerAggregateFunctions()
         registerAggregateFunctionSerializedQuantiles(factory);
         registerAggregateFunctionMergeSerializedQuantiles(factory);
 #endif
-
-        registerWindowFunctions(factory);
     }
 
     {
