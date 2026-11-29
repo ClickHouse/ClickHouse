@@ -122,9 +122,25 @@ void INATSConsumer::addReceived(NATSClient::Message message)
         return;
     }
 
-    /// An empty JetStream message is acknowledged, so that it is not redelivered.
+    /// An empty JetStream message is acknowledged at once, as by the previous client, so that it is not redelivered and
+    /// does not count against `max_ack_pending` of the consumer. Without a connection, after connecting again.
     if (needsAck() && !message.reply.empty())
-        skipped_messages.push_back(std::move(message.reply));
+    {
+        if (connection.hasFailed())
+        {
+            pending_responses.emplace_back(std::move(message.reply), "+ACK");
+            return;
+        }
+        try
+        {
+            getConnection().publish(message.reply, "", "+ACK");
+            getConnection().sendBuffered();
+        }
+        catch (...)
+        {
+            LOG_WARNING(log, "Failed to acknowledge an empty message (the server may redeliver it): {}", getCurrentExceptionMessage(false));
+        }
+    }
 }
 
 void INATSConsumer::salvageReceived()
