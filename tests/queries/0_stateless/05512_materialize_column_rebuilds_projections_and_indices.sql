@@ -54,3 +54,55 @@ SELECT count() FROM t_materialize_column_compact WHERE m = 1 SETTINGS optimize_u
 
 DROP TABLE t_materialize_column_wide;
 DROP TABLE t_materialize_column_compact;
+
+SELECT 'index over a subcolumn';
+DROP TABLE IF EXISTS t_materialize_column_subcolumn;
+CREATE TABLE t_materialize_column_subcolumn
+(
+    id UInt64,
+    m Tuple(x UInt64) MATERIALIZED tuple(id),
+    INDEX idx_m_x m.x TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_materialize_column_subcolumn (id) SELECT number FROM numbers(16);
+ALTER TABLE t_materialize_column_subcolumn MODIFY COLUMN m Tuple(x UInt64) MATERIALIZED tuple(id + 100);
+ALTER TABLE t_materialize_column_subcolumn MATERIALIZE COLUMN m;
+SELECT count() FROM t_materialize_column_subcolumn WHERE m.x >= 100 SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_subcolumn WHERE m.x >= 100 SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'idx_m_x';
+DROP TABLE t_materialize_column_subcolumn;
+
+-- The TTL rules over the column are not run: the new part keeps the TTL infos of the source part.
+SELECT 'rows TTL';
+DROP TABLE IF EXISTS t_materialize_column_rows_ttl;
+CREATE TABLE t_materialize_column_rows_ttl
+(
+    id UInt64,
+    m DateTime MATERIALIZED toDateTime('2000-01-01 00:00:00', 'UTC')
+)
+ENGINE = MergeTree ORDER BY id TTL m
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP TTL MERGES t_materialize_column_rows_ttl;
+INSERT INTO t_materialize_column_rows_ttl (id) SELECT number FROM numbers(16);
+ALTER TABLE t_materialize_column_rows_ttl MODIFY COLUMN m DateTime MATERIALIZED toDateTime('2100-01-01 00:00:00', 'UTC');
+ALTER TABLE t_materialize_column_rows_ttl MATERIALIZE COLUMN m;
+SELECT count() FROM t_materialize_column_rows_ttl;
+DROP TABLE t_materialize_column_rows_ttl;
+
+SELECT 'column TTL next to a table TTL';
+DROP TABLE IF EXISTS t_materialize_column_column_ttl;
+CREATE TABLE t_materialize_column_column_ttl
+(
+    id UInt64,
+    d DateTime,
+    m DateTime MATERIALIZED toDateTime('2100-01-01 00:00:00', 'UTC'),
+    x String TTL m
+)
+ENGINE = MergeTree ORDER BY id TTL d + INTERVAL 100 YEAR
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP TTL MERGES t_materialize_column_column_ttl;
+INSERT INTO t_materialize_column_column_ttl (id, d, x) SELECT number, toDateTime('2020-01-01 00:00:00', 'UTC'), 'keep' FROM numbers(16);
+ALTER TABLE t_materialize_column_column_ttl MODIFY COLUMN m DateTime MATERIALIZED toDateTime('2101-01-01 00:00:00', 'UTC');
+ALTER TABLE t_materialize_column_column_ttl MATERIALIZE COLUMN m;
+SELECT count(), countIf(x = 'keep'), min(m) = toDateTime('2101-01-01 00:00:00', 'UTC') FROM t_materialize_column_column_ttl;
+DROP TABLE t_materialize_column_column_ttl;

@@ -1151,8 +1151,13 @@ void MutationsInterpreter::prepare(bool dry_run)
         all_affected_materialized.insert(affected_materialized.begin(), affected_materialized.end());
     all_affected_materialized.insert(patch_affected_materialized.begin(), patch_affected_materialized.end());
     all_affected_materialized.insert(clear_affected_materialized.begin(), clear_affected_materialized.end());
-    /// The default expression may have changed since the stored artifacts were built, e.g. after `MODIFY COLUMN`.
-    all_affected_materialized.insert(materialize_column_names.begin(), materialize_column_names.end());
+
+    /// An index over a subcolumn (`m.x`) is built from its storage column, which `MATERIALIZE COLUMN m` writes.
+    auto name_in_storage = [&](const String & name)
+    {
+        auto column = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        return column ? column->getNameInStorage() : name;
+    };
 
     if (settings.recalculate_dependencies_of_updated_columns)
     {
@@ -1161,7 +1166,35 @@ void MutationsInterpreter::prepare(bool dry_run)
         columns_for_dependencies.insert(clear_column_names.begin(), clear_column_names.end());
         columns_for_dependencies.insert(all_affected_materialized.begin(), all_affected_materialized.end());
         dependencies = getAllColumnDependencies(metadata_snapshot, columns_for_dependencies, has_dependency);
+
+        /// `MATERIALIZE COLUMN` rebuilds only the skip indices and projections over the column. Running the TTL
+        /// rules over it would apply them with the TTL infos of the source part, which describe the old values.
+        if (!materialize_column_names.empty())
+        {
+            for (const auto & index : metadata_snapshot->getSecondaryIndices())
+            {
+                const auto index_columns = index.expression->getRequiredColumns();
+                bool depends_on_materialized = std::ranges::any_of(
+                    index_columns, [&](const String & name) { return materialize_column_names.contains(name_in_storage(name)); });
+                if (!depends_on_materialized || !has_dependency(index.name, ColumnDependency::SKIP_INDEX))
+                    continue;
+
+                for (const auto & name : index_columns)
+                {
+                    auto storage_name = name_in_storage(name);
+                    dependencies.emplace(materialize_column_names.contains(storage_name) ? storage_name : name, ColumnDependency::SKIP_INDEX);
+                }
+            }
+
+            for (const auto & dependency : metadata_snapshot->getColumnDependencies(materialize_column_names, false, has_dependency))
+                if (dependency.kind == ColumnDependency::PROJECTION)
+                    dependencies.insert(dependency);
+        }
     }
+
+    /// The default expression may have changed since the stored artifacts were built, e.g. after `MODIFY COLUMN`.
+    /// Added after the dependencies are collected, which would take the TTL rules over these columns.
+    all_affected_materialized.insert(materialize_column_names.begin(), materialize_column_names.end());
 
     bool need_rebuild_indexes = false;
     bool need_rebuild_indexes_for_update_delete = false;
@@ -1895,7 +1928,8 @@ void MutationsInterpreter::prepare(bool dry_run)
             [&](const auto & col)
             {
                 return updated_columns.contains(col) || changed_columns.contains(col)
-                    || patch_updated_columns.contains(col) || all_affected_materialized.contains(col);
+                    || patch_updated_columns.contains(col) || all_affected_materialized.contains(col)
+                    || materialize_column_names.contains(name_in_storage(col));
             });
 
         if (changed)
