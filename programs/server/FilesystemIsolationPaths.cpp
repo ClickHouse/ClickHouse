@@ -633,7 +633,10 @@ private:
         /// the isolated filesystem, so the links on the way, as `link` in `link/../data/`, must be there too.
         add(absolute(getPathSetting(config, "path", DBMS_DEFAULT_PATH), working_directory), Access::ReadWrite, "`path` as it is written");
         addCanonicalPathKey("tmp_path");
-        addCanonicalPathKey("user_files_path");
+        /// With `user_files_policy`, `user_files_path` is a directory inside the disk of the policy, not a path of
+        /// the host (e.g. `/` is the root of the disk). The paths of the disk are collected in `addDisks`.
+        if (getPathSetting(config, "user_files_policy", "").empty())
+            addCanonicalPathKey("user_files_path");
         addCanonicalPathKey("format_schema_path");
         addCanonicalPathKey("dynamic_user_defined_executable_functions_path");
         addCanonicalPathKey("filesystem_caches_path");
