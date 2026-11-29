@@ -211,8 +211,7 @@ ${CLICKHOUSE_CLIENT} --query "
     SETTINGS allow_experimental_correlated_subqueries = 1, correlated_subqueries_use_in_memory_buffer = 0"
 
 # The plan of the view is optimized after it is cloned: once optimized, a join, a set, a lazy read or a sort in it cannot be cloned.
-# Disable force_primary_key_reverse_order: with a descending key `order_view` reads in reverse order.
-${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0 <<EOF
+${CLICKHOUSE_CLIENT} <<EOF
 CREATE TABLE $db.t_left (k UInt64, s String) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE $db.t_right (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO $db.t_left VALUES (1, 'a'), (2, 'b'), (3, 'c');
@@ -237,7 +236,7 @@ done
 
 echo "the plan of the view is still optimized"
 ${CLICKHOUSE_CLIENT} --query "
-    SELECT countIf(explain LIKE '%InOrder%') FROM (EXPLAIN actions = 1 SELECT k FROM $db.order_view SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1)"
+    SELECT countIf(explain LIKE '%Read type: In%Order%') FROM (EXPLAIN actions = 1 SELECT k FROM $db.order_view SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1)"
 
 echo "a set built by the outer plan stays hidden"
 # Without the index for IN, the set is not built during the analysis of the view's plan, but by the outer plan.
