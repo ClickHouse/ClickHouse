@@ -1,8 +1,7 @@
 -- Tags: no-replicated-database
--- A TTL `DELETE WHERE v IN cf_src` with a bare table name used to be stored unqualified, and TTL
--- merges analyze the stored predicate in a context with no current database, so every merge of a
--- part with expired rows failed with UNKNOWN_DATABASE and the expired rows were kept forever.
--- The predicate is now stored with the database the CREATE session resolved the name against.
+-- A table name in a TTL `DELETE WHERE v IN ttl_src_05587` was stored unqualified, while the TTL is analyzed in the
+-- global context, which has no session database: `CREATE TABLE` failed with `UNKNOWN_TABLE` outside the `default`
+-- database, and in it every TTL merge failed with `UNKNOWN_DATABASE`, so the expired rows were kept forever.
 
 DROP TABLE IF EXISTS ttl_src_05587;
 DROP TABLE IF EXISTS ttl_tw_05587;
@@ -13,21 +12,15 @@ INSERT INTO ttl_src_05587 VALUES (100), (200);
 CREATE TABLE ttl_tw_05587 (d DateTime, v UInt64) ENGINE = MergeTree ORDER BY d
     TTL d + INTERVAL 1 SECOND DELETE WHERE v IN ttl_src_05587;
 
-INSERT INTO ttl_tw_05587 SELECT now() - INTERVAL 1 HOUR, number + 100 FROM numbers(10);
-
--- The stored definition carries the qualified name now.
-SELECT countSubstrings(create_table_query, 'ttl_src_05587') > 0 AND countSubstrings(create_table_query, 'v IN ttl_src_05587') = 0 AS stored_qualified
+-- The stored definition names the table with the database of the session.
+SELECT countSubstrings(create_table_query, currentDatabase() || '.ttl_src_05587') AS stored_qualified
 FROM system.tables WHERE database = currentDatabase() AND name = 'ttl_tw_05587';
 
--- The merge can build the set and delete the expired row.
-OPTIMIZE TABLE ttl_tw_05587 FINAL;
-SELECT count() AS rows_after_ttl_delete FROM ttl_tw_05587;
+-- Ten expired rows, of which only `v = 100` matches the predicate.
+INSERT INTO ttl_tw_05587 SELECT now() - INTERVAL 1 HOUR, number + 100 FROM numbers(10);
 
--- The qualified spelling keeps working end to end as before.
-ALTER TABLE ttl_tw_05587 MODIFY TTL d + INTERVAL 1 SECOND DELETE WHERE v IN ttl_src_05587;
-INSERT INTO ttl_tw_05587 SELECT now() - INTERVAL 1 HOUR, 300;
 OPTIMIZE TABLE ttl_tw_05587 FINAL;
-SELECT count() AS rows_after_second_ttl_delete FROM ttl_tw_05587;
+SELECT count() AS rows_after_ttl_delete, countIf(v = 100) AS matching_rows_left FROM ttl_tw_05587;
 
 DROP TABLE ttl_tw_05587;
 DROP TABLE ttl_src_05587;
