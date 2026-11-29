@@ -70,8 +70,42 @@ type-dependent key	2	300
 type-dependent key	6	2
 other drifted column	1	3
 other drifted column	1	3
+rows	1
+rows	2
+rows	300
+rows	1
+rows	2
+rows	300
+rows prefer_localhost_replica = 0	1
+rows prefer_localhost_replica = 0	2
+rows prefer_localhost_replica = 0	300
+projection	1	65534
+projection	2	65533
+projection	300	65235
+projection	1	65534
+projection	2	65533
+projection	300	65235
+ORDER BY LIMIT	1
+ORDER BY LIMIT	2
+ORDER BY LIMIT	1
+ORDER BY LIMIT	2
+local child rows	1
+local child rows	2
+local child rows	300
+local child rows	1
+local child rows	2
+local child rows	300
+single child	1	65534
+single child	2	65533
+single child	1	65534
+single child	2	65533
+number comparison	1	2
+number comparison	1	2
+comparison in an aggregate	1	1
+comparison in an aggregate	1	1
 count of a drifted key	1	1
 count of a drifted key	1	1
+_CAST	1	1	3
 _CAST	1	1	3
 _CAST rows	1	1
 _CAST rows	2	2
@@ -82,9 +116,16 @@ _CAST rows	300	300
 _CAST other type	1	1	3
 _CAST other type	1	1	3
 _CAST local	1	1	3
+_CAST local	1	1	3
 _CAST local rows	1	1
 _CAST local rows	2	2
 _CAST local rows	300	300
 _CAST local rows	1	1
 _CAST local rows	2	2
 _CAST local rows	300	300
+_CAST and expression	1	65534
+_CAST and expression	2	65533
+_CAST and expression	300	65235
+_CAST and expression	1	65534
+_CAST and expression	2	65533
+_CAST and expression	300	65235

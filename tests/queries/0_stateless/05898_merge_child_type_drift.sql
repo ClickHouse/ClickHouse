@@ -1,8 +1,8 @@
 -- Tags: shard
 
--- A `Distributed` child makes a `Merge` read run the query in the children. An aggregate over a column whose type
--- differs between a child and the `Merge` table must give the result of the same aggregate over the subquery form,
--- which reads the columns and converts them first. Most queries are followed by that form.
+-- A `Distributed` child makes a `Merge` read run the query in the children. A query over a column whose type differs
+-- between a child and the `Merge` table must give the result of its subquery form, which reads the columns and converts
+-- them first. Most queries are followed by that form.
 
 DROP TABLE IF EXISTS r_m;
 DROP TABLE IF EXISTS r_dist2_b;
@@ -50,6 +50,7 @@ DROP TABLE IF EXISTS q2_m;
 DROP TABLE IF EXISTS q2_dist_c;
 DROP TABLE IF EXISTS q2_c;
 DROP TABLE IF EXISTS q2_a;
+DROP TABLE IF EXISTS q_m1;
 DROP TABLE IF EXISTS q_mcl;
 DROP TABLE IF EXISTS q_mc;
 DROP TABLE IF EXISTS q_m_in;
@@ -72,6 +73,7 @@ CREATE TABLE q_dist_e AS q_e ENGINE = Distributed(test_shard_localhost, currentD
 CREATE TABLE q_m_in ENGINE = Merge(currentDatabase(), '^q_dist_b$');
 CREATE TABLE q_mc (n UInt16) ENGINE = Merge(currentDatabase(), '^q_(a|dist_b)$');
 CREATE TABLE q_mcl (n UInt16) ENGINE = Merge(currentDatabase(), '^q_(b|dist_a)$');
+CREATE TABLE q_m1 (n UInt16) ENGINE = Merge(currentDatabase(), '^q_dist_b$');
 CREATE TABLE q2_a (n UInt8, m UInt16) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE q2_c (n UInt16, m UInt8) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO q2_a VALUES (1, 1), (2, 2);
@@ -108,28 +110,46 @@ SELECT 'argument of another type', min(n), maxIntersections(n, toUInt16(400)) FR
 SELECT 'argument of another type', maxIntersections(n, toUInt16(400)), min(n) FROM (SELECT n FROM q_mc);
 SELECT 'argument of another type alone', maxIntersections(n, toUInt16(400)) FROM q_mc;
 SELECT 'argument of another type alone', maxIntersections(n, toUInt16(400)) FROM (SELECT n FROM q_mc);
--- A filter pushed into a Distributed child is computed in the child type even in the subquery form, so the oracle keeps it after the conversion.
+-- The oracle of a filter keeps it on the initiator, after the conversion.
 SELECT 'type-dependent filter', min(n), count() FROM q_mc WHERE bitNot(n) > 65000;
 SELECT 'type-dependent filter', min(n), count() FROM (SELECT n FROM q_mc) WHERE bitNot(n) > 65000 SETTINGS query_plan_filter_push_down = 0;
 SELECT 'type-dependent key', bitNot(n) % 7 AS k, min(n) FROM q_mc GROUP BY k ORDER BY k;
 SELECT 'type-dependent key', bitNot(n) % 7 AS k, min(n) FROM (SELECT n FROM q_mc) GROUP BY k ORDER BY k;
 SELECT 'other drifted column', min(n), count() FROM q2_m WHERE bitNot(m) > 65000;
 SELECT 'other drifted column', min(n), count() FROM (SELECT n, m FROM q2_m) WHERE bitNot(m) > 65000 SETTINGS query_plan_filter_push_down = 0;
--- A count state converts between argument types, so such a query keeps the child query and its primary key analysis.
+-- A row read through a child that runs the query computes in the Merge type too.
+SELECT 'rows', n FROM q_mc WHERE bitNot(n) > 65000 ORDER BY n;
+SELECT 'rows', n FROM (SELECT n FROM q_mc) WHERE bitNot(n) > 65000 ORDER BY n SETTINGS query_plan_filter_push_down = 0;
+SELECT 'rows prefer_localhost_replica = 0', n FROM q_mc WHERE bitNot(n) > 65000 ORDER BY n SETTINGS prefer_localhost_replica = 0;
+SELECT 'projection', n, bitNot(n) FROM q_mc ORDER BY n;
+SELECT 'projection', n, bitNot(n) FROM (SELECT n FROM q_mc) ORDER BY n;
+SELECT 'ORDER BY LIMIT', n FROM q_mc ORDER BY bitNot(n) DESC LIMIT 2;
+SELECT 'ORDER BY LIMIT', n FROM (SELECT n FROM q_mc) ORDER BY bitNot(n) DESC LIMIT 2;
+SELECT 'local child rows', n FROM q_mcl WHERE bitNot(n) > 65000 ORDER BY n;
+SELECT 'local child rows', n FROM (SELECT n FROM q_mcl) WHERE bitNot(n) > 65000 ORDER BY n SETTINGS query_plan_filter_push_down = 0;
+SELECT 'single child', n, bitNot(n) FROM q_m1 WHERE bitNot(n) > 65000 ORDER BY n;
+SELECT 'single child', n, bitNot(n) FROM (SELECT n FROM q_m1) WHERE bitNot(n) > 65000 ORDER BY n SETTINGS query_plan_filter_push_down = 0;
+SELECT 'number comparison', min(n), countIf(bitNot(n) > 65300) FROM q_mc WHERE n < 1000;
+SELECT 'number comparison', min(n), countIf(bitNot(n) > 65300) FROM (SELECT n FROM q_mc) WHERE n < 1000 SETTINGS query_plan_filter_push_down = 0;
+SELECT 'comparison in an aggregate', max(n = 1), countIf(n > 5) FROM r_m;
+SELECT 'comparison in an aggregate', max(n = 1), countIf(n > 5) FROM (SELECT n FROM r_m);
+-- A comparison of numbers keeps the child query, and with it the primary key analysis.
 SELECT 'count of a drifted key', count(d), count() FROM p_m WHERE d = toDecimal64('7.77', 2) SETTINGS force_primary_key = 1;
 SELECT 'count of a drifted key', countIf(d, d > 0), count() FROM p_m WHERE d = toDecimal64('7.77', 2) SETTINGS force_primary_key = 1;
 
--- A column the query passes to the internal `_CAST` to its `Merge` type itself is computed in the child type, as before.
-SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mc; -- { serverError CANNOT_CONVERT_TYPE }
+-- A query that passes a drifted column to the internal `_CAST` to its `Merge` type reads the columns first.
+SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mc;
 SELECT '_CAST', min(n), min(_CAST(n, 'UInt16')), count() FROM (SELECT n FROM q_mc);
 SELECT '_CAST rows', n, _CAST(n, 'UInt16') FROM q_mc ORDER BY n;
 SELECT '_CAST rows', n, _CAST(n, 'UInt16') FROM (SELECT n FROM q_mc) ORDER BY n;
 SELECT '_CAST other type', min(n), min(_CAST(n, 'UInt32')), count() FROM q_mc;
 SELECT '_CAST other type', min(n), min(_CAST(n, 'UInt32')), count() FROM (SELECT n FROM q_mc);
-SELECT '_CAST local', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mcl; -- { serverError CANNOT_CONVERT_TYPE }
+SELECT '_CAST local', min(n), min(_CAST(n, 'UInt16')), count() FROM q_mcl;
 SELECT '_CAST local', min(n), min(_CAST(n, 'UInt16')), count() FROM (SELECT n FROM q_mcl);
 SELECT '_CAST local rows', n, _CAST(n, 'UInt16') FROM q_mcl ORDER BY n;
 SELECT '_CAST local rows', n, _CAST(n, 'UInt16') FROM (SELECT n FROM q_mcl) ORDER BY n;
+SELECT '_CAST and expression', _CAST(n, 'UInt16'), bitNot(n) FROM q_mc ORDER BY 2;
+SELECT '_CAST and expression', _CAST(n, 'UInt16'), bitNot(n) FROM (SELECT n FROM q_mc) ORDER BY 2;
 
 DROP TABLE p_m;
 DROP TABLE p_dist_b;
@@ -139,6 +159,7 @@ DROP TABLE q2_m;
 DROP TABLE q2_dist_c;
 DROP TABLE q2_c;
 DROP TABLE q2_a;
+DROP TABLE q_m1;
 DROP TABLE q_mcl;
 DROP TABLE q_mc;
 DROP TABLE q_m_in;
