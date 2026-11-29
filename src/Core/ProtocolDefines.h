@@ -144,10 +144,6 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 21 adds the `min_bytes_before_external_group_by` plan setting.
 /// Version 21 also registers the `adaptive_aggregator_disable_thaw` plan setting, written only towards a peer at this
 /// version or above. A peer below it thaws as it always did, which changes no result.
-/// Version 21 also registers the `max_streams_per_hierarchical_merge_for_validation` plan setting. The
-/// hierarchical-merge fan-in remains local and is reset to `0` after deserialization; only the original
-/// value is carried so a worker that actually builds a full sort can reject the invalid value `1`.
-/// Serializing such a value to an older version fails closed because that version cannot carry it.
 /// Version 21 also adds the `hash_join_layout` plan setting, written only towards a peer at this version or above.
 /// A peer below it picks the layout of a hash join itself. That can change only the speed, the memory use and the
 /// order of rows.
@@ -163,6 +159,10 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 adds the `window_sliding_aggregation_min_frame_rows` plan setting, written only towards a peer at this
 /// version or above. A peer below it adds the rows of every window frame again, which can change only the speed, the
 /// memory use and the last digits of floating-point results.
+/// Version 22 also registers the `max_streams_per_hierarchical_merge_for_validation` plan setting. The
+/// hierarchical-merge fan-in remains local and is reset to `0` after deserialization; only the original
+/// value is carried so a worker that actually builds a full sort can reject the invalid value `1`.
+/// Serializing such a value to an older version fails closed because that version cannot carry it.
 ///
 /// Rules for this version:
 /// - Bump it at most once per release: the first change in a release that needs it bumps it, later changes
@@ -261,7 +261,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_STEP_VERSIO
 /// and the input-order flag. Gates writing the settings in `DistinctStep::serializeSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_DISTINCT = 19;
 /// First query-plan serialization version that knows the validation-only hierarchical-merge setting.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HIERARCHICAL_MERGE_VALIDATION = 21;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HIERARCHICAL_MERGE_VALIDATION = 22;
 /// First global query-plan version that writes version 2 of `Distinct` and `PreDistinct`, adding the limit hint.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT = 21;
 /// First global query-plan version that writes version 1 of `ReadFromMergeTree`, which carries the
