@@ -97,6 +97,20 @@ public:
     /// `InsertStartGates::get` moves the checks of a merged gate without allocating, so it cannot fail half way.
     static_assert(std::is_nothrow_move_constructible_v<Check>);
 
+private:
+    /// An isolated check with an owner (`Check::enforced_by`), its limits and its outcome, see `decided_isolated`
+    /// and `isolated_observers`.
+    struct DecidedIsolatedCheck
+    {
+        std::weak_ptr<const void> view;
+        TooManyPartsLimits limits;
+        std::shared_ptr<DeferredOutcome> outcome;
+    };
+
+    static_assert(std::is_nothrow_move_constructible_v<DecidedIsolatedCheck>);
+
+public:
+
     /// Registers the pre-write check of a sink holding the gate. The sinks get their gates while the
     /// pipeline is being built, before any of them writes, and the first sink to start runs the checks of
     /// all of them. The sinks writing into one table do not necessarily run the same check: the limits
@@ -120,7 +134,20 @@ public:
         /// The sinks of the group write observe the decision that was lent to it, see `lent_from`.
         if (lent_from && !forwarded)
         {
+            /// An isolated check of a sink of the group write - of a view branch whose errors are ignored - observes
+            /// the borrowed decision too, but the same view may also have a check among the merged checks of the
+            /// pending participants, whose rows this sink writes out. That check runs in the decision of this gate
+            /// and its failure is stored only in the outcome of the participant, so the sink additionally observes
+            /// it: otherwise it would write the rows of a participant its own check has rejected.
+            const bool observes_pending = check.isolated && !check.enforced_by.expired();
+            DecidedIsolatedCheck observer;
+            if (observes_pending)
+                observer = {check.enforced_by, check.limits, check.isolated};
+
             lent_from->addCheck(std::move(check));
+
+            if (observes_pending)
+                observePendingIsolatedChecks(std::move(observer));
             return;
         }
 
@@ -270,6 +297,11 @@ public:
             {
                 exception = std::current_exception();
             }
+
+            for (const auto & observer : isolated_observers)
+                rejectIsolatedObserver(observer);
+            isolated_observers.clear();
+
             done = true;
             checks.clear();
         }
@@ -322,6 +354,45 @@ private:
         return false;
     }
 
+    /// Makes `observer` - the isolated check of a sink of a group write that has observed a borrowed decision -
+    /// observe the isolated checks of the pending participants as well, see `addCheck`. If this gate has been
+    /// merged into another one, that gate makes the decision. The locks of the gates are taken one at a time.
+    void observePendingIsolatedChecks(DecidedIsolatedCheck observer)
+    {
+        std::unique_lock lock(mutex);
+        if (forward_to)
+        {
+            auto target = forward_to;
+            lock.unlock();
+            target->observePendingIsolatedChecks(std::move(observer));
+            return;
+        }
+
+        if (done)
+            rejectIsolatedObserver(observer);
+        else
+            isolated_observers.push_back(std::move(observer));
+    }
+
+    /// Hands the failure of an isolated check of the same view with the same limits that took part in the
+    /// decision over to `observer`. Only such a check has the outcome the check of the observing sink would
+    /// have had in this decision: a failure of another view, or of the same view reached with other limits,
+    /// stays with its own branch. The caller holds the lock, and the decision has been made.
+    void rejectIsolatedObserver(const DecidedIsolatedCheck & observer) const
+    {
+        if (observer.outcome->exception)
+            return;
+
+        for (const auto & decided : decided_isolated)
+        {
+            if (decided.outcome->exception && decided.limits == observer.limits && sameOwner(decided.view, observer.view))
+            {
+                observer.outcome->exception = decided.outcome->exception;
+                return;
+            }
+        }
+    }
+
     static bool sameOwner(const std::weak_ptr<const void> & left, const std::weak_ptr<const void> & right)
     {
         return !left.owner_before(right) && !right.owner_before(left);
@@ -360,13 +431,12 @@ private:
     /// The isolated checks with an owner (`Check::enforced_by`) that took part in the decision, whatever their
     /// outcome, with their owners and limits. Consulted by an isolated check registered after the decision, see
     /// `addCheck`.
-    struct DecidedIsolatedCheck
-    {
-        std::weak_ptr<const void> view;
-        TooManyPartsLimits limits;
-        std::shared_ptr<DeferredOutcome> outcome;
-    };
     std::vector<DecidedIsolatedCheck> decided_isolated;
+
+    /// The isolated checks of the sinks of a group write that borrowed a decision (see `lent_from`), registered
+    /// while the decision of this gate is pending. When it is made, each of them is additionally rejected by
+    /// the failure of a merged isolated check of the same view with the same limits, see `addCheck`.
+    std::vector<DecidedIsolatedCheck> isolated_observers;
 
     /// Set only while the gate is not `done`: from then on every sink holding this gate observes the
     /// decision of `forward_to` instead. Never changes once set.
@@ -613,8 +683,15 @@ public:
             for (auto * candidate : to_merge)
                 num_checks += candidate->checks.size();
 
+            size_t num_isolated_observers = gate->isolated_observers.size();
+            for (auto * candidate : to_merge)
+                num_isolated_observers += candidate->isolated_observers.size();
+
             if (!gate->done)
+            {
                 gate->checks.reserve(num_checks);
+                gate->isolated_observers.reserve(num_isolated_observers);
+            }
 
             std::vector<InsertStartGatePtr *> entries;
             entries.reserve(registries.size());
@@ -628,9 +705,15 @@ public:
                 /// The checks of the sinks holding the merged gate now take part in the decision of
                 /// the chosen gate, unless it has been made already (see `InsertStartGate::addCheck`).
                 if (!gate->done)
+                {
                     for (auto & check : candidate->checks)
                         gate->checks.push_back(std::move(check));
+                    /// A merged lent gate: the sinks of its group write keep observing the pending isolated checks.
+                    for (auto & observer : candidate->isolated_observers)
+                        gate->isolated_observers.push_back(std::move(observer));
+                }
                 candidate->checks.clear();
+                candidate->isolated_observers.clear();
             }
 
             /// A participant holding a gate that rejected a write (or a part of it) keeps it - see above - and does not
