@@ -479,6 +479,12 @@ The fair share is taken once per query, when its plan is built, so that all part
 It only applies if `max_threads` is `auto` (not set explicitly) and `use_concurrency_control` is enabled.
 )", 0, \
         {"26.10", false, true, "New setting to choose the parallelism of a query from the fair share of CPU slots of the concurrency control"}) \
+    DECLARE(Bool, use_concurrency_control_for_indexes, true, R"(
+Take CPU slots of the server's concurrency control, or of the workload scheduler if a CPU resource is defined, for the threads that analyze the indexes of `MergeTree` tables (see `max_threads_for_indexes`). A thread is started only for a granted CPU slot, so the analysis uses fewer threads when the server is overloaded. If disabled, the analysis always uses all its threads.
+
+It only applies if `use_concurrency_control` is enabled.
+)", 0, \
+        {"26.12", false, true, "New setting to take CPU slots for the threads that analyze indexes. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
     DECLARE(MaxThreads, max_download_threads, 4, R"(
 The maximum number of threads to download data (e.g. for URL engine).
 )", 0) \
@@ -7659,19 +7665,6 @@ Possible values:
 - N - Delay in milliseconds
 )", 0, \
         {"25.6", 0, 0, "A new setting to debug storage snapshot consistency in query"}) \
-    DECLARE(Bool, force_primary_key_reverse_order, false, R"(
-Automatically force all ORDER BY columns in CREATE TABLE to DESC for testing purposes.
-When enabled, every column in ORDER BY will be set to DESC regardless of original direction.
-This is useful for stress-testing the reverse key functionality across all functional tests.
-The rewrite is skipped for `CREATE TABLE ... CLONE AS ...` and for restoring from a backup, because
-those attach existing data parts that are physically sorted in the original order.
-Tables created with the deprecated `MergeTree` syntax, where the sorting key is an engine argument
-(e.g. `MergeTree(date, key, 8192)`), are not affected, because that syntax does not support `DESC` keys.
-The inner tables of the hidden `TimeSeries` table behind a materialized view with `ENGINE = TimeSeries` always keep
-the original key, because their definitions are not persisted in the definition of the view and are regenerated
-on restore from a backup.
-)", 0, \
-        {"26.12", false, false, "New testing setting that forces all ORDER BY columns to DESC for stress-testing reverse key functionality"}) \
     DECLARE(Bool, optimize_rewrite_sum_if_to_count_if, true, R"(
 Rewrite sumIf() and sum(if()) function countIf() function when logically equivalent
 )", 0, \
