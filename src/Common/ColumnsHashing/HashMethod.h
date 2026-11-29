@@ -666,15 +666,15 @@ private:
     }
 
     /// Any non-zero byte of a null map is a NULL: `if(c, NULL, x)` with a `UInt8` condition takes `c` as the null map.
-    static bool hasStringUnderNull(const UInt8 * null_map, const IColumn::Offset * offsets, size_t begin, size_t end)
+    static bool hasStringUnderNull(const UInt8 * null_map, const IColumn::Offset * offsets, ssize_t begin, ssize_t end)
     {
         UInt8 found = 0;
-        for (size_t i = begin; i < end; ++i)
+        for (ssize_t i = begin; i < end; ++i)
             found |= static_cast<UInt8>(null_map[i] != 0) & static_cast<UInt8>(offsets[i] != offsets[i - 1]);
         return found;
     }
 
-    static ColumnPtr copyWithEmptyNulls(const ColumnString & strings, const UInt8 * null_map, size_t begin, size_t end)
+    static ColumnPtr copyWithEmptyNulls(const ColumnString & strings, const UInt8 * null_map, ssize_t begin, ssize_t end)
     {
         const IColumn::Offset * src_offsets = strings.getOffsets().data();
         const UInt8 * src_chars = strings.getChars().data();
@@ -684,7 +684,7 @@ private:
         offsets.resize(end - begin);
         chars.resize(src_offsets[end - 1] - src_offsets[begin - 1]);
         size_t pos = 0;
-        for (size_t i = begin; i < end; ++i)
+        for (ssize_t i = begin; i < end; ++i)
         {
             const size_t start = src_offsets[i - 1];
             const size_t size = null_map[i] ? 0 : src_offsets[i] - start;
@@ -719,7 +719,8 @@ private:
     }
 
     /// Zeroes `value_mask` and sets `flag` in the keys whose element of `null_map` is not zero.
-    static void setNullFlag(Keys * __restrict keys, size_t size, const UInt8 * __restrict null_map, Keys value_mask, Keys flag)
+    static void NO_SANITIZE_UNSIGNED_OVERFLOW
+    setNullFlag(Keys * __restrict keys, size_t size, const UInt8 * __restrict null_map, Keys value_mask, Keys flag)
     {
         if (memoryIsZero(null_map, 0, size))
             return;
@@ -732,7 +733,8 @@ private:
 
     /// Position 0 of a nullable dictionary is the NULL.
     template <typename Position>
-    static void setNullFlagOfPositions(Keys * __restrict keys, size_t size, const Position * __restrict positions, Keys flag)
+    static void NO_SANITIZE_UNSIGNED_OVERFLOW
+    setNullFlagOfPositions(Keys * __restrict keys, size_t size, const Position * __restrict positions, Keys flag)
     {
         for (size_t i = 0; i < size; ++i)
             keys[i] |= flag & (Keys(0) - Keys(static_cast<UInt8>(positions[i] == 0)));
