@@ -283,7 +283,10 @@ public:
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
     {
-        auto function = std::make_shared<FunctionTimeWindow<type>>(isHopMonotonic(arguments));
+        /// When the default implementation for `NULL` has already decided that the result is always `NULL`, for example
+        /// for a constant `NULL` time zone, the arguments are not checked: the time zone of the `NULL` is an empty string.
+        const bool is_monotonic = !isNothingOrNullableNothing(return_type) && isHopMonotonic(arguments);
+        auto function = std::make_shared<FunctionTimeWindow<type>>(is_monotonic);
 
         DataTypes data_types(arguments.size());
         for (size_t i = 0; i < arguments.size(); ++i)
