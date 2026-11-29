@@ -30,6 +30,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
+    extern const QueryPlanSerializationSettingsBool enable_nullable_keys_in_fixed_and_packed_string_aggregation;
 }
 
 namespace Setting
@@ -312,6 +313,12 @@ void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & s
     if (params.enable_fixed_and_packed_string_keys
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
+
+    /// The same for a nullable key in these methods (see `AggregatingStep::serializeSettings`), also without a
+    /// two-level condition.
+    if (params.enable_fixed_and_packed_string_keys && params.enable_nullable_fixed_and_packed_string_keys
+        && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), params.keys, grouping_sets_params))
+        settings[QueryPlanSerializationSetting::enable_nullable_keys_in_fixed_and_packed_string_aggregation] = true;
 }
 
 void MergingAggregatedStep::serialize(Serialization & ctx) const
@@ -509,6 +516,8 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte],
         ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
         ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation]);
+    params.enable_nullable_fixed_and_packed_string_keys
+        = ctx.settings[QueryPlanSerializationSetting::enable_nullable_keys_in_fixed_and_packed_string_aggregation];
 
     auto merging_aggregated_step = std::make_unique<MergingAggregatedStep>(
         ctx.input_headers.front(),

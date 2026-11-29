@@ -19,6 +19,14 @@ node268 = cluster.add_instance(
     tag="26.8",
     with_installed_binary=True,
 )
+# A release that has the methods of fixed-width keys and one `String` key (revision 54497) but uses
+# `nullable_prealloc_serialized` for a nullable key (below revision 54499).
+node2611 = cluster.add_instance(
+    "node2611",
+    image="clickhouse/clickhouse-server",
+    tag="26.11",
+    with_installed_binary=True,
+)
 # A current server whose `default` profile disables the setting - the value is not
 # compiled-in, not sent with any query, and exists only as a server-side default.
 node_disabled_by_profile = cluster.add_instance(
@@ -369,6 +377,31 @@ def test_fixed_and_string_keys_aggregation_compatibility(started_cluster):
     expected = count_fixed_and_string_groups("repro7", node1)
     assert count_fixed_and_string_groups("global_repro7", node1) == expected
     assert count_fixed_and_string_groups("global_repro7", node268) == expected
+
+
+def test_nullable_fixed_and_string_keys_aggregation_compatibility(started_cluster):
+    # As `test_fixed_and_string_keys_aggregation_compatibility`, with a `Nullable(String)` key: a current server
+    # takes `keys64_packed_string` with a byte of null flags, while the 26.11 node, at revision 54497, uses
+    # `nullable_prealloc_serialized`, so revision 54499 fences it off.
+    def create_tables(table, node, other_node_name):
+        node.query(
+            f"DROP TABLE IF EXISTS {table} SYNC; CREATE TABLE {table} (k UInt64, s Nullable(String)) ENGINE = MergeTree ORDER BY k"
+        )
+        node.query(
+            f"INSERT INTO {table} SELECT number % 500, multiIf(number % 5 = 0, NULL, number % 3 = 0, '', concat('string_', toString(number % 7))) FROM numbers(5000)"
+        )
+        node.query(
+            f"CREATE TABLE IF NOT EXISTS dist_{table} (k UInt64, s Nullable(String)) AS remote('{other_node_name}', 'default.{table}', 'default', '')"
+        )
+        node.query(
+            f"CREATE TABLE IF NOT EXISTS global_{table} (k UInt64, s Nullable(String)) ENGINE = Merge('default', '.*{table}')"
+        )
+
+    create_tables("repro9", node1, other_node_name=node2611.name)
+    create_tables("repro9", node2611, other_node_name=node1.name)
+    expected = count_fixed_and_string_groups("repro9", node1)
+    assert count_fixed_and_string_groups("global_repro9", node1) == expected
+    assert count_fixed_and_string_groups("global_repro9", node2611) == expected
 
 
 def test_fixed_and_packed_string_keys_default_propagation(started_cluster):
