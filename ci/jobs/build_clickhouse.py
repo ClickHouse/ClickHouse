@@ -859,6 +859,7 @@ def main():
             disks_dir = f"{Utils.cwd()}/ci/tmp/windows-disks"
             fsync_dir = f"{Utils.cwd()}/ci/tmp/windows-fsync"
             freeze_dir = f"{Utils.cwd()}/ci/tmp/windows-freeze"
+            unicode_dir = f"{Utils.cwd()}/ci/tmp/windows-unicode-files"
             wine_commands = [
                 ("Initialize the Wine prefix", f"{wine_env} wine wineboot --init"),
                 ("clickhouse.exe --version", f"{wine_env} wine {build_dir}/programs/clickhouse.exe --version"),
@@ -891,6 +892,29 @@ def main():
                     "Non-ASCII command-line argument",
                     f"test \"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe"
                     f" local --query \"SELECT hex('тест')\")\" = D182D0B5D181D182",
+                ),
+                # A script named outside ASCII, passed as the positional argument: both probes
+                # for an existing file must take the name as UTF-8, not through the code page.
+                (
+                    "Non-ASCII script as the positional argument",
+                    f"rm -rf {unicode_dir} && mkdir -p {unicode_dir}"
+                    f" && printf 'SELECT 42' > {unicode_dir}/тест.sql"
+                    f" && test \"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe"
+                    f" local Z:{unicode_dir}/тест.sql)\" = 42",
+                ),
+                # An existing error log named outside ASCII is kept, and the errors go to a file
+                # with `_new` appended: the probe for the existing file and the file that is
+                # opened must agree on the name.
+                (
+                    "Existing non-ASCII error log is not overwritten",
+                    f"mkdir -p {unicode_dir} && printf 'keep this log' > {unicode_dir}/café.csv"
+                    f" && LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe local"
+                    f" --query \"SELECT * FROM format(CSV, 'x UInt32', 'bad\\n1\\n')"
+                    f" SETTINGS input_format_allow_errors_num = 1, input_format_allow_errors_ratio = 1,"
+                    f" input_format_parallel_parsing = 0,"
+                    f" input_format_record_errors_file_path = 'Z:{unicode_dir}/café.csv' FORMAT Null\""
+                    f" && test \"$(cat {unicode_dir}/café.csv)\" = 'keep this log'"
+                    f" && test -s {unicode_dir}/café.csv_new",
                 ),
                 # The numeric stack traces of `system.errors` must not publish runtime
                 # addresses, which defeat ASLR: a frame in the executable is stored as its
