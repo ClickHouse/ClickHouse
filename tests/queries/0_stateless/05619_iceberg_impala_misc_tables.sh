@@ -7,8 +7,8 @@
 # `iceberg-migrated-table-field-id-resolution*.test`, `iceberg-tablesample-v2.test`), or of PyIceberg for the tables
 # that the Impala tests only read after modifying them.
 #
-# The manifests have no `partition-spec` and `schema` in the Avro header, until
-# https://github.com/ClickHouse/ClickHouse/issues/129989 is fixed the tables fail with `ICEBERG_SPECIFICATION_VIOLATION`.
+# The manifests have no `partition-spec` and `schema` in the Avro header:
+# https://github.com/ClickHouse/ClickHouse/issues/129989
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

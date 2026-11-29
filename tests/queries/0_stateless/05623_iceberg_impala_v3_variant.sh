@@ -9,31 +9,47 @@
 # compared as JSON. Values that have no JSON representation in Impala (binary, time, timestamptz, uuid), and the
 # distinction between a variant null and SQL NULL, are not checked.
 #
-# Bugs, until they are fixed:
-# - `iceberg_v3_spark_variant` has `location` `file:///test-warehouse/...` and the manifest list `file:/test-warehouse/...`,
-#   the manifest list is not found: https://github.com/ClickHouse/ClickHouse/issues/129990
+# What the tables cover:
+# - `iceberg_v3_spark_variant` has `location` `file:///test-warehouse/...` and the manifest list `file:/test-warehouse/...`:
+#   https://github.com/ClickHouse/ClickHouse/issues/129990
 # - Variant in Avro data files: https://github.com/ClickHouse/ClickHouse/issues/129998
-# - `trino_variant` has manifests without `partition-spec` in the Avro header: https://github.com/ClickHouse/ClickHouse/issues/129989
-# - Variant values in ORC data files are read as NULL: https://github.com/ClickHouse/ClickHouse/issues/130031
-# - Reading only the subcolumn `arr_struct_v.v` (a variant inside an array of structs) returns empty arrays:
+# - `trino_variant` has manifests without `partition-spec` and `schema` in the Avro header:
+#   https://github.com/ClickHouse/ClickHouse/issues/129989
+# - Variant values in ORC data files: https://github.com/ClickHouse/ClickHouse/issues/130031
+# - Reading only the subcolumn `arr_struct_v.v` (a variant inside an array of structs):
 #   https://github.com/ClickHouse/ClickHouse/issues/130023
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-cd "$CUR_DIR/data_iceberg/impala" || exit 1
+# The metadata.json of `trino_variant` has rounded snapshot ids (6097489456815673000 for 6097489456815673056), so the
+# snapshot that added its manifest is unknown, and with no `schema` in the manifest header the schema of its data files
+# is unknown too: the table is rejected with `ICEBERG_SPECIFICATION_VIOLATION`, see
+# `05568_iceberg_manifest_without_partition_spec`. It is read from a copy with the snapshot ids restored.
+WORK_DIR="$PWD/${CLICKHOUSE_TEST_UNIQUE_NAME}_trino_variant"
+rm -rf "$WORK_DIR"
+mkdir -p "$WORK_DIR"
+cp -r "$CUR_DIR/data_iceberg/impala/iceberg_v3/trino_variant" "$WORK_DIR/"
+sed -i -e 's/6097489456815673000/6097489456815673056/g' -e 's/8332248857076198000/8332248857076198293/g' "$WORK_DIR"/trino_variant/metadata/*.metadata.json
+
+cd "$WORK_DIR" || exit 1
 
 $CLICKHOUSE_LOCAL --session_timezone UTC --ignore-error -q "
 -- Primitives, strings with escaping, arrays, nested objects, decimals, dates and timestamps, written by Trino.
 SELECT 'trino_variant';
-SELECT count(), count(v) FROM icebergLocal('iceberg_v3/trino_variant') WHERE id > 1;
-SELECT id, toJSONString(v) FROM icebergLocal('iceberg_v3/trino_variant')
+SELECT count(), count(v) FROM icebergLocal('trino_variant') WHERE id > 1;
+SELECT id, toJSONString(v) FROM icebergLocal('trino_variant')
 WHERE id BETWEEN 2 AND 39 OR id = 41 OR id BETWEEN 50 AND 56 OR id IN (59, 60) ORDER BY id;
-SELECT JSONExtractString(toJSONString(v), 'name'), JSONExtractInt(toJSONString(v), 'age') FROM icebergLocal('iceberg_v3/trino_variant') WHERE id = 31;
-SELECT JSONExtractString(toJSONString(v), 'context', 'page'), JSONExtractInt(toJSONString(v), 'int_array', 1) FROM icebergLocal('iceberg_v3/trino_variant') WHERE id = 35;
-SELECT id FROM icebergLocal('iceberg_v3/trino_variant') WHERE JSONExtractString(toJSONString(v), 'name') = 'Alice' ORDER BY id;
+SELECT JSONExtractString(toJSONString(v), 'name'), JSONExtractInt(toJSONString(v), 'age') FROM icebergLocal('trino_variant') WHERE id = 31;
+SELECT JSONExtractString(toJSONString(v), 'context', 'page'), JSONExtractInt(toJSONString(v), 'int_array', 1) FROM icebergLocal('trino_variant') WHERE id = 35;
+SELECT id FROM icebergLocal('trino_variant') WHERE JSONExtractString(toJSONString(v), 'name') = 'Alice' ORDER BY id;
+" 2>&1
 
+cd "$CUR_DIR/data_iceberg/impala" || exit 1
+rm -rf "$WORK_DIR"
+
+$CLICKHOUSE_LOCAL --session_timezone UTC --ignore-error -q "
 -- Variant values inside arrays, maps and structs.
 SELECT 'trino_nested_variant';
 SELECT id, descr, toJSONString(top_v), toJSONString(arr_v), toJSONString(map_v), toJSONString(struct_v.a), struct_v.b, toJSONString(arr_struct_v.v)

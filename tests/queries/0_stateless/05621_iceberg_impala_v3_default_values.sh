@@ -7,8 +7,8 @@
 # see `data_iceberg/impala/README.md`. The expected results are the ones of the Impala test `iceberg-v3-default-values.test`;
 # for `binary` and `timestamptz` defaults, which Impala refuses to read, the values in the table metadata.
 #
-# Until https://github.com/ClickHouse/ClickHouse/issues/129992 is fixed, `initial-default` is not applied and NULL is returned.
-# Reading the subcolumn `j.f2` of a struct column that is missing in an older data file fails with `NOT_FOUND_COLUMN_IN_BLOCK`:
+# `initial-default`: https://github.com/ClickHouse/ClickHouse/issues/129992
+# The subcolumn `j.f2` of a struct column that is missing in an older data file:
 # https://github.com/ClickHouse/ClickHouse/issues/128304
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

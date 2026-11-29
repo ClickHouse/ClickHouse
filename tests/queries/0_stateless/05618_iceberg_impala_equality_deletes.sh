@@ -6,11 +6,11 @@
 # by Flink, NiFi and Impala, from the Apache Impala test data, see `data_iceberg/impala/README.md`.
 # The expected results are the ones of the Impala test `iceberg-v2-read-equality-deletes.test`.
 #
-# The manifests have no `partition-spec` and `schema` in the Avro header, until
-# https://github.com/ClickHouse/ClickHouse/issues/129989 is fixed the tables fail with `ICEBERG_SPECIFICATION_VIOLATION`.
+# The manifests have no `partition-spec` and `schema` in the Avro header:
+# https://github.com/ClickHouse/ClickHouse/issues/129989
 # The data files are referenced as `/test-warehouse/...` in the manifests, but as `hdfs://localhost:20500/test-warehouse/...`
-# in the position delete files: both are the same file in the table location, but the position deletes are currently
-# not applied because the paths are compared as strings: https://github.com/ClickHouse/ClickHouse/issues/129990
+# in the position delete files: both are the same file in the table location, and the position deletes must be applied
+# to it: https://github.com/ClickHouse/ClickHouse/issues/129990
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

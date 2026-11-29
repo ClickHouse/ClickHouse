@@ -6,10 +6,9 @@
 # from the Apache Impala test data, see `data_iceberg/impala/README.md`. The expected results are the ones of the Impala tests
 # `iceberg-uuid-type.test` and `iceberg-uuid-aggregates.test` (for Avro, which Impala does not read, the values decoded from the data files).
 #
-# Bugs, until they are fixed:
-# - ORC `binary(16)` uuid values are read as NULL: https://github.com/ClickHouse/ClickHouse/issues/129993
-# - Avro `fixed(16)` uuid values are rejected with `CANNOT_PARSE_UUID`: https://github.com/ClickHouse/ClickHouse/issues/129994
-# - The uuid identity partition values are not parsed: https://github.com/ClickHouse/ClickHouse/issues/123961
+# Until https://github.com/ClickHouse/ClickHouse/issues/129993 is fixed, ORC `binary(16)` uuid values are read as NULL.
+# Avro `fixed(16)` uuid values: https://github.com/ClickHouse/ClickHouse/issues/129994
+# The uuid identity partition values: https://github.com/ClickHouse/ClickHouse/issues/123961
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

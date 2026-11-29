@@ -7,11 +7,10 @@
 # (`iceberg-v2-read-position-deletes.test`, `iceberg-v2-read-position-deletes-orc.test`, `test_iceberg.py`).
 #
 # The manifests have no `partition-spec` and `schema` in the Avro header (Impala's test data loader rewrites
-# them with a plain Avro writer), until https://github.com/ClickHouse/ClickHouse/issues/129989 is fixed
-# the tables fail with `ICEBERG_SPECIFICATION_VIOLATION`.
+# them with a plain Avro writer): https://github.com/ClickHouse/ClickHouse/issues/129989
 # The data files are referenced as `/test-warehouse/...` in the manifests, but as `hdfs://localhost:20500/test-warehouse/...`
-# in the position delete files: both are the same file in the table location, but the position deletes are currently
-# not applied because the paths are compared as strings: https://github.com/ClickHouse/ClickHouse/issues/129990
+# in the position delete files: both are the same file in the table location, and the position deletes must be applied
+# to it: https://github.com/ClickHouse/ClickHouse/issues/129990
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
