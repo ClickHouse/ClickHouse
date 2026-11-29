@@ -9531,8 +9531,7 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
             "is not finished. Wait until it finishes, or kill it", fmt::join(mutations, ", "));
     }
 
-    /// A move between shards copies a part without its patches: refuse partitions with a part being moved (lagging
-    /// replicas hold its rows in other parts) or a pinned part in the snapshot; the commit fails if the pins change.
+    /// A move between shards copies a part without its patches. A lagging replica holds a moving part's rows in other parts.
     PinnedPartUUIDs pinned;
     if (String pinned_str; zookeeper->tryGet(fs::path(zookeeper_path) / "pinned_part_uuids", pinned_str, &pinned.stat))
     {
