@@ -5502,7 +5502,7 @@ struct TableFunctionColumnsReadCheck
 
     /// `expand_calls` limits the expansion of lambda aliases and SQL user defined functions to one level,
     /// so that a recursive lambda alias cannot loop. A call of one of them inside an expanded body counts as a read.
-    bool mayRead(const QueryTreeNodePtr & node, const NameSet & lambda_arguments = {}, bool expand_calls = true) const
+    [[nodiscard]] bool mayRead(const QueryTreeNodePtr & node, const NameSet & lambda_arguments = {}, bool expand_calls = true) const
     {
         if (!node)
             return false;
@@ -5568,7 +5568,7 @@ struct TableFunctionColumnsReadCheck
         return false;
     }
 
-    bool mayReadFunction(const FunctionNode & function, const NameSet & lambda_arguments, bool expand_calls) const
+    [[nodiscard]] bool mayReadFunction(const FunctionNode & function, const NameSet & lambda_arguments, bool expand_calls) const
     {
         const auto & function_name = function.getFunctionName();
 
@@ -5608,7 +5608,7 @@ struct TableFunctionColumnsReadCheck
     }
 
     /// The windows of the `WINDOW` clause are registered, and merged with their parent windows, before the join tree is resolved.
-    bool mayReadWindow(const String & window_name, bool expand_calls) const
+    [[nodiscard]] bool mayReadWindow(const String & window_name, bool expand_calls) const
     {
         auto it = scope.window_name_to_window_node.find(window_name);
         return it == scope.window_name_to_window_node.end() || mayRead(it->second, {}, expand_calls);
