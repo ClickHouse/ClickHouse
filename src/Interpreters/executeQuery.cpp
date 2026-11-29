@@ -1760,6 +1760,10 @@ struct CollectTablesData
     bool global_with_statement;
     bool scopes_for_with_statement;
 
+    /// Whether a nested `SETTINGS` clause could not be applied (see `applyNestedScopeSettings`). Such a
+    /// statement skips the hook altogether.
+    bool has_invalid_nested_settings = false;
+
     /// The settings of the select being walked, when an enclosing select has a `SETTINGS` clause: a copy of
     /// the enclosing scope's settings with that clause applied, clamped to the settings constraints, in the same
     /// order as the analyzer applies it (see `applyNestedScopeSettings`). Null means the settings of `context`.
@@ -3354,7 +3358,19 @@ void applyNestedScopeSettings(CollectTablesData & data, const ASTSetQuery & set_
     /// The tracked values of the enclosing scope; a `CONST` constraint allows assigning the value in effect.
     scope_context->setSetting("enable_global_with_statement", Field(data.global_with_statement));
     scope_context->setSetting("enable_scopes_for_with_statement", Field(data.scopes_for_with_statement));
-    scope_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
+    try
+    {
+        scope_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
+    }
+    catch (const Exception &)
+    {
+        /// The clause names an unknown setting or a value the setting cannot take. Whether that is an error
+        /// is for the statement to decide, not for this hook: `CREATE VIEW v (x UInt8) AS SELECT ... SETTINGS
+        /// max_threds = 1` does not analyze the body and succeeds. The scopes below this clause cannot be
+        /// resolved the way the statement resolves them, so the hook does nothing for such a statement.
+        data.has_invalid_nested_settings = true;
+        return;
+    }
 
     data.global_with_statement = scope_context->getSettingsRef()[Setting::enable_global_with_statement];
     data.scopes_for_with_statement = scope_context->getSettingsRef()[Setting::enable_scopes_for_with_statement];
@@ -3970,6 +3986,9 @@ static void reattachTablesUsedInQuery(const ASTPtr & query, ContextMutablePtr co
     /// The sources a table function reads, and the grants it checks, are resolved only when it runs, so they
     /// escape the preflights below: a query that fails on them would still detach its other tables.
     if (data.has_unvalidated_table_function)
+        return;
+
+    if (data.has_invalid_nested_settings)
         return;
 
     /// Deduplicate: the same table can appear multiple times (e.g. self-joins), possibly in contexts
