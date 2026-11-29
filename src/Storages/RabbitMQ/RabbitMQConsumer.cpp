@@ -17,6 +17,10 @@ static constexpr UInt64 WAIT_SLICE_MS = 100;
 /// Bounds the deliveries buffered in memory by `checkConnection`.
 static constexpr size_t MAX_READ_AHEAD_DELIVERIES = 100000;
 
+/// The unacknowledged deliveries of a consumer (`basic.qos`), as with the previous client. Set explicitly, so that a
+/// default prefetch configured on the broker does not apply, and blocks end when the window is used up.
+static constexpr UInt16 PREFETCH_COUNT = 65535;
+
 RabbitMQConsumer::RabbitMQConsumer(
         const RabbitMQConfiguration & configuration_,
         const std::vector<String> & queues_,
@@ -51,12 +55,14 @@ void RabbitMQConsumer::updateChannel()
     state = State::ERROR;
     last_commited_delivery_tag = 0;
     last_skipped_delivery_tag = 0;
+    last_received_delivery_tag = 0;
     /// A delivery of the old channel can no longer be acked and the broker redelivers it.
     pending.reset();
 
     try
     {
         connection.connect();
+        connection.get().qos(PREFETCH_COUNT);
         for (const auto & queue_name : queues)
         {
             connection.get().consume(queue_name);
@@ -99,6 +105,9 @@ bool RabbitMQConsumer::receive(UInt64 timeout_ms)
         return false;
     }
 
+    if (pending)
+        last_received_delivery_tag = std::max(last_received_delivery_tag, pending->delivery_tag);
+
     /// Empty messages yield no rows. They are acknowledged with the next commit (deliveries arrive in the order of their
     /// tags, so everything before one was consumed or skipped already), otherwise they would stay unacknowledged.
     if (pending && pending->body.empty())
@@ -108,6 +117,11 @@ bool RabbitMQConsumer::receive(UInt64 timeout_ms)
     }
 
     return pending.has_value();
+}
+
+bool RabbitMQConsumer::isPrefetchWindowUsedUp() const
+{
+    return !pending && state == State::OK && last_received_delivery_tag >= last_commited_delivery_tag + PREFETCH_COUNT;
 }
 
 bool RabbitMQConsumer::hasPendingMessages()
@@ -253,6 +267,8 @@ bool RabbitMQConsumer::nackMessages(const CommitInfo & commit_info, bool requeue
         }
 
         connection.get().nack(commit_info.delivery_tag, /* multiple */ true, requeue);
+        /// Settled: a later commit must not acknowledge these tags again, which the broker refuses by closing the channel.
+        last_commited_delivery_tag = commit_info.delivery_tag;
     }
     catch (...) /// Ok: setError logs the exception
     {

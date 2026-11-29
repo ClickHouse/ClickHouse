@@ -157,7 +157,7 @@ bool RabbitMQSource::waitUntilMessage()
     Stopwatch idle_stopwatch{CLOCK_MONOTONIC_COARSE};
     while (!consumer->hasPendingMessages())
     {
-        if (consumer->isConsumerStopped() || consumer->needChannelUpdate() || is_cancelled())
+        if (consumer->isConsumerStopped() || consumer->needChannelUpdate() || is_cancelled() || consumer->isPrefetchWindowUsedUp())
             return false;
         const uint64_t elapsed_ms = max_execution_time_ms
             ? drive_stopwatch->elapsedMilliseconds()
@@ -294,12 +294,14 @@ Chunk RabbitMQSource::generateImpl()
         exception_message.reset();
         size_t new_rows = 0;
         is_dead_letter = false;
+        bool consumed = false;
 
         if (consumer->hasPendingMessages())
         {
             /// A buffer containing a single RabbitMQ message.
             if (auto buf = consumer->consume())
             {
+                consumed = true;
                 try
                 {
                     new_rows = executor.execute(*buf);
@@ -402,6 +404,14 @@ Chunk RabbitMQSource::generateImpl()
 
             total_rows += new_rows;
         }
+        else if (consumed)
+        {
+            /// A message that yields no rows (e.g. only a newline) is committed together with the block, otherwise it
+            /// stays unacknowledged.
+            const auto & message = consumer->currentMessage();
+            commit_info.channel_id = message.channel_id;
+            commit_info.delivery_tag = std::max(commit_info.delivery_tag, message.delivery_tag);
+        }
         else if (total_rows == 0)
         {
             /// Empty first poll: wait for a message instead of returning empty. See waitUntilMessage.
@@ -425,11 +435,12 @@ Chunk RabbitMQSource::generateImpl()
         }
 
         /// A consumer that failed can not receive more messages until its channel is updated after the cycle.
-        if (total_rows >= max_block_size || consumer->isConsumerStopped() || consumer->needChannelUpdate() || is_time_limit_exceeded)
+        if (total_rows >= max_block_size || consumer->isConsumerStopped() || consumer->needChannelUpdate() || is_time_limit_exceeded
+            || consumer->isPrefetchWindowUsedUp())
         {
             break;
         }
-        if (new_rows == 0)
+        if (new_rows == 0 && !consumed)
         {
             /// A false return (idle budget reached / stopped / cancelled) ends the cycle.
             if (wait_on_worker)

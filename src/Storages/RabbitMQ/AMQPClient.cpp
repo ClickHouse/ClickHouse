@@ -124,6 +124,8 @@ namespace QueueMethod
 
 namespace BasicMethod
 {
+    constexpr UInt16 QOS = 10;
+    constexpr UInt16 QOS_OK = 11;
     constexpr UInt16 CONSUME = 20;
     constexpr UInt16 CONSUME_OK = 21;
     constexpr UInt16 CANCEL = 30;
@@ -1085,6 +1087,15 @@ UInt32 Connection::deleteQueue(const String & name, bool if_unused)
     writeOctet(args, if_unused ? 1 : 0);
     auto reply = call(Class::QUEUE, QueueMethod::DELETE, args, QueueMethod::DELETE_OK);
     return Reader(reply.arguments).readLong();
+}
+
+void Connection::qos(UInt16 prefetch_count)
+{
+    String args;
+    writeLong(args, 0); /// prefetch-size: no limit
+    writeShort(args, prefetch_count);
+    writeOctet(args, 0); /// global: per consumer
+    call(Class::BASIC, BasicMethod::QOS, args, BasicMethod::QOS_OK);
 }
 
 String Connection::consume(const String & queue)

@@ -68,6 +68,10 @@ public:
     /// Whether a message is available without waiting: received before or already in the socket.
     bool hasPendingMessages();
 
+    /// Whether the broker delivers nothing more until something is acknowledged: all deliveries of the prefetch window
+    /// (see `PREFETCH_COUNT`) are read and not settled yet. A block ends then, rather than waiting for more rows.
+    [[nodiscard]] bool isPrefetchWindowUsedUp() const;
+
     /// Waits until a message is available, the timeout passes, the consumer is stopped, or `is_cancelled` returns true.
     void waitForMessages(std::optional<uint64_t> timeout_ms = std::nullopt, std::function<bool()> is_cancelled = {});
 
@@ -111,6 +115,8 @@ private:
     UInt64 last_commited_delivery_tag = 0;
     /// The last empty message of the current channel: it yields no rows and is acknowledged with the next commit.
     UInt64 last_skipped_delivery_tag = 0;
+    /// The last delivery of the current channel, to know when the prefetch window is used up.
+    UInt64 last_received_delivery_tag = 0;
 };
 
 }

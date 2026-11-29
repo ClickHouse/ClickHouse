@@ -143,6 +143,8 @@ public:
     /// Returns the number of messages deleted with the queue.
     UInt32 deleteQueue(const String & name, bool if_unused);
 
+    /// Limits the unacknowledged deliveries of the channel (`basic.qos`).
+    void qos(UInt16 prefetch_count);
     /// Subscribes to the queue. Returns the consumer tag.
     String consume(const String & queue);
     void ack(UInt64 delivery_tag, bool multiple);
