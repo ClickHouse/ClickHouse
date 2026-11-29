@@ -168,7 +168,7 @@ namespace
             String segment;
             try
             {
-                Poco::URI::decode(String{encoded}, segment);
+                Poco::URI::decode(encoded, segment);
             }
             catch (const Poco::URISyntaxException & e)
             {
@@ -509,7 +509,7 @@ protected:
                 "URL path routing for prometheus_api_v1 is supported only for remote write");
     }
 
-    bool isTimeSeriesTableNameSetFromRequest() const
+    [[nodiscard]] bool isTimeSeriesTableNameSetFromRequest() const
     {
         return params->has("database") || params->has("table");
     }
