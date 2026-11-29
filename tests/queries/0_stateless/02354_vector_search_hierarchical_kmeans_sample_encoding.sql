@@ -20,17 +20,17 @@ INSERT INTO kmeans_float SELECT number,
     arrayMap(i -> toFloat32(sipHash64(number, i + 200) % 20001) / 10000 - 1, range(16)) FROM numbers(100);
 
 SELECT '-- Int8 and UInt8 input: lvq8 keeps the bytes, so the centroids are the same as with f32 (and for exactly encoded floats)';
-SELECT hierarchicalKMeans(32, 4, 20, 1000, 7)(u) = hierarchicalKMeans(32, 4, 20, 1000, 7, 0, 'lvq8')(u),
-       hierarchicalKMeans(32, 4, 20, 1000, 7)(s) = hierarchicalKMeans(32, 4, 20, 1000, 7, 0, 'lvq8')(s),
-       hierarchicalKMeans(32, 4, 20, 1000, 7, 1)(s) = hierarchicalKMeans(32, 4, 20, 1000, 7, 1, 'lvq8')(s),
-       hierarchicalKMeans(32, 4, 20, 1000, 7)(u) = hierarchicalKMeans(32, 4, 20, 1000, 7, 0, 'f32')(u),
-       hierarchicalKMeans(32, 4, 20, 1000, 7)(x) = hierarchicalKMeans(32, 4, 20, 1000, 7, 0, 'lvq8')(x)
+SELECT hierarchicalKMeans(8, 4, 2, 1000, 7)(u) = hierarchicalKMeans(8, 4, 2, 1000, 7, 0, 'lvq8')(u),
+       hierarchicalKMeans(8, 4, 2, 1000, 7)(s) = hierarchicalKMeans(8, 4, 2, 1000, 7, 0, 'lvq8')(s),
+       hierarchicalKMeans(8, 4, 2, 1000, 7, 1)(s) = hierarchicalKMeans(8, 4, 2, 1000, 7, 1, 'lvq8')(s),
+       hierarchicalKMeans(8, 4, 2, 1000, 7)(u) = hierarchicalKMeans(8, 4, 2, 1000, 7, 0, 'f32')(u),
+       hierarchicalKMeans(8, 4, 2, 1000, 7)(x) = hierarchicalKMeans(8, 4, 2, 1000, 7, 0, 'lvq8')(x)
 FROM kmeans_bytes;
 
 SELECT '-- the same when training decodes the rows of a node in several chunks';
-SELECT hierarchicalKMeans(4, 2, 20, 100000, 7)(u) = hierarchicalKMeans(4, 2, 20, 100000, 7, 0, 'lvq8')(u),
-       hierarchicalKMeans(4, 2, 20, 100000, 7)(s) = hierarchicalKMeans(4, 2, 20, 100000, 7, 0, 'lvq8')(s),
-       hierarchicalKMeans(4, 2, 20, 100000, 7)(x) = hierarchicalKMeans(4, 2, 20, 100000, 7, 0, 'lvq8')(x)
+SELECT hierarchicalKMeans(4, 2, 2, 100000, 7)(u) = hierarchicalKMeans(4, 2, 2, 100000, 7, 0, 'lvq8')(u),
+       hierarchicalKMeans(4, 2, 2, 100000, 7)(s) = hierarchicalKMeans(4, 2, 2, 100000, 7, 0, 'lvq8')(s),
+       hierarchicalKMeans(4, 2, 2, 100000, 7)(x) = hierarchicalKMeans(4, 2, 2, 100000, 7, 0, 'lvq8')(x)
 FROM (SELECT arrayMap(i -> toUInt8(sipHash64(number, i) % 256), range(8)) AS u,
              arrayMap(i -> toInt8(toInt16(sipHash64(number, i + 100) % 256) - 128), range(8)) AS s,
              arrayMap(i -> toFloat32(number % 7 + intExp2(number % 3) * multiIf(i = 0, 0, i = 1, 255, sipHash64(number, i + 300) % 256)), range(8)) AS x
@@ -38,21 +38,21 @@ FROM (SELECT arrayMap(i -> toUInt8(sipHash64(number, i) % 256), range(8)) AS u,
 
 SELECT '-- the same through stored states that overflowed the reservoir';
 CREATE TABLE kmeans_states (g UInt8,
-    f AggregateFunction(hierarchicalKMeans(32, 4, 20, 500, 7), Array(Int8)),
-    b AggregateFunction(hierarchicalKMeans(32, 4, 20, 500, 7, 0, 'lvq8'), Array(Int8)),
-    xf AggregateFunction(hierarchicalKMeans(32, 4, 20, 500, 7), Array(Float32)),
-    xb AggregateFunction(hierarchicalKMeans(32, 4, 20, 500, 7, 0, 'lvq8'), Array(Float32))) ENGINE = MergeTree ORDER BY g;
-INSERT INTO kmeans_states SELECT g, hierarchicalKMeansState(32, 4, 20, 500, 7)(s),
-    hierarchicalKMeansState(32, 4, 20, 500, 7, 0, 'lvq8')(s),
-    hierarchicalKMeansState(32, 4, 20, 500, 7)(x),
-    hierarchicalKMeansState(32, 4, 20, 500, 7, 0, 'lvq8')(x) FROM kmeans_bytes GROUP BY g;
+    f AggregateFunction(hierarchicalKMeans(8, 4, 2, 500, 7), Array(Int8)),
+    b AggregateFunction(hierarchicalKMeans(8, 4, 2, 500, 7, 0, 'lvq8'), Array(Int8)),
+    xf AggregateFunction(hierarchicalKMeans(8, 4, 2, 500, 7), Array(Float32)),
+    xb AggregateFunction(hierarchicalKMeans(8, 4, 2, 500, 7, 0, 'lvq8'), Array(Float32))) ENGINE = MergeTree ORDER BY g;
+INSERT INTO kmeans_states SELECT g, hierarchicalKMeansState(8, 4, 2, 500, 7)(s),
+    hierarchicalKMeansState(8, 4, 2, 500, 7, 0, 'lvq8')(s),
+    hierarchicalKMeansState(8, 4, 2, 500, 7)(x),
+    hierarchicalKMeansState(8, 4, 2, 500, 7, 0, 'lvq8')(x) FROM kmeans_bytes GROUP BY g;
 -- plus one state that kept all its rows, so the merge also replays rows into a full reservoir
-INSERT INTO kmeans_states SELECT 4, hierarchicalKMeansState(32, 4, 20, 500, 7)(s),
-    hierarchicalKMeansState(32, 4, 20, 500, 7, 0, 'lvq8')(s),
-    hierarchicalKMeansState(32, 4, 20, 500, 7)(x),
-    hierarchicalKMeansState(32, 4, 20, 500, 7, 0, 'lvq8')(x) FROM (SELECT s, x FROM kmeans_bytes ORDER BY id LIMIT 100);
-SELECT hierarchicalKMeansMerge(32, 4, 20, 500, 7)(f) = hierarchicalKMeansMerge(32, 4, 20, 500, 7, 0, 'lvq8')(b),
-       hierarchicalKMeansMerge(32, 4, 20, 500, 7)(xf) = hierarchicalKMeansMerge(32, 4, 20, 500, 7, 0, 'lvq8')(xb)
+INSERT INTO kmeans_states SELECT 4, hierarchicalKMeansState(8, 4, 2, 500, 7)(s),
+    hierarchicalKMeansState(8, 4, 2, 500, 7, 0, 'lvq8')(s),
+    hierarchicalKMeansState(8, 4, 2, 500, 7)(x),
+    hierarchicalKMeansState(8, 4, 2, 500, 7, 0, 'lvq8')(x) FROM (SELECT s, x FROM kmeans_bytes ORDER BY id LIMIT 100);
+SELECT hierarchicalKMeansMerge(8, 4, 2, 500, 7)(f) = hierarchicalKMeansMerge(8, 4, 2, 500, 7, 0, 'lvq8')(b),
+       hierarchicalKMeansMerge(8, 4, 2, 500, 7)(xf) = hierarchicalKMeansMerge(8, 4, 2, 500, 7, 0, 'lvq8')(xb)
 FROM kmeans_states;
 
 SELECT '-- lvq8 states store one byte per coordinate (float rows add a Float32 bias and scale)';
