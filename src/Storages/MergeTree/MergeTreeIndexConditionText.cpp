@@ -265,6 +265,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     const Block & index_sample_block,
     const std::optional<String> & normalized_index_column_name_,
     const std::optional<String> & map_element_subcolumn_name_,
+    const std::optional<String> & tuple_element_subcolumn_name_,
     TokenizerPtr tokenizer_,
     MergeTreeIndexTextPreprocessorPtr preprocessor_,
     MergeTreeIndexTextPostprocessorPtr postprocessor_,
@@ -278,6 +279,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
     , normalized_index_column_name(normalized_index_column_name_)
     , map_element_subcolumn_name(map_element_subcolumn_name_)
+    , tuple_element_subcolumn_name(tuple_element_subcolumn_name_)
     , is_column_shadowing_map_subcolumn(std::move(is_column_shadowing_map_subcolumn_))
     , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
     , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
@@ -2583,8 +2585,7 @@ std::optional<String> getMapElementSubcolumnName(const String & map_column_name,
     return fmt::format("{}.{}{}", map_column_name, DataTypeMap::KEY_SUBCOLUMN_PREFIX, buf.str());
 }
 
-/// Returns the name of the subcolumn that reads `tupleElement(t, element)`, or `std::nullopt` if there is none.
-static std::optional<String> getTupleElementSubcolumnName(const String & tuple_column_name, const DataTypeTuple & tuple_type, const Field & element)
+std::optional<String> getTupleElementSubcolumnName(const String & tuple_column_name, const DataTypeTuple & tuple_type, const Field & element)
 {
     const auto & names = tuple_type.getElementNames();
     String name;
@@ -2616,6 +2617,10 @@ bool MergeTreeIndexConditionText::hasIndexForMapElementSubcolumn(const RPNBuilde
     String column_name = node.getColumnName();
     if (map_element_subcolumn_name && column_name == *map_element_subcolumn_name)
         return !is_column_shadowing_map_subcolumn(column_name);
+
+    /// A column of that name cannot be created next to the tuple, so it is the element subcolumn.
+    if (tuple_element_subcolumn_name && column_name == *tuple_element_subcolumn_name)
+        return true;
 
     auto function = node.toFunctionNodeOrNull();
     if (!function || function->getArgumentsSize() != 2)
@@ -2657,7 +2662,7 @@ bool MergeTreeIndexConditionText::hasIndexForMapElementSubcolumn(const RPNBuilde
 
     const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(parent_type).get());
     auto subcolumn_name = tuple_type ? getTupleElementSubcolumnName(parent_node.getColumnName(), *tuple_type, key) : std::nullopt;
-    return subcolumn_name && hasIndexForColumn(*subcolumn_name);
+    return subcolumn_name && (subcolumn_name == tuple_element_subcolumn_name || hasIndexForColumn(*subcolumn_name));
 }
 
 bool MergeTreeIndexConditionText::traverseMapElementValueNode(

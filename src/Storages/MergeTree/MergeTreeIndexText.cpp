@@ -21,6 +21,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
@@ -2580,28 +2581,38 @@ std::optional<String> getNormalizedIndexColumnName(const IndexDescription & inde
     return name;
 }
 
-/// Returns the name of the subcolumn `m.key_<key>` that `optimize_functions_to_subcolumns` reads instead of the index
-/// expression `m['key']`, built like `optimizeFunctionArrayElementForMap` does, or `std::nullopt` for another expression.
-std::optional<String> getMapElementSubcolumnName(const IndexDescription & index)
+/// Returns the subcolumn that `optimize_functions_to_subcolumns` reads instead of the index expression `m['key']` or
+/// `tupleElement(t, element)`, named as on the query side, or `std::nullopt` for another expression.
+std::optional<String> getElementSubcolumnName(const IndexDescription & index, std::string_view function_name)
 {
     if (!index.expression_list_ast || index.expression_list_ast->children.size() != 1)
         return {};
 
     const auto * function = index.expression_list_ast->children.front()->as<ASTFunction>();
-    if (!function || function->name != "arrayElement" || !function->arguments || function->arguments->children.size() != 2)
+    if (!function || function->name != function_name || !function->arguments || function->arguments->children.size() != 2)
         return {};
 
-    const auto * map_identifier = function->arguments->children[0]->as<ASTIdentifier>();
+    const auto * parent_identifier = function->arguments->children[0]->as<ASTIdentifier>();
     const auto * key_literal = function->arguments->children[1]->as<ASTLiteral>();
-    if (!map_identifier || !key_literal)
+    if (!parent_identifier || !key_literal)
         return {};
 
-    const auto map_column = index.expression->getRequiredColumnsWithTypes().tryGetByName(map_identifier->name());
-    const auto * map_type = map_column ? typeid_cast<const DataTypeMap *>(map_column->type.get()) : nullptr;
-    if (!map_type)
+    const auto parent_column = index.expression->getRequiredColumnsWithTypes().tryGetByName(parent_identifier->name());
+    if (!parent_column)
         return {};
 
-    return DB::getMapElementSubcolumnName(map_column->name, *map_type, key_literal->value);
+    if (function_name == "arrayElement")
+    {
+        const auto * map_type = typeid_cast<const DataTypeMap *>(parent_column->type.get());
+        return map_type ? DB::getMapElementSubcolumnName(parent_column->name, *map_type, key_literal->value) : std::nullopt;
+    }
+
+    /// The subcolumn of a `Nullable` tuple keeps the values under NULL, `tupleElement` replaces them if it cannot return NULL.
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(parent_column->type).get());
+    if (!tuple_type || (parent_column->type->isNullable() && !canContainNull(*index.data_types.front())))
+        return {};
+
+    return getTupleElementSubcolumnName(parent_column->name, *tuple_type, key_literal->value);
 }
 
 }
@@ -2619,7 +2630,8 @@ MergeTreeIndexText::MergeTreeIndexText(
     , preprocessor(std::make_shared<MergeTreeIndexTextPreprocessor>(params.preprocessor, index_))
     , postprocessor(std::make_shared<MergeTreeIndexTextPostprocessor>(params.postprocessor, index_))
     , normalized_index_column_name(getNormalizedIndexColumnName(index_))
-    , map_element_subcolumn_name(getMapElementSubcolumnName(index_))
+    , map_element_subcolumn_name(getElementSubcolumnName(index_, "arrayElement"))
+    , tuple_element_subcolumn_name(getElementSubcolumnName(index_, "tupleElement"))
 {
 }
 
@@ -2687,7 +2699,7 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexText::createIndexAggregator() const
 MergeTreeIndexConditionPtr MergeTreeIndexText::createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const
 {
     return std::make_shared<MergeTreeIndexConditionText>(
-        predicate, context, index.sample_block, normalized_index_column_name, map_element_subcolumn_name, tokenizer.get(),
+        predicate, context, index.sample_block, normalized_index_column_name, map_element_subcolumn_name, tuple_element_subcolumn_name, tokenizer.get(),
         preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression),
         automaton_budget);
 }

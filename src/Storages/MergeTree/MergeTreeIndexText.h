@@ -691,6 +691,8 @@ public:
     std::optional<String> normalized_index_column_name;
     /// Name of the subcolumn `m.key_<key>` for an index on `m['key']`.
     std::optional<String> map_element_subcolumn_name;
+    /// Name of the subcolumn `t.<element>` for an index on `tupleElement(t, element)`.
+    std::optional<String> tuple_element_subcolumn_name;
     /// Shared by all conditions created by this index object, i.e. by the whole query, see `TextIndexAutomatonBudget`.
     TextIndexAutomatonBudgetPtr automaton_budget = std::make_shared<TextIndexAutomatonBudget>();
 };
