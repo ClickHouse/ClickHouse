@@ -672,12 +672,6 @@ public:
         const String subcolumn_name = subcolumn_name_node->getValue().safeGet<String>();
         const String full_subcolumn_name = base_column_name + "." + subcolumn_name;
 
-        auto subcolumn_type = column_node->getResultType()->tryGetSubcolumnType(subcolumn_name);
-
-        /// The column type must support this subcolumn (e.g., Tuple has .a, Map has .keys/.values)
-        if (!subcolumn_type)
-            return;
-
         const auto & source_projection_columns = query_source->getProjectionColumns();
 
         /// Adding a projection column under a name the source query already exposes would shadow it.
@@ -700,6 +694,13 @@ public:
 
             /// Only a plain column reference can be turned into a subcolumn reference
             if (!proj_column)
+                return;
+
+            /// The column type must support this subcolumn (e.g., Tuple has .a, Map has .keys/.values).
+            /// The type is computed only here, after the cheap checks above: for a wide `Tuple` it is expensive
+            /// (it builds the serialization of the whole type), and this code runs for every `getSubcolumn` of every query.
+            auto subcolumn_type = column_node->getResultType()->tryGetSubcolumnType(subcolumn_name);
+            if (!subcolumn_type)
                 return;
 
             /// Verify this can actually be optimized before recording
