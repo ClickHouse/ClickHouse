@@ -156,6 +156,7 @@ namespace fs = std::filesystem;
 namespace ProfileEvents
 {
     extern const Event ReplicatedPartFailedFetches;
+    extern const Event ReplicatedPartFetchesNoSourceReplica;
     extern const Event ReplicatedPartFetchesOfMerged;
     extern const Event ObsoleteReplicatedParts;
     extern const Event ReplicatedPartFetches;
@@ -275,6 +276,7 @@ namespace FailPoints
     extern const char rmt_mutation_prune_pause_before_analysis[];
     extern const char rmt_mutation_prune_pause_before_block_allocation[];
     extern const char rmt_mutation_prune_pause_before_zk_partition_list[];
+    extern const char rmt_mutate_pause_before_wait[];
     extern const char check_table_inject_retryable_zk_error[];
     extern const char check_table_inject_shutdown_abort[];
 }
@@ -783,6 +785,32 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
             process_list_element = query_context->getProcessListElement();
     }
 
+    /// The entry of the mutation disappears from ZooKeeper when the mutation is killed (or the table is dropped),
+    /// and also when the cleanup thread of any replica removes it. The cleanup thread removes only the entries
+    /// that are not greater than the mutation pointers of all replicas, that is, the entries of the mutations
+    /// finished everywhere, and it can do it before this query notices that the mutation is finished
+    /// (it is the usual case if `finished_mutations_to_keep` is zero). So, when the entry is missing,
+    /// the mutation pointer of a replica tells whether the mutation has been finished on that replica.
+    ///
+    /// The pointer also passes a killed mutation once a later mutation is finished, so the kill is taken
+    /// from this replica first: its queue remembers the mutations whose entries were removed before
+    /// the mutations were finished here. The only case that cannot be told apart is a mutation that was finished
+    /// on this replica and then killed before another replica finished it, if that replica has finished
+    /// a later mutation by the time this query looks at its pointer.
+    auto check_mutation_without_entry_is_finished = [&](const String & replica)
+    {
+        String mutation_pointer_value;
+        bool is_finished = !queue.isMutationKilled(mutation_id)
+            && getZooKeeper()->tryGet(fs::path(zookeeper_path) / "replicas" / replica / "mutation_pointer", mutation_pointer_value)
+            && mutation_pointer_value >= mutation_id;
+
+        if (!is_finished)
+            throw Exception(ErrorCodes::UNFINISHED, "Mutation {} was killed, manually removed or table was dropped", mutation_id);
+
+        LOG_TRACE(log, "Mutation {} is done on replica {}: its entry is already removed and the mutation pointer is {}",
+            mutation_id, replica, mutation_pointer_value);
+    };
+
     std::set<String> inactive_replicas;
     for (const String & replica : *all_required_replicas)
     {
@@ -791,6 +819,9 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
 
         constexpr size_t MAX_RETRIES_ON_FAILED_MUTATION = 30;
         size_t retries_on_failed_mutation = 0;
+
+        /// The mutation is finished on the replica and its entry is already removed.
+        bool is_finished_without_entry = false;
 
         while (!partial_shutdown_called)
         {
@@ -802,7 +833,9 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
                     &exists_stat,
                     Coordination::WatchCallbackPtrOrEventPtr{wait_event, ProfileEvents::ZooKeeperWatchTriggeredReplicatedMergeTreeMutations}))
             {
-                throw Exception(ErrorCodes::UNFINISHED, "Mutation {} was killed, manually removed or table was dropped", mutation_id);
+                check_mutation_without_entry_is_finished(replica);
+                is_finished_without_entry = true;
+                break;
             }
 
             auto zookeeper = getZooKeeper();
@@ -893,10 +926,15 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
 
         /// It maybe already removed from zk, but local in-memory mutations
         /// state was not updated.
-        if (!getZooKeeper()->exists(fs::path(zookeeper_path) / "mutations" / mutation_id))
+        if (!is_finished_without_entry && !getZooKeeper()->exists(fs::path(zookeeper_path) / "mutations" / mutation_id))
         {
-            throw Exception(ErrorCodes::UNFINISHED, "Mutation {} was killed, manually removed or table was dropped", mutation_id);
+            check_mutation_without_entry_is_finished(replica);
+            is_finished_without_entry = true;
         }
+
+        /// Nothing else to check: the local in-memory state of the mutation is removed along with the entry.
+        if (is_finished_without_entry)
+            continue;
 
         if (partial_shutdown_called)
             throw Exception(ErrorCodes::UNFINISHED,
@@ -910,6 +948,13 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
         /// Here we check mutation for errors or kill on local replica. If they happen on this replica
         /// they will happen on each replica, so we can check only in-memory info.
         auto mutation_status = queue.getIncompleteMutationsStatus(mutation_id, &mutation_ids);
+        if (!mutation_status)
+        {
+            /// The entry was removed, and the local state has followed it, right after the check above.
+            check_mutation_without_entry_is_finished(replica);
+            continue;
+        }
+
         checkMutationStatus(mutation_status, mutation_ids);
         /// Mutation should be done or we should throw exception
         chassert(mutation_status->is_done);
@@ -2924,7 +2969,7 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
 
             if (replica.empty())
             {
-                ProfileEvents::increment(ProfileEvents::ReplicatedPartFailedFetches);
+                ProfileEvents::increment(ProfileEvents::ReplicatedPartFetchesNoSourceReplica);
 
                 if (!need_to_check_missing_part)
                     return false;
@@ -3542,12 +3587,21 @@ bool StorageReplicatedMergeTree::executeReplaceRange(LogEntry & entry)
                                 "Interserver schemas are different '{}' != '{}', can't fetch part from {}",
                                 interserver_scheme, address.scheme, address.host);
 
-            auto [fetched_part, temporary_part_lock] = fetcher.fetchSelectedPart(
-                metadata_snapshot, getContext(), part_desc->found_new_part_name, zookeeper_info.zookeeper_name, source_replica_path,
-                address.host, address.replication_port, timeouts, credentials->getUser(), credentials->getPassword(),
-                interserver_scheme, replicated_fetches_throttler, false, TMP_PREFIX_REPLACE_PARTITION_FROM + "fetch_");
-            part_desc->res_part = fetched_part;
-            part_desc->temporary_part_lock = std::move(temporary_part_lock);
+            try
+            {
+                auto [fetched_part, temporary_part_lock] = fetcher.fetchSelectedPart(
+                    metadata_snapshot, getContext(), part_desc->found_new_part_name, zookeeper_info.zookeeper_name, source_replica_path,
+                    address.host, address.replication_port, timeouts, credentials->getUser(), credentials->getPassword(),
+                    interserver_scheme, replicated_fetches_throttler, false, TMP_PREFIX_REPLACE_PARTITION_FROM + "fetch_");
+                part_desc->res_part = fetched_part;
+                part_desc->temporary_part_lock = std::move(temporary_part_lock);
+            }
+            catch (...)
+            {
+                /// This download does not go through `fetchPart`, so it is counted here.
+                ProfileEvents::increment(ProfileEvents::ReplicatedPartFailedFetches);
+                throw;
+            }
 
             /// TODO: check columns_version of fetched part
 
@@ -3672,13 +3726,22 @@ void StorageReplicatedMergeTree::executeClonePartFromShard(const LogEntry & entr
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Interserver schemes are different: '{}' != '{}', can't fetch part from {}",
                                 interserver_scheme, address.scheme, address.host);
 
-            auto [fetched_part, lock]  = fetcher.fetchSelectedPart(
-                metadata_snapshot, getContext(), entry.new_part_name, zookeeper_info.zookeeper_name, source_replica_path,
-                address.host, address.replication_port,
-                timeouts, credentials->getUser(), credentials->getPassword(), interserver_scheme,
-                replicated_fetches_throttler, true);
-            part_temp_directory_lock = std::move(lock);
-            return fetched_part;
+            try
+            {
+                auto [fetched_part, lock] = fetcher.fetchSelectedPart(
+                    metadata_snapshot, getContext(), entry.new_part_name, zookeeper_info.zookeeper_name, source_replica_path,
+                    address.host, address.replication_port,
+                    timeouts, credentials->getUser(), credentials->getPassword(), interserver_scheme,
+                    replicated_fetches_throttler, true);
+                part_temp_directory_lock = std::move(lock);
+                return fetched_part;
+            }
+            catch (...)
+            {
+                /// This download does not go through `fetchPart`, so it is counted here.
+                ProfileEvents::increment(ProfileEvents::ReplicatedPartFailedFetches);
+                throw;
+            }
         };
 
         part = get_part();
@@ -5903,10 +5966,13 @@ bool StorageReplicatedMergeTree::fetchPart(
             return false;
         }
 
+        ProfileEvents::increment(ProfileEvents::ReplicatedPartFailedFetches);
         throw;
     }
     catch (...)
     {
+        ProfileEvents::increment(ProfileEvents::ReplicatedPartFailedFetches);
+
         if (!to_detached)
             write_part_log(ExecutionStatus::fromCurrentException("", true));
 
@@ -6019,10 +6085,12 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::fetchExistsPart(
             return nullptr;
         }
 
+        ProfileEvents::increment(ProfileEvents::ReplicatedPartFailedFetches);
         throw;
     }
     catch (...)
     {
+        ProfileEvents::increment(ProfileEvents::ReplicatedPartFailedFetches);
         write_part_log(ExecutionStatus::fromCurrentException("", true));
         throw;
     }
@@ -9277,7 +9345,11 @@ void StorageReplicatedMergeTree::mutate(const MutationCommands & commands, Conte
 
     merge_selecting_task->schedule();
 
-    waitMutation(mutation_entry.znode_name, query_context->getSettingsRef()[Setting::mutations_sync]);
+    const UInt64 mutations_sync = query_context->getSettingsRef()[Setting::mutations_sync];
+    if (mutations_sync > 0)
+        FailPointInjection::pauseFailPoint(FailPoints::rmt_mutate_pause_before_wait);
+
+    waitMutation(mutation_entry.znode_name, mutations_sync);
 }
 
 void StorageReplicatedMergeTree::waitMutation(const String & znode_name, size_t mutations_sync) const
@@ -12652,7 +12724,7 @@ void StorageReplicatedMergeTree::backupData(
             retries_ctl.retryLoop([&]()
             {
                 if (!zookeeper || zookeeper->expired())
-                    zookeeper = local_context->getZooKeeper();
+                    zookeeper = local_context->getDefaultOrAuxiliaryZooKeeper(zookeeper_info.zookeeper_name);
                 exists = (zookeeper->tryGetChildren(mutations_node_path, mutation_ids) == Coordination::Error::ZOK);
             });
         }
@@ -12671,7 +12743,7 @@ void StorageReplicatedMergeTree::backupData(
                 retries_ctl.retryLoop([&]()
                 {
                     if (!zookeeper || zookeeper->expired())
-                        zookeeper = local_context->getZooKeeper();
+                        zookeeper = local_context->getDefaultOrAuxiliaryZooKeeper(zookeeper_info.zookeeper_name);
                     mutation_id_exists = zookeeper->tryGet(mutations_node_path / mutation_id, mutation);
                 });
 
