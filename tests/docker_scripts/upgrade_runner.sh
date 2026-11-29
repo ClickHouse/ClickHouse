@@ -1118,6 +1118,18 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       is that test's move, whose part it removes on purpose: the stress phase can stop the file before its
 #       `KILL PART_MOVE_TO_SHARD`, and the upgraded server retries the move every 3 seconds. Requires the orchestrator, the
 #       fixture's destination shard and the code together, so a failed move of any other table still fails this job.
+# `Cannot quickly remove directory ... delete_tmp_... by removing files; fallback to recursive removal` + `CANNOT_RMDIR`
+#       (`Directory not empty`) for a table of the `skip_index_stale_type` tests, and the `MetadataOperationsHolder::commit`
+#       line logged for the same directory just before it: these tests fully expire a column by its TTL in a mutation, and
+#       the previous release leaves the files of that column in the new part on an object storage disk without listing
+#       them in `checksums.txt` (https://github.com/ClickHouse/ClickHouse/issues/134206). The upgraded server loads such
+#       a part as outdated and removes it: removing the listed files leaves the directory non-empty, and the part is then
+#       removed recursively. It is fixed in https://github.com/ClickHouse/ClickHouse/pull/134298, so the parts written by
+#       the upgraded server do not have it; remove both entries when the previous release has the fix. The first entry
+#       requires the tables of these tests, so the same error for any other table still fails this job. The second one
+#       cannot name a table, because `MetadataOperationsHolder::commit` logs only the path, so it requires the removal of
+#       a `delete_tmp_` directory of a part on the `s3` disks with `Directory not empty`; such a line is always followed
+#       by the table-scoped one.
 echo "Check for Error messages in server log:"
 rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
            -e "Code: 236. DB::Exception: Cancelled mutating parts" \
@@ -1217,6 +1229,8 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The path .*/user_files/\(05316_file_log_copytruncate\|05316_file_log_error_does_not_lock_table\|05317_file_log_partial_last_line\|05318_file_log_one_bad_file\|05394_filelog_engine_file_source_grant\|05395_filelog_drop_idle_while_other_busy\)_.* neither a regular file, nor a directory" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The directory .*/user_files/05316_file_log_globs_.* of the path .* does not exist" \
     | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/05565_part_move_to_shard_source_part_removed_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(sibling\|two_indices\|rematerialize\)_[a-z_]* ([0-9a-f-]*): Cannot quickly remove directory [^ ]*/delete_tmp_[^/ ]* by removing files; fallback to recursive removal\. Reason: Code: 566\. .*strerror: Directory not empty.*(CANNOT_RMDIR)" \
+    | grep -av -e "<Error> void DB::MetadataOperationsHolder::commit(): Code: 566\. DB::ErrnoException: Cannot remove directory /var/lib/clickhouse/disks/s3/[^ ]*/delete_tmp_[^/ ]*: , errno: 39, strerror: Directory not empty: While committing metadata operation" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
 
 if [ -s /test_output/upgrade_error_messages.txt ]; then
