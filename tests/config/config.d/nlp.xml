@@ -11,11 +11,4 @@
             <path>/etc/clickhouse-server/config.d/ext-ru.txt</path>
         </extension>
     </synonyms_extensions>
-
-    <lemmatizers>
-        <lemmatizer>
-            <lang>en</lang>
-            <path>/etc/clickhouse-server/config.d/lem-en.bin</path>
-        </lemmatizer>
-    </lemmatizers>
 </clickhouse>

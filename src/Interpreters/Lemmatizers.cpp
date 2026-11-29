@@ -41,6 +41,12 @@ namespace ErrorCodes
 namespace
 {
 
+/// The English model of LemmaGen, see LemmatizerModels/README.md for the source and the license (CC BY-SA 4.0).
+constexpr unsigned char embedded_english_model[] =
+{
+#embed "LemmatizerModels/en.bin"
+};
+
 constexpr UInt8 FLAG_SUFFIX = 0x01;
 constexpr UInt8 FLAG_INTERNAL = 0x02;
 constexpr UInt8 FLAG_ENTIRE_WORD = 0x04;
@@ -230,13 +236,19 @@ Lemmatizers::LemmPtr Lemmatizers::getLemmatizer(const String & name)
     if (auto it = lemmatizers.find(name); it != lemmatizers.end())
         return it->second;
 
-    auto path_it = paths.find(name);
-    if (path_it == paths.end())
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Lemmatizer with the name '{}' was not found in the configuration", name);
-
     String model;
-    ReadBufferFromFile in(path_it->second);
-    readStringUntilEOF(model, in);
+    if (auto path_it = paths.find(name); path_it != paths.end())
+    {
+        ReadBufferFromFile in(path_it->second);
+        readStringUntilEOF(model, in);
+    }
+    else if (name == "en")
+    {
+        model.assign(reinterpret_cast<const char *>(embedded_english_model), sizeof(embedded_english_model));
+    }
+    else
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+            "Lemmatizer for the language '{}' is not built in and was not found in the configuration", name);
 
     auto lemmatizer = std::make_shared<const Lemmatizer>(std::move(model));
     lemmatizers.emplace(name, lemmatizer);

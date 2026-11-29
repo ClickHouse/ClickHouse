@@ -12,11 +12,4 @@
             <path>config.d/ext-ru.txt</path>
         </extension>
     </synonyms_extensions>
-
-    <lemmatizers>
-        <lemmatizer>
-            <lang>en</lang>
-            <path>config.d/lem-en.bin</path>
-        </lemmatizer>
-    </lemmatizers>
 </clickhouse>

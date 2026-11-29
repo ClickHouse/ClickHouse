@@ -514,7 +514,6 @@ ln -sf $SRC_PATH/regions_names_es.txt $DEST_SERVER_PATH/config.d/
 
 ln -sf $SRC_PATH/ext-en.txt $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/ext-ru.txt $DEST_SERVER_PATH/config.d/
-ln -sf $SRC_PATH/lem-en.bin $DEST_SERVER_PATH/config.d/
 
 
 ln -sf $SRC_PATH/server.key $DEST_SERVER_PATH/
