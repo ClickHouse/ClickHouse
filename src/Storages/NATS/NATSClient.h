@@ -180,6 +180,8 @@ private:
     LoggerPtr log;
     String server_for_log;
     ServerAddress connected_server;
+    /// Whether the connection uses TLS: requested, or required by the server. Servers discovered through it use TLS too.
+    bool uses_tls = false;
     std::vector<ServerAddress> discovered_servers;
 
     std::unique_ptr<Poco::Net::StreamSocket> socket;
@@ -197,6 +199,11 @@ private:
     UInt64 next_inbox = 0;
     /// The subscription to `<inbox_prefix>.*` for the replies of `request`, created on its first use.
     UInt64 replies_sid = 0;
+    /// The reply subject that `request` waits for. Other messages on `replies_sid` are dropped.
+    String awaited_reply;
+    /// The number of messages of the subscriptions dropped because `MAX_BUFFERED_MESSAGES` were not read.
+    UInt64 num_dropped_messages = 0;
+    bool dropping_messages = false;
 
     UInt64 pings_sent = 0;
     UInt64 pongs_received = 0;

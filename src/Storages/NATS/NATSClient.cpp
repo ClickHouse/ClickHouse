@@ -6,6 +6,7 @@
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <base/scope_guard.h>
 #include <IO/ReadHelpers.h>
 
 #include "config.h"
@@ -405,6 +406,7 @@ void Connection::connectToServer(const ServerAddress & server)
 {
     server_for_log = fmt::format("{}:{}", server.host, server.port);
     connected_server = server;
+    uses_tls = false;
     discovered_servers.clear();
 
     const auto addresses = DNSResolver::instance().resolveAddressList(server.host, server.port);
@@ -452,12 +454,12 @@ void Connection::handshake(const ServerAddress & server)
         server_requires_tls = info->has("tls_required") && info->getValue<bool>("tls_required");
         const bool server_has_tls = server_requires_tls || (info->has("tls_available") && info->getValue<bool>("tls_available"));
         server_has_headers = info->has("headers") && info->getValue<bool>("headers");
-        updateDiscoveredServers(*info);
-
         const bool want_tls = settings.tls.secure || server.tls;
         if (want_tls && !server_has_tls)
             fail("a secure connection is requested, but the server does not support TLS");
-        if (want_tls || server_requires_tls)
+        uses_tls = want_tls || server_requires_tls;
+        updateDiscoveredServers(*info);
+        if (uses_tls)
             startTLS(server);
     }
 
@@ -559,7 +561,8 @@ void Connection::updateDiscoveredServers(const Poco::JSON::Object & info)
             address.user = connected_server.user;
             address.password = connected_server.password;
             address.token = connected_server.token;
-            address.tls = connected_server.tls;
+            /// Also if the server required TLS: a failover must not downgrade the connection to plain text.
+            address.tls = connected_server.tls || uses_tls;
             servers.push_back(std::move(address));
         }
     }
@@ -780,9 +783,26 @@ bool Connection::readOperation(Clock::time_point start_deadline)
             message.data = std::move(payload);
 
         if (replies_sid && message.sid == replies_sid)
-            replies.push_back(std::move(message));
-        else
-            messages.push_back(std::move(message));
+        {
+            /// Only the reply that `request` waits for is kept: anyone who can publish to the inbox could fill the memory.
+            if (!awaited_reply.empty() && message.subject == awaited_reply)
+                replies.push_back(std::move(message));
+            return true;
+        }
+
+        /// A consumer that is not read from has a bounded buffer. The rest of the operations is still read, so that
+        /// `PING` and `PONG` keep the connection alive, and new messages are dropped, as by the previous client for a slow
+        /// consumer. JetStream redelivers them, as they are not acknowledged.
+        if (messages.size() >= MAX_BUFFERED_MESSAGES)
+        {
+            ++num_dropped_messages;
+            if (!std::exchange(dropping_messages, true))
+                LOG_WARNING(log, "{} messages from NATS server {} are not read, dropping the new ones (dropped {} in total)",
+                    messages.size(), server_for_log, num_dropped_messages);
+            return true;
+        }
+        dropping_messages = false;
+        messages.push_back(std::move(message));
         return true;
     }
 
@@ -855,7 +875,7 @@ void Connection::processIncoming()
     {
         sendPingIfNeeded();
         const auto now = Clock::now();
-        for (size_t i = 0; i < MAX_OPERATIONS_PER_PROCESSING && messages.size() < MAX_BUFFERED_MESSAGES; ++i)
+        for (size_t i = 0; i < MAX_OPERATIONS_PER_PROCESSING; ++i)
         {
             if (!readOperation(now))
                 break;
@@ -1029,6 +1049,11 @@ Message Connection::request(const String & subject, std::string_view data, Poco:
 
     const String reply_subject = newInbox();
     publish(subject, reply_subject, data);
+    awaited_reply = reply_subject;
+    SCOPE_EXIT({
+        awaited_reply.clear();
+        replies.clear();
+    });
 
     auto reply = guarded([&]() -> std::optional<Message>
     {
@@ -1036,13 +1061,11 @@ Message Connection::request(const String & subject, std::string_view data, Poco:
         const auto deadline = Clock::now() + std::chrono::microseconds(timeout.totalMicroseconds());
         while (true)
         {
-            /// Replies to earlier requests that timed out are not needed anymore.
-            while (!replies.empty())
+            if (!replies.empty())
             {
                 auto message = std::move(replies.front());
                 replies.pop_front();
-                if (message.subject == reply_subject)
-                    return message;
+                return message;
             }
 
             if (Clock::now() >= deadline)
