@@ -479,6 +479,12 @@ The fair share is taken once per query, when its plan is built, so that all part
 It only applies if `max_threads` is `auto` (not set explicitly) and `use_concurrency_control` is enabled.
 )", 0, \
         {"26.10", false, true, "New setting to choose the parallelism of a query from the fair share of CPU slots of the concurrency control"}) \
+    DECLARE(Bool, use_concurrency_control_for_indexes, true, R"(
+Take CPU slots of the server's concurrency control, or of the workload scheduler if a CPU resource is defined, for the threads that analyze the indexes of `MergeTree` tables (see `max_threads_for_indexes`). A thread is started only for a granted CPU slot, so the analysis uses fewer threads when the server is overloaded. If disabled, the analysis always uses all its threads.
+
+It only applies if `use_concurrency_control` is enabled.
+)", 0, \
+        {"26.12", false, true, "New setting to take CPU slots for the threads that analyze indexes. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
     DECLARE(MaxThreads, max_download_threads, 4, R"(
 The maximum number of threads to download data (e.g. for URL engine).
 )", 0) \
@@ -6390,15 +6396,16 @@ Replace if(cond1, then1, if(cond2, ...)) chains to multiIf. Currently it's not b
     DECLARE(Bool, optimize_multiif_to_if, true, R"(
 Replace 'multiIf' with only one condition to 'if'.
 )", 0) \
-    DECLARE(Bool, optimize_if_transform_const_strings_to_lowcardinality, false, R"(
+    DECLARE(Bool, optimize_if_transform_const_strings_to_lowcardinality, true, R"(
 If enabled, the `if`, `multiIf`, and `transform` functions with constant string result branches (and defaults) will return `LowCardinality(String)` instead of `String`.
-Disabled by default because constructing a `LowCardinality` dictionary per block can be slower than a plain `String` result when the dictionary is not reused downstream.
+The result is built as indexes into a dictionary of the constant values, which is faster than producing a `String` column, and speeds up the following operations, such as `GROUP BY`.
 The optimization is not applied when the whole expression is constant (constant condition or input as well): a constant gains nothing from `LowCardinality`, and functions expecting constant `String` arguments (e.g. `arrayReduce`, `joinGet`, `tupleElement`) keep working.
 
 All the result branches have to be constants, so a nested `if` chain such as `if(cond1, 'a', if(cond2, 'b', 'c'))` keeps plain `String`: the else-branch of the outer `if` is another `if`, not a constant. Write it as `multiIf(cond1, 'a', cond2, 'b', 'c')` to get `LowCardinality(String)`.
 
 This setting has no effect while `optimize_if_transform_strings_to_enum` is enabled: the `Enum` rewrite takes precedence, and the result stays `String` (or `Nullable(String)`) even for the explicit `multiIf` form above.
 )", 0, \
+        {"26.12", false, true, "Enabled by default: the result is built as indexes into a dictionary of the constant values, which is faster than producing a `String` column."}, \
         {"26.11", false, false, "New setting to allow optimizing results of const branches from `if`/`multiIf`/`transform` into `LowCardinality`. Disabled by default."}) \
     DECLARE(Bool, optimize_if_transform_strings_to_enum, false, R"(
 Replaces string-type arguments in If and Transform to enum. Disabled by default cause it could make inconsistent change in distributed query that would lead to its fail.
@@ -10891,7 +10898,7 @@ Lets the parallel merge of single-level aggregation hash tables (see `enable_par
 )", 0, \
         {"26.11", false, true, "New setting to let the parallel merge read only the cells of each partition from the adaptive aggregator's single-level hash tables through the indexes of their cells, instead of scanning every cell of every table for each partition."}) \
     DECLARE(UInt64, min_outstreams_per_resize_after_split, 24, R"(
-Specifies the minimum number of output streams of a `Resize` or `StrictResize` processor after the split is performed during pipeline generation. If the resulting number of streams is less than this value, the split operation will not occur.
+Specifies the minimum number of output streams of a `Resize`, `StrictResize` or `StickyResize` processor after the split is performed during pipeline generation. If the resulting number of streams is less than this value, the split operation will not occur. `StickyResize` follows `file`, `url` and object storage reads with at least as many streams as threads; after its split, a stream takes chunks only of the streams of its group.
 
 ### What is a Resize Node
 A `Resize` node is a processor in the query pipeline that adjusts the number of data streams flowing through the pipeline. It can either increase or decrease the number of streams to balance the workload across multiple threads or processors. For example, if a query requires more parallelism, the `Resize` node can split a single stream into multiple streams. Conversely, it can merge multiple streams into fewer streams to consolidate data processing.
@@ -10916,7 +10923,7 @@ In some cases, where the inputs/outputs are indivisible by the number of split `
 The `min_outstreams_per_resize_after_split` setting ensures that the splitting of `Resize` nodes is meaningful and avoids creating too few streams, which could lead to inefficient parallel processing. By enforcing a minimum number of output streams, this setting helps maintain a balance between parallelism and overhead, optimizing query execution in scenarios involving stream splitting and merging.
 
 ### Disabling the Setting
-To disable the split of `Resize` nodes, set this setting to 0. This will prevent the splitting of `Resize` nodes during pipeline generation, allowing them to retain their original structure without division into smaller nodes.
+To disable the split of `Resize`, `StrictResize` and `StickyResize` nodes, set this setting to 0. This will prevent the splitting of these nodes during pipeline generation, allowing them to retain their original structure without division into smaller nodes.
 )", 0, \
         {"25.6", 0, 24, "New setting."}) \
     DECLARE(Bool, enable_add_distinct_to_in_subqueries, false, R"(

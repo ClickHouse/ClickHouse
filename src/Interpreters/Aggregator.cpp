@@ -583,7 +583,7 @@ Block Aggregator::Params::getHeader(
     return materializeBlock(res);
 }
 
-/// Extract raw key column pointers from partially aggregated columns, materializing `ColumnConst` keys.
+/// Extract raw key column pointers from partially aggregated columns, materializing `ColumnConst` keys and replacing negative zeros.
 static ColumnRawPtrs makeRawKeyColumnsForMerging(const Columns & columns, size_t keys_size, Columns & materialized_key_columns)
 {
     ColumnRawPtrs key_columns(keys_size);
@@ -600,6 +600,7 @@ static ColumnRawPtrs makeRawKeyColumnsForMerging(const Columns & columns, size_t
             key_columns[i] = column.get();
         }
     }
+    replaceNegativeZeros(key_columns, materialized_key_columns);
     return key_columns;
 }
 
