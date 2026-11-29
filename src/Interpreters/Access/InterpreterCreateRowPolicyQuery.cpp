@@ -44,7 +44,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_ENTITY_ALREADY_EXISTS;
     extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
 }
 
@@ -168,7 +167,7 @@ namespace
                 table_node = std::make_shared<TableNode>(storage, std::move(lock), std::move(snapshot));
             }
 
-            auto filter_query_tree = buildFilterQueryTree(filter->clone(), table_node, context);
+            auto filter_query_tree = buildFilterQueryTree(filter->clone(), table_node, context, /*view_source_in_subqueries=*/ false);
             assertNoAggregateFunctionNodes(filter_query_tree, "in row policy filter");
             assertNoWindowFunctionNodes(filter_query_tree, "in row policy filter");
             assertNoGroupingFunctionNodes(filter_query_tree, "in row policy filter");
@@ -276,9 +275,13 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
     for (const auto & [filter_type, filter] : query.filters)
         checkRowPolicyFilterExpression(filter);
 
+    /// Must be done before replication: a DDL worker resolves a bare table name in its own current database.
+    query.replaceEmptyDatabase(getContext()->getCurrentDatabase());
+
     if (!query.cluster.empty())
     {
         query.replaceCurrentUserTag(getContext()->getUserName());
+        required_access.replaceEmptyDatabase(getContext()->getCurrentDatabase());
         DDLQueryOnClusterParams params;
         params.access_to_check = std::move(required_access);
         return executeDDLQueryOnCluster(updated_query_ptr, getContext(), params);
@@ -287,8 +290,6 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
     chassert(query.names->cluster.empty());
     auto & access_control = getContext()->getAccessControl();
     getContext()->checkAccess(required_access);
-
-    query.replaceEmptyDatabase(getContext()->getCurrentDatabase());
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)
@@ -333,10 +334,12 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
             for (const auto & full_name : installed_names)
                 checked_names.push_back(full_name.toString());
             auto ids = storage->find<RowPolicy>(checked_names);
-            storage->tryUpdate(ids, update_func);
+            /// The IDs are resolved in the requested storage, but the update goes through `AccessControl`,
+            /// so a rename is checked against the names in the other storages too.
+            access_control.tryUpdate(ids, update_func);
         }
         else
-            storage->update(storage->getIDs<RowPolicy>(names), update_func);
+            access_control.update(storage->getIDs<RowPolicy>(names), update_func);
     }
     else
     {
@@ -348,21 +351,16 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
             new_policies.emplace_back(std::move(new_policy));
         }
 
+        /// With a named storage, the check for a name collision in the other storages and the insertion
+        /// are done under one lock in `AccessControl`, so that no concurrent statement takes the name in between.
         if (!query.storage_name.empty())
-        {
-            for (const auto & name : names)
-            {
-                if (auto another_storage_ptr = access_control.findExcludingStorage(AccessEntityType::ROW_POLICY, name, storage_ptr))
-                    throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "Row policy {} already exists in storage {}", name, another_storage_ptr->getStorageName());
-            }
-        }
-
-        if (query.if_not_exists)
-            storage->tryInsert(new_policies);
+            access_control.insertInto(query.storage_name, new_policies, query.or_replace, !query.if_not_exists);
+        else if (query.if_not_exists)
+            access_control.tryInsert(new_policies);
         else if (query.or_replace)
-            storage->insertOrReplace(new_policies);
+            access_control.insertOrReplace(new_policies);
         else
-            storage->insert(new_policies);
+            access_control.insert(new_policies);
     }
 
     return {};
