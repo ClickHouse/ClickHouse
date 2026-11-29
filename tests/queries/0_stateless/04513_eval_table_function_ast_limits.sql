@@ -46,3 +46,21 @@ SELECT * FROM eval('SELECT 1 AS "bad-name" SETTINGS enforce_strict_identifier_fo
 SELECT * FROM eval('SELECT 1 AS good SETTINGS filter = ''"bad-col" = 1''') SETTINGS enforce_strict_identifier_format = 1; -- { serverError BAD_ARGUMENTS }
 -- An alphanumeric identifier is still accepted with the check enabled.
 SELECT * FROM eval('SELECT 1 AS good_name') SETTINGS enforce_strict_identifier_format = 1;
+
+-- `sql_compatible_division_for_integers` applies to the generated query, same as when it is executed
+-- directly: both when it is inherited from the outer query and when the generated query sets it itself.
+SELECT * FROM eval('SELECT 5 / 2 AS q, toTypeName(q)') SETTINGS sql_compatible_division_for_integers = 1;
+SELECT * FROM eval('SELECT 5 / 2 AS q, toTypeName(q)') SETTINGS sql_compatible_division_for_integers = 0;
+SELECT * FROM eval('SELECT 5 / 2 AS q, toTypeName(q) SETTINGS sql_compatible_division_for_integers = 1') SETTINGS sql_compatible_division_for_integers = 0;
+-- The automatic column name stays the same as without the setting.
+SELECT `divide(5, 2)` FROM eval('SELECT 5 / 2') SETTINGS sql_compatible_division_for_integers = 1;
+-- It also applies to an expression that only the generated query's own `filter` introduces.
+SELECT * FROM eval('SELECT number FROM numbers(6) SETTINGS filter = ''number / 2 = 1''') ORDER BY number SETTINGS sql_compatible_division_for_integers = 1;
+
+-- Query parameters inside the generated query are substituted, same as when it is executed directly:
+-- both a parameter bound by the generated query's own SETTINGS and a parameter of the session.
+SELECT * FROM eval('SELECT {x:UInt64} AS n SETTINGS param_x = ''3''');
+SET param_y = '4';
+SELECT * FROM eval('SELECT {y:UInt64} AS n');
+SELECT * FROM eval('SELECT number FROM numbers(10) SETTINGS filter = ''number = {y:UInt64}''');
+SELECT * FROM eval('SELECT {unknown_parameter:UInt64} AS n'); -- { serverError UNKNOWN_QUERY_PARAMETER }

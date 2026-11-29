@@ -8,10 +8,12 @@
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/QueryConstructionSettings.h>
+#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Core/ConstantValue.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/executeQuery.h>
+#include <Interpreters/normalizeDivision.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -151,6 +153,14 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
 
     checkNoEval(query);
 
+    /// The outer query's `ReplaceQueryParameterVisitor` pass cannot see the placeholders inside the
+    /// generated query text, and the analyzer rejects a remaining `ASTQueryParameter`, so substitute
+    /// them here, same as `executeQueryImpl` does right after parsing a usual query. The visitor
+    /// scopes the `param_*` bindings of a `SETTINGS` clause to its own query, so a generated query
+    /// can also bind its own parameters.
+    const auto & query_parameters = context->getQueryParameters();
+    ReplaceQueryParameterVisitor(query_parameters).visit(query);
+
     /// The generated query cannot disable the analyzer in a SETTINGS clause, the same way a usual
     /// query cannot: such a change is rewritten to `1`.
     normalizeAnalyzerSettings(query);
@@ -206,6 +216,11 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks]);
 
+    /// The construction settings snippets are parsed into ASTs only by the wrapping above and can
+    /// reference query parameters as well, so substitute once more, same as `executeQueryImpl` does.
+    if (!query_parameters.empty())
+        ReplaceQueryParameterVisitor(query_parameters).visit(query);
+
     /// The remaining prechecks `executeQueryImpl` runs on a usual query, in its order: the identifier
     /// format, then the AST size limits. Both read the generated query's own settings, and both run
     /// after the wrapping above, so they see the AST that is stored and analyzed.
@@ -216,6 +231,13 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
         strict_identifier_format_settings.enforce_strict_identifier_format = true;
         query->format(buf, strict_identifier_format_settings);
     }
+
+    /// Resolve the meaning of division from `sql_compatible_division_for_integers`, same as
+    /// `executeQueryImpl` does for a usual query: the analyzer does not read this setting, a parsed
+    /// `divide` has to become `divideExact` before the analysis. It runs after the wrapping above, to
+    /// cover the construction settings snippets, and after the identifier format check, because it
+    /// pins the automatic column names with aliases that are not subject to that check.
+    normalizeDivision(*query, limits_context);
 
     if (inner_settings[Setting::max_ast_depth])
         query->checkDepth(inner_settings[Setting::max_ast_depth]);
