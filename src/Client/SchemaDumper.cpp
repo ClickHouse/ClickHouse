@@ -2580,7 +2580,9 @@ void prepareCreateForReplay(TableInfo & table, const String & engine, const Cont
     }
 }
 
-std::vector<ASTPtr> tableFunctionStructures(const ASTFunction & function, const ContextPtr & context);
+std::vector<ASTPtr> tableFunctionStructures(
+    const ASTFunction & function, const ContextPtr & context, const NamedCollectionsReader & named_collections,
+    String * unreadable_collection);
 
 /// Combines server dependency columns with parsed view references and drops implicit storage.
 std::vector<TableInfo> resolveTables(
@@ -2875,7 +2877,7 @@ std::vector<TableInfo> resolveTables(
             {
                 select_ast = create->as_table_function->ptr();
                 if (const auto * function = create->as_table_function->as<ASTFunction>())
-                    structures = tableFunctionStructures(*function, clusters.context);
+                    structures = tableFunctionStructures(*function, clusters.context, clusters.named_collections, nullptr);
             }
             else if (engine && (equalsCaseInsensitive(engine->name, "Remote") || equalsCaseInsensitive(engine->name, "RemoteSecure")))
                 select_ast = engine->ptr();
@@ -4170,30 +4172,69 @@ std::optional<Field> tryFoldStructureArgument(const ASTPtr & argument, const Con
 }
 
 /// The column lists that a table function may read as its structure, whose defaults its CREATE and every ATTACH analyze: each
-/// argument, or value of a `key = value` one, that is a string or folds to one and parses as `parseColumnsListFromString` parses it.
-std::vector<ASTPtr> tableFunctionStructures(const ASTFunction & function, const ContextPtr & context)
+/// argument, or value of a `key = value` one, that is a string or folds to one and parses as `parseColumnsListFromString` parses it,
+/// and the `structure` of the named collection it names, unless an argument overrides it. A collection this session cannot read,
+/// or sees masked, is named in `unreadable_collection` instead.
+std::vector<ASTPtr> tableFunctionStructures(
+    const ASTFunction & function, const ContextPtr & context, const NamedCollectionsReader & named_collections,
+    String * unreadable_collection)
 {
     std::vector<ASTPtr> structures;
-    const ASTs arguments = function.arguments ? function.arguments->children : ASTs{};
-    for (ASTPtr argument : arguments)
+    auto add = [&](const String & text)
     {
-        if (const auto * equals = argument->as<ASTFunction>(); equals && equals->name == "equals" && equals->arguments
-            && equals->arguments->children.size() == 2 && equals->arguments->children[0]->as<ASTIdentifier>())
-            argument = equals->arguments->children[1];
-        std::optional<Field> value;
-        if (const auto * literal = argument->as<ASTLiteral>())
-            value = literal->value;
-        else if (argument->as<ASTFunction>())
-            value = tryFoldStructureArgument(argument, context);
-        if (!value || value->getType() != Field::Types::String)
-            continue;
-        const String & text = value->safeGet<String>();
         ParserColumnDeclarationList parser(true, true);
         String error;
         const char * begin = text.data();
         if (ASTPtr columns = tryParseQuery(parser, begin, text.data() + text.size(), error, false, "columns declaration list", false, 0,
                 DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true))
             structures.push_back(std::move(columns));
+    };
+    const ASTs arguments = function.arguments ? function.arguments->children : ASTs{};
+    bool overrides_structure = false;
+    for (ASTPtr argument : arguments)
+    {
+        /// `getKeyValueFromAST` also reads a key written as a string.
+        if (const auto * equals = argument->as<ASTFunction>(); equals && equals->name == "equals" && equals->arguments
+            && equals->arguments->children.size() == 2)
+        {
+            String key;
+            const auto * key_literal = equals->arguments->children[0]->as<ASTLiteral>();
+            if (key_literal && key_literal->value.getType() == Field::Types::String)
+                key = key_literal->value.safeGet<String>();
+            else if (const auto * key_identifier = equals->arguments->children[0]->as<ASTIdentifier>())
+                key = key_identifier->name();
+            if (!key.empty())
+            {
+                overrides_structure |= key == "structure";
+                argument = equals->arguments->children[1];
+            }
+        }
+        std::optional<Field> value;
+        if (const auto * literal = argument->as<ASTLiteral>())
+            value = literal->value;
+        else if (argument->as<ASTFunction>())
+            value = tryFoldStructureArgument(argument, context);
+        if (value && value->getType() == Field::Types::String)
+            add(value->safeGet<String>());
+    }
+    const size_t slot = endsWithCaseInsensitive(function.name, "Cluster") ? 1 : 0;
+    String name;
+    if (!overrides_structure && tableFunctionUsesNamedCollections(function.name) && !tableFunctionTakesNoComputedStructure(function.name)
+        && arguments.size() > slot && tryGetIdentifierNameInto(arguments[slot], name))
+    {
+        const auto & collections = named_collections();
+        const auto collection = collections.find(name);
+        const String * structure = nullptr;
+        if (collection != collections.end())
+            if (const auto it = collection->second.find("structure"); it != collection->second.end())
+                structure = &it->second;
+        if (collection == collections.end() || (structure && *structure == "[HIDDEN]"))
+        {
+            if (unreadable_collection)
+                *unreadable_collection = name;
+        }
+        else if (structure)
+            add(*structure);
     }
     return structures;
 }
@@ -6360,7 +6401,8 @@ bool indexRefusesMixedTypes(const String & type)
 /// analyzed expressions analyze with together, else warns and keeps the dump session's, and warns when its storage needs non-defaults.
 void markTypingSettings(
     std::vector<TableInfo> & tables, const std::map<String, bool> & session_values, const std::map<String, bool> & default_values,
-    const AnalyzesOnSource & analyzes_on_source, const ProbeCatalog & catalog, std::ostream & err)
+    const AnalyzesOnSource & analyzes_on_source, const ProbeCatalog & catalog, const NamedCollectionsReader & named_collections,
+    std::ostream & err)
 {
     for (auto & table : tables)
     {
@@ -6402,8 +6444,15 @@ void markTypingSettings(
         }
         std::set<String> own_carried = typingSettingsCarriedBy(*ast);
         std::vector<ASTPtr> structures;
+        String unreadable_collection;
         if (const auto * function = create->as_table_function ? create->as_table_function->as<ASTFunction>() : nullptr)
-            structures = tableFunctionStructures(*function, catalog.context);
+            structures = tableFunctionStructures(*function, catalog.context, named_collections, &unreadable_collection);
+        /// The dependency loop cannot read that structure either, so this one warning covers its ordering too.
+        if (!unreadable_collection.empty())
+            err << "Warning: " << backQuoteIfNeed(table.database) << "." << backQuoteIfNeed(table.name)
+                << " may read its structure from named collection " << backQuoteIfNeed(unreadable_collection)
+                << ", whose values this session cannot read, so the dump does not order it after what the defaults of that structure "
+                << "read, nor set the typing settings they need.\n";
         for (const auto & structure : structures)
         {
             const auto carried = typingSettingsCarriedBy(*structure);
@@ -7082,7 +7131,8 @@ void dumpDatabaseSchema(
                     typing_default_values[name_column[i].safeGet<String>()] = default_column[i].safeGet<String>() != "0";
                 }
             }, context->getSettingsRef());
-        markTypingSettings(tables, typing_session_values, typing_default_values, analyzes_on_source, probe_catalog, err);
+        markTypingSettings(
+            tables, typing_session_values, typing_default_values, analyzes_on_source, probe_catalog, named_collections, err);
     }
 
     if (output_dir.empty())
