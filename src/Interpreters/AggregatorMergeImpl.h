@@ -9,6 +9,7 @@
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
 #include <Columns/ColumnAggregateFunction.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Interpreters/AggregationUtils.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/AggregatorVariantGroups.h>
@@ -38,6 +39,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char aggregator_merge_collect_states_throw[];
+    extern const char aggregator_convert_queued_states_throw[];
 }
 
 /// The row capacity of each chunk that `convertToBlockImpl` emits. +1 for `nullKeyData`: if the table
@@ -55,7 +57,7 @@ inline size_t convertedBlockSize(size_t table_size, size_t max_block_size, size_
     return std::min(max_block_size, table_size) + 1;
 }
 
-/// Extract raw key column pointers from partially aggregated columns, materializing `ColumnConst` keys.
+/// Extract raw key column pointers from partially aggregated columns, materializing `ColumnConst` keys and replacing negative zeros.
 inline ColumnRawPtrs makeRawKeyColumnsForMerging(const Columns & columns, size_t keys_size, Columns & materialized_key_columns)
 {
     ColumnRawPtrs key_columns(keys_size);
@@ -72,6 +74,7 @@ inline ColumnRawPtrs makeRawKeyColumnsForMerging(const Columns & columns, size_t
             key_columns[i] = column.get();
         }
     }
+    replaceNegativeZeros(key_columns, materialized_key_columns);
     return key_columns;
 }
 
@@ -1457,6 +1460,11 @@ Chunks Aggregator::convertToBlockImplFinal(
         const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
         IColumn::SerializationSettings serialization_settings{
             .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
+        if (unlikely(places.size() == 1))
+            fiu_do_on(FailPoints::aggregator_convert_queued_states_throw,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault while converting the states of a block");
+            });
         method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref, &serialization_settings);
         places.emplace_back(mapped);
 
@@ -1465,26 +1473,36 @@ Chunks Aggregator::convertToBlockImplFinal(
 
         if (!return_single_block && places.size() >= max_block_size)
         {
+            /// `insertResultsIntoColumns` owns the states of `places` from the call on, also when it throws, so the `catch` must not see them.
+            SCOPE_EXIT({ places.clear(); });
             chunks.emplace_back(
                 insertResultsIntoColumns(places, std::move(out_cols.value()), arena, has_null_key_data, use_compiled_functions));
-            places.clear();
             out_cols.reset();
             has_null_key_data = false;
         }
     };
 
-    if (allow_having_prefilter)
-        data.forEachValue([&](const auto & key, auto & mapped) { fill_block.template operator()<true>(key, mapped); });
-    else
-        data.forEachValue([&](const auto & key, auto & mapped) { fill_block.template operator()<false>(key, mapped); });
-
-    if (skipped)
-        ProfileEvents::increment(ProfileEvents::AggregationHavingPrefilterGroupsSkipped, skipped);
-
-    if (untruncated_keys)
+    try
     {
-        untruncated_keys->bytes = key_bytes_meter->getBytes();
-        untruncated_keys->sample_columns = key_bytes_meter->detachSample();
+        if (allow_having_prefilter)
+            data.forEachValue([&](const auto & key, auto & mapped) { fill_block.template operator()<true>(key, mapped); });
+        else
+            data.forEachValue([&](const auto & key, auto & mapped) { fill_block.template operator()<false>(key, mapped); });
+
+        if (skipped)
+            ProfileEvents::increment(ProfileEvents::AggregationHavingPrefilterGroupsSkipped, skipped);
+
+        if (untruncated_keys)
+        {
+            untruncated_keys->bytes = key_bytes_meter->getBytes();
+            untruncated_keys->sample_columns = key_bytes_meter->detachSample();
+        }
+    }
+    catch (...)
+    {
+        /// The cells of the queued states are already nulled, so the table no longer destroys them.
+        destroyDetachedSources(places, /*first_function=*/ 0, /*skip_compiled=*/ false);
+        throw;
     }
 
     if (return_single_block)

@@ -107,6 +107,11 @@ namespace ErrorCodes
 }
 
 
+namespace FailPoints
+{
+    extern const char aggregator_convert_insert_results_throw[];
+}
+
 /// The per-method code is instantiated in `AggregatorExecute*.cpp`, `AggregatorMerge*.cpp` and
 /// `AggregatorConvert*.cpp`, see `AggregatorExecuteImpl.h` and `AggregatorMergeImpl.h`.
 APPLY_FOR_AGGREGATOR_VARIANT_GROUPS(AGGREGATOR_EXTERN_EXECUTE)
@@ -2503,6 +2508,10 @@ Chunk Aggregator::insertResultsIntoColumns(
             ++aggregate_functions_destroy_index;
 
             aggregate_functions[destroy_index]->insertResultIntoBatch(0, places.size(), places.data(), offset, *final_aggregate_column, arena);
+            fiu_do_on(FailPoints::aggregator_convert_insert_results_throw,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault while inserting the results of a block");
+            });
         }
     }
     catch (...)
@@ -2515,7 +2524,6 @@ Chunk Aggregator::insertResultsIntoColumns(
 #if USE_EMBEDDED_COMPILER
         if (use_compiled_functions && is_aggregate_function_compiled[aggregate_functions_destroy_index])
         {
-            ++aggregate_functions_destroy_index;
             continue;
         }
 #endif
