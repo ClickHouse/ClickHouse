@@ -523,6 +523,10 @@ public:
         UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> original_inputs(actions_dag.getInputs().begin(), actions_dag.getInputs().end());
         const auto * filter_node = filter_column_name.empty() ? nullptr : &actions_dag.findInOutputs(filter_column_name);
 
+        if (filter_node)
+            for (const auto * atom : ActionsDAG::extractConjunctionAtoms(removeAliases(filter_node)))
+                filter_conjuncts.insert(removeAliases(atom));
+
         /// Copy pointers to nodes to avoid the modification of nodes in the dag while iterating over them.
         auto nodes_ptrs = actions_dag.getNodesPointers();
 
@@ -600,6 +604,8 @@ private:
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
     IndexReadTasks index_read_tasks;
+    /// Atoms of the filter's conjunction: a row where one is 0 or NULL is filtered out either way.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> filter_conjuncts;
 
     /// has/hasAll/hasAny operate on array elements directly, bypassing the tokenizer, preprocessor, and postprocessor.
     static bool needApplyTokenizer(const String & function_name)
@@ -739,7 +745,8 @@ private:
         const bool can_restore_nulls = !preprocessor_makes_nulls || nullable_argument;
 
         if (direct_read_from_text_index && can_restore_nulls)
-            node = replaceFunctionsToVirtualColumns(*node, std::move(selected_conditions), nullable_argument, context);
+            node = replaceFunctionsToVirtualColumns(
+                *node, std::move(selected_conditions), nullable_argument, filter_conjuncts.contains(&function_node), context);
 
         return node;
     }
@@ -1046,6 +1053,7 @@ private:
         const ActionsDAG::Node & function_node,
         VectorWithMemoryTracking<SelectedCondition> selected_conditions,
         const ActionsDAG::Node * nullable_argument,
+        bool is_filter_conjunct,
         const ContextPtr & context)
     {
         std::erase_if(selected_conditions, [](const auto & condition) { return condition.virtual_column.name.empty(); });
@@ -1154,8 +1162,8 @@ private:
         }
 
         /// The UInt8 virtual column holds 0 where the predicate is NULL; `NOT`, `isNull` and reading the
-        /// value tell the two apart.
-        if (nullable_argument)
+        /// value tell the two apart, a filter conjunct does not.
+        if (nullable_argument && !is_filter_conjunct)
             result_node = &addNullsOfArgument(*result_node, *nullable_argument, has_exact_search, context);
 
         /// If the type of original function does not match the type of replacement,

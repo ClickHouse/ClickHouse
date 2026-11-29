@@ -85,7 +85,7 @@ SELECT id, hasToken(str, 'hello') AS matched FROM tab WHERE matched OR isNull(ma
 SELECT '-- the index is still read directly, and only the null map of the column with it';
 SELECT count() > 0 FROM
 (
-    EXPLAIN actions = 1 SELECT count() FROM tab WHERE hasToken(str, 'hello')
+    EXPLAIN actions = 1 SELECT count() FROM tab WHERE NOT hasToken(str, 'hello')
     -- CI may inject direct read False; INPUT actions are only printed by the legacy plan format
     SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, explain_query_plan_default = 'legacy'
 )
@@ -93,7 +93,7 @@ WHERE explain LIKE '%INPUT%\_\_text_index%';
 
 SELECT count() > 0 FROM
 (
-    EXPLAIN actions = 1 SELECT count() FROM tab WHERE hasToken(str, 'hello')
+    EXPLAIN actions = 1 SELECT count() FROM tab WHERE NOT hasToken(str, 'hello')
     -- CI may inject direct read False; INPUT actions are only printed by the legacy plan format
     SETTINGS use_skip_indexes = 1, query_plan_direct_read_from_text_index = 1, explain_query_plan_default = 'legacy'
 )
