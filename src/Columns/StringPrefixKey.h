@@ -89,13 +89,13 @@ struct StringPrefixKeyGetter
     /// `offsets[-1]` must be readable and equal to zero, as in `ColumnString`.
     const UInt64 * offsets;
 
-    ALWAYS_INLINE std::string_view get(size_t row) const
+    [[nodiscard]] ALWAYS_INLINE std::string_view get(size_t row) const
     {
         UInt64 offset = offsets[static_cast<ssize_t>(row) - 1];
         return {reinterpret_cast<const char *>(chars + offset), offsets[row] - offset};
     }
 
-    ALWAYS_INLINE UInt64 key(size_t row, size_t offset) const { return stringPrefixKey(get(row), offset); }
+    [[nodiscard]] ALWAYS_INLINE UInt64 key(size_t row, size_t offset) const { return stringPrefixKey(get(row), offset); }
 };
 
 /// Strings of `ColumnFixedString`.
@@ -104,8 +104,8 @@ struct FixedStringPrefixKeyGetter
     const UInt8 * chars;
     size_t n;
 
-    ALWAYS_INLINE std::string_view get(size_t row) const { return {reinterpret_cast<const char *>(chars + row * n), n}; }
-    ALWAYS_INLINE UInt64 key(size_t row, size_t offset) const { return stringPrefixKey(get(row), offset); }
+    [[nodiscard]] ALWAYS_INLINE std::string_view get(size_t row) const { return {reinterpret_cast<const char *>(chars + row * n), n}; }
+    [[nodiscard]] ALWAYS_INLINE UInt64 key(size_t row, size_t offset) const { return stringPrefixKey(get(row), offset); }
 };
 
 inline StringPrefixKeyGetter prefixKeyGetter(const ColumnString & column)

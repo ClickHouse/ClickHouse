@@ -175,7 +175,7 @@ struct GroupArraySortedData
 
     /// Whether a string would not get into the result, checked without making a `Field` and copying the string:
     /// when the heap is full, most values are not less than its maximum and are rejected.
-    ALWAYS_INLINE bool rejectsString(std::string_view value, size_t max_elements) const
+    [[nodiscard]] ALWAYS_INLINE bool rejectsString(std::string_view value, size_t max_elements) const
     {
         if constexpr (is_value_generic_field && strategy == GroupArraySortedStrategy::heap)
             return values.size() >= max_elements && value >= std::string_view(values[0].template safeGet<String>());

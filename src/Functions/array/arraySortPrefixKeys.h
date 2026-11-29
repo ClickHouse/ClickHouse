@@ -22,9 +22,9 @@ struct NullablePrefixKeyGetter
     NestedGetString nested;
     const UInt8 * null_map;
 
-    ALWAYS_INLINE std::string_view get(size_t row) const { return nested.get(row); }
+    [[nodiscard]] ALWAYS_INLINE std::string_view get(size_t row) const { return nested.get(row); }
 
-    ALWAYS_INLINE UInt64 key(size_t row, size_t offset) const
+    [[nodiscard]] ALWAYS_INLINE UInt64 key(size_t row, size_t offset) const
     {
         if (null_map[row])
             return positive ? std::numeric_limits<UInt64>::max() : 0;
@@ -45,8 +45,8 @@ struct DictionaryPrefixKeyGetter
     DictionaryGetString dictionary;
     const Index * indexes;
 
-    ALWAYS_INLINE std::string_view get(size_t row) const { return dictionary.get(indexes[row]); }
-    ALWAYS_INLINE UInt64 key(size_t row, size_t offset) const { return dictionary.key(indexes[row], offset); }
+    [[nodiscard]] ALWAYS_INLINE std::string_view get(size_t row) const { return dictionary.get(indexes[row]); }
+    [[nodiscard]] ALWAYS_INLINE UInt64 key(size_t row, size_t offset) const { return dictionary.key(indexes[row], offset); }
 };
 
 /// Calls `apply(get_string)` with a getter of the strings of the rows of `column` (see `PrefixKeySort`)
