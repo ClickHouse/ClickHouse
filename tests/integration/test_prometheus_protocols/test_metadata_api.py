@@ -209,17 +209,22 @@ def test_table_of_version_5():
     assert data == {"cpu_usage": ALL_METADATA["cpu_usage"]}
 
 
-# The endpoint reads the metric families through `timeSeriesMetricFamilies` as the user of the request,
-# so it needs `SHOW COLUMNS` on the TimeSeries table, which `SELECT` on the table implies.
+# The endpoint needs `SELECT` on the TimeSeries table, asked for before the table is looked up;
+# it also implies the `SHOW COLUMNS` that `timeSeriesMetricFamilies` checks as the user of the request.
 def test_metadata_requires_show_columns():
     node.query("DROP USER IF EXISTS metadata_reader")
     node.query("CREATE USER metadata_reader IDENTIFIED BY 'password'")
     try:
         node.query("GRANT CREATE TEMPORARY TABLE ON *.* TO metadata_reader")
         params = {"user": "metadata_reader", "password": "password"}
-        error = get_bad_data_from_api("/api/v1/metadata", params=params)["error"]
-        assert "Not enough privileges" in error, error
-        assert "SHOW COLUMNS ON default.prometheus" in error, error
+        response = requests.get(
+            f"http://{node.ip_address}:9093/api/v1/metadata", params=params
+        )
+        assert response.status_code == 403, response.text
+        data = response.json()
+        assert data["status"] == "error", data
+        assert "Not enough privileges" in data["error"], data
+        assert "SELECT ON default.prometheus" in data["error"], data
         node.query("GRANT SELECT ON default.prometheus TO metadata_reader")
         data = get_json_from_api("/api/v1/metadata", params=params)["data"]
         assert data == ALL_METADATA

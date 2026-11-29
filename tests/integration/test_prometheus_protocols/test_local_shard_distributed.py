@@ -85,7 +85,7 @@ STRICT_SPLIT_SETTING = {
     "min_insert_block_size_rows": 0,
     "min_insert_block_size_bytes": 0,
 }
-# The samples of those requests, later than any other test's.
+# The time of the first sample of those requests.
 STRICT_SPLIT_TIME = START_TIME + 1000000
 # cityHash64(host) % 2 over two shards of equal weight, shard 0 being the local one.
 LOCAL_HOST = "h3"
@@ -623,7 +623,8 @@ def strict_split_samples():
         int(
             node.query(
                 "SELECT sum(arrayCount(s -> s.1 >= "
-                f"toDateTime64({STRICT_SPLIT_TIME}, 3), samples)) FROM timeSeriesSamples({table})"
+                f"toDateTime64({STRICT_SPLIT_TIME}, 3), samples)) FROM timeSeriesSamples({table}) "
+                f"WHERE id IN (SELECT id FROM timeSeriesTags({table}) WHERE metric_name = 'strict_split_metric')"
             )
         )
         for table in MIXED_SHARDS
