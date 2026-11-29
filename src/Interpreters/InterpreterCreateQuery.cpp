@@ -978,6 +978,16 @@ void throwIfTableFunctionCannotBeUsedToCreateTable(const ASTPtr & table_function
     throwIfNestedTableFunctionDependsOnCurrentUserGrants(table_function_ast, context);
 }
 
+/// Like its column types, the structure of an attached table may keep a state version 0.
+ContextPtr getTableFunctionContext(const ASTCreateQuery & create, const ContextPtr & context)
+{
+    if (!create.attach)
+        return context;
+    auto attach_context = Context::createCopy(context);
+    attach_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
+    return attach_context;
+}
+
 /// Whether `database_replicated_allow_only_replicated_engine` restricts the tables that `create` may define.
 bool isOnlyReplicatedEngineAllowed(const ASTCreateQuery & create, const DatabasePtr & database, const ContextPtr & context)
 {
@@ -1072,7 +1082,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// A table function inherited by `CREATE TABLE copy AS src` from `src`.
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
-                create.as_table_function->ptr(), getContext(), isReplayedTableDefinition(mode, create, getContext())))
+                create.as_table_function->ptr(),
+                getTableFunctionContext(create, getContext()),
+                isReplayedTableDefinition(mode, create, getContext())))
             getContext()->checkAccess(*access);
 
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
@@ -3047,14 +3059,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "SQL SECURITY is not supported for tables created from a table function");
 
         auto table_function_ast = create.as_table_function->ptr();
-        auto table_function_context = getContext();
-        if (create.attach)
-        {
-            /// Like its column types, the structure of an attached table may keep a state version 0.
-            auto attach_context = Context::createCopy(getContext());
-            attach_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
-            table_function_context = attach_context;
-        }
+        auto table_function_context = getTableFunctionContext(create, getContext());
         auto table_function = TableFunctionFactory::instance().get(
             table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()));
 
@@ -4316,7 +4321,7 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     /// Required here, not where the table is built: `ON CLUSTER` and `Replicated` databases build it with full access.
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
-                create.as_table_function->ptr(), getContext(), /*is_replayed_definition=*/ false))
+                create.as_table_function->ptr(), getTableFunctionContext(create, getContext()), /*is_replayed_definition=*/ false))
             required_access.push_back(std::move(*access));
 
     /// `ATTACH TABLE ... FROM '<path>'` reads a directory in `user_files` as the table data and then moves it to the

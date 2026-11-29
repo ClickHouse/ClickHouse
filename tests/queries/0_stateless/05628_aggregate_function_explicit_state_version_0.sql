@@ -32,6 +32,8 @@ CREATE TABLE t_v0 (k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(U
 INSERT INTO t_v0 SELECT 1, sumMapState([1::UInt8], [2::UInt8]);
 ALTER TABLE t MODIFY COLUMN s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8));
 CREATE TABLE tf AS file(currentDatabase() || '_05628.rb', RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
+-- Unlike `file`, `redis` parses its structure along with its other arguments.
+CREATE TABLE tr AS redis('127.0.0.1:1', 'k', 'k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
 BACKUP TABLE t_v0 TO Memory('b_05628') FORMAT Null;
 
 SET allow_suspicious_aggregate_function_version_0 = 0;
@@ -44,6 +46,12 @@ ATTACH TABLE t_v0;
 SELECT sumMapMerge(s) FROM t_v0;
 DETACH TABLE tf;
 ATTACH TABLE tf;
+DETACH TABLE tr;
+ATTACH TABLE tr;
+-- A full `ATTACH` needs a `UUID` in an `Atomic` database, but not in a `Memory` one.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tr_full (k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))) AS redis('127.0.0.1:1', 'k', 'k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 RESTORE TABLE t_v0 AS t_v0_restored FROM Memory('b_05628') FORMAT Null;
 SELECT sumMapMerge(s) FROM t_v0_restored;
 
@@ -51,4 +59,5 @@ DROP TABLE t;
 DROP TABLE t_allowed;
 DROP TABLE t_v0;
 DROP TABLE tf;
+DROP TABLE tr;
 DROP TABLE t_v0_restored;
