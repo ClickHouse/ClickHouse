@@ -966,10 +966,7 @@ private:
     /// hashing state is a `ColumnsHashing::SubRangeState` built over those rows only. `distinct_key_counter`,
     /// which an adaptive producer under a throw-mode limit passes, takes every key that the table inserts, by
     /// the hash of the key in the table: the routing hash of its staged records (see
-    /// `AdaptiveDistinctKeyCounter`). A state that precomputes the hashes of its rows gives the hash without
-    /// hashing the key again: after the emplace of a row, `getPrecomputedHash` returns its hash while
-    /// `can_precompute_hashes` holds. A `PackedStringRef` key stores its hash, so the table hashes it without
-    /// reading the string.
+    /// `AdaptiveDistinctKeyCounter` and `DistinctKeyCounterFeed`).
     template <bool for_sub_range = false>
     void executeImpl(
         AggregatedDataVariants & result,

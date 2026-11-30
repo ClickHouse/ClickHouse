@@ -1649,6 +1649,48 @@ private:
 
 }
 
+namespace
+{
+
+/// Feeds the distinct key counter of an adaptive producer from an aggregation loop. The feed keeps its
+/// values in memory, and its call is out of line, cold and takes only a row, so the loop keeps no register
+/// for it. A register held for the feed would cost every row a reload from the stack, even when no keys
+/// are counted.
+template <typename Data, typename State>
+struct DistinctKeyCounterFeed
+{
+    /// Null when the producer counts no keys.
+    AdaptiveDistinctKeyCounter * counter;
+    Data & data;
+    State & state;
+    Arena & pool;
+
+    /// Adds the key of `row` by its hash in the table, which is the routing hash of the key's staged records
+    /// (see `AdaptiveDistinctKeyCounter`). The caller guarantees that `counter` is set and that the table has
+    /// just inserted the key of `row`. A state that precomputes the hashes of its rows gives the hash without
+    /// hashing the key again: after the emplace of a row, `getPrecomputedHash` returns its hash while
+    /// `can_precompute_hashes` holds. Otherwise the key is taken from `state` again, and the state and `pool`
+    /// stay as they were: a serialized key is written again, with the same bytes, into the scratch that the
+    /// emplace result points to, or it is allocated in `pool` and rolled back. A `PackedStringRef` key stores
+    /// its hash, so the table hashes it without reading the string.
+    [[gnu::cold]] NO_INLINE void addRow(size_t row) const
+    {
+        if constexpr (State::has_pre_computed_hashes)
+        {
+            if (state.can_precompute_hashes)
+            {
+                counter->add(state.getPrecomputedHash(data, row));
+                return;
+            }
+        }
+        auto key_holder = state.getKeyHolder(row, pool);
+        counter->add(data.hash(keyHolderGetKey(key_holder)));
+        keyHolderDiscardKey(key_holder);
+    }
+};
+
+}
+
 /// Register each key's presence, without building any aggregate state. This is the whole of the work for a
 /// set method, and it is also the fast path a map method takes when it happens to have no aggregates - there
 /// the cell's mapped value is set to a non-null dummy, so the existing "is this cell occupied" checks still
@@ -1683,6 +1725,8 @@ void NO_INLINE Aggregator::executeImplBatchNoAggregates(
 
     TopKRowFilter<top_k, decltype(method.top_k_heap)> top_k_rows(method.top_k_heap);
     top_k_rows.startBatch(key_columns, key_start, key_end);
+    const DistinctKeyCounterFeed<typename Method::Data, State> distinct_key_feed{
+        distinct_key_counter, method.data, state, *aggregates_pool};
 
     static constexpr bool prefetch_cells = prefetch && HasPrefetchMemberFunc<decltype(method.data), KeyHolder>;
     ColumnsHashing::LookAheadKeysFor<prefetch_cells, KeyHolder> look_ahead_keys(key_start);
@@ -1712,16 +1756,8 @@ void NO_INLINE Aggregator::executeImplBatchNoAggregates(
                 emplace_result.setMapped(place);
         }
 
-        /// The counter is tested first, so a batch without one does not branch on whether a key is new.
-        if (distinct_key_counter && emplace_result.isInserted())
-        {
-            if constexpr (State::has_pre_computed_hashes)
-                distinct_key_counter->add(
-                    state.can_precompute_hashes ? state.getPrecomputedHash(method.data, i)
-                                                : method.data.hash(emplace_result.getKey()));
-            else
-                distinct_key_counter->add(method.data.hash(emplace_result.getKey()));
-        }
+        if (distinct_key_feed.counter && emplace_result.isInserted()) [[unlikely]]
+            distinct_key_feed.addRow(i);
 
         top_k_rows.admit(state, i, emplace_result);
         if (top_k_rows.needsTrim())
@@ -1790,6 +1826,8 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
     }
 
     TopKRowFilter<top_k, decltype(method.top_k_heap)> top_k_rows(method.top_k_heap);
+    const DistinctKeyCounterFeed<typename Method::Data, State> distinct_key_feed{
+        distinct_key_counter, method.data, state, *aggregates_pool};
 
     if (all_keys_are_const)
     {
@@ -1799,16 +1837,9 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
             auto emplace_result = state.emplaceKey(method.data, 0, *aggregates_pool);
             if (emplace_result.isInserted())
             {
-                if (distinct_key_counter)
-                {
-                    if constexpr (State::has_pre_computed_hashes)
-                        distinct_key_counter->add(
-                            state.can_precompute_hashes ? state.getPrecomputedHash(method.data, 0)
-                                                        : method.data.hash(emplace_result.getKey()));
-                    else
-                        distinct_key_counter->add(method.data.hash(emplace_result.getKey()));
-                }
                 getInlineCountState(emplace_result.getMapped()) = count;
+                if (distinct_key_feed.counter) [[unlikely]]
+                    distinct_key_feed.addRow(0);
             }
             else
                 getInlineCountState(emplace_result.getMapped()) += count;
@@ -1861,16 +1892,9 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
 
             if (emplace_result.isInserted())
             {
-                if (distinct_key_counter)
-                {
-                    if constexpr (State::has_pre_computed_hashes)
-                        distinct_key_counter->add(
-                            state.can_precompute_hashes ? state.getPrecomputedHash(method.data, i)
-                                                        : method.data.hash(emplace_result.getKey()));
-                    else
-                        distinct_key_counter->add(method.data.hash(emplace_result.getKey()));
-                }
                 getInlineCountState(emplace_result.getMapped()) = 1;
+                if (distinct_key_feed.counter) [[unlikely]]
+                    distinct_key_feed.addRow(i);
             }
             else
                 ++getInlineCountState(emplace_result.getMapped());
@@ -2069,6 +2093,8 @@ void NO_INLINE Aggregator::executeImplBatch(
     state.resetCache();
 
     TopKRowFilter<top_k, decltype(method.top_k_heap)> top_k_rows(method.top_k_heap);
+    const DistinctKeyCounterFeed<typename Method::Data, State> distinct_key_feed{
+        distinct_key_counter, method.data, state, *aggregates_pool};
     [[maybe_unused]] std::vector<DestroyedState> destroyed_states;
     /// Assign at the branch tails so `no_more_keys` is not live across either loop.
     bool all_places_are_non_null = false;
@@ -2107,16 +2133,6 @@ void NO_INLINE Aggregator::executeImplBatch(
             /// If a new key is inserted, initialize the states of the aggregate functions, and possibly something related to the key.
             if (emplace_result.isInserted())
             {
-                if (distinct_key_counter)
-                {
-                    if constexpr (State::has_pre_computed_hashes)
-                        distinct_key_counter->add(
-                            state.can_precompute_hashes ? state.getPrecomputedHash(method.data, i)
-                                                        : method.data.hash(emplace_result.getKey()));
-                    else
-                        distinct_key_counter->add(method.data.hash(emplace_result.getKey()));
-                }
-
                 /// exception-safety - if you can not allocate memory or create states, then destructors will not be called.
                 emplace_result.setMapped(nullptr);
 
@@ -2135,6 +2151,8 @@ void NO_INLINE Aggregator::executeImplBatch(
 
                 createAggregateStates(aggregate_data, use_compiled_functions);
                 emplace_result.setMapped(aggregate_data);
+                if (distinct_key_feed.counter) [[unlikely]]
+                    distinct_key_feed.addRow(i);
             }
             else
             {
