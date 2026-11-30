@@ -1051,14 +1051,16 @@ The timeouts are in milliseconds.
 | output\_read\_timeout                                 | 3600 * 1000             |
 | output\_write\_timeout                                | 3600 * 1000             |
 | output\_close\_timeout                                | 3600 * 1000             |
+| output\_heartbeat\_interval                           | 10 * 1000               |
+| dfs\_default\_uri                                     | "hdfs://localhost:9000" |
 | hadoop\_security\_authentication                      | "simple"                |
 | hadoop\_security\_kerberos\_ticket\_cache\_path       | ""                      |
 
 The parameters of libhdfs3 that tune its internal caches, thread pools and logging are accepted and ignored:
 `input_localread_mappedfile`, `input_localread_default_buffersize`, `input_localread_blockinfo_cachesize`,
-`rpc_client_ping_interval`, `output_packetpool_size`, `output_heartbeat_interval`, `dfs_client_read_shortcircuit_streams_cache_size`,
+`rpc_client_ping_interval`, `output_packetpool_size`, `dfs_client_read_shortcircuit_streams_cache_size`,
 `dfs_client_socketcache_expiryMsec`, `dfs_client_socketcache_capacity`, `dfs_client_read_striped_thread-pool_size`,
-`dfs_client_log_severity`, `dfs_default_uri`.
+`dfs_client_log_severity`.
 
 [HDFS Configuration Reference](https://hawq.apache.org/docs/userguide/2.3.0.0-incubating/reference/HDFSConfigurationParameterReference.html) might explain some parameters.
 
@@ -1069,12 +1071,17 @@ The parameters of libhdfs3 that tune its internal caches, thread pools and loggi
 |hadoop\_kerberos\_keytab                               | ""                      |
 |hadoop\_kerberos\_principal                            | ""                      |
 |libhdfs3\_conf                                         | ""                      |
+|dfs\_namenode\_kerberos\_principal                     | ""                      |
+|dfs\_datanode\_kerberos\_principal                     | ""                      |
+|ipc\_client\_fallback-to-simple-auth-allowed           | false                   |
 
 ### Limitations {#limitations}
 * `hadoop_security_kerberos_ticket_cache_path` and `libhdfs3_conf` can be global only, not user specific
 * The connections are authenticated, but neither signed nor encrypted: the RPC protection (`hadoop.rpc.protection`) must be `authentication`,
 and the data transfer between ClickHouse and the datanodes is not protected by SASL (`dfs.data.transfer.protection` must not be set).
-* Erasure-coded files are supported with the `RS` and `XOR` codecs. A failure of a datanode while writing an erasure-coded file fails the write.
+* Erasure-coded files are supported with the `RS` and `XOR` codecs. A write of an erasure-coded file continues if up to the number of parity units
+of a block group fail.
+* HDFS disks with the `plain` metadata type are not supported.
 
 ## Kerberos support {#kerberos-support}
 
@@ -1084,6 +1091,11 @@ Only the authentication is supported, datanode communications are not secured by
 security approach).
 
 If `hadoop_kerberos_keytab`, `hadoop_kerberos_principal` or `hadoop_security_kerberos_ticket_cache_path` are specified, Kerberos authentication will be used. `hadoop_kerberos_keytab` and `hadoop_kerberos_principal` are mandatory in this case.
+
+As in Hadoop, the Kerberos principals of the servers must be configured: `dfs_namenode_kerberos_principal`, and `dfs_datanode_kerberos_principal`
+for the calls to the datanodes that are authenticated with Kerberos rather than a block access token, for example, `hdfs/_HOST@EXAMPLE.COM`,
+where `_HOST` is replaced with the canonical name of the server. They are also read from `libhdfs3_conf`, so a copy of `hdfs-site.xml` of the cluster has them.
+A server without security is refused, unless `ipc_client_fallback-to-simple-auth-allowed` is `true`.
 ## HDFS Namenode HA support {#namenode-ha}
 
 ClickHouse supports HDFS namenode HA: a request is sent to the next namenode of a nameservice if a namenode is in the standby state or cannot be reached,

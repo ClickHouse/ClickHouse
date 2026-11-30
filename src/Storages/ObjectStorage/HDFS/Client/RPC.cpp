@@ -373,22 +373,19 @@ gss_cred_id_t acquireCredentials(const String & principal, const String & ticket
 class GSSAPIMechanism : public SaslMechanism
 {
 public:
-    /// The server is the configured `expected_principal`, so Kerberos authenticates exactly it, or the one it
-    /// advertises if none is configured.
+    /// The server is the configured `expected_principal`, so Kerberos authenticates exactly it.
     GSSAPIMechanism(const String & protocol, const String & server_id, const Credentials & client_credentials, const String & expected_principal)
     {
         /// The same as `SaslRpcClient.getServerPrincipal` in Hadoop.
         const String advertised = protocol + "/" + server_id;
-        if (!expected_principal.empty() && expected_principal.substr(0, expected_principal.find('@')) != advertised)
+        if (expected_principal.substr(0, expected_principal.find('@')) != advertised)
             throw Exception(ErrorCodes::KERBEROS_ERROR, "HDFS has the Kerberos principal {}, expected {}", advertised, expected_principal);
 
-        const String service = expected_principal.empty() ? protocol + "@" + server_id : expected_principal;
-        gss_buffer_desc name_buffer{service.size(), const_cast<char *>(service.data())};
+        gss_buffer_desc name_buffer{expected_principal.size(), const_cast<char *>(expected_principal.data())};
         OM_uint32 minor = 0;
-        OM_uint32 major = gss_import_name(&minor, &name_buffer,
-            expected_principal.empty() ? GSS_C_NT_HOSTBASED_SERVICE : const_cast<gss_OID>(GSS_KRB5_NT_PRINCIPAL_NAME), &target);
+        OM_uint32 major = gss_import_name(&minor, &name_buffer, const_cast<gss_OID>(GSS_KRB5_NT_PRINCIPAL_NAME), &target);
         if (GSS_ERROR(major))
-            throwGSSError(fmt::format("Cannot import the Kerberos service name {}", service), major, minor);
+            throwGSSError(fmt::format("Cannot import the Kerberos principal {}", expected_principal), major, minor);
         try
         {
             credentials = acquireCredentials(client_credentials.kerberos_principal, client_credentials.kerberos_ticket_cache_path);
@@ -824,8 +821,12 @@ String RPCClient::getAddress() const
 /// if it has no name, as in `InetAddress.getCanonicalHostName`.
 String RPCClient::getExpectedServerPrincipal(const Poco::Net::IPAddress & server_address) const
 {
-    String principal = protocol == "org.apache.hadoop.hdfs.protocol.ClientDatanodeProtocol"
-        ? settings->datanode_kerberos_principal : settings->namenode_kerberos_principal;
+    const bool datanode = protocol == "org.apache.hadoop.hdfs.protocol.ClientDatanodeProtocol";
+    String principal = datanode ? settings->datanode_kerberos_principal : settings->namenode_kerberos_principal;
+    /// The same as in Hadoop: without it, any service of the realm could authenticate as the server.
+    if (principal.empty())
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos principal of HDFS {} is not configured: set {}",
+            getAddress(), datanode ? "dfs.datanode.kerberos.principal" : "dfs.namenode.kerberos.principal");
     if (!principal.contains("_HOST"))
         return principal;
 

@@ -105,7 +105,7 @@ public:
     const String & getHost() const { return host; }
     UInt16 getPort() const { return port; }
     String getAddress() const;
-    /// The configured Kerberos principal of the server at `server_address`, empty if any principal is accepted.
+    /// The configured Kerberos principal of the server at `server_address`.
     String getExpectedServerPrincipal(const Poco::Net::IPAddress & server_address) const;
 
 private:

@@ -43,7 +43,7 @@ struct ClientSettings
     /// `ipc.client.fallback-to-simple-auth-allowed`: with Kerberos, whether a server without security is accepted.
     bool fallback_to_simple_auth_allowed = false;
     /// `dfs.namenode.kerberos.principal` and `dfs.datanode.kerberos.principal`: the expected principals of the servers,
-    /// `_HOST` is replaced with the host. Any principal is accepted if empty.
+    /// `_HOST` is replaced with the canonical name of the host. Required with Kerberos.
     String namenode_kerberos_principal;
     String datanode_kerberos_principal;
 
