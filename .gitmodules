@@ -107,9 +107,6 @@
 [submodule "contrib/openldap"]
 	path = contrib/openldap
 	url = https://github.com/openldap/openldap
-[submodule "contrib/libuv"]
-	path = contrib/libuv
-	url = https://github.com/ClickHouse/libuv
 [submodule "contrib/fmtlib"]
 	path = contrib/fmtlib
 	url = https://github.com/ClickHouse/fmt
