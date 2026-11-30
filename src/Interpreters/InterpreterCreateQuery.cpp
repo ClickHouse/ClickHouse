@@ -175,6 +175,12 @@ namespace Setting
     extern const SettingsBool use_legacy_to_time;
 }
 
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool enable_block_number_column;
+    extern const MergeTreeSettingsBool enable_block_offset_column;
+}
+
 namespace ServerSetting
 {
     extern const ServerSettingsBool ignore_empty_sql_security_in_create_view_query;
@@ -1042,6 +1048,56 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
     return {};
 }
 
+void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & create) const
+{
+    /// Lightweight updates identify rows by (`_block_number`, `_block_offset`) and require all parts of the table to be
+    /// written with these columns. If the server configuration enables them, write them to the definition of a new table:
+    /// only then it is known that the table had them from the start, whatever happens to the configuration later.
+    ///
+    /// It is done here, on the initiator and before the query is sent to the other hosts (`ON CLUSTER`) or replicas
+    /// (a `Replicated` database), so all of them get the definition of the initiator and not one from their own configuration.
+    /// A table restored from a backup or recovered from stored metadata is not a new table.
+    const auto context = getContext();
+    if (context->isDDLOrOnClusterInternal() || isSecondaryDDLReplay(context) || context->isRecoveryFromStoredMetadata() || is_restore_from_backup)
+        return;
+
+    if (!create.storage || !create.storage->engine || !endsWith(create.storage->engine->name, "MergeTree"))
+        return;
+
+    /// The old syntax of the engine has no SETTINGS clause.
+    const auto & engine = *create.storage->engine;
+    const bool has_engine_arguments = engine.arguments && !engine.arguments->children.empty();
+    if (has_engine_arguments && !create.storage->isExtendedStorageDefinition())
+        return;
+
+    const bool replicated = startsWith(engine.name, "Replicated");
+    const auto & server_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
+
+    auto add_if_enabled_and_absent = [&](std::string_view name, bool enabled)
+    {
+        if (!enabled)
+            return;
+
+        if (create.storage->settings)
+        {
+            for (const auto & change : create.storage->settings->changes)
+                if (MergeTreeSettings::resolveName(change.name) == name)
+                    return;
+        }
+        else
+        {
+            auto settings_ast = make_intrusive<ASTSetQuery>();
+            settings_ast->is_standalone = false;
+            create.storage->set(create.storage->settings, settings_ast);
+        }
+
+        create.storage->settings->changes.push_back(SettingChange{name, Field(UInt64(1))});
+    };
+
+    add_if_enabled_and_absent("enable_block_number_column", server_settings[MergeTreeSetting::enable_block_number_column]);
+    add_if_enabled_and_absent("enable_block_offset_column", server_settings[MergeTreeSetting::enable_block_offset_column]);
+}
+
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
     ASTCreateQuery & create, LoadingStrictnessLevel mode)
 {
@@ -1474,6 +1530,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     create.columns_list->setOrReplace(create.columns_list->projections, new_projections);
 
     validateTableStructure(create, properties);
+
+    if (mode <= LoadingStrictnessLevel::CREATE)
+        materializeBlockColumnSettings(create);
 
     chassert(as_database_saved.empty() && as_table_saved.empty());
     std::swap(create.as_database, as_database_saved);
