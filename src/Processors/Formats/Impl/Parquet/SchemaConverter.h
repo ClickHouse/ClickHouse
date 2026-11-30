@@ -234,6 +234,10 @@ private:
     std::string_view useColumnMapperIfNeeded(
         const parq::SchemaElement & element, const String & current_path, bool & out_not_in_schema) const;
 
+    /// Whether a requested name matches the name of `element` case-insensitively: not if the column mapper names the element by its
+    /// field id, because names that differ only by case are different fields in the data lake schema.
+    [[nodiscard]] bool matchesCaseInsensitively(const parq::SchemaElement & element) const;
+
     /// Whether the file proves the field at `path` of the ColumnMapper absent: all fields at its level of the file schema
     /// have field ids and none of them is its id.
     [[nodiscard]] bool isAbsentFromFile(const String & path) const;
