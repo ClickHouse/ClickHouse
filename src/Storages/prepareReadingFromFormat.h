@@ -16,6 +16,7 @@ namespace DB
     using FilterDAGInfoPtr = std::shared_ptr<FilterDAGInfo>;
 
     class ActionsDAG;
+    class Pipe;
     struct FormatSettings;
 
     struct ReadFromFormatInfo
@@ -49,6 +50,11 @@ namespace DB
         NameSet map_columns_read_by_keys;
         NameSet map_columns_read_by_values;
 
+        /// The serialization version of the enclosing step (`ctx.step_version`) since which `columns_added_after_format`
+        /// is written. The step that serializes this structure (`ReadFromObjectStorage`) has to register this version in
+        /// `QueryPlanStepRegistry` to send the set; at an older version it is dropped, and the peer reads it as empty.
+        static constexpr UInt64 SERIALIZATION_VERSION_WITH_COLUMNS_ADDED_AFTER_FORMAT = 1;
+
         void serialize(QueryPlanStepSerialization & ctx) const;
         static ReadFromFormatInfo deserialize(QueryPlanStepDeserialization & ctx);
 
@@ -57,9 +63,15 @@ namespace DB
         /// True if `format_header` has a hive partition column. Its values in the file are not the values
         /// of the column, so filters and the top-K threshold must not be pushed into the format.
         bool formatReadsHivePartitionColumns() const;
+        /// True if the format returns the column `name` of type `type` as read from the file, so the file's statistics describe it.
+        bool formatReturnsColumnUnchanged(const String & name, const DataTypePtr & type) const;
         bool hasDefaultOfColumnOrParent(const String & name) const;
         bool defaultsDependOnTheirBlock(const ContextPtr & context) const;
-        /// The filter without the conjuncts on hive partition and virtual columns:
+        /// Other columns that are added to the chunk after the format, e.g. the partition columns and the columns of the
+        /// change data feed of a data lake, which are added by the schema transform of each data file.
+        /// A column of the data file with the same name can hold other values, so they must not be used by the format.
+        NameSet columns_added_after_format;
+        /// The filter without the conjuncts on hive partition, virtual columns and `columns_added_after_format`:
         /// they are added after the format, and a column of the data file with the same name holds other values.
         std::shared_ptr<const ActionsDAG> getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag) const;
         /// Whether the format reads `column` as stored and its bounds cover every value: a default is computed after
@@ -149,4 +161,10 @@ namespace DB
     /// *Cluster read steps and drives pipes.reserve()/pipe.resize(); unbounded it can overflow the pipe
     /// vector (std::length_error) or exhaust memory.
     size_t clampClusterFunctionNumStreams(UInt64 num_streams);
+
+    /// Spreads the output of a read whose streams take whole files over `resize_to` threads: fewer streams are resized;
+    /// otherwise, unless `keep_streams` (a read that may be in order or only counts rows), a stream that has run out of files
+    /// takes the chunks that the other streams of its group cannot pass on yet. With many streams, a group has at least
+    /// `min_streams_per_group` streams, as in `Pipe::resize`.
+    void resizeOutputAfterReading(Pipe & pipe, size_t resize_to, bool keep_streams, size_t min_streams_per_group);
 }
