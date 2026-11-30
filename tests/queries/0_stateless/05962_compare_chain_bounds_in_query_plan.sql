@@ -65,6 +65,14 @@ SELECT 'string constant';
 SELECT count() FROM t_chain_dates WHERE d < e AND e < '2000-07-19';
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain_dates WHERE d < e AND e < '2000-07-19') WHERE explain LIKE '%Granules: 2/100%';
 
+SELECT 'string constant and time zones';
+DROP TABLE IF EXISTS t_chain_time_zones;
+CREATE TABLE t_chain_time_zones (ts1 DateTime('Pacific/Kiritimati'), ts2 DateTime('UTC')) ENGINE = MergeTree ORDER BY ts1;
+INSERT INTO t_chain_time_zones VALUES ('2020-01-01 09:00:00', '2019-12-31 22:00:00');
+SELECT count() FROM t_chain_time_zones WHERE ts1 < ts2 AND ts2 < '2020-01-01 00:00:00';
+SELECT count() FROM t_chain_time_zones PREWHERE ts1 < ts2 WHERE ts2 < '2020-01-01 00:00:00';
+DROP TABLE t_chain_time_zones;
+
 SELECT 'other settings of a comparison';
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM (SELECT * FROM t_chain_dates WHERE d < e SETTINGS cast_string_to_date_time_mode = 'best_effort_us') WHERE e < '2000-07-19' SETTINGS cast_string_to_date_time_mode = 'basic') WHERE explain LIKE '%Granules: 100/100%';
 

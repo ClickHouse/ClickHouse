@@ -58,7 +58,7 @@ struct Bound
     const Node * atom;
     /// The constant as a value of the type of `expression`. It orders the bounds.
     Field value;
-    /// The comparison converts the constant to the type of `expression`, so the bound holds for that type only.
+    /// The comparison converts the constant to the type of `expression`, so the bound holds for exactly that type only.
     bool for_same_type_only;
 };
 
@@ -386,8 +386,9 @@ private:
                     const Step next{edge.to, edge_is_stronger ? edge.relation : step.relation, edge_is_stronger ? edge.atom : step.atom};
                     steps.push_back(next);
 
+                    /// By name: `DateTime` types with different time zones are equal, but read a string differently.
                     if (bound.for_same_type_only
-                        && !removeLowCardinality(edge.to->result_type)->equals(*removeLowCardinality(bound.expression->result_type)))
+                        && removeLowCardinality(edge.to->result_type)->getName() != removeLowCardinality(bound.expression->result_type)->getName())
                         continue;
 
                     const bool is_known_as_upper = is_upper || next.relation == Relation::Equals;
