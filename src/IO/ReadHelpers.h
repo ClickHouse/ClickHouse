@@ -2079,7 +2079,7 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf) { readText(x, buf); 
 template <is_integer T>
 inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
 {
-    readIntText(x, buf);
+    readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(x, buf);
     if (buf.eof())
         return;
 
