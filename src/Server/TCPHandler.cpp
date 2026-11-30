@@ -2797,6 +2797,10 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         throw exception; /// NOLINT
 #endif
     }
+    /// `TCP_INTERSERVER` passed with `ClientInfo` in a `Query` packet is not trusted:
+    /// only a connection that uses the cluster secret is interserver.
+    else if (client_info.interface == ClientInfo::Interface::TCP_INTERSERVER)
+        client_info.interface = ClientInfo::Interface::TCP;
 
     /// `client_info` is what the upstream sent us about itself; the parallel-replicas protocol
     /// version, however, is negotiated at hello time per-connection — not over the wire as part of
