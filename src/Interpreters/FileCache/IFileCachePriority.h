@@ -548,12 +548,13 @@ private:
     /// The same type as `FileCacheMaintenanceTask::TimePoint`, written out to avoid including that header here.
     using MaintenanceTimePoint = std::chrono::steady_clock::time_point;
 
-    /// Cleans up invalidated entries once the threshold or the interval is reached. A job of the maintenance task.
+    /// Cleans up invalidated entries once the threshold or the interval is reached, and after a full batch until
+    /// a batch is not full. A job of the maintenance task.
     MaintenanceTimePoint cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now);
 
     /// The members below are set and used only in the top-level priority of a cache.
     FileCachePrioritySettings priority_settings;
-    MaintenanceTimePoint last_invalidated_entries_cleanup_time;
+    MaintenanceTimePoint next_invalidated_entries_cleanup_time;
 };
 
 using IFileCachePriorityPtr = std::unique_ptr<IFileCachePriority>;

@@ -36,7 +36,7 @@ void IFileCachePriority::setSettings(const FileCachePrioritySettings & settings)
 void IFileCachePriority::registerMaintenanceJobs(FileCacheMaintenanceTask & task)
 {
     /// The first interval is counted from now. A zero time point would make the first run clean up at once.
-    last_invalidated_entries_cleanup_time = FileCacheMaintenanceTask::Clock::now();
+    next_invalidated_entries_cleanup_time = FileCacheMaintenanceTask::Clock::now() + priority_settings.invalidated_entries_cleanup_interval;
     task.addJob(
         "clean up invalidated entries", [this](MaintenanceTimePoint now) { return cleanUpInvalidatedEntriesIfDue(now); });
     setMaintenanceTask(task, priority_settings.invalidated_entries_cleanup_threshold);
@@ -53,10 +53,9 @@ IFileCachePriority::MaintenanceTimePoint IFileCachePriority::cleanUpInvalidatedE
     const auto interval = priority_settings.invalidated_entries_cleanup_interval;
     const auto max_batch = priority_settings.invalidated_entries_cleanup_max_batch;
     if (getInvalidatedEntriesCountApprox() < invalidated_entries_cleanup_threshold
-        && now - last_invalidated_entries_cleanup_time < interval)
-        return last_invalidated_entries_cleanup_time + interval;
+        && now < next_invalidated_entries_cleanup_time)
+        return next_invalidated_entries_cleanup_time;
 
-    last_invalidated_entries_cleanup_time = now;
     Stopwatch watch;
     size_t removed_entries = 0;
     try
@@ -71,7 +70,8 @@ IFileCachePriority::MaintenanceTimePoint IFileCachePriority::cleanUpInvalidatedE
     ProfileEvents::increment(ProfileEvents::FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds, watch.elapsedMilliseconds());
 
     /// A full batch likely means that there is more to remove.
-    return removed_entries == max_batch ? now : now + interval;
+    next_invalidated_entries_cleanup_time = removed_entries == max_batch ? now : now + interval;
+    return next_invalidated_entries_cleanup_time;
 }
 
 IFileCachePriority::Entry::Entry(
