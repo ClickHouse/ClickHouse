@@ -1981,10 +1981,34 @@ Note that:
 For the query to run successfully, the following conditions must be met:
 
 - Both tables must have the same structure.
-- Both tables must have the same partition key, the same order by key and the same primary key.
+- Both tables must have the same order by key and the same primary key.
+- Both tables must have the same partition key, or the partition key of `table1` must be more granular, see [Tables with Different Partition Keys](#attach-partition-from-different-partition-keys).
 - Both tables must have the same storage policy.
 - If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
 - The destination table must include all indices and projections from the source table. If the `enforce_index_structure_match_on_partition_manipulation` setting is enabled in destination table, the indices and projections must be identical. Otherwise, the destination table can have a superset of the source table's indices and projections.
+
+### Tables with Different Partition Keys {#attach-partition-from-different-partition-keys}
+
+The partition key of `table1` can be different from the partition key of `table2` if it is more granular: all rows of a partition of `table1` belong to one partition of `table2`. For example, a partition of a table with `PARTITION BY toDate(time)` can be attached to a table with `PARTITION BY toYYYYMM(time)`, or to a table without a partition key. The data is not rewritten, as with the same partition key.
+
+In this case `partition_expr` is a partition of `table1`, and the partition of `table2` is determined by the data:
+
+```sql
+CREATE TABLE daily (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toDate(time) ORDER BY time;
+CREATE TABLE monthly (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(time) ORDER BY time;
+
+INSERT INTO daily VALUES ('2026-11-29 12:00:00', 1), ('2026-11-30 12:00:00', 2);
+
+-- The data is attached to the partition `202611` of the table `monthly`.
+ALTER TABLE monthly ATTACH PARTITION '2026-11-30' FROM daily;
+```
+
+ClickHouse does not read the data to find the partition of `table2`. It uses the minimum and maximum values of the columns of the partition key, which are stored in every data part. The query is executed if every expression of the partition key of `table2` is one of the following:
+
+- An expression of columns that have a single value in the partition of `table1`. It can have any functions. For example, `PARTITION BY date` in `table1` and `PARTITION BY toYYYYMM(date)` in `table2`, or `PARTITION BY (region, date)` in `table1` and `PARTITION BY cityHash64(region) % 16` in `table2`.
+- A column inside functions that are monotonic in the range of its values in the partition of `table1`, and that have the same value at both ends of the range. Examples of such functions are `toYYYYMM`, `toStartOfMonth`, `toDate` and `intDiv`. For example, `PARTITION BY toDate(time)` in `table1` and `PARTITION BY toYYYYMM(time)` in `table2`.
+
+Otherwise the query throws an exception, even if all rows of the partition belong to one partition of `table2`. In particular, the partition key of `table2` can use only the columns that the partition key of `table1` uses. These columns must be of an integer type, `Decimal`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, `Enum`, `String`, `FixedString`, `UUID`, `IPv4` or `IPv6`, possibly inside `Nullable` or `LowCardinality`, and must not have `NULL` in the partition.
 
 ## REPLACE PARTITION {#replace-partition}
 
@@ -2018,7 +2042,8 @@ This query moves the data partition from the `table_source` to `table_dest` with
 For the query to run successfully, the following conditions must be met:
 
 - Both tables must have the same structure.
-- Both tables must have the same partition key, the same order by key and the same primary key.
+- Both tables must have the same order by key and the same primary key.
+- Both tables must have the same partition key, or the partition key of `table_source` must be more granular. The conditions are the same as for [ATTACH PARTITION FROM](#attach-partition-from-different-partition-keys). For example, a partition of a table with `PARTITION BY toDate(time)` can be moved to a table with `PARTITION BY toYYYYMM(time)`.
 - Both tables must have the same storage policy.
 - Both tables must be the same engine family (replicated or non-replicated).
 - If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.

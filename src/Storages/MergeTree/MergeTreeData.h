@@ -1433,8 +1433,23 @@ public:
     /// Extracts MergeTreeData of other *MergeTree* storage
     ///  and checks that their structure suitable for ALTER TABLE ATTACH PARTITION FROM
     /// Tables structure should be locked.
-    MergeTreeData & checkStructureAndGetMergeTreeData(const StoragePtr & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot) const;
-    MergeTreeData & checkStructureAndGetMergeTreeData(IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot) const;
+    /// A different partition key is an error unless `allow_different_partition_key` is set. A caller that sets it
+    /// must check `hasSamePartitionKey`, and find the partition of every part with `getPartitionOfAdoptedParts`
+    /// if the partition keys are different.
+    MergeTreeData & checkStructureAndGetMergeTreeData(
+        const StoragePtr & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
+        bool allow_different_partition_key = false) const;
+    MergeTreeData & checkStructureAndGetMergeTreeData(
+        IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
+        bool allow_different_partition_key = false) const;
+
+    /// Whether the partition keys of two tables have the same definition.
+    static bool hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs);
+
+    /// The partition in `ALTER TABLE ... ATTACH PARTITION ... FROM` is a partition of the source table. It matters
+    /// if the source table has a different partition key: its partitions are parsed with that key. Returns the
+    /// source table in this case, and nullptr if the command is another one or the partition keys are the same.
+    std::shared_ptr<const MergeTreeData> tryGetSourceTableWithDifferentPartitionKey(const PartitionCommand & command, ContextPtr local_context) const;
 
     /// Level for a part adopted from `source_data` (ATTACH/REPLACE PARTITION FROM, CLONE AS,
     /// MOVE PARTITION TO TABLE). Preserve the source level only when this table merges parts
@@ -1445,6 +1460,8 @@ public:
         return merging_params.hasSameMergeSemantics(source_data.merging_params) ? source_level : 0;
     }
 
+    /// `adopted_partition` is the partition of this table for a part of a table with a different partition key
+    /// (see `getPartitionOfAdoptedParts`). It replaces the partition of the source part in the clone.
     std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> cloneAndLoadDataPart(
         const MergeTreeData::DataPartPtr & src_part,
         const String & tmp_part_prefix,
@@ -1453,7 +1470,8 @@ public:
         const IDataPartStorage::ClonePartParams & params,
         const ReadSettings & read_settings,
         const WriteSettings & write_settings,
-        bool must_on_same_disk);
+        bool must_on_same_disk,
+        const MergeTreePartition * adopted_partition = nullptr);
 
     /// Clone part for shared merge tree
     MergeTreeData::MutableDataPartPtr cloneAndLoadDataPartOnSameDiskTransacitonal(

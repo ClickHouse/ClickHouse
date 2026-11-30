@@ -61,6 +61,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MutateFromLogEntryTask.h>
 #include <Storages/MergeTree/OverlappingPartCovering.h>
+#include <Storages/MergeTree/PartitionOfAdoptedParts.h>
 #include <Storages/MergeTree/PinnedPartUUIDs.h>
 #include <Storages/MergeTree/Compaction/CompactionStatistics.h>
 #include <Storages/MergeTree/Compaction/ConstructFuturePart.h>
@@ -3277,6 +3278,9 @@ bool StorageReplicatedMergeTree::executeReplaceRange(LogEntry & entry)
         /// Hold pointer to part in source table if will clone it from local table
         DataPartPtr src_table_part;
 
+        /// The partition of this table for a part of a source table with a different partition key.
+        std::optional<MergeTreePartition> adopted_partition;
+
         /// A replica that will be used to fetch part
         String replica;
 
@@ -3364,7 +3368,8 @@ bool StorageReplicatedMergeTree::executeReplaceRange(LogEntry & entry)
         MergeTreeData * src_data = nullptr;
         try
         {
-            src_data = &checkStructureAndGetMergeTreeData(source_table, src_metadata_snapshot, dst_metadata_snapshot);
+            src_data = &checkStructureAndGetMergeTreeData(
+                source_table, src_metadata_snapshot, dst_metadata_snapshot, /*allow_different_partition_key=*/ true);
         }
         catch (Exception &)
         {
@@ -3374,6 +3379,8 @@ bool StorageReplicatedMergeTree::executeReplaceRange(LogEntry & entry)
 
         table_lock_holder_src_table = source_table->lockForShare(
                 RWLockImpl::NO_QUERY, (*getSettings())[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
+
+        const bool different_partition_key = !hasSamePartitionKey(*src_metadata_snapshot, *dst_metadata_snapshot);
 
         DataPartStates valid_states{
             MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated};
@@ -3403,6 +3410,32 @@ bool StorageReplicatedMergeTree::executeReplaceRange(LogEntry & entry)
                 LOG_DEBUG(log, "Part {} of {} has inappropriate checksum", part_desc->src_part_name, source_table_id.getNameForLogs());
                 /// TODO: check version
                 continue;
+            }
+
+            if (different_partition_key)
+            {
+                /// The replica that created the entry has found the partition of this table for the part.
+                /// Find it for the local part in the same way, and fetch the part if the result is different.
+                String reason;
+                if (src_part->isEmpty())
+                    reason = "the part is empty";
+                else
+                    part_desc->adopted_partition = tryGetPartitionOfAdoptedParts(
+                        {src_part}, *src_data, src_metadata_snapshot, dst_metadata_snapshot, getContext(), reason);
+
+                if (part_desc->adopted_partition
+                    && part_desc->adopted_partition->getID(dst_metadata_snapshot->getPartitionKey().sample_block) != part_desc->new_part_info.getPartitionId())
+                {
+                    reason = "it belongs to another partition";
+                    part_desc->adopted_partition.reset();
+                }
+
+                if (!part_desc->adopted_partition)
+                {
+                    LOG_INFO(log, "Cannot clone part {} of {} with a different partition key as {}: {}",
+                        part_desc->src_part_name, source_table_id.getNameForLogs(), part_desc->new_part_name, reason);
+                    continue;
+                }
             }
 
             part_desc->found_new_part_name = part_desc->new_part_name;
@@ -3567,7 +3600,8 @@ bool StorageReplicatedMergeTree::executeReplaceRange(LogEntry & entry)
                 clone_params,
                 getContext()->getReadSettings(),
                 getContext()->getWriteSettings(),
-                true/*must_on_same_disk*/);
+                true/*must_on_same_disk*/,
+                part_desc->adopted_partition ? &*part_desc->adopted_partition : nullptr);
             part_desc->res_part = std::move(res_part);
             part_desc->temporary_part_lock = std::move(temporary_part_lock);
         }
@@ -10044,8 +10078,15 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
     const auto storage_settings_ptr = getSettings();
     const auto source_metadata_snapshot = source_table->getInMemoryMetadataPtr(query_context, false);
     const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, false);
-    const MergeTreeData & src_data = checkStructureAndGetMergeTreeData(source_table, source_metadata_snapshot, metadata_snapshot);
 
+    /// `ATTACH PARTITION ... FROM` accepts a source table with a different partition key if it is more granular,
+    /// see `getPartitionOfAdoptedParts`. `REPLACE PARTITION` does not: it would replace a partition of this table
+    /// with a part of it.
+    const MergeTreeData & src_data = checkStructureAndGetMergeTreeData(
+        source_table, source_metadata_snapshot, metadata_snapshot, /*allow_different_partition_key=*/ !replace);
+    const bool different_partition_key = !hasSamePartitionKey(*source_metadata_snapshot, *metadata_snapshot);
+
+    /// The partition IDs of the source table.
     std::unordered_set<String> partitions;
     if (partition->as<ASTPartition>()->all)
     {
@@ -10059,7 +10100,8 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
     else
     {
         partitions = std::unordered_set<String>();
-        partitions.emplace(getPartitionIDFromQuery(partition, query_context));
+        /// The partition is a partition of the source table, which matters if the partition keys are different.
+        partitions.emplace((different_partition_key ? src_data : *this).getPartitionIDFromQuery(partition, query_context));
     }
     LOG_INFO(log, "Will try to attach {} partitions", partitions.size());
 
@@ -10082,6 +10124,7 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
                 profile_events_scope,
                 metadata_snapshot,
                 src_data,
+                source_metadata_snapshot,
                 partition_id,
                 zookeeper,
                 replace,
@@ -10096,7 +10139,8 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
 
     WatchEventByPath watch_events;
     for (const auto & entry : entries)
-        waitForLogEntryToBeProcessedIfNecessary(*entry, query_context, watch_events);
+        if (entry)
+            waitForLogEntryToBeProcessedIfNecessary(*entry, query_context, watch_events);
 }
 
 std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::replacePartitionFromImpl(
@@ -10104,7 +10148,8 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
     ProfileEventsScope & profile_events_scope,
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeData & src_data,
-    const String & partition_id,
+    const StorageMetadataPtr & source_metadata_snapshot,
+    const String & src_partition_id,
     const ZooKeeperPtr & zookeeper,
     bool replace,
     const bool & zero_copy_enabled,
@@ -10117,11 +10162,29 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
     {
         /// NOTE: Some covered parts may be missing in src_all_parts if corresponding log entries are not executed yet.
         auto parts_lock = src_data.readLockParts();
-        src_all_parts = src_data.getVisibleDataPartsVectorInPartition(query_context, partition_id, parts_lock);
-        src_patch_parts = src_data.getPatchPartsVectorForPartition(partition_id, parts_lock);
+        src_all_parts = src_data.getVisibleDataPartsVectorInPartition(query_context, src_partition_id, parts_lock);
+        src_patch_parts = src_data.getPatchPartsVectorForPartition(src_partition_id, parts_lock);
     }
 
-    assertNoPatchesForParts(src_all_parts, src_patch_parts, "REPLACE PARTITION " + partition_id + " FROM");
+    assertNoPatchesForParts(src_all_parts, src_patch_parts, "REPLACE PARTITION " + src_partition_id + " FROM");
+
+    /// The partition ID of this table. With a different partition key, the partition of the source table
+    /// goes to one partition of this table, which is not the partition with the same ID.
+    String partition_id = src_partition_id;
+    std::optional<MergeTreePartition> adopted_partition;
+    if (!hasSamePartitionKey(*source_metadata_snapshot, *metadata_snapshot))
+    {
+        chassert(!replace);
+
+        /// An empty part has no rows to attach, and no min-max index to find the partition with.
+        std::erase_if(src_all_parts, [](const DataPartPtr & part) { return part->isEmpty(); });
+        if (src_all_parts.empty())
+            return nullptr;
+
+        adopted_partition = getPartitionOfAdoptedParts(src_all_parts, src_data, source_metadata_snapshot, *this, metadata_snapshot, query_context);
+        partition_id = adopted_partition->getID(metadata_snapshot->getPartitionKey().sample_block);
+    }
+
     LOG_DEBUG(log, "Cloning {} parts", src_all_parts.size());
 
     /// REPLACE PARTITION FROM a source that has no parts in the requested partition would
@@ -10136,7 +10199,7 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
             "silently drop the destination partition's data. "
             "Set `allow_replace_partition_from_empty_source = 1` to restore the previous behavior, "
             "or use `ALTER TABLE ... DROP PARTITION` if you intend to drop the destination data.",
-            src_data.getStorageID().getNameForLogs(), partition_id);
+            src_data.getStorageID().getNameForLogs(), src_partition_id);
     }
 
     std::optional<ZooKeeperMetadataTransaction> txn;
@@ -10267,7 +10330,8 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
                     clone_params,
                     query_context->getReadSettings(),
                     query_context->getWriteSettings(),
-                    false/*must_on_same_disk*/);
+                    false/*must_on_same_disk*/,
+                    adopted_partition ? &*adopted_partition : nullptr);
                 dst_parts.emplace_back(std::move(dst_part));
                 dst_parts_locks.emplace_back(std::move(part_lock));
             }
@@ -10435,7 +10499,11 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
     Stopwatch watch;
     ProfileEventsScope profile_events_scope;
 
-    MergeTreeData & src_data = dest_table_storage->checkStructureAndGetMergeTreeData(*this, metadata_snapshot, dest_metadata_snapshot);
+    /// The destination table can have a different partition key if the one of this table is more granular,
+    /// see `getPartitionOfAdoptedParts`.
+    MergeTreeData & src_data = dest_table_storage->checkStructureAndGetMergeTreeData(
+        *this, metadata_snapshot, dest_metadata_snapshot, /*allow_different_partition_key=*/ true);
+    const bool different_partition_key = !hasSamePartitionKey(*metadata_snapshot, *dest_metadata_snapshot);
     auto src_data_id = src_data.getStorageID();
     String partition_id = getPartitionIDFromQuery(partition, query_context);
 
@@ -10484,6 +10552,26 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Got part {} covering drop range {}, it's a bug",
                             covering_part->name, drop_range_fake_part_name);
 
+        /// The partition ID of the destination table. With a different partition key, the partition
+        /// goes to one partition of the destination table, which is not the partition with the same ID.
+        String dest_partition_id = partition_id;
+        std::optional<MergeTreePartition> adopted_partition;
+        if (different_partition_key)
+        {
+            /// An empty part has no rows to move, and no min-max index to find the partition with.
+            DataPartsVector src_parts_with_rows;
+            for (const auto & src_part : src_all_parts)
+                if (!src_part->isEmpty())
+                    src_parts_with_rows.push_back(src_part);
+
+            if (src_parts_with_rows.empty())
+                return;
+
+            adopted_partition = getPartitionOfAdoptedParts(
+                src_parts_with_rows, src_data, metadata_snapshot, *dest_table_storage, dest_metadata_snapshot, query_context);
+            dest_partition_id = adopted_partition->getID(dest_metadata_snapshot->getPartitionKey().sample_block);
+        }
+
         /// After allocating block number for drop_range we must ensure that it does not intersect block numbers
         /// allocated by concurrent REPLACE query.
         /// We could check it in multi-request atomically with creation of DROP_RANGE entry in source table log,
@@ -10512,6 +10600,9 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
 
         for (const auto & src_part : src_all_parts)
         {
+            if (different_partition_key && src_part->isEmpty())
+                continue;
+
             if (!dest_table_storage->canReplacePartition(src_part))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                 "Cannot move partition '{}' because part '{}"
@@ -10521,7 +10612,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
             std::vector<std::string> block_id_path;
 
             auto lock = dest_table_storage->allocateBlockNumber(
-                partition_id,
+                dest_partition_id,
                 dest_zookeeper,
                 block_id_path);
 
@@ -10532,7 +10623,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
             }
 
             UInt64 index = lock.getNumber();
-            MergeTreePartInfo dst_part_info(partition_id, index, index, dest_table_storage->getLevelForAdoptedPart(src_data, src_part->info.level));
+            MergeTreePartInfo dst_part_info(dest_partition_id, index, index, dest_table_storage->getLevelForAdoptedPart(src_data, src_part->info.level));
 
             /// Don't do hardlinks in case of zero-copy at any side (defensive programming)
             bool zero_copy_enabled = (*storage_settings_ptr)[MergeTreeSetting::allow_remote_fs_zero_copy_replication]
@@ -10553,7 +10644,8 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
                 clone_params,
                 query_context->getReadSettings(),
                 query_context->getWriteSettings(),
-                true/*must_on_same_disk*/);
+                true/*must_on_same_disk*/,
+                adopted_partition ? &*adopted_partition : nullptr);
 
             src_parts.emplace_back(src_part);
             dst_parts.emplace_back(dst_part);
@@ -10574,7 +10666,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
 
         ReplicatedMergeTreeLogEntryData entry;
         {
-            MergeTreePartInfo drop_range_dest = makeDummyDropRangeForMovePartitionOrAttachPartitionFrom(partition_id);
+            MergeTreePartInfo drop_range_dest = makeDummyDropRangeForMovePartitionOrAttachPartitionFrom(dest_partition_id);
 
             entry.type = ReplicatedMergeTreeLogEntryData::REPLACE_RANGE;
             entry.source_replica = dest_table_storage->replica_name;
