@@ -52,21 +52,20 @@ catch (...)
 
 void MergeTreeReaderCompactSingleBuffer::registerReadRanges()
 {
-    if (!read_ranges_registry || ranges_read.empty())
+    if (!read_ranges_registry || ranges_read.ranges.empty())
         return;
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
-    if (!read_ranges)
-        read_ranges = read_ranges_registry->getReadRanges(
-            data_part_info_for_read->getDataPartStorage()->getFullPath() + "/" + MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
-    read_ranges_registry->registerRanges(read_ranges, ranges_read);
+    if (!ranges_read.file)
+        ranges_read.file = getReadRangesFileKey(MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
+    ReadRangesRegistry::StreamRanges * const streams[] = {&ranges_read};
+    read_ranges_registry->registerRanges(getReadRangesPartHash(), streams);
 
     if (read_ranges_registry->stopped())
     {
         if (stream)
             stream->setRangesReadSink(nullptr);
-        CompressedBlockRanges().swap(ranges_read);
-        read_ranges = nullptr;
+        CompressedBlockRanges().swap(ranges_read.ranges);
         read_ranges_registry.reset();
     }
 }
@@ -162,7 +161,7 @@ try
         marks_loader, profile_callback, clock_type);
     stream->updateReadRequestMap(read_request_map);
     if (read_ranges_registry)
-        stream->setRangesReadSink(&ranges_read);
+        stream->setRangesReadSink(&ranges_read.ranges);
 
     initialized = true;
 }

@@ -99,12 +99,7 @@ private:
         /// Read by stream since the last `registerReadRanges`, see `CompressedReadBufferBase::setRangesReadSink`. Like the
         /// streams, only the map is guarded: the ranges of a stream are appended to by its buffer, on the task that owns
         /// the stream, and registered once the tasks are joined. A released stream leaves its ranges to be registered.
-        struct RangesRead
-        {
-            CompressedBlockRanges ranges;
-            /// Of `read_ranges_registry`, looked up at the first flush.
-            ReadRangesRegistry::ReadRanges * read_ranges = nullptr;
-        };
+        using RangesRead = ReadRangesRegistry::StreamRanges;
         /// Gives the streams, and those created later, a sink for the ranges they read.
         void attachRangesSinks();
         /// Takes the sinks away and drops the ranges.
@@ -120,6 +115,8 @@ private:
     };
 
     FileStreams streams;
+    /// The streams that loaded something since the last `registerReadRanges`, gathered to be registered at once.
+    VectorWithMemoryTracking<FileStreams::RangesRead *> ranges_read_to_register;
 
     /// A substream of a column resolved once, in `addStreams` or on first use in `readData`: the name of its file in
     /// the part (none when the part has no file for it), its key in the substreams cache and its slot in

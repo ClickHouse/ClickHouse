@@ -1,5 +1,5 @@
--- `automatic_parallel_replicas_max_counted_ranges` is charged by the ranges of compressed blocks a query keeps, not
--- only by the files it reads: a budget that admits both files of the read is exhausted by their disjoint ranges, the
+-- `automatic_parallel_replicas_max_counted_ranges` is charged by the ranges of compressed blocks a query keeps: a
+-- budget that admits the first ranges of both files of the read is exhausted by their disjoint ranges, the
 -- query still completes, and no statistics are recorded. As after any collection that ends without a decision, the run
 -- that follows collects them again, and the next one skips building the plan with parallel replicas. A run with no
 -- limit has another key, so it collects the statistics at once, they measure the input, and the next run is decided by
@@ -30,7 +30,7 @@ SET automatic_parallel_replicas_undecided_retry_after_executions = 10;
 -- The filter is written as `PREWHERE`: under `parallel_replicas_plan_based = 1`, a filter that `optimize_move_to_prewhere`
 -- moves makes the plans not comparable, and no statistics are collected.
 
--- Two files take 16 units; the hundreds of ranges they read take the rest.
+-- The two files read yield hundreds of disjoint ranges, which is more than the limit.
 SELECT key % 10 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null
 SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, log_comment = 'autopr_ranges_capacity_1_collect';
 SELECT key % 10 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null

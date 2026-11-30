@@ -15,6 +15,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
+#include <base/scope_guard.h>
 #include <Core/UUID.h>
 #include <IO/SharedThreadPools.h>
 #include <Compression/CachedCompressedReadBuffer.h>
@@ -1228,15 +1229,17 @@ void MergeTreeReaderWide::registerReadRanges()
         return;
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
+    SCOPE_EXIT({ ranges_read_to_register.clear(); });
     streams.forEachRangesRead([&](const String & stream_name, FileStreams::RangesRead & stream_ranges)
     {
         if (stream_ranges.ranges.empty())
             return;
-        if (!stream_ranges.read_ranges)
-            stream_ranges.read_ranges = read_ranges_registry->getReadRanges(
-                data_part_info_for_read->getDataPartStorage()->getFullPath() + "/" + stream_name);
-        read_ranges_registry->registerRanges(stream_ranges.read_ranges, stream_ranges.ranges);
+        if (!stream_ranges.file)
+            stream_ranges.file = getReadRangesFileKey(stream_name);
+        ranges_read_to_register.push_back(&stream_ranges);
     });
+    /// Out of the mutex of the streams, and at once for all of them. No task runs now, so the map does not change.
+    read_ranges_registry->registerRanges(getReadRangesPartHash(), ranges_read_to_register);
 
     if (read_ranges_registry->stopped())
     {

@@ -5,12 +5,15 @@
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <base/defines.h>
-#include <Common/AllocatorWithMemoryTracking.h>
-#include <Common/HashTable/Hash.h>
-#include <absl/container/flat_hash_map.h>
+#include <Common/CacheLine.h>
+#include <Common/VectorWithMemoryTracking.h>
 
-#include <atomic>
+#include <array>
+#include <compare>
+#include <limits>
 #include <mutex>
+#include <optional>
+#include <span>
 
 
 namespace DB
@@ -31,67 +34,69 @@ struct RuntimeDataflowStatisticsBlock;
 class ReadRangesRegistry
 {
 public:
+    /// The range [begin, end) of the file `file`, which is a hash of its path.
+    struct Range
+    {
+        UInt64 file;
+        UInt64 begin;
+        UInt64 end;
+
+        auto operator<=>(const Range &) const = default;
+    };
+    using Ranges = VectorWithMemoryTracking<Range>;
+
+    /// What a stream of a reader loaded from its file since the reader last registered.
+    struct StreamRanges
+    {
+        /// The buffer of the stream appends to them, see `CompressedReadBufferBase::setRangesReadSink`.
+        CompressedBlockRanges ranges;
+        /// A hash of the path of the file, see `IMergeTreeReader::getReadRangesFileKey`. The reader sets it before it
+        /// registers the ranges.
+        std::optional<UInt64> file;
+        /// Where the registry left the last range it took from here, to go on from it.
+        size_t last_range = std::numeric_limits<size_t>::max();
+    };
+
     /// `duplicated` is that of the `RuntimeDataflowStatisticsCacheUpdater` of the read.
     ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatisticsBlock> block_, bool duplicated_);
     ~ReadRangesRegistry();
 
-    /// The counted ranges of a file. The readers of several threads count the same file.
-    /// The ranges are appended and merged in bulk, which is several times faster than keeping them in a tree and takes
-    /// 16 bytes a range.
-    class ReadRanges
-    {
-    public:
-        /// Appends the ranges and clears them. Returns how many ranges the memory kept for them grew by.
-        size_t add(CompressedBlockRanges & ranges);
-        /// Merges the appended ranges into the merged ones and returns the bytes of all the ranges.
-        size_t mergeAndCount() noexcept;
-        /// Frees the ranges, once the counting stopped.
-        void release() noexcept;
-
-    private:
-        void mergeLocked() noexcept TSA_REQUIRES(mutex);
-
-        std::mutex mutex;
-        /// Up to `merged`: sorted by their begin, neither overlapping nor touching. After it: appended since the last merge.
-        CompressedBlockRanges united_ranges TSA_GUARDED_BY(mutex);
-        size_t merged TSA_GUARDED_BY(mutex) = 0;
-    };
-
-    /// The counted ranges of the file at the path, valid as long as this object, or nullptr once the counting stopped. A
-    /// reader looks it up once by stream.
-    ReadRanges * getReadRanges(const String & path);
-
-    /// Adds `ranges`, which a reader loaded from the file of `file_ranges`, to the counted ones, and clears them.
-    void registerRanges(ReadRanges * file_ranges, CompressedBlockRanges & ranges);
+    /// Adds what the streams of a reader loaded from the files of a part since its last call to the counted ranges,
+    /// all at once, and clears it. `part` is a hash of the path of the part.
+    void registerRanges(UInt64 part, std::span<StreamRanges * const> streams);
 
     /// Past the limit: nothing is counted any more, and the readers stop collecting the ranges.
     [[nodiscard]] bool stopped() const;
 
 private:
-    /// A file takes about as much memory as 8 ranges: its `ReadRanges`, its slot in the map and the `unique_ptr`.
-    /// Charged against the limit when a new file entry is created.
-    static constexpr size_t units_per_file = 8;
+    /// The counted ranges of the parts of a shard, all in one vector: a file takes nothing besides its ranges, 24 bytes
+    /// each. They are appended and merged in bulk, which is several times faster than keeping them in a tree.
+    /// The parts are spread over the shards by their hash. The readers of several threads mostly read different parts,
+    /// so a reader waits only for the readers of the parts that share its shard.
+    struct alignas(CH_CACHE_LINE_SIZE) Shard
+    {
+        std::mutex mutex;
+        /// Up to `merged`: sorted by file and begin, the ranges of a file neither overlapping nor touching. After it:
+        /// appended since the last merge.
+        Ranges ranges TSA_GUARDED_BY(mutex);
+        size_t merged TSA_GUARDED_BY(mutex) = 0;
+    };
 
-    /// Reserves `units` of the limit; past it, stops the counting instead.
-    bool reserve(size_t units);
+    /// Merges the ranges appended after `merged` into the merged ones.
+    static void merge(Ranges & ranges, size_t & merged) noexcept;
 
-    /// Frees the ranges of all the files of every registry of the statistics, once the counting stopped: a registry whose
-    /// reads are done would not register again to free its own. The files stay, as the readers refer to them.
+    /// Charges the memory of `num_ranges` more ranges to the limit; past it, stops the counting and frees the ranges.
+    void charge(size_t num_ranges);
+
+    /// Frees the ranges of every registry of the statistics, once the counting stopped: a registry whose reads are done
+    /// would not register again to free its own.
     void releaseAll();
-    void releaseOwn();
+    void release();
 
     const std::shared_ptr<RuntimeDataflowStatisticsBlock> block;
     const bool duplicated;
 
-    std::mutex mutex;
-    /// By the `sipHash128` of the path, which takes less than the path. The values do not move when the map grows.
-    absl::flat_hash_map<
-        UInt128,
-        std::unique_ptr<ReadRanges>,
-        UInt128TrivialHash,
-        std::equal_to<>,
-        AllocatorWithMemoryTracking<std::pair<const UInt128, std::unique_ptr<ReadRanges>>>>
-        read_ranges_by_path TSA_GUARDED_BY(mutex);
+    std::array<Shard, 16> shards;
 };
 
 using ReadRangesRegistryPtr = std::shared_ptr<ReadRangesRegistry>;
