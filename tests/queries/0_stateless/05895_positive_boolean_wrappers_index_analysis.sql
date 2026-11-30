@@ -1,4 +1,5 @@
--- Random settings limits: use_query_condition_cache=(0, 0)
+-- Random settings limits: use_query_condition_cache=(0, 0); force_primary_key_reverse_order=(0, 0)
+-- The granule counts below assume ascending keys: a descending key moves the boundary granule.
 -- The analyzer removes `= true`, `!= false`, `IN (true)` and `IS TRUE` around a non-Nullable boolean function,
 -- so the primary key, partition and skip indexes see the bare predicate.
 -- https://github.com/ClickHouse/ClickHouse/issues/110012, https://github.com/ClickHouse/ClickHouse/issues/79712
