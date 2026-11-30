@@ -128,6 +128,36 @@ static void removeNonCommonColumns(const Block & src_header, Block & target_head
     target_header.erase(target_only_positions);
 }
 
+void checkSettingsOfIncrementalRefresh(const Settings & query_settings)
+{
+    if (query_settings[Setting::limit] != 0 || query_settings[Setting::offset] != 0)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The settings `limit` and `offset` are not supported in the query of an incremental refresh");
+
+    /// With the overflow mode `break`, a query that reaches a limit finishes successfully with a partial result,
+    /// while the read reports the cursor after all the rows of the bounded stream: the rows that were not read
+    /// (or not passed further) would never be appended. Only the mode `throw` is allowed: the refresh fails
+    /// and the cursor stays in place.
+    auto check_overflow_mode = [](const char * name, OverflowMode mode)
+    {
+        if (mode == OverflowMode::BREAK)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The setting `{}` = 'break' is not supported in the query of an incremental refresh, "
+                "because a partial result would lose the rows of the source", name);
+    };
+    check_overflow_mode("read_overflow_mode", query_settings[Setting::read_overflow_mode]);
+    check_overflow_mode("read_overflow_mode_leaf", query_settings[Setting::read_overflow_mode_leaf]);
+    check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
+    check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
+    check_overflow_mode("result_overflow_mode", query_settings[Setting::result_overflow_mode]);
+    check_overflow_mode("timeout_overflow_mode", query_settings[Setting::timeout_overflow_mode]);
+    check_overflow_mode("timeout_overflow_mode_leaf", query_settings[Setting::timeout_overflow_mode_leaf]);
+    check_overflow_mode("set_overflow_mode", query_settings[Setting::set_overflow_mode]);
+    check_overflow_mode("join_overflow_mode", query_settings[Setting::join_overflow_mode]);
+    check_overflow_mode("transfer_overflow_mode", query_settings[Setting::transfer_overflow_mode]);
+    check_overflow_mode("distinct_overflow_mode", query_settings[Setting::distinct_overflow_mode]);
+}
+
 namespace
 {
     void checkTargetTableHasQueryOutputColumns(const ColumnsDescription & target_table_columns, const ColumnsDescription & select_query_output_columns)
@@ -233,32 +263,7 @@ namespace
             InterpreterSetQuery(select_settings, settings_context).executeForCurrentContext(/* ignore_setting_constraints= */ true);
         const Settings & query_settings = settings_context->getSettingsRef();
 
-        if (query_settings[Setting::limit] != 0 || query_settings[Setting::offset] != 0)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "The settings `limit` and `offset` are not supported in the query of an incremental refresh");
-
-        /// With the overflow mode `break`, a query that reaches a limit finishes successfully with a partial result,
-        /// while the read reports the cursor after all the rows of the bounded stream: the rows that were not read
-        /// (or not passed further) would never be appended. Only the mode `throw` is allowed: the refresh fails
-        /// and the cursor stays in place.
-        auto check_overflow_mode = [](const char * name, OverflowMode mode)
-        {
-            if (mode == OverflowMode::BREAK)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "The setting `{}` = 'break' is not supported in the query of an incremental refresh, "
-                    "because a partial result would lose the rows of the source", name);
-        };
-        check_overflow_mode("read_overflow_mode", query_settings[Setting::read_overflow_mode]);
-        check_overflow_mode("read_overflow_mode_leaf", query_settings[Setting::read_overflow_mode_leaf]);
-        check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
-        check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
-        check_overflow_mode("result_overflow_mode", query_settings[Setting::result_overflow_mode]);
-        check_overflow_mode("timeout_overflow_mode", query_settings[Setting::timeout_overflow_mode]);
-        check_overflow_mode("timeout_overflow_mode_leaf", query_settings[Setting::timeout_overflow_mode_leaf]);
-        check_overflow_mode("set_overflow_mode", query_settings[Setting::set_overflow_mode]);
-        check_overflow_mode("join_overflow_mode", query_settings[Setting::join_overflow_mode]);
-        check_overflow_mode("transfer_overflow_mode", query_settings[Setting::transfer_overflow_mode]);
-        check_overflow_mode("distinct_overflow_mode", query_settings[Setting::distinct_overflow_mode]);
+        checkSettingsOfIncrementalRefresh(query_settings);
 
         const auto * identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>();
         if (!identifier)

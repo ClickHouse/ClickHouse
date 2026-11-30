@@ -5397,6 +5397,16 @@ void StreamingCursor::merge(const CursorTreeNodePtr & cursor)
     mergeAt({}, cursor);
 }
 
+void StreamingCursor::seed(const CursorTreeNodePtr & cursor)
+{
+    chassert(!parent);
+    auto copy = cursor ? buildCursorTree(cursorTreeToMap(cursor)) : std::make_shared<CursorTreeNode>();
+    std::lock_guard lock(mutex);
+    if (!reported_paths.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The cursor of a streaming read is seeded after a read reported it");
+    tree = std::move(copy);
+}
+
 void StreamingCursor::mergeAt(const Strings & sub_path, const CursorTreeNodePtr & cursor)
 {
     if (parent)

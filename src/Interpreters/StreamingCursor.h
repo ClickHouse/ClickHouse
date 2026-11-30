@@ -35,6 +35,12 @@ struct StreamingCursor
     /// no longer has (e.g. dropped partitions) are retired instead of accumulating forever.
     void merge(const CursorTreeNodePtr & cursor);
 
+    /// Start a root holder from the cursor of the previous read, before any read reports (`merge` replaces the parts
+    /// that are read). A shard of a `Distributed` source of an incremental refresh starts from the cursor that the
+    /// initiator sent in its query, so that a part of a composite table on the shard that is not read this time (e.g.
+    /// a skipped unavailable shard of a nested `Distributed` table) keeps its position, as it does for a local read.
+    void seed(const CursorTreeNodePtr & cursor);
+
     static std::shared_ptr<StreamingCursor> createChild(std::shared_ptr<StreamingCursor> parent, Strings path);
 
     /// A read that is going to report its cursor to the holder, from its creation until it reports it or finishes.
