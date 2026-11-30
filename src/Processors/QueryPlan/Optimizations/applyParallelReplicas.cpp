@@ -3,7 +3,6 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <memory>
 #include <optional>
-#include <base/arithmeticOverflow.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Core/Joins.h>
@@ -29,8 +28,6 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
-#include <Processors/QueryPlan/NegativeLimitStep.h>
-#include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
@@ -632,7 +629,7 @@ public:
 
             /// The heap the aggregation would get under `ORDER BY ... LIMIT`, before the fragment is serialized, so that the
             /// replicas run it too.
-            if (auto * limit_node = stack.size() >= 3 ? limitAbove(stack.size() - 3) : nullptr)
+            if (auto * limit_node = stack.size() >= frames_to_step_above_parent ? limitAbove(stack.size() - frames_to_step_above_parent) : nullptr)
                 applyOrderedGroupByTopKToSplit(limit_node, parent_node, *partial_aggregation_step, nodes, extra_settings);
 
             /// Add gather
@@ -689,27 +686,6 @@ public:
                 limit_node.children = {&partial_sorting_node};
                 fragment_root = &limit_node;
             }
-            /// `LIMIT -n` leaves the sort unbounded. The last `n` rows plus the offsets come from the last as many
-            /// rows of each replica. The shape is that of the preliminary limit of query-based parallel replicas,
-            /// `Offset(0)` included, so that automatic parallel replicas finds it in the single-node plan.
-            else if (const auto local_negative_limit = negativeLimitAboveSort())
-            {
-                if (local_negative_limit->over_offset)
-                {
-                    auto & offset_node = nodes.emplace_back();
-                    offset_node.step = std::make_unique<OffsetStep>(fragment_root->step->getOutputHeader(), 0);
-                    offset_node.children = {fragment_root};
-                    fragment_root = &offset_node;
-                }
-
-                auto & limit_node = nodes.emplace_back();
-                auto limit_step = std::make_unique<NegativeLimitStep>(fragment_root->step->getOutputHeader(), local_negative_limit->rows, 0);
-                limit_step->markAsShardLimit();
-                limit_node.step = std::move(limit_step);
-                limit_node.step->setStepDescription("local top-N");
-                limit_node.children = {fragment_root};
-                fragment_root = &limit_node;
-            }
 
             auto & new_split_node = nodes.emplace_back();
             new_split_node.step = std::make_unique<ParallelReplicasSplitStep>(fragment_root->step->getOutputHeader());
@@ -750,6 +726,10 @@ public:
     }
 
 private:
+    /// In `visitBottomUpImpl`, the stack ends with the frame of the split (`current_node`) and that of the step the split is
+    /// raised over (`parent_node`), so the step right above `parent_node` is this many frames from the end.
+    static constexpr size_t frames_to_step_above_parent = 3;
+
     /// The `Limit` of `GROUP BY ... ORDER BY ... LIMIT`: the node of the frame `index`, or of one of the two frames above it,
     /// with the sort and the expression in between.
     [[nodiscard]] QueryPlan::Node * limitAbove(size_t index) const
@@ -758,50 +738,6 @@ private:
             if (auto * node = stack[index - i].node; typeid_cast<const LimitStep *>(node->step.get()))
                 return node;
         return nullptr;
-    }
-
-    struct LocalNegativeLimit
-    {
-        UInt64 rows;
-        bool over_offset;
-    };
-
-    /// The rows a replica must keep for `LIMIT -n` right above the sorted split, i.e. `NegativeLimit`, optionally over
-    /// an `Offset`: the limit plus both offsets, or `nullopt` if there is no such limit or the sum overflows.
-    [[nodiscard]] std::optional<LocalNegativeLimit> negativeLimitAboveSort() const
-    {
-        if (stack.size() < 3)
-            return std::nullopt;
-
-        /// A projection lifted above the sort (`liftUpFunctions`) does not change the rows. A stateful one
-        /// (`rowNumberInAllBlocks`, `runningDifference`) does depend on them: the per-replica limit would leave it fewer rows.
-        size_t index = stack.size() - 3;
-        while (index > 0)
-        {
-            const auto * expression = typeid_cast<const ExpressionStep *>(stack[index].node->step.get());
-            if (!expression || expression->getExpression().hasArrayJoin() || isSensitiveToEvaluationCount(expression->getExpression()))
-                break;
-            --index;
-        }
-
-        UInt64 offset = 0;
-        const auto * offset_step = typeid_cast<const OffsetStep *>(stack[index].node->step.get());
-        if (offset_step)
-        {
-            if (index == 0)
-                return std::nullopt;
-            offset = offset_step->getOffset();
-            --index;
-        }
-
-        const auto * negative_limit = typeid_cast<const NegativeLimitStep *>(stack[index].node->step.get());
-        if (!negative_limit || negative_limit->withTies())
-            return std::nullopt;
-
-        UInt64 rows = 0;
-        if (common::addOverflow(negative_limit->getLimit(), negative_limit->getOffset(), rows) || common::addOverflow(rows, offset, rows))
-            return std::nullopt;
-        return LocalNegativeLimit{.rows = rows, .over_offset = offset_step != nullptr};
     }
 
     /// True if any ancestor LIMIT must read till the end (`exact_rows_before_limit`).

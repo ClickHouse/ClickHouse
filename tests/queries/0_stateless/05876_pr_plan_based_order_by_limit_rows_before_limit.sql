@@ -1,5 +1,5 @@
--- `rows_before_limit_at_least` of `ORDER BY ... LIMIT`, positive or negative, under plan-based parallel replicas counts the rows of the
--- local replica too: its top-N is a shard limit.
+-- `rows_before_limit_at_least` of `ORDER BY ... LIMIT` under plan-based parallel replicas counts the rows of the local replica
+-- too: its top-N is a shard limit.
 
 DROP TABLE IF EXISTS t_pr_rows_before_limit;
 CREATE TABLE t_pr_rows_before_limit (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 128;
@@ -20,19 +20,6 @@ SETTINGS parallel_replicas_local_plan = 1;
 SELECT '' FROM t_pr_rows_before_limit WHERE id < 10000 ORDER BY id LIMIT 1 OFFSET 3 FORMAT Template
 SETTINGS parallel_replicas_local_plan = 0, optimize_read_in_order = 0;
 SELECT '' FROM t_pr_rows_before_limit WHERE id < 30 ORDER BY id DESC LIMIT 1 OFFSET 3 FORMAT Template
-SETTINGS parallel_replicas_local_plan = 1;
-SELECT '' FROM t_pr_rows_before_limit WHERE id < 30 ORDER BY id LIMIT -1 OFFSET 3 FORMAT Template
-SETTINGS parallel_replicas_local_plan = 1;
-SELECT '' FROM t_pr_rows_before_limit WHERE id < 10000 ORDER BY id LIMIT -1 OFFSET -3 FORMAT Template
-SETTINGS parallel_replicas_local_plan = 1;
--- A projection lifted above the sort.
-SELECT '', id * 2 FROM t_pr_rows_before_limit WHERE id < 30 ORDER BY id LIMIT -1 OFFSET 3 FORMAT Template
-SETTINGS parallel_replicas_local_plan = 1;
-
--- A stateful projection lifted above the sort sees every sorted row, so no per-replica limit is put below it.
-SELECT id, rowNumberInAllBlocks() FROM t_pr_rows_before_limit WHERE id < 3000 ORDER BY id LIMIT -1 OFFSET 3 FORMAT TSV
-SETTINGS parallel_replicas_local_plan = 0;
-SELECT id, rowNumberInAllBlocks() FROM t_pr_rows_before_limit WHERE id < 3000 ORDER BY id LIMIT -1 OFFSET 3 FORMAT TSV
 SETTINGS parallel_replicas_local_plan = 1;
 
 DROP TABLE t_pr_rows_before_limit;
