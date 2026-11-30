@@ -7,6 +7,7 @@
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
@@ -209,7 +210,7 @@ struct MetricsMetadata
 };
 
 Block makeMetricsMetadataBlock(
-    const std::vector<MetricsMetadata> & metrics_metadata,
+    std::span<const MetricsMetadata> metrics_metadata,
     size_t num_time_series_rows,
     const StorageInMemoryMetadata & metadata)
 {
@@ -279,79 +280,6 @@ Block makeBlock(
             block,
             makeMetricsMetadataBlock(converted_metadata, time_series.size(), metadata));
     }
-    return block;
-}
-
-size_t countFloatTimeSeries(const io::prometheus::write::v2::Request & request)
-{
-    size_t count = 0;
-    for (const auto & element : request.timeseries())
-        count += !element.samples().empty();
-    return count;
-}
-
-Block makeBlock(
-    const io::prometheus::write::v2::Request & request,
-    const StorageInMemoryMetadata & metadata,
-    const String & samples_column_name)
-{
-    const auto num_time_series = countFloatTimeSeries(request);
-    const auto & symbols = request.symbols();
-    const auto lookup = [&](UInt32 ref) -> const std::string &
-    {
-        if (ref >= static_cast<UInt32>(symbols.size()))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid Prometheus remote write v2 symbol reference {}", ref);
-        return symbols[static_cast<int>(ref)];
-    };
-
-    std::vector<MetricsMetadata> metrics_metadata;
-    for (const auto & element : request.timeseries())
-    {
-        if (!element.has_metadata())
-            continue;
-        if (element.labels_refs_size() % 2 != 0)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 labels_refs size must be even");
-
-        std::string_view metric_name;
-        for (int i = 0; i < element.labels_refs_size(); i += 2)
-        {
-            const auto & name = lookup(element.labels_refs(i));
-            const auto & value = lookup(element.labels_refs(i + 1));
-            if (metric_name.empty() && name == TimeSeriesTagNames::MetricName && !value.empty())
-                metric_name = value;
-        }
-
-        const auto & element_metadata = element.metadata();
-        metrics_metadata.emplace_back(
-            metric_name,
-            metricTypeToString(element_metadata.type()),
-            lookup(element_metadata.unit_ref()),
-            lookup(element_metadata.help_ref()));
-    }
-    if (!num_time_series && metrics_metadata.empty())
-        return {};
-
-    Block block;
-    if (num_time_series)
-    {
-        TimeSeriesBlockBuilder builder(num_time_series + metrics_metadata.size(), metadata, samples_column_name);
-        for (const auto & element : request.timeseries())
-        {
-            if (element.samples().empty())
-                continue;
-            if (element.labels_refs_size() % 2 != 0)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 labels_refs size must be even");
-
-            for (int i = 0; i < element.labels_refs_size(); i += 2)
-                builder.addLabel(lookup(element.labels_refs(i)), lookup(element.labels_refs(i + 1)));
-            for (const auto & sample : element.samples())
-                builder.addSample(sample.timestamp(), sample.value());
-            builder.finishTimeSeries(ErrorCodes::BAD_ARGUMENTS);
-        }
-        appendBlock(block, builder.finish(metrics_metadata.size(), samples_column_name));
-    }
-    if (!metrics_metadata.empty())
-        appendBlock(block, makeMetricsMetadataBlock(metrics_metadata, num_time_series, metadata));
     return block;
 }
 
@@ -501,43 +429,114 @@ void PrometheusRemoteWriteProtocol::write(
         num_exemplars);
 }
 
-size_t PrometheusRemoteWriteProtocol::write(const io::prometheus::write::v2::Request & request)
+PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::write(const io::prometheus::write::v2::Request & request)
 {
-    size_t samples_written = 0;
+    const auto & symbols = request.symbols();
+    const auto lookup = [&](UInt32 ref) -> const std::string &
+    {
+        if (ref >= static_cast<UInt32>(symbols.size()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid Prometheus remote write v2 symbol reference {}", ref);
+        return symbols[static_cast<int>(ref)];
+    };
+
+    const bool store_histograms = time_series_storage->getStorageSettings()->hasHistogramsInSamples();
+    WrittenCounts written;
+    VectorWithMemoryTracking<const io::prometheus::write::v2::TimeSeries *> selected_time_series;
+    selected_time_series.reserve(request.timeseries_size());
+    VectorWithMemoryTracking<MetricsMetadata> metrics_metadata;
+
     for (const auto & element : request.timeseries())
     {
         if (element.exemplars_size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 exemplars are not supported");
-        if (element.histograms_size())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 native histograms are not supported");
-        if (element.samples().empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 time series must contain samples");
+        if (element.samples().empty() && element.histograms().empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 time series must contain samples or histograms");
+        if (element.labels_refs_size() % 2 != 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 labels_refs size must be even");
+
+        std::string_view metric_name;
+        for (int i = 0; i < element.labels_refs_size(); i += 2)
+        {
+            const auto & name = lookup(element.labels_refs(i));
+            const auto & value = lookup(element.labels_refs(i + 1));
+            if (metric_name.empty() && name == TimeSeriesTagNames::MetricName && !value.empty())
+                metric_name = value;
+        }
+        if (metric_name.empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Metric name is missing: a time series has no `{}` label with a non-empty value",
+                TimeSeriesTagNames::MetricName);
+
         for (const auto & sample : element.samples())
         {
             if (sample.start_timestamp())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 sample start timestamps are not supported");
-            ++samples_written;
+            ++written.samples;
+        }
+        for (const auto & histogram : element.histograms())
+        {
+            if (histogram.start_timestamp())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 histogram start timestamps are not supported");
+            if (store_histograms)
+                ++written.histograms;
+        }
+
+        const bool is_selected = element.samples_size() || (store_histograms && element.histograms_size());
+        if (is_selected)
+            selected_time_series.push_back(&element);
+
+        if (element.has_metadata())
+        {
+            const auto & element_metadata = element.metadata();
+            const auto & unit = lookup(element_metadata.unit_ref());
+            const auto & help = lookup(element_metadata.help_ref());
+            if (is_selected)
+                metrics_metadata.emplace_back(metric_name, metricTypeToString(element_metadata.type()), unit, help);
         }
     }
 
     const auto storage_id = time_series_storage->getStorageID();
-    const auto num_time_series = countFloatTimeSeries(request);
     LOG_TRACE(
         log,
-        "{}: Writing {} time series",
+        "{}: Writing {} time series and {} metrics metadata",
         storage_id.getNameForLogs(),
-        num_time_series);
+        selected_time_series.size(),
+        metrics_metadata.size());
 
     auto metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
     const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion());
-    insertBlock(makeBlock(request, *metadata, samples_column_name), *time_series_storage, getContext());
+
+    Block block;
+    if (!selected_time_series.empty())
+    {
+        TimeSeriesBlockBuilder builder(selected_time_series.size() + metrics_metadata.size(), *metadata, samples_column_name);
+        for (const auto * element : selected_time_series)
+        {
+            for (int i = 0; i < element->labels_refs_size(); i += 2)
+                builder.addLabel(lookup(element->labels_refs(i)), lookup(element->labels_refs(i + 1)));
+            for (const auto & sample : element->samples())
+                builder.addSample(sample.timestamp(), sample.value());
+            builder.finishTimeSeries(ErrorCodes::BAD_ARGUMENTS);
+        }
+        appendBlock(block, builder.finish(metrics_metadata.size(), samples_column_name));
+    }
+    if (!metrics_metadata.empty())
+        appendBlock(block, makeMetricsMetadataBlock(metrics_metadata, selected_time_series.size(), *metadata));
+    if (store_histograms)
+        appendBlock(block, makePrometheusHistogramsBlock(selected_time_series, metrics_metadata.size(), *metadata));
+    else
+        dropPrometheusHistograms(request.timeseries(), *time_series_storage);
+
+    insertBlock(std::move(block), *time_series_storage, getContext());
 
     LOG_TRACE(
         log,
-        "{}: {} time series written",
+        "{}: {} time series and {} metrics metadata written",
         storage_id.getNameForLogs(),
-        num_time_series);
-    return samples_written;
+        selected_time_series.size(),
+        metrics_metadata.size());
+    return written;
 }
 
 }

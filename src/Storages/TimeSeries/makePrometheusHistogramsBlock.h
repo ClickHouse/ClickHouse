@@ -8,6 +8,11 @@
 
 #include <span>
 
+namespace io::prometheus::write::v2
+{
+class TimeSeries;
+}
+
 
 namespace DB
 {
@@ -27,12 +32,19 @@ Block makePrometheusHistogramsBlock(
     std::span<const prometheus::TimeSeries * const> time_series,
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata);
+Block makePrometheusHistogramsBlock(
+    std::span<const io::prometheus::write::v2::TimeSeries * const> time_series,
+    size_t num_metadata_rows,
+    const StorageInMemoryMetadata & metadata);
 
 /// Drops the histogram samples of a remote-write request to a table storing no histograms (a table of a version older than
 /// `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`): counts them in `PrometheusRemoteWriteDroppedHistograms` and logs
 /// a warning. Rejecting the request would make the sender drop its float samples too, so the rest of the request is written.
 void dropPrometheusHistograms(
     const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
+    const StorageTimeSeries & time_series_storage);
+void dropPrometheusHistograms(
+    const google::protobuf::RepeatedPtrField<io::prometheus::write::v2::TimeSeries> & time_series,
     const StorageTimeSeries & time_series_storage);
 
 }

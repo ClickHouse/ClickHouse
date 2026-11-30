@@ -15,6 +15,7 @@
 #include <Storages/TimeSeries/timeSeriesTimestampToMilliseconds.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <prompb/io/prometheus/write/v2/types.pb.h>
 
 #include <limits>
 #include <type_traits>
@@ -50,7 +51,8 @@ namespace
         size_t num_custom_values = 0;
     };
 
-    Sizes countSizes(std::span<const prometheus::TimeSeries * const> time_series)
+    template <typename TimeSeriesProto>
+    Sizes countSizes(std::span<const TimeSeriesProto * const> time_series)
     {
         Sizes sizes;
         for (const auto * element : time_series)
@@ -144,8 +146,8 @@ namespace
         }
     };
 
-    template <typename... Args>
-    [[noreturn]] void fail(const prometheus::Histogram & histogram, fmt::format_string<Args...> format, Args &&... args)
+    template <typename HistogramProto, typename... Args>
+    [[noreturn]] void fail(const HistogramProto & histogram, fmt::format_string<Args...> format, Args &&... args)
     {
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid histogram sample with timestamp {} ms: {}",
             histogram.timestamp(), fmt::format(format, std::forward<Args>(args)...));
@@ -153,8 +155,8 @@ namespace
 
     /// The protobuf fields are wider than the columns (`sint32 schema`, an open enum for `reset_hint`, so any int32 arrives, and
     /// `uint64` counts). A plain cast would wrap an out-of-range value into a valid one, e.g. -309 into -53, or a huge count into a negative one.
-    template <typename To, typename From>
-    To narrow(From value, const prometheus::Histogram & histogram, std::string_view field)
+    template <typename To, typename From, typename HistogramProto>
+    To narrow(From value, const HistogramProto & histogram, std::string_view field)
     {
         if (accurate::lessOp(value, std::numeric_limits<To>::min()) || accurate::greaterOp(value, std::numeric_limits<To>::max()))
             fail(histogram, "{} {} is out of the range {}..{}",
@@ -174,10 +176,11 @@ namespace
     /// Reads the values of the integer buckets of one side. Prometheus sends them as deltas, each bucket's count relative to the
     /// previous one (the first one to zero): the reader decodes them to absolute counts; a negative count is Prometheus's
     /// `ErrHistogramNegativeBucketCount`.
+    template <typename HistogramProto>
     class IntBucketsReader
     {
     public:
-        IntBucketsReader(const google::protobuf::RepeatedField<Int64> & deltas_, const prometheus::Histogram & histogram_, std::string_view side_)
+        IntBucketsReader(const google::protobuf::RepeatedField<Int64> & deltas_, const HistogramProto & histogram_, std::string_view side_)
             : deltas(deltas_), histogram(histogram_), side(side_)
         {
         }
@@ -193,16 +196,17 @@ namespace
 
     private:
         const google::protobuf::RepeatedField<Int64> & deltas;
-        const prometheus::Histogram & histogram;
+        const HistogramProto & histogram;
         const std::string_view side;
         Int64 count = 0;
     };
 
     /// Reads the values of the float buckets of one side: the counts as they are.
+    template <typename HistogramProto>
     class FloatBucketsReader
     {
     public:
-        FloatBucketsReader(const google::protobuf::RepeatedField<double> & counts_, const prometheus::Histogram &, std::string_view)
+        FloatBucketsReader(const google::protobuf::RepeatedField<double> & counts_, const HistogramProto &, std::string_view)
             : counts(counts_)
         {
         }
@@ -220,15 +224,15 @@ namespace
     /// Rejects what the pairs can't take (spans needing another number of buckets than given, indexes outside Int32) and a negative
     /// offset of a span after the first one, as Prometheus's `checkHistogramSpans` does: with buckets in the span the indexes would go
     /// backwards, which the sink rejects anyway; without them the pairs can't tell. The other span rules hold on the pairs.
-    template <typename Count>
+    template <typename Count, typename BucketSpanProto, typename HistogramProto>
     void appendPairs(
-        const google::protobuf::RepeatedPtrField<prometheus::BucketSpan> & spans,
+        const google::protobuf::RepeatedPtrField<BucketSpanProto> & spans,
         const google::protobuf::RepeatedField<Count> & values,
         PairsData<Count> & dest,
-        const prometheus::Histogram & histogram,
+        const HistogramProto & histogram,
         std::string_view side)
     {
-        using Reader = std::conditional_t<std::is_same_v<Count, Int64>, IntBucketsReader, FloatBucketsReader>;
+        using Reader = std::conditional_t<std::is_same_v<Count, Int64>, IntBucketsReader<HistogramProto>, FloatBucketsReader<HistogramProto>>;
         Reader reader{values, histogram, side};
 
         size_t total_length = 0;
@@ -261,13 +265,18 @@ namespace
     static_assert(std::to_underlying(TimeSeriesHistogramCounterResetHint::Reset) == prometheus::Histogram::YES);
     static_assert(std::to_underlying(TimeSeriesHistogramCounterResetHint::NotReset) == prometheus::Histogram::NO);
     static_assert(std::to_underlying(TimeSeriesHistogramCounterResetHint::Gauge) == prometheus::Histogram::GAUGE);
+    static_assert(std::to_underlying(TimeSeriesHistogramCounterResetHint::Unknown) == io::prometheus::write::v2::Histogram::RESET_HINT_UNSPECIFIED);
+    static_assert(std::to_underlying(TimeSeriesHistogramCounterResetHint::Reset) == io::prometheus::write::v2::Histogram::RESET_HINT_YES);
+    static_assert(std::to_underlying(TimeSeriesHistogramCounterResetHint::NotReset) == io::prometheus::write::v2::Histogram::RESET_HINT_NO);
+    static_assert(std::to_underlying(TimeSeriesHistogramCounterResetHint::Gauge) == io::prometheus::write::v2::Histogram::RESET_HINT_GAUGE);
 
     /// Appends one histogram sample to the columns: the flavour's counts as sent, the other flavour's scalars 0 and arrays empty.
     /// A histogram is an integer or a float one by its `count` arm (Prometheus's `IsFloatHistogram`; an unset arm is an integer
     /// histogram with count 0), and only that flavour's fields are read, like Prometheus's receiver does.
-    void appendHistogram(const prometheus::Histogram & histogram, SampleColumns & columns)
+    template <typename HistogramProto>
+    void appendHistogram(const HistogramProto & histogram, SampleColumns & columns)
     {
-        const bool is_float = histogram.count_case() == prometheus::Histogram::kCountFloat;
+        const bool is_float = histogram.count_case() == HistogramProto::kCountFloat;
 
         const MutableView & view = columns.view;
         insertMillisecondsAsTimeSeriesTimestamp(histogram.timestamp(), view.timestamps);
@@ -316,6 +325,72 @@ namespace
                 TimeSeriesColumnNames::Histograms, type->getName());
         return timestamp_type;
     }
+
+    template <typename TimeSeriesProto>
+    Block makePrometheusHistogramsBlockImpl(
+        std::span<const TimeSeriesProto * const> time_series,
+        size_t num_metadata_rows,
+        const StorageInMemoryMetadata & metadata)
+    {
+        const auto sizes = countSizes(time_series);
+        if (!sizes.num_histograms)
+            return {};
+        ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, sizes.num_histograms);
+
+        const auto timestamp_type = getHistogramsTimestampType(metadata);
+        const size_t num_rows = time_series.size() + num_metadata_rows;
+        SampleColumns columns{timestamp_type, sizes};
+
+        /// Element k of the array of a row is histogram sample k of the time series.
+        auto offsets = ColumnArray::ColumnOffsets::create();
+        auto & offsets_data = offsets->getData();
+        offsets_data.reserve(num_rows);
+
+        for (const auto * element : time_series)
+        {
+            for (const auto & histogram : element->histograms())
+                appendHistogram(histogram, columns);
+            offsets_data.push_back(columns.view.size());
+        }
+        offsets_data.resize_fill(num_rows, columns.view.size()); /// The metadata rows have no histograms.
+
+        MutableColumns elements(Registry::getAll().size() + 1);
+        elements[Registry::getTimestampPosition()] = std::move(columns.timestamps);
+        for (const auto column : Registry::getAll())
+            elements[Registry::getTuplePosition(column)] = std::move(columns.payload[static_cast<size_t>(column)]);
+
+        Block block;
+        block.insert(ColumnWithTypeAndName{
+            ColumnArray::create(ColumnTuple::create(std::move(elements)), std::move(offsets)),
+            Registry::makeHistogramsArrayType(timestamp_type),
+            TimeSeriesColumnNames::Histograms});
+        return block;
+    }
+
+    template <typename TimeSeriesProto>
+    void dropPrometheusHistogramsImpl(
+        const google::protobuf::RepeatedPtrField<TimeSeriesProto> & time_series,
+        const StorageTimeSeries & time_series_storage)
+    {
+        size_t num_histograms = 0;
+        for (const auto & element : time_series)
+            num_histograms += element.histograms_size();
+        if (!num_histograms)
+            return;
+        ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, num_histograms);
+        ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedHistograms, num_histograms);
+
+        static const LoggerPtr log = getLogger("PrometheusRemoteWriteProtocol");
+        LOG_WARNING(
+            LogFrequencyLimiter(log, 60),
+            "{}: Dropped {} native histogram samples: the table stores no histograms because its version {} is older than {}. "
+            "To store native histograms, create a table of version {} or later and move the data into it",
+            time_series_storage.getStorageID().getNameForLogs(),
+            num_histograms,
+            time_series_storage.getVersion(),
+            TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS,
+            TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
+    }
 }
 
 
@@ -324,39 +399,15 @@ Block makePrometheusHistogramsBlock(
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata)
 {
-    const auto sizes = countSizes(time_series);
-    if (!sizes.num_histograms)
-        return {};
-    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, sizes.num_histograms);
+    return makePrometheusHistogramsBlockImpl(time_series, num_metadata_rows, metadata);
+}
 
-    const auto timestamp_type = getHistogramsTimestampType(metadata);
-    const size_t num_rows = time_series.size() + num_metadata_rows;
-    SampleColumns columns{timestamp_type, sizes};
-
-    /// Element k of the array of a row is histogram sample k of the time series.
-    auto offsets = ColumnArray::ColumnOffsets::create();
-    auto & offsets_data = offsets->getData();
-    offsets_data.reserve(num_rows);
-
-    for (const auto * element : time_series)
-    {
-        for (const auto & histogram : element->histograms())
-            appendHistogram(histogram, columns);
-        offsets_data.push_back(columns.view.size());
-    }
-    offsets_data.resize_fill(num_rows, columns.view.size()); /// The metadata rows have no histograms.
-
-    MutableColumns elements(Registry::getAll().size() + 1);
-    elements[Registry::getTimestampPosition()] = std::move(columns.timestamps);
-    for (const auto column : Registry::getAll())
-        elements[Registry::getTuplePosition(column)] = std::move(columns.payload[static_cast<size_t>(column)]);
-
-    Block block;
-    block.insert(ColumnWithTypeAndName{
-        ColumnArray::create(ColumnTuple::create(std::move(elements)), std::move(offsets)),
-        Registry::makeHistogramsArrayType(timestamp_type),
-        TimeSeriesColumnNames::Histograms});
-    return block;
+Block makePrometheusHistogramsBlock(
+    std::span<const io::prometheus::write::v2::TimeSeries * const> time_series,
+    size_t num_metadata_rows,
+    const StorageInMemoryMetadata & metadata)
+{
+    return makePrometheusHistogramsBlockImpl(time_series, num_metadata_rows, metadata);
 }
 
 
@@ -364,24 +415,14 @@ void dropPrometheusHistograms(
     const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
     const StorageTimeSeries & time_series_storage)
 {
-    size_t num_histograms = 0;
-    for (const auto & element : time_series)
-        num_histograms += element.histograms_size();
-    if (!num_histograms)
-        return;
-    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, num_histograms);
-    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedHistograms, num_histograms);
+    dropPrometheusHistogramsImpl(time_series, time_series_storage);
+}
 
-    static const LoggerPtr log = getLogger("PrometheusRemoteWriteProtocol");
-    LOG_WARNING(
-        LogFrequencyLimiter(log, 60),
-        "{}: Dropped {} native histogram samples: the table stores no histograms because its version {} is older than {}. "
-        "To store native histograms, create a table of version {} or later and move the data into it",
-        time_series_storage.getStorageID().getNameForLogs(),
-        num_histograms,
-        time_series_storage.getVersion(),
-        TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS,
-        TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
+void dropPrometheusHistograms(
+    const google::protobuf::RepeatedPtrField<io::prometheus::write::v2::TimeSeries> & time_series,
+    const StorageTimeSeries & time_series_storage)
+{
+    dropPrometheusHistogramsImpl(time_series, time_series_storage);
 }
 
 }

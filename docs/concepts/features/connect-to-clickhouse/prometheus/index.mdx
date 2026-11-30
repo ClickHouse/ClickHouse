@@ -118,6 +118,15 @@ Remote Write 1.0 is enabled by default. To accept Remote Write 2.0 (`io.promethe
 SET enable_prometheus_remote_write_v2 = 1;
 ```
 
+ClickHouse stores float samples, [native histograms](#remote-write-native-histograms), and metric metadata from Remote Write 2.0 requests. ClickHouse rejects the complete request when exemplars are present or when a sample or histogram has a nonzero `start_timestamp`. Senders can set `send_exemplars: false` to omit exemplars:
+
+```yaml
+remote_write:
+  - url: https://clickhouse.example.com:8443/prometheus/api/v1/write?database=prometheus&table=metrics
+    protobuf_message: io.prometheus.write.v2.Request
+    send_exemplars: false
+```
+
 To batch data from many concurrent remote-write requests into fewer parts, ClickHouse uses [asynchronous inserts](/reference/settings/session-settings/async-insert#async_insert). They are enabled by default, and the `async_insert` setting in the URL (or in the user profile) turns them on or off.
 
 ClickHouse acknowledges an asynchronous remote-write request only after the data is flushed to all inner tables of the `TimeSeries` table, regardless of the [`wait_for_async_insert`](/reference/settings/session-settings/wait-for#wait_for_async_insert) setting: the remote-write protocol treats an acknowledged write as durable. If the flush fails, the request returns an error and Prometheus retries it.
@@ -130,13 +139,15 @@ Because each request waits for its flush, asynchronous inserts limit how fast on
 
 ### Native histograms {#remote-write-native-histograms}
 
-Prometheus sends [native histograms](https://prometheus.io/docs/specs/native_histograms/) over remote-write only when asked to:
+Over Remote Write 1.0, Prometheus sends [native histograms](https://prometheus.io/docs/specs/native_histograms/) only when asked to:
 
 ```yaml
 remote_write:
   - url: https://clickhouse.example.com:8443/prometheus/api/v1/write?database=prometheus&table=metrics
     send_native_histograms: true
 ```
+
+Over Remote Write 2.0, Prometheus sends native histograms without that flag.
 
 A `TimeSeries` table stores them in the `histograms` column of its [samples table](/reference/engines/table-engines/integrations/time-series#samples-table), next to the float samples, as they were sent: integer and float histograms (each keeps its own count type), histograms with custom buckets, and stale markers. They can be read through the `histograms` column of the table.
 
@@ -145,7 +156,7 @@ PromQL queries don't support native histograms yet: they evaluate the float samp
 A histogram which Prometheus itself would reject, for example one whose bucket spans do not match its bucket counts, makes ClickHouse reject the whole request with HTTP status 400, and Prometheus drops the request without retrying, as it does with any 4xx status.
 
 :::note
-Prometheus does not send native histograms with custom buckets (such as classic histograms converted with `convert_classic_histograms_to_nhcb`) over remote-write 1.0, which is the protocol version ClickHouse supports: Prometheus 3.7 and later drop them on the sending side with a warning, and earlier versions send them without their bucket bounds, which ClickHouse rejects as soon as a histogram has a bucket beyond the first one (one custom bucket needs no bound). Exponential native histograms are sent by every version. Other senders do send custom-bucket histograms over remote-write 1.0, for example the OpenTelemetry Collector with `convert_explicit_histograms_to_nhcb` enabled, and ClickHouse stores them.
+Prometheus does not send native histograms with custom buckets (such as classic histograms converted with `convert_classic_histograms_to_nhcb`) over Remote Write 1.0: Prometheus 3.7 and later drop them on the sending side with a warning, and earlier versions send them without their bucket bounds, which ClickHouse rejects as soon as a histogram has a bucket beyond the first one (one custom bucket needs no bound). Exponential native histograms are sent by every version. Prometheus sends custom-bucket histograms over Remote Write 2.0, and other senders such as the OpenTelemetry Collector with `convert_explicit_histograms_to_nhcb` enabled send them over Remote Write 1.0 and 2.0. ClickHouse stores them in both cases.
 :::
 
 A table of an older [version](/reference/engines/table-engines/integrations/time-series#schema-versioning) stores no histograms. Such a table stores the float samples of a request and drops its native histograms: rejecting the request would make Prometheus drop the float samples too. Every drop is counted in the `PrometheusRemoteWriteDroppedHistograms` profile event and logged with a warning, at most once a minute. To store native histograms, create a table of version 12 or later and move the data into it.
