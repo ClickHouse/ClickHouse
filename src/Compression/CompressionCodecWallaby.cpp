@@ -36,6 +36,9 @@ protected:
     [[nodiscard]] bool isCompression() const override { return true; }
     [[nodiscard]] bool isGenericCompression() const override { return false; }
     [[nodiscard]] bool isFloatingPointTimeSeriesCodec() const override { return true; }
+    /// An instance created without a column type (float_width == 0) can only decompress: the float width of the
+    /// data is unknown, so it must not be accepted as a marks, primary key, default or TTL recompression codec.
+    [[nodiscard]] bool requiresColumnTypeToCompress() const override { return float_width == 0; }
     [[nodiscard]] String getDescription() const override;
 
 private:
@@ -115,7 +118,9 @@ void registerCodecWallaby(CompressionCodecFactory & factory)
         if (arguments && !arguments->children.empty())
             throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_CODEC_TYPE, "Wallaby codec must not have parameters, given {}", arguments->children.size());
 
-        UInt8 float_width = sizeof(Float64);
+        /// Without a column type the float width is unknown: such an instance can only decompress,
+        /// because the float width is stored in every compressed block.
+        UInt8 float_width = 0;
         if (column_type)
         {
             if (!isApplicableToType(*column_type))
