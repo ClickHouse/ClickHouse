@@ -5,7 +5,6 @@
 #include <Core/Types.h>
 #include <Interpreters/FileCache/Guards.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
-#include <Interpreters/FileCache/FileCachePrioritySettings.h>
 
 #include <atomic>
 #include <chrono>
@@ -17,6 +16,8 @@
 
 namespace DB
 {
+
+struct FileCachePrioritySettings;
 class FileCacheMaintenanceTask;
 struct FileCacheReserveStat;
 class EvictionCandidates;
@@ -524,10 +525,6 @@ protected:
     /// write lock of its queue. A wrapper removes from all its inner priorities.
     virtual size_t removeInvalidatedEntries(size_t max_batch) = 0;
 
-    /// The approximate number of invalidated entries not removed yet. A wrapper must return the sum over its inner
-    /// priorities: the cleanup job compares it with the threshold at which a single queue wakes the task.
-    virtual size_t getInvalidatedEntriesCountApprox() const = 0;
-
     const QueueType queue_type;
     std::atomic<size_t> max_size = 0;
     std::atomic<size_t> max_elements = 0;
@@ -540,17 +537,6 @@ protected:
     FileCacheMaintenanceTask * maintenance_task = nullptr;
     /// Owned by `FileCache`. Set together with `maintenance_task`.
     const FileCachePrioritySettings * priority_settings = nullptr;
-
-private:
-    /// The same type as `FileCacheMaintenanceTask::TimePoint`, written out to avoid including that header here.
-    using MaintenanceTimePoint = std::chrono::steady_clock::time_point;
-
-    /// Cleans up invalidated entries once the threshold or the interval is reached, and after a full batch until
-    /// a batch is not full. A job of the maintenance task.
-    void cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time);
-
-    /// Used only in the top-level priority of a cache.
-    MaintenanceTimePoint last_invalidated_entries_cleanup_time;
 };
 
 using IFileCachePriorityPtr = std::unique_ptr<IFileCachePriority>;

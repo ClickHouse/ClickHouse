@@ -134,8 +134,6 @@ protected:
 
     void setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings) override
     {
-        /// The settings are stored in this priority too: the cleanup job of a top-level priority reads them from here.
-        IFileCachePriority::setMaintenanceTask(task, settings);
         getPriority(SegmentType::Data).setMaintenanceTask(task, settings);
         getPriority(SegmentType::System).setMaintenanceTask(task, settings);
     }
@@ -146,12 +144,6 @@ protected:
         if (removed < max_batch)
             removed += getPriority(SegmentType::System).removeInvalidatedEntries(max_batch - removed);
         return removed;
-    }
-
-    size_t getInvalidatedEntriesCountApprox() const override
-    {
-        return getPriority(SegmentType::Data).getInvalidatedEntriesCountApprox()
-            + getPriority(SegmentType::System).getInvalidatedEntriesCountApprox();
     }
 
     size_t getHoldSize() override;

@@ -144,11 +144,6 @@ protected:
         return removed;
     }
 
-    size_t getInvalidatedEntriesCountApprox() const override
-    {
-        return protected_queue.getInvalidatedEntriesCountApprox() + probationary_queue.getInvalidatedEntriesCountApprox();
-    }
-
     size_t getHoldSize() override { return protected_queue.getHoldSize() + probationary_queue.getHoldSize(); }
 
     size_t getHoldElements() override { return protected_queue.getHoldElements() + probationary_queue.getHoldElements(); }
