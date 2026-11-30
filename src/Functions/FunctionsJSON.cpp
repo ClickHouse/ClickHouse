@@ -276,6 +276,10 @@ private:
         if constexpr (std::string_view(Name::name) == "isValidJSON")
             return DataTypeUInt8().createColumnConst(input_rows_count, 1u)->convertToFullColumnIfConst();
 
+        /// A `DateTime` without a time zone in its type is written and read in the server time zone, so that the result
+        /// does not depend on `session_timezone`.
+        DateLUT::ServerTimezoneScope server_timezone_scope;
+
         if (auto result = readPathColumn<Name>(
                 arguments, result_type, input_rows_count, format_settings, data_type_object, object_column, col_const != nullptr))
             return result;

@@ -829,14 +829,31 @@ public:
     }
 };
 
+/// Inside `DateLUT::ServerTimezoneScope` a type without a time zone is in the server time zone, as its serialization there.
+TimezoneMixin getEffectiveTimeZone(const TimezoneMixin & type)
+{
+    if (type.hasExplicitTimeZone() || !DateLUT::ServerTimezoneScope::isActive())
+        return type;
+    return TimezoneMixin();
+}
+
+/// The zone of `session_timezone`, or null for settings built by hand. Inside `DateLUT::ServerTimezoneScope` it is the server time zone.
+const DateLUTImpl * getSessionTimeZone(const FormatSettings & format_settings)
+{
+    if (format_settings.session_time_zone && DateLUT::ServerTimezoneScope::isActive())
+        return &DateLUT::serverTimezoneInstance();
+    return format_settings.session_time_zone;
+}
+
 /// A declared time zone belongs to the value, so it wins; without one the value is read in the
 /// reading session's zone. Resolving it per use rather than holding it is what lets `DynamicNode`
 /// reuse a cached node in a later query.
 const DateLUTImpl & getTimeZoneToParseIn(const TimezoneMixin & type_time_zone, const FormatSettings & format_settings)
 {
     /// Settings built by hand, as in internal casts, carry no zone; the type's own then stands.
-    if (!type_time_zone.hasExplicitTimeZone() && format_settings.session_time_zone)
-        return *format_settings.session_time_zone;
+    const auto * session_time_zone = getSessionTimeZone(format_settings);
+    if (!type_time_zone.hasExplicitTimeZone() && session_time_zone)
+        return *session_time_zone;
 
     return type_time_zone.getTimeZone();
 }
@@ -846,7 +863,7 @@ class DateTimeNode : public JSONExtractTreeNode<JSONParser>, public TimezoneMixi
 {
 public:
     explicit DateTimeNode(const DataTypeDateTime & datetime_type)
-        : TimezoneMixin(datetime_type), utc_time_zone(DateLUT::instance("UTC"))
+        : TimezoneMixin(getEffectiveTimeZone(datetime_type)), utc_time_zone(DateLUT::instance("UTC"))
     {
     }
 
@@ -1122,7 +1139,7 @@ class DateTime64Node : public JSONExtractTreeNode<JSONParser>, public TimezoneMi
 {
 public:
     explicit DateTime64Node(const DataTypeDateTime64 & datetime64_type)
-        : TimezoneMixin(datetime64_type), utc_time_zone(DateLUT::instance("UTC")), scale(datetime64_type.getScale())
+        : TimezoneMixin(getEffectiveTimeZone(datetime64_type)), utc_time_zone(DateLUT::instance("UTC")), scale(datetime64_type.getScale())
     {
     }
 
@@ -2348,7 +2365,8 @@ private:
     /// Settings that carry no zone keep the one captured when the node was built.
     const DateLUTImpl & timeZoneForSchemaInference(const FormatSettings & format_settings) const
     {
-        return format_settings.session_time_zone ? *format_settings.session_time_zone : time_zone_for_schema_inference;
+        const auto * session_time_zone = getSessionTimeZone(format_settings);
+        return session_time_zone ? *session_time_zone : time_zone_for_schema_inference;
     }
 
     /// Avoid building JSONExtractTreeNode for the same data types on each row by using cache.
@@ -3051,7 +3069,8 @@ private:
     /// Settings that carry no zone keep the one captured when the node was built.
     const DateLUTImpl & timeZoneForSchemaInference(const FormatSettings & format_settings) const
     {
-        return format_settings.session_time_zone ? *format_settings.session_time_zone : time_zone_for_schema_inference;
+        const auto * session_time_zone = getSessionTimeZone(format_settings);
+        return session_time_zone ? *session_time_zone : time_zone_for_schema_inference;
     }
 
     enum class JSONElementType

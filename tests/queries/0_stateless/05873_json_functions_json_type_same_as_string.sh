@@ -13,6 +13,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# The functions read a `DateTime` without a time zone in the server time zone, whatever `session_timezone` is (the section
+# `session_timezone` below), so the `String` side is written in it too.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --session_timezone=$($CLICKHOUSE_CLIENT -q 'SELECT serverTimezone()')"
+
 TYPED="\`a.c\` Int64, d Array(Nullable(Int64)), s String, n Nullable(Int64), lc LowCardinality(String), t Tuple(x Int64, y String), m Map(String, Int64)"
 
 $CLICKHOUSE_CLIENT -q "
@@ -215,7 +219,7 @@ INSERT INTO tp SELECT 1, j_x, j_x::String FROM tp_0;
 } | build_queries tp "SETTINGS $PRESENTATION" j_x o_x | $CLICKHOUSE_CLIENT
 
 # A float or decimal reads as its text: whole (also negative zero), it is an integer, the string of its digits beyond 64 bits;
-# otherwise a Double. A non-finite value is `null`, or a string with `output_format_json_quote_denormals` (the slice `tq`).
+# otherwise a Double. A non-finite value is `null`, also with `output_format_json_quote_denormals` (the slice `tq`).
 # `j_d` and `j_s` infer the strings `inf` and `nan` as floats of dynamic paths and of the shared data.
 F="f32 Float32, fx Float64, dw Decimal(38, 0), d2 Decimal(38, 2), af Array(Float64)"
 $CLICKHOUSE_CLIENT -q "
@@ -240,7 +244,7 @@ for name in tf tq; do
     INSERT INTO ${name}_1 SELECT id, s, s, s FROM tf_0 SETTINGS input_format_json_try_infer_numbers_from_strings = 1;
     CREATE TABLE $name (id UInt32, j_x JSON($F), j_d JSON, j_s JSON(max_dynamic_paths = 0), o_x String, o_d String, o_s String)
         ENGINE = Memory;
-    INSERT INTO $name SELECT id, j_x, j_d, j_s, j_x::String, j_d::String, j_s::String FROM ${name}_1 $settings;
+    INSERT INTO $name SELECT id, j_x, j_d, j_s, j_x::String, j_d::String, j_s::String FROM ${name}_1;
     "
     {
         for f in JSONHas JSONType JSONExtractBool JSONExtractFloat JSONExtractInt JSONExtractRaw JSONExtractString; do
@@ -405,6 +409,27 @@ INSERT INTO tms SELECT s, s FROM (SELECT concat('{\"a\":7,\"o\":{\"pad\":\"', re
 SELECT JSONHas(j, 'o'), JSONHas(j, 'o', 'pad'), JSONHas(j, 'o', 'zz'), JSONHas(j, 'o', 'pad', 'x'), JSONHas(j, materialize('o')),
     JSONHas(jd, 'o'), JSONHas(jd, 'o', 'pad', 'x')
 FROM tms SETTINGS max_memory_usage = '20M';
+"
+
+# A typed, a dynamic and a shared data path with the same `DateTime`, written in one session time zone and read in another:
+# the text is in the server time zone, the date time read back is the stored one, and the index agrees with a full scan.
+$CLICKHOUSE_CLIENT -q "
+SELECT '-- session_timezone';
+CREATE TABLE tz (id UInt32, j JSON(ts DateTime, ts64 DateTime64(3)), js JSON(max_dynamic_paths = 0),
+    INDEX idx JSONExtractString(j, 'd') TYPE set(0) GRANULARITY 1) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO tz SELECT number, CAST(m, 'JSON(ts DateTime, ts64 DateTime64(3))'), CAST(m, 'JSON(max_dynamic_paths = 0)')
+FROM (SELECT number, map('ts', toDateTime(1577836800 + number), 'ts64', toDateTime(1577836800 + number), 'd', toDateTime(1577836800 + number)) AS m
+    FROM numbers(10)) SETTINGS session_timezone = 'America/New_York';
+WITH toDateTime(1577836805) AS t, toString(t, serverTimezone()) AS v
+SELECT JSONExtractString(j, 'ts') = v, JSONExtractString(j, 'd') = v, JSONExtractString(js, materialize('d')) = v,
+    JSONExtractRaw(j, 'ts64') = concat('\"', toString(toDateTime64(t, 3), serverTimezone()), '\"'),
+    JSONExtract(j, 'ts', 'DateTime') = t, JSONExtract(j, 'd', 'DateTime') = t, JSONExtract(js, 'd', 'DateTime') = t,
+    JSONExtract(j, 'ts64', 'DateTime64(3)') = t, JSONExtract(js, 'd', 'Nullable(DateTime64(3))') = t, JSONExtract(j, 'd', 'Dynamic')::DateTime = t
+FROM tz WHERE id = 5 SETTINGS session_timezone = 'Asia/Kathmandu';
+SELECT count() FROM tz WHERE JSONExtractString(j, 'd') = toString(toDateTime(1577836805), serverTimezone())
+SETTINGS session_timezone = 'Asia/Kathmandu', use_skip_indexes = 1, force_data_skipping_indices = 'idx', use_query_condition_cache = 0;
+SELECT count() FROM tz WHERE JSONExtractString(j, 'd') = toString(toDateTime(1577836805), serverTimezone())
+SETTINGS session_timezone = 'Asia/Kathmandu', use_skip_indexes = 0, use_query_condition_cache = 0;
 "
 
 # Prints each call on the JSON document, then on the same document as String (and with a third column: as `j::String`).
