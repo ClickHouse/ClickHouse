@@ -510,6 +510,15 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
             split_offsets_array.push_back(avro::GenericDatum(static_cast<Int64>(offset)));
     }
 
+    if (deletion_vector)
+    {
+        if (version < 3)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Deletion vectors require Iceberg format-version 3, got {}", version);
+        setVersionedField(data_file, deletion_vector->referenced_data_file.serialize(), Iceberg::f_referenced_data_file);
+        setVersionedField(data_file, deletion_vector->content_offset, Iceberg::f_content_offset);
+        setVersionedField(data_file, deletion_vector->content_size_in_bytes, Iceberg::f_content_size_in_bytes);
+    }
+
     /// Preserve the source file's sort_order_id.
     if (sort_order_id)
     {
@@ -716,7 +725,8 @@ void Manifest::write(WriteBuffer & buf, const Poco::JSON::Object::Ptr & metadata
 
     writer.setMetadata(Iceberg::f_partition_spec, stringifyJSON(partitioning.spec->getArray(Iceberg::f_fields)));
     writer.setMetadata(Iceberg::f_manifest_partition_spec_id, std::to_string(partitioning.spec_id));
-    writer.setMetadata(Iceberg::f_format_version, std::to_string(version));
+    if (version >= 2)
+        writer.setMetadata(Iceberg::f_content, content_type == Iceberg::FileContentType::DATA ? "data" : "deletes");
     const Int64 snapshot_id = added_entries_snapshot_id.value_or(snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id));
     for (const auto & entry : entries)
     {

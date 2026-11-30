@@ -38,6 +38,23 @@ struct ManifestListEntry
     [[nodiscard]] bool keepsLineage() const;
 };
 
+/// A delete manifest that the snapshot rewrites, which keeps some of its entries and removes others.
+struct DeleteManifestListEntry
+{
+    IcebergPathFromMetadata path;
+    Int64 length = 0;
+    Int32 partition_spec_id = 0;
+    Int32 added_files_count = 0;
+    Int32 existing_files_count = 0;
+    Int32 deleted_files_count = 0;
+    Int64 added_rows_count = 0;
+    Int64 existing_rows_count = 0;
+    Int64 deleted_rows_count = 0;
+    std::optional<Int64> min_sequence_number;
+    std::optional<ManifestPartitionSummary> partition_summary;
+    std::optional<PartitionFieldSummaries> serialized_partition_summary;
+};
+
 /// A new snapshot of a table, which references its manifests through its manifest list.
 class Snapshot
 {
@@ -47,6 +64,7 @@ public:
 
     void addManifest(const Manifest & manifest);
     void addManifest(ManifestListEntry entry);
+    void addDeleteManifest(DeleteManifestListEntry entry);
 
     /// Also references the manifests of the parent snapshot: the ones with the serialized paths `paths`, all if unset.
     void carryOverParentManifests(std::optional<std::unordered_set<String>> paths = std::nullopt);
@@ -67,6 +85,7 @@ private:
     Poco::JSON::Object::Ptr snapshot;
     IcebergPathFromMetadata manifest_list_path;
     std::vector<ManifestListEntry> manifests;
+    std::vector<DeleteManifestListEntry> delete_manifests;
 
     bool carry_over_parent_manifests = false;
     std::optional<std::unordered_set<String>> carried_over_parent_manifests;

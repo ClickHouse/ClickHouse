@@ -44,6 +44,13 @@ struct DataFileEntryLineage
     std::optional<Int64> file_sequence_number;
 };
 
+struct DeletionVectorLocation
+{
+    Iceberg::IcebergPathFromMetadata referenced_data_file;
+    Int64 content_offset = 0;
+    Int64 content_size_in_bytes = 0;
+};
+
 /// The manifest-list `partitions` field summary of one manifest, accumulated over the partition tuples of its entries.
 class ManifestPartitionSummary
 {
@@ -93,6 +100,8 @@ struct ManifestEntry
     std::variant<const DataFileStatistics *, DataFileColumnStatistics> statistics = static_cast<const DataFileStatistics *>(nullptr);
     /// Unset if the snapshot adds the file. Otherwise the file stays `EXISTING` with the lineage of the snapshot that added it.
     std::optional<DataFileEntryLineage> existing_lineage = std::nullopt;
+    /// Set for a deletion vector, which is a blob of the Puffin file `path`.
+    std::optional<DeletionVectorLocation> deletion_vector = std::nullopt;
 
     /// Fills `record`, a `manifest_entry` of the Avro schema of `manifest`, for the snapshot `snapshot_id`.
     void serialize(avro::GenericRecord & record, const Manifest & manifest, Int32 format_version, Int64 snapshot_id) const;
