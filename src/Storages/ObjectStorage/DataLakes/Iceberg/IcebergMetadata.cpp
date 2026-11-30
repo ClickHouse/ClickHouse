@@ -444,14 +444,7 @@ Int32 IcebergMetadata::parseTableSchema(const Poco::JSON::Object::Ptr & metadata
             "Iceberg format version {} is not supported, only versions 1, 2 and 3 are supported",
             format_version);
 
-    /// `schema` is deprecated and may be stale (a writer that evolved the schema only via `schemas`), so `schemas` wins when present.
-    if (format_version >= 2 || metadata_object->has(f_schemas))
-    {
-        auto [schema, current_schema_id] = parseTableSchemaV2Method(metadata_object);
-        schema_processor.addIcebergTableSchema(schema);
-        return current_schema_id;
-    }
-    auto [schema, current_schema_id] = parseTableSchemaV1Method(metadata_object);
+    auto [schema, current_schema_id] = parseCurrentTableSchema(metadata_object);
     schema_processor.addIcebergTableSchema(schema);
     return current_schema_id;
 }
@@ -461,24 +454,17 @@ static Poco::JSON::Object::Ptr traverseMetadataAndFindNecessarySnapshotObject(
 {
     if (!metadata_object->has(f_snapshots))
         throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "No snapshot set found in metadata for iceberg file");
-    auto schemas = metadata_object->get(f_schemas).extract<Poco::JSON::Array::Ptr>();
-    for (UInt32 j = 0; j < schemas->size(); ++j)
-    {
-        auto schema = schemas->getObject(j);
-        schema_processor->addIcebergTableSchema(schema);
-    }
+    /// `schemas` is optional in format version 1, the table then has only the legacy `schema`.
+    if (!metadata_object->has(f_schemas))
+        schema_processor->addIcebergTableSchema(parseCurrentTableSchema(metadata_object).first);
+    schema_processor->registerMetadata(metadata_object);
     Poco::JSON::Object::Ptr current_snapshot = nullptr;
     auto snapshots = metadata_object->get(f_snapshots).extract<Poco::JSON::Array::Ptr>();
     for (size_t i = 0; i < snapshots->size(); ++i)
     {
         const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
-        auto current_snapshot_id = snapshot->getValue<Int64>(f_metadata_snapshot_id);
-        auto current_schema_id = snapshot->getValue<Int32>(f_schema_id);
-        schema_processor->registerSnapshotWithSchemaId(current_snapshot_id, current_schema_id);
         if (snapshot->getValue<Int64>(f_metadata_snapshot_id) == snapshot_id)
-        {
             current_snapshot = snapshot;
-        }
     }
     return current_snapshot;
 }
@@ -519,9 +505,10 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
             refresh_cursor = summary_object->getValue<String>(f_refresh_cursor);
     }
 
-    if (!snapshot_object->has(f_schema_id))
-        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "No schema id found for snapshot id `{}`", snapshot_id);
-    Int32 schema_id = snapshot_object->getValue<Int32>(f_schema_id);
+    /// `schema-id` of a snapshot is optional: the snapshot then has the current schema, as in Java.
+    const Int32 schema_id = snapshot_object->has(f_schema_id) && !snapshot_object->isNull(f_schema_id)
+        ? snapshot_object->getValue<Int32>(f_schema_id)
+        : parseCurrentTableSchema(metadata_object).second;
 
 
     return std::make_shared<IcebergDataSnapshot>(
@@ -758,11 +745,24 @@ IcebergMetadata::getState(const ContextPtr & local_context, const String & metad
     return {data_snapshot, table_state_snapshot};
 }
 
-std::shared_ptr<NamesAndTypesList> IcebergMetadata::getInitialSchemaByPath(ContextPtr, ObjectInfoPtr object_info) const
+void IcebergMetadata::registerManifestSchemaIfUnknown(const ContextPtr & local_context, Int32 schema_id) const
+{
+    if (schema_id >= 0 || persistent_components.schema_processor->hasClickHouseTableSchemaById(schema_id))
+        return;
+    auto [data_snapshot, table_state_snapshot] = getRelevantState(local_context);
+    if (!data_snapshot)
+        return;
+    for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
+        getManifestFileEntriesHandle(
+            object_storage, persistent_components, local_context, log, manifest_list_entry, table_state_snapshot.schema_id);
+}
+
+std::shared_ptr<NamesAndTypesList> IcebergMetadata::getInitialSchemaByPath(ContextPtr local_context, ObjectInfoPtr object_info) const
 {
     IcebergDataObjectInfo * iceberg_object_info = dynamic_cast<IcebergDataObjectInfo *>(object_info.get());
     if (!iceberg_object_info)
         return nullptr;
+    registerManifestSchemaIfUnknown(local_context, iceberg_object_info->info.underlying_format_read_schema_id);
     /// if we need schema evolution or have equality deletes files, we need to read all the columns.
     return (iceberg_object_info->info.underlying_format_read_schema_id != iceberg_object_info->info.schema_id_relevant_to_iterator
             || (!iceberg_object_info->info.equality_deletes_objects.empty()))
@@ -770,11 +770,12 @@ std::shared_ptr<NamesAndTypesList> IcebergMetadata::getInitialSchemaByPath(Conte
         : nullptr;
 }
 
-std::shared_ptr<const ActionsDAG> IcebergMetadata::getSchemaTransformer(ContextPtr, ObjectInfoPtr object_info) const
+std::shared_ptr<const ActionsDAG> IcebergMetadata::getSchemaTransformer(ContextPtr local_context, ObjectInfoPtr object_info) const
 {
     IcebergDataObjectInfo * iceberg_object_info = dynamic_cast<IcebergDataObjectInfo *>(object_info.get());
     if (!iceberg_object_info)
         return nullptr;
+    registerManifestSchemaIfUnknown(local_context, iceberg_object_info->info.underlying_format_read_schema_id);
     return (iceberg_object_info->info.underlying_format_read_schema_id != iceberg_object_info->info.schema_id_relevant_to_iterator)
         ? persistent_components.schema_processor->getSchemaTransformationDagByIds(
               iceberg_object_info->info.underlying_format_read_schema_id, iceberg_object_info->info.schema_id_relevant_to_iterator)
@@ -919,6 +920,13 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "Modifying column '{}' without changing its type is not supported by Iceberg storage", command.column_name);
+
+        if ((command.type == AlterCommand::Type::ADD_COLUMN || command.type == AlterCommand::Type::MODIFY_COLUMN)
+            && command.default_kind != ColumnDefaultKind::Default)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Column '{}' cannot be {}: special columns like MATERIALIZED, ALIAS or EPHEMERAL are not supported by Iceberg storage",
+                command.column_name, toString(command.default_kind));
     }
 }
 
@@ -1415,7 +1423,7 @@ IcebergMetadata::IcebergMetadataLogEntries IcebergMetadata::getMetadataLogEntrie
             return;
 
         const auto & snapshot = snapshot_it->second;
-        if (snapshot->has(f_schema_id))
+        if (snapshot->has(f_schema_id) && !snapshot->isNull(f_schema_id))
             record.latest_schema_id = snapshot->getValue<Int32>(f_schema_id);
         if (snapshot->has(f_metadata_sequence_number))
             record.latest_sequence_number = snapshot->getValue<Int64>(f_metadata_sequence_number);
@@ -1487,7 +1495,8 @@ IcebergFileRecord buildIcebergFileRecord(
     record.record_count = parsed.record_count;
     record.file_size_in_bytes = parsed.file_size_in_bytes;
     record.partition = formatPartitionKeyValue(processed->normalized_partition_key_value);
-    record.schema_id = processed->resolved_schema_id;
+    /// A negative id is an internal one of a manifest schema without `schema-id`, which is 0 by default.
+    record.schema_id = std::max(processed->resolved_schema_id, 0);
     record.sequence_number = processed->sequence_number;
     record.sort_order_id = parsed.sort_order_id;
     record.first_row_id = processed->first_row_id;
@@ -2082,7 +2091,11 @@ void IcebergMetadata::addDeleteTransformers(
                 = FormatFactory::instance().checkIfFormatIsRandomAccessInput(delete_file.file_format, local_context);
             {
                 auto schema_read_buffer = createReadBuffer(delete_file_object, object_storage, local_context, log, read_settings);
-                auto schema_reader = FormatFactory::instance().getSchemaReader(delete_file.file_format, *schema_read_buffer, local_context);
+                /// The set below must keep the delete file's NULLs, so take nullability from the file whatever the query settings say.
+                FormatSettings delete_schema_format_settings = getFormatSettings(local_context);
+                delete_schema_format_settings.schema_inference_make_columns_nullable = 3;
+                auto schema_reader = FormatFactory::instance().getSchemaReader(
+                    delete_file.file_format, *schema_read_buffer, local_context, delete_schema_format_settings);
                 auto columns_with_names = schema_reader->readSchema();
                 ColumnsWithTypeAndName initial_header_data;
                 for (const auto & elem : columns_with_names)
@@ -2209,6 +2222,9 @@ SinkToStoragePtr IcebergMetadata::write(
     if (context->getSettingsRef()[Setting::allow_insert_into_iceberg])
     {
         checkTableRootIsQueriedPath("INSERT");
+        if (catalog && !catalog->supportsMetadataUpdates())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Catalog does not support Iceberg inserts");
+
         /// The schema the query planned the inserted columns with, pinned in the metadata snapshot like for a read.
         std::optional<Int32> planned_schema_id;
         if (metadata_snapshot && metadata_snapshot->datalake_table_state)
@@ -2301,7 +2317,10 @@ KeyDescription IcebergMetadata::getSortingKey(ContextPtr local_context, TableSta
         persistent_components.metadata_compression_method,
         persistent_components.table_uuid);
 
-    auto [schema, current_schema_id] = parseTableSchemaV2Method(metadata_object);
+    if (!metadata_object->has(f_sort_orders) && metadata_object->getValue<Int32>(f_format_version) == 1)
+        return {};
+
+    auto [schema, current_schema_id] = parseCurrentTableSchema(metadata_object);
     auto result = getSortingKeyDescriptionFromMetadata(metadata_object, *persistent_components.schema_processor->getClickHouseTableSchemaById(current_schema_id), local_context);
     auto sort_order_id = metadata_object->getValue<Int64>(f_default_sort_order_id);
     result.sort_order_id = sort_order_id;

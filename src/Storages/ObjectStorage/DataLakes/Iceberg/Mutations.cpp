@@ -62,6 +62,7 @@ extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
 extern const int LIMIT_EXCEEDED;
 extern const int NOT_IMPLEMENTED;
+extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace DB::Setting
@@ -820,6 +821,13 @@ static bool writeMetadataFiles(
             }
         }
     }
+    catch (const Exception & e)
+    {
+        /// The snapshot may already reference these files even though the commit was not confirmed.
+        if (e.code() != ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN)
+            cleanup();
+        throw;
+    }
     catch (...)
     {
         cleanup();
@@ -963,6 +971,7 @@ void mutate(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Mutations are supported only for the second version of iceberg format");
         if (format_version >= 3)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Iceberg DELETE and UPDATE are not supported for format-version 3 tables");
+        persistent_table_components.schema_processor->registerMetadata(metadata);
         auto partition_spec_id = metadata->getValue<Int64>(Iceberg::f_default_spec_id);
         auto partitions_specs = metadata->getArray(Iceberg::f_partition_specs);
         Poco::JSON::Object::Ptr partititon_spec;

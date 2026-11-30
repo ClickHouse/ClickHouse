@@ -6,6 +6,8 @@
 
 SET use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1;
 SET max_threads = 1, enable_parallel_replicas = 0, compile_expressions = 0;
+-- `sum` must read the column, not be answered from the statistics of the part.
+SET use_statistics_for_sum_avg_aggregation = 0;
 
 DROP TABLE IF EXISTS t_cache_nullable;
 DROP TABLE IF EXISTS t_cache_bytes;
