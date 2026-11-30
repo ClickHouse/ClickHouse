@@ -1,0 +1,8 @@
+<clickhouse>
+    <hdfs>
+        <!-- A stopped datanode is detected quickly. -->
+        <input_connect_timeout>2000</input_connect_timeout>
+        <input_read_timeout>10000</input_read_timeout>
+        <output_connect_timeout>2000</output_connect_timeout>
+    </hdfs>
+</clickhouse>

@@ -878,6 +878,7 @@ class ClickHouseCluster:
         self.base_azurite_cmd = []
         self.base_nginx_cmd = []
         self.base_hdfs_cmd = []
+        self.base_hdfs3_cmd = []
         self.base_prometheus_cmd = []
         self.pre_zookeeper_commands = []
         self.instances: dict[str, ClickHouseInstance] = {}
@@ -905,6 +906,7 @@ class ClickHouseCluster:
         self.with_nats = False
         self.with_odbc_drivers = False
         self.with_hdfs = False
+        self.with_hdfs3 = False
         self.with_mongo = False
         self.with_net_trics = False
         self.with_redis = False
@@ -1043,6 +1045,10 @@ class ClickHouseCluster:
         self.hdfs_dir = p.abspath(p.join(self.instances_dir, "hdfs"))
         self.hdfs_logs_dir = os.path.join(self.hdfs_dir, "logs")
         self.hdfs_api = None
+
+        # available when with_hdfs3 == True: Hadoop 3 with five datanodes
+        self.hdfs3_namenode_host = "hdfs3-nn"
+        self.hdfs3_datanodes = 5
 
         # available when with_nginx == True
         self.nginx_host = "nginx"
@@ -2239,6 +2245,15 @@ class ClickHouseCluster:
         )
         return self.base_hdfs_cmd
 
+    def setup_hdfs3_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_hdfs3 = True
+        compose_file = p.join(docker_compose_yml_dir, "docker_compose_hdfs3.yml")
+        self.base_cmd.extend(["--file", compose_file])
+        self.base_hdfs3_cmd = self.compose_cmd(
+            "--env-file", instance.env_file, "--file", compose_file
+        )
+        return self.base_hdfs3_cmd
+
     def setup_nginx_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_nginx = True
 
@@ -2366,6 +2381,7 @@ class ClickHouseCluster:
         clickhouse_error_log_file=CLICKHOUSE_ERROR_LOG_FILE,
         with_arrowflight=False,
         with_hdfs=False,
+        with_hdfs3=False,
         with_mongo=False,
         with_nginx=False,
         with_redis=False,
@@ -2725,6 +2741,11 @@ class ClickHouseCluster:
         if with_hdfs and not self.with_hdfs:
             cmds.append(
                 self.setup_hdfs_cmd(instance, env_variables, docker_compose_yml_dir)
+            )
+
+        if with_hdfs3 and not self.with_hdfs3:
+            cmds.append(
+                self.setup_hdfs3_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
         if with_nginx and not self.with_nginx:
@@ -3602,6 +3623,28 @@ class ClickHouseCluster:
 
         raise Exception("Can't wait HDFS to start")
 
+    def hdfs3_command(self, command, nothrow=False):
+        """Runs a command of the Hadoop 3 cluster, such as `hdfs dfs -ls /`, on its namenode."""
+        return self.exec_in_container(
+            self.get_container_id(self.hdfs3_namenode_host),
+            ["bash", "-c", command],
+            nothrow=nothrow,
+        )
+
+    def wait_hdfs3_to_start(self, timeout=300):
+        """Waits until all datanodes are live and the namenode leaves the safe mode."""
+        start = time.time()
+        expected = f"Live datanodes ({self.hdfs3_datanodes})"
+        while time.time() - start < timeout:
+            report = self.hdfs3_command(
+                "hdfs dfsadmin -safemode get 2>/dev/null; hdfs dfsadmin -report 2>/dev/null",
+                nothrow=True,
+            )
+            if "Safe mode is OFF" in report and expected in report:
+                return
+            time.sleep(1)
+        raise Exception("Can't wait HDFS 3 to start")
+
     def wait_kafka_is_available(self, kafka_docker_id, kafka_port, max_retries=120):
         retries = 0
         while True:
@@ -4443,6 +4486,12 @@ class ClickHouseCluster:
                 self.up_called = True
                 self.make_hdfs_api()
                 self.wait_hdfs_to_start()
+
+            if self.with_hdfs3 and self.base_hdfs3_cmd:
+                logging.debug("Setup HDFS 3")
+                subprocess_check_call(self.base_hdfs3_cmd + common_opts)
+                self.up_called = True
+                self.wait_hdfs3_to_start()
 
             if self.with_nginx and self.base_nginx_cmd:
                 logging.debug("Setup nginx")

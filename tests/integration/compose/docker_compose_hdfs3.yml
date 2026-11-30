@@ -1,0 +1,42 @@
+# Hadoop 3 with a namenode and five datanodes, enough for the erasure coding policy RS-3-2.
+x-hdfs3: &hdfs3
+    image: apache/hadoop:3.4.1
+    restart: always
+    environment: &hdfs3_environment
+        CORE-SITE.XML_fs.defaultFS: hdfs://hdfs3-nn:8020
+        HDFS-SITE.XML_dfs.namenode.rpc-address: hdfs3-nn:8020
+        HDFS-SITE.XML_dfs.replication: "3"
+        HDFS-SITE.XML_dfs.permissions.enabled: "false"
+        HDFS-SITE.XML_dfs.namenode.datanode.registration.ip-hostname-check: "false"
+        # Small blocks, so a test file spans several blocks and block groups.
+        HDFS-SITE.XML_dfs.blocksize: "1048576"
+        HDFS-SITE.XML_dfs.namenode.fs-limits.min-block-size: "1024"
+
+services:
+    hdfs3-nn:
+        <<: *hdfs3
+        hostname: hdfs3-nn
+        command: ["hdfs", "namenode"]
+        environment:
+            <<: *hdfs3_environment
+            ENSURE_NAMENODE_DIR: /tmp/hadoop-hadoop/dfs/name
+    hdfs3-dn1:
+        <<: *hdfs3
+        hostname: hdfs3-dn1
+        command: ["hdfs", "datanode"]
+    hdfs3-dn2:
+        <<: *hdfs3
+        hostname: hdfs3-dn2
+        command: ["hdfs", "datanode"]
+    hdfs3-dn3:
+        <<: *hdfs3
+        hostname: hdfs3-dn3
+        command: ["hdfs", "datanode"]
+    hdfs3-dn4:
+        <<: *hdfs3
+        hostname: hdfs3-dn4
+        command: ["hdfs", "datanode"]
+    hdfs3-dn5:
+        <<: *hdfs3
+        hostname: hdfs3-dn5
+        command: ["hdfs", "datanode"]
