@@ -42,7 +42,7 @@ SELECT s.id FROM (SELECT COLUMNS(a.id) APPLY (x -> x) FROM values('id Int32', 1,
 SELECT '-- case 9: the compatibility setting restores the qualified names';
 SELECT a.id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id FORMAT TSVWithNames SETTINGS analyzer_compatibility_qualify_ambiguous_column_names = 1;
 SELECT b.id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id FORMAT TSVWithNames SETTINGS analyzer_compatibility_qualify_ambiguous_column_names = 1;
-SELECT a.id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id FORMAT TSVWithNames SETTINGS compatibility = '26.10';
+SELECT a.id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id FORMAT TSVWithNames SETTINGS compatibility = '26.11';
 
 SELECT '-- case 10: analyzer_compatibility_multiple_joins_qualify_column_names';
 SELECT a.id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id FORMAT TSVWithNames SETTINGS analyzer_compatibility_multiple_joins_qualify_column_names = 1;
