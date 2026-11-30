@@ -151,6 +151,12 @@ void HTTPResponse::setStatus(HTTPStatus status)
 }
 
 
+bool HTTPResponse::isInterim() const
+{
+	return _status >= 100 && _status < 200 && _status != HTTP_SWITCHING_PROTOCOLS;
+}
+
+
 void HTTPResponse::setStatus(const std::string& status)
 {
 	setStatus((HTTPStatus) NumberParser::parse(status));

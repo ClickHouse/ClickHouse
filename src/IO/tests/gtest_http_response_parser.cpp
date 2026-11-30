@@ -69,8 +69,8 @@ ParseResult fromException(const Poco::Exception & e)
 }
 
 /// The reference: `Poco::Net::HTTPClientSession::receiveResponse`, which calls
-/// `HTTPResponse::read` until the status is not `100`, each time on a new stream that ends where
-/// the input ends.
+/// `HTTPResponse::read` until the response is not interim, each time on a new stream that ends
+/// where the input ends.
 ParseResult parseWithPoco(const std::string & input, const HTTPHeaderLimits & limits)
 {
     HTTPResponse response;
@@ -80,14 +80,23 @@ ParseResult parseWithPoco(const std::string & input, const HTTPHeaderLimits & li
     size_t position = 0;
     try
     {
-        do
+        for (int interim = 0;; ++interim)
         {
             std::istringstream in(input.substr(position));
             response.clear();
             response.read(in);
             const auto end = in.tellg();
             position = end < 0 ? input.size() : position + static_cast<size_t>(end);
-        } while (response.getStatus() == HTTPResponse::HTTP_CONTINUE);
+            /// `receiveResponse` gives a `101` to its caller, but the clients that use the parser never ask for an upgrade.
+            if (response.getStatus() == HTTPResponse::HTTP_SWITCHING_PROTOCOLS)
+                throw Poco::Net::MalformedMessageException(
+                    "Unexpected HTTP response 101 Switching Protocols to a request that does not ask for a protocol upgrade");
+            if (!response.isInterim())
+                break;
+            if (interim == HTTPResponse::MAX_INTERIM_RESPONSES)
+                throw Poco::Net::MalformedMessageException(
+                    "More than " + std::to_string(HTTPResponse::MAX_INTERIM_RESPONSES) + " interim HTTP responses");
+        }
     }
     catch (const Poco::Exception & e)
     {
@@ -141,6 +150,14 @@ const std::vector<std::string> inputs = {
     "HTTP/1.1 100 Continue\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\nHTTP/1.1 200 OK\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\n",
     "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nA: 1\r\nB: 2\r\nC: 3\r\nD: 4\r\n\r\n",
     "HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 200 OK\r\n\r\n",
+    "HTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>; rel=preload\r\n\r\n"
+    "HTTP/1.1 103 Early Hints\r\nLink: </b>; rel=preload\r\n\r\nHTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
+    "HTTP/1.1 103 Early Hints\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\nHTTP/1.1 200 OK\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\n",
+    "HTTP/1.1 199 Unknown\r\n\r\nHTTP/1.1 200 OK\r\n\r\n",
+    "HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n",
+    "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 20",
+    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\nHTTP/1.1 200 OK\r\n\r\n",
+    "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 101 Switching Protocols\r\n\r\n",
     "HTTP/1.1 100 Continue\r\n\r\n",
     "HTTP/1.1 100 Continue\r\nA: 1",
     "HTTP/1.1 100 Continue\r\n\r\n\r\n",
@@ -275,6 +292,73 @@ TEST(HTTPResponseParser, ContinueIsDropped)
     EXPECT_FALSE(parser.statusLineComplete());
     EXPECT_FALSE(parser.complete());
     EXPECT_FALSE(parser.response().has("A"));
+}
+
+/// An interim `103 Early Hints` is dropped with its fields, and the final response is parsed; the
+/// bytes after the final header are left for the body.
+TEST(HTTPResponseParser, EarlyHintsAreDropped)
+{
+    HTTPResponseParser parser;
+    const std::string header = "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
+                               "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n";
+    const std::string data = header + "body";
+    EXPECT_EQ(parser.feed(data.data(), data.size()), header.size());
+    ASSERT_TRUE(parser.complete());
+    EXPECT_EQ(parser.response().getStatus(), HTTPResponse::HTTP_OK);
+    EXPECT_FALSE(parser.response().has("Link"));
+    EXPECT_EQ(parser.response().getContentLength64(), 4);
+}
+
+/// The data that ends after interim responses carries no final response.
+TEST(HTTPResponseParser, EofAfterInterimIsNoMessage)
+{
+    HTTPResponseParser parser;
+    const std::string data = "HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n";
+    EXPECT_EQ(parser.feed(data.data(), data.size()), data.size());
+    EXPECT_FALSE(parser.complete());
+    EXPECT_THROW(parser.feedEof(), Poco::Net::NoMessageException);
+}
+
+/// No protocol upgrade is ever requested, so `101 Switching Protocols` is an error, the same as a
+/// response that violates the syntax.
+TEST(HTTPResponseParser, SwitchingProtocolsThrows)
+{
+    HTTPResponseParser parser;
+    const std::string data = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\n\r\n";
+    EXPECT_THROW(parser.feed(data.data(), data.size()), Poco::Net::MalformedMessageException);
+}
+
+/// A peer cannot hold the client forever with interim responses: the parser takes a limited
+/// number of them, and each is limited as a single response is.
+TEST(HTTPResponseParser, InterimResponsesAreLimited)
+{
+    std::string interim;
+    for (int i = 0; i < HTTPResponse::MAX_INTERIM_RESPONSES; ++i)
+        interim += "HTTP/1.1 103 Early Hints\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\n";
+
+    {
+        HTTPResponseParser parser(small_limits);
+        const std::string data = interim + "HTTP/1.1 200 OK\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\n";
+        EXPECT_EQ(parser.feed(data.data(), data.size()), data.size());
+        ASSERT_TRUE(parser.complete());
+        EXPECT_EQ(parser.response().getStatus(), HTTPResponse::HTTP_OK);
+        EXPECT_EQ(parseWithPoco(data, small_limits), parseInPieces(data, {data.size()}, small_limits));
+    }
+    {
+        HTTPResponseParser parser(small_limits);
+        const std::string data = interim + "HTTP/1.1 103 Early Hints\r\n\r\n";
+        EXPECT_THROW(parser.feed(data.data(), data.size()), Poco::Net::MalformedMessageException);
+        EXPECT_EQ(parseWithPoco(data, small_limits), parseInPieces(data, {data.size()}, small_limits));
+    }
+
+    /// `reset` starts the count again for the next request.
+    HTTPResponseParser parser;
+    const std::string first = interim + "HTTP/1.1 200 OK\r\n\r\n";
+    parser.feed(first.data(), first.size());
+    ASSERT_TRUE(parser.complete());
+    parser.reset();
+    parser.feed(first.data(), first.size());
+    EXPECT_TRUE(parser.complete());
 }
 
 /// After `reset`, the parser reads the next response with the same limits.
