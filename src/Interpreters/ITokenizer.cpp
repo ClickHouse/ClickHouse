@@ -492,8 +492,16 @@ RegexpMaskedTokenizer::RegexpMaskedTokenizer(std::shared_ptr<const ITokenizer> b
     , base(std::move(base_))
     , masks(std::move(masks_))
 {
-    if (base->getType() != Type::SplitByNonAlpha && base->getType() != Type::SplitByString)
+    if (!isSupportedBase(*base))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unsupported base tokenizer of '{}': '{}'", getName(), base->getDescription());
+}
+
+bool RegexpMaskedTokenizer::isSupportedBase(const ITokenizer & base)
+{
+    if (base.getType() == Type::SplitByNonAlpha)
+        return true;
+
+    return base.getType() == Type::SplitByString && assert_cast<const SplitByStringTokenizer &>(base).allSeparatorsSingleByte();
 }
 
 String RegexpMaskedTokenizer::getDescription() const

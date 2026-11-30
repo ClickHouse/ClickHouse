@@ -73,6 +73,20 @@ std::vector<String> getTokens(const ITokenizer & tokenizer, std::string_view inp
     return result;
 }
 
+/// The `[begin, end)` ranges of the tokens of `input`.
+std::vector<std::pair<size_t, size_t>> getTokenRanges(const ITokenizer & tokenizer, std::string_view input)
+{
+    PaddedPODArray<char> buffer(input.data(), input.data() + input.size());
+    std::vector<std::pair<size_t, size_t>> result;
+    forEachToken(tokenizer, buffer.data(), buffer.size(), [&](const char * token, size_t length)
+    {
+        const size_t begin = token - buffer.data();
+        result.emplace_back(begin, begin + length);
+        return false;
+    });
+    return result;
+}
+
 std::vector<String> getTokensWithNextInString(const ITokenizer & tokenizer, std::string_view input)
 {
     std::vector<String> result;
@@ -159,8 +173,8 @@ const std::vector<String> & tokenizerDefinitions()
         R"(regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['[a-z]+\\.[a-z]+', '\\d+\\s+\\d+']))",
         "regexpMasked(splitByString)",
         "regexpMasked(splitByString([' ', ',']))",
-        "regexpMasked(splitByString([', ', ' ', '::']), custom_masks = ['a,'])",
-        "regexpMasked(splitByString(['aa', 'b']), masks = [], custom_masks = ['za', 'f.'])",
+        "regexpMasked(splitByString([',', ' ', ':']), custom_masks = ['a,', 'x::'])",
+        "regexpMasked(splitByString(['a', 'b']), masks = [], custom_masks = ['za', 'f.'])",
     };
     return definitions;
 }
@@ -247,12 +261,11 @@ TEST(RegexpMaskedTokenizer, Rules)
     check("regexpMasked(splitByNonAlpha)", "xyz123 -5", {"xyz123", "<5>"});
     check("regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['-\\\\d'])", "a -5", {"a", "5"});
 
-    /// Multi-byte separators.
-    check("regexpMasked(splitByString([', ', ' ']))", "a, 10.0.0.1, b", {"a", "<10.0.0.1>", "b"});
-    check("regexpMasked(splitByString([', ']), masks = [], custom_masks = ['foo,'])", "foo, bar, baz", {"<foo, bar>", "baz"});
-    /// The match ends where a separator starts, so it is not extended; scanning resumes there.
-    check("regexpMasked(splitByString(['aa']), masks = [], custom_masks = ['za'])", "zaaab", {"<za>", "b"});
-    EXPECT_EQ(getTokens(*makeTokenizer("splitByString(['aa'])"), "zaaab"), (std::vector<String>{"z", "ab"}));
+    /// Separators of `splitByString`.
+    check("regexpMasked(splitByString([',', ' ']))", "a, 10.0.0.1, b", {"a", "<10.0.0.1>", "b"});
+    /// A match that ends inside a run of separators ends there, and the next token is the next base token.
+    check("regexpMasked(splitByString([',', ' ']), masks = [], custom_masks = ['foo,'])", "foo, bar, baz", {"<foo,>", "bar", "baz"});
+    check("regexpMasked(splitByString(['-']), masks = [], custom_masks = ['ab-'])", "ab---cd", {"<ab->", "cd"});
 
     /// Custom masks are case-insensitive.
     check("regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['sess_[0-9a-f]{4}'])", "SESS_9F2C ok", {"<SESS_9F2C>", "ok"});
@@ -308,6 +321,22 @@ TEST(RegexpMaskedTokenizer, Properties)
             }
             EXPECT_TRUE(consistsOfSeparators(base, input, previous_end, input.size())) << "trailing gap";
 
+            /// A token consists of whole base tokens, and a token without a mask match is a base token.
+            size_t span_index = 0;
+            for (const auto & [begin, end] : getTokenRanges(base, input))
+            {
+                while (span_index < spans.size() && spans[span_index].offset + spans[span_index].length <= begin)
+                    ++span_index;
+                if (span_index == spans.size() || spans[span_index].offset >= end)
+                    continue;
+
+                const auto & span = spans[span_index];
+                EXPECT_GE(begin, span.offset) << "base token at " << begin;
+                EXPECT_LE(end, span.offset + span.length) << "base token at " << begin;
+                if (!span.masked)
+                    EXPECT_TRUE(begin == span.offset && end == span.offset + span.length) << "base token at " << begin;
+            }
+
             /// Cutting at a token boundary does not change the tokens.
             for (const auto & span : spans)
             {
@@ -355,7 +384,7 @@ TEST(RegexpMaskedTokenizer, CaseInsensitive)
         return s;
     };
 
-    for (std::string_view definition : {"regexpMasked(splitByNonAlpha)", "regexpMasked(splitByString([' ', ', ', '::']), custom_masks = ['sess_[0-9a-f]+'])"})
+    for (std::string_view definition : {"regexpMasked(splitByNonAlpha)", "regexpMasked(splitByString([' ', ',', ':']), custom_masks = ['sess_[0-9a-f]+'])"})
     {
         auto tokenizer = makeTokenizer(definition);
         for (const auto & input : inputs)
@@ -421,6 +450,9 @@ TEST(RegexpMaskedTokenizer, Validation)
     expect_rejected("regexpMasked(ngrams)");
     expect_rejected("regexpMasked(splitByRegexp('a'))");
     expect_rejected("regexpMasked(regexpMasked(splitByNonAlpha))");
+    expect_rejected("regexpMasked(splitByString([', ']))");
+    expect_rejected("regexpMasked(splitByString([' ', '::']))");
+    expect_rejected("regexpMasked(splitByString(['\xE2\x80\x94']))");
     expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['('])");
     expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = [''])");
     expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['a*'])");

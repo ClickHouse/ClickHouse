@@ -13,7 +13,7 @@ SELECT tokens('took 1.5GB from 10.0.0.1:9000', 'regexpMasked(splitByNonAlpha, ma
 SELECT tokens('at 2026-11-05 10:15:30.123+00:00 GET http://host:8123/?q=1 id 97a133f8-4d41-4e4f-b869-db7c48b6da4c', 'regexpMasked(splitByNonAlpha)');
 SELECT tokens('[04/Nov/2026:10:15:30 +0000] read /var/lib/clickhouse/x.bin, 0x7f3a, deadbeef, read/write x=-5', 'regexpMasked(splitByNonAlpha)');
 SELECT tokens('user=alice session=sess_9f2c1a7b3d4e5f60 took 1.5GB', 'regexpMasked(splitByNonAlpha, custom_masks = [''sess_[0-9a-f]{16}''])');
-SELECT tokens('a, 10.0.0.1, b c', 'regexpMasked(splitByString(['', '', '' '']))');
+SELECT tokens('a, 10.0.0.1, b c', 'regexpMasked(splitByString(['','', '' '']))');
 SELECT tokens('', 'regexpMasked(splitByNonAlpha)');
 -- A long needle whose every token starts a would-be path: tokenizing it must stay linear.
 SELECT hasAllTokens('a', repeat('a.', 100000), 'regexpMasked(splitByNonAlpha)'), hasAnyTokens('b', repeat('a.', 100000) || '/b/', 'regexpMasked(splitByNonAlpha)');
@@ -27,6 +27,8 @@ SELECT tokens('a', 'regexpMasked'); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('a', 'regexpMasked(masks = [''ip''])'); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('a', 'regexpMasked(splitByNonAlpha, splitByNonAlpha)'); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('a', 'regexpMasked(ngrams)'); -- { serverError BAD_ARGUMENTS }
+SELECT tokens('a', 'regexpMasked(splitByString(['', '']))'); -- { serverError BAD_ARGUMENTS }
+SELECT tokens('a', 'regexpMasked(splitByString(['' '', ''—'']))'); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('a', 'regexpMasked(splitByNonAlpha, custom_masks = [''a*''])'); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('a', 'regexpMasked(splitByNonAlpha, custom_masks = [''^a''])'); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('a', 'regexpMasked(splitByNonAlpha, custom_masks = [''(''])'); -- { serverError BAD_ARGUMENTS }
@@ -160,7 +162,7 @@ CREATE TABLE tab
 (
     id UInt64,
     message String,
-    INDEX idx message TYPE text(tokenizer = regexpMasked(splitByString([' ', ', ']), masks = ['ip', 'number']))
+    INDEX idx message TYPE text(tokenizer = regexpMasked(splitByString([' ', ',']), masks = ['ip', 'number']))
 )
 ENGINE = MergeTree
 ORDER BY id;

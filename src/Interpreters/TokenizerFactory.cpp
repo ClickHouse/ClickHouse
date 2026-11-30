@@ -402,11 +402,11 @@ static void registerTokenizers(TokenizerFactory & factory)
         }
 
         std::shared_ptr<const ITokenizer> base = factory.get(args[0]);
-        if (base->getType() != ITokenizer::Type::SplitByNonAlpha && base->getType() != ITokenizer::Type::SplitByString)
+        if (!RegexpMaskedTokenizer::isSupportedBase(*base))
         {
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "Tokenizer '{}' supports only '{}' and '{}' as the base tokenizer, got: '{}'",
+                "Tokenizer '{}' supports only '{}' and '{}' with single-byte separators as the base tokenizer, got: '{}'",
                 tokenizer_name, SplitByNonAlphaTokenizer::getExternalName(), SplitByStringTokenizer::getExternalName(),
                 base->getDescription());
         }

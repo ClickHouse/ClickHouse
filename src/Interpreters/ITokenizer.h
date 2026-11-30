@@ -749,19 +749,24 @@ struct TokenSpan
     bool masked;
 };
 
-/// The tokens of a base tokenizer (`splitByNonAlpha` or `splitByString`), with every match of a mask (a regular
-/// expression for an IP address, a UUID, a timestamp, ...) merged into one token. See `TokenMasks` for the masks.
+/// The tokens of a base tokenizer (`splitByNonAlpha` or `splitByString` with single-byte separators), with every match
+/// of a mask (a regular expression for an IP address, a UUID, a timestamp, ...) merged into one token. See `TokenMasks`
+/// for the masks.
 ///
-/// The input is scanned left to right. A separator of the base tokenizer is skipped whole. At any other position,
+/// The input is scanned left to right. A separator byte of the base tokenizer is skipped. At any other position,
 /// a base-token start, the masks are tried anchored there and the longest match wins. The match is extended to the next
-/// separator start or to the end of the input, and is one token. Without a match, the base token is emitted.
+/// separator or to the end of the input, and is one token. Without a match, the base token is emitted.
 ///
-/// So tokens are never adjacent: the text between two tokens consists of whole separators. The tokens of a piece of
-/// text cut at token boundaries do not depend on the text around it.
+/// So tokens are never adjacent, the text between two tokens consists of separators, and a token consists of whole base
+/// tokens. The tokens of a piece of text cut at token boundaries do not depend on the text around it. Multi-byte
+/// separators are not supported: they can overlap, so a match ending inside a run of them would resplit the run.
 struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokenizer>
 {
-    /// `base_` must be `SplitByNonAlphaTokenizer` or `SplitByStringTokenizer`.
+    /// `base_` must satisfy `isSupportedBase`.
     RegexpMaskedTokenizer(std::shared_ptr<const ITokenizer> base_, std::shared_ptr<const TokenMasks> masks_);
+
+    /// `SplitByNonAlphaTokenizer` or `SplitByStringTokenizer` with single-byte separators.
+    static bool isSupportedBase(const ITokenizer & base);
 
     static const char * getName() { return "regexpMasked"; }
     static const char * getExternalName() { return getName(); }
@@ -787,43 +792,12 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
 
     /// Calls `callback` for every token in order. Stops if the callback returns true. The data needs no padding.
     /// The other methods are built on it, except `forEachTokenImpl` without masks.
+    /// The base tokens are found 16 bytes at a time, as in `detail::forEachTokenSplitByBytes`, testing the last, partial
+    /// block byte by byte. A base token that starts inside the previous token (a mask match) is skipped.
     template <Fn<bool(const TokenSpan &)> Callback>
     void forEachSpan(const char * data, size_t length, Callback && callback) const
     {
-        if (base->getType() == Type::SplitByNonAlpha)
-        {
-            forEachSpanSplitByBytes(SplitByNonAlphaTokenizer::separator_chars, data, length, callback);
-            return;
-        }
-
-        const auto & split_by_string = assert_cast<const SplitByStringTokenizer &>(*base);
-        if (split_by_string.allSeparatorsSingleByte())
-            forEachSpanSplitByBytes(split_by_string.getSeparatorFirstBytes(), data, length, callback);
-        else
-            forEachSpanSplitByStrings(split_by_string, data, length, callback);
-    }
-
-    /// The data must be padded as for `forEachToken`.
-    template <Fn<bool(const char *, size_t)> Callback>
-    void forEachTokenImpl(const char * data, size_t length, Callback && callback) const
-    {
-        /// Without masks, the tokens are those of the base tokenizer, which is faster on padded data.
-        if (masks->empty())
-        {
-            forEachToken(*base, data, length, callback);
-            return;
-        }
-
-        forEachSpan(data, length, [&](const TokenSpan & span) { return callback(data + span.offset, span.length); });
-    }
-
-private:
-    /// Single-byte separators. The base tokens are found 16 bytes at a time, as in `detail::forEachTokenSplitByBytes`,
-    /// but the last, partial block is tested byte by byte, so the input needs no padding.
-    /// A base token that starts inside the previous token (which is then a mask match) is skipped.
-    template <typename Callback>
-    void forEachSpanSplitByBytes(const ByteSetLookup & separators, const char * data, size_t length, Callback && callback) const
-    {
+        const ByteSetLookup & separators = getSeparators();
         TokenMasks::ScanState scan_state;
         size_t previous_token_end = 0;
 
@@ -842,11 +816,12 @@ private:
         };
 
         size_t token_start = 0;
+
         for (size_t block = 0; block < length; block += ByteSetLookup::BLOCK_SIZE)
         {
             const size_t block_length = std::min<size_t>(length - block, ByteSetLookup::BLOCK_SIZE);
-
             UInt32 separator_bits = 0;
+
             if (block_length == ByteSetLookup::BLOCK_SIZE)
             {
                 separator_bits = detail::separatorBits(separators, data + block, block_length);
@@ -873,6 +848,21 @@ private:
             on_base_token(token_start, length);
     }
 
+    /// The data must be padded as for `forEachToken`.
+    template <Fn<bool(const char *, size_t)> Callback>
+    void forEachTokenImpl(const char * data, size_t length, Callback && callback) const
+    {
+        /// Without masks, the tokens are those of the base tokenizer, which is faster on padded data.
+        if (masks->empty())
+        {
+            forEachToken(*base, data, length, callback);
+            return;
+        }
+
+        forEachSpan(data, length, [&](const TokenSpan & span) { return callback(data + span.offset, span.length); });
+    }
+
+private:
     /// Tries the masks at the base token `[start, end)`. Returns the end of the match extended to the next separator,
     /// or 0 if no mask matches. Out of line, to keep the loop over base tokens small.
     NO_INLINE size_t matchAndExtend(const ByteSetLookup & separators, const char * data, size_t length, size_t start, size_t end, TokenMasks::ScanState & scan_state) const
@@ -887,49 +877,12 @@ private:
         return separators.find<true>(data + start + match_length, data + length) - data;
     }
 
-    /// Separators of `splitByString` of which some are longer than one byte, so the scan is sequential.
-    template <typename Callback>
-    void forEachSpanSplitByStrings(const SplitByStringTokenizer & split_by_string, const char * data, size_t length, Callback && callback) const
+    const ByteSetLookup & getSeparators() const
     {
-        /// The first position from `pos` where no separator starts.
-        auto skip = [&](size_t pos)
-        {
-            while (pos < length)
-            {
-                size_t separator_length = split_by_string.matchSeparator(data, length, pos);
-                if (separator_length == 0)
-                    break;
+        if (base->getType() == Type::SplitByNonAlpha)
+            return SplitByNonAlphaTokenizer::separator_chars;
 
-                pos += separator_length;
-            }
-            return pos;
-        };
-
-        /// The first position from `pos` where a separator starts.
-        auto find = [&](size_t pos)
-        {
-            while (true)
-            {
-                pos = split_by_string.getSeparatorFirstBytes().find<true>(data + pos, data + length) - data;
-                if (pos >= length || split_by_string.matchSeparator(data, length, pos) != 0)
-                    return pos;
-                ++pos;
-            }
-        };
-
-        TokenMasks::ScanState scan_state;
-        size_t pos = skip(0);
-        while (pos < length)
-        {
-            /// `pos` is a base-token start: no separator starts here.
-            size_t match_length = masks->mayStartWith(data[pos]) ? masks->matchAt(data + pos, length - pos, scan_state) : 0;
-            size_t end = find(pos + std::max<size_t>(match_length, 1));
-
-            if (callback(TokenSpan{pos, end - pos, match_length != 0}))
-                return;
-
-            pos = skip(end);
-        }
+        return assert_cast<const SplitByStringTokenizer &>(*base).getSeparatorFirstBytes();
     }
 
     std::shared_ptr<const ITokenizer> base;

@@ -203,7 +203,7 @@ For example, `splitByNonAlpha` splits `10.0.0.1` into `10`, `0`, `0` and `1`, wh
 regexpMasked(base[, masks = [...]][, custom_masks = [...]])
 ```
 
-- `base`: the base tokenizer, `splitByNonAlpha` or `splitByString[(S)]`. It is mandatory and must be the first argument.
+- `base`: the base tokenizer, `splitByNonAlpha` or `splitByString[(S)]`. It is mandatory and must be the first argument. The separators of `splitByString` must be single bytes, e.g. `splitByString([' ', ','])`: multi-byte separators can overlap, so a match that ends inside a run of them would change how the rest of the run is split.
 - `masks`: the names of the built-in masks to use (see the table below). By default, all built-in masks are used. With `masks = []`, no built-in mask is used.
 - `custom_masks`: an array of additional masks, written as [RE2](https://github.com/google/re2/wiki/Syntax) regular expressions. At most 64 masks of at most 1024 bytes each are allowed.
 
@@ -232,7 +232,7 @@ The input is scanned from left to right:
 
 So masks are tried only where a token of the base tokenizer starts: never inside a token, and never at a separator.
 A mask whose matches begin with a separator never matches. For example, with `splitByNonAlpha`, the sign of `-5` is a separator and the token is `5`, and the leading `/` of the path `/var/lib/clickhouse/x.bin` is a separator and the token is `var/lib/clickhouse/x.bin`.
-Tokens are separated by at least one separator, and the tokens of a piece of text do not depend on the text before or after it.
+Tokens are separated by at least one separator, every token consists of whole tokens of the base tokenizer, and the tokens of a piece of text do not depend on the text before or after it.
 With `masks = []` and no custom masks, the tokens are exactly those of the base tokenizer.
 
 All masks match case-insensitively.
