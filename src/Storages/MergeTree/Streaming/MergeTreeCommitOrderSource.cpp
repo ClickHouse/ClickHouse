@@ -172,8 +172,10 @@ IProcessor::Status MergeTreeCommitOrderSource::handleReconfiguration(const Class
 {
     auto & output = outputs.front();
 
+    /// The downstream can finish the output concurrently, after `prepareImpl` checked it. A bounded read for
+    /// an incremental refresh must still report its cursor (e.g. of a round that is built but not attached yet).
     if (output.isFinished())
-        return Status::Finished;
+        return handleShutdown();
 
     if (pending_round.has_value())
         return Status::UpdatePipeline;
@@ -196,6 +198,11 @@ IProcessor::Status MergeTreeCommitOrderSource::handleReconfiguration(const Class
 IProcessor::Status MergeTreeCommitOrderSource::handleBoundedReconfiguration(const ClassifiedPartitions & partitions, bool subscription_updated)
 {
     const auto result = handleReconfiguration(partitions, subscription_updated);
+
+    /// The output was finished concurrently: the cursor is reported by `handleShutdown` (it does nothing more
+    /// if `handleReconfiguration` already called it).
+    if (outputs.front().isFinished())
+        return handleShutdown();
 
     // Finish after the first completed read round, or once the first enrichment shows nothing (more) to read.
     if (subscription_updated && (finished_rounds > 0 || result == Status::Async))
