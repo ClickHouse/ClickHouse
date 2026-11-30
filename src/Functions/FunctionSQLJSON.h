@@ -16,6 +16,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Common/JSONParsers/DummyJSONParser.h>
+#include <Common/JSONParsers/JSONElementFormatter.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
@@ -105,7 +106,7 @@ public:
     /// serialize the json element into column's buffer directly
     void addElement(const Element & element)
     {
-        formatter.append(element.getElement());
+        formatter.append(element);
     }
     void commit()
     {
@@ -541,7 +542,7 @@ public:
         unsigned parse_backtracks = static_cast<unsigned>(max_parser_backtracks);
 #if USE_SIMDJSON
         if (allow_simdjson)
-            return Impl<SimdJSONParser, JSONStringSerializer<SimdJSONParser::Element, SimdJSONElementFormatter>>::execute(
+            return Impl<SimdJSONParser, JSONStringSerializer<SimdJSONParser::Element, JSONElementFormatter<SimdJSONParser>>>::execute(
                 arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex);
 #endif
         return Impl<DummyJSONParser, DefaultJSONStringSerializer<DummyJSONParser::Element>>::execute(
