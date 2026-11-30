@@ -20,6 +20,7 @@ namespace fs = std::filesystem;
 namespace ProfileEvents
 {
     extern const Event RuntimeDataflowStatisticsCountedRanges;
+    extern const Event RuntimeDataflowStatisticsCountedRangesFreed;
     extern const Event RuntimeDataflowStatisticsInputNanoseconds;
 }
 
@@ -365,27 +366,28 @@ ReadRangesRegistry::~ReadRangesRegistry()
         std::erase(block->read_ranges_registries, this);
     }
 
-    const bool counted = !stopped();
+    /// Freed here rather than with the members, which are destroyed after the timer.
+    countAndFree();
+}
+
+void ReadRangesRegistry::countAndFree()
+{
     size_t bytes = 0;
     for (auto & shard : shards)
     {
-        /// Freed here rather than with the members, which are destroyed after the timer.
+        /// Merged and freed after the lock.
         Ranges ranges;
         size_t merged = 0;
         {
             std::lock_guard lock(shard.mutex);
             ranges.swap(shard.ranges);
-            merged = shard.merged;
+            merged = std::exchange(shard.merged, 0);
         }
-        if (!counted)
-            continue;
-
         merge(ranges, merged);
         for (const auto & range : ranges)
             bytes += range.end - range.begin;
     }
-    if (counted)
-        (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
+    (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
 }
 
 void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * const> streams)
@@ -393,49 +395,44 @@ void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * co
     if (streams.empty())
         return;
 
-    /// The counting can stop right after the check: what is added then stays until the registry is destroyed, which
-    /// is at most what one step of a reader loads.
-    if (!stopped())
+    size_t grown = 0;
     {
-        size_t grown = 0;
+        auto & shard = shards[part % shards.size()];
+        std::lock_guard lock(shard.mutex);
+        auto & ranges = shard.ranges;
+        const size_t capacity_before = ranges.capacity();
+        for (auto * stream : streams)
         {
-            auto & shard = shards[part % shards.size()];
-            std::lock_guard lock(shard.mutex);
-            auto & ranges = shard.ranges;
-            const size_t capacity_before = ranges.capacity();
-            for (auto * stream : streams)
+            chassert(stream->file);
+            for (const auto & [begin, end] : stream->ranges)
             {
-                chassert(stream->file);
-                for (const auto & [begin, end] : stream->ranges)
+                chassert(begin <= end);
+                /// A stream mostly goes on from where its last range ended. That range is extended in place while
+                /// it is among the appended ones, which are in no order. Whatever is there now is checked to be
+                /// a range the new one continues, so a position a merge made stale does no harm.
+                if (shard.merged <= stream->last_range && stream->last_range < ranges.size())
                 {
-                    chassert(begin <= end);
-                    /// A stream mostly goes on from where its last range ended. That range is extended in place while
-                    /// it is among the appended ones, which are in no order. Whatever is there now is checked to be
-                    /// a range the new one continues, so a position a merge made stale does no harm.
-                    if (shard.merged <= stream->last_range && stream->last_range < ranges.size())
+                    auto & last = ranges[stream->last_range];
+                    if (last.file == *stream->file && last.begin <= begin && begin <= last.end)
                     {
-                        auto & last = ranges[stream->last_range];
-                        if (last.file == *stream->file && last.begin <= begin && begin <= last.end)
-                        {
-                            last.end = std::max(last.end, end);
-                            continue;
-                        }
+                        last.end = std::max(last.end, end);
+                        continue;
                     }
-                    stream->last_range = ranges.size();
-                    ranges.emplace_back(*stream->file, begin, end);
                 }
+                stream->last_range = ranges.size();
+                ranges.emplace_back(*stream->file, begin, end);
             }
-            /// Merged in bulk, once the appended ranges are twice as many as the merged ones, so that each merge is
-            /// paid for by the ranges appended since the last one. Not as many: after a merge every stream appends
-            /// the continuation of its range once, and these alone must not bring the next merge.
-            if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
-                merge(ranges, shard.merged);
-            grown = ranges.capacity() - capacity_before;
         }
-        /// Charged by the memory the ranges hold, which merging does not give back.
-        if (grown)
-            charge(grown);
+        /// Merged in bulk, once the appended ranges are twice as many as the merged ones, so that each merge is
+        /// paid for by the ranges appended since the last one. Not as many: after a merge every stream appends
+        /// the continuation of its range once, and these alone must not bring the next merge.
+        if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
+            merge(ranges, shard.merged);
+        grown = ranges.capacity() - capacity_before;
     }
+    /// Charged by the memory the ranges hold, which merging does not give back.
+    if (grown)
+        charge(grown);
     for (auto * stream : streams)
         stream->ranges.clear();
 }
@@ -469,40 +466,22 @@ void ReadRangesRegistry::charge(size_t num_ranges)
         || block->read_ranges.fetch_add(num_ranges, std::memory_order_relaxed) + num_ranges <= block->max_counted_ranges)
         return;
 
-    block->counted_ranges_limit_exceeded.store(true, std::memory_order_relaxed);
-    releaseAll();
+    countAllAndFree();
 }
 
-void ReadRangesRegistry::releaseAll()
+void ReadRangesRegistry::countAllAndFree()
 {
-    if (block->read_ranges_released.exchange(true))
+    std::lock_guard lock(block->read_ranges_registries_mutex);
+    /// Another thread past the limit has freed the ranges since this one charged.
+    if (block->read_ranges.load(std::memory_order_relaxed) <= block->max_counted_ranges)
         return;
-    {
-        std::lock_guard lock(block->read_ranges_registries_mutex);
-        for (auto * registry : block->read_ranges_registries)
-            registry->release();
-    }
-    LOG_DEBUG(
-        getLogger("RuntimeDataflowStatisticsCacheUpdater"),
-        "Counting the compressed blocks read would take more than {} ranges, the input is not measured",
-        block->max_counted_ranges);
-}
 
-void ReadRangesRegistry::release()
-{
-    for (auto & shard : shards)
-    {
-        /// Freed after the lock.
-        Ranges freed;
-        std::lock_guard lock(shard.mutex);
-        freed.swap(shard.ranges);
-        shard.merged = 0;
-    }
-}
-
-bool ReadRangesRegistry::stopped() const
-{
-    return block->counted_ranges_limit_exceeded.load(std::memory_order_relaxed);
+    ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRangesFreed);
+    for (auto * registry : block->read_ranges_registries)
+        registry->countAndFree();
+    /// What the other threads charge meanwhile, for the ranges they added before or after their registry was freed,
+    /// is lost or kept: either way at most what one step of a reader adds.
+    block->read_ranges.store(0, std::memory_order_relaxed);
 }
 
 void MergeTreeReaderStream::setRangesReadSink(CompressedBlockRanges * ranges_read_)

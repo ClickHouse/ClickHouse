@@ -1,3 +1,4 @@
-autopr_input_ranges_collect	1	0	0	0
-autopr_input_ranges_collect_again	1	0	0	0
-autopr_input_ranges_skipped	0	1	0	0
+autopr_input_ranges_1_limited_collect	1	0	1
+autopr_input_ranges_2_limited_evaluated	0	1	0
+autopr_input_ranges_3_unlimited_collect	1	0	0
+1

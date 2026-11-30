@@ -29,8 +29,9 @@ struct RuntimeDataflowStatisticsBlock;
 
 /// The ranges of the files the readers of a read load, counted into its statistics, each range once however many readers
 /// load it. The memory the ranges hold is charged to `automatic_parallel_replicas_max_counted_ranges` as it grows; past
-/// it, the counting stops, the ranges are freed, and the statistics record that the input was not measured. The bytes of
-/// the ranges are counted once, when the registry is destroyed, before the statistics are, since it holds them.
+/// it, the bytes of the ranges of every registry of the statistics are counted and the ranges are freed, and the counting
+/// goes on from nothing: a block loaded both before and after is counted twice. The bytes of the ranges left are counted
+/// when the registry is destroyed, before the statistics are, since it holds them.
 class ReadRangesRegistry
 {
 public:
@@ -65,9 +66,6 @@ public:
     /// all at once, and clears it. `part` is a hash of the path of the part.
     void registerRanges(UInt64 part, std::span<StreamRanges * const> streams);
 
-    /// Past the limit: nothing is counted any more, and the readers stop collecting the ranges.
-    [[nodiscard]] bool stopped() const;
-
 private:
     /// The counted ranges of the parts of a shard, all in one vector: a file takes nothing besides its ranges, 24 bytes
     /// each. They are appended and merged in bulk, which is several times faster than keeping them in a tree.
@@ -85,13 +83,15 @@ private:
     /// Merges the ranges appended after `merged` into the merged ones.
     static void merge(Ranges & ranges, size_t & merged) noexcept;
 
-    /// Charges the memory of `num_ranges` more ranges to the limit; past it, stops the counting and frees the ranges.
+    /// Charges the memory of `num_ranges` more ranges to the limit; past it, counts and frees the ranges of all the
+    /// registries.
     void charge(size_t num_ranges);
 
-    /// Frees the ranges of every registry of the statistics, once the counting stopped: a registry whose reads are done
-    /// would not register again to free its own.
-    void releaseAll();
-    void release();
+    /// Counts the bytes of the ranges of every registry of the statistics and frees them: also those of a registry whose
+    /// reads are done, which would not register again.
+    void countAllAndFree();
+    /// Counts the bytes of the ranges of this registry into the statistics and frees them.
+    void countAndFree();
 
     const std::shared_ptr<RuntimeDataflowStatisticsBlock> block;
     const bool duplicated;

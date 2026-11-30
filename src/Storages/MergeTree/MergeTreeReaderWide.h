@@ -102,8 +102,6 @@ private:
         using RangesRead = ReadRangesRegistry::StreamRanges;
         /// Gives the streams, and those created later, a sink for the ranges they read.
         void attachRangesSinks();
-        /// Takes the sinks away and drops the ranges.
-        void detachRangesSinks();
         void forEachRangesRead(const std::function<void(const String & stream_name, RangesRead & ranges_read)> & callback);
 
     private:
