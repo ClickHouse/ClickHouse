@@ -89,7 +89,7 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::waitForCurrentUpdateFinish
         std::chrono::milliseconds(configuration.query_wait_timeout_milliseconds),
         [&]
         {
-            return update_unit_ptr->is_done || update_unit_ptr->current_exception;
+            return update_unit_ptr->is_done || update_unit_ptr->current_exception || update_unit_ptr->is_discarded;
         });
 
     if (!result)
@@ -100,6 +100,9 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::waitForCurrentUpdateFinish
             dictionary_name_for_logs,
             toString(configuration.query_wait_timeout_milliseconds));
     }
+
+    if (update_unit_ptr->is_discarded)
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
 
     if (update_unit_ptr->current_exception)
     {
@@ -126,19 +129,14 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::stopAndWait()
 {
     update_queue.finish();
 
-    /// A lookup may still be waiting for a request that no thread will run.
-    auto discarded = update_queue.drainAll();
-    if (!discarded.empty())
+    /// A lookup may still be waiting for a request that no thread will run. Must not throw before the join.
+    for (auto & unit : update_queue.drainAll())
     {
-        auto exception = std::make_exception_ptr(Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished"));
-        for (auto & unit : discarded)
         {
-            {
-                std::lock_guard lock(unit->update_mutex);
-                unit->current_exception = exception;
-            }
-            unit->is_update_finished.notify_all();
+            std::lock_guard lock(unit->update_mutex);
+            unit->is_discarded = true;
         }
+        unit->is_update_finished.notify_all();
     }
 
     update_pool.wait();

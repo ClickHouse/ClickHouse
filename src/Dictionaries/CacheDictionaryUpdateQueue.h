@@ -74,6 +74,7 @@ private:
     mutable std::condition_variable is_update_finished;
 
     bool is_done{false};
+    bool is_discarded{false};
     std::exception_ptr current_exception{nullptr}; /// NOLINT
 
     /// While UpdateUnit is alive, it is accounted in update_queue size.
