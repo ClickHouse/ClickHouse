@@ -30,10 +30,18 @@ SELECT a, b FROM (SELECT arrayJoin([(1, 0.), (2, inf)]) AS t, t.1 AS a, t.2 AS b
 SELECT arrayJoin([0., inf]) AS x ORDER BY x WITH FILL TO 5 STALENESS 3;
 SELECT arrayJoin([0., nan]) AS x ORDER BY x WITH FILL STALENESS 3;
 SELECT x FROM (SELECT arrayJoin([0., inf]) AS x ORDER BY x WITH FILL TO 3) ORDER BY x SETTINGS optimize_sorting_by_input_stream_properties = 1;
+SELECT x, y FROM (SELECT arrayJoin([0., inf]) AS x, 1 AS y) ORDER BY x WITH FILL TO 3 INTERPOLATE (y AS y + 1);
+
+-- An infinity followed by a NaN under STALENESS: no rows are generated between them.
+SELECT arrayJoin([0., inf, nan]) AS x ORDER BY x WITH FILL STALENESS 3;
+SELECT arrayJoin([0., inf, nan]) AS x ORDER BY x WITH FILL STEP 1e6 STALENESS 3e6;
 
 -- NaN sorts first under NULLS FIRST.
 SELECT arraySort(groupArray(x)) FROM (SELECT arrayJoin([0., nan]) AS x ORDER BY x NULLS FIRST WITH FILL FROM -1 TO 3);
 
 -- A non-finite value in an earlier fill key does not move the rows of the later key after it.
+SELECT a, b FROM (SELECT arrayJoin([(nan, 0), (5., 0)]) AS t, t.1 AS a, t.2 AS b) ORDER BY a DESC NULLS FIRST WITH FILL, b WITH FILL TO 3;
+-- (inf, 1), (inf, 2) and (0, 1), (0, 2) are intentionally absent: the cursor never lands on a value off the step grid,
+-- as in 03266_with_fill_staleness_cases.
 SELECT a, b FROM (SELECT arrayJoin([(0., 0), (inf, 0)]) AS t, t.1 AS a, t.2 AS b) ORDER BY a WITH FILL, b WITH FILL TO 3;
 SELECT a, b FROM (SELECT arrayJoin([(-inf, 0), (0., 0)]) AS t, t.1 AS a, t.2 AS b) ORDER BY a WITH FILL, b WITH FILL TO 3;
