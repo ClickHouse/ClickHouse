@@ -48,6 +48,18 @@ inline void addKeyDistinctValues(KeyDistinctValues & key_distinct_values, const 
     key_distinct_values.add(values.ndv, values.upper_bound, values.from_metadata);
 }
 
+/// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
+constexpr double DISTINCT_COUNT_SKETCH_ERROR = 0.05;
+
+/// A measured key count within the sketch error of the row count, or above it, is the row count: the key is unique.
+inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UInt64> rows)
+{
+    if (stats.ndv_provenance.origin == ColumnStatsOrigin::MeasuredStatistics && rows && *rows > 0
+        && static_cast<double>(stats.num_distinct_values) >= (1.0 - DISTINCT_COUNT_SKETCH_ERROR) * static_cast<double>(*rows))
+        return *rows;
+    return stats.num_distinct_values;
+}
+
 /// Number of distinct values of a join-key column.
 inline ColumnDistinctValues getColumnStats(
     const QueryGraph & query_graph,
@@ -64,7 +76,10 @@ inline ColumnDistinctValues getColumnStats(
         {
             auto col_it = it->second->column_stats.find(column_name);
             if (col_it != it->second->column_stats.end())
-                return {col_it->second.num_distinct_values, col_it->second.num_distinct_values, col_it->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata};
+            {
+                const UInt64 ndv = joinKeyDistinctValues(col_it->second, it->second->estimated_rows);
+                return {ndv, ndv, col_it->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata};
+            }
             return {{}, it->second->estimated_rows.value_or(0)};
         }
         return {};
@@ -72,7 +87,10 @@ inline ColumnDistinctValues getColumnStats(
 
     const auto & relation_stat = relation_stats.at(rel_id.value());
     if (auto it = relation_stat.column_stats.find(column_name); it != relation_stat.column_stats.end())
-        return {it->second.num_distinct_values, it->second.num_distinct_values, it->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata};
+    {
+        const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
+        return {ndv, ndv, it->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata};
+    }
     return {{}, relation_stat.estimated_rows.value_or(0)};
 }
 
