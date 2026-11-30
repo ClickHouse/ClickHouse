@@ -618,6 +618,16 @@ Chunk FileLogStreamSource::generate()
             continue;
         }
 
+        /// The file has new bytes, but it may have been rewritten since the last check of the directory (which is done
+        /// only every `poll_timeout_ms`): then the read position is not after a record of the new contents, and reading
+        /// from it would return a part of a record and skip the records before it. Check the contents that were
+        /// read before reading after them.
+        if (!bounded && state.position > 0 && consumedContentsChanged(state))
+        {
+            LOG_DEBUG(log, "File {} was truncated and written again, reading it from the beginning", file_name);
+            resetPosition(state);
+        }
+
         /// Reads at the given position of the file, regardless of the position of the descriptor.
         ReadBufferFromFileDescriptorPRead reader(state.file->fd);
         reader.seek(static_cast<off_t>(state.position), SEEK_SET);
