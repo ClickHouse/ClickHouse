@@ -1,4 +1,5 @@
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 
 #include <Common/HashTable/HashTable.h>
@@ -94,6 +95,55 @@ struct ArrayCompactImpl
         return true;
     }
 
+    /// Not for floating point types: `bitEquals` would differ from `compareAt` of the generic path on zeros and NaNs.
+    template <typename T>
+    static bool executeNullableType(const ColumnPtr & mapped, const ColumnArray & array, ColumnPtr & res_ptr)
+    {
+        const auto * check_nullable_column = checkAndGetColumn<ColumnNullable>(mapped.get());
+        if (!check_nullable_column)
+            return false;
+
+        const auto * check_values_column = checkAndGetColumn<ColumnVectorOrDecimal<T>>(&check_nullable_column->getNestedColumn());
+        if (!check_values_column)
+            return false;
+
+        const auto & null_map = check_nullable_column->getNullMapData();
+        const auto & check_values = check_values_column->getData();
+        const IColumn::Offsets & src_offsets = array.getOffsets();
+
+        IColumn::Filter keep(check_values.size());
+
+        size_t src_offsets_size = src_offsets.size();
+        auto res_offsets_column = ColumnArray::ColumnOffsets::create(src_offsets_size);
+        IColumn::Offsets & res_offsets = res_offsets_column->getData();
+
+        size_t res_pos = 0;
+        size_t src_pos = 0;
+
+        for (size_t i = 0; i < src_offsets_size; ++i)
+        {
+            auto src_offset = src_offsets[i];
+
+            if (src_pos < src_offset)
+            {
+                keep[src_pos] = 1;
+                ++src_pos;
+                ++res_pos;
+                for (; src_pos < src_offset; ++src_pos)
+                {
+                    const bool equal = null_map[src_pos] == null_map[src_pos - 1]
+                        && (null_map[src_pos] || bitEquals(check_values[src_pos], check_values[src_pos - 1]));
+                    keep[src_pos] = !equal;
+                    res_pos += !equal;
+                }
+            }
+            res_offsets[i] = res_pos;
+        }
+
+        res_ptr = ColumnArray::create(array.getData().filter(keep, res_pos), std::move(res_offsets_column));
+        return true;
+    }
+
     static void executeGeneric(const ColumnPtr & mapped, const ColumnArray & array, ColumnPtr & res_ptr)
     {
         const IColumn::Offsets & src_offsets = array.getOffsets();
@@ -155,7 +205,19 @@ struct ArrayCompactImpl
             executeType<Decimal32>(mapped, array, res) ||
             executeType<Decimal64>(mapped, array, res) ||
             executeType<Decimal128>(mapped, array, res) ||
-            executeType<Decimal256>(mapped, array, res)))
+            executeType<Decimal256>(mapped, array, res) ||
+            executeNullableType< UInt8 >(mapped, array, res) ||
+            executeNullableType< UInt16>(mapped, array, res) ||
+            executeNullableType< UInt32>(mapped, array, res) ||
+            executeNullableType< UInt64>(mapped, array, res) ||
+            executeNullableType< Int8  >(mapped, array, res) ||
+            executeNullableType< Int16 >(mapped, array, res) ||
+            executeNullableType< Int32 >(mapped, array, res) ||
+            executeNullableType< Int64 >(mapped, array, res) ||
+            executeNullableType<Decimal32>(mapped, array, res) ||
+            executeNullableType<Decimal64>(mapped, array, res) ||
+            executeNullableType<Decimal128>(mapped, array, res) ||
+            executeNullableType<Decimal256>(mapped, array, res)))
         {
             executeGeneric(mapped, array, res);
         }
