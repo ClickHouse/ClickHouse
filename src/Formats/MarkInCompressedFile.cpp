@@ -7,6 +7,7 @@
 #include <mutex>
 #include <Common/BitHelpers.h>
 #include <Common/Exception.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -138,7 +139,8 @@ std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::createFromCompress
     if (!num_columns || num_columns > (std::numeric_limits<size_t>::max() - sizeof(UInt64)) / sizeof(MarkInCompressedFile))
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid column count {} in marks file {}", num_columns, file_name);
 
-    auto file = std::make_shared<CompressedFile>();
+    /// The compressed file is kept in the mark cache, so it is the server's, also when a query drops the last reference.
+    auto file = makeServerOwned<CompressedFile>();
     file->content = std::move(content);
     file->file_name = file_name;
     file->num_columns = num_columns;
@@ -176,7 +178,7 @@ std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::createFromCompress
         e.addMessage("While indexing compressed marks from {}", file_name);
         throw;
     }
-    auto result = std::shared_ptr<MarksInCompressedFile>(new MarksInCompressedFile(num_rows * num_columns, {}, {}));
+    auto result = makeServerOwned<MarksInCompressedFile>(num_rows * num_columns, PODArray<BlockInfo, 4096, JemallocCacheAllocator>{}, PODArray<UInt64, 4096, JemallocCacheAllocator>{});
     result->compressed_file = std::move(file);
 
     /// The mark cache charges an entry by its memory usage, so retaining the compressed file must not make
@@ -457,8 +459,8 @@ std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::Builder::finish()
         memcpy(exact_packed.data(), packed.data(), required_length * sizeof(UInt64));
     packed = std::move(exact_packed);
 
-    return std::shared_ptr<MarksInCompressedFile>(
-        new MarksInCompressedFile(total_marks, std::move(blocks), std::move(packed)));
+    /// Marks are kept in the mark cache, so they are the server's, also when a query drops the last reference.
+    return makeServerOwned<MarksInCompressedFile>(total_marks, std::move(blocks), std::move(packed));
 }
 
 }
