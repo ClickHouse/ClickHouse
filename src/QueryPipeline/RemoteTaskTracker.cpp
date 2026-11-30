@@ -27,6 +27,7 @@ namespace ErrorCodes
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
     extern const int CANNOT_SCHEDULE_TASK;
     extern const int LOGICAL_ERROR;
+    extern const int INCORRECT_DATA;
 }
 
 namespace FailPoints
@@ -65,8 +66,7 @@ void RemoteTaskTracker::registerTask(const String & stage_name, RunningTaskInfo 
 {
     auto task_name = task_info.task_id;
     std::lock_guard g(lock);
-    registered_tasks.try_emplace(task_name, RegisteredTask{stage_name, task_info});
-    stage_tasks[stage_name][task_name] = std::move(task_info);
+    registered_tasks.try_emplace(task_name, RegisteredTask{stage_name, std::move(task_info), std::nullopt});
 
     if (!all_stages.contains(stage_name))
         all_stages[stage_name] = std::make_shared<StageInfo>(stage_name);
@@ -125,17 +125,19 @@ bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UI
 void RemoteTaskTracker::cancel()
 {
     VectorWithMemoryTracking<RunningTaskInfo> tasks_to_cancel;
+    VectorWithMemoryTracking<RunningTaskInfo> tasks_to_forget;
     {
         std::lock_guard g(lock);
-        cancel_started = true;
-        for (auto & [stage_name, started_tasks] : stage_tasks)
+        if (std::exchange(cancel_started, true))
+            return;
+        for (const auto & [_, task] : registered_tasks)
         {
-            for (auto & [task_name, task_info] : started_tasks)
-                tasks_to_cancel.push_back(task_info);
-            started_tasks.clear();
+            if (task.hasEnded())
+                tasks_to_forget.push_back(task.info);
+            else
+                tasks_to_cancel.push_back(task.info);
         }
-        /// Clear queues so that `enqueueGetStatus` doesn't pick up
-        /// stale task names after `stage_tasks` has been emptied.
+        /// Clear queues so that `enqueueGetStatus` doesn't pick up stale task names.
         stages_to_check.clear();
         for (auto & [_, stage] : all_stages)
             stage->tasks_to_check.clear();
@@ -154,24 +156,26 @@ void RemoteTaskTracker::cancel()
         }
     }
 
-    /// `forget` drops the worker's only handle to a task, so forgetting one that is still
-    /// running would orphan a fragment that keeps writing exchange and temporary outputs.
-    /// `cancel` only requests termination, so wait for the terminal state before forgetting,
-    /// and leave a task that does not settle for the worker to reclaim on shutdown.
+    /// Waits for each task to end, since its last status carries its failure and its last logs; a task that is still
+    /// running is forgotten anyway, and the worker drops it when it ends.
     for (auto & task : tasks_to_cancel)
     {
         if (auto terminal_status = waitForTaskTerminal(task))
         {
             /// Its failure can be the root cause of the teardown: the initiator often sees an
             /// effect first, e.g. the result reader's socket closing.
-            if (terminal_status->status != "Finished" && terminal_status->status != "Unknown task")
+            const auto status = parseWorkerTaskStatus(terminal_status->status);
+            if (status != WorkerTaskStatus::Finished && status != WorkerTaskStatus::UnknownTask)
                 recordTaskFailureOnce(task, *terminal_status);
-            tryForgetTask(task);
         }
         else
             LOG_WARNING(logger, "Task {} on {} did not reach a terminal state after cancellation; "
-                "leaving it for the worker to reclaim", task.task_id, task.endpoint_uri);
+                "the worker drops it when it ends", task.task_id, task.endpoint_uri);
+        tryForgetTask(task);
     }
+
+    for (const auto & task : tasks_to_forget)
+        tryForgetTask(task);
 }
 
 void RemoteTaskTracker::recordTaskFailureOnce(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status)
@@ -274,13 +278,7 @@ void RemoteTaskTracker::checkStatusFunc(const String & stage_name, const Running
     {
         /// Add the task back to the end of the queue
         addTaskToCheckQueue(stage_name, task.task_id);
-        return;
     }
-
-    /// Release worker-side bookkeeping for it (TaskState/progress/future). Best-effort. Only
-    /// after recording the failure: a forgotten task answers the teardown's poll with
-    /// "Unknown task", which carries none.
-    tryForgetTask(task);
 }
 
 bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, DistributedQueryTaskStatus update)
@@ -301,15 +299,22 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     if (progress_callback)
         progress_callback(update.progress);
 
-    const bool finished = update.status == "Finished";
-    if (!finished && update.status != "Running")
+    const auto status = parseWorkerTaskStatus(update.status);
+    const bool finished = status == WorkerTaskStatus::Finished;
+    if (!finished && status != WorkerTaskStatus::Running)
         recordTaskFailureOnce(task, update);
 
-    if (!isTerminalTaskStatus(update.status))
+    /// After its failure is recorded and before the stage's waiter wakes, so a teardown that follows does not cancel an ended task.
+    {
+        std::lock_guard g(lock);
+        registered_tasks.at(unique_task_id).status = status;
+    }
+
+    if (!isStatusEnded(status))
         return false;
 
     if (finished)
-        setTaskFinished(registered.stage_name, task.task_id);
+        setTaskFinished(registered.stage_name);
     return true;
 }
 
@@ -325,9 +330,37 @@ void RemoteTaskTracker::tryForgetTask(const RunningTaskInfo & task) noexcept
     }
 }
 
-bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)
+RemoteTaskTracker::WorkerTaskStatus RemoteTaskTracker::parseWorkerTaskStatus(const String & status)
 {
-    return status != "Running" && status != "Failing";
+    if (status == "Running")
+        return WorkerTaskStatus::Running;
+    if (status == "Failing")
+        return WorkerTaskStatus::Failing;
+    if (status == "Finished")
+        return WorkerTaskStatus::Finished;
+    if (status == "Cancelled")
+        return WorkerTaskStatus::Cancelled;
+    if (status == "Failed")
+        return WorkerTaskStatus::Failed;
+    if (status == "Unknown task")
+        return WorkerTaskStatus::UnknownTask;
+    throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown status '{}' of a task from a stateless worker", status);
+}
+
+bool RemoteTaskTracker::isStatusEnded(WorkerTaskStatus status)
+{
+    switch (status)
+    {
+        case WorkerTaskStatus::Running:
+        case WorkerTaskStatus::Failing:
+            return false;
+        case WorkerTaskStatus::Finished:
+        case WorkerTaskStatus::Cancelled:
+        case WorkerTaskStatus::Failed:
+        case WorkerTaskStatus::UnknownTask:
+            return true;
+    }
+    UNREACHABLE();
 }
 
 std::optional<DistributedQueryTaskStatus> RemoteTaskTracker::waitForTaskTerminal(const RunningTaskInfo & task) noexcept
@@ -344,10 +377,11 @@ std::optional<DistributedQueryTaskStatus> RemoteTaskTracker::waitForTaskTerminal
             /// through the cleanup polls.
             handleWorkerLogs(task, task_status);
 
-            if (isTerminalTaskStatus(task_status.status))
+            const auto status = parseWorkerTaskStatus(task_status.status);
+            if (isStatusEnded(status))
                 return task_status;
             /// Freeing the resources of a failing task can take longer than this wait.
-            if (task_status.status == "Failing")
+            if (status == WorkerTaskStatus::Failing)
                 recordTaskFailureOnce(task, task_status);
         }
         catch (const Poco::TimeoutException &)
@@ -378,7 +412,7 @@ void RemoteTaskTracker::addTaskToCheckQueue(const String & stage_name, const Str
         stages_to_check.push_back(stage);
 }
 
-void RemoteTaskTracker::setTaskFinished(const String & stage_name, const String & task_name)
+void RemoteTaskTracker::setTaskFinished(const String & stage_name)
 {
     std::lock_guard g(lock);
     auto & stage = all_stages[stage_name];
@@ -393,8 +427,6 @@ void RemoteTaskTracker::setTaskFinished(const String & stage_name, const String 
         /// `waitForStage` waits on this promise, so tell the waiter its answer changed.
         notifyStageWakeup(stage_wakeup);
     }
-
-    stage_tasks[stage_name].erase(task_name); // TODO: really need to erase?
 }
 
 std::optional<std::pair<String, String>> RemoteTaskTracker::getNextTaskToCheck()
@@ -430,14 +462,11 @@ void RemoteTaskTracker::enqueueGetStatus()
     if (!task)
         return;
 
-    /// Look up task metadata; skip if absent (task was cancelled/removed).
-    auto stage_it = stage_tasks.find(task->first);
-    if (stage_it == stage_tasks.end())
+    /// Skip a task that ended or whose query is being torn down.
+    auto task_it = registered_tasks.find(task->second);
+    if (cancel_started || task_it == registered_tasks.end() || task_it->second.hasEnded())
         return;
-    auto task_it = stage_it->second.find(task->second);
-    if (task_it == stage_it->second.end())
-        return;
-    auto task_info = task_it->second;
+    auto task_info = task_it->second.info;
 
     thread_pool.scheduleOrThrow([this, task, task_info]()
         {

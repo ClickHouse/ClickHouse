@@ -50,16 +50,33 @@ public:
     /// Wait for all tasks of the stage to finish
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
 
-    /// Cancels the tasks still tracked, once: they leave `stage_tasks` here. Collects them under the lock and sends the
-    /// requests without it, so that the `checkStatusFunc` threads can exit. It can run on the killed query's own thread, so
-    /// its requests skip the query cancellation check.
+    /// Cancels the running tasks and forgets every task, once, when the query ends. Collects them under the lock and sends the
+    /// requests without it, so that the `checkStatusFunc` threads can exit. It can run on the killed query's own thread, so its
+    /// requests skip the query cancellation check.
     void cancel();
 
-    /// Applies a status of the task: forwards its progress and logs, records its failure, and counts it finished, which wakes
-    /// its stage's waiter. Returns whether the task has ended.
+    /// Applies a status of the task: forwards its progress and logs, records its failure, keeps the status for `cancel`, and
+    /// counts it finished, which wakes its stage's waiter. Returns whether the task has ended.
     bool applyTaskUpdate(const String & unique_task_id, DistributedQueryTaskStatus update);
 
 private:
+    /// A task's status as its worker reports it.
+    enum class WorkerTaskStatus : uint8_t
+    {
+        Running,
+        Failing,
+        Finished,
+        Cancelled,
+        Failed,
+        UnknownTask,
+    };
+
+    /// Throws on a status this coordinator does not know.
+    static WorkerTaskStatus parseWorkerTaskStatus(const String & status);
+
+    /// The task has ended on the worker. A `Failing` task has not: it still frees its resources.
+    static bool isStatusEnded(WorkerTaskStatus status);
+
     /// Record a task's failed status under the worker's error code, so the client sees it and the
     /// record can rank it. A status other than `Failed` or `Failing` carries no code and gets the
     /// generic remote error code, which ranks below a known root cause. A failing task reports its
@@ -86,9 +103,6 @@ private:
 
     void tryForgetTask(const RunningTaskInfo & task) noexcept;
 
-    /// The task has ended on the worker. A `Failing` task has not: it still frees its resources.
-    static bool isTerminalTaskStatus(const String & status);
-
     /// Polls the worker until the task reaches a terminal state or a bounded time budget elapses.
     /// Returns the terminal status when the task is known to be terminal (or already gone from the
     /// worker), nothing on timeout or a status-request error.
@@ -96,7 +110,7 @@ private:
 
     void addTaskToCheckQueue(const String & stage_name, const String & task_name);
 
-    void setTaskFinished(const String & stage_name, const String & task_name);
+    void setTaskFinished(const String & stage_name);
 
     /// Picks the next task from the queue.
     /// The queue contains stages and within each stage there is a queue of unfinished tasks.
@@ -125,14 +139,17 @@ private:
 
     std::mutex lock;
     UnorderedMapWithMemoryTracking<String, StageInfoPtr> all_stages TSA_GUARDED_BY(lock);
-    UnorderedMapWithMemoryTracking<String, MapWithMemoryTracking<String, RunningTaskInfo>> stage_tasks TSA_GUARDED_BY(lock);
     struct RegisteredTask
     {
         String stage_name;
         RunningTaskInfo info;
+        /// The last status its worker reported, none before the first.
+        std::optional<WorkerTaskStatus> status;
+
+        /// `cancel` only forgets an ended task, so the query keeps its slot on the worker between its waves.
+        [[nodiscard]] bool hasEnded() const { return status && isStatusEnded(*status); }
     };
-    /// Every registered task by its unique id, kept until the query ends, so `applyTaskUpdate` finds a task that already left
-    /// `stage_tasks`.
+    /// Every registered task by its unique id, kept until the query ends.
     UnorderedMapWithMemoryTracking<String, RegisteredTask> registered_tasks TSA_GUARDED_BY(lock);
     /// Per task: where the next batch should start and how many worker drops were already reported.
     /// Kept after the task ends, so a late poll reads as "nothing new".
