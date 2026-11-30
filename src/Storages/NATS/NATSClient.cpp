@@ -19,6 +19,9 @@
 #if USE_SSL
 #include <Poco/Net/Context.h>
 #include <Poco/Net/SecureStreamSocket.h>
+#include <Poco/Net/SecureStreamSocketImpl.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 #include <openssl/evp.h>
 #endif
 
@@ -618,6 +621,14 @@ void Connection::startTLS([[maybe_unused]] const ServerAddress & server)
     socket->setBlocking(true);
     auto secure_socket = std::make_unique<Poco::Net::SecureStreamSocket>(
         Poco::Net::SecureStreamSocket::attach(*socket, server.host, makeTLSContext(settings.tls)));
+    /// The verification callback of Poco lets the global handler of invalid certificates of the server ignore the error,
+    /// so the result of the verification is checked here: an untrusted certificate is refused whatever that handler does.
+    if (settings.tls.verify_server)
+    {
+        const auto * impl = static_cast<const Poco::Net::SecureStreamSocketImpl *>(secure_socket->impl());
+        if (const long result = SSL_get_verify_result(impl->ssl()); result != X509_V_OK)
+            fail(fmt::format("the certificate of the server cannot be verified: {}", X509_verify_cert_error_string(result)));
+    }
     socket = std::move(secure_socket);
     socket->setReceiveTimeout(settings.request_timeout);
     socket->setSendTimeout(settings.request_timeout);
