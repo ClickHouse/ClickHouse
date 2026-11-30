@@ -234,15 +234,6 @@ def test_attach_detach_rabbitmq_with_materialized_view(started_cluster):
     assert registry_already_shutdown_queue_time > rabbit_shutdown_time_after_restart
 
 
-@pytest.mark.skip(
-    reason=(
-        "Flaky in CI: idle-loop shutdown timing is sensitive to libuv "
-        "scheduling under integration-test load. See "
-        "https://github.com/ClickHouse/ClickHouse/pull/104253 for the "
-        "directive to disable, and https://github.com/ClickHouse/ClickHouse/pull/104273 "
-        "for context."
-    )
-)
 def test_idle_loop_shutdown_completes_promptly(started_cluster):
     """
     When the consumers are idle (no pending messages), shutdown/deactivation must
@@ -294,18 +285,7 @@ def test_idle_loop_shutdown_completes_promptly(started_cluster):
     # Restart without publishing any messages.
     instance.restart_clickhouse()
 
-    # Verify the loop was deactivated during shutdown (not already stopped).
     instance.query("SYSTEM FLUSH LOGS")
-    deactivate_count = int(
-        instance.query(
-            """SELECT count()
-            FROM merge(system, '^text_log')
-            WHERE
-                logger_name = 'StorageRabbitMQ (test_idle.rabbitmq_queue)' AND
-                message = 'Deactivating looping task'"""
-        ).strip()
-    )
-    assert deactivate_count > 0, "Looping task was never deactivated — loop may not have been running"
 
     registry_shutdown_time = get_last_event_time(
         "StreamingStorageRegistry", "Will shutdown 1 queue storages"
@@ -329,8 +309,8 @@ def test_idle_loop_shutdown_completes_promptly(started_cluster):
     ).total_seconds()
     logging.info(f"Idle loop shutdown took {shutdown_duration:.2f}s")
     assert shutdown_duration < 15, (
-        f"Idle loop shutdown took {shutdown_duration:.2f}s, expected < 15s. "
-        "The event loop may be blocking in uv_run without being woken by uv_stop."
+        f"Idle loop shutdown took {shutdown_duration:.2f}s, expected < 15s: "
+        "a consumer waiting for messages may not have noticed the shutdown."
     )
 
     instance.query("DROP DATABASE test_idle SYNC")

@@ -4591,6 +4591,48 @@ def test_rabbitmq_view_acks_a_window_selects_left_unacked(rabbitmq_cluster, db, 
     _attach_view_and_check(rabbitmq_cluster, db, unique, 1, f"SELECT countIf(key = 1) FROM {db}.view")
 
 
+def test_rabbitmq_insert_fails_on_a_message_that_cannot_be_encoded(rabbitmq_cluster, db, unique):
+    # A routing key longer than 255 bytes, and headers that do not fit into a frame, cannot be encoded: the INSERT must fail
+    # at once with the argument error, instead of reconnecting in a loop or succeeding without publishing anything.
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    connection = pika.BlockingConnection(
+        pika.ConnectionParameters(rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials)
+    )
+    channel = connection.channel()
+    channel.queue_declare(queue=unique, durable=True)
+
+    long_routing_key = "k" * 256
+    large_header = "h=" + "x" * 150000  # The broker negotiates frames of 128 KiB.
+    instance.query(
+        f"""
+        CREATE TABLE {db}.long_key (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = 'amq.fanout',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_routing_key_list = '{long_routing_key}';
+        CREATE TABLE {db}.large_header (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = 'amq.headers',
+                     rabbitmq_exchange_type = 'headers',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_routing_key_list = '{large_header}';
+        """
+    )
+    for table in ["long_key", "large_header"]:
+        error = instance.query_and_get_error(f"INSERT INTO {db}.{table} VALUES (1)", timeout=60)
+        assert "BAD_ARGUMENTS" in error, error
+
+    assert channel.queue_declare(queue=unique, passive=True).method.message_count == 0
+    channel.queue_delete(queue=unique)
+    connection.close()
+
+
 def test_rabbitmq_insert_into_missing_exchange(rabbitmq_cluster, db, unique):
     # With rabbitmq_queue_consume = 1 the table declares nothing, so `never_declared` has no exchange.
     # `deleted` declares its exchange at CREATE; it is deleted below.
