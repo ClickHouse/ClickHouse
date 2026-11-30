@@ -1,0 +1,4 @@
+--- clickhouse-client (expect: 6 3) ---
+6	3
+--- clickhouse-local (expect: 30 2) ---
+30	2

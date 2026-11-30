@@ -150,7 +150,12 @@ echo "--- polyglot INSERT without inline data streams stdin (expect: 71 6) ---"
 $CLICKHOUSE_CLIENT -q "SELECT sum(x), count() FROM t"
 
 # ... while stdin data on top of an INSERT that does carry its data inline is still rejected.
-printf '18\n' | $CLICKHOUSE_CLIENT $POLY_CH -q "INSERT INTO t VALUES (19)" 2>&1 | grep -om1 "NOT_IMPLEMENTED"
+# stdin is redirected from a file, so the data is readable deterministically when the client probes
+# stdin without blocking.
+STDIN_DATA="${CLICKHOUSE_TMP}/05054_stdin_$$.tsv"
+printf '18\n' > "$STDIN_DATA"
+$CLICKHOUSE_CLIENT $POLY_CH -q "INSERT INTO t VALUES (19)" < "$STDIN_DATA" 2>&1 | grep -om1 "NOT_IMPLEMENTED"
+rm -f "$STDIN_DATA"
 echo "--- inline data plus stdin is still rejected (expect: 71 6) ---"
 $CLICKHOUSE_CLIENT -q "SELECT sum(x), count() FROM t"
 

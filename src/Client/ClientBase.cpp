@@ -3572,7 +3572,14 @@ void ClientBase::processParsedSingleQuery(
         /// inline data (`hasTranspiledInlineData` in `executeQuery`).
         if (send_query_verbatim && insert && !insert->select && insert->inline_data_owned_by_transpiled_query)
         {
-            bool have_data_in_stdin = !is_interactive && !stdin_is_a_tty && isStdinNotEmptyAndValid(*std_in);
+            /// Probe stdin without blocking: the inline data is the complete payload, so an inherited
+            /// stdin that is open but has neither data nor EOF (e.g. a pipe kept open by a parent
+            /// process) must not hang the query. Same as for the native inline-data paths above.
+            auto stdin_state = StdinState::EndOfFile;
+            if (!is_interactive && !stdin_is_a_tty)
+                stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
+
+            const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
 
             if (have_data_in_stdin || insert->infile)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
