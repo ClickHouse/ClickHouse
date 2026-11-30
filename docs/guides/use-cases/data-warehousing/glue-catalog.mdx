@@ -9,10 +9,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge/>
-
 ClickHouse supports integration with multiple catalogs (Unity, Glue, Polaris, 
 etc.). In this guide, we will walk you through the steps to query your data in 
 S3 buckets using ClickHouse and the Glue Data Catalog.
@@ -28,10 +24,6 @@ To connect to the glue catalog, you will need:
 - Access Key ID/Access Secret Key (v25.12+) or AWS Role ARN (v26.2+)
 
 For AWS Role auth, AWS Role Session Name is an additional optional field. 
-
-<Note>
-You will need to enable it using `SET allow_database_glue_catalog = 1;`
-</Note>
 
 ## Creating a connection between Glue data catalog and ClickHouse {#connecting}
 
