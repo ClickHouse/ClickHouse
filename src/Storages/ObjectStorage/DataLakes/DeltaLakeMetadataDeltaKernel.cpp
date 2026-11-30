@@ -7,6 +7,8 @@
 #include <IO/WriteHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableChanges.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/NativeTableChanges.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/NativeTableSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakeSink.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakePartitionedSink.h>
@@ -61,6 +63,7 @@ namespace FailPoints
 
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_delta_lake_native_metadata_reader;
     extern const SettingsBool delta_lake_log_metadata;
     extern const SettingsBool allow_delta_lake_writes;
     extern const SettingsBool allow_delta_lake_create_table;
@@ -144,6 +147,11 @@ DeltaLakeMetadataDeltaKernel::DeltaLakeMetadataDeltaKernel(
         CurrentMetrics::DeltaLakeSnapshotCacheSizeElements,
         /* max_size_in_bytes */10,
         /* max_count */10)
+    , native_snapshots(
+        CurrentMetrics::end(),
+        CurrentMetrics::DeltaLakeSnapshotCacheSizeElements,
+        /* max_size_in_bytes */10,
+        /* max_count */10)
 {
 }
 
@@ -181,10 +189,32 @@ static std::optional<DeltaLake::TableChangesVersionRange> getChangeDataFeedVersi
     return version_range;
 }
 
-DeltaLake::TableSnapshotPtr
-DeltaLakeMetadataDeltaKernel::getTableSnapshot(std::optional<SnapshotVersion> version) const
+DeltaLake::ITableSnapshotPtr
+DeltaLakeMetadataDeltaKernel::getTableSnapshot(std::optional<SnapshotVersion> version, const ContextPtr & context) const
+{
+    if (context->getSettingsRef()[Setting::allow_experimental_delta_lake_native_metadata_reader])
+        return getTableSnapshotImpl(version, context);
+    return getTableSnapshotImpl(version, /* context */ nullptr);
+}
+
+DeltaLake::ITableSnapshotPtr DeltaLakeMetadataDeltaKernel::getKernelTableSnapshot(std::optional<SnapshotVersion> version) const
+{
+    return getTableSnapshotImpl(version, /* context */ nullptr);
+}
+
+std::shared_ptr<DeltaLake::NativeTableSnapshot>
+DeltaLakeMetadataDeltaKernel::getNativeTableSnapshot(std::optional<SnapshotVersion> version, const ContextPtr & context) const
+{
+    return std::static_pointer_cast<DeltaLake::NativeTableSnapshot>(getTableSnapshotImpl(version, context));
+}
+
+DeltaLake::ITableSnapshotPtr
+DeltaLakeMetadataDeltaKernel::getTableSnapshotImpl(std::optional<SnapshotVersion> version, const ContextPtr & context) const
 {
     std::lock_guard lock(snapshots_mutex);
+
+    const bool is_native = context != nullptr;
+    auto & snapshots_cache = is_native ? native_snapshots : snapshots;
 
     /// Fallback to latest_snapshot_version.
     /// In case we needed a newer version - update() must
@@ -193,8 +223,17 @@ DeltaLakeMetadataDeltaKernel::getTableSnapshot(std::optional<SnapshotVersion> ve
         ? version
         : latest_snapshot_version;
 
-    auto snapshot_creator = [&]()
+    auto snapshot_creator = [&]() -> DeltaLake::ITableSnapshotPtr
     {
+        /// The native snapshot reads the protocol and the metadata of the table in its constructor.
+        if (is_native)
+            return std::make_shared<DeltaLake::NativeTableSnapshot>(
+                result_snapshot_version,
+                kernel_helper,
+                object_storage,
+                context,
+                log);
+
         /// Constructor itself is lightweight.
         return std::make_shared<DeltaLake::TableSnapshot>(
             result_snapshot_version,
@@ -203,24 +242,24 @@ DeltaLakeMetadataDeltaKernel::getTableSnapshot(std::optional<SnapshotVersion> ve
             log);
     };
 
-    DeltaLake::TableSnapshotPtr snapshot;
+    DeltaLake::ITableSnapshotPtr snapshot;
     bool created = true;
     if (result_snapshot_version.has_value())
     {
-        std::tie(snapshot, created) = snapshots.getOrSet(
+        std::tie(snapshot, created) = snapshots_cache.getOrSet(
             result_snapshot_version.value(), std::move(snapshot_creator));
     }
     else
     {
         snapshot = snapshot_creator();
         latest_snapshot_version = snapshot->getVersion();
-        snapshots.set(latest_snapshot_version.value(), snapshot);
+        snapshots_cache.set(latest_snapshot_version.value(), snapshot);
     }
 
     LOG_TEST(
-        log, "Using snapshot version: {}, latest loaded snapshot version: {}, reused cached snapshot: {}",
+        log, "Using snapshot version: {}, latest loaded snapshot version: {}, reused cached snapshot: {}, native: {}",
         result_snapshot_version.has_value() ? result_snapshot_version.value() : snapshot->getVersion(),
-        latestSnapshotVersionToStr(), !created);
+        latestSnapshotVersionToStr(), !created, is_native);
 
     return snapshot;
 }
@@ -228,7 +267,7 @@ DeltaLakeMetadataDeltaKernel::getTableSnapshot(std::optional<SnapshotVersion> ve
 bool DeltaLakeMetadataDeltaKernel::operator ==(const IDataLakeMetadata & metadata) const
 {
     const auto & delta_lake_metadata = dynamic_cast<const DeltaLakeMetadataDeltaKernel &>(metadata);
-    return getTableSnapshot()->getVersion() == delta_lake_metadata.getTableSnapshot()->getVersion();
+    return getKernelTableSnapshot()->getVersion() == delta_lake_metadata.getKernelTableSnapshot()->getVersion();
 }
 
 std::optional<size_t> DeltaLakeMetadataDeltaKernel::totalRows(ContextPtr context, const std::optional<DataLakeTableStateSnapshot> &) const
@@ -245,7 +284,7 @@ std::optional<size_t> DeltaLakeMetadataDeltaKernel::totalRows(ContextPtr context
     try
     {
         checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
-        return getTableSnapshot(snapshot_version)->getTotalRows();
+        return getTableSnapshot(snapshot_version, context)->getTotalRows(context);
     }
     catch (...)
     {
@@ -269,7 +308,7 @@ std::optional<size_t> DeltaLakeMetadataDeltaKernel::totalBytes(ContextPtr contex
     try
     {
         checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
-        return getTableSnapshot(snapshot_version)->getTotalBytes();
+        return getTableSnapshot(snapshot_version, context)->getTotalBytes(context);
     }
     catch (...)
     {
@@ -287,15 +326,26 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
     const auto snapshot_version = getSnapshotVersion(context->getSettingsRef());
     if (!snapshot_version.has_value())
     {
+        const bool is_native = context->getSettingsRef()[Setting::allow_experimental_delta_lake_native_metadata_reader];
+
         std::lock_guard lock(snapshots_mutex);
-        auto latest_snapshot = std::make_shared<DeltaLake::TableSnapshot>(
+        DeltaLake::ITableSnapshotPtr latest_snapshot;
+        if (is_native)
+            latest_snapshot = std::make_shared<DeltaLake::NativeTableSnapshot>(
+                /* version */std::nullopt,
+                kernel_helper,
+                object_storage,
+                context,
+                log);
+        else
+            latest_snapshot = std::make_shared<DeltaLake::TableSnapshot>(
                 /* version */std::nullopt,
                 kernel_helper,
                 object_storage,
                 log);
 
         size_t version = latest_snapshot->getVersion();
-        snapshots.getOrSet(version, [&]() { return latest_snapshot; });
+        (is_native ? native_snapshots : snapshots).getOrSet(version, [&]() { return latest_snapshot; });
 
         LOG_TEST(
             log, "Updating latest snapshot version from {} to {}",
@@ -305,8 +355,18 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
     }
 }
 
-DeltaLake::TableChangesPtr DeltaLakeMetadataDeltaKernel::getTableChanges(const DeltaLake::TableChangesVersionRange & version_range) const
+DeltaLake::ITableChangesPtr DeltaLakeMetadataDeltaKernel::getTableChanges(
+    const DeltaLake::TableChangesVersionRange & version_range, const ContextPtr & context) const
 {
+    if (context->getSettingsRef()[Setting::allow_experimental_delta_lake_native_metadata_reader])
+    {
+        return std::make_shared<DeltaLake::NativeTableChanges>(
+            getNativeTableSnapshot(version_range.first, context),
+            getNativeTableSnapshot(version_range.second, context),
+            kernel_helper,
+            object_storage,
+            log);
+    }
     return std::make_shared<DeltaLake::TableChanges>(version_range, kernel_helper);
 }
 
@@ -314,7 +374,7 @@ std::optional<DataLakeTableStateSnapshot> DeltaLakeMetadataDeltaKernel::getTable
 {
     checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
     const auto snapshot_version = getSnapshotVersion(context->getSettingsRef());
-    auto snapshot = getTableSnapshot(snapshot_version);
+    auto snapshot = getTableSnapshot(snapshot_version, context);
 
     DeltaLake::TableStateSnapshot state;
     state.version = snapshot->getVersion();
@@ -332,9 +392,9 @@ std::unique_ptr<StorageInMemoryMetadata> DeltaLakeMetadataDeltaKernel::buildStor
     auto result = std::make_unique<StorageInMemoryMetadata>();
     /// The change data feed has its own columns (`_change_type`, ...), as in `getTableSchema`.
     if (auto version_range = getChangeDataFeedVersionRange(context->getSettingsRef(), snapshot_version))
-        result->setColumns(ColumnsDescription{getTableChanges(*version_range)->getSchema()});
+        result->setColumns(ColumnsDescription{getTableChanges(*version_range, context)->getSchema()});
     else
-        result->setColumns(ColumnsDescription{getTableSnapshot(snapshot_version)->getTableSchema()});
+        result->setColumns(ColumnsDescription{getTableSnapshot(snapshot_version, context)->getTableSchema()});
     result->setDataLakeTableState(state);
     return result;
 }
@@ -375,11 +435,11 @@ ObjectIterator DeltaLakeMetadataDeltaKernel::iterate(
     if (auto version_range = getChangeDataFeedVersionRange(context->getSettingsRef(), snapshot_version))
     {
         /// A copy: the snapshot can be evicted from the cache of snapshots while the files are listed.
-        const auto physical_names_map = getTableSnapshot(version_range->second)->getPhysicalNamesMap();
-        return getTableChanges(*version_range)->iterate(filter_dag, physical_names_map, callback, context);
+        const auto physical_names_map = getTableSnapshot(version_range->second, context)->getPhysicalNamesMap();
+        return getTableChanges(*version_range, context)->iterate(filter_dag, physical_names_map, callback, context);
     }
 
-    return getTableSnapshot(snapshot_version)->iterate(filter_dag, callback, list_batch_size, context);
+    return getTableSnapshot(snapshot_version, context)->iterate(filter_dag, callback, list_batch_size, context);
 }
 
 NamesAndTypesList DeltaLakeMetadataDeltaKernel::getTableSchema(ContextPtr local_context) const
@@ -391,9 +451,9 @@ NamesAndTypesList DeltaLakeMetadataDeltaKernel::getTableSchema(ContextPtr local_
     /// the files are listed: the kernel rejects a range whose first and last versions have different schemas, so the
     /// range must not extend to a later commit which changes the schema.
     if (auto version_range = getChangeDataFeedVersionRange(settings, snapshot_version))
-        return getTableChanges(*version_range)->getSchema();
+        return getTableChanges(*version_range, local_context)->getSchema();
 
-    return getTableSnapshot(snapshot_version)->getTableSchema();
+    return getTableSnapshot(snapshot_version, local_context)->getTableSchema();
 }
 
 void DeltaLakeMetadataDeltaKernel::modifyFormatSettings(FormatSettings & format_settings, const Context &) const
@@ -641,7 +701,7 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
     if (change_data_feed_version_range)
         snapshot_version = change_data_feed_version_range->second;
 
-    auto snapshot = getTableSnapshot(snapshot_version);
+    auto snapshot = getTableSnapshot(snapshot_version, context);
 
     /// Read schema is different from table schema in case:
     /// 1. we have partition columns (they are not stored in the actual data)
@@ -800,8 +860,9 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
             "To enable them, set allow_delta_lake_writes = 1");
     }
 
+    /// Writes are done with delta-kernel-rs, so they take the table from it too.
     const auto snapshot_version = getSnapshotVersion(context->getSettingsRef());
-    auto snapshot = getTableSnapshot(snapshot_version);
+    auto snapshot = getKernelTableSnapshot(snapshot_version);
     Names partition_columns = snapshot->getPartitionColumns();
 
     /// Reject column-mapped tables (snapshot exposes physical names): the writer emits logical

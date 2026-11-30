@@ -1,0 +1,12 @@
+a version after the latest one: BAD_ARGUMENTS
+a gap between commits: INCORRECT_DATA
+a checkpoint without the metadata: INCORRECT_DATA
+a reader version that is not supported: NOT_IMPLEMENTED
+column mapping annotations without column mapping: INCORRECT_DATA
+a column mapping identifier that is not a number: INCORRECT_DATA
+a table managed by a catalog: NOT_IMPLEMENTED
+the Variant data type: NOT_IMPLEMENTED
+a change data feed that is not enabled: BAD_ARGUMENTS
+a change data feed from a version after the latest one: BAD_ARGUMENTS
+a change data feed with the end before the start: BAD_ARGUMENTS
+a data file outside of the table: PATH_ACCESS_DENIED

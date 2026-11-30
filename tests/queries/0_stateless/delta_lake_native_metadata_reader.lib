@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+
+# Reads every Delta Lake table under a directory with the native reader of the transaction log
+# (`allow_experimental_delta_lake_native_metadata_reader`) and with delta-kernel-rs, and compares the results:
+# the schema with the number of rows, the data of the latest and of the first versions, and the change data feed.
+#
+# Prints the number of the tables, the number of the checks with the same result, the number of the checks
+# which fail with both readers (e.g. a table has no change data feed, or uses a feature that is not supported),
+# and every check with different results.
+function compare_delta_lake_metadata_readers()
+{
+    local root="$1"
+
+    local tables
+    # The paths of the tables relative to the directory, `.` for a table in the directory itself.
+    tables=$(cd "$root" && find . -type d -name _delta_log -printf '%h\n' | LC_ALL=C sort)
+
+    local queries=""
+    local table
+    for table in $tables
+    do
+        local source="deltaLakeLocal('$root/$table')"
+        queries+="
+            SELECT '$table', 'schema', toTypeName(tuple(*)), count() FROM $source SETTINGS enable_named_columns_in_function_tuple = 1;
+            SELECT '$table', 'data', count(), sum(cityHash64(*)) FROM $source;
+            SELECT '$table', 'first version', count(), sum(cityHash64(*)) FROM $source SETTINGS delta_lake_snapshot_version = 0;
+            SELECT '$table', 'changes', count(), sum(cityHash64(*)) FROM $source SETTINGS delta_lake_snapshot_start_version = 0;"
+    done
+
+    # A query that fails prints nothing. All queries run in one launch, because a launch is slow in sanitizer builds.
+    local kernel native
+    kernel=$($CLICKHOUSE_LOCAL --ignore-error --allow_experimental_delta_lake_native_metadata_reader 0 2>/dev/null <<< "$queries")
+    native=$($CLICKHOUSE_LOCAL --ignore-error --allow_experimental_delta_lake_native_metadata_reader 1 2>/dev/null <<< "$queries")
+
+    awk -F '\t' -v tables="$(wc -w <<< "$tables")" '
+        FNR == NR { if ($0 != "") kernel[$1 FS $2] = $0; next }
+        $0 != "" { native[$1 FS $2] = $0 }
+        END {
+            same = 0
+            different = 0
+            for (key in kernel)
+            {
+                if (key in native && kernel[key] == native[key])
+                    ++same
+                else
+                {
+                    ++different
+                    print "DIFFERENT\t" key "\tdelta-kernel-rs: " kernel[key] "\tnative: " ((key in native) ? native[key] : "error")
+                }
+            }
+            for (key in native)
+            {
+                if (!(key in kernel))
+                {
+                    ++different
+                    print "DIFFERENT\t" key "\tdelta-kernel-rs: error\tnative: " native[key]
+                }
+            }
+            print "tables\t" tables
+            print "same results\t" same
+            print "errors with both readers\t" tables * 4 - same - different
+        }' <(echo "$kernel") <(echo "$native") | LC_ALL=C sort
+}

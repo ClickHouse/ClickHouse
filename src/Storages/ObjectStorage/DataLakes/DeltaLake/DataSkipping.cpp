@@ -1,0 +1,473 @@
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/DataSkipping.h>
+
+#if USE_PARQUET && USE_DELTA_KERNEL_RS
+
+#include <Common/FieldAccurateComparison.h>
+#include <Common/typeid_cast.h>
+#include <Core/DecimalFunctions.h>
+#include <Core/Field.h>
+#include <Core/Range.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesDecimal.h>
+#include <IO/ReadHelpers.h>
+#include <Interpreters/ActionsDAG.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/ExpressionActions.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/PartitionValues.h>
+
+#if USE_SIMDJSON
+#    include <Common/JSONParsers/SimdJSONParser.h>
+#elif USE_RAPIDJSON
+#    include <Common/JSONParsers/RapidJSONParser.h>
+#endif
+
+#include <cmath>
+#include <unordered_set>
+
+namespace DeltaLake
+{
+
+#if USE_SIMDJSON
+using JSONParser = DB::SimdJSONParser;
+#    define DELTA_LAKE_HAS_JSON_PARSER 1
+#elif USE_RAPIDJSON
+using JSONParser = DB::RapidJSONParser;
+#    define DELTA_LAKE_HAS_JSON_PARSER 1
+#else
+#    define DELTA_LAKE_HAS_JSON_PARSER 0
+#endif
+
+struct DataSkipper::Parser
+{
+#if DELTA_LAKE_HAS_JSON_PARSER
+    JSONParser parser;
+#endif
+};
+
+namespace
+{
+
+/// The statistics of timestamps are truncated to milliseconds, so the maximum can be less than the largest value.
+constexpr Int64 TIMESTAMP_MAXIMUM_ADJUSTMENT_MICROSECONDS = 999;
+
+/// 1900-01-01. Old writers have the dates and the timestamps before the Gregorian calendar in the Julian calendar
+/// in the data files, and the timestamps before the time zones with the local mean time. The statistics have them
+/// as text, so the values in the statistics and in the data files of that time can differ: they are not used.
+constexpr Int64 MIN_RELIABLE_DAY = -25567;
+constexpr Int64 MIN_RELIABLE_MICROSECOND = MIN_RELIABLE_DAY * 86400 * 1'000'000;
+
+constexpr std::string_view NUM_RECORDS_PREFIX = R"({"numRecords":)";
+
+/// The types of the columns which writers collect the minimum and maximum values of.
+bool hasStatistics(const DB::DataTypePtr & type)
+{
+    const DB::WhichDataType which(type);
+    return which.isInt8() || which.isInt16() || which.isInt32() || which.isInt64() || which.isFloat32() || which.isFloat64()
+        || which.isDate32() || which.isDateTime64() || which.isString() || which.isDecimal32() || which.isDecimal64()
+        || which.isDecimal128();
+}
+
+struct Leaf
+{
+    std::string name;
+    std::vector<std::string> physical_path;
+    DB::DataTypePtr type;
+};
+
+/// Collects the columns of the primitive types under a column: the column itself, or the fields of a struct
+/// at any depth. The name of a field is the name of its subcolumn in ClickHouse.
+void collectLeaves(
+    const std::string & name,
+    const DB::DataTypePtr & type,
+    const std::string & logical_path,
+    const std::string & physical_path,
+    const std::vector<std::string> & physical_components,
+    const DB::NameToNameMap & physical_names_map,
+    std::vector<Leaf> & leaves)
+{
+    const auto type_without_nullable = DB::removeNullable(type);
+    const auto * tuple_type = typeid_cast<const DB::DataTypeTuple *>(type_without_nullable.get());
+    if (!tuple_type)
+    {
+        if (hasStatistics(type_without_nullable))
+            leaves.push_back(Leaf{.name = name, .physical_path = physical_components, .type = type});
+        return;
+    }
+
+    if (!tuple_type->hasExplicitNames())
+        return;
+
+    const auto & element_names = tuple_type->getElementNames();
+    const auto & element_types = tuple_type->getElements();
+    for (size_t i = 0; i < element_names.size(); ++i)
+    {
+        const auto element_logical_path = appendToLogicalPath(logical_path, element_names[i]);
+
+        /// The map has the full physical path of a field, and the statistics have its own physical name.
+        std::string element_physical_path = physical_path.empty() ? element_names[i] : physical_path + "." + element_names[i];
+        std::string element_physical_name = element_names[i];
+        if (!physical_names_map.empty())
+        {
+            const auto it = physical_names_map.find(element_logical_path);
+            if (it == physical_names_map.end())
+                continue;
+            element_physical_path = it->second;
+            element_physical_name = !physical_path.empty() && element_physical_path.size() > physical_path.size() + 1
+                ? element_physical_path.substr(physical_path.size() + 1)
+                : element_physical_path;
+        }
+
+        auto element_components = physical_components;
+        element_components.push_back(element_physical_name);
+        collectLeaves(
+            name + "." + element_names[i], element_types[i], element_logical_path, element_physical_path, element_components,
+            physical_names_map, leaves);
+    }
+}
+
+DB::ExpressionActionsPtr makeKeyExpression(const DB::NamesAndTypesList & columns, const DB::ContextPtr & context)
+{
+    return std::make_shared<DB::ExpressionActions>(DB::ActionsDAG(columns), DB::ExpressionActionsSettings(context));
+}
+
+#if DELTA_LAKE_HAS_JSON_PARSER
+
+using Element = JSONParser::Element;
+
+bool findByPath(const Element & root, const std::vector<std::string> & path, Element & result)
+{
+    Element current = root;
+    for (const auto & key : path)
+    {
+        if (!current.isObject())
+            return false;
+        Element next;
+        if (!current.getObject().find(key, next))
+            return false;
+        current = next;
+    }
+    result = current;
+    return true;
+}
+
+/// A bound of the unscaled values of a decimal column from a number in JSON. The parser has already
+/// rounded the number to a floating point value, so the bound is widened by the error of the rounding.
+std::optional<Int128> getDecimalBound(Float64 value, UInt32 scale, bool is_maximum)
+{
+    const Float64 scaled = value * std::pow(10.0, static_cast<Float64>(scale));
+    if (!std::isfinite(scaled))
+        return {};
+
+    const Float64 margin = std::abs(scaled) * 1e-15 + 1;
+    const Float64 bound = is_maximum ? std::ceil(scaled + margin) : std::floor(scaled - margin);
+    if (std::abs(bound) > 1e37)
+        return {};
+    return static_cast<Int128>(bound);
+}
+
+std::optional<DB::Field> makeDecimalField(Int128 unscaled, const DB::DataTypePtr & type)
+{
+    const UInt32 scale = DB::getDecimalScale(*type);
+    const DB::WhichDataType which(type);
+    if (which.isDecimal32())
+    {
+        if (unscaled > std::numeric_limits<Int32>::max() || unscaled < std::numeric_limits<Int32>::min())
+            return {};
+        return DB::Field(DB::DecimalField<DB::Decimal32>(DB::Decimal32(static_cast<Int32>(unscaled)), scale));
+    }
+    if (which.isDecimal64())
+    {
+        if (unscaled > std::numeric_limits<Int64>::max() || unscaled < std::numeric_limits<Int64>::min())
+            return {};
+        return DB::Field(DB::DecimalField<DB::Decimal64>(DB::Decimal64(static_cast<Int64>(unscaled)), scale));
+    }
+    return DB::Field(DB::DecimalField<DB::Decimal128>(DB::Decimal128(unscaled), scale));
+}
+
+/// The minimum or the maximum value of a column of the type `type` (without `Nullable`) from the statistics.
+/// The value can have the type which the column had when the data file was written, if its type was widened.
+/// Returns nothing if the value cannot be a bound: the file is not skipped by this column then.
+std::optional<DB::Field> getBound(const Element & element, const DB::DataTypePtr & type, bool is_maximum)
+{
+    const DB::WhichDataType which(type);
+
+    if (which.isInt8() || which.isInt16() || which.isInt32() || which.isInt64())
+    {
+        if (element.isInt64())
+            return DB::Field(element.getInt64());
+        return {};
+    }
+
+    if (which.isFloat32() || which.isFloat64())
+    {
+        Float64 value = 0;
+        if (element.isDouble())
+            value = element.getDouble();
+        else if (element.isInt64())
+            value = static_cast<Float64>(element.getInt64());
+        else
+            return {};
+        if (std::isnan(value))
+            return {};
+
+        /// The statistics have the shortest text that reads back as the value of the column, which for a `float`
+        /// column is not the nearest `double`. A `double` column can have been a `float` column when the data file
+        /// was written (type widening), so its bound is the outer one of the value as `float` and as `double`.
+        const auto float_value = static_cast<Float64>(static_cast<Float32>(value));
+        if (which.isFloat32())
+            return DB::Field(float_value);
+        return DB::Field(is_maximum ? std::max(value, float_value) : std::min(value, float_value));
+    }
+
+    if (which.isDecimal())
+    {
+        const UInt32 scale = DB::getDecimalScale(*type);
+        if (element.isInt64())
+        {
+            Int128 unscaled = 0;
+            if (common::mulOverflow(static_cast<Int128>(element.getInt64()), DB::DecimalUtils::scaleMultiplier<Int128>(scale), unscaled))
+                return {};
+            return makeDecimalField(unscaled, type);
+        }
+        if (element.isDouble())
+        {
+            const auto unscaled = getDecimalBound(element.getDouble(), scale, is_maximum);
+            if (!unscaled)
+                return {};
+            return makeDecimalField(*unscaled, type);
+        }
+        return {};
+    }
+
+    if (!element.isString())
+        return {};
+    const auto str = element.getString();
+
+    if (which.isString())
+        return DB::Field(String(str));
+
+    if (which.isDate32())
+    {
+        const auto days = tryParseDate(str);
+        if (!days || *days < MIN_RELIABLE_DAY)
+            return {};
+        return DB::Field(*days);
+    }
+
+    if (which.isDateTime64())
+    {
+        auto microseconds = tryParseTimestamp(str);
+        if (!microseconds || *microseconds < MIN_RELIABLE_MICROSECOND)
+            return {};
+        if (is_maximum && common::addOverflow(*microseconds, TIMESTAMP_MAXIMUM_ADJUSTMENT_MICROSECONDS, *microseconds))
+            return {};
+        return DB::Field(DB::DecimalField<DB::DateTime64>(DB::DateTime64(*microseconds), 6));
+    }
+
+    return {};
+}
+
+#endif
+
+}
+
+std::optional<UInt64> tryGetNumRecords(std::string_view stats)
+{
+    /// Writers put the number of the records first, so usually the statistics do not have to be parsed.
+    if (stats.starts_with(NUM_RECORDS_PREFIX))
+    {
+        auto rest = stats.substr(NUM_RECORDS_PREFIX.size());
+        size_t digits = 0;
+        while (digits < rest.size() && rest[digits] >= '0' && rest[digits] <= '9')
+            ++digits;
+        UInt64 result = 0;
+        if (digits > 0 && digits < rest.size() && (rest[digits] == ',' || rest[digits] == '}') && DB::tryParse(result, rest.substr(0, digits)))
+            return result;
+    }
+
+#if DELTA_LAKE_HAS_JSON_PARSER
+    JSONParser parser;
+    Element document;
+    if (!parser.parse(stats, document) || !document.isObject())
+        return {};
+
+    Element num_records;
+    if (!document.getObject().find("numRecords", num_records))
+        return {};
+    if (num_records.isUInt64())
+        return num_records.getUInt64();
+    if (num_records.isInt64() && num_records.getInt64() >= 0)
+        return static_cast<UInt64>(num_records.getInt64());
+#endif
+    return {};
+}
+
+DataSkipper::DataSkipper(
+    const DB::ActionsDAG & filter,
+    const DB::NamesAndTypesList & table_schema,
+    const DB::Names & partition_columns,
+    const DB::NameToNameMap & physical_names_map,
+    DB::ContextPtr context)
+    : parser(std::make_unique<Parser>())
+{
+#if DELTA_LAKE_HAS_JSON_PARSER
+    if (filter.getOutputs().empty())
+        return;
+
+    std::unordered_set<std::string_view> filter_columns;
+    for (const auto * input : filter.getInputs())
+        filter_columns.insert(input->result_name);
+
+    const std::unordered_set<std::string> partition_columns_set(partition_columns.begin(), partition_columns.end());
+
+    std::vector<Leaf> leaves;
+    for (const auto & [name, type] : table_schema)
+    {
+        if (partition_columns_set.contains(name))
+            continue;
+
+        const auto logical_path = appendToLogicalPath({}, name);
+        std::string physical_name = name;
+        if (!physical_names_map.empty())
+        {
+            const auto it = physical_names_map.find(logical_path);
+            if (it == physical_names_map.end())
+                continue;
+            physical_name = it->second;
+        }
+        collectLeaves(name, type, logical_path, physical_name, {physical_name}, physical_names_map, leaves);
+    }
+
+    const DB::ActionsDAGWithInversionPushDown inverted_dag(filter.getOutputs().front(), context, /* boolean_context */ true);
+
+    DB::NamesAndTypesList joint_key;
+    for (auto & leaf : leaves)
+    {
+        if (!filter_columns.contains(leaf.name))
+            continue;
+
+        const auto type = DB::removeNullable(leaf.type);
+        DB::KeyCondition condition(inverted_dag, context, {leaf.name}, makeKeyExpression({{leaf.name, type}}, context));
+        if (condition.alwaysUnknownOrTrue())
+            continue;
+
+        /// The minimum and the maximum of a column with NaN do not tell if the column has NaN.
+        if (DB::KeyCondition::typeMayHideNaN(type))
+            condition.relaxAtomsOverNaNHidingColumns({type});
+
+        Column column{
+            .name = leaf.name,
+            .physical_path = std::move(leaf.physical_path),
+            .type = type,
+            .is_nullable = leaf.type->isNullable(),
+            .condition = std::move(condition),
+            .null_condition = {},
+            .nullable_type = leaf.type,
+        };
+        if (column.is_nullable)
+            column.null_condition.emplace(
+                inverted_dag, context, DB::Names{column.name}, makeKeyExpression({{column.name, leaf.type}}, context), /* single_point */ true);
+
+        joint_key.emplace_back(column.name, type);
+        columns.push_back(std::move(column));
+    }
+
+    if (columns.size() > 1)
+    {
+        joint_types = joint_key.getTypes();
+        joint_condition.emplace(inverted_dag, context, joint_key.getNames(), makeKeyExpression(joint_key, context));
+        joint_condition->relaxAtomsOverNaNHidingColumns(joint_types);
+    }
+#else
+    UNUSED(filter, table_schema, partition_columns, physical_names_map, context);
+#endif
+}
+
+DataSkipper::~DataSkipper() = default;
+
+bool DataSkipper::canSkip(std::string_view stats) const
+{
+#if DELTA_LAKE_HAS_JSON_PARSER
+    if (columns.empty())
+        return false;
+
+    Element document;
+    if (!parser->parser.parse(stats, document) || !document.isObject())
+        return false;
+    const auto object = document.getObject();
+
+    std::optional<Int64> num_records;
+    if (Element element; object.find("numRecords", element) && element.isInt64())
+        num_records = element.getInt64();
+
+    Element min_values;
+    Element max_values;
+    Element null_counts;
+    const bool has_min_values = object.find("minValues", min_values);
+    const bool has_max_values = object.find("maxValues", max_values);
+    const bool has_null_counts = object.find("nullCount", null_counts);
+
+    DB::Hyperrectangle hyperrectangle;
+    hyperrectangle.reserve(columns.size());
+
+    for (const auto & column : columns)
+    {
+        std::optional<Int64> null_count;
+        if (Element element; has_null_counts && findByPath(null_counts, column.physical_path, element) && element.isInt64())
+            null_count = element.getInt64();
+
+        /// The statistics count the rows which a deletion vector removes, so they are the bounds of the values
+        /// of the remaining rows, and the number of NULLs is exact only if there are no NULLs or only NULLs.
+        const bool may_have_nulls = column.is_nullable && !(null_count && *null_count == 0);
+        const bool has_only_nulls = column.is_nullable && null_count && num_records && *num_records > 0 && *null_count == *num_records;
+
+        std::optional<DB::Field> min;
+        std::optional<DB::Field> max;
+        if (Element element; has_min_values && findByPath(min_values, column.physical_path, element))
+            min = getBound(element, column.type, /* is_maximum */ false);
+        if (Element element; has_max_values && findByPath(max_values, column.physical_path, element))
+            max = getBound(element, column.type, /* is_maximum */ true);
+
+        /// Writers with bugs have written the maximum less than the minimum: such bounds say nothing.
+        const bool has_range = min && max && !DB::accurateLess(*max, *min);
+
+        bool may_be_true = false;
+        if (!has_only_nulls)
+        {
+            if (has_range)
+            {
+                const DB::FieldRef left(*min);
+                const DB::FieldRef right(*max);
+                may_be_true = column.condition.mayBeTrueInRange(1, &left, &right, {column.type});
+            }
+            else
+                may_be_true = true;
+        }
+        if (!may_be_true && may_have_nulls)
+        {
+            /// NULL is the value after all of the other values.
+            const DB::Field null_field = DB::POSITIVE_INFINITY;
+            const DB::FieldRef null(null_field);
+            may_be_true = column.null_condition->mayBeTrueInRange(1, &null, &null, {column.nullable_type});
+        }
+        if (!may_be_true)
+            return true;
+
+        if (has_range && !may_have_nulls)
+            hyperrectangle.emplace_back(DB::FieldRef(*min), true, DB::FieldRef(*max), true);
+        else
+            hyperrectangle.push_back(DB::Range::createWholeUniverse());
+    }
+
+    return joint_condition && !joint_condition->checkInHyperrectangle(hyperrectangle, joint_types).can_be_true;
+#else
+    UNUSED(stats);
+    return false;
+#endif
+}
+
+}
+
+#endif

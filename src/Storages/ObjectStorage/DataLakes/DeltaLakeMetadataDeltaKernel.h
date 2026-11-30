@@ -11,16 +11,14 @@
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakeTableStateSnapshot.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/ITableChanges.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/ITableSnapshot.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <optional>
 
 namespace DeltaLake
 {
-class TableSnapshot;
-using TableSnapshotPtr = std::shared_ptr<TableSnapshot>;
-class TableChanges;
-using TableChangesPtr = std::shared_ptr<TableChanges>;
-using TableChangesVersionRange = std::pair<size_t, std::optional<size_t>>;
+class NativeTableSnapshot;
 }
 
 namespace DB
@@ -111,14 +109,17 @@ public:
         std::shared_ptr<DataLake::ICatalog> catalog) override;
 
 private:
-    using TableSnapshotCache = CacheBase<SnapshotVersion, DeltaLake::TableSnapshot>;
+    using TableSnapshotCache = CacheBase<SnapshotVersion, DeltaLake::ITableSnapshot>;
 
     const LoggerPtr log;
     const DeltaLake::KernelHelperPtr kernel_helper;
     const ObjectStoragePtr object_storage;
     const std::string format_name;
 
+    /// The snapshots which read the log with delta-kernel-rs, and the ones which read it natively
+    /// (see `allow_experimental_delta_lake_native_metadata_reader`).
     mutable TableSnapshotCache snapshots TSA_GUARDED_BY(snapshots_mutex);
+    mutable TableSnapshotCache native_snapshots TSA_GUARDED_BY(snapshots_mutex);
     mutable std::mutex snapshots_mutex;
     mutable std::optional<SnapshotVersion> latest_snapshot_version;
 
@@ -134,11 +135,21 @@ private:
         ASTPtr partition_by,
         bool delta_log_exists);
 
-    [[nodiscard]] DeltaLake::TableChangesPtr getTableChanges(const DeltaLake::TableChangesVersionRange & version_range) const;
+    [[nodiscard]] DeltaLake::ITableChangesPtr
+    getTableChanges(const DeltaLake::TableChangesVersionRange & version_range, const ContextPtr & context) const;
 
-    /// No version means latest version.
-    DeltaLake::TableSnapshotPtr getTableSnapshot(
-        std::optional<SnapshotVersion> version = std::nullopt) const;
+    /// A snapshot of the implementation which the settings of `context` choose. No version means latest version.
+    [[nodiscard]] DeltaLake::ITableSnapshotPtr getTableSnapshot(std::optional<SnapshotVersion> version, const ContextPtr & context) const;
+
+    /// A snapshot which reads the log with delta-kernel-rs. No version means latest version.
+    [[nodiscard]] DeltaLake::ITableSnapshotPtr getKernelTableSnapshot(std::optional<SnapshotVersion> version = std::nullopt) const;
+
+    /// A snapshot which reads the log natively. No version means latest version.
+    [[nodiscard]] std::shared_ptr<DeltaLake::NativeTableSnapshot>
+    getNativeTableSnapshot(std::optional<SnapshotVersion> version, const ContextPtr & context) const;
+
+    /// `context` is for reading the log natively, null for a snapshot which reads the log with delta-kernel-rs.
+    [[nodiscard]] DeltaLake::ITableSnapshotPtr getTableSnapshotImpl(std::optional<SnapshotVersion> version, const ContextPtr & context) const;
 
     std::string latestSnapshotVersionToStr() const TSA_REQUIRES(snapshots_mutex);
 };

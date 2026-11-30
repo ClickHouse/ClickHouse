@@ -869,13 +869,13 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
     };
 }
 
-std::optional<size_t> TableSnapshot::getTotalRows() const
+std::optional<size_t> TableSnapshot::getTotalRows(DB::ContextPtr) const
 {
     std::lock_guard lock(mutex);
     return getSnapshotStats().total_rows;
 }
 
-std::optional<size_t> TableSnapshot::getTotalBytes() const
+std::optional<size_t> TableSnapshot::getTotalBytes(DB::ContextPtr) const
 {
     std::lock_guard lock(mutex);
     return getSnapshotStats().total_bytes;

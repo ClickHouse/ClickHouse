@@ -1,0 +1,361 @@
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/LogActions.h>
+
+#if USE_PARQUET && USE_DELTA_KERNEL_RS
+
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnTuple.h>
+#include <Common/assert_cast.h>
+#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <Formats/FormatFactory.h>
+#include <Formats/FormatParserSharedResources.h>
+#include <IO/ReadBufferFromFileBase.h>
+#include <Interpreters/Context.h>
+#include <Processors/Executors/PullingPipelineExecutor.h>
+#include <Processors/Formats/IInputFormat.h>
+#include <QueryPipeline/QueryPipeline.h>
+#include <Storages/ObjectStorage/Utils.h>
+
+namespace DeltaLake
+{
+
+namespace
+{
+
+constexpr auto DELETION_VECTOR_TYPE
+    = "Tuple(storageType Nullable(String), pathOrInlineDv Nullable(String), offset Nullable(Int32), "
+      "sizeInBytes Nullable(Int32), cardinality Nullable(Int64))";
+
+DB::ColumnWithTypeAndName makeActionColumn(const std::string & name, const std::string & type_name)
+{
+    auto type = DB::DataTypeFactory::instance().get(type_name);
+    return DB::ColumnWithTypeAndName(type->createColumn(), type, name);
+}
+
+/// The settings of the formats must not depend on the settings of the query: the log has its own format.
+DB::FormatSettings getLogFormatSettings(const DB::ContextPtr & context)
+{
+    auto settings = DB::getFormatSettings(context);
+
+    /// The actions have the fields that are not needed for reading, and every row has only one action.
+    settings.skip_unknown_fields = true;
+    settings.null_as_default = true;
+    settings.defaults_for_omitted_fields = true;
+    settings.input_allow_errors_num = 0;
+    settings.input_allow_errors_ratio = 0;
+
+    settings.json.read_named_tuples_as_objects = true;
+    settings.json.defaults_for_missing_elements_in_named_tuple = true;
+    settings.json.ignore_unknown_keys_in_named_tuple = true;
+    settings.json.empty_as_default = false;
+
+    /// Checkpoints do not have the fields of the features that the table does not use, e.g. `deletionVector`.
+    settings.parquet.allow_missing_columns = true;
+    settings.parquet.case_insensitive_column_matching = false;
+
+    return settings;
+}
+
+/// A column of the type `Tuple` with named elements.
+struct TupleView
+{
+    TupleView(const DB::ColumnPtr & column_, DB::DataTypePtr type_)
+        : column(column_->convertToFullColumnIfConst())
+        , type(std::move(type_))
+    {
+    }
+
+    TupleView(const DB::Block & block, const std::string & name)
+        : TupleView(block.getByName(name).column, block.getByName(name).type)
+    {
+    }
+
+    [[nodiscard]] size_t getPosition(std::string_view name) const
+    {
+        return assert_cast<const DB::DataTypeTuple &>(*type).getPositionByName(name);
+    }
+
+    [[nodiscard]] DB::ColumnPtr getElement(std::string_view name) const
+    {
+        return assert_cast<const DB::ColumnTuple &>(*column).getColumnPtr(getPosition(name));
+    }
+
+    [[nodiscard]] DB::DataTypePtr getElementType(std::string_view name) const
+    {
+        return assert_cast<const DB::DataTypeTuple &>(*type).getElement(getPosition(name));
+    }
+
+    DB::ColumnPtr column;
+    DB::DataTypePtr type;
+};
+
+std::pair<size_t, size_t> getArrayRange(const DB::IColumn & offsets, size_t row)
+{
+    return {row == 0 ? 0 : offsets.getUInt(row - 1), offsets.getUInt(row)};
+}
+
+}
+
+DB::Block getActionsHeader(const ActionsToRead & actions)
+{
+    DB::Block header;
+    if (actions.add)
+        header.insert(makeActionColumn(
+            "add",
+            fmt::format(
+                "Tuple(path Nullable(String), partitionValues Map(String, Nullable(String)), size Nullable(Int64), "
+                "dataChange Nullable(Bool), stats Nullable(String), deletionVector {})",
+                DELETION_VECTOR_TYPE)));
+    if (actions.remove)
+        header.insert(makeActionColumn(
+            "remove",
+            fmt::format(
+                "Tuple(path Nullable(String), dataChange Nullable(Bool), partitionValues Map(String, Nullable(String)), "
+                "size Nullable(Int64), deletionVector {})",
+                DELETION_VECTOR_TYPE)));
+    if (actions.cdc)
+        header.insert(makeActionColumn(
+            "cdc", "Tuple(path Nullable(String), partitionValues Map(String, Nullable(String)), size Nullable(Int64))"));
+    if (actions.metadata)
+        header.insert(makeActionColumn(
+            "metaData",
+            "Tuple(id Nullable(String), schemaString Nullable(String), partitionColumns Array(Nullable(String)), "
+            "configuration Map(String, Nullable(String)))"));
+    if (actions.protocol)
+        header.insert(makeActionColumn(
+            "protocol",
+            "Tuple(minReaderVersion Nullable(Int32), minWriterVersion Nullable(Int32), "
+            "readerFeatures Array(Nullable(String)), writerFeatures Array(Nullable(String)))"));
+    if (actions.commit_info)
+        header.insert(makeActionColumn("commitInfo", "Tuple(inCommitTimestamp Nullable(Int64))"));
+    if (actions.sidecar)
+        header.insert(makeActionColumn("sidecar", "Tuple(path Nullable(String), sizeInBytes Nullable(Int64))"));
+    return header;
+}
+
+ActionsReader::ActionsReader(
+    const LogFile & file,
+    const DB::Block & header,
+    const DB::ObjectStoragePtr & object_storage,
+    const DB::ContextPtr & context,
+    const LoggerPtr & log)
+{
+    DB::RelativePathWithMetadata object(file.path, file.metadata);
+    const auto format_name = file.is_json ? "JSONEachRow" : "Parquet";
+
+    auto read_settings = context->getReadSettings();
+    read_settings.remote_fs_settings.random_access = DB::FormatFactory::instance().checkIfFormatIsRandomAccessInput(format_name, context);
+    buf = DB::createReadBuffer(object, object_storage, context, log, read_settings);
+
+    auto input = DB::FormatFactory::instance().getInput(
+        format_name,
+        *buf,
+        header,
+        context,
+        DB::DEFAULT_BLOCK_SIZE,
+        getLogFormatSettings(context),
+        /// A log has many small files: they are parsed in the thread that reads the log, without pools of threads.
+        DB::FormatParserSharedResources::singleThreaded(context->getSettingsRef()),
+        /* format_filter_info */ nullptr,
+        object_storage->isRemote());
+
+    pipeline = std::make_unique<DB::QueryPipeline>(std::move(input));
+    executor = std::make_unique<DB::PullingPipelineExecutor>(*pipeline);
+}
+
+ActionsReader::~ActionsReader() = default;
+
+bool ActionsReader::pull(DB::Block & block)
+{
+    while (executor->pull(block))
+    {
+        if (block.rows() > 0)
+            return true;
+    }
+    return false;
+}
+
+OptionalStringColumn::OptionalStringColumn(DB::ColumnPtr column_)
+    : column(column_->convertToFullColumnIfConst())
+    , nested(&assert_cast<const DB::ColumnNullable &>(*column).getNestedColumn())
+{
+}
+
+bool OptionalStringColumn::has(size_t row) const
+{
+    return !column->isNullAt(row);
+}
+
+std::string_view OptionalStringColumn::get(size_t row) const
+{
+    return nested->getDataAt(row);
+}
+
+std::optional<std::string> OptionalStringColumn::getOptional(size_t row) const
+{
+    if (!has(row))
+        return {};
+    return std::string(get(row));
+}
+
+OptionalIntColumn::OptionalIntColumn(DB::ColumnPtr column_)
+    : column(column_->convertToFullColumnIfConst())
+    , nested(&assert_cast<const DB::ColumnNullable &>(*column).getNestedColumn())
+{
+}
+
+bool OptionalIntColumn::has(size_t row) const
+{
+    return !column->isNullAt(row);
+}
+
+Int64 OptionalIntColumn::get(size_t row) const
+{
+    return nested->getInt(row);
+}
+
+std::optional<Int64> OptionalIntColumn::getOptional(size_t row) const
+{
+    if (!has(row))
+        return {};
+    return get(row);
+}
+
+StringMapColumn::StringMapColumn(DB::ColumnPtr column_)
+    : column(column_->convertToFullColumnIfConst())
+{
+    const auto & array = assert_cast<const DB::ColumnMap &>(*column).getNestedColumn();
+    const auto & tuple = assert_cast<const DB::ColumnTuple &>(array.getData());
+    offsets = &array.getOffsetsColumn();
+    keys = &tuple.getColumn(0);
+    values = &tuple.getColumn(1);
+}
+
+std::vector<std::pair<std::string, std::string>> StringMapColumn::get(size_t row) const
+{
+    const auto & values_nested = assert_cast<const DB::ColumnNullable &>(*values).getNestedColumn();
+    const auto [begin, end] = getArrayRange(*offsets, row);
+
+    std::vector<std::pair<std::string, std::string>> result;
+    result.reserve(end - begin);
+    for (size_t i = begin; i < end; ++i)
+    {
+        if (!values->isNullAt(i))
+            result.emplace_back(keys->getDataAt(i), values_nested.getDataAt(i));
+    }
+    return result;
+}
+
+StringArrayColumn::StringArrayColumn(DB::ColumnPtr column_)
+    : column(column_->convertToFullColumnIfConst())
+{
+    const auto & array = assert_cast<const DB::ColumnArray &>(*column);
+    offsets = &array.getOffsetsColumn();
+    values = &array.getData();
+}
+
+std::vector<std::string> StringArrayColumn::get(size_t row) const
+{
+    const auto & values_nested = assert_cast<const DB::ColumnNullable &>(*values).getNestedColumn();
+    const auto [begin, end] = getArrayRange(*offsets, row);
+
+    std::vector<std::string> result;
+    result.reserve(end - begin);
+    for (size_t i = begin; i < end; ++i)
+    {
+        if (!values->isNullAt(i))
+            result.emplace_back(values_nested.getDataAt(i));
+    }
+    return result;
+}
+
+DeletionVectorColumns::DeletionVectorColumns(const DB::ColumnPtr & tuple, const DB::DataTypePtr & type)
+{
+    const TupleView view(tuple, type);
+    storage_type = OptionalStringColumn(view.getElement("storageType"));
+    path_or_inline_dv = OptionalStringColumn(view.getElement("pathOrInlineDv"));
+    offset = OptionalIntColumn(view.getElement("offset"));
+    size_in_bytes = OptionalIntColumn(view.getElement("sizeInBytes"));
+    cardinality = OptionalIntColumn(view.getElement("cardinality"));
+}
+
+std::optional<DeletionVectorDescriptor> DeletionVectorColumns::get(size_t row) const
+{
+    if (!storage_type.has(row))
+        return {};
+
+    DeletionVectorDescriptor descriptor;
+    descriptor.storage_type = storage_type.get(row);
+    descriptor.path_or_inline_dv = path_or_inline_dv.get(row);
+    if (offset.has(row))
+        descriptor.offset = static_cast<Int32>(offset.get(row));
+    descriptor.size_in_bytes = static_cast<Int32>(size_in_bytes.get(row));
+    descriptor.cardinality = cardinality.get(row);
+    return descriptor;
+}
+
+AddColumns::AddColumns(const DB::Block & block)
+{
+    const TupleView view(block, "add");
+    path = OptionalStringColumn(view.getElement("path"));
+    partition_values = StringMapColumn(view.getElement("partitionValues"));
+    size = OptionalIntColumn(view.getElement("size"));
+    data_change = OptionalIntColumn(view.getElement("dataChange"));
+    stats = OptionalStringColumn(view.getElement("stats"));
+    deletion_vector = DeletionVectorColumns(view.getElement("deletionVector"), view.getElementType("deletionVector"));
+}
+
+RemoveColumns::RemoveColumns(const DB::Block & block)
+{
+    const TupleView view(block, "remove");
+    path = OptionalStringColumn(view.getElement("path"));
+    data_change = OptionalIntColumn(view.getElement("dataChange"));
+    partition_values = StringMapColumn(view.getElement("partitionValues"));
+    size = OptionalIntColumn(view.getElement("size"));
+    deletion_vector = DeletionVectorColumns(view.getElement("deletionVector"), view.getElementType("deletionVector"));
+}
+
+CDCColumns::CDCColumns(const DB::Block & block)
+{
+    const TupleView view(block, "cdc");
+    path = OptionalStringColumn(view.getElement("path"));
+    partition_values = StringMapColumn(view.getElement("partitionValues"));
+    size = OptionalIntColumn(view.getElement("size"));
+}
+
+MetadataColumns::MetadataColumns(const DB::Block & block)
+{
+    const TupleView view(block, "metaData");
+    id = OptionalStringColumn(view.getElement("id"));
+    schema_string = OptionalStringColumn(view.getElement("schemaString"));
+    partition_columns = StringArrayColumn(view.getElement("partitionColumns"));
+    configuration = StringMapColumn(view.getElement("configuration"));
+}
+
+ProtocolColumns::ProtocolColumns(const DB::Block & block)
+{
+    const TupleView view(block, "protocol");
+    min_reader_version = OptionalIntColumn(view.getElement("minReaderVersion"));
+    min_writer_version = OptionalIntColumn(view.getElement("minWriterVersion"));
+    reader_features = StringArrayColumn(view.getElement("readerFeatures"));
+    writer_features = StringArrayColumn(view.getElement("writerFeatures"));
+}
+
+CommitInfoColumns::CommitInfoColumns(const DB::Block & block)
+{
+    const TupleView view(block, "commitInfo");
+    in_commit_timestamp = OptionalIntColumn(view.getElement("inCommitTimestamp"));
+}
+
+SidecarColumns::SidecarColumns(const DB::Block & block)
+{
+    const TupleView view(block, "sidecar");
+    path = OptionalStringColumn(view.getElement("path"));
+    size_in_bytes = OptionalIntColumn(view.getElement("sizeInBytes"));
+}
+
+}
+
+#endif

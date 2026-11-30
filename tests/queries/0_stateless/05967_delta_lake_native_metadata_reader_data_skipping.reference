@@ -1,0 +1,29 @@
+-- statistics from a v2 checkpoint (5 files of 10 ids each, one deleted row)
+v2_checkpoint_parquet	1 = 1	49	5	0
+v2_checkpoint_parquet	id >= 40	10	1	0
+v2_checkpoint_parquet	id < 10	9	1	0
+v2_checkpoint_parquet	id = 25	1	1	0
+v2_checkpoint_parquet	id > 1000	0	0	0
+v2_checkpoint_parquet	id IN (5, 45)	1	2	0
+v2_checkpoint_parquet	id < 10 OR id >= 40	19	2	0
+v2_checkpoint_parquet	id IS NULL	0	0	0
+v2_checkpoint_parquet	NOT (id < 40)	10	1	0
+-- deletion vectors
+deletion_vectors	1 = 1	112	3	0
+deletion_vectors	id >= 100	43	2	0
+deletion_vectors	id < 100	69	2	0
+-- partition values
+partitioned	1 = 1	30	30	0
+partitioned	p_int = 1	8	30	22
+partitioned	p_int IS NULL	6	30	24
+partitioned	p_str = \'x/y=z\'	7	30	23
+partitioned	p_str = \'\'	0	30	30
+partitioned	p_bool	11	30	0
+partitioned	p_date = \'2000-01-02\'	15	30	15
+partitioned	p_int = 1 AND id > 1000000	0	0	0
+-- widened column
+type_widening	i > 5000000000	1	1	0
+type_widening	sh = -32768	1	1	0
+-- clustered
+liquid_clustering	1 = 1	35	2	0
+liquid_clustering	id >= 30	5	1	0
