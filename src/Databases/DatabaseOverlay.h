@@ -34,8 +34,6 @@ public:
     void attachTable(ContextPtr context, const String & table_name, const StoragePtr & table, const String & relative_table_path) override;
 
     StoragePtr detachTable(ContextPtr context, const String & table_name) override;
-    void waitDetachedTableNotInUse(const UUID & uuid, std::function<void()> throw_if_cancelled) override;
-    void checkDetachedTableNotInUse(const UUID & uuid) override;
     DatabaseDetachedTablesSnapshotIteratorPtr getDetachedTablesIterator(
         ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
 
@@ -64,8 +62,6 @@ public:
     void createTableRestoredFromBackup(const ASTPtr & create_table_query, ContextMutablePtr local_context, std::shared_ptr<IRestoreCoordination> restore_coordination, UInt64 timeout_ms) override;
 
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
-
-    VectorWithMemoryTracking<String> getAllTableNames(ContextPtr context) const override;
 
     bool empty() const override;
 
@@ -135,13 +131,11 @@ public:
         ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
     std::vector<LightWeightTableDetails> getLightweightTablesIteratorWithHint(
         ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded, const TablesFilter & tables_filter) const override;
-    VectorWithMemoryTracking<String> getAllTableNames(ContextPtr context) const override;
     ASTPtr getCreateTableQueryImpl(const String & table_name, ContextPtr context, bool throw_on_error) const override;
 
     bool shouldBeEmptyOnDetach() const override { return false; }
     bool empty() const override { return true; }
     bool isReadOnly() const override { return true; }
-    bool ownsTables() const override { return false; }
     void shutdown() override {}
 
     std::vector<std::pair<ASTPtr, StoragePtr>> getTablesForBackup(const FilterByNameFunction &, const ContextPtr &) const override { return {}; }

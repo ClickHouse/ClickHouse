@@ -26,23 +26,6 @@ enum class AsyncEventTimeoutType : uint8_t
     NONE,
 };
 
-/// Whether a coroutine of `AsyncTaskExecutor` may be resumed on a different thread than the one where it was suspended.
-/// The pipeline executor does this with remote reads, hedged connections and asynchronous query sending.
-///
-/// On AArch64 with MemorySanitizer it is not safe: the compiler reads the thread pointer (`TPIDR_EL0`) once,
-/// keeps it in a callee-saved register across calls, and uses it to reach the shadow TLS of MemorySanitizer
-/// (`__msan_param_tls` and others). After a coroutine switch inside such a call, the frame continues on another thread
-/// with the thread pointer of the previous one, and if that thread has exited, the access faults
-/// in `boost::context::fiber::resume`. On x86-64 the TLS is addressed relative to the `fs` segment on every access,
-/// so nothing can go stale.
-/// In this configuration we use the synchronous code paths instead.
-/// See https://github.com/ClickHouse/ClickHouse/issues/110124
-#if defined(__aarch64__) && defined(MEMORY_SANITIZER)
-inline constexpr bool can_resume_async_tasks_on_another_thread = false;
-#else
-inline constexpr bool can_resume_async_tasks_on_another_thread = true;
-#endif
-
 using AsyncCallback = std::function<void(int, Poco::Timespan, AsyncEventTimeoutType, const std::string &, uint32_t)>;
 using SuspendCallback = std::function<void()>;
 
