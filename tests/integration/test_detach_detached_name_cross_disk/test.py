@@ -302,6 +302,9 @@ def test_exhausted_names_do_not_kill_the_server_on_start(start_cluster):
     try:
         node.restart_clickhouse(kill=True)
 
+        # Tables are loaded asynchronously after the restart, and a query on one waits for it.
+        node.query("SELECT count() FROM surv")
+
         # Without this the assertions below would hold trivially: they only mean something if the
         # startup detach really ran out of names and the exception was swallowed rather than raised.
         # Both halves of the check below are load-bearing. Windowing to this server run excludes
