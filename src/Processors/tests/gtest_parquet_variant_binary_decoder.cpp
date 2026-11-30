@@ -4,6 +4,7 @@
 #if USE_PARQUET
 
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/Formats/Impl/Parquet/VariantBinaryDecoder.h>
 #include <Processors/Formats/Impl/Parquet/VariantEncoding.h>
@@ -142,8 +143,8 @@ TEST(ParquetVariantBinaryDecoder, PathDecodeRejectsTrailingObjectPayload)
     VariantValue scalar_result;
     EXPECT_THROW(tryDecodeScalarLeafByPath(metadata, value, resolved_missing_path, scalar_result, format_settings), DB::Exception);
 
-    std::vector<std::optional<std::string_view>> slices;
-    EXPECT_THROW(collectObjectFieldSlicesByResolvedIds(metadata, value, std::vector<UInt64>{0}, slices, format_settings), DB::Exception);
+    VectorWithMemoryTracking<std::optional<std::string_view>> slices;
+    EXPECT_THROW(collectObjectFieldSlicesByResolvedIds(metadata, value, VectorWithMemoryTracking<UInt64>{0}, slices, format_settings), DB::Exception);
 }
 
 TEST(ParquetVariantBinaryDecoder, ObjectFieldSliceDecodeRejectsTrailingNonObjectPayload)
@@ -152,8 +153,8 @@ TEST(ParquetVariantBinaryDecoder, ObjectFieldSliceDecodeRejectsTrailingNonObject
     const auto metadata = makeMetadata();
     const auto value = makeNullWithTrailingPayload();
 
-    std::vector<std::optional<std::string_view>> slices;
-    EXPECT_THROW(collectObjectFieldSlicesByResolvedIds(metadata, value, std::vector<UInt64>{0}, slices, format_settings), DB::Exception);
+    VectorWithMemoryTracking<std::optional<std::string_view>> slices;
+    EXPECT_THROW(collectObjectFieldSlicesByResolvedIds(metadata, value, VectorWithMemoryTracking<UInt64>{0}, slices, format_settings), DB::Exception);
 }
 
 TEST(ParquetVariantBinaryDecoder, ObjectDecodersRejectDuplicateFieldIds)
@@ -173,8 +174,8 @@ TEST(ParquetVariantBinaryDecoder, ObjectDecodersRejectDuplicateFieldIds)
     VariantValue scalar_result;
     EXPECT_THROW(tryDecodeScalarLeafByPath(metadata, value, resolved_path, scalar_result, format_settings), DB::Exception);
 
-    std::vector<std::optional<std::string_view>> slices;
-    EXPECT_THROW(collectObjectFieldSlicesByResolvedIds(metadata, value, std::vector<UInt64>{0}, slices, format_settings), DB::Exception);
+    VectorWithMemoryTracking<std::optional<std::string_view>> slices;
+    EXPECT_THROW(collectObjectFieldSlicesByResolvedIds(metadata, value, VectorWithMemoryTracking<UInt64>{0}, slices, format_settings), DB::Exception);
 }
 
 TEST(ParquetVariantBinaryDecoder, ObjectFieldSliceDecodeRejectsTrailingPayloadAfterRequestedField)
@@ -183,8 +184,8 @@ TEST(ParquetVariantBinaryDecoder, ObjectFieldSliceDecodeRejectsTrailingPayloadAf
     const auto metadata = makeMetadata();
     const auto value = makeObjectWithFirstFieldAndTrailingPayload();
 
-    std::vector<std::optional<std::string_view>> slices;
-    EXPECT_THROW(collectObjectFieldSlicesByResolvedIds(metadata, value, std::vector<UInt64>{0}, slices, format_settings), DB::Exception);
+    VectorWithMemoryTracking<std::optional<std::string_view>> slices;
+    EXPECT_THROW(collectObjectFieldSlicesByResolvedIds(metadata, value, VectorWithMemoryTracking<UInt64>{0}, slices, format_settings), DB::Exception);
 }
 
 TEST(ParquetVariantBinaryDecoder, ObjectFieldSliceDecodeValidatesFieldsAfterRequestedField)
@@ -193,8 +194,8 @@ TEST(ParquetVariantBinaryDecoder, ObjectFieldSliceDecodeValidatesFieldsAfterRequ
     const auto metadata = makeMetadata();
     const auto value = makeObjectWithFirstFieldAndInvalidSecondFieldId();
 
-    std::vector<std::optional<std::string_view>> slices;
-    EXPECT_THROW(collectObjectFieldSlicesByResolvedIds(metadata, value, std::vector<UInt64>{0}, slices, format_settings), DB::Exception);
+    VectorWithMemoryTracking<std::optional<std::string_view>> slices;
+    EXPECT_THROW(collectObjectFieldSlicesByResolvedIds(metadata, value, VectorWithMemoryTracking<UInt64>{0}, slices, format_settings), DB::Exception);
 }
 
 TEST(ParquetVariantBinaryDecoder, PathDecodeRejectsTrailingArrayPayload)
