@@ -156,46 +156,46 @@ html {
 }
 
 /* Override Mintlify prose link color rules for CTA buttons.
-   Light: html:not(.dark) .prose a:not(.card):not(.card *):not(.ch-product-availability *) — specificity (0,4,2)
-   Dark:  .dark .prose a:not(.card):not(.card *):not(.ch-product-availability *)           — specificity (0,4,1)
+   Light: html:not(.dark) .prose a:not(.card):not(.card *):not(.ch-product-availability *) — specificity (0,5,2)
+   Dark:  .dark .prose a:not(.card):not(.card *):not(.ch-product-availability *)           — specificity (0,5,1)
    We beat both by appending .ch-btn-* to the exact same selector → +1 class. */
 
 /* Primary — light: white text on black bg; dark: black text on yellow bg */
-html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *),
+html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *),
 html .ch-btn-primary { color: #ffffff !important; }
 
-html.dark .prose a.ch-btn-primary:not(.card):not(.card *),
+html.dark .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *),
 html.dark .ch-btn-primary { color: #1c1c1c !important; }
 
 /* Secondary — light: black text; dark: white text */
-html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *),
+html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *),
 html .ch-btn-secondary { color: #1c1c1c !important; }
 
-html.dark .prose a.ch-btn-secondary:not(.card):not(.card *),
+html.dark .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *),
 html.dark .ch-btn-secondary { color: #ffffff !important; }
 
 /* Hover: no underline */
-html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *):hover,
-html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *):hover,
+html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *):hover,
+html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html .ch-btn-primary:hover,
 html .ch-btn-secondary:hover { text-decoration: none !important; }
 
-html.dark .prose a.ch-btn-primary:not(.card):not(.card *):hover,
-html.dark .prose a.ch-btn-secondary:not(.card):not(.card *):hover,
+html.dark .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *):hover,
+html.dark .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html.dark .ch-btn-primary:hover,
 html.dark .ch-btn-secondary:hover { text-decoration: none !important; }
 
 /* Hover: preserve text color (beat prose a:hover color !important rules) */
-html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *):hover,
+html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html .ch-btn-primary:hover { color: #ffffff !important; }
 
-html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *):hover,
+html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html .ch-btn-secondary:hover { color: #1c1c1c !important; }
 
-html.dark .prose a.ch-btn-primary:not(.card):not(.card *):hover,
+html.dark .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html.dark .ch-btn-primary:hover { color: #1c1c1c !important; }
 
-html.dark .prose a.ch-btn-secondary:not(.card):not(.card *):hover,
+html.dark .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html.dark .ch-btn-secondary:hover { color: #ffffff !important; }
 
 body[data-scroll-locked] {
@@ -1923,8 +1923,8 @@ body.clickpipes_home .hero-text {
    Light: #135be6 blue. Dark: ClickHouse yellow #FAFF69.
    Callout links override both, taking the callout's color, always underlined.
    Their rule, under "Callout links: inherit accent color, underline", copies
-   this `:not()` chain; change both together. Wrapping this chain in `:where()`
-   would end the need to copy it, but link rules that lose to the `.prose a`
+   this `:not()` chain, as do the CTA button rules (`.ch-btn-*`); change them
+   all together. Wrapping this chain in `:where()` would end the need to copy it, but link rules that lose to the `.prose a`
    rules today would then win, so check those first. */
 html:not(.dark) .prose a:not(.card):not(.card *):not(.ch-product-availability *) {
     color: #135be6 !important;
