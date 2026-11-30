@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/convertFieldToType.h>
@@ -80,25 +81,27 @@ bool shardContains(
     /// A `Variant` or `Dynamic` constant carries its active value under the declared type. `convertFieldToType` takes the
     /// layout of a `UUID` / `UUID2` value from the single such alternative of a `Variant`, but with a `Dynamic` or with
     /// both alternatives the layout is unknown: keep the value rather than risk routing it to the wrong shard.
-    if (from_type_hint && (isVariant(*from_type_hint) || isDynamic(*from_type_hint)))
+    /// The same holds for the `UUID` leaves of an array, a tuple or a map carried by a `Variant` or `Dynamic` (at any
+    /// depth): the `Field` does not keep the active alternative, which the runtime set gets from the typed column.
+    const auto is_uuid_type = [](const IDataType & t) { return isUUID(t) || isUUID2(t); };
+    const auto is_carrier_type = [](const IDataType & t) { return isVariant(t) || isDynamic(t); };
+    if (from_type_hint && anyInTypeTree(*from_type_hint, is_carrier_type) && anyInTypeTree(*column_type, is_uuid_type))
     {
         const auto decayed_column_type = removeNullable(removeLowCardinality(column_type));
-        if (isUUID(decayed_column_type) || isUUID2(decayed_column_type))
+        const auto * variant_hint = typeid_cast<const DataTypeVariant *>(from_type_hint);
+        if (!variant_hint || !is_uuid_type(*decayed_column_type))
+            return true;
+
+        bool has_uuid = false;
+        bool has_uuid2 = false;
+        for (const auto & alternative : variant_hint->getVariants())
         {
-            const auto * variant_hint = typeid_cast<const DataTypeVariant *>(from_type_hint);
-            if (!variant_hint)
-                return true;
-            bool has_uuid = false;
-            bool has_uuid2 = false;
-            for (const auto & alternative : variant_hint->getVariants())
-            {
-                const auto decayed_alternative = removeNullable(removeLowCardinality(alternative));
-                has_uuid |= isUUID(decayed_alternative);
-                has_uuid2 |= isUUID2(decayed_alternative);
-            }
-            if (has_uuid && has_uuid2)
-                return true;
+            const auto decayed_alternative = removeNullable(removeLowCardinality(alternative));
+            has_uuid |= isUUID(decayed_alternative);
+            has_uuid2 |= isUUID2(decayed_alternative);
         }
+        if (has_uuid && has_uuid2)
+            return true;
     }
 
     /// Implicit conversion.
