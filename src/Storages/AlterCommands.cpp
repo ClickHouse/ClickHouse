@@ -1198,9 +1198,10 @@ void AlterCommand::apply(
         }
 
         /// A lossy codec makes the implicit index of the column, and of the expression aliases that read it,
-        /// describe values the parts written from now on do not return.
-        if (codec)
-            metadata.dropImplicitIndicesOverLossyColumns();
+        /// describe values the parts written from now on do not return. A codec can become lossy without
+        /// a `CODEC` clause too: `FirstApplicable` picks its codec by the type, so a type change alone can
+        /// switch it to a lossy one. Re-check every time, the same way the replicated metadata path does.
+        metadata.dropImplicitIndicesOverLossyColumns();
 
     }
     else if (type == MODIFY_ORDER_BY)

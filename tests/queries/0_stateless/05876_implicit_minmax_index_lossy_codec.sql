@@ -14,6 +14,7 @@ SET use_query_condition_cache = 0, use_statistics_for_part_pruning = 0, use_skip
 DROP TABLE IF EXISTS t_lossy;
 DROP TABLE IF EXISTS t_lossy_alter;
 DROP TABLE IF EXISTS t_lossy_replicated;
+DROP TABLE IF EXISTS t_lossy_type;
 
 CREATE TABLE t_lossy
 (
@@ -67,6 +68,34 @@ INSERT INTO t_lossy_alter SELECT number, number * 0.5 + sin(number * 0.1), numbe
 WITH (SELECT tuple(k, x) FROM t_lossy_alter WHERE x != orig ORDER BY k LIMIT 1 SETTINGS use_skip_indexes = 0) AS w
 SELECT count() FROM t_lossy_alter WHERE k = w.1 AND x = w.2;
 
+-- `FirstApplicable` picks its codec by the type, so a type change without a `CODEC` clause can make it lossy:
+-- `ZSTD` for `UInt64`, `SZ3` for `Float64`.
+CREATE TABLE t_lossy_type
+(
+    k UInt64,
+    orig Float64,
+    a UInt64 CODEC(FirstApplicable(SZ3('ALGO_LORENZO_REG', 'ABS', 0.01), ZSTD)),
+    b Float64 ALIAS a * 2
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
+
+SELECT 'type change, before';
+SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_lossy_type' ORDER BY name;
+
+ALTER TABLE t_lossy_type MODIFY COLUMN a Float64;
+
+SELECT 'type change, after';
+SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_lossy_type' ORDER BY name;
+
+INSERT INTO t_lossy_type SELECT number, number * 0.5 + sin(number * 0.1), number * 0.5 + sin(number * 0.1) FROM numbers(200);
+
+WITH (SELECT tuple(k, a) FROM t_lossy_type WHERE a != orig ORDER BY k LIMIT 1 SETTINGS use_skip_indexes = 0) AS w
+SELECT count() FROM t_lossy_type WHERE k = w.1 AND a = w.2;
+
+WITH (SELECT tuple(k, b) FROM t_lossy_type WHERE a != orig ORDER BY k LIMIT 1 SETTINGS use_skip_indexes = 0) AS w
+SELECT count() FROM t_lossy_type WHERE k = w.1 AND b = w.2;
+
 CREATE TABLE t_lossy_replicated (k UInt64, orig Float64, x Float64, y Float64 ALIAS x * 2)
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_lossy_replicated', 'r1') ORDER BY k
 SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '';
@@ -84,3 +113,4 @@ SELECT count() FROM t_lossy_replicated WHERE k = w.1 AND x = w.2;
 DROP TABLE t_lossy;
 DROP TABLE t_lossy_alter;
 DROP TABLE t_lossy_replicated;
+DROP TABLE t_lossy_type;

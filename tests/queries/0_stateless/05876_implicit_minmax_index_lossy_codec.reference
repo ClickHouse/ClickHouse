@@ -23,6 +23,16 @@ alter, after
 auto_minmax_index_k
 auto_minmax_index_orig
 1
+type change, before
+auto_minmax_index_a
+auto_minmax_index_b
+auto_minmax_index_k
+auto_minmax_index_orig
+type change, after
+auto_minmax_index_k
+auto_minmax_index_orig
+1
+1
 replicated
 auto_minmax_index_k
 auto_minmax_index_orig
