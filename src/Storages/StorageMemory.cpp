@@ -32,6 +32,7 @@
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Transforms/FilterTransform.h>
+#include <Columns/FilterDescription.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/ISource.h>
 #include <Core/Streaming/Settings.h>
@@ -284,13 +285,26 @@ size_t StorageMemory::getMaxReadStreams(size_t num_streams, ContextPtr)
 /// It is meant for an incremental refresh of a materialized view, which the bounded stream reports it to. A cursor of
 /// another process or of a generation that started empty (`TRUNCATE`) means that all the blocks are new; a cursor of a
 /// generation that a mutation rewrote cannot be resumed.
+///
+/// The row-level security filter is applied by the source itself, see `readFiltered`.
 class MemoryStreamingSource final : public ISource
 {
 public:
+    /// The row-level security filter of the read.
+    struct RowLevelFilter
+    {
+        ExpressionActionsPtr actions;
+        String column_name;
+        bool remove_column = false;
+        /// The columns of the read that the filter takes as input.
+        NamesAndTypesList input_columns;
+    };
+
     MemoryStreamingSource(
         SharedHeader header_,
         NamesAndTypesList columns_,
         Names nested_arrays_,
+        std::optional<RowLevelFilter> row_level_filter_,
         std::shared_ptr<const StorageMemory> storage_,
         bool bounded_,
         CursorTreeNodePtr cursor_,
@@ -298,6 +312,7 @@ public:
         : ISource(header_)
         , columns_to_read(std::move(columns_))
         , nested_arrays(std::move(nested_arrays_))
+        , row_level_filter(std::move(row_level_filter_))
         , storage(std::move(storage_))
         , bounded(bounded_)
         , resume_cursor(std::move(cursor_))
@@ -429,45 +444,176 @@ protected:
         if (!initialized)
             initialize();
 
-        if (bounded && next_block_number >= end_block_number)
+        /// The blocks where the row-level security filter passes no row are skipped.
+        while (true)
         {
-            reportFinalCursor();
-            return {};
+            if (bounded && next_block_number >= end_block_number)
+            {
+                reportFinalCursor();
+                return {};
+            }
+
+            (*wakeup).reset();
+            const auto snapshot = storage->data.get();
+
+            if (snapshot->generation != generation)
+                throw Exception(ErrorCodes::ABORTED,
+                    "The data of the Memory table {} was replaced (by a mutation or a restore) during the streaming query",
+                    storage->getStorageID().getNameForLogs());
+
+            if (next_block_number < snapshot->first_block_number)
+                throw Exception(ErrorCodes::TOO_SLOW,
+                    "The streaming query fell behind the Memory table {}: the blocks it has not read yet were removed by "
+                    "max_rows_to_keep or max_bytes_to_keep", storage->getStorageID().getNameForLogs());
+
+            const size_t index = next_block_number - snapshot->first_block_number;
+            if (index >= snapshot->blocks.size())
+            {
+                is_async_state = true;
+                return Chunk();
+            }
+            is_async_state = false;
+
+            const auto & block = snapshot->blocks[index];
+            ++next_block_number;
+
+            if (row_level_filter)
+            {
+                if (auto chunk = readFiltered(block))
+                    return chunk;
+                if (isCancelled())
+                    return {};
+                continue;
+            }
+
+            /// The same as an ordinary read: decompresses the columns, casts them to the types at the start of the query
+            /// (the structure of the table may have changed since), and fills the columns absent from older blocks.
+            Columns columns = readColumnsFromMemoryBlock(block, columns_to_read, nested_arrays);
+            for (auto & column : columns)
+                column = column->convertToFullColumnIfConst();
+            return Chunk(std::move(columns), block.rows());
         }
-
-        (*wakeup).reset();
-        const auto snapshot = storage->data.get();
-
-        if (snapshot->generation != generation)
-            throw Exception(ErrorCodes::ABORTED,
-                "The data of the Memory table {} was replaced (by a mutation or a restore) during the streaming query",
-                storage->getStorageID().getNameForLogs());
-
-        if (next_block_number < snapshot->first_block_number)
-            throw Exception(ErrorCodes::TOO_SLOW,
-                "The streaming query fell behind the Memory table {}: the blocks it has not read yet were removed by "
-                "max_rows_to_keep or max_bytes_to_keep", storage->getStorageID().getNameForLogs());
-
-        const size_t index = next_block_number - snapshot->first_block_number;
-        if (index >= snapshot->blocks.size())
-        {
-            is_async_state = true;
-            return Chunk();
-        }
-        is_async_state = false;
-
-        const auto & block = snapshot->blocks[index];
-        ++next_block_number;
-
-        /// The same as an ordinary read: decompresses the columns, casts them to the types at the start of the query
-        /// (the structure of the table may have changed since), and fills the columns absent from older blocks.
-        Columns columns = readColumnsFromMemoryBlock(block, columns_to_read, nested_arrays);
-        for (auto & column : columns)
-            column = column->convertToFullColumnIfConst();
-        return Chunk(std::move(columns), block.rows());
     }
 
 private:
+    /// Reads a stored block with the row-level security filter, or returns std::nullopt if no row passes it.
+    /// The filter is evaluated on its own columns first, and the other columns are converted (decompressed, cast to
+    /// the types at the start of the query) only for the rows that pass it: a conversion can fail on a value, and its
+    /// exception must not disclose a row that the policy hides (e.g. a `String` value in a block inserted before
+    /// `ALTER TABLE ... MODIFY COLUMN` to `UInt64`). For the same reason, the filter is not a transform after the source.
+    ///
+    /// Reports the read progress explicitly, with all the rows of the block, like the ordinary read does.
+    std::optional<Chunk> readFiltered(const Block & src)
+    {
+        const size_t num_src_rows = src.rows();
+        size_t num_rows = num_src_rows;
+        size_t num_read_bytes = 0;
+
+        Block block;
+        {
+            Columns columns = readColumnsFromMemoryBlock(src, row_level_filter->input_columns, nested_arrays);
+            auto column_it = columns.begin();
+            for (const auto & name_and_type : row_level_filter->input_columns)
+            {
+                ColumnPtr column = (*column_it)->convertToFullColumnIfConst();
+                ++column_it;
+                num_read_bytes += column->byteSize();
+                block.insert({std::move(column), name_and_type.type, name_and_type.name});
+            }
+        }
+
+        row_level_filter->actions->execute(block, num_rows);
+
+        const size_t filter_column_position = block.getPositionByName(row_level_filter->column_name);
+        const ColumnPtr filter_column = block.getByPosition(filter_column_position).column;
+
+        /// The rows of the stored block that pass the filter. Empty if all of them pass.
+        IColumn::Filter mask;
+        ConstantFilterDescription constant_filter(*filter_column);
+        if (constant_filter.always_false)
+        {
+            progress(num_src_rows, num_read_bytes);
+            return std::nullopt;
+        }
+        if (!constant_filter.always_true)
+        {
+            FilterDescription filter_description(*filter_column);
+            const size_t num_passed_rows = filter_description.countBytesInFilter();
+            if (num_passed_rows == 0)
+            {
+                progress(num_src_rows, num_read_bytes);
+                return std::nullopt;
+            }
+            if (num_passed_rows != num_rows)
+            {
+                for (auto & elem : block)
+                    elem.column = filter_description.filter(*elem.column, num_passed_rows);
+                mask.assign(*filter_description.data);
+            }
+            num_rows = num_passed_rows;
+        }
+
+        if (row_level_filter->remove_column)
+            block.erase(filter_column_position);
+
+        /// The other columns of the read.
+        NamesAndTypesList missing;
+        for (const auto & elem : getPort().getHeader())
+        {
+            if (block.has(elem.name))
+                continue;
+            const auto name_and_type = columns_to_read.tryGetByName(elem.name);
+            if (!name_and_type)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The column {} of the streaming read of a Memory table is neither read nor produced by the row-level filter", elem.name);
+            missing.push_back(*name_and_type);
+        }
+
+        if (!missing.empty())
+        {
+            /// Only the stored columns that the missing columns are read from (including the arrays that give the sizes
+            /// of the absent members of a `Nested`) are cut to the passing rows, before they are converted.
+            Block filtered_src;
+            if (!mask.empty())
+            {
+                NameSet stored_names(nested_arrays.begin(), nested_arrays.end());
+                for (const auto & name_and_type : missing)
+                    stored_names.insert(name_and_type.getNameInStorage());
+                for (const auto & elem : src)
+                    if (stored_names.contains(elem.name))
+                        filtered_src.insert({elem.column->decompress()->filter(mask, num_rows), elem.type, elem.name});
+            }
+
+            /// If none of them is stored in the block, they are filled with the defaults, which disclose nothing.
+            const bool read_filtered = !mask.empty() && filtered_src.columns() != 0;
+            Columns columns = readColumnsFromMemoryBlock(read_filtered ? filtered_src : src, missing, nested_arrays);
+            auto column_it = columns.begin();
+            for (const auto & name_and_type : missing)
+            {
+                ColumnPtr column = (*column_it)->convertToFullColumnIfConst();
+                ++column_it;
+                if (!mask.empty() && !read_filtered)
+                    column = column->filter(mask, num_rows);
+                num_read_bytes += column->byteSize();
+                block.insert({std::move(column), name_and_type.type, name_and_type.name});
+            }
+        }
+
+        progress(num_src_rows, num_read_bytes);
+
+        Columns result_columns;
+        result_columns.reserve(getPort().getHeader().columns());
+        for (const auto & elem : getPort().getHeader())
+        {
+            /// A constant of the header (e.g. a constant computed by the filter) stays constant, as after `FilterTransform`.
+            ColumnPtr column = block.getByName(elem.name).column;
+            if (!elem.column || !isColumnConst(*elem.column))
+                column = column->convertToFullColumnIfConst();
+            result_columns.push_back(std::move(column));
+        }
+        return Chunk(std::move(result_columns), num_rows);
+    }
+
     /// The cursor of a bounded read that the query stopped before its end: it is after all the blocks of the read.
     void reportFinalCursorOfStoppedRead()
     {
@@ -496,6 +642,7 @@ private:
 
     const NamesAndTypesList columns_to_read;
     const Names nested_arrays;
+    const std::optional<RowLevelFilter> row_level_filter;
     const std::shared_ptr<const StorageMemory> storage;
     const bool bounded;
     /// The cursor to resume the read after, if any.
@@ -518,9 +665,10 @@ private:
 /// (see `hasUnboundedSource`) and plans an unbounded stream as a streaming query.
 ///
 /// The planner gives the row-level security filter and `PREWHERE` to the storage (as `Memory` supports `PREWHERE`)
-/// and does not filter the rows itself. They are applied inside the pipe of this step, the row-level filter first and in
-/// a transform of its own, so that no optimization of the query plan can merge it with an expression of the user, and
-/// no such expression is ever evaluated on the rows the policy hides.
+/// and does not filter the rows itself. They are applied inside the pipe of this step, so that no optimization of the query
+/// plan can merge them with an expression of the user. The row-level filter is applied first, by the source itself,
+/// so that no expression of the user and no conversion of a column of the read is ever evaluated on the rows the policy
+/// hides (see `MemoryStreamingSource::readFiltered`), and `PREWHERE` is applied after it, in a transform.
 class ReadFromMemoryStream final : public SourceStepWithFilter
 {
 public:
@@ -556,24 +704,32 @@ public:
         auto columns = storage_snapshot->getColumnsByNames(
             GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), required_source_columns);
         auto nested_arrays = getArraysOfRequestedNestedFromMemory(columns, storage_snapshot);
-        auto header = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(required_source_columns));
+        const ExpressionActionsSettings actions_settings(context);
+        auto header = std::make_shared<const Block>(makeOutputHeader(
+            storage_snapshot->getSampleBlockForColumns(required_source_columns), query_info.row_level_filter, nullptr));
+
+        std::optional<MemoryStreamingSource::RowLevelFilter> source_row_level_filter;
+        if (query_info.row_level_filter)
+        {
+            const auto & row_level_filter = *query_info.row_level_filter;
+            source_row_level_filter.emplace();
+            source_row_level_filter->actions = std::make_shared<ExpressionActions>(row_level_filter.actions.clone(), actions_settings);
+            source_row_level_filter->column_name = row_level_filter.column_name;
+            source_row_level_filter->remove_column = row_level_filter.do_remove_column;
+
+            const Names required_columns = source_row_level_filter->actions->getRequiredColumns();
+            const NameSet required_column_names(required_columns.begin(), required_columns.end());
+            for (const auto & name_and_type : columns)
+                if (required_column_names.contains(name_and_type.name))
+                    source_row_level_filter->input_columns.push_back(name_and_type);
+        }
+
         auto source = std::make_shared<MemoryStreamingSource>(
-            header, std::move(columns), std::move(nested_arrays), storage,
+            header, std::move(columns), std::move(nested_arrays), std::move(source_row_level_filter), storage,
             !stream_settings.subscribe_for_updates, stream_settings.cursor, context);
         source->setStorageLimits(query_info.storage_limits);
 
         Pipe pipe(std::move(source));
-        const ExpressionActionsSettings actions_settings(context);
-        if (query_info.row_level_filter)
-        {
-            const auto & row_level_filter = *query_info.row_level_filter;
-            auto actions = std::make_shared<ExpressionActions>(row_level_filter.actions.clone(), actions_settings);
-            pipe.addSimpleTransform([&](const SharedHeader & input_header)
-            {
-                return std::make_shared<FilterTransform>(
-                    input_header, actions, row_level_filter.column_name, row_level_filter.do_remove_column);
-            });
-        }
         if (query_info.prewhere_info)
         {
             const auto & prewhere_info = *query_info.prewhere_info;
