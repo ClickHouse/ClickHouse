@@ -38,7 +38,7 @@ namespace
 /// The key a lock for `table` is held under. A lazily loaded table is a `StorageTableProxy` until the
 /// database replaces it with the loaded storage, so `SYSTEM STOP ...` and `SYSTEM START ...` may see
 /// different objects for the same table. Both address the loaded storage. A proxy that has not been
-/// loaded cannot hold a lock: taking one loads the table.
+/// loaded holds no lock here: it keeps the stopped actions itself and takes the locks when it is loaded.
 const IStorage * lockKey(const StoragePtr & table)
 {
     if (const auto * proxy = dynamic_cast<const StorageTableProxy *>(table.get()))
@@ -57,6 +57,10 @@ void ActionLocksManager::add(const StorageID & table_id, StorageActionBlockType 
 
 void ActionLocksManager::add(const StoragePtr & table, StorageActionBlockType action_type)
 {
+    /// A table that is not loaded has no lock to give. It takes the lock when it is loaded, before it starts.
+    if (auto * proxy = dynamic_cast<StorageTableProxy *>(table.get()); proxy && proxy->addPendingActionLock(action_type))
+        return;
+
     ActionLock action_lock = table->getActionLock(action_type);
 
     if (!action_lock.expired())
@@ -75,11 +79,29 @@ void ActionLocksManager::remove(const StorageID & table_id, StorageActionBlockTy
 
 void ActionLocksManager::remove(const StoragePtr & table, StorageActionBlockType action_type)
 {
+    /// Before `lockKey`: if the table is loaded concurrently, either the pending lock is dropped here,
+    /// or it has been taken on the loaded storage, which `lockKey` returns then.
+    if (auto * proxy = dynamic_cast<StorageTableProxy *>(table.get()))
+        proxy->removePendingActionLock(action_type);
+
     const auto * key = lockKey(table);
     std::lock_guard lock(mutex);
 
     if (auto it = storage_locks.find(key); it != storage_locks.end())
         it->second.erase(action_type);
+}
+
+void ActionLocksManager::takeLocksOfLoadedLazyTable(const StoragePtr & table, const SetWithMemoryTracking<StorageActionBlockType> & action_types)
+{
+    auto manager = Context::getGlobalContextInstance()->getActionLocksManager();
+    for (auto action_type : action_types)
+    {
+        ActionLock action_lock = table->getActionLock(action_type);
+        if (action_lock.expired())
+            continue;
+        std::lock_guard lock(manager->mutex);
+        manager->storage_locks[table.get()][action_type] = std::move(action_lock);
+    }
 }
 
 void ActionLocksManager::cleanExpired()

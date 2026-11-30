@@ -3,6 +3,7 @@
 #include <atomic>
 #include <functional>
 
+#include <Interpreters/ActionLocksManager.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/StorageFactory.h>
@@ -11,6 +12,7 @@
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <Common/Logger.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
 
@@ -109,6 +111,9 @@ public:
 
         /// A storage built for a `DROP` that did not go through is started and used from here on.
         auto nested_storage = built_for_drop ? std::exchange(built_for_drop, nullptr) : get_nested(getStorageID());
+        /// A `SYSTEM STOP` that came while the table was not loaded is applied before its background work starts.
+        if (!pending_action_locks.empty())
+            ActionLocksManager::takeLocksOfLoadedLazyTable(nested_storage, pending_action_locks);
         nested_storage->startup();
         {
             /// Renamed under the same lock as `renameInMemory` below, so that a concurrent `RENAME` either sees
@@ -118,6 +123,7 @@ public:
             nested = nested_storage;
         }
         get_nested = {};
+        pending_action_locks.clear();
         is_loaded.store(true, std::memory_order_release);
         return nested;
     }
@@ -161,11 +167,31 @@ public:
             nested->cancelBackgroundActivity();
     }
 
-    /// Nothing runs in a table that was never started, like in a table created after a global `SYSTEM STOP`.
+    /// Nothing runs in a table that was never started, so there is no lock to give. `ActionLocksManager` records
+    /// a `SYSTEM STOP` on such a table with `addPendingActionLock` instead.
     ActionLock getActionLock(StorageActionBlockType action_type) override
     {
         std::lock_guard lock{nested_mutex};
         return nested ? nested->getActionLock(action_type) : ActionLock{};
+    }
+
+    /// Remembers that `action_type` is stopped for a table that is not loaded yet, so that loading it takes the lock
+    /// (in `ActionLocksManager`) before the background work starts. A database-wide or global `SYSTEM STOP` does not
+    /// load every table it stops. Returns false if the table is already loaded: the lock is to be taken from it.
+    bool addPendingActionLock(StorageActionBlockType action_type)
+    {
+        std::lock_guard lock{nested_mutex};
+        if (nested)
+            return false;
+        pending_action_locks.insert(action_type);
+        return true;
+    }
+
+    /// Undoes `addPendingActionLock` for `SYSTEM START`. Once the table is loaded, the lock is in `ActionLocksManager`.
+    void removePendingActionLock(StorageActionBlockType action_type)
+    {
+        std::lock_guard lock{nested_mutex};
+        pending_action_locks.erase(action_type);
     }
 
     /// Nothing was locked in a table that was never started, but a loaded one has to resume its background work.
@@ -452,6 +478,8 @@ private:
     mutable StoragePtr nested; /// The materialized real storage, set on first access.
     mutable StoragePtr built_for_drop; /// Built without startup for `DROP`, see `tryGetNestedForDrop`.
     mutable std::atomic<bool> is_loaded{false}; /// Set once `nested` has been assigned, see `getLoadedTable`.
+    /// The actions stopped by `SYSTEM STOP` before the table was loaded, see `addPendingActionLock`. Guarded by `nested_mutex`.
+    mutable SetWithMemoryTracking<StorageActionBlockType> pending_action_locks;
     LoggerPtr log;
 };
 

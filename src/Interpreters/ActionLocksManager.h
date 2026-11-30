@@ -4,6 +4,7 @@
 #include <Interpreters/StorageID.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/ActionLock.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <mutex>
@@ -30,6 +31,10 @@ public:
 
     /// Removes all locks of non-existing tables
     void cleanExpired();
+
+    /// Takes the locks of `action_types` on `table`, the storage a `StorageTableProxy` has just built and not started yet,
+    /// in the manager of the global context. These are the actions that a `SYSTEM STOP` stopped before the table was loaded.
+    static void takeLocksOfLoadedLazyTable(const StoragePtr & table, const SetWithMemoryTracking<StorageActionBlockType> & action_types);
 
 private:
     using StorageRawPtr = const IStorage *;
