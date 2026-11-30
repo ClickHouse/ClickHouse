@@ -157,6 +157,32 @@ if (ENABLE_STARTUP_SYMBOL_ORDERING)
         "LINKER:--symbol-ordering-file=${STARTUP_SYMBOL_ORDER_FILE}"
         "LINKER:--no-warn-symbol-ordering")
     set_property (TARGET clickhouse APPEND PROPERTY LINK_DEPENDS "${STARTUP_SYMBOL_ORDER_FILE}")
+
+    # `--symbol-ordering-file` takes exact names, but ThinLTO renames the local functions that it promotes to
+    # `<name>.llvm.<hash of the module>`. The hash changes with every change of the module and with the build
+    # configuration (e.g. with the debug info), so in any other build these names of the list do not exist.
+    # So the list is also given to `lld` as a temporal profile: its startup sort matches the functions by the
+    # name without the suffix, and places them right after the functions of the symbol ordering file.
+    # It replaces the sort by the call graph of a PGO profile, so it is off in a build with a PGO profile.
+    if (LINKER_NAME MATCHES "lld" AND NOT CLICKHOUSE_PGO_PROFILE_PATH)
+        set (STARTUP_SYMBOL_ORDER_PROFILE "${CMAKE_CURRENT_BINARY_DIR}/startup_symbol_order.proftext")
+        set (STARTUP_SYMBOL_ORDER_PROFILE_SCRIPT "${ClickHouse_SOURCE_DIR}/utils/startup-symbol-order/make_profile.cmake")
+        add_custom_command (
+            OUTPUT "${STARTUP_SYMBOL_ORDER_PROFILE}"
+            COMMAND "${CMAKE_COMMAND}"
+                "-DINPUT=${STARTUP_SYMBOL_ORDER_FILE}"
+                "-DOUTPUT=${STARTUP_SYMBOL_ORDER_PROFILE}"
+                -P "${STARTUP_SYMBOL_ORDER_PROFILE_SCRIPT}"
+            DEPENDS "${STARTUP_SYMBOL_ORDER_FILE}" "${STARTUP_SYMBOL_ORDER_PROFILE_SCRIPT}"
+            COMMENT "Converting the startup symbol order to a temporal profile"
+            VERBATIM)
+        add_custom_target (startup_symbol_order_profile DEPENDS "${STARTUP_SYMBOL_ORDER_PROFILE}")
+        add_dependencies (clickhouse startup_symbol_order_profile)
+        target_link_options (clickhouse PRIVATE
+            "LINKER:--irpgo-profile=${STARTUP_SYMBOL_ORDER_PROFILE}"
+            "LINKER:--bp-startup-sort=function")
+        set_property (TARGET clickhouse APPEND PROPERTY LINK_DEPENDS "${STARTUP_SYMBOL_ORDER_PROFILE}")
+    endif ()
 endif ()
 
 # Start `.text` at a multiple of 2 MiB, so that a change of the size of the read-only data in front of it

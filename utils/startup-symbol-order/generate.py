@@ -8,6 +8,7 @@ The configuration defaults to `programs/server` of this repository; it must be o
 """
 
 import os
+import re
 import signal
 import socket
 import sys
@@ -19,6 +20,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from first_execution import trace  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+
+# `lld` creates the range extension thunks (`__AArch64ADRPThunk_<function>`) after it has ordered the sections,
+# so it cannot place them.
+LINKER_THUNK = re.compile(r"__AArch64\w*Thunk_")
+
+# The list is also converted to a profile in the text format of LLVM (see make_profile.cmake), where a name
+# cannot contain a comma or a space, or start with a digit or with one of the characters `#`, `:`, `$`.
+VALID_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.$]*")
 
 
 def free_ports(count):
@@ -118,11 +127,14 @@ def main():
     config_source = sys.argv[3] if len(sys.argv) == 4 else os.path.join(REPO, "programs", "server")
 
     with tempfile.TemporaryDirectory() as workdir:
-        local = trace_local(binary, workdir)
-        server = trace_server(binary, workdir, config_source)
+        local = [name for name in trace_local(binary, workdir) if not LINKER_THUNK.match(name)]
+        server = [name for name in trace_server(binary, workdir, config_source) if not LINKER_THUNK.match(name)]
 
     # `clickhouse local` first: its functions are a prefix of what the server runs, mostly.
     order = dict.fromkeys(local + server)
+    for name in order:
+        if not VALID_NAME.fullmatch(name):
+            raise ValueError(f"the function name {name!r} cannot be written to the list")
     with open(output, "w") as f:
         f.write("".join(name + "\n" for name in order))
     print(f"{len(dict.fromkeys(local))} functions for `clickhouse local`, {len(dict.fromkeys(server))} for the server, "

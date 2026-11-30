@@ -12,8 +12,8 @@ from ci.defs.defs import (
 from ci.defs.job_configs import JobConfigs
 
 # The order is traced on the release build: it is linked with ThinLTO, like the binaries we ship, and
-# ThinLTO renames the local functions that it promotes (the `.llvm.<hash>` suffix), so the names of
-# another build do not match them.
+# ThinLTO inlines and removes other functions than a build without it, so the list of another build
+# misses a large part of the functions that a release binary executes at startup.
 release_build_job = Job.Config.get_job(
     JobConfigs.release_build_jobs, f"Build ({BuildTypes.ARM_RELEASE})"
 ).set_provides(ArtifactNames.CH_ARM_RELEASE, reset=True)
