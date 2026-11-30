@@ -149,7 +149,8 @@ EOF
 # bbd5630a75e7 and crashes in its own code when the guest reads /proc/self/maps while another thread maps memory.
 #
 FROM base AS qemu
-ARG QEMU_VERSION=11.1.3
+# Not QEMU_VERSION: user-mode QEMU reads that environment variable as -version (an emulated build would only print it).
+ARG QEMU_RELEASE=11.1.3
 ARG QEMU_SHA256=5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
@@ -159,15 +160,17 @@ RUN apt-get update \
         ninja-build \
         pkg-config \
         python3 \
+        python3-pip \
+        python3-setuptools \
         python3-venv \
         wget \
         xz-utils \
         zlib1g-dev \
     && wget --waitretry 5 --retry-connrefused --retry-on-host-error --retry-on-http-error 403 --tries 10 \
-        https://download.qemu.org/qemu-$QEMU_VERSION.tar.xz \
-    && echo "$QEMU_SHA256  qemu-$QEMU_VERSION.tar.xz" | sha256sum --check \
-    && tar -xJf qemu-$QEMU_VERSION.tar.xz \
-    && cd qemu-$QEMU_VERSION \
+        https://download.qemu.org/qemu-$QEMU_RELEASE.tar.xz \
+    && echo "$QEMU_SHA256  qemu-$QEMU_RELEASE.tar.xz" | sha256sum --check \
+    && tar -xJf qemu-$QEMU_RELEASE.tar.xz \
+    && cd qemu-$QEMU_RELEASE \
     && ./configure --static --disable-system --disable-tools --disable-docs --disable-download \
         --target-list=ppc64le-linux-user,riscv64-linux-user,s390x-linux-user,loongarch64-linux-user \
     && make -j$(nproc) \
