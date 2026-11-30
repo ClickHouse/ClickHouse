@@ -36,7 +36,7 @@
 	url = https://github.com/ClickHouse/jemalloc
 [submodule "contrib/google-protobuf"]
 	path = contrib/google-protobuf
-	url = https://github.com/protocolbuffers/protobuf.git
+	url = https://github.com/ClickHouse/protobuf
 [submodule "contrib/boost"]
 	path = contrib/boost
 	url = https://github.com/ClickHouse/boost
@@ -107,9 +107,6 @@
 [submodule "contrib/openldap"]
 	path = contrib/openldap
 	url = https://github.com/openldap/openldap
-[submodule "contrib/AMQP-CPP"]
-	path = contrib/AMQP-CPP
-	url = https://github.com/ClickHouse/AMQP-CPP
 [submodule "contrib/libuv"]
 	path = contrib/libuv
 	url = https://github.com/ClickHouse/libuv
@@ -190,7 +187,7 @@
 	url = https://github.com/ClickHouse/azure-sdk-for-cpp
 [submodule "contrib/minizip-ng"]
 	path = contrib/minizip-ng
-	url = https://github.com/zlib-ng/minizip-ng
+	url = https://github.com/ClickHouse/minizip-ng
 [submodule "contrib/wyhash"]
 	path = contrib/wyhash
 	url = https://github.com/wangyi-fudan/wyhash
@@ -393,9 +390,6 @@
 [submodule "contrib/silk"]
 	path = contrib/silk
 	url = https://github.com/ClickHouse/silk.git
-[submodule "contrib/xsimd"]
-	path = contrib/xsimd
-	url = https://github.com/ClickHouse/xsimd
 [submodule "contrib/simdutf"]
 	path = contrib/simdutf
 	url = https://github.com/ClickHouse/simdutf

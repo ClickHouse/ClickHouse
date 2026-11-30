@@ -1,10 +1,12 @@
 #pragma once
 
 #include <Core/Types.h>
+#include <Core/AccurateComparison.h>
 #include <Common/Exception.h>
 #include <Common/intExp.h>
 #include <base/arithmeticOverflow.h>
 
+#include <cmath>
 #include <limits>
 #include <type_traits>
 
@@ -78,7 +80,7 @@ struct DataTypeDecimalTrait
 
     /// @returns multiplier for U to become T with correct scale
     template <typename U>
-    T scaleFactorFor(const DataTypeDecimalTrait<U> & x, bool) const
+    [[nodiscard]] T scaleFactorFor(const DataTypeDecimalTrait<U> & x, bool) const
     {
         if (scale < x.scale)
             throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Decimal result's scale is less than argument's one");
@@ -392,7 +394,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
                 if constexpr (throw_exception)
                     throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Convert overflow");
                 else
-                    return ReturnType(true);
+                    return ReturnType(false);
             }
         }
 
@@ -412,7 +414,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
             if constexpr (throw_exception)
                 throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Convert overflow");
             else
-                return ReturnType(true);
+                return ReturnType(false);
         }
 
         result = static_cast<CastTo>(whole);
@@ -436,16 +438,20 @@ bool tryConvertTo(const DecimalType & decimal, UInt32 scale, To & result)
     return convertToImpl<To, DecimalType, bool>(decimal, scale, result);
 }
 
-/// Converts a decimal to another decimal.
-template <is_decimal To, typename DecimalType>
-To convertTo(UInt32 to_scale, const DecimalType & decimal, UInt32 scale)
+/// Whether the conversion of `decimal` to the floating-point type `To` is exact: rounding the converted value
+/// back to the nearest tick of `scale` restores `decimal`. All decimals within the resolution of `To` convert
+/// to the same value, and this holds for exactly one of them. The ticks are restored by rounding rather than
+/// by the truncation of `convertToDecimal`: the nearest double to `0.29` lies below it, so truncating its
+/// product with the multiplier would restore `0.28` and reject a conversion that `To` represents as well as
+/// it can.
+template <is_floating_point To, typename DecimalType>
+bool convertsToFloatExactly(const DecimalType & decimal, UInt32 scale)
 {
-    if (to_scale > scale)
-        return decimal.template convertTo<To>().value * scaleMultiplier<To>(to_scale - scale);
-    else if (to_scale < scale)
-        return decimal.template convertTo<To>().value / DecimalUtils::scaleMultiplier<To>(scale - to_scale);
-    else
-        return decimal.template convertTo<To>();
+    using NativeType = typename DecimalType::NativeType;
+    const Float64 multiplier = static_cast<Float64>(scaleMultiplier<NativeType>(scale));
+    const Float64 restored_ticks = std::round(static_cast<Float64>(convertTo<To>(decimal, scale)) * multiplier);
+    NativeType restored{};
+    return accurate::convertNumeric(restored_ticks, restored) && restored == decimal.value;
 }
 
 template <bool is_multiply, bool is_division, typename T, typename U, template <typename> typename DecimalType>
