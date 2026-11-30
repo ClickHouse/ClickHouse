@@ -4,6 +4,8 @@
 SET max_memory_usage = 1000000000;
 SET max_bytes_before_external_group_by = 0;
 SET max_bytes_ratio_before_external_group_by = 0;
+-- CI may inject `enable_adaptive_memory_spill_scheduler`, which spills the aggregation instead of exceeding the limit.
+SET enable_adaptive_memory_spill_scheduler = 0;
 
 SELECT sum(ignore(*)) FROM (
     SELECT number, argMax(number, (number, toFixedString(toString(number), 1024)))
