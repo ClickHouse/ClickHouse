@@ -176,10 +176,13 @@ public:
     /// serializing for a cache key: the name reads `greater(__table1.x, 5_UInt8)` in a shipped fragment
     /// and `greater(__table2.x, 5_UInt8)` in the plan enclosing it, while this is equal in both. Output
     /// position is not usable here - the same expression can sit at a different index in the two builds.
-    UInt64 getOutputIdentity(const std::string & name, const Block * input_header = nullptr) const;
+    /// `with_variable_size_constant_values` is as for `updateHash`.
+    UInt64 getOutputIdentity(
+        const std::string & name, const Block * input_header = nullptr, bool with_variable_size_constant_values = false) const;
     /// Build-independent hash of what the outputs compute, in order: `ALIAS` nodes are looked through, and an `INPUT` is
-    /// identified as `writeCacheKeyColumnName` identifies a column of `input_header`.
-    [[nodiscard]] UInt64 getComputedOutputsHash(const Block & input_header) const;
+    /// identified as `writeCacheKeyColumnName` identifies a column of `input_header`. `with_variable_size_constant_values`
+    /// is as for `updateHash`.
+    [[nodiscard]] UInt64 getComputedOutputsHash(const Block & input_header, bool with_variable_size_constant_values = false) const;
     /// Output nodes can contain any column returned from DAG. You may manually change it if needed.
     NodeRawConstPtrs & getOutputs() { return outputs; }
 

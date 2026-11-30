@@ -536,7 +536,7 @@ void ActionsDAG::Node::updateOwnHash(
     }
 }
 
-UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * input_header) const
+UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * input_header, bool with_variable_size_constant_values) const
 {
     const auto * node = tryFindInOutputs(name);
     /// Every caller names an output of its own DAG - a filter column, an array-joined column - so a
@@ -546,7 +546,7 @@ UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * inp
     SipHash hash;
     if (node)
     {
-        node->updateHash(hash, /*build_independent=*/true, input_header, /*with_variable_size_constant_values=*/false);
+        node->updateHash(hash, /*build_independent=*/true, input_header, with_variable_size_constant_values);
     }
     else
     {
@@ -559,7 +559,7 @@ UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * inp
     return hash.get64();
 }
 
-UInt64 ActionsDAG::getComputedOutputsHash(const Block & input_header) const
+UInt64 ActionsDAG::getComputedOutputsHash(const Block & input_header, bool with_variable_size_constant_values) const
 {
     std::unordered_map<const Node *, UInt64> node_hashes;
     computeForNodes(outputs, node_hashes, [&](const Node * node) -> UInt64
@@ -582,7 +582,7 @@ UInt64 ActionsDAG::getComputedOutputsHash(const Block & input_header) const
         else
         {
             SipHash hash;
-            node->updateOwnHash(hash, /*build_independent=*/true, &input_header, /*with_variable_size_constant_values=*/false);
+            node->updateOwnHash(hash, /*build_independent=*/true, &input_header, with_variable_size_constant_values);
             for (const auto * child : node->children)
                 hash.update(node_hashes.at(child));
             return hash.get64();
@@ -5497,8 +5497,9 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
         /// it for the same reason.
         if (has_column)
         {
-            const bool serialize_constant
-                = !node.is_runtime_filter_id && (isConstantValueInCacheKey(node) || WhichDataType(node.result_type).isSet());
+            const bool serialize_constant = !node.is_runtime_filter_id
+                && (registry.with_variable_size_constant_values || isConstantValueInCacheKey(node)
+                    || WhichDataType(node.result_type).isSet());
             if (!registry.for_cache_key || serialize_constant)
                 serializeConstant(*node.result_type, *node.column, out, registry, input_header);
         }

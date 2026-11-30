@@ -1,0 +1,41 @@
+-- Automatic parallel replicas hand the index analysis of the single-node plan to the plan with parallel replicas when
+-- the two match. The statistics keys leave out a constant value over 1 KiB, so the plans must be matched on keys that
+-- take it: the plan with parallel replicas is built with another `automatic_parallel_replicas_mode`, so the cutoff
+-- below differs between the plans. With `optimize_const_name_size = -1` the plan with parallel replicas keeps the
+-- constant as it is rather than reading it through `__getScalar`, which would tell the plans apart on its own.
+
+DROP TABLE IF EXISTS t_autopr_large_constant;
+CREATE TABLE t_autopr_large_constant (s String) ENGINE = MergeTree ORDER BY s
+SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
+INSERT INTO t_autopr_large_constant SELECT leftPad(toString(number), 7, '0') FROM numbers(1000000);
+
+SET enable_analyzer = 1, enable_parallel_replicas = 1, max_parallel_replicas = 3, automatic_parallel_replicas_mode = 1,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 1,
+    automatic_parallel_replicas_min_bytes_per_replica = 1, merge_tree_min_bytes_per_task_for_remote_reading = 1,
+    max_threads = 16, max_threads_min_free_memory_per_thread = 0, use_query_condition_cache = 0, serialize_query_plan = 0,
+    enable_shared_storage_snapshot_in_query = 1, optimize_use_implicit_projections = 0, optimize_const_name_size = -1;
+
+-- The first run collects the statistics, the second decides on them.
+SELECT count() FROM t_autopr_large_constant
+WHERE s > concat('0', repeat(toString(8 - getSetting('automatic_parallel_replicas_mode')), 2000))
+SETTINGS log_comment = 'large_constant_1';
+SELECT count() FROM t_autopr_large_constant
+WHERE s > concat('0', repeat(toString(8 - getSetting('automatic_parallel_replicas_mode')), 2000))
+SETTINGS log_comment = 'large_constant_2';
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT log_comment,
+       ProfileEvents['AutoParallelReplicasApplied'] AS applied,
+       ProfileEvents['AutoParallelReplicasPlansNotComparable'] AS not_comparable
+FROM system.query_log
+WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
+  AND current_database = currentDatabase() AND type = 'QueryFinish'
+  -- `large_constant_` cannot collide with the comment the test harness sets, which starts with the test name
+  AND log_comment LIKE 'large_constant_%'
+  -- the replicas run sub-queries under the same comment; keep only the initiating query
+  AND query_id = initial_query_id
+ORDER BY log_comment;
+
+DROP TABLE t_autopr_large_constant;

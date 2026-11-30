@@ -23,6 +23,9 @@ struct SerializedSetsRegistry
     /// `ActionsDAG::serialize` (skips large constant values), that one drives the step's own
     /// `serialize`. Set both or neither.
     bool for_cache_key = false;
+    /// With `for_cache_key`: write the large constant values too (see `with_variable_size_constant_values` of
+    /// `ActionsDAG::updateHash`).
+    bool with_variable_size_constant_values = false;
 };
 
 class ColumnSet;

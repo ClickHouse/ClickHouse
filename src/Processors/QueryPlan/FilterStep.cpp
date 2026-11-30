@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Formats/FormatSettings.h>
+#include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
 
 #include <limits>
@@ -664,7 +665,7 @@ void FilterStep::serialize(Serialization & ctx) const
     /// shipped fragment). What the predicate computes says the same thing build-independently, and
     /// unlike an output index it does not move when the two builds order their outputs differently.
     if (ctx.for_cache_key)
-        writeIntBinary(actions_dag.getOutputIdentity(filter_column_name, ctx.input_header), ctx.out);
+        writeIntBinary(actions_dag.getOutputIdentity(filter_column_name, ctx.input_header, ctx.registry.with_variable_size_constant_values), ctx.out);
     else
         writeStringBinary(filter_column_name, ctx.out);
 
