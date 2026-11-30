@@ -5,10 +5,11 @@
 
 # File pruning of Delta Lake tables with the native reader of the transaction log
 # (`allow_experimental_delta_lake_native_metadata_reader`), observed through `DeltaLakeScannedFiles` (the files which
-# are left after skipping by the statistics in the log) and `DeltaLakePartitionPrunedFiles` (the files of them which
-# are pruned by the values of their partition columns): by the statistics of the files (also when they come from
-# a V2 checkpoint with sidecars, or from the checkpoint of a table with deletion vectors), by partition values
-# (including NULL and special characters), and by a widened column, whose old files have statistics of the narrow type.
+# are left after skipping by the statistics and by the partition values in the log) and `DeltaLakePartitionPrunedFiles`
+# (the files of them which the partition pruning of ClickHouse removes after that): by the statistics of the files
+# (also when they come from a V2 checkpoint with sidecars, or from the checkpoint of a table with deletion vectors),
+# by partition values (including NULL and special characters), and by a widened column, whose old files have
+# statistics of the narrow type.
 # The result of a query does not depend on the pruning: it is compared with the result without the pruning.
 # The tables are copies of corpus tables (see `05560_delta_lake_corpus`) in the user files of the server.
 

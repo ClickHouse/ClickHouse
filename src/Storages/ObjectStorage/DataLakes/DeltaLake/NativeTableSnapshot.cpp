@@ -139,6 +139,10 @@ DataFilesReader::DataFilesReader(
     , context(std::move(context_))
     , data_skipper(data_skipper_)
     , log(std::move(log_))
+    , commit_header(getActionsHeader(ActionsToRead{.add = true, .remove = true}))
+    /// The `remove` actions of a checkpoint are the tombstones for the cleanup of the data files.
+    , checkpoint_header(getActionsHeader(ActionsToRead{.add = true, .sidecar = true}))
+    , sidecar_header(getActionsHeader(ActionsToRead{.add = true}))
 {
 }
 
@@ -157,8 +161,7 @@ bool DataFilesReader::openNextFile()
                 }
                 const auto & file = segment->commits[segment->commits.size() - 1 - opened_commits];
                 ++opened_commits;
-                reader = std::make_unique<ActionsReader>(
-                    file, getActionsHeader(ActionsToRead{.add = true, .remove = true}), object_storage, context, log);
+                reader = std::make_unique<ActionsReader>(file, commit_header, object_storage, context, log);
                 reader_is_commit = true;
                 return true;
             }
@@ -171,9 +174,7 @@ bool DataFilesReader::openNextFile()
                 }
                 const auto & file = segment->checkpoint_parts[opened_checkpoint_parts];
                 ++opened_checkpoint_parts;
-                /// The `remove` actions of a checkpoint are the tombstones for the cleanup of the data files.
-                reader = std::make_unique<ActionsReader>(
-                    file, getActionsHeader(ActionsToRead{.add = true, .sidecar = true}), object_storage, context, log);
+                reader = std::make_unique<ActionsReader>(file, checkpoint_header, object_storage, context, log);
                 reader_is_commit = false;
                 return true;
             }
@@ -186,7 +187,7 @@ bool DataFilesReader::openNextFile()
                 }
                 const auto & file = sidecars[opened_sidecars];
                 ++opened_sidecars;
-                reader = std::make_unique<ActionsReader>(file, getActionsHeader(ActionsToRead{.add = true}), object_storage, context, log);
+                reader = std::make_unique<ActionsReader>(file, sidecar_header, object_storage, context, log);
                 reader_is_commit = false;
                 return true;
             }
@@ -238,13 +239,14 @@ void DataFilesReader::processBlock(const DB::Block & block, std::vector<DataFile
                 continue;
 
             const bool has_stats = add.stats.has(row);
-            if (data_skipper && has_stats && data_skipper->canSkip(add.stats.get(row)))
+            auto partition_values = add.partition_values.get(row);
+            if (data_skipper && data_skipper->canSkip(has_stats ? add.stats.get(row) : std::string_view{}, &partition_values))
                 continue;
 
             auto & file = files.emplace_back();
             file.path = add.path.get(row);
             file.size = add.size.has(row) ? add.size.get(row) : 0;
-            file.partition_values = add.partition_values.get(row);
+            file.partition_values = std::move(partition_values);
             if (has_stats)
                 file.num_records = tryGetNumRecords(add.stats.get(row));
             file.deletion_vector = std::move(deletion_vector);
@@ -478,13 +480,24 @@ NativeTableSnapshot::NativeTableSnapshot(
     DB::ObjectStoragePtr object_storage_,
     DB::ContextPtr context,
     LoggerPtr log_)
+    : NativeTableSnapshot(
+        LogSegment::build(*object_storage_, helper_->getDataPath(), version_, log_), helper_, object_storage_, context, log_)
+{
+}
+
+NativeTableSnapshot::NativeTableSnapshot(
+    LogSegment segment_,
+    KernelHelperPtr helper_,
+    DB::ObjectStoragePtr object_storage_,
+    DB::ContextPtr context,
+    LoggerPtr log_)
     : helper(std::move(helper_))
     , object_storage(std::move(object_storage_))
     , log(std::move(log_))
+    , segment(std::make_shared<const LogSegment>(std::move(segment_)))
 {
     ProfileEvents::increment(ProfileEvents::DeltaLakeSnapshotInitializations);
 
-    segment = std::make_shared<const LogSegment>(LogSegment::build(*object_storage, helper->getDataPath(), version_, log));
     readProtocolAndMetadata(*segment, object_storage, context, log, protocol, metadata);
     protocol.validate();
     if (protocol.hasReaderFeature("catalogManaged") || protocol.hasReaderFeature("catalogOwned-preview"))

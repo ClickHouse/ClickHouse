@@ -63,6 +63,11 @@ private:
     const DataSkipper * const data_skipper;
     const LoggerPtr log;
 
+    /// The actions to read from the commits, from the files of the checkpoint and from its sidecars.
+    const DB::Block commit_header;
+    const DB::Block checkpoint_header;
+    const DB::Block sidecar_header;
+
     enum class Stage : uint8_t
     {
         Commits,
@@ -94,6 +99,14 @@ public:
     /// `helper_` is only for the location of the table and for the paths of its data files.
     NativeTableSnapshot(
         std::optional<size_t> version_,
+        KernelHelperPtr helper_,
+        DB::ObjectStoragePtr object_storage_,
+        DB::ContextPtr context,
+        LoggerPtr log_);
+
+    /// The same for the files of the log which are already listed.
+    NativeTableSnapshot(
+        LogSegment segment_,
         KernelHelperPtr helper_,
         DB::ObjectStoragePtr object_storage_,
         DB::ContextPtr context,

@@ -121,8 +121,9 @@ public:
 
         if (filter_dag && context->getSettingsRef()[DB::Setting::delta_lake_enable_engine_predicate])
         {
+            filter = filter_dag->clone();
             data_skipper = std::make_unique<DataSkipper>(
-                *filter_dag, table_schema, end_snapshot->getPartitionColumns(), physical_names_map, context);
+                *filter, table_schema, end_snapshot->getPartitionColumns(), physical_names_map, context);
             if (data_skipper->empty())
                 data_skipper.reset();
         }
@@ -279,7 +280,9 @@ private:
                 }
                 else if (add.path.has(row) && isDataChange(add.data_change, row))
                 {
-                    if (data_skipper && add.stats.has(row) && data_skipper->canSkip(add.stats.get(row)))
+                    /// The added files are skipped by their statistics, but not by their partition values:
+                    /// the removed files and the files with changes have no statistics, so they are never skipped.
+                    if (data_skipper && add.stats.has(row) && data_skipper->canSkip(add.stats.get(row), /* partition_values */ nullptr))
                         continue;
 
                     const auto path = add.path.get(row);
@@ -404,6 +407,7 @@ private:
     /// The result of the transform of a file: the columns of the change data feed, with physical names.
     DB::NamesAndTypesList expression_schema;
     std::vector<PartitionColumn> partition_columns;
+    std::optional<DB::ActionsDAG> filter;
     std::unique_ptr<DataSkipper> data_skipper;
 
     std::mutex mutex;

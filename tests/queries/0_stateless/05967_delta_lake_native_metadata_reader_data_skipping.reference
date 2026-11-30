@@ -14,12 +14,12 @@ deletion_vectors	id >= 100	43	2	0
 deletion_vectors	id < 100	69	2	0
 -- partition values
 partitioned	1 = 1	30	30	0
-partitioned	p_int = 1	8	30	22
-partitioned	p_int IS NULL	6	30	24
-partitioned	p_str = \'x/y=z\'	7	30	23
-partitioned	p_str = \'\'	0	30	30
+partitioned	p_int = 1	8	8	0
+partitioned	p_int IS NULL	6	6	0
+partitioned	p_str = \'x/y=z\'	7	7	0
+partitioned	p_str = \'\'	0	0	0
 partitioned	p_bool	11	30	0
-partitioned	p_date = \'2000-01-02\'	15	30	15
+partitioned	p_date = \'2000-01-02\'	15	15	0
 partitioned	p_int = 1 AND id > 1000000	0	0	0
 -- widened column
 type_widening	i > 5000000000	1	1	0

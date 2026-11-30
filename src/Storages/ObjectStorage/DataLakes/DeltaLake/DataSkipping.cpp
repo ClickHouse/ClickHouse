@@ -127,6 +127,53 @@ void collectLeaves(
     }
 }
 
+/// Whether the condition on a column can be true for a row where the column is NULL, by the kinds of its atoms.
+///
+/// `KeyCondition` cannot apply functions to NULL, so for NULL it treats the atoms with functions of the column
+/// (`CAST(c AS Date) = '2000-01-01'`, `toYear(c) > 2000`) as unknown. But such an atom is not true for NULL:
+/// the functions which it understands return NULL for NULL, or throw (a conversion to a type without `Nullable`).
+/// So the condition can be true for NULL only through an atom that accepts NULL: `IS NULL`, a range with NULL,
+/// a set, or a function that is unknown to `KeyCondition`.
+bool mayBeTrueForNull(const DB::KeyCondition & condition)
+{
+    using Element = DB::KeyCondition::RPNElement;
+
+    std::vector<bool> stack;
+    for (const auto & element : condition.getRPN())
+    {
+        switch (element.function)
+        {
+            case Element::FUNCTION_IN_RANGE:
+                /// NULL is the value after all of the other values.
+                stack.push_back(element.range.right_included && element.range.right.isPositiveInfinity());
+                break;
+            case Element::FUNCTION_NOT_IN_RANGE:
+            case Element::FUNCTION_IS_NOT_NULL:
+            case Element::ALWAYS_FALSE:
+                /// The negation of a comparison with NULL is not true either.
+                stack.push_back(false);
+                break;
+            case Element::FUNCTION_AND:
+            case Element::FUNCTION_OR:
+            {
+                if (stack.size() < 2)
+                    return true;
+                const bool rhs = stack.back();
+                stack.pop_back();
+                stack.back() = element.function == Element::FUNCTION_AND ? (stack.back() && rhs) : (stack.back() || rhs);
+                break;
+            }
+            case Element::FUNCTION_NOT:
+                /// Whether the argument can be false is not tracked.
+                return true;
+            default:
+                stack.push_back(true);
+                break;
+        }
+    }
+    return stack.size() != 1 || stack.back();
+}
+
 DB::ExpressionActionsPtr makeKeyExpression(const DB::NamesAndTypesList & columns, const DB::ContextPtr & context)
 {
     return std::make_shared<DB::ExpressionActions>(DB::ActionsDAG(columns), DB::ExpressionActionsSettings(context));
@@ -312,7 +359,6 @@ DataSkipper::DataSkipper(
     DB::ContextPtr context)
     : parser(std::make_unique<Parser>())
 {
-#if DELTA_LAKE_HAS_JSON_PARSER
     if (filter.getOutputs().empty())
         return;
 
@@ -322,12 +368,14 @@ DataSkipper::DataSkipper(
 
     const std::unordered_set<std::string> partition_columns_set(partition_columns.begin(), partition_columns.end());
 
-    std::vector<Leaf> leaves;
+    struct Candidate
+    {
+        Leaf leaf;
+        bool is_partition_column = false;
+    };
+    std::vector<Candidate> candidates;
     for (const auto & [name, type] : table_schema)
     {
-        if (partition_columns_set.contains(name))
-            continue;
-
         const auto logical_path = appendToLogicalPath({}, name);
         std::string physical_name = name;
         if (!physical_names_map.empty())
@@ -337,13 +385,23 @@ DataSkipper::DataSkipper(
                 continue;
             physical_name = it->second;
         }
+
+        if (partition_columns_set.contains(name))
+        {
+            candidates.push_back(Candidate{.leaf = Leaf{.name = name, .physical_path = {physical_name}, .type = type}, .is_partition_column = true});
+            continue;
+        }
+
+        std::vector<Leaf> leaves;
         collectLeaves(name, type, logical_path, physical_name, {physical_name}, physical_names_map, leaves);
+        for (auto & leaf : leaves)
+            candidates.push_back(Candidate{.leaf = std::move(leaf), .is_partition_column = false});
     }
 
     const DB::ActionsDAGWithInversionPushDown inverted_dag(filter.getOutputs().front(), context, /* boolean_context */ true);
 
     DB::NamesAndTypesList joint_key;
-    for (auto & leaf : leaves)
+    for (auto & [leaf, is_partition_column] : candidates)
     {
         if (!filter_columns.contains(leaf.name))
             continue;
@@ -354,12 +412,13 @@ DataSkipper::DataSkipper(
             continue;
 
         /// The minimum and the maximum of a column with NaN do not tell if the column has NaN.
-        if (DB::KeyCondition::typeMayHideNaN(type))
+        if (!is_partition_column && DB::KeyCondition::typeMayHideNaN(type))
             condition.relaxAtomsOverNaNHidingColumns({type});
 
         Column column{
             .name = leaf.name,
             .physical_path = std::move(leaf.physical_path),
+            .is_partition_column = is_partition_column,
             .type = type,
             .is_nullable = leaf.type->isNullable(),
             .condition = std::move(condition),
@@ -367,8 +426,11 @@ DataSkipper::DataSkipper(
             .nullable_type = leaf.type,
         };
         if (column.is_nullable)
+        {
             column.null_condition.emplace(
                 inverted_dag, context, DB::Names{column.name}, makeKeyExpression({{column.name, leaf.type}}, context), /* single_point */ true);
+            column.may_be_true_for_null = mayBeTrueForNull(*column.null_condition);
+        }
 
         joint_key.emplace_back(column.name, type);
         columns.push_back(std::move(column));
@@ -380,72 +442,133 @@ DataSkipper::DataSkipper(
         joint_condition.emplace(inverted_dag, context, joint_key.getNames(), makeKeyExpression(joint_key, context));
         joint_condition->relaxAtomsOverNaNHidingColumns(joint_types);
     }
-#else
-    UNUSED(filter, table_schema, partition_columns, physical_names_map, context);
-#endif
 }
 
 DataSkipper::~DataSkipper() = default;
 
-bool DataSkipper::canSkip(std::string_view stats) const
+bool DataSkipper::canSkip(std::string_view stats, const PartitionValues * partition_values) const
 {
-#if DELTA_LAKE_HAS_JSON_PARSER
     if (columns.empty())
         return false;
 
-    Element document;
-    if (!parser->parser.parse(stats, document) || !document.isObject())
-        return false;
-    const auto object = document.getObject();
-
+    bool has_stats = false;
+#if DELTA_LAKE_HAS_JSON_PARSER
     std::optional<Int64> num_records;
-    if (Element element; object.find("numRecords", element) && element.isInt64())
-        num_records = element.getInt64();
-
+    Element document;
     Element min_values;
     Element max_values;
     Element null_counts;
-    const bool has_min_values = object.find("minValues", min_values);
-    const bool has_max_values = object.find("maxValues", max_values);
-    const bool has_null_counts = object.find("nullCount", null_counts);
+    bool has_min_values = false;
+    bool has_max_values = false;
+    bool has_null_counts = false;
+    if (!stats.empty() && parser->parser.parse(stats, document) && document.isObject())
+    {
+        has_stats = true;
+        const auto object = document.getObject();
+        if (Element element; object.find("numRecords", element) && element.isInt64())
+            num_records = element.getInt64();
+        has_min_values = object.find("minValues", min_values);
+        has_max_values = object.find("maxValues", max_values);
+        has_null_counts = object.find("nullCount", null_counts);
+    }
+#else
+    UNUSED(stats);
+#endif
 
     DB::Hyperrectangle hyperrectangle;
     hyperrectangle.reserve(columns.size());
 
     for (const auto & column : columns)
     {
-        std::optional<Int64> null_count;
-        if (Element element; has_null_counts && findByPath(null_counts, column.physical_path, element) && element.isInt64())
-            null_count = element.getInt64();
-
-        /// The statistics count the rows which a deletion vector removes, so they are the bounds of the values
-        /// of the remaining rows, and the number of NULLs is exact only if there are no NULLs or only NULLs.
-        const bool may_have_nulls = column.is_nullable && !(null_count && *null_count == 0);
-        const bool has_only_nulls = column.is_nullable && null_count && num_records && *num_records > 0 && *null_count == *num_records;
-
+        /// What is known about the values of the column in the data file.
+        bool is_known = false;
+        bool may_have_nulls = column.is_nullable;
+        bool has_only_nulls = false;
         std::optional<DB::Field> min;
         std::optional<DB::Field> max;
-        if (Element element; has_min_values && findByPath(min_values, column.physical_path, element))
-            min = getBound(element, column.type, /* is_maximum */ false);
-        if (Element element; has_max_values && findByPath(max_values, column.physical_path, element))
-            max = getBound(element, column.type, /* is_maximum */ true);
+
+        if (column.is_partition_column)
+        {
+            if (partition_values)
+            {
+                /// A partition without a value, with NULL or with an empty string is the partition of NULL.
+                std::string_view serialized_value;
+                for (const auto & [name, value] : *partition_values)
+                {
+                    if (name == column.physical_path.front())
+                    {
+                        serialized_value = value;
+                        break;
+                    }
+                }
+
+                if (serialized_value.empty())
+                {
+                    is_known = column.is_nullable;
+                    has_only_nulls = true;
+                }
+                else
+                {
+                    auto value = parsePartitionValue(serialized_value, column.type);
+                    /// NaN is not a bound of a range.
+                    const bool is_nan = value.getType() == DB::Field::Types::Float64 && std::isnan(value.safeGet<Float64>());
+                    if (!is_nan)
+                    {
+                        is_known = true;
+                        may_have_nulls = false;
+                        min = value;
+                        max = std::move(value);
+                    }
+                }
+            }
+        }
+        else if (has_stats)
+        {
+#if DELTA_LAKE_HAS_JSON_PARSER
+            is_known = true;
+
+            std::optional<Int64> null_count;
+            if (Element element; has_null_counts && findByPath(null_counts, column.physical_path, element) && element.isInt64())
+                null_count = element.getInt64();
+
+            /// The statistics count the rows which a deletion vector removes, so they are the bounds of the values
+            /// of the remaining rows, and the number of NULLs is exact only if there are no NULLs or only NULLs.
+            may_have_nulls = column.is_nullable && !(null_count && *null_count == 0);
+            has_only_nulls = column.is_nullable && null_count && num_records && *num_records > 0 && *null_count == *num_records;
+
+            if (Element element; has_min_values && findByPath(min_values, column.physical_path, element))
+                min = getBound(element, column.type, /* is_maximum */ false);
+            if (Element element; has_max_values && findByPath(max_values, column.physical_path, element))
+                max = getBound(element, column.type, /* is_maximum */ true);
+#endif
+        }
+
+        if (!is_known)
+        {
+            hyperrectangle.push_back(DB::Range::createWholeUniverse());
+            continue;
+        }
 
         /// Writers with bugs have written the maximum less than the minimum: such bounds say nothing.
-        const bool has_range = min && max && !DB::accurateLess(*max, *min);
+        if (min && max && DB::accurateLess(*max, *min))
+        {
+            min.reset();
+            max.reset();
+        }
+
+        /// The range of the values that are not NULL. The statistics can have only one of the bounds.
+        std::optional<DB::Range> range;
+        if (min && max)
+            range.emplace(DB::FieldRef(*min), true, DB::FieldRef(*max), true);
+        else if (min)
+            range = DB::Range::createLeftBounded(DB::FieldRef(*min), true);
+        else if (max)
+            range = DB::Range::createRightBounded(DB::FieldRef(*max), true);
 
         bool may_be_true = false;
         if (!has_only_nulls)
-        {
-            if (has_range)
-            {
-                const DB::FieldRef left(*min);
-                const DB::FieldRef right(*max);
-                may_be_true = column.condition.mayBeTrueInRange(1, &left, &right, {column.type});
-            }
-            else
-                may_be_true = true;
-        }
-        if (!may_be_true && may_have_nulls)
+            may_be_true = !range || column.condition.checkInHyperrectangle({*range}, {column.type}).can_be_true;
+        if (!may_be_true && may_have_nulls && column.may_be_true_for_null)
         {
             /// NULL is the value after all of the other values.
             const DB::Field null_field = DB::POSITIVE_INFINITY;
@@ -455,17 +578,13 @@ bool DataSkipper::canSkip(std::string_view stats) const
         if (!may_be_true)
             return true;
 
-        if (has_range && !may_have_nulls)
-            hyperrectangle.emplace_back(DB::FieldRef(*min), true, DB::FieldRef(*max), true);
+        if (range && !may_have_nulls)
+            hyperrectangle.push_back(*range);
         else
             hyperrectangle.push_back(DB::Range::createWholeUniverse());
     }
 
     return joint_condition && !joint_condition->checkInHyperrectangle(hyperrectangle, joint_types).can_be_true;
-#else
-    UNUSED(stats);
-    return false;
-#endif
 }
 
 }

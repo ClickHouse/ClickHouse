@@ -329,23 +329,29 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
         const bool is_native = context->getSettingsRef()[Setting::allow_experimental_delta_lake_native_metadata_reader];
 
         std::lock_guard lock(snapshots_mutex);
-        DeltaLake::ITableSnapshotPtr latest_snapshot;
+        size_t version = 0;
         if (is_native)
-            latest_snapshot = std::make_shared<DeltaLake::NativeTableSnapshot>(
-                /* version */std::nullopt,
-                kernel_helper,
-                object_storage,
-                context,
-                log);
+        {
+            /// The files of the log are listed to find the latest version. If the table has not changed,
+            /// the snapshot of the version is already loaded, and nothing more is read.
+            auto segment = DeltaLake::LogSegment::build(*object_storage, kernel_helper->getDataPath(), /* version */ std::nullopt, log);
+            version = segment.version;
+            native_snapshots.getOrSet(version, [&]() -> DeltaLake::ITableSnapshotPtr
+            {
+                return std::make_shared<DeltaLake::NativeTableSnapshot>(std::move(segment), kernel_helper, object_storage, context, log);
+            });
+        }
         else
-            latest_snapshot = std::make_shared<DeltaLake::TableSnapshot>(
+        {
+            auto latest_snapshot = std::make_shared<DeltaLake::TableSnapshot>(
                 /* version */std::nullopt,
                 kernel_helper,
                 object_storage,
                 log);
 
-        size_t version = latest_snapshot->getVersion();
-        (is_native ? native_snapshots : snapshots).getOrSet(version, [&]() { return latest_snapshot; });
+            version = latest_snapshot->getVersion();
+            snapshots.getOrSet(version, [&]() { return latest_snapshot; });
+        }
 
         LOG_TEST(
             log, "Updating latest snapshot version from {} to {}",
