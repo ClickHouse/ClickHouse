@@ -370,8 +370,12 @@ static QueryPlanResourceHolder replaceReadingFromTable(
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", use_parallel_replicas);
 
-        /// A direct read bypasses the planner, which checks `SELECT` on the columns.
-        if (storage_id_to_check)
+        /// A direct read bypasses the planner, which checks `SELECT` on the columns. A plan of the
+        /// query plan cache (`expected_identities` is passed) was checked already: by the planner when
+        /// it was built, and by `validateQueryPlanCacheEntry` on a hit, both with the columns the query
+        /// selects. The columns read here are the physical ones (the column behind an `ALIAS` column,
+        /// the column picked for `count`), and checking them would deny what the planner allows.
+        if (storage_id_to_check && !expected_identities)
             checkAccessRights(storage, *storage_id_to_check, snapshot, column_names, context);
 
         storage->read(
