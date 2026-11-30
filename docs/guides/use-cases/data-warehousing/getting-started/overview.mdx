@@ -251,7 +251,7 @@ ENGINE = IcebergS3('https://your-bucket.s3.amazonaws.com/output/', 'access_key',
 Write aggregated results:
 
 ```sql
-SET allow_experimental_insert_into_iceberg = 1;
+SET allow_insert_into_iceberg = 1;
 
 INSERT INTO output_iceberg
 SELECT
@@ -261,6 +261,10 @@ FROM hits_clickhouse
 GROUP BY url
 ORDER BY cnt DESC
 ```
+
+<Note>
+In versions 25.7 to 26.1, the setting is named `allow_experimental_insert_into_iceberg`.
+</Note>
 
 The resulting Iceberg table is readable by any Iceberg-compatible engine.
 
