@@ -244,7 +244,7 @@ enum class OnMatch : uint8_t
     FirstRowOfKey,
     /// The row that `findAsof` picks, or no match if there is none.
     AsofRow,
-    /// SEMI on a set map: the left row is kept, with no right row.
+    /// A match on a set map can keep the left row without reading a right row.
     LeftRowOnly,
     /// ANTI, and FULL ANY, which the probe does not implement.
     NoOutput,
@@ -281,7 +281,7 @@ struct MatchRules
     static constexpr OnMatch on_match = []
     {
         if constexpr (SetJoinMaps<Maps>)
-            return Features::is_semi_join ? OnMatch::LeftRowOnly : OnMatch::NoOutput;
+            return Features::is_anti_join ? OnMatch::NoOutput : OnMatch::LeftRowOnly;
         else if constexpr (Features::is_asof_join)
             return OnMatch::AsofRow;
         else if constexpr (Features::is_all_join || ((Features::is_any_join || Features::is_semi_join) && Features::right))
@@ -294,7 +294,7 @@ struct MatchRules
 
     static constexpr UsedFlagAction used_flag_action = []
     {
-        if constexpr (!Features::need_flags || SetJoinMaps<Maps> || Features::is_asof_join || (Features::is_any_join && Features::full))
+        if constexpr (!Features::need_flags || Features::is_asof_join || (Features::is_any_join && Features::full))
             return UsedFlagAction::None;
         else if constexpr (
             (Features::is_any_join && Features::inner) || ((Features::is_any_join || Features::is_semi_join) && Features::right))
@@ -704,7 +704,6 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
         [[maybe_unused]] UInt64 matched_left = 0;
         size_t prev_replicated_row = 0;
         /// Locals, so that the stores of the loop do not make it reload the arrays of the state.
-        auto * selected_right_row_it = selected_rows.begin();
         const IColumn::Offset * const replicate_offsets = row_replicate_offset.data();
         [[maybe_unused]] const size_t * const key_offsets = data.left_block_state.key_offsets.data();
         for (size_t i = 0; i < left_rows; ++i)
@@ -718,7 +717,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                 {
                     if (filter_flags[replicated_row])
                     {
-                        const UInt64 selected_ref = *selected_right_row_it;
+                        const UInt64 selected_ref = selected_rows[replicated_row];
                         if constexpr (Features::is_semi_join || Features::is_any_join)
                         {
                             /// For LEFT/INNER SEMI/ANY JOIN, we need to add only first appeared row from left,
@@ -763,8 +762,6 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                             used_flags.template setUsed<Features::need_flags>(refWordBlockNo(selected_ref), refWordRowNo(selected_ref));
                         }
                     }
-
-                    ++selected_right_row_it;
                 }
             }
             else
@@ -780,22 +777,22 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                         if (filter_flags[replicated_row])
                         {
                             any_matched = true;
-                            added_columns.appendFromBlock(*selected_right_row_it);
+                            added_columns.appendFromBlock(selected_rows[replicated_row]);
                             total_added_rows += 1;
                         }
-                        ++selected_right_row_it;
                     }
-                    else
+                    else if (filter_flags[replicated_row])
                     {
-                        if (filter_flags[replicated_row])
-                        {
+                        if constexpr (Features::need_flags)
+                            any_matched = JoinStuff::JoinUsedFlags::setUsedOnceAt(used_flags.offsetFlags(), key_offsets[i]);
+                        else
                             any_matched = true;
-                            added_columns.appendFromBlock(*selected_right_row_it);
-                            total_added_rows += 1;
-                            selected_right_row_it = selected_right_row_it + replicate_offsets[i] - replicated_row;
-                            break;
+                        if (any_matched)
+                        {
+                            added_columns.appendFromBlock(selected_rows[replicated_row]);
+                            ++total_added_rows;
                         }
-                        ++selected_right_row_it;
+                        break;
                     }
                 }
             }
@@ -819,9 +816,6 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                 }
                 else
                 {
-                    if constexpr (Features::need_flags)
-                        if (data.functions.records_key_offsets)
-                            JoinStuff::JoinUsedFlags::setUsedAt(used_flags.offsetFlags(), key_offsets[i]);
                     if (need_filter)
                         setUsed<true>(added_columns.filter, row, added_columns.matched_rows);
                 }
@@ -945,7 +939,7 @@ Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool ha
 
     if (num_disjuncts > 1)
     {
-        if constexpr (!Features::is_asof_join)
+        if constexpr (!Features::is_asof_join && !Features::one_clause_only)
         {
             /// With replication, the key search of the first disjunct stops once the right rows it found reach the row limit.
             /// The match step adds at least that many rows for those left rows, unless it skips right rows that another left
@@ -961,7 +955,7 @@ Functions selectFunctions(HashJoin::Type key_type, size_t num_disjuncts, bool ha
             functions.stops_at_first_match = Rules::stops_at_first_match;
             return functions;
         }
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected ASOF join with {} disjuncts", num_disjuncts);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected hash join with {} disjuncts", num_disjuncts);
     }
 
     /// The pass reads `AddedColumns::need_filter` itself.
