@@ -358,7 +358,7 @@ size_t MergeSortingTransform::remergeThreshold() const
     /// At least a few chunks of `limit` rows or 1 MiB between re-merges: a re-merge cannot free more than the
     /// threshold, and every one costs a merge and a log record.
     constexpr size_t min_bytes = 1024 * 1024;
-    const size_t few_chunks = 4 * limit * std::max<size_t>(1, sum_bytes_in_blocks / sum_rows_in_blocks);
+    const size_t few_chunks = 4 * limit * (sum_bytes_in_blocks / std::max<size_t>(1, sum_rows_in_blocks));
     return std::min(max_bytes_before_remerge, std::max({scaled, few_chunks, min_bytes}));
 }
 
