@@ -458,8 +458,12 @@ void replaceBoundTableExpressions(
 /// Replaces the table expressions of `query` with the tables and table functions the analyzer resolves them to.
 void bindViewQuery(QueryTreeNodePtr & query, const ContextPtr & context)
 {
+    /// The query of `view` is a part of the calling query, not a stored definition.
+    auto view_context = Context::createCopy(context);
+    view_context->setAllowCompoundTableIdentifierQualification(true);
+
     auto ast = query->toAST();
-    auto copy = buildQueryTree(ast, context);
+    auto copy = buildQueryTree(ast, view_context);
     ASTPtr rewritten = copy->getOriginalAST();
 
     std::unordered_set<const IAST *> aliased_in_operands;
@@ -470,7 +474,7 @@ void bindViewQuery(QueryTreeNodePtr & query, const ContextPtr & context)
     QueryAnalyzer analyzer(/*only_analyze=*/ true);
     analyzer.setResolvedScalarSubqueriesSink(&scalar_subqueries);
     analyzer.setAliasedInOperands(&aliased_in_operands);
-    analyzer.resolve(copy, {}, context);
+    analyzer.resolve(copy, {}, view_context);
 
     BoundTableExpressions bound;
     collectBoundTableExpressions(copy, bound);
