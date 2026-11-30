@@ -12,6 +12,11 @@ ClickHouse supports integration with multiple catalogs (OneLake, Unity, Glue, Po
 
 Microsoft OneLake supports multiple table formats for their lakehouse. With ClickHouse, you can query Iceberg tables.
 
+<Note>
+This catalog is enabled by default from version 26.12. On earlier versions, or when the `compatibility` setting is set to a version older than 26.12, enable it with:
+`SET allow_database_iceberg = 1;`
+</Note>
+
 ## Gathering Requirements OneLake {#gathering-requirements}
 
 Before querying your table in Microsoft Fabric, you'll need to collect the following information:

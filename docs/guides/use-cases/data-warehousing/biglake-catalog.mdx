@@ -11,6 +11,11 @@ doc_type: 'guide'
 
 ClickHouse supports integration with multiple catalogs (Unity, Glue, Polaris, etc.). This guide will walk you through the steps to query your Iceberg tables in [Lakehouse runtime catalog aka BigLake Metastore](https://docs.cloud.google.com/biglake/docs/) via ClickHouse.
 
+<Note>
+This catalog is enabled by default from version 26.12. On earlier versions, or when the `compatibility` setting is set to a version older than 26.12, enable it with:
+`SET allow_database_iceberg = 1;`
+</Note>
+
 ## Prerequisites {#prerequisites}
 
 Before creating a connection from ClickHouse to Lakehouse runtime catalog (BigLake Metastore), ensure you have:

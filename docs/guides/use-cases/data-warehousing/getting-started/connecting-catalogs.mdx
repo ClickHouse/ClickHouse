@@ -49,6 +49,10 @@ Once your catalog is configured, you must generate credentials for ClickHouse. T
 
 With the credentials, you can connect to the relevant endpoint to query the Iceberg or Delta tables.
 
+<Note>
+These catalogs are enabled by default from version 26.12. On earlier versions, or when the `compatibility` setting is set to a version older than 26.12, run `SET allow_database_unity_catalog = 1;` before the Delta example and `SET allow_database_iceberg = 1;` before the Iceberg example.
+</Note>
+
 <Tabs>
 <Tab title="Delta">
 

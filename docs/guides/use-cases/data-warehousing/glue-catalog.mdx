@@ -25,6 +25,11 @@ To connect to the glue catalog, you will need:
 
 For AWS Role auth, AWS Role Session Name is an additional optional field. 
 
+<Note>
+This catalog is enabled by default from version 26.12. On earlier versions, or when the `compatibility` setting is set to a version older than 26.12, enable it with:
+`SET allow_database_glue_catalog = 1;`
+</Note>
+
 ## Creating a connection between Glue data catalog and ClickHouse {#connecting}
 
 With your AWS Glue Catalog configured, you can authenticate and establish a 

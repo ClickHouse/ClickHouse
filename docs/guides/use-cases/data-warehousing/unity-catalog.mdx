@@ -18,6 +18,11 @@ Unity Catalog does not provide [credential vending](https://docs.databricks.com/
 </Note>
 
 <Note>
+The Unity catalog is enabled by default from version 26.12. On earlier versions, or when the `compatibility` setting is set to a version older than 26.12, enable it with:
+`SET allow_database_unity_catalog = 1;`
+
+The [Read Iceberg](#read-iceberg) example uses `catalog_type = 'rest'`, which needs `SET allow_database_iceberg = 1;` instead.
+
 On versions before 25.8, where these features are experimental, the settings are `allow_experimental_database_unity_catalog` and `allow_experimental_database_iceberg`.
 </Note>
 

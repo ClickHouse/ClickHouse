@@ -24,6 +24,9 @@ Nessie is an open-source transactional catalog for data lakes that provides:
 - **Production-ready** deployment on Docker or Kubernetes
 
 <Note>
+This catalog is enabled by default from version 26.12. On earlier versions, or when the `compatibility` setting is set to a version older than 26.12, enable it with:
+`SET allow_database_iceberg = 1;`
+
 On versions before 25.8, where the feature is experimental, use `SET allow_experimental_database_iceberg = 1;` instead.
 </Note>
 

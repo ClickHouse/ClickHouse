@@ -24,6 +24,9 @@ Horizon is related to, but not the same as, Snowflake Open Catalog / self-hosted
 
 <Note>
 The `horizon` catalog type is available from version 26.8.
+
+It is enabled by default from version 26.12. On earlier versions, or when the `compatibility` setting is set to a version older than 26.12, enable it with:
+`SET allow_database_iceberg = 1;`
 </Note>
 
 ## Prerequisites {#prerequisites}
