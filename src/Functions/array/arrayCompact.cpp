@@ -131,8 +131,9 @@ struct ArrayCompactImpl
                 ++res_pos;
                 for (; src_pos < src_offset; ++src_pos)
                 {
-                    const bool equal = null_map[src_pos] == null_map[src_pos - 1]
-                        && (null_map[src_pos] || bitEquals(check_values[src_pos], check_values[src_pos - 1]));
+                    const bool is_null = null_map[src_pos] != 0;
+                    const bool equal = is_null == (null_map[src_pos - 1] != 0)
+                        && (is_null || bitEquals(check_values[src_pos], check_values[src_pos - 1]));
                     keep[src_pos] = !equal;
                     res_pos += !equal;
                 }
