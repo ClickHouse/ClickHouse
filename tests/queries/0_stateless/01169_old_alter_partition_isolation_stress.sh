@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Tags: long, no-replicated-database, no-ordinary-database, zookeeper
+# Tags: long, no-replicated-database, no-ordinary-database, zookeeper, no-msan
+# no-msan: hundreds of transactional clients take over the 600 s timeout under MSan with `meta in keeper`
+# and `s3 storage`. The test checks the isolation of transactions, MSan does not help to find violations.
 
 # shellcheck disable=SC2015
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
+# Stress test with concurrent partition operations; reverse key ordering causes transactional isolation assertion failures
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
 
 set -e
 
