@@ -1,0 +1,21 @@
+-- A finite number that overflows Float32 or BFloat16 must not be stored as infinity in a Variant.
+SET enable_variant_type = 1;
+SET allow_suspicious_variant_types = 1;
+SET allow_suspicious_low_cardinality_types = 1;
+
+DROP TABLE IF EXISTS t_variant_float_overflow;
+CREATE TABLE t_variant_float_overflow (id UInt8, v Variant(Float32, Float64)) ENGINE = Memory;
+INSERT INTO t_variant_float_overflow VALUES (1, 1e100), (2, -1e100), (3, 3.5e38), (4, 1e30), (5, inf), (6, -inf), (7, 1e-100), (8, 1e400);
+SELECT id, variantType(v), toString(v) FROM t_variant_float_overflow ORDER BY id;
+DROP TABLE t_variant_float_overflow;
+
+CREATE TABLE t_variant_float_overflow (v Variant(Float32, String)) ENGINE = Memory;
+INSERT INTO t_variant_float_overflow VALUES (1e100); -- { serverError TYPE_MISMATCH }
+DROP TABLE t_variant_float_overflow;
+
+SELECT v, variantType(v) FROM format(CSV, 'v Variant(Float32, String)', '1e100\n-1e100\n1e30\ninf');
+SELECT v, variantType(v) FROM format(TSV, 'v Variant(BFloat16, String)', '1e100\n1e30\n-inf');
+SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(LowCardinality(Float32), Float64)', '{"v":1e100}\n{"v":1e30}');
+SELECT v, arrayMap(x -> variantType(x), v) FROM format(JSONEachRow, 'v Array(Variant(Float32, String))', '{"v":[1e100,1e30]}');
+SELECT '1e100'::Variant(Float32, String) AS v, variantType(v);
+SELECT '1e30'::Variant(Float32, String) AS v, variantType(v);

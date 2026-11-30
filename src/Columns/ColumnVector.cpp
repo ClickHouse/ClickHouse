@@ -744,6 +744,13 @@ bool ColumnVector<T>::tryInsert(const DB::Field & x)
         return true;
     }
 
+    /// Same for a finite value that overflows Float32 or BFloat16 to infinity (1e100 for Float32).
+    if constexpr (is_floating_point<T>)
+    {
+        if (isFinite(value) && !isFinite(static_cast<T>(value)))
+            return false;
+    }
+
     data.push_back(static_cast<T>(value));
     return true;
 }

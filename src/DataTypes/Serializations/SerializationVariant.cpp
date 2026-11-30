@@ -1,4 +1,5 @@
 #include <Common/SipHash.h>
+#include <Common/NaNUtils.h>
 #include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationVariant.h>
 #include <DataTypes/Serializations/SerializationVariantElement.h>
@@ -15,6 +16,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NullableUtils.h>
 #include <Columns/ColumnVariant.h>
+#include <Columns/ColumnsNumber.h>
 
 #include <IO/ReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
@@ -1118,12 +1120,27 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     auto & column_variant = assert_cast<ColumnVariant &>(column);
     FormatSettings modified_settings = settings;
     modified_settings.allow_special_bool_values = settings.allow_special_bool_values_inside_variant;
+
+    /// A finite number like 1e100 overflows Float32 and BFloat16 to infinity, such value should go to another variant.
+    auto is_float_overflow = [&](size_t global_discr, const IColumn & variant_column)
+    {
+        WhichDataType which(removeLowCardinality(variant_types[global_discr]));
+        if ((!which.isFloat32() && !which.isBFloat16()) || isFinite(variant_column.getFloat64(variant_column.size() - 1)))
+            return false;
+
+        auto float64_column = ColumnFloat64::create();
+        ReadBufferFromString float64_buf(field);
+        return try_deserialize_nested(*float64_column, SerializationNumber<Float64>::create(), float64_buf, modified_settings) && float64_buf.eof()
+            && isFinite(float64_column->getData()[0]);
+    };
+
     for (size_t global_discr : deserialize_text_order)
     {
         ReadBufferFromString variant_buf(field);
         auto & variant_column = column_variant.getVariantByGlobalDiscriminator(global_discr);
         size_t prev_size = variant_column.size();
-        if (try_deserialize_nested(variant_column, variant_serializations[global_discr], variant_buf, modified_settings) && variant_buf.eof())
+        if (try_deserialize_nested(variant_column, variant_serializations[global_discr], variant_buf, modified_settings) && variant_buf.eof()
+            && !is_float_overflow(global_discr, variant_column))
         {
             column_variant.getLocalDiscriminators().push_back(column_variant.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(global_discr)));
             column_variant.getOffsets().push_back(prev_size);
