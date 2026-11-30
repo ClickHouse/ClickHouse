@@ -1375,7 +1375,10 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
 
     /// Drop -Distinct when duplicates do not change the result, so there is no need to build a set of distinct values.
     /// Only -Distinct and -DistinctIf at the end are dropped: `minDistinctState` keeps its state format.
-    if (settings[Setting::optimize_redundant_distinct_in_aggregate_functions])
+    /// A `LowCardinality` argument is kept with -Distinct: it adds each used dictionary value once,
+    /// while the function without -Distinct would make a full copy of the column without `LowCardinality`.
+    bool has_low_cardinality_argument = std::ranges::any_of(argument_types, [](const DataTypePtr & type) { return type->lowCardinality(); });
+    if (settings[Setting::optimize_redundant_distinct_in_aggregate_functions] && !has_low_cardinality_argument)
     {
         for (std::string_view suffix : {"DistinctIf", "Distinct"})
         {

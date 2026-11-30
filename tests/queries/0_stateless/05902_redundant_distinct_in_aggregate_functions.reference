@@ -26,3 +26,5 @@ FUNCTION id: 6, function_name: uniqExactIf, function_type: aggregate, result_typ
 FUNCTION id: 11, function_name: any, function_type: aggregate, result_type: UInt64
 FUNCTION id: 13, function_name: sumDistinct, function_type: aggregate, result_type: UInt64
 FUNCTION id: 2, function_name: minDistinct, function_type: aggregate, result_type: UInt64
+FUNCTION id: 2, function_name: minDistinct, function_type: aggregate, result_type: String
+FUNCTION id: 6, function_name: anyDistinct, function_type: aggregate, result_type: String

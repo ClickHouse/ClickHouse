@@ -23,3 +23,5 @@ DROP TABLE t_min_max_distinct;
 SELECT trim(explain) FROM (EXPLAIN QUERY TREE SELECT minDistinct(number), MAX(DISTINCT number), maxIfDistinct(number, number > 1), minDistinctState(number) FROM numbers(3)) WHERE explain LIKE '%function_type: aggregate%';
 SELECT trim(explain) FROM (EXPLAIN QUERY TREE SELECT uniq(DISTINCT number), uniqExactDistinctIf(number, number > 1), any(DISTINCT number), sum(DISTINCT number) FROM numbers(3)) WHERE explain LIKE '%function_type: aggregate%';
 SELECT trim(explain) FROM (EXPLAIN QUERY TREE SELECT minDistinct(number) FROM numbers(3) SETTINGS optimize_redundant_distinct_in_aggregate_functions = 0) WHERE explain LIKE '%function_type: aggregate%';
+-- A `LowCardinality` argument keeps `-Distinct`, which adds each used dictionary value once instead of a full copy of the column.
+SELECT trim(explain) FROM (EXPLAIN QUERY TREE SELECT minDistinct(x), anyDistinct(x) FROM (SELECT toLowCardinality(toString(number)) AS x FROM numbers(3))) WHERE explain LIKE '%function_type: aggregate%';
