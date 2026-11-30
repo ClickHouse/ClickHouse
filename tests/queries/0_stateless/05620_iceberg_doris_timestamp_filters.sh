@@ -56,7 +56,9 @@ $CLICKHOUSE_LOCAL --session_timezone UTC -q "
 # The same in the `Asia/Shanghai` session time zone: a `timestamp` without time zone is a wall-clock value,
 # so the values and the filter results must not depend on the session time zone.
 # Currently the values are shifted by the session time zone offset (`20:34:56.123456`) and the filters
-# return nothing (https://github.com/ClickHouse/ClickHouse/issues/130025).
+# return nothing (https://github.com/ClickHouse/ClickHouse/issues/130025). The reference records the current
+# behavior; the expected results are `2024-06-11 12:34:56.123456` for the first, second, fifth and sixth queries
+# and `2	2024-05-30 20:34:56.100000` for the last one.
 echo "tb_ts_ntz_filter Asia/Shanghai"
 $CLICKHOUSE_LOCAL --session_timezone Asia/Shanghai -q "
     SELECT * FROM icebergLocal('warehouse/wh/test_db/tb_ts_ntz_filter');
