@@ -17,7 +17,6 @@
 #include <Interpreters/FileCache/Metadata.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
 #include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
-#include <Interpreters/FileCache/FileCachePrioritySettings.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
@@ -278,8 +277,8 @@ public:
 private:
     using MaintenanceTimePoint = FileCacheMaintenanceTask::TimePoint;
 
-    /// Evicts idle clients once per check interval. A job of `maintenance_task`, see `FileCacheMaintenanceTask::Job`.
-    void evictIdleClientsIfDue(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time);
+    /// Evicts idle clients and asks to be called again after the check interval. A job of `maintenance_task`.
+    void runIdleClientEvictionJob(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time);
 
     /// Removes the cache of every client which was not accessed for `ttl`.
     void evictIdleClients(std::chrono::seconds ttl);
@@ -318,9 +317,8 @@ private:
     const size_t drop_cache_threads;
     std::unique_ptr<ThreadPool> drop_cache_pool;
 
-    /// Both must outlive `main_priority`, which keeps pointers to them, so they are declared first.
+    /// Must outlive `main_priority`, which keeps pointers into it, so it is declared first.
     FileCacheMaintenanceTask maintenance_task;
-    FileCachePrioritySettings priority_settings;
 
     /// Per-client last-access timestamps live in the overcommit priority's
     /// `CacheUsage` (reached via `main_priority`). The TTL and check interval are
@@ -328,9 +326,8 @@ private:
     std::atomic<UInt64> idle_client_ttl_sec{0};
     std::atomic<UInt64> idle_client_check_interval_sec{0};
     const UInt64 idle_client_eviction_threads;
-    /// Needs no lock: it is used only by `evictIdleClientsIfDue`, which runs only in the maintenance task.
-    /// A default-constructed value means that no eviction has run yet, so the first run evicts at once.
-    MaintenanceTimePoint last_idle_eviction_time;
+    /// Empty if the cache policy does not track clients.
+    FileCacheMaintenanceTask::JobHandle idle_client_eviction_job;
     /// Decided in the constructor: only overcommit policies with per-user-id
     /// directories track per-client usage, so idle eviction is possible only then.
     bool client_tracking_possible = false;

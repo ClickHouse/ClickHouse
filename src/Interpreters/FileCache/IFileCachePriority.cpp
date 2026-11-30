@@ -1,6 +1,5 @@
 #include <Interpreters/FileCache/IFileCachePriority.h>
 #include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
-#include <Interpreters/FileCache/FileCachePrioritySettings.h>
 #include <Interpreters/FileCache/EvictionCandidates.h>
 #include <Interpreters/FileCache/Metadata.h>
 #include <Interpreters/FileCache/FileSegmentInfo.h>
@@ -29,16 +28,19 @@ IFileCachePriority::IFileCachePriority(QueueType queue_type_, size_t max_size_, 
 {
 }
 
-void IFileCachePriority::registerMaintenanceJobs(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings)
+void IFileCachePriority::registerMaintenanceJobs(FileCacheMaintenanceTask & task, const FileCacheSettings & settings)
 {
-    setMaintenanceTask(task, settings);
-    /// The task calls the job once the interval has passed, after a full batch, and on every `wake`.
-    task.addJob(
+    chassert(!maintenance_holder);
+    maintenance_holder = std::make_unique<Maintenance>(settings);
+
+    /// The task calls the job once the interval has passed, after a full batch, and on its `wake`.
+    maintenance_holder->invalidated_entries_cleanup_job = task.addJob(
         "clean up invalidated entries",
-        [this, &settings](FileCacheMaintenanceTask::TimePoint now, FileCacheMaintenanceTask::TimePoint & next_due_time)
+        [this](FileCacheMaintenanceTask::TimePoint now, FileCacheMaintenanceTask::TimePoint & next_due_time)
         {
-            const auto max_batch = settings.invalidated_entries_cleanup_max_batch.load(std::memory_order_relaxed);
-            next_due_time = now + settings.invalidated_entries_cleanup_interval.load(std::memory_order_relaxed);
+            const auto & cleanup_settings = maintenance_holder->settings;
+            const auto max_batch = cleanup_settings.invalidated_entries_cleanup_max_batch.load(std::memory_order_relaxed);
+            next_due_time = now + cleanup_settings.invalidated_entries_cleanup_interval.load(std::memory_order_relaxed);
             Stopwatch watch;
             const size_t removed_entries = removeInvalidatedEntries(max_batch);
             ProfileEvents::increment(
@@ -48,21 +50,26 @@ void IFileCachePriority::registerMaintenanceJobs(FileCacheMaintenanceTask & task
             if (removed_entries == max_batch)
                 next_due_time = now;
         });
-    task.addJob(
+
+    const auto priority_increases_job = task.addJob(
         "apply priority increases",
-        [this, &settings](FileCacheMaintenanceTask::TimePoint now, FileCacheMaintenanceTask::TimePoint & next_due_time)
-        { applyPriorityIncreasesIfDue(now, next_due_time, settings.priority_increase_max_delay); });
+        [this](FileCacheMaintenanceTask::TimePoint now, FileCacheMaintenanceTask::TimePoint & next_due_time)
+        { applyPriorityIncreasesIfDue(now, next_due_time, maintenance_holder->settings.priority_increase_max_delay); });
+    maintenance_holder->wake_priority_increases_job = [priority_increases_job] { priority_increases_job.wake(); };
+
+    setMaintenance(*maintenance_holder);
 }
 
-void IFileCachePriority::setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings)
+void IFileCachePriority::reloadSettings(const FileCacheSettings & settings)
 {
-    priority_settings = &settings;
-    maintenance_task = &task;
-    wake_maintenance_task = [&task] { task.wake(); };
+    chassert(maintenance_holder);
+    maintenance_holder->settings.set(settings);
+    /// A threshold lowered below the current number of invalidated entries is not reached by a later invalidation.
+    maintenance_holder->invalidated_entries_cleanup_job.wake();
 }
 
 void IFileCachePriority::applyPriorityIncreasesIfDue(
-    MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time, std::chrono::milliseconds max_delay)
+    FileCacheMaintenanceTask::TimePoint now, FileCacheMaintenanceTask::TimePoint & next_due_time, std::chrono::milliseconds max_delay)
 {
     /// The first increase after an apply wakes the task, so with nothing pending the job waits for that. The apply resets
     /// that wake, which a hit applying a full buffer by itself leaves set.

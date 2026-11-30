@@ -1,6 +1,5 @@
 #include <Interpreters/FileCache/EvictionCandidates.h>
 #include <Interpreters/FileCache/FileCache.h>
-#include <Interpreters/FileCache/FileCachePrioritySettings.h>
 #include <Interpreters/FileCache/LRUFileCachePriority.h>
 #include <pcg-random/pcg_random.hpp>
 #include <Common/CurrentMetrics.h>
@@ -242,9 +241,9 @@ void LRUFileCachePriority::addInvalidatedRef(std::weak_ptr<Entry> entry, LRUQueu
 
     /// `wake` is called outside `invalidated_mutex`, because it can take the lock of the schedule pool task.
     /// It is called once, when the count reaches the threshold: the run which it starts sees the later entries too.
-    if (maintenance_task
-        && prev + 1 == priority_settings->invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed))
-        maintenance_task->wake();
+    if (maintenance
+        && prev + 1 == maintenance->settings.invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed))
+        maintenance->invalidated_entries_cleanup_job.wake();
 }
 
 LRUFileCachePriority::LRUIterator::LRUIterator(
@@ -862,14 +861,15 @@ bool LRUFileCachePriority::tryIncreasePriority(
     }
 
     PendingPriorityIncrease increase{entry, lru_iterator.get()};
-    if (pending_priority_increases.tryAdd(increase, wake_maintenance_task))
+    static const std::function<void()> no_wake;
+    if (pending_priority_increases.tryAdd(increase, maintenance ? maintenance->wake_priority_increases_job : no_wake))
     {
         /// So that the task applies within its maximum delay even if no buffer becomes half full. Checked before exchanging,
         /// so that hits do not write a shared cache line. A hit which misses the reset is caught up by the next one.
         if (!maintenance_task_woken_since_last_apply.load(std::memory_order_relaxed)
             && !maintenance_task_woken_since_last_apply.exchange(true, std::memory_order_relaxed)
-            && wake_maintenance_task)
-            wake_maintenance_task();
+            && maintenance)
+            maintenance->wake_priority_increases_job();
         return true;
     }
 
@@ -882,8 +882,8 @@ bool LRUFileCachePriority::tryIncreasePriority(
     {
         ProfileEvents::increment(ProfileEvents::FileSegmentFailToIncreasePriority);
         /// Only a buffer reaching half wakes the maintenance task, and a run of the task may leave this buffer above half.
-        if (wake_maintenance_task)
-            wake_maintenance_task();
+        if (maintenance)
+            maintenance->wake_priority_increases_job();
         return false;
     }
     pending_priority_increases.popBufferOfCurrentThread(increases);
