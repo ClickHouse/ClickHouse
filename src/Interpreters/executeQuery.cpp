@@ -37,6 +37,7 @@
 #include <Processors/Formats/Impl/NullFormat.h>
 
 #include <Parsers/ASTBackupQuery.h>
+#include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -1566,6 +1567,29 @@ static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
     };
 
     removeSettingsFromQuery(ast, limit_settings);
+}
+
+/// PARALLEL WITH and EXECUTE AS run each nested statement with its own ON CLUSTER clause, so clear it on every node.
+static void removeOnClusterFromFuzzedQuery(const ASTPtr & ast)
+{
+    VectorWithMemoryTracking<ASTPtr> nodes_to_process{ast};
+    while (!nodes_to_process.empty())
+    {
+        auto node = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        if (auto * on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(node.get()))
+            on_cluster->cluster.clear();
+
+        /// EXECUTE AS formats `subquery`, which the fuzzer can leave out of `children` when it replaces that slot.
+        if (const auto * execute_as = node->as<ASTExecuteAsQuery>();
+            execute_as && execute_as->subquery && std::ranges::find(node->children, execute_as->subquery) == node->children.end())
+            nodes_to_process.push_back(execute_as->subquery);
+
+        for (const auto & child : node->children)
+            if (child)
+                nodes_to_process.push_back(child);
+    }
 }
 
 class ImplicitTransactionControlExecutor
@@ -4005,7 +4029,16 @@ static BlockIO executeQueryImpl(
                 {
                     /// The query may have failed with MEMORY_LIMIT_EXCEEDED, try to preserve original exception
                     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
-                    logProcessorProfile(context, query_pipeline.getProcessors(), elem.exception_code, elem.exception);
+                    try
+                    {
+                        logProcessorProfile(context, query_pipeline.getProcessors(), elem.exception_code, elem.exception);
+                    }
+                    catch (...)
+                    {
+                        /// The message string and the logger are created before tryLogCurrentException takes its own lock
+                        LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
+                        tryLogCurrentException(getLogger("executeQuery"), "while writing processors_profile_log");
+                    }
                 }
             };
 
@@ -4209,6 +4242,9 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         /// Drop any SETTINGS that would override the fuzz-context resource caps below; otherwise a
         /// seed/fuzzed `SETTINGS max_rows_to_read = 0` (etc.) lets the heavy query run unbounded.
         stripFuzzerSafetyLimitSettings(fuzzed_ast);
+
+        /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
+        removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
