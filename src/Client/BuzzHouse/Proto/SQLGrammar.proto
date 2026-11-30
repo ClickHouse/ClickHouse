@@ -2621,6 +2621,7 @@ message SystemCommand {
         /// Fail points are node-local, so no `ON CLUSTER`
         bool disable_all_failpoints = 126;
         ResetFileLog reset_filelog = 127;
+        bool drop_ai_function_result_cache = 128;
     }
 }
 

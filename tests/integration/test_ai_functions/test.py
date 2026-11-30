@@ -81,6 +81,7 @@ def get_profile_events(query_id, query_type="QueryFinish"):
             ProfileEvents['AIRetryBackoffMicroseconds'] AS retry_backoff_us,
             ProfileEvents['AIFunctionResultCacheHits'] AS cache_hits,
             ProfileEvents['AIFunctionResultCacheMisses'] AS cache_misses,
+            ProfileEvents['AIFunctionResultCacheEvictions'] AS evictions,
             peak_threads_usage AS peak_threads
         FROM system.query_log
         WHERE query_id = '{query_id}' AND type = '{query_type}'
@@ -3424,3 +3425,215 @@ def test_result_cache_is_per_user(started_cluster):
             assert int(get_profile_events(qid)["api_calls"]) == api_calls
     finally:
         instance.query(f"DROP USER IF EXISTS {user}")
+
+
+def run_with_cache(sql, prefix, extra_settings=None):
+    """Runs `sql` with the cache enabled and returns its AI counters."""
+    qid = unique_query_id(prefix)
+    instance.query(sql, settings={**CACHE_ON, **(extra_settings or {})}, query_id=qid)
+    return get_profile_events(qid)
+
+
+def _chat_params(model, credentials="ai_mock", **params):
+    pairs = {"credentials": credentials, "model": model, "temperature": "0", **params}
+    return "map(" + ", ".join(f"'{k}', '{v}'" for k, v in pairs.items()) + ")"
+
+
+_EXTRACT_SCHEMA_A = '{"name": "person name"}'
+_EXTRACT_SCHEMA_B = '{"name": "person name", "age": "person age"}'
+
+# Each case is a pair of calls with the same input that differ in one part of the request. `{m}` is the model.
+_RESULT_CACHE_KEY_CASES = {
+    "function": (
+        "aiGenerate('x', {chat})",
+        "aiTranslate('x', 'French', {chat})",
+    ),
+    "named_collection": (
+        "aiGenerate('x', {chat})",
+        "aiGenerate('x', {chat_other_endpoint})",
+    ),
+    "max_tokens": (
+        "aiGenerate('x', {chat_100_tokens})",
+        "aiGenerate('x', {chat_200_tokens})",
+    ),
+    "dimensions": (
+        "aiEmbed('x', '{m}', map('credentials', 'ai_embed', 'dimensions', '4'))",
+        "aiEmbed('x', '{m}', map('credentials', 'ai_embed', 'dimensions', '8'))",
+    ),
+    "target_language": (
+        "aiTranslate('x', 'French', {chat})",
+        "aiTranslate('x', 'German', {chat})",
+    ),
+    "response_format": (
+        f"aiExtract('x', '{_EXTRACT_SCHEMA_A}', {{chat}})",
+        f"aiExtract('x', '{_EXTRACT_SCHEMA_B}', {{chat}})",
+    ),
+    "identical": (
+        "aiGenerate('x', {chat_100_tokens})",
+        "aiGenerate('x', {chat_100_tokens})",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_RESULT_CACHE_KEY_CASES))
+def test_result_cache_key_parts(started_cluster, case):
+    """A wrong hit silently returns a wrong answer: requests that differ in any part of the key are each sent
+    to the provider. A repeat of an identical request is a hit."""
+    # The same mock, under another endpoint string.
+    instance.query(
+        f"CREATE NAMED COLLECTION IF NOT EXISTS ai_mock_loopback_ip AS "
+        f"provider = 'openai', "
+        f"endpoint = 'http://127.0.0.1:{MOCK_PORT}/v1/chat/completions', "
+        f"model = 'test-model', "
+        f"api_key = 'test-key'"
+    )
+    model = unique_model()
+    substitutions = {
+        "m": model,
+        "chat": _chat_params(model),
+        "chat_other_endpoint": _chat_params(model, credentials="ai_mock_loopback_ip"),
+        "chat_100_tokens": _chat_params(model, max_tokens=100),
+        "chat_200_tokens": _chat_params(model, max_tokens=200),
+    }
+    first, second = _RESULT_CACHE_KEY_CASES[case]
+    for name, value in substitutions.items():
+        first = first.replace(f"{{{name}}}", value)
+        second = second.replace(f"{{{name}}}", value)
+
+    events = run_with_cache(f"SELECT {first}", "result_cache_key_first")
+    assert (int(events["api_calls"]), int(events["cache_hits"])) == (1, 0)
+
+    events = run_with_cache(f"SELECT {second}", "result_cache_key_second")
+    if case == "identical":
+        assert (int(events["api_calls"]), int(events["cache_hits"])) == (0, 1)
+    else:
+        assert (int(events["api_calls"]), int(events["cache_hits"]), int(events["cache_misses"])) == (1, 0, 1)
+
+
+@pytest.mark.parametrize("credentials", ["ai_truncated", "ai_content_filter"])
+def test_result_cache_does_not_store_rejected_responses(started_cluster, credentials):
+    """An HTTP 200 response that is rejected (truncated, or withheld by a content filter) is not cached."""
+    sql = f"SELECT aiGenerate('hello', {_chat_params(unique_model(), credentials=credentials)})"
+    settings = {"ai_function_throw_on_error": 0, "ai_function_max_retries": 0}
+    for prefix in ("result_cache_rejected_first", "result_cache_rejected_second"):
+        events = run_with_cache(sql, prefix, settings)
+        assert int(events["api_calls"]) == 1
+        assert int(events["cache_hits"]) == 0
+        assert int(events["rows_skipped"]) == 1
+
+
+def test_result_cache_shared_by_embed_and_similarity(started_cluster):
+    """`aiEmbed` and `aiSimilarity` send the same request for a text, so `aiSimilarity` reuses the embedding
+    `aiEmbed` received and sends only the other text. The mock bills one token per input character."""
+    model = unique_model()
+    events = run_with_cache(f"SELECT aiEmbed('shared', '{model}', map('credentials', 'ai_embed'))", "result_cache_embed_fill")
+    assert int(events["api_calls"]) == 1
+
+    qid = unique_query_id("result_cache_similarity")
+    result = instance.query(
+        f"SELECT aiSimilarity('shared', 'other', '{model}', map('credentials', 'ai_embed'))",
+        settings=CACHE_ON,
+        query_id=qid,
+    )
+    assert parse_nullable_float(result) == pytest.approx(expected_similarity("shared", "other"), abs=1e-4)
+    events = get_profile_events(qid)
+    assert int(events["api_calls"]) == 1
+    assert int(events["input_tokens"]) == len("other")
+    assert int(events["cache_hits"]) == 1
+    assert int(events["cache_misses"]) == 1
+
+
+def test_result_cache_does_not_use_input_token_quota(started_cluster):
+    """A cached response spends no tokens, so a quota that fits only the first request accepts the query.
+    The same rows without the cache hit the quota. The mock bills 10 input tokens per chat call."""
+    sql = same_text_classify(5, unique_model())
+    settings = {"ai_function_max_input_tokens_per_query": 10, "ai_function_max_concurrent_requests_per_thread": 1}
+    events = run_with_cache(sql, "result_cache_token_quota", settings)
+    assert int(events["api_calls"]) == 1
+    assert int(events["cache_hits"]) == 4
+    assert int(events["rows_processed"]) == 5
+
+    error = instance.query_and_get_error(sql, settings={**CACHE_ON, **settings, "ai_function_enable_result_cache": 0})
+    assert "LIMIT_EXCEEDED" in error
+
+
+@pytest.mark.parametrize("function", ["aiEmbed", "aiGenerate"])
+def test_result_cache_mixed_block(started_cluster, function):
+    """One block with a cache hit, a miss, a repeat of the miss, `NULL` and an empty string. Rows keep their order.
+    `aiEmbed` sends neither `NULL` nor the empty string, a chat function sends the empty string."""
+    model = unique_model()
+    if function == "aiEmbed":
+        call = lambda arg: f"aiEmbed({arg}, '{model}', map('credentials', 'ai_embed'))"
+    else:
+        call = lambda arg: f"aiGenerate({arg}, {_chat_params(model)})"
+
+    run_with_cache(f"SELECT {call(repr('hit'))}", "result_cache_mixed_fill")
+
+    qid = unique_query_id("result_cache_mixed")
+    result = instance.query(
+        f"SELECT {call('x')} FROM (SELECT arrayJoin(['hit', NULL, 'miss', '', 'miss']::Array(Nullable(String))) AS x)",
+        settings={**CACHE_ON, "ai_function_max_concurrent_requests_per_thread": 8},
+        query_id=qid,
+    )
+    lines = result.splitlines()
+    events = get_profile_events(qid)
+    if function == "aiEmbed":
+        rows = [parse_embedding(line) for line in lines]
+        expected = [mock_embedding("hit", 4), [], mock_embedding("miss", 4), [], mock_embedding("miss", 4)]
+        assert rows == [pytest.approx(v, abs=1e-3) for v in expected]
+        # 'hit' and the repeat of 'miss' are hits. `NULL` and '' are not sent and not counted.
+        assert (int(events["api_calls"]), int(events["cache_hits"]), int(events["cache_misses"])) == (1, 2, 1)
+        assert (int(events["rows_processed"]), int(events["rows_skipped"])) == (3, 0)
+    else:
+        assert lines == ["hit", "\\N", "miss", "", "miss"]
+        # 'hit' and the repeat of 'miss' are hits, 'miss' and '' are sent.
+        assert (int(events["api_calls"]), int(events["cache_hits"]), int(events["cache_misses"])) == (2, 2, 2)
+        assert (int(events["rows_processed"]), int(events["rows_skipped"])) == (4, 0)
+
+
+AI_RESULT_CACHE_CONFIG = "/etc/clickhouse-server/config.d/ai_function_result_cache.xml"
+
+
+def _set_ai_result_cache_config(**settings):
+    body = "".join(f"<{name}>{value}</{name}>" for name, value in settings.items())
+    instance.replace_config(AI_RESULT_CACHE_CONFIG, f"<clickhouse>{body}</clickhouse>")
+    instance.query("SYSTEM RELOAD CONFIG")
+
+
+def test_result_cache_clear_ttl_and_evictions(started_cluster):
+    """`SYSTEM CLEAR AI FUNCTION RESULT CACHE` drops the cached responses. A response older than
+    `ai_function_result_cache_ttl` is sent again and counts as an eviction, as does a response dropped
+    because the cache is full."""
+    try:
+        sql = same_text_classify(1, unique_model())
+        assert int(run_with_cache(sql, "result_cache_clear_fill")["api_calls"]) == 1
+        assert int(run_with_cache(sql, "result_cache_clear_hit")["cache_hits"]) == 1
+        instance.query("SYSTEM CLEAR AI FUNCTION RESULT CACHE")
+        events = run_with_cache(sql, "result_cache_clear_after")
+        assert (int(events["api_calls"]), int(events["cache_hits"])) == (1, 0)
+
+        _set_ai_result_cache_config(ai_function_result_cache_ttl=1)
+        sql = same_text_classify(1, unique_model())
+        assert int(run_with_cache(sql, "result_cache_ttl_fill")["api_calls"]) == 1
+        events = wait_condition(
+            lambda: run_with_cache(sql, "result_cache_ttl"),
+            lambda e: int(e["cache_hits"]) == 0,
+            max_attempts=60,
+            delay=0.5,
+        )
+        assert (int(events["api_calls"]), int(events["cache_misses"]), int(events["evictions"])) == (1, 1, 1)
+
+        # Each response of about 3 KB, so the second one does not fit next to the first.
+        _set_ai_result_cache_config(ai_function_result_cache_size=4096, ai_function_result_cache_ttl=0)
+        # Small responses of earlier queries can still fit, and would be evicted too.
+        instance.query("SYSTEM CLEAR AI FUNCTION RESULT CACHE")
+        model = unique_model()
+        first = f"SELECT aiGenerate(repeat('a', 3000), {_chat_params(model)}) FORMAT Null"
+        second = f"SELECT aiGenerate(repeat('b', 3000), {_chat_params(model)}) FORMAT Null"
+        assert int(run_with_cache(first, "result_cache_evict_first")["evictions"]) == 0
+        events = run_with_cache(second, "result_cache_evict_second")
+        assert (int(events["api_calls"]), int(events["evictions"])) == (1, 1)
+        assert int(run_with_cache(first, "result_cache_evict_again")["api_calls"]) == 1
+    finally:
+        instance.exec_in_container(["rm", "-f", AI_RESULT_CACHE_CONFIG])
+        instance.query("SYSTEM RELOAD CONFIG")

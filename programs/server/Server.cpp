@@ -419,7 +419,6 @@ namespace ServerSetting
     extern const ServerSettingsString query_condition_cache_policy;
     extern const ServerSettingsUInt64 query_condition_cache_size;
     extern const ServerSettingsDouble query_condition_cache_size_ratio;
-    extern const ServerSettingsUInt64 ai_function_result_cache_size;
     extern const ServerSettingsString encryption_header_cache_policy;
     extern const ServerSettingsUInt64 encryption_header_cache_size;
     extern const ServerSettingsDouble encryption_header_cache_size_ratio;
@@ -472,6 +471,8 @@ namespace ServerSetting
     extern const ServerSettingsNonZeroUInt64 ai_function_max_thread_pool_size;
     extern const ServerSettingsUInt64 ai_function_max_thread_pool_free_size;
     extern const ServerSettingsUInt64 ai_function_thread_pool_queue_size;
+    extern const ServerSettingsUInt64 ai_function_result_cache_size;
+    extern const ServerSettingsUInt64 ai_function_result_cache_ttl;
     extern const ServerSettingsUInt64 page_cache_history_window_ms;
     extern const ServerSettingsString page_cache_policy;
     extern const ServerSettingsDouble page_cache_size_ratio;
@@ -2595,7 +2596,7 @@ try
         ai_function_result_cache_size = max_cache_size;
         LOG_INFO(log, "Lowered AI function result cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(ai_function_result_cache_size));
     }
-    global_context->setAIFunctionResultCache(ai_function_result_cache_size);
+    global_context->setAIFunctionResultCache(ai_function_result_cache_size, server_settings[ServerSetting::ai_function_result_cache_ttl]);
 
     String encryption_header_cache_policy = server_settings[ServerSetting::encryption_header_cache_policy];
     size_t encryption_header_cache_size = server_settings[ServerSetting::encryption_header_cache_size];

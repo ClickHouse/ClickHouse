@@ -4814,6 +4814,7 @@ CONV_FN(SystemCommand, cmd)
         {CmdType::kDropPaimonMetadataCache, {"DROP PAIMON METADATA CACHE", true}},
         {CmdType::kDropPointInPolygonCache, {"DROP POINT IN POLYGON CACHE", true}},
         {CmdType::kDropAvroSchemaCache, {"DROP AVRO SCHEMA CACHE", true}},
+        {CmdType::kDropAiFunctionResultCache, {"DROP AI FUNCTION RESULT CACHE", true}},
         {CmdType::kDisableAllFailpoints, {"DISABLE ALL FAILPOINTS", false}},
         {CmdType::kStopAllBackground, {"STOP ALL BACKGROUND", false}},
         {CmdType::kStartAllBackground, {"START ALL BACKGROUND", false}},

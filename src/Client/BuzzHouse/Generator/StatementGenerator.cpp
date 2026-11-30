@@ -3046,6 +3046,7 @@ void StatementGenerator::generateNextSystemStatement(RandomGenerator & rg, const
         {3, [&] { sc->set_drop_paimon_metadata_cache(true); }},
         {3, [&] { sc->set_drop_point_in_polygon_cache(true); }},
         {3, [&] { sc->set_drop_avro_schema_cache(true); }},
+        {3, [&] { sc->set_drop_ai_function_result_cache(true); }},
         {3 * static_cast<uint32_t>(!fc.disks.empty()), [&] { sc->set_drop_disk_metadata_cache(rg.pickRandomly(fc.disks).name); }},
         {3 * static_cast<uint32_t>(supports_cloud_features || fc.has_distributed_cache),
          [&]

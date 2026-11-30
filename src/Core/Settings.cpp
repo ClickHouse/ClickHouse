@@ -11125,7 +11125,7 @@ If false (default), AI functions refuse to use a named-collection `endpoint` tha
     DECLARE(Bool, ai_function_enable_result_cache, true, R"(
 When enabled, an AI function reuses a response that the server already received for the same request of the same user, in this or an earlier query, instead of sending the request to the provider again. Requests with a non-zero `temperature` are always sent. The size of the cache is set by the server setting [`ai_function_result_cache_size`](/reference/settings/server-settings/settings/ai-function#ai_function_result_cache_size).
 )", BETA, \
-        {"26.12", false, true, "New setting. AI functions reuse the response to a request that the server already sent instead of sending it again."}) \
+        {"26.12", false, true, "New setting"}) \
     \
     /* ####################################################### */ \
     /* ########### START OF EXPERIMENTAL FEATURES ############ */ \

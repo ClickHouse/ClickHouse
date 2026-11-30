@@ -6339,14 +6339,14 @@ void Context::clearQueryConditionCache() const
         shared->query_condition_cache->clear();
 }
 
-void Context::setAIFunctionResultCache(size_t max_size_in_bytes)
+void Context::setAIFunctionResultCache(size_t max_size_in_bytes, UInt64 ttl_seconds)
 {
     std::lock_guard lock(shared->mutex);
 
     if (shared->ai_function_result_cache)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "AI function result cache has been already created.");
 
-    shared->ai_function_result_cache = std::make_shared<AIFunctionResultCache>(max_size_in_bytes);
+    shared->ai_function_result_cache = std::make_shared<AIFunctionResultCache>(max_size_in_bytes, ttl_seconds);
 }
 
 AIFunctionResultCachePtr Context::getAIFunctionResultCache() const
@@ -6369,6 +6369,15 @@ void Context::updateAIFunctionResultCacheConfiguration(const Poco::Util::Abstrac
         LOG_DEBUG(shared->log, "Lowered AI function result cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(size));
     }
     shared->ai_function_result_cache->setMaxSizeInBytes(size);
+    shared->ai_function_result_cache->setTTL(config.getUInt64("ai_function_result_cache_ttl", DEFAULT_AI_FUNCTION_RESULT_CACHE_TTL));
+}
+
+void Context::clearAIFunctionResultCache() const
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (shared->ai_function_result_cache)
+        shared->ai_function_result_cache->clear();
 }
 
 void Context::setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio)

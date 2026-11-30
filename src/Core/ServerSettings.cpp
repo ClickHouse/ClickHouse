@@ -243,6 +243,12 @@ Maximum size in bytes of the cache of AI provider responses shared by all querie
 This setting can be modified at runtime and will take effect immediately.
 </Note>
 )", 0) \
+    DECLARE(UInt64, ai_function_result_cache_ttl, DEFAULT_AI_FUNCTION_RESULT_CACHE_TTL, R"(
+Time in seconds after which a response in the AI function result cache is not used anymore and the request is sent to the provider again. 0 means that responses never expire.
+<Note>
+This setting can be modified at runtime and will take effect immediately.
+</Note>
+)", 0) \
     DECLARE(UInt64, max_format_parsing_thread_pool_free_size, 0, R"(
 Maximum number of idle standby threads to keep in the thread pool for parsing input.
 )", 0) \
@@ -3961,6 +3967,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"mmap_cache_size", {std::to_string(context->getMMappedFileCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
             {"query_condition_cache_size", {std::to_string(context->getQueryConditionCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
             {"ai_function_result_cache_size", {std::to_string(context->getAIFunctionResultCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
+            {"ai_function_result_cache_ttl", {std::to_string(context->getAIFunctionResultCache()->getTTL()), ChangeableWithoutRestart::Yes}},
             {"encryption_header_cache_size", {std::to_string(context->getEncryptionHeaderCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
             {"primary_index_cache_size", {std::to_string(context->getPrimaryIndexCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
             {"statistics_cache_size", {std::to_string(context->getStatisticsCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},

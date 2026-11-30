@@ -7,12 +7,15 @@
 #include <Columns/ColumnNullable.h>
 #include <Common/Exception.h>
 #include <Common/HashTable/HashMap.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/MemoryTrackerUtils.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/ProfileEvents.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
+#include <Common/memory.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -21,6 +24,7 @@
 #include <IO/ConnectionTimeouts.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <IO/UncompressedCache.h>
 #include <base/scope_guard.h>
 
 #include <Poco/Net/IPAddress.h>
@@ -461,7 +465,6 @@ SipHash hashRequestPrefix(
     if (user_id)
         hash.update(user_id->toUnderType());
     hashString(hash, function_name);
-    hashString(hash, collection.collection_name);
     hashString(hash, collection.provider);
     hashString(hash, collection.endpoint);
     hashString(hash, collection.api_version);
@@ -475,6 +478,31 @@ UInt128 resultCacheKey(const SipHash & request_prefix, std::string_view input)
     SipHash hash = request_prefix;
     hashString(hash, input);
     return hash.get128();
+}
+
+/// Bytes charged for the heap allocation of `str`, 0 when it is stored inline.
+size_t heapBytes(const String & str)
+{
+    return str.capacity() > String().capacity() ? ::Memory::getActualAllocationSize(str.capacity() + 1) : 0;
+}
+
+/// Stores a response the current query received in `cache`. The response becomes the server's: it no longer counts
+/// against the query and its user, and is released as the server's, not by the query that evicts it.
+std::shared_ptr<AIFunctionResult> setInResultCache(
+    AIFunctionResultCache & cache, const UInt128 & key, String text, VectorWithMemoryTracking<Float32> embedding)
+{
+    auto result = std::allocate_shared<AIFunctionResult>(ServerOwnedCacheEntryAllocator<AIFunctionResult>());
+    result->text = std::move(text);
+    result->embedding = std::move(embedding);
+
+    /// Outside the blocker, which would flush the memory the thread has not flushed yet to the global tracker only.
+    handOverCurrentQueryMemoryToServer(heapBytes(result->text) + result->embedding.capacity() * sizeof(Float32));
+
+    {
+        MemoryTrackerBlockerInThread not_charged_to_query_or_user;
+        cache.set(key, result);
+    }
+    return result;
 }
 
 void embedTextsWithoutCache(
@@ -618,7 +646,7 @@ void FunctionBaseAI::embedTexts(
     for (size_t i = 0; i < inputs.size(); ++i)
     {
         const UInt128 key = resultCacheKey(request_prefix, inputs[i]);
-        if (auto cached = result_cache->get(key))
+        if (auto cached = result_cache->getIfFresh(key))
         {
             result.embeddings[i] = cached->embedding;
             ++result.texts_embedded;
@@ -687,11 +715,8 @@ void FunctionBaseAI::embedTexts(
 
     for (size_t k = 0; k < misses.size(); ++k)
     {
-        if (miss_result.embeddings[k].empty())
-            continue;
-        auto cached = std::make_shared<AIFunctionResult>();
-        cached->embedding = std::move(miss_result.embeddings[k]);
-        result_cache->set(miss_keys[k], cached);
+        if (!miss_result.embeddings[k].empty())
+            setInResultCache(*result_cache, miss_keys[k], {}, std::move(miss_result.embeddings[k]));
     }
 }
 
@@ -831,7 +856,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             if (result_cache)
             {
                 wave_keys[slot] = resultCacheKey(request_prefix, user_message);
-                wave_results[slot] = result_cache->get(wave_keys[slot]);
+                wave_results[slot] = result_cache->getIfFresh(wave_keys[slot]);
                 if (wave_results[slot])
                 {
                     ++cache_hits;
@@ -839,7 +864,8 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
                     continue;
                 }
 
-                /// Counted when the output of that row is known.
+                /// A duplicate of a request sent earlier in this wave: its response has not been received yet, so it is not
+                /// in the cache. This row takes that response when it arrives, and is counted then.
                 if (const auto * sent = wave_sent_keys.find(wave_keys[slot]))
                 {
                     wave_same_as[slot] = sent->getMapped();
@@ -933,9 +959,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             {
                 /// The response is stored after the whitespace trimming above but before post-processing, which a cache
                 /// hit applies again.
-                wave_results[k] = std::make_shared<AIFunctionResult>();
-                wave_results[k]->text = std::move(response);
-                result_cache->set(wave_keys[k], wave_results[k]);
+                wave_results[k] = setInResultCache(*result_cache, wave_keys[k], std::move(response), {});
             }
         }
     }
