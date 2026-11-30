@@ -276,6 +276,8 @@ namespace
         [[nodiscard]] PatchShape member(std::string_view name) const;
         /// The member `name`, or the member at `index` if the name is not known.
         [[nodiscard]] PatchShape memberAt(size_t index, std::optional<std::string_view> name) const;
+        /// The member at the dotted path `names` of member names if the patch sets it. A name may contain dots unless they are escaped.
+        [[nodiscard]] std::optional<PatchShape> atPath(std::string_view names, bool escaped_dots) const;
         /// The shape with `value` if a `JSON` patch sets the value itself, else a shape without it.
         [[nodiscard]] PatchShape typedValue() const;
         /// The carrier of `value`; none for NULL.
@@ -362,14 +364,22 @@ namespace
         /// Whether the patch sets `path` to null. Only a typed path can: a dynamic path is NULL where the patch does not set it.
         [[nodiscard]] bool isNullAt(size_t row, std::string_view path) const
         {
+            if (parent)
+            {
+                const auto shape = parent->atPath(path, escape_dots_in_keys);
+                return shape && shape->isNull();
+            }
             auto it = patch.getTypedPaths().find(path);
-            return it != patch.getTypedPaths().end() && isTypedPathSet(path) && it->second->isNullAt(row);
+            return it != patch.getTypedPaths().end() && it->second->isNullAt(row);
         }
 
         /// The value at `path` if the patch sets `path` itself: of a typed path, or a `Dynamic` value of a dynamic path
-        /// or of the shared data. Else the shape of a whole value.
+        /// or of the shared data, or for a patch inside another one, the value that one sets. Else the shape of a whole value.
         [[nodiscard]] PatchShape typedValue(size_t row, std::string_view path) const
         {
+            if (parent)
+                return parent->atPath(path, escape_dots_in_keys).value_or(PatchShape{});
+
             if (auto it = patch.getTypedPaths().find(path); it != patch.getTypedPaths().end())
                 return PatchShape::ofValue(*it->second, patch_type.getTypedPaths().find(path)->second, row, escape_dots_in_keys, nullptr);
 
@@ -389,7 +399,7 @@ namespace
         }
 
     private:
-        [[nodiscard]] bool isTypedPathSet(std::string_view path) const { return !parent || parent->isSet(path); }
+        [[nodiscard]] bool isTypedPathSet(std::string_view path) const { return !parent || parent->atPath(path, escape_dots_in_keys); }
 
         const ColumnObject & patch;
         const DataTypeObject & patch_type;
@@ -591,6 +601,25 @@ namespace
         if (node && index < node->MemberCount())
             return ofNode(&(node->MemberBegin() + index)->value);
         return {};
+    }
+
+    std::optional<PatchShape> PatchShape::atPath(std::string_view names, bool escaped_dots) const
+    {
+        for (size_t end = names.find('.');; end = names.find('.', end + 1))
+        {
+            const String name(names.substr(0, end));
+            const String key = escaped_dots ? unescapeDotInJSONKey(name) : name;
+            if (isSet(key))
+            {
+                auto shape = member(key);
+                if (end == std::string_view::npos)
+                    return shape;
+                if (auto below = shape.atPath(names.substr(end + 1), escaped_dots))
+                    return below;
+            }
+            if (end == std::string_view::npos || escaped_dots)
+                return std::nullopt;
+        }
     }
 
     /// The paths of a `JSON` value that one patch object changes.
