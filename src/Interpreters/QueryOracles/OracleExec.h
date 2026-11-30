@@ -3,6 +3,9 @@
 #include <Core/Field.h>
 #include <Interpreters/Context_fwd.h>
 
+#include <boost/noncopyable.hpp>
+
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -22,6 +25,22 @@ enum class ResultShape : uint8_t
     SortedBag,   /// sorted, duplicates kept — the default for every equality oracle
     SortedSet,   /// sorted + deduplicated — only with a written per-oracle justification
     Ordered,     /// row order preserved — only under a total-order precheck / determinism argument
+};
+
+/// Called with every read `OracleExec` runs on this thread (`executeRows`, `executeScalar`) before it executes,
+/// so the dispatch can record the data versions the reads observed.
+using OracleReadObserver = std::function<void(const std::string & sql, const ContextPtr & context)>;
+
+/// Installs `observer` for the current thread for its lifetime, restoring the previous one afterwards.
+class ScopedOracleReadObserver : private boost::noncopyable
+{
+public:
+    explicit ScopedOracleReadObserver(OracleReadObserver observer_);
+    ~ScopedOracleReadObserver();
+
+private:
+    OracleReadObserver observer;
+    const OracleReadObserver * previous;
 };
 
 /// The single execution layer for oracle sub-queries. Wraps `makeOracleContext` (which pins the

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Field.h>
+#include <Core/Names.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/SelectUnionMode.h>
@@ -139,6 +140,15 @@ private:
 
     /// Format an AST to a one-line SQL string.
     static String formatAST(const ASTPtr & ast);
+
+    /// Records the active parts of the tables `query` reads, before it is executed.
+    void recordReadParts(const String & query, const ContextPtr & context);
+
+    /// Whether the parts recorded for a query of the current oracle have changed since.
+    [[nodiscard]] bool readPartsChanged(const ContextPtr & context) const;
+
+    /// Each query the current oracle executed, with the parts recorded before it.
+    std::vector<std::pair<ASTPtr, Strings>> read_parts;
 
     LoggerPtr logger = getLogger("QueryOracleChecker");
 };

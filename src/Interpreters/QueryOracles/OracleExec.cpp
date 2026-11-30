@@ -26,6 +26,14 @@ extern const int TOO_MANY_BYTES;
 namespace
 {
 
+thread_local const OracleReadObserver * current_read_observer = nullptr;
+
+void notifyReadObserver(const std::string & sql, const ContextPtr & context)
+{
+    if (current_read_observer)
+        (*current_read_observer)(sql, context);
+}
+
 /// Split TabSeparated output into rows. ClickHouse always terminates a TSV row with `\n`, so the
 /// canonical form is `<row1>\n...\n<rowN>\n`. Strip exactly one trailing `\n` if present (it
 /// terminates the last row, not a separator), then split on `\n`. This produces the right number
@@ -74,6 +82,17 @@ ThreadGroupSwitcher switchToThreadGroupOf(const ContextPtr & oracle_context)
 
 }
 
+ScopedOracleReadObserver::ScopedOracleReadObserver(OracleReadObserver observer_)
+    : observer(std::move(observer_)), previous(current_read_observer)
+{
+    current_read_observer = &observer;
+}
+
+ScopedOracleReadObserver::~ScopedOracleReadObserver()
+{
+    current_read_observer = previous;
+}
+
 ContextMutablePtr OracleExec::makeOracleContext(const ContextMutablePtr & base_context)
 {
     auto session_context = Context::createCopy(base_context);
@@ -103,6 +122,7 @@ std::optional<Rows> OracleExec::executeRows(
     oracle_context->setDefaultFormat("TabSeparated");
     for (const auto & [name, value] : overlay)
         oracle_context->setSetting(name, value);
+    notifyReadObserver(sql, oracle_context);
     auto thread_group_switcher = switchToThreadGroupOf(oracle_context);
 
     /// Use the ReadBuffer/WriteBuffer executeQuery API — crash-safe because ClickHouse handles all
@@ -166,6 +186,7 @@ std::optional<Field> OracleExec::executeScalar(
     auto oracle_context = makeOracleContext(base_context);
     for (const auto & [name, value] : overlay)
         oracle_context->setSetting(name, value);
+    notifyReadObserver(sql, oracle_context);
     auto thread_group_switcher = switchToThreadGroupOf(oracle_context);
 
     auto result = executeQuery(sql, oracle_context, QueryFlags{.internal = true});

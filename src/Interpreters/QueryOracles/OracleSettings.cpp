@@ -73,16 +73,15 @@ std::span<const PinnedSetting> oraclePinnedSettings()
         p.push_back({"max_result_bytes", Field(UInt64(MAX_ORACLE_OUTPUT_SIZE)), "oracle result byte cap (throws)"});
         p.push_back({"result_overflow_mode", Field(String("throw")), "result cap must throw, not truncate"});
 
-        /// Parallelism is deliberately NOT pinned. An earlier revision pinned `max_threads`
-        /// (and the sibling parallelism knobs) to 1 to dodge a nested-pipeline-teardown
-        /// heap-use-after-free TSan caught. The root cause was the nested sub-query running on
-        /// the caller's (fuzzed query) thread group; `OracleExec::switchToThreadGroupOf` now runs
-        /// every sub-query on `ThreadGroup::createForQuery(oracle_context)` under an RAII
-        /// `ThreadGroupSwitcher`, so its workers are owned and joined under the sub-query's own
-        /// group, and the blocking `executeQuery` drains the pipeline before that switcher is
-        /// destroyed — the window the pin guarded no longer exists. Pinning single-thread also
-        /// blinded the oracle to every parallel-execution bug, so running at the default thread
-        /// count is intentional coverage.
+        /// Run oracle sub-queries single-threaded so the nested pipeline cannot have
+        /// background-pool workers running while the caller tears the pipeline down. TSan
+        /// caught a heap-use-after-free that fired exactly in that window; constraining the
+        /// nested execution to the caller thread closes the race. Do NOT raise these without
+        /// the dedicated TSan-soak validation milestone.
+        p.push_back({"max_threads", Field(UInt64(1)), "single-thread pin closes a pipeline-teardown UAF (TSan)"});
+        p.push_back({"max_insert_threads", Field(UInt64(1)), "single-thread pin (see max_threads)"});
+        p.push_back({"max_final_threads", Field(UInt64(1)), "single-thread pin (see max_threads)"});
+        p.push_back({"output_format_parallel_formatting", Field(false), "single-thread pin (see max_threads)"});
 
         /// `SET implicit_transaction=1` would wrap oracle statements in a transaction under which
         /// DDL / unsupported statement kinds throw NOT_IMPLEMENTED, silently disabling every fixture
@@ -92,6 +91,17 @@ std::span<const PinnedSetting> oraclePinnedSettings()
         /// scratch objects. `OracleFixture` fails closed instead: it reports `valid() == false` when
         /// the base context is read-only or DDL is disallowed, and the fixture oracles skip.
         p.push_back({"implicit_transaction", Field(false), "oracle statements must not run inside an implicit transaction (DDL throws)"});
+
+        /// The rows are collected as TabSeparated text: an inherited `format` / `output_format`
+        /// override wins over the context's default format, and HTTP framing wraps rows in packets.
+        p.push_back({"format", Field(String("")), "inherited format override would change the collected row text"});
+        p.push_back({"output_format", Field(String("TabSeparated")), "rows are compared as TabSeparated text"});
+        p.push_back({"framing_output_format", Field(String("None")), "rows are compared without HTTP framing"});
+
+        /// A fixture seed INSERT routed to the async insert queue may not be committed before the reads.
+        p.push_back({"async_insert", Field(false), "fixture seed INSERTs must commit before the reads"});
+        /// A leaked drop-ignore probability (stress runner) would leave the fixture tables behind.
+        p.push_back({"ignore_drop_queries_probability", Field(Float64(0)), "fixture cleanup DROP must not be ignored"});
 
         return p;
     }();

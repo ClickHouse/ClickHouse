@@ -78,13 +78,28 @@ namespace DB
 namespace Setting
 {
 extern const SettingsBool ast_fuzzer_oracle;
+extern const SettingsBool enable_global_with_statement;
+extern const SettingsBool final;
 extern const SettingsJoinStrictness join_default_strictness;
 extern const SettingsBool make_distributed_plan;
+extern const SettingsUInt64 max_expanded_ast_elements;
+extern const SettingsUInt64 max_parser_backtracks;
+extern const SettingsUInt64 max_parser_depth;
+extern const SettingsUInt64 max_query_size;
 }
 
 namespace ErrorCodes
 {
+extern const int ABORTED;
 extern const int AST_FUZZER_ORACLE_MISMATCH;
+extern const int CANNOT_ALLOCATE_MEMORY;
+extern const int CANNOT_SCHEDULE_TASK;
+extern const int FAULT_INJECTED;
+extern const int MEMORY_LIMIT_EXCEEDED;
+extern const int QUERY_WAS_CANCELLED;
+extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
+extern const int TIMEOUT_EXCEEDED;
+extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
 }
 
 
@@ -614,14 +629,27 @@ void collectAliases(const ASTPtr & ast, std::unordered_set<String> & out)
         collectAliases(child, out);
 }
 
-/// True if the subtree references any of the given names as an identifier.
+/// True if the subtree references any of the given names, as an identifier or as a function:
+/// an alias of a lambda is callable.
 bool referencesAnyAlias(const ASTPtr & ast, const std::unordered_set<String> & aliases)
 {
     if (!ast)
         return false;
     if (const auto * ident = ast->as<ASTIdentifier>())
+    {
         if (aliases.contains(ident->name()) || aliases.contains(ident->shortName()))
             return true;
+    }
+    else if (const auto * func = ast->as<ASTFunction>())
+    {
+        if (aliases.contains(func->name))
+            return true;
+    }
+    else if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
+    {
+        if (aliases.contains(apply->func_name))
+            return true;
+    }
     for (const auto & child : ast->children)
         if (referencesAnyAlias(child, aliases))
             return true;
@@ -728,6 +756,28 @@ bool hasNonStrippableInlineSettings(const ASTPtr & ast)
                 return true;
     for (const auto & child : ast->children)
         if (hasNonStrippableInlineSettings(child))
+            return true;
+    return false;
+}
+
+/// Nested SETTINGS clauses are preserved in oracle clones. In particular, a
+/// nested thread-count setting overrides the single-thread pin in
+/// `makeOracleContext`, reopening the nested-pipeline lifetime race which that
+/// pin is intended to avoid. The top-level clause is stripped uniformly, so it
+/// remains safe to allow there.
+bool hasNestedThreadSettings(const ASTPtr & ast, const ASTPtr & top_level_settings)
+{
+    if (!ast)
+        return false;
+    if (ast != top_level_settings)
+    {
+        if (const auto * set_query = ast->as<ASTSetQuery>())
+            for (const auto & change : set_query->changes)
+                if (change.name == "max_threads" || change.name == "max_insert_threads" || change.name == "max_final_threads")
+                    return true;
+    }
+    for (const auto & child : ast->children)
+        if (hasNestedThreadSettings(child, top_level_settings))
             return true;
     return false;
 }
@@ -1150,13 +1200,14 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
                 /// A stored definition (view body, column default, row policy) is expanded into the
                 /// query the oracle rewrites, so it must pass the same screens as the outer AST — the
                 /// outer AST only names the view/column, so checking it alone cannot compensate. A
-                /// non-strippable inline setting, an arbitrary-match join, or a WITH TOTALS modifier
-                /// hidden in a definition would otherwise survive expansion and defeat the
-                /// corresponding guard.
+                /// view `SELECT x FROM t SETTINGS max_threads = 4`, an arbitrary-match join, a nested
+                /// thread setting, or a WITH TOTALS modifier hidden in a definition would otherwise
+                /// survive expansion and defeat the corresponding guard.
                 for (const auto & definition : definitions)
                     if (hasNonDeterministicFunctionsImpl(definition, context)
                         || hasNonDeterministicJoinAnywhere(definition, context->getSettingsRef()[Setting::join_default_strictness])
                         || hasNonStrippableInlineSettings(definition)
+                        || hasNestedThreadSettings(definition, nullptr)
                         || hasGroupByTotalsModifierAnywhere(definition)
                         || referencesSystemDatabaseAnywhere(definition, context->getCurrentDatabase())
                         || referencesNonDeterministicEngineAnywhere(definition, context)
@@ -1200,6 +1251,120 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
         if (referencesUnscreenedDefinitionAnywhere(child, context, depth))
             return true;
     return false;
+}
+
+void removeWithClauses(const ASTPtr & ast)
+{
+    if (auto * select = ast->as<ASTSelectQuery>())
+        select->setExpression(ASTSelectQuery::Expression::WITH, {});
+    for (const auto & child : ast->children)
+        removeWithClauses(child);
+}
+
+/// A copy of `ast` in which every reference to a common table expression (and every `IN` operand naming
+/// a `WITH` alias) is replaced by its definition, as the query's own `WITH` processing does.
+/// The `WITH` clauses are then dropped, so a table read only through a `WITH` alias is not recorded.
+ASTPtr expandWithElements(const ASTPtr & ast, const ContextPtr & context)
+{
+    ASTPtr expanded = ast->clone();
+    const auto & settings = context->getSettingsRef();
+    if (settings[Setting::enable_global_with_statement])
+        ApplyWithGlobalVisitor::visit(expanded, settings[Setting::max_expanded_ast_elements]);
+    ExpandedASTBudget budget(settings[Setting::max_expanded_ast_elements], *expanded);
+    ApplyWithSubqueryVisitor::visit(expanded, context, budget);
+    removeWithClauses(expanded);
+    return expanded;
+}
+
+/// The aliases of the table expressions of one `FROM`, except an unqualified table aliased as its own name.
+/// A table name in that `FROM` resolves to such an alias before the database catalog.
+NameSet getTableExpressionAliases(const ASTTablesInSelectQuery & tables)
+{
+    NameSet aliases;
+    for (const auto & element : tables.children)
+    {
+        const auto * table_element = element->as<ASTTablesInSelectQueryElement>();
+        if (!table_element || !table_element->table_expression)
+            continue;
+        for (const auto & child : table_element->table_expression->children)
+        {
+            const String alias = child->tryGetAlias();
+            const auto * table_id = child->as<ASTTableIdentifier>();
+            if (!alias.empty() && !(table_id && !table_id->compound() && table_id->shortName() == alias))
+                aliases.insert(alias);
+        }
+    }
+    return aliases;
+}
+
+/// Appends each table a read of `ast` (an `expandWithElements` output) reaches, then a version of its data that changes with
+/// each committed write of rows: the active part names of a `MergeTree` table (immutable, never reused), the generation, first
+/// block number and row count of a `Memory` one, the file sizes of a `Log`, `TinyLog` or `StripeLog` one.
+/// Not recorded: other engines, `APPLY` members (not reached by the `WITH` expansion) and a name as an `IN` operand (may be a column).
+void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & parts, size_t depth = 0, const NameSet & from_aliases = {})
+{
+    if (!ast || depth > MAX_DEFINITION_SCREEN_DEPTH)
+        return;
+
+    if (const auto * table_id = ast->as<ASTTableIdentifier>();
+        table_id && (table_id->compound() || !from_aliases.contains(table_id->shortName())))
+    {
+        const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->shortName()});
+        if (auto storage = resolved ? DatabaseCatalog::instance().tryGetTable(resolved, context) : nullptr)
+        {
+            if (const auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load))
+            {
+                parts.push_back(storage->getStorageID().getNameForLogs());
+                for (const auto & part : merge_tree->getDataPartsVectorForInternalUsage(
+                         {MergeTreeData::DataPartState::Active},
+                         {MergeTreeData::DataPartKind::Regular, MergeTreeData::DataPartKind::Patch}))
+                    parts.push_back(part->name);
+            }
+            else if (const auto memory = castStorage<StorageMemory>(storage, DeferredTable::Load))
+            {
+                const auto metadata = memory->getInMemoryMetadataPtr(nullptr, /* bypass_metadata_cache = */ false);
+                const auto snapshot = memory->getStorageSnapshot(metadata, nullptr);
+                const auto & data = assert_cast<const StorageMemory::SnapshotData &>(*snapshot->data);
+                parts.push_back(storage->getStorageID().getNameForLogs());
+                parts.push_back(fmt::format("{}_{}_{}", data.generation, data.first_block_number, data.rows));
+            }
+            else if (const auto log_table = castStorage<StorageLog>(storage, DeferredTable::Load))
+            {
+                parts.push_back(storage->getStorageID().getNameForLogs());
+                parts.push_back(std::to_string(log_table->totalBytes(context).value_or(0)));
+            }
+            else if (const auto stripe_log_table = castStorage<StorageStripeLog>(storage, DeferredTable::Load))
+            {
+                parts.push_back(storage->getStorageID().getNameForLogs());
+                parts.push_back(std::to_string(stripe_log_table->totalBytes(context).value_or(0)));
+            }
+            else if (storage->getName() == "View")
+            {
+                const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
+                collectReadParts(expandWithElements(metadata->getSelectQuery().inner_query, context), context, parts, depth + 1);
+            }
+        }
+    }
+
+    if (const auto * tables = ast->as<ASTTablesInSelectQuery>())
+    {
+        const NameSet aliases = getTableExpressionAliases(*tables);
+        for (const auto & child : ast->children)
+            collectReadParts(child, context, parts, depth, aliases);
+        return;
+    }
+
+    for (const auto & child : ast->children)
+        collectReadParts(child, context, parts, depth, from_aliases);
+}
+
+/// Errors that say nothing about the data or the plan: the read was cancelled or ran out of a resource.
+bool isEnvironmentalOracleError(int code)
+{
+    return code == ErrorCodes::QUERY_WAS_CANCELLED || code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT
+        || code == ErrorCodes::MEMORY_LIMIT_EXCEEDED || code == ErrorCodes::CANNOT_ALLOCATE_MEMORY
+        || code == ErrorCodes::TIMEOUT_EXCEEDED || code == ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES
+        || code == ErrorCodes::CANNOT_SCHEDULE_TASK || code == ErrorCodes::FAULT_INJECTED || code == ErrorCodes::ABORTED;
 }
 
 /// Safer replacement for `GetAggregatesVisitor` when scanning fuzzer-mutated
@@ -1469,6 +1634,33 @@ QueryOracleChecker::executeWithSettings(
     const std::vector<std::pair<String, Field>> & settings)
 {
     return OracleExec::executeRows(query, context, ResultShape::SortedBag, settings);
+}
+
+
+void QueryOracleChecker::recordReadParts(const String & query, const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    ParserQuery parser(query.data() + query.size());
+    const ASTPtr ast = parseQuery(
+        parser, query, settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+
+    ASTPtr read_ast = expandWithElements(ast, context);
+    Strings parts;
+    collectReadParts(read_ast, context, parts);
+    read_parts.emplace_back(std::move(read_ast), std::move(parts));
+}
+
+
+bool QueryOracleChecker::readPartsChanged(const ContextPtr & context) const
+{
+    for (const auto & [read_ast, parts_before] : read_parts)
+    {
+        Strings parts;
+        collectReadParts(read_ast, context, parts);
+        if (parts != parts_before)
+            return true;
+    }
+    return false;
 }
 
 
@@ -1961,7 +2153,7 @@ bool QueryOracleChecker::checkDQP(const ASTSelectQuery & select, const ContextMu
     }
     catch (const Exception & e)
     {
-        if (e.code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH)
+        if (e.code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH || e.code() == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
             throw;
         /// The variant query might fail with a different error — that's OK.
         LOG_TRACE(logger, "DQP oracle: variant query failed (expected): {}", e.message());
@@ -2608,7 +2800,6 @@ bool QueryOracleChecker::checkGroupByKeyPermutation(const ASTSelectQuery & selec
 
     if (!OracleCompare::equal(*ref_rows_opt, *perm_rows_opt))
     {
-        ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleMismatches);
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "GROUP BY key permutation oracle mismatch!\n"
             "Reference query ({} rows): {}\n"
@@ -2643,9 +2834,11 @@ bool QueryOracleChecker::checkDistinctViaGroupBy(const ASTSelectQuery & select, 
         return false;
 
     /// A bare/qualified `*` becomes a context-sensitive GROUP BY `*` after the rewrite (the
-    /// global gate rejects asterisks in GROUP BY); keep them out.
+    /// global gate rejects asterisks in GROUP BY); keep them out. So are the `COLUMNS(...)`
+    /// matchers, which derive directly from `IAST`: `setAlias` below throws `LOGICAL_ERROR` on them.
+    /// `dynamic_cast`, not `as<...>`: `IAST::as` is an exact-typeid cast.
     for (const auto & expr : select.select()->children)
-        if (expr->as<ASTAsterisk>() || expr->as<ASTQualifiedAsterisk>())
+        if (!dynamic_cast<const ASTWithAlias *>(expr.get()))
             return false;
 
     if (hasArrayJoin(select) || hasPasteJoin(select) || expressionContainsArrayJoin(select))
@@ -2699,7 +2892,6 @@ bool QueryOracleChecker::checkDistinctViaGroupBy(const ASTSelectQuery & select, 
 
     if (!OracleCompare::equal(*ref_rows_opt, *gb_rows_opt))
     {
-        ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleMismatches);
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "DISTINCT-via-GROUP-BY oracle mismatch!\n"
             "Reference query ({} rows): {}\n"
@@ -2776,7 +2968,6 @@ bool QueryOracleChecker::checkPrewhereEquivalence(const ASTSelectQuery & select,
 
     if (!OracleCompare::equal(*ref_rows_opt, *pw_rows_opt))
     {
-        ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleMismatches);
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "PREWHERE-equivalence oracle mismatch!\n"
             "Reference (WHERE) query ({} rows): {}\n"
@@ -2908,7 +3099,6 @@ bool QueryOracleChecker::checkSkipIndexEquivalence(const ASTSelectQuery & select
 
     if (!OracleCompare::equal(*off_rows_opt, *on_rows_opt))
     {
-        ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleMismatches);
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "skip-index-equivalence oracle mismatch!\n"
             "use_skip_indexes=0 ({} rows) vs use_skip_indexes=1 ({} rows): {}\n{}",
@@ -3017,7 +3207,6 @@ bool QueryOracleChecker::checkSettingFlipSweep(const ASTSelectQuery & select, co
 
     if (!OracleCompare::equal(*off_rows_opt, *on_rows_opt))
     {
-        ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleMismatches);
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "setting-flip-sweep oracle mismatch!\n"
             "{}=0 ({} rows) vs {}=1 ({} rows): {}\n{}",
@@ -3064,8 +3253,14 @@ bool QueryOracleChecker::checkCodecRoundtrip(const ASTSelectQuery &, const Conte
     /// Error-observing execution: a one-sided failure (the reference reads fine but the codec
     /// table throws while compressing/decompressing) is itself the codec bug this oracle exists
     /// to catch, so it must not be downgraded to a skip by the dispatch's catch-all.
+    const String coded_sql = "SELECT * FROM " + coded;
     auto plain_out = OracleExec::tryExecuteRows("SELECT * FROM " + plain, context, ResultShape::SortedBag);
-    auto coded_out = OracleExec::tryExecuteRows("SELECT * FROM " + coded, context, ResultShape::SortedBag);
+    auto coded_out = OracleExec::tryExecuteRows(coded_sql, context, ResultShape::SortedBag);
+
+    /// A disconnected client ends the sweep; the fixture drops its tables while this unwinds.
+    for (const auto * out : {&plain_out, &coded_out})
+        if (out->error_code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "{}", out->error_message);
 
     /// The CODEC(NONE) reference read must itself succeed for any comparison to be meaningful; if
     /// even the control overflows or fails there is nothing trustworthy to compare against — skip.
@@ -3077,8 +3272,17 @@ bool QueryOracleChecker::checkCodecRoundtrip(const ASTSelectQuery &, const Conte
 
     if (coded_out.error_code || !coded_out.rows)
     {
+        /// A cancelled read or an exhausted (or fault-injected) resource says nothing about the codec,
+        /// and a codec failure reproduces on the same parts.
+        if (!coded_out.error_code || isEnvironmentalOracleError(*coded_out.error_code))
+            return false;
+        auto coded_again = OracleExec::tryExecuteRows(coded_sql, context, ResultShape::SortedBag);
+        if (coded_again.error_code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "{}", coded_again.error_message);
+        if (coded_again.error_code != coded_out.error_code)
+            return false;
+
         fixture.preserve(); /// keep the two tables for triage
-        ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleMismatches);
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "codec round-trip oracle mismatch!\n"
             "CODEC(NONE) table {} read {} rows, but codec table {} failed to read: {}",
@@ -3088,7 +3292,6 @@ bool QueryOracleChecker::checkCodecRoundtrip(const ASTSelectQuery &, const Conte
     if (!OracleCompare::equal(*plain_out.rows, *coded_out.rows))
     {
         fixture.preserve(); /// keep the two tables for triage
-        ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleMismatches);
         throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
             "codec round-trip oracle mismatch!\n"
             "CODEC(NONE) table {} ({} rows) vs codec table {} ({} rows)\n{}",
@@ -3135,6 +3338,12 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
         return false;
     }
 
+    if (hasNestedThreadSettings(query_ast, select->settings()))
+    {
+        LOG_TRACE(logger, "Oracle skip: query carries nested thread-count settings");
+        return false;
+    }
+
     /// An explicit `FORMAT ...` / `INTO OUTFILE` survives on the fuzzed AST
     /// (the fuzzer preserves `ASTQueryWithOutput::format_ast`), and
     /// `executeAndCollectSortedRows` relies on the default `TabSeparated` to
@@ -3169,7 +3378,8 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
         return false;
     }
 
-    if (usesFinalAnywhere(query_ast))
+    /// The `final` setting makes `AutoFinalOnQueryPass` add `FINAL` to every table after the gates ran.
+    if (usesFinalAnywhere(query_ast) || context->getSettingsRef()[Setting::final])
     {
         LOG_TRACE(logger, "Oracle skip: FINAL (dedup is not distributive over WHERE partitions)");
         return false;
@@ -3259,14 +3469,18 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
     /// Dispatch over the ordered registry instead of a hand-written try/catch ladder, so
     /// adding an oracle is one registry line. Each oracle's own mismatch
     /// (`AST_FUZZER_ORACLE_MISMATCH`) propagates and is annotated with the reproduction
-    /// settings by the outer handler below; any other execution error means the rewrite
-    /// was not comparable on this query (e.g. a function the rewrite cannot analyse), so
-    /// it is swallowed and the remaining oracles still run.
+    /// settings by the outer handler below, and a disconnected client
+    /// (`QUERY_WAS_CANCELLED_BY_CLIENT`) stops the remaining oracles; any other execution
+    /// error means the rewrite was not comparable on this query (e.g. a function the rewrite
+    /// cannot analyse), so it is swallowed and the remaining oracles still run.
     try
     {
         for (const auto & oracle : OracleRegistry::instance().oracles())
         {
             const auto & name = oracle->traits().name;
+            read_parts.clear();
+            ScopedOracleReadObserver read_observer(
+                [this](const std::string & sql, const ContextPtr & read_context) { recordReadParts(sql, read_context); });
             try
             {
                 if (oracle->run(*this, *select, context))
@@ -3275,6 +3489,17 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
             catch (const Exception & e)
             {
                 if (e.code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH)
+                {
+                    /// A merge, insert or mutation between the reads means they compared different data.
+                    if (readPartsChanged(context))
+                    {
+                        LOG_TRACE(logger, "{} oracle mismatch skipped: the data of a table it reads changed", name);
+                        continue;
+                    }
+                    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleMismatches);
+                    throw;
+                }
+                if (e.code() == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
                     throw;
                 LOG_TRACE(logger, "{} oracle execution error (skipping): {}", name, e.message());
             }
