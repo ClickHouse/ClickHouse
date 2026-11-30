@@ -2864,10 +2864,12 @@ ActionsDAG ActionsDAG::makeConvertingActions(
     NameToNameMap * new_names,
     NameSet * columns_contain_compiled_function,
     bool materialize_constants,
-    std::optional<bool> fixed_string_to_string_strip_trailing_zeros)
+    std::optional<bool> fixed_string_to_string_strip_trailing_zeros,
+    const std::vector<bool> * nulls_from_source_only)
 {
     size_t num_input_columns = source.size();
     size_t num_result_columns = result.size();
+    chassert(!nulls_from_source_only || nulls_from_source_only->size() == num_result_columns);
 
     if (mode == MatchColumnsMode::Position && num_input_columns != num_result_columns)
         throw Exception(ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH, "Number of columns doesn't match (source: {} and result: {})", num_input_columns, num_result_columns);
@@ -2971,7 +2973,9 @@ ActionsDAG ActionsDAG::makeConvertingActions(
                 CastType::nonAccurate,
                 std::move(diagnostic),
                 context,
-                fixed_string_to_string_strip_trailing_zeros);
+                fixed_string_to_string_strip_trailing_zeros,
+                TupleElementsMatching::Default,
+                nulls_from_source_only && (*nulls_from_source_only)[result_col_num]);
 
             NodeRawConstPtrs children = { left_arg, right_arg };
             dst_node = &actions_dag.addFunction(func_base_cast, std::move(children), {});
@@ -4204,9 +4208,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
             keep_conjuncts_depending_on_allowed_input(both_streams_push_down_conjunctions, both_streams_allowed_nodes);
     }
 
-    /// `extractConjunctionAtoms` yields the atoms right to left, while `and` is evaluated left to right.
-    auto conjunction_atoms = extractConjunctionAtoms(predicate);
-    std::ranges::reverse(conjunction_atoms);
+    auto conjunction_atoms = extractConjunctionAtomsInWrittenOrder(predicate);
 
     /// Two copies of a runtime filter may pass different rows, and a match removed from the side an OUTER or ANTI
     /// join only matches against makes that join emit a row it would not, so no equivalent copy is pushed there.
@@ -4422,18 +4424,13 @@ bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions
         /// The whole predicate was split.
         if (removes_filter)
         {
-            /// If filter column is not needed, remove it from output nodes.
-            std::erase_if(outputs, [&](const Node * node) { return node == predicate; });
+            /// Like `FilterStep`, remove only the first output of the filter column's name.
+            outputs.erase(std::ranges::find(outputs, predicate));
         }
-        else
-        {
-            /// The whole predicate was pushed down, but the filter column is still
-            /// needed in the output (e.g. it appears in SELECT). Keep the original
-            /// expression so the output values are correct.  The caller will convert
-            /// the FilterStep into an ExpressionStep, which still evaluates the
-            /// expression but no longer filters.
-            is_filter_const = true;
-        }
+
+        /// An output of that name may remain: the filter column itself (e.g. used in SELECT) or a passed-through column.
+        /// Callers resolve the filter column by name, so they then turn the FilterStep into a non-filtering ExpressionStep.
+        is_filter_const = tryFindInOutputs(predicate->result_name) != nullptr;
     }
     else
     {
@@ -4464,9 +4461,16 @@ bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions
             if (rejected_is_surviving_and && predicate->result_type->isNullable() && !rejected->result_type->isNullable())
             {
                 /// A carrier is picked by name, because that makes the choice stable for unordered rejected conjuncts.
+                /// An `equals` is picked last: wrapped, it is no longer read as a JOIN key.
+                auto carrier_key = [](const Node * node)
+                {
+                    bool is_equals = node->type == ActionType::FUNCTION && node->function_base->getName() == "equals";
+                    return std::pair<bool, std::string_view>(!is_equals, node->result_name);
+                };
+
                 size_t carrier = 0;
                 for (size_t i = 1; i < new_children.size(); ++i)
-                    if (new_children[i]->result_name > new_children[carrier]->result_name)
+                    if (carrier_key(new_children[i]) > carrier_key(new_children[carrier]))
                         carrier = i;
 
                 NodeRawConstPtrs retyped_children = new_children;
@@ -4727,10 +4731,14 @@ std::optional<ActionsDAG> ActionsDAG::buildFilterActionsDAG(
     return buildFilterActionsDAGImpl(filter_nodes, replacement_lookup, single_output_condition_node);
 }
 
-ActionsDAG::NodeRawConstPtrs ActionsDAG::extractConjunctionAtoms(const Node * predicate)
+namespace
 {
-    NodeRawConstPtrs atoms;
 
+/// An `and` with several parents is expanded once, at its first use in the order of the result.
+ActionsDAG::NodeRawConstPtrs extractConjunctionAtomsImpl(const ActionsDAG::Node * predicate, bool written_order)
+{
+    ActionsDAG::NodeRawConstPtrs atoms;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
     std::stack<const ActionsDAG::Node *> stack;
     stack.push(predicate);
 
@@ -4738,22 +4746,40 @@ ActionsDAG::NodeRawConstPtrs ActionsDAG::extractConjunctionAtoms(const Node * pr
     {
         const auto * node = stack.top();
         stack.pop();
-        if (node->type == ActionsDAG::ActionType::FUNCTION)
+        if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "and")
         {
-            const auto & name = node->function_base->getName();
-            if (name == "and")
+            if (expanded.insert(node).second)
             {
-                for (const auto * arg : node->children)
-                    stack.push(arg);
-
-                continue;
+                if (written_order)
+                {
+                    for (auto it = node->children.rbegin(); it != node->children.rend(); ++it)
+                        stack.push(*it);
+                }
+                else
+                {
+                    for (const auto * arg : node->children)
+                        stack.push(arg);
+                }
             }
+            continue;
         }
 
         atoms.push_back(node);
     }
 
     return atoms;
+}
+
+}
+
+ActionsDAG::NodeRawConstPtrs ActionsDAG::extractConjunctionAtoms(const Node * predicate)
+{
+    return extractConjunctionAtomsImpl(predicate, /*written_order=*/ false);
+}
+
+ActionsDAG::NodeRawConstPtrs ActionsDAG::extractConjunctionAtomsInWrittenOrder(const Node * predicate)
+{
+    return extractConjunctionAtomsImpl(predicate, /*written_order=*/ true);
 }
 
 ActionsDAG ActionsDAG::restrictFilterDAGToInputs(const ActionsDAG::Node * filter_node, const NameSet & available_inputs) const
@@ -5437,7 +5463,11 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
     for (size_t node_id = 0; node_id < reordered_nodes.size(); ++node_id)
     {
         const auto & node = *reordered_nodes[node_id];
-        writeIntBinary(static_cast<UInt8>(node.type), out);
+        /// `__getScalar` reads the sender's query scalars, which a receiver may not have, so ship its value.
+        const bool write_as_column = !registry.for_cache_key && node.type == ActionType::FUNCTION && node.column
+            && node.function_base->getName() == "__getScalar";
+        const ActionType type = write_as_column ? ActionType::COLUMN : node.type;
+        writeIntBinary(static_cast<UInt8>(type), out);
         /// A cache key must not depend on branch-local column names, and must still tell two same-typed
         /// inputs apart - see `Node::updateHash`, which this mirrors.
         if (registry.for_cache_key)
@@ -5451,12 +5481,17 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
             writeStringBinary(node.result_name, out);
         encodeDataType(node.result_type, out);
 
-        writeVarUInt(node.children.size(), out);
-        for (const auto * child : node.children)
+        if (write_as_column)
+            writeVarUInt(0, out);
+        else
         {
-            auto child_id = node_to_id.at(child);
-            chassert(child_id < node_id, fmt::format("Node {} references child node {} that has not been serialized yet", node_id, child_id));
-            writeVarUInt(child_id, out);
+            writeVarUInt(node.children.size(), out);
+            for (const auto * child : node.children)
+            {
+                auto child_id = node_to_id.at(child);
+                chassert(child_id < node_id, fmt::format("Node {} references child node {} that has not been serialized yet", node_id, child_id));
+                writeVarUInt(child_id, out);
+            }
         }
 
         /// Serialize column if it is present.
@@ -5515,19 +5550,19 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
                 serializeConstant(*node.result_type, *node.column, out, registry, input_header);
         }
 
-        if (node.type == ActionType::INPUT)
+        if (type == ActionType::INPUT)
         {
             /// nothing to serialize
         }
-        else if (node.type == ActionType::COLUMN)
+        else if (type == ActionType::COLUMN)
         {
             /// nothing to serialize, column is already serialized
         }
-        else if (node.type == ActionType::ALIAS)
+        else if (type == ActionType::ALIAS)
         {
             /// nothing to serialize
         }
-        else if (node.type == ActionType::FUNCTION)
+        else if (type == ActionType::FUNCTION)
         {
             writeStringBinary(node.function_base->getName(), out);
             /// A cache key has to tell apart two functions of one name that captured different settings
@@ -5545,13 +5580,13 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
                 function_capture->getAcionsDAG().serialize(out, registry, input_header);
             }
         }
-        else if (node.type == ActionType::ARRAY_JOIN)
+        else if (type == ActionType::ARRAY_JOIN)
         {
             /// nothing to serialize
         }
         else
         {
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown node type {}", static_cast<size_t>(node.type));
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown node type {}", static_cast<size_t>(type));
         }
     }
 

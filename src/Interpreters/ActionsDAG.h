@@ -478,6 +478,7 @@ public:
     /// @param add_cast_columns - Create new columns with converted values instead of replacing original.
     /// @param new_names - Output parameter for new column names when add_cast_columns is used.
     /// @param fixed_string_to_string_strip_trailing_zeros - Overrides the setting `cast_fixed_string_to_string_strip_trailing_zeros` if set.
+    /// @param nulls_from_source_only - Indexed by result column, marks the casts whose Nullable result must hold only the source NULLs.
     static ActionsDAG makeConvertingActions(
         const ColumnsWithTypeAndName & source,
         const ColumnsWithTypeAndName & result,
@@ -488,7 +489,8 @@ public:
         NameToNameMap * new_names = nullptr,
         NameSet * columns_contain_compiled_function = nullptr,
         bool materialize_constants=true,
-        std::optional<bool> fixed_string_to_string_strip_trailing_zeros = {});
+        std::optional<bool> fixed_string_to_string_strip_trailing_zeros = {},
+        const std::vector<bool> * nulls_from_source_only = nullptr);
     /// Create expression which add const column and then materialize it.
     static ActionsDAG makeAddingColumnActions(ColumnConstPtr column, DataTypePtr type, std::string name);
     static ActionsDAG makeAddingConstantColumnActions(const std::string & name, const DataTypePtr & type, const Field & value);
@@ -659,8 +661,11 @@ public:
         bool single_output_condition_node = true);
 
     /// Check if `predicate` is a combination of AND functions.
-    /// Returns a list of nodes representing atomic predicates.
+    /// Returns a list of nodes representing atomic predicates. Right to left.
+    /// An `and` with several parents contributes its atoms once.
     static NodeRawConstPtrs extractConjunctionAtoms(const Node * predicate);
+    /// Same, in the written order, the order `and` evaluates them.
+    static NodeRawConstPtrs extractConjunctionAtomsInWrittenOrder(const Node * predicate);
 
     [[nodiscard]] UInt64 getHash() const;
     /// `build_independent` leaves out anything that differs between two builds of the same query -

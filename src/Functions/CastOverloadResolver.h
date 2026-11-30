@@ -41,6 +41,7 @@ struct CastDiagnostic
 
 /// If `fixed_string_to_string_strip_trailing_zeros_override` is set, it takes the place of the setting
 /// `cast_fixed_string_to_string_strip_trailing_zeros`, which is taken from `context` otherwise (and is false without it).
+/// With nulls_from_source_only, a Nullable `to` holds only the NULLs of `from`: any other value converts as for the non-Nullable type.
 FunctionBasePtr createInternalCast(
     ColumnWithTypeAndName from,
     DataTypePtr to,
@@ -48,7 +49,8 @@ FunctionBasePtr createInternalCast(
     std::optional<CastDiagnostic> diagnostic,
     ContextPtr context,
     std::optional<bool> fixed_string_to_string_strip_trailing_zeros_override = {},
-    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default);
+    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default,
+    bool nulls_from_source_only = false);
 
 /// Whether the cast `function` removes the trailing zero bytes of a `FixedString` converted to `String`,
 /// or nullopt if `function` is not a cast.
