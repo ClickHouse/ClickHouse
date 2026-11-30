@@ -2389,6 +2389,10 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         throw exception; /// NOLINT
 #endif
     }
+    /// `TCP_INTERSERVER` passed with `ClientInfo` in a `Query` packet is not trusted:
+    /// only a connection that uses the cluster secret is interserver.
+    else if (client_info.interface == ClientInfo::Interface::TCP_INTERSERVER)
+        client_info.interface = ClientInfo::Interface::TCP;
 
     state->query_context = session->makeQueryContext(client_info);
 
