@@ -6,6 +6,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -179,6 +180,34 @@ namespace
         return path.starts_with(prefix) && (path.size() == prefix.size() || path[prefix.size()] == '.');
     }
 
+    /// Whether the values of the type are JSON objects in the text form.
+    bool isObjectType(const IDataType & value_type)
+    {
+        if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&value_type))
+            return tuple_type->hasExplicitNames();
+        return isMap(value_type) || isObject(value_type);
+    }
+
+    bool isObjectValue(const IDataType & value_type, const IColumn & column, size_t row)
+    {
+        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&value_type))
+        {
+            const auto & nullable = assert_cast<const ColumnNullable &>(column);
+            return !nullable.isNullAt(row) && isObjectValue(*nullable_type->getNestedType(), nullable.getNestedColumn(), row);
+        }
+        if (isDynamic(value_type))
+        {
+            const auto stored_type = assert_cast<const ColumnDynamic &>(column).getTypeAt(row);
+            return stored_type && isObjectType(*stored_type);
+        }
+        if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&value_type))
+        {
+            const auto discriminator = assert_cast<const ColumnVariant &>(column).globalDiscriminatorAt(row);
+            return discriminator != ColumnVariant::NULL_DISCRIMINATOR && isObjectType(*variant_type->getVariant(discriminator));
+        }
+        return isObjectType(value_type);
+    }
+
     class JSONPatchPaths;
 
     /// Which members of an object a patch sets.
@@ -240,12 +269,14 @@ namespace
         };
 
         [[nodiscard]] bool isSet(std::string_view name) const;
+        /// Whether the value the patch sets is an object in its own text form, before it is converted to the type of the target.
+        [[nodiscard]] bool setsObject() const;
         /// Whether the patch sets the value to null, which replaces it as a value that is not an object does.
         [[nodiscard]] bool isNull() const;
         [[nodiscard]] PatchShape member(std::string_view name) const;
         /// The member `name`, or the member at `index` if the name is not known.
         [[nodiscard]] PatchShape memberAt(size_t index, std::optional<std::string_view> name) const;
-        /// The shape with `value` if the patch sets the value as a typed path of a `JSON` patch, else a shape without it.
+        /// The shape with `value` if a `JSON` patch sets the value itself, else a shape without it.
         [[nodiscard]] PatchShape typedValue() const;
         /// The carrier of `value`; none for NULL.
         [[nodiscard]] std::optional<Carrier> carrier() const;
@@ -335,13 +366,26 @@ namespace
             return it != patch.getTypedPaths().end() && isTypedPathSet(path) && it->second->isNullAt(row);
         }
 
-        /// The value of the typed path `path` of the patch, or the shape of a whole value if `path` is not typed.
+        /// The value at `path` if the patch sets `path` itself: of a typed path, or a `Dynamic` value of a dynamic path
+        /// or of the shared data. Else the shape of a whole value.
         [[nodiscard]] PatchShape typedValue(size_t row, std::string_view path) const
         {
-            auto it = patch.getTypedPaths().find(path);
-            if (it == patch.getTypedPaths().end())
+            if (auto it = patch.getTypedPaths().find(path); it != patch.getTypedPaths().end())
+                return PatchShape::ofValue(*it->second, patch_type.getTypedPaths().find(path)->second, row, escape_dots_in_keys, nullptr);
+
+            if (auto it = patch.getDynamicPaths().find(path); it != patch.getDynamicPaths().end())
+                return it->second->isNullAt(row) ? PatchShape{} : PatchShape::ofValue(*it->second, dynamic_type, row, escape_dots_in_keys, nullptr);
+
+            const auto [shared_paths, shared_values] = patch.getSharedDataPathsAndValues();
+            const auto & shared_offsets = patch.getSharedDataOffsets();
+            const size_t end = shared_offsets[row];
+            const size_t pos = ColumnObject::findPathLowerBoundInSharedData(path, *shared_paths, shared_offsets[static_cast<ssize_t>(row) - 1], end);
+            if (pos == end || shared_paths->getDataAt(pos) != path)
                 return {};
-            return PatchShape::ofValue(*it->second, patch_type.getTypedPaths().find(path)->second, row, escape_dots_in_keys, nullptr);
+            auto value = ColumnDynamic::create();
+            ColumnObject::deserializeValueFromSharedData(shared_values, pos, *value);
+            const ColumnPtr owned_value = std::move(value);
+            return PatchShape::ofValue(*owned_value, dynamic_type, 0, escape_dots_in_keys, owned_value);
         }
 
     private:
@@ -351,6 +395,7 @@ namespace
         const DataTypeObject & patch_type;
         const PatchShape * parent;
         const bool escape_dots_in_keys;
+        const DataTypePtr dynamic_type = std::make_shared<DataTypeDynamic>();
     };
 
     std::optional<PatchShape::Carrier> PatchShape::carrier() const
@@ -457,6 +502,16 @@ namespace
         if (paths->sets(row, path, /* exactly = */ true))
             return paths->typedValue(row, path).isSet(name);
         return paths->sets(row, paths->memberPath(path, name), /* exactly = */ false);
+    }
+
+    bool PatchShape::setsObject() const
+    {
+        if (node)
+            return node->IsObject();
+        if (value)
+            return isObjectValue(*value_type, *value, row);
+        const auto typed_value = typedValue();
+        return !typed_value.value || typed_value.setsObject();
     }
 
     bool PatchShape::isNull() const
@@ -1502,14 +1557,6 @@ namespace
             return isObject(nested_type) || isMap(nested_type) || isTuple(nested_type) || isDynamic(nested_type) || isVariant(nested_type);
         }
 
-        /// Whether the values of the type are JSON objects in the text form.
-        static bool isObjectType(const IDataType & value_type)
-        {
-            if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&value_type))
-                return tuple_type->hasExplicitNames();
-            return isMap(value_type) || isObject(value_type);
-        }
-
         /// The value of the patch if the patch sets it as a typed value of the `JSON` type.
         static std::optional<PatchShape::Carrier> objectCarrier(const PatchShape & shape)
         {
@@ -1522,26 +1569,6 @@ namespace
             return value_carrier;
         }
 
-        static bool isObjectValue(const IDataType & value_type, const IColumn & column, size_t row)
-        {
-            if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&value_type))
-            {
-                const auto & nullable = assert_cast<const ColumnNullable &>(column);
-                return !nullable.isNullAt(row) && isObjectValue(*nullable_type->getNestedType(), nullable.getNestedColumn(), row);
-            }
-            if (isDynamic(value_type))
-            {
-                const auto stored_type = assert_cast<const ColumnDynamic &>(column).getTypeAt(row);
-                return stored_type && isObjectType(*stored_type);
-            }
-            if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&value_type))
-            {
-                const auto discriminator = assert_cast<const ColumnVariant &>(column).globalDiscriminatorAt(row);
-                return discriminator != ColumnVariant::NULL_DISCRIMINATOR && isObjectType(*variant_type->getVariant(discriminator));
-            }
-            return isObjectType(value_type);
-        }
-
         /// Inserts into `result` the value `patch[patch_row]` merged into `stored[stored_row]` as RFC 7396 merges their
         /// text forms: a `Map` by key, a `Tuple` by element, a `JSON` path by path. A value that is not an object
         /// replaces the other one.
@@ -1549,7 +1576,7 @@ namespace
             const DataTypePtr & value_type, const IColumn & stored, size_t stored_row, const IColumn & patch, size_t patch_row,
             const PatchShape & shape, IColumn & result) const
         {
-            if ((shape.node && !shape.node->IsObject()) || shape.isNull() || !isObjectValue(*value_type, stored, stored_row)
+            if (!shape.setsObject() || shape.isNull() || !isObjectValue(*value_type, stored, stored_row)
                 || !isObjectValue(*value_type, patch, patch_row))
             {
                 result.insertFrom(patch, patch_row);

@@ -139,6 +139,9 @@ typed values of JSON patches
 {"u":{"t":{"a":5,"b":9},"k":2}}	1	true
 9	1
 9	1
+{"u":{"m":{},"k":5}}	1
+{"u":{"m":{},"k":5}}	1	Array(Dynamic)
+{"u":{"m":{},"k":5}}	1	['u']
 objects on JSON, Dynamic and Variant typed paths
 {"a":7}	{"a":7,"j":{"p":{"q":1},"x":1},"n":{"x":{"a":1}},"u":{"a":1,"t":{"c":2,"d":"w"}},"v":{"x":1}}	1
 {"a":{"y":{"z":null,"w":3}}}	{"a":{"x":1,"y":{"w":3}},"j":{"p":{"q":1},"x":1},"n":{"x":{"a":1}},"u":{"a":1,"t":{"c":2,"d":"w"}},"v":{"x":1}}	1

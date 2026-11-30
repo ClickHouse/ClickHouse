@@ -154,6 +154,12 @@ SELECT r.u.q, toString(r) = toString(JSONMergePatch(c, p::String))
 FROM (SELECT JSONMergePatch(c, p) AS r, c, p FROM (SELECT CAST('{"u":{"a":1,"q":2}}', 'JSON(u Tuple(a UInt8), `u.q` UInt8)') AS c, '{"u":{"q":9}}'::JSON AS p));
 SELECT r.u.q, toString(r) = toString(JSONMergePatch(c, p::String))
 FROM (SELECT JSONMergePatch(c, p) AS r, c, p FROM (SELECT CAST('{"u":{"a":1,"q":2}}', 'JSON(u Tuple(a UInt8), `u.q` UInt8)') AS c, CAST('{"u":{"q":9}}', 'JSON(`u.q` UInt8)') AS p));
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String))
+FROM (SELECT CAST('{"u":{"m":{"x":1},"k":2}}', 'JSON(u Tuple(m Map(String, UInt8), k UInt8))') AS c, CAST('{"u":[{},5]}', 'JSON(u Tuple(Map(String, UInt8), UInt8))') AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String)), dynamicType(p.u)
+FROM (SELECT CAST('{"u":{"m":{"x":1},"k":2}}', 'JSON(u Tuple(m Map(String, UInt8), k UInt8))') AS c, '{"u":[{},5]}'::JSON AS p);
+SELECT JSONMergePatch(c, p) AS r, toString(r) = toString(JSONMergePatch(c, p::String)), JSONSharedDataPaths(p)
+FROM (SELECT CAST('{"u":{"m":{"x":1},"k":2}}', 'JSON(u Tuple(m Map(String, UInt8), k UInt8))') AS c, CAST('{"u":[{},5]}', 'JSON(max_dynamic_paths = 0)') AS p);
 
 SELECT 'objects on JSON, Dynamic and Variant typed paths';
 SELECT p, JSONMergePatch(c, p) AS r, toString(r) = toString(CAST(JSONMergePatch(c::String, p), toTypeName(c)))
