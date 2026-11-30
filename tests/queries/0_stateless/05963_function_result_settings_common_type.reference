@@ -12,6 +12,7 @@ number uses the index	1
 empty uses the index	10
 least of three uses the index	1
 number as text uses the index	1
+time as text uses the index	1
 integer comparison uses the index	1
 coalesce of intervals	0	0
 least of two uses the index	1

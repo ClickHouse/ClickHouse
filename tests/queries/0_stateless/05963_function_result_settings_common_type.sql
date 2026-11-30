@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS t_empty_string;
 DROP TABLE IF EXISTS t_least_integers;
 DROP TABLE IF EXISTS t_least_two;
 DROP TABLE IF EXISTS t_number_text;
+DROP TABLE IF EXISTS t_time_text;
 
 CREATE TABLE t_array_lossy (a Int64, b Float64) ENGINE = MergeTree ORDER BY toString([a, b]) SETTINGS index_granularity = 1;
 INSERT INTO t_array_lossy SELECT 9007199254740993 + number * 2, 1.5 FROM numbers(10);
@@ -32,6 +33,8 @@ CREATE TABLE t_least_two (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY least(
 INSERT INTO t_least_two SELECT number, number + 1 FROM numbers(20);
 CREATE TABLE t_number_text (n UInt64) ENGINE = MergeTree ORDER BY toString(n) SETTINGS index_granularity = 1;
 INSERT INTO t_number_text SELECT number FROM numbers(20);
+CREATE TABLE t_time_text (dt DateTime('UTC')) ENGINE = MergeTree ORDER BY toString(dt) SETTINGS index_granularity = 1;
+INSERT INTO t_time_text SELECT toDateTime('2024-01-02 03:04:05', 'UTC') + number FROM numbers(10);
 
 SELECT 'declared', name, result_settings FROM system.functions WHERE name IN ('array', 'if', 'map') ORDER BY name;
 
@@ -58,6 +61,9 @@ SELECT 'least of three uses the index', count() FROM t_least_integers WHERE leas
 SETTINGS decimal_check_overflow = 0, least_greatest_legacy_null_behavior = 1, force_primary_key = 1;
 SELECT 'number as text uses the index', count() FROM t_number_text WHERE toString(n) = '5'
 SETTINGS date_time_output_format = 'iso', output_format_decimal_trailing_zeros = 1, force_primary_key = 1;
+-- A time is written in the simple format as text, and in `date_time_output_format` only inside a composite type.
+SELECT 'time as text uses the index', count() FROM t_time_text WHERE toString(dt) = '2024-01-02 03:04:05'
+SETTINGS date_time_output_format = 'iso', force_primary_key = 1;
 SELECT 'integer comparison uses the index', count() FROM t_if_common_type WHERE if(x > 5, x, 0) = 7
 SETTINGS decimal_check_overflow = 0, validate_enum_literals_in_operators = 0, force_primary_key = 1;
 -- The other arguments are not used when the first one cannot be `NULL`, so they need no common type.
@@ -80,3 +86,4 @@ DROP TABLE t_empty_string;
 DROP TABLE t_least_integers;
 DROP TABLE t_least_two;
 DROP TABLE t_number_text;
+DROP TABLE t_time_text;

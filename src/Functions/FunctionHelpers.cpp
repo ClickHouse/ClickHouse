@@ -611,7 +611,12 @@ bool conversionResultDependsOnSetting(
     /// A `String` is not written again, e.g. by `JSONExtractRaw` of text. Each setting changes how values of some types are written.
     if (std::ranges::contains(writing_settings, setting))
     {
-        if (!has_type(to, is_text) || isString(removeNullable(removeLowCardinality(from))))
+        const auto from_type = removeNullable(removeLowCardinality(from));
+        if (!has_type(to, is_text) || isString(from_type))
+            return false;
+        /// A time is written in the simple format as text, and in `date_time_output_format` only inside a composite type, e.g.
+        /// `toString([dt])`.
+        if (setting == FunctionResultSetting(Setting::date_time_output_format) && (isDateTime(from_type) || isDateTime64(from_type)))
             return false;
         return has_type(from, [&](const IDataType & type) { return may_hold_any(type) || isWrittenWithSetting(setting, type); });
     }
