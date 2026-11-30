@@ -20,7 +20,10 @@ SET s3_truncate_on_insert = 1;
 INSERT INTO FUNCTION s3(s3_conn, filename = currentDatabase() || '/05962/sorted_plain.parquet', format = Parquet, structure = 'k Int64')
 SELECT toInt64(intDiv(number, 20)) FROM numbers(100000)
 SETTINGS output_format_parquet_use_custom_encoder = 1, output_format_parquet_max_dictionary_size = 0,
-    output_format_parquet_row_group_size = 100000, output_format_parquet_compression_method = 'zstd';
+    output_format_parquet_compression_method = 'zstd',
+    -- Pinned because the test asserts on the compressed size of the single row group.
+    max_block_size = 100000, output_format_parquet_row_group_size = 100000, output_format_parquet_row_group_size_bytes = 536870912,
+    output_format_parquet_data_page_size = 1048576, output_format_parquet_use_data_page_v2 = 0;
 
 DROP TABLE IF EXISTS t;
 CREATE TABLE t (k Int64) ENGINE = S3(s3_conn, filename = currentDatabase() || '/05962/sorted_plain.parquet', format = Parquet);

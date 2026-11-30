@@ -20,6 +20,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <numbers>
 
 namespace DB
 {
@@ -144,6 +145,17 @@ UInt64 estimateDistinctValuesFromSample(UInt64 sample_rows, UInt64 sample_distin
 
     const double n = static_cast<double>(sample_rows);
     const double d = static_cast<double>(sample_distinct_values);
+
+    /// No value repeats in the sample, so there is no solution. `n` rows of `D` equally frequent values have no repeats
+    /// with a probability of about `exp(-n * (n - 1) / (2 * D))`; take the `D` at which it is 1/2. A small sample, such
+    /// as the last row group of a file with a single row, says little this way, and a large one says that the column
+    /// is about unique.
+    if (sample_distinct_values >= sample_rows)
+    {
+        const double no_repeats_median = n * (n - 1) / (2 * std::numbers::ln2);
+        const double bounded = std::min(no_repeats_median, static_cast<double>(max_distinct_values));
+        return std::clamp<UInt64>(static_cast<UInt64>(bounded), sample_distinct_values, max_distinct_values);
+    }
     auto expected_distinct_values = [n](double values) { return values * -std::expm1(-n / values); };
 
     /// The expected number of distinct values of the sample grows with `D` towards `n`.

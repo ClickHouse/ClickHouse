@@ -36,7 +36,9 @@ struct ParquetColumnSummary
 
 /// The number of equally frequent values `D` of a column of which a random sample of `sample_rows` rows has
 /// `sample_distinct_values` distinct values: the solution of `D * (1 - exp(-sample_rows / D)) = sample_distinct_values`.
-/// A sample with (almost) as many distinct values as rows tells no number, then the result is `max_distinct_values`.
+/// A sample without repeated values has no solution, then the result is the `D` at which `sample_rows` rows have no
+/// repeats with a probability of 1/2, `sample_rows * (sample_rows - 1) / (2 * ln 2)`: a row group of a single row
+/// tells nothing, and a large row group without repeats tells that the column is about unique.
 /// Clamped to `[sample_distinct_values, max_distinct_values]`.
 UInt64 estimateDistinctValuesFromSample(UInt64 sample_rows, UInt64 sample_distinct_values, UInt64 max_distinct_values);
 
