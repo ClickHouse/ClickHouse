@@ -125,7 +125,7 @@ pub fn parse_ranges(
                         low = low.wrapping_add(b);
                         high = high.wrapping_add(b);
                     }
-                    out.push((low, high));
+                    work.push_scratch(out, (low, high))?;
                 }
                 Ok(Some(_)) => {
                     return Err(DwarfError::internal(
@@ -254,7 +254,7 @@ pub fn parse_ranges(
         if low == tombstone {
             continue;
         }
-        out.push((low, high));
+        work.push_scratch(out, (low, high))?;
     }
     // `gimli` also stops silently at the end of the section; LLVM requires DW_RLE_end_of_list.
     if !flags.emptied.get() {

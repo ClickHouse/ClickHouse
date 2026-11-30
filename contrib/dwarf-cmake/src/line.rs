@@ -138,7 +138,7 @@ pub fn parse_filename_table(
             // Any other form is not of the string class: LLVM's `getAsCString` fails.
             _ => FilenameEntry::Error,
         };
-        table.push(entry);
+        work.push_scratch(&mut table.entries, entry)?;
     }
     Ok(table)
 }

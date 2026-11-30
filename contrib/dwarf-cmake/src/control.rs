@@ -43,6 +43,20 @@ impl<'c> Work<'c> {
         }
     }
 
+    /// Pushes onto input-proportional scratch. When the push reallocated the vector, polls the
+    /// owner at once: Rust allocations are accounted but never refused, so this is where a growth
+    /// past the query memory limit fails, without waiting for the next quantum.
+    #[inline]
+    pub fn push_scratch<T>(&mut self, v: &mut Vec<T>, item: T) -> Result<()> {
+        let capacity = v.capacity();
+        v.push(item);
+        if v.capacity() != capacity {
+            self.check()
+        } else {
+            Ok(())
+        }
+    }
+
     /// Polls the owner now. A `Stop` answer is reported as the `Cancelled` status.
     pub fn check(&mut self) -> Result<()> {
         self.pending = 0;
@@ -87,6 +101,24 @@ mod tests {
             }
         }
         assert_eq!(c.polls, 3);
+    }
+
+    #[test]
+    fn push_scratch_polls_on_reallocation() {
+        let mut c = Counting {
+            polls: 0,
+            stop_after: u32::MAX,
+        };
+        {
+            let mut w = Work::new(&mut c);
+            let mut v: Vec<u64> = Vec::with_capacity(4);
+            for i in 0..4 {
+                w.push_scratch(&mut v, i).unwrap();
+            }
+            assert_eq!(v.len(), 4);
+            w.push_scratch(&mut v, 4).unwrap();
+        }
+        assert_eq!(c.polls, 1);
     }
 
     #[test]
