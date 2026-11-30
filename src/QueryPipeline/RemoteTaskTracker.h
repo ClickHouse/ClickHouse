@@ -50,14 +50,13 @@ public:
     /// Wait for all tasks of the stage to finish
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
 
-    /// Cancels the tasks still tracked and forgets every task, once, when the query ends: the tasks leave `stage_tasks`
-    /// and `ended_tasks` here. Collects them under the lock and sends the requests without it, so that the
-    /// `checkStatusFunc` threads can exit. It can run on the killed query's own thread, so its requests skip the query
-    /// cancellation check.
+    /// Cancels the running tasks and forgets every task, once, when the query ends. Collects them under the lock and sends the
+    /// requests without it, so that the `checkStatusFunc` threads can exit. It can run on the killed query's own thread, so its
+    /// requests skip the query cancellation check.
     void cancel();
 
-    /// Applies a status of the task: forwards its progress and logs, records its failure, keeps an ended task for `cancel` to
-    /// forget, and counts it finished, which wakes its stage's waiter. Returns whether the task has ended.
+    /// Applies a status of the task: forwards its progress and logs, records its failure, keeps the status for `cancel`, and
+    /// counts it finished, which wakes its stage's waiter. Returns whether the task has ended.
     bool applyTaskUpdate(const String & unique_task_id, DistributedQueryTaskStatus update);
 
 private:
@@ -111,7 +110,7 @@ private:
 
     void addTaskToCheckQueue(const String & stage_name, const String & task_name);
 
-    void setTaskFinished(const String & stage_name, const String & task_name);
+    void setTaskFinished(const String & stage_name);
 
     /// Picks the next task from the queue.
     /// The queue contains stages and within each stage there is a queue of unfinished tasks.
@@ -140,14 +139,17 @@ private:
 
     std::mutex lock;
     UnorderedMapWithMemoryTracking<String, StageInfoPtr> all_stages TSA_GUARDED_BY(lock);
-    UnorderedMapWithMemoryTracking<String, MapWithMemoryTracking<String, RunningTaskInfo>> stage_tasks TSA_GUARDED_BY(lock);
     struct RegisteredTask
     {
         String stage_name;
         RunningTaskInfo info;
+        /// The last status its worker reported, none before the first.
+        std::optional<WorkerTaskStatus> status;
+
+        /// `cancel` only forgets an ended task, so the query keeps its slot on the worker between its waves.
+        [[nodiscard]] bool hasEnded() const { return status && isStatusEnded(*status); }
     };
-    /// Every registered task by its unique id, kept until the query ends, so `applyTaskUpdate` finds a task that already left
-    /// `stage_tasks`.
+    /// Every registered task by its unique id, kept until the query ends.
     UnorderedMapWithMemoryTracking<String, RegisteredTask> registered_tasks TSA_GUARDED_BY(lock);
     /// Per task: where the next batch should start and how many worker drops were already reported.
     /// Kept after the task ends, so a late poll reads as "nothing new".
@@ -159,8 +161,6 @@ private:
     UnorderedMapWithMemoryTracking<String, WorkerLogCursor> worker_log_cursors TSA_GUARDED_BY(lock);
     /// Set by `cancel`: status polls of one task may overlap from then on, see `handleWorkerLogs`.
     bool cancel_started TSA_GUARDED_BY(lock) = false;
-    /// Tasks whose last status was read; `cancel` forgets them.
-    VectorWithMemoryTracking<RunningTaskInfo> ended_tasks TSA_GUARDED_BY(lock);
     /// Tasks whose failure is recorded, see `recordTaskFailureOnce`.
     UnorderedSetWithMemoryTracking<String> tasks_with_recorded_failure TSA_GUARDED_BY(lock);
     std::atomic<Int64> in_flight_request_count = 0;

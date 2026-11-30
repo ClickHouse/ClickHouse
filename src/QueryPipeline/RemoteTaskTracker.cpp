@@ -66,8 +66,7 @@ void RemoteTaskTracker::registerTask(const String & stage_name, RunningTaskInfo 
 {
     auto task_name = task_info.task_id;
     std::lock_guard g(lock);
-    registered_tasks.try_emplace(task_name, RegisteredTask{stage_name, task_info});
-    stage_tasks[stage_name][task_name] = std::move(task_info);
+    registered_tasks.try_emplace(task_name, RegisteredTask{stage_name, std::move(task_info), std::nullopt});
 
     if (!all_stages.contains(stage_name))
         all_stages[stage_name] = std::make_shared<StageInfo>(stage_name);
@@ -129,16 +128,16 @@ void RemoteTaskTracker::cancel()
     VectorWithMemoryTracking<RunningTaskInfo> tasks_to_forget;
     {
         std::lock_guard g(lock);
-        cancel_started = true;
-        tasks_to_forget.swap(ended_tasks);
-        for (auto & [stage_name, started_tasks] : stage_tasks)
+        if (std::exchange(cancel_started, true))
+            return;
+        for (const auto & [_, task] : registered_tasks)
         {
-            for (auto & [task_name, task_info] : started_tasks)
-                tasks_to_cancel.push_back(task_info);
-            started_tasks.clear();
+            if (task.hasEnded())
+                tasks_to_forget.push_back(task.info);
+            else
+                tasks_to_cancel.push_back(task.info);
         }
-        /// Clear queues so that `enqueueGetStatus` doesn't pick up
-        /// stale task names after `stage_tasks` has been emptied.
+        /// Clear queues so that `enqueueGetStatus` doesn't pick up stale task names.
         stages_to_check.clear();
         for (auto & [_, stage] : all_stages)
             stage->tasks_to_check.clear();
@@ -305,20 +304,17 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     if (!finished && status != WorkerTaskStatus::Running)
         recordTaskFailureOnce(task, update);
 
+    /// After its failure is recorded and before the stage's waiter wakes, so a teardown that follows does not cancel an ended task.
+    {
+        std::lock_guard g(lock);
+        registered_tasks.at(unique_task_id).status = status;
+    }
+
     if (!isStatusEnded(status))
         return false;
 
-    /// Forgotten when the query ends, so the query keeps its slot on the worker between its persisted waves. Kept before the
-    /// stage's waiter wakes, so a teardown that follows finds it.
-    {
-        std::lock_guard g(lock);
-        ended_tasks.push_back(task);
-        if (!finished)
-            stage_tasks[registered.stage_name].erase(task.task_id);
-    }
-
     if (finished)
-        setTaskFinished(registered.stage_name, task.task_id);
+        setTaskFinished(registered.stage_name);
     return true;
 }
 
@@ -416,7 +412,7 @@ void RemoteTaskTracker::addTaskToCheckQueue(const String & stage_name, const Str
         stages_to_check.push_back(stage);
 }
 
-void RemoteTaskTracker::setTaskFinished(const String & stage_name, const String & task_name)
+void RemoteTaskTracker::setTaskFinished(const String & stage_name)
 {
     std::lock_guard g(lock);
     auto & stage = all_stages[stage_name];
@@ -431,8 +427,6 @@ void RemoteTaskTracker::setTaskFinished(const String & stage_name, const String 
         /// `waitForStage` waits on this promise, so tell the waiter its answer changed.
         notifyStageWakeup(stage_wakeup);
     }
-
-    stage_tasks[stage_name].erase(task_name); // TODO: really need to erase?
 }
 
 std::optional<std::pair<String, String>> RemoteTaskTracker::getNextTaskToCheck()
@@ -468,14 +462,11 @@ void RemoteTaskTracker::enqueueGetStatus()
     if (!task)
         return;
 
-    /// Look up task metadata; skip if absent (task was cancelled/removed).
-    auto stage_it = stage_tasks.find(task->first);
-    if (stage_it == stage_tasks.end())
+    /// Skip a task that ended or whose query is being torn down.
+    auto task_it = registered_tasks.find(task->second);
+    if (cancel_started || task_it == registered_tasks.end() || task_it->second.hasEnded())
         return;
-    auto task_it = stage_it->second.find(task->second);
-    if (task_it == stage_it->second.end())
-        return;
-    auto task_info = task_it->second;
+    auto task_info = task_it->second.info;
 
     thread_pool.scheduleOrThrow([this, task, task_info]()
         {
