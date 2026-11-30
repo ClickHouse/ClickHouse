@@ -6,3 +6,11 @@ stderr log is not writable
 exit code is non-zero: 1, timed out: 0
 the error is shown
 the exit of the daemon is reported
+log is a directory
+exit code is non-zero: 1, timed out: 0
+the error is shown
+the exit of the daemon is reported
+closed stdout and stderr
+exit code is non-zero: 1, timed out: 0
+closed stdin and stdout
+exit code is non-zero: 1, timed out: 0

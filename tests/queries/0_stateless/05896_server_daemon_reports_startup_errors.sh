@@ -40,3 +40,27 @@ cat > "$work/unwritable_stderr.xml" <<EOF
 </clickhouse>
 EOF
 run_daemon "$work/unwritable_stderr.xml" "(logger.stderr) is not writable"
+
+# The log file cannot be opened after stderr is already redirected to a file in the log directory:
+# the error must be shown to the user anyway.
+echo "log is a directory"
+mkdir -p "$work/log_is_a_directory"
+cat > "$work/log_is_a_directory.xml" <<EOF
+<clickhouse>
+    <logger>
+        <log>$work/log_is_a_directory</log>
+    </logger>
+</clickhouse>
+EOF
+run_daemon "$work/log_is_a_directory.xml" "not a file"
+
+# With closed standard streams, the command must neither hang nor report success.
+echo "closed stdout and stderr"
+timeout 120 "$CLICKHOUSE_BINARY" server --daemon --config-file="$work/empty.xml" 1>&- 2>&-
+code=$?
+echo "exit code is non-zero: $(( code != 0 )), timed out: $(( code == 124 ))"
+
+echo "closed stdin and stdout"
+timeout 120 "$CLICKHOUSE_BINARY" server --daemon --config-file="$work/empty.xml" 0<&- 1>&- 2>/dev/null
+code=$?
+echo "exit code is non-zero: $(( code != 0 )), timed out: $(( code == 124 ))"
