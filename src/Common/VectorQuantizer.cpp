@@ -11,7 +11,6 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
-#include <numbers>
 #include <string>
 #include <vector>
 
@@ -41,10 +40,6 @@ enum class QuantizationMethod : UInt8
 };
 
 constexpr UInt64 RANDOM_PROJECTION_SEED = 0x9E3779B97F4A7C15ULL;
-
-/// Second, independent seed for the 'turboquant' QJL (Quantized Johnson-Lindenstrauss) projection, applied to the
-/// MSE-quantization residual. Must differ from RANDOM_PROJECTION_SEED so the two projections are independent.
-constexpr UInt64 RANDOM_PROJECTION_SEED_QJL = 0xD1B54A32D192ED03ULL;
 
 /// Number of (sign-flip + Hadamard) rounds. Three rounds of HD approximate a random rotation well, so the
 /// resulting sign bits behave as random-hyperplane hashes (angular LSH).
@@ -271,7 +266,7 @@ RaBitQQuery buildRaBitQQuery(const float * q, size_t dimensions)
 
 /// Reconstruct `sum_i s_i * q_i` (the inner product of the +-1 sign code with the bit-sliced query) from the popcounts.
 /// `pc = popcount(code)` = number of +1 sign bits; `weighted = sum_j 2^j * popcount(code AND query_plane_j)`. This is
-/// the shared estimator core used by both 'rabitq' and the exact 'turboquant' (which sums two such dots).
+/// the shared estimator core used by both 'rabitq' and 'turboquant' (which sums two such dots).
 float raBitQNumeratorFromCounts(const RaBitQQuery & q, UInt64 pc, UInt64 weighted)
 {
     /// sum_i b_i * q_tilde_i = sum_j 2^j * popcount(code AND plane_j) = weighted; approx sum over set bits of q_i:
@@ -388,98 +383,52 @@ float raBitQDistance(const RaBitQQuery & q, const char * code)
     return 1.0f - cosine;
 }
 
-/// Each <., .> is a sum of a full-precision (bit-sliced) query against a +-1 sign code - the same popcount dot as RaBitQ.
-/// Layout per vector: d/8 MSE sign bits, d/8 QJL sign bits, then the 4-byte `gamma` (d/4 + sizeof(float) bytes total).
-constexpr double TURBOQUANT_PI = std::numbers::pi;
+/// 'turboquant': TurboQuant_mse at 2 bits (https://arxiv.org/abs/2504.19874). After the projection, each coordinate of
+/// the unit vector times sqrt(dimensions), ~N(0, 1), gets the 2-bit Lloyd-Max code of N(0, 1): levels -B, -A, A, B and
+/// boundaries -T, 0, T. With s and l the sign and the low bit of the cell as +-1, the level is T * s + W * l.
+/// Layout: d/8 sign bits (the 'rabitq' code), d/8 low bits, then `inv_factor` = 1 / <level, o> (o = the unit rotated
+/// vector), so that <level, q> * inv_factor / ||q|| is an unbiased cosine estimate, as in 'rabitq'.
+constexpr double TURBOQUANT_INNER_LEVEL = 0.4527800346364921;
+constexpr double TURBOQUANT_OUTER_LEVEL = 1.510417608499096;
+constexpr double TURBOQUANT_BOUNDARY = (TURBOQUANT_INNER_LEVEL + TURBOQUANT_OUTER_LEVEL) / 2;
+constexpr float TURBOQUANT_SIGN_WEIGHT = static_cast<float>(TURBOQUANT_BOUNDARY);
+constexpr float TURBOQUANT_LOW_WEIGHT = static_cast<float>((TURBOQUANT_OUTER_LEVEL - TURBOQUANT_INNER_LEVEL) / 2);
 
 template <typename T>
-void encodeTurboQuant(const std::vector<float> & p1, const std::vector<float> & p2,
-                      const T * x, size_t dimensions, float * work1, float * work2, char * dst)
+void encodeTurboQuant(const std::vector<float> & projection, const T * x, size_t dimensions, float * work, char * dst)
 {
-    const float c0 = static_cast<float>(std::sqrt(2.0 / (TURBOQUANT_PI * static_cast<double>(dimensions))));
-
-    /// Stage 1: rotate by P1 and normalize the first `dimensions` coordinates to unit L2.
-    applyRandomProjection(p1, x, dimensions, work1);
-    double nrm2 = 0.0;
+    applyRandomProjection(projection, x, dimensions, work);
+    double norm_sq = 0.0;
     for (size_t i = 0; i < dimensions; ++i)
-        nrm2 += static_cast<double>(work1[i]) * static_cast<double>(work1[i]);
-    const float inv_norm = (nrm2 > 0.0) ? static_cast<float>(1.0 / std::sqrt(nrm2)) : 0.0f;
+        norm_sq += static_cast<double>(work[i]) * static_cast<double>(work[i]);
+    const double scale = (norm_sq > 0.0) ? std::sqrt(static_cast<double>(dimensions) / norm_sq) : 0.0;
 
     const size_t code_bytes = dimensions / 8;
     std::memset(dst, 0, 2 * code_bytes);
-
-    /// MSE signs s = sign(a); residual r = a - c0 * s into `work2`.
+    double level_dot = 0.0; /// sum_i level_i * v_i, i.e. sqrt(dimensions) * <level, o>
     for (size_t i = 0; i < dimensions; ++i)
     {
-        const float a = work1[i] * inv_norm;
-        if (a >= 0.0f)
-        {
+        const bool positive = work[i] >= 0.0f;
+        const double v = static_cast<double>(work[i]) * scale;
+        const bool low = v >= (positive ? TURBOQUANT_BOUNDARY : -TURBOQUANT_BOUNDARY);
+        level_dot += ((positive == low) ? TURBOQUANT_OUTER_LEVEL : TURBOQUANT_INNER_LEVEL) * std::abs(v);
+        if (positive)
             dst[i >> 3] |= static_cast<char>(1u << (i & 7u));
-            work2[i] = a - c0;
-        }
-        else
-            work2[i] = a + c0;
+        if (low)
+            dst[code_bytes + (i >> 3)] |= static_cast<char>(1u << (i & 7u));
     }
-
-    double g2 = 0.0;
-    for (size_t i = 0; i < dimensions; ++i)
-        g2 += static_cast<double>(work2[i]) * static_cast<double>(work2[i]);
-    const float gamma = static_cast<float>(std::sqrt(g2));
-
-    /// Stage 2 (QJL): z = sign(P2 * r). `work1` (P1 output) is free to reuse as the P2 output buffer.
-    applyRandomProjection(p2, work2, dimensions, work1);
-    char * z_dst = dst + code_bytes;
-    for (size_t i = 0; i < dimensions; ++i)
-        if (work1[i] >= 0.0f)
-            z_dst[i >> 3] |= static_cast<char>(1u << (i & 7u));
-
-    std::memcpy(dst + 2 * code_bytes, &gamma, sizeof(float));
+    const float inv_factor = (level_dot > 0.0) ? static_cast<float>(std::sqrt(static_cast<double>(dimensions)) / level_dot) : 0.0f;
+    std::memcpy(dst + 2 * code_bytes, &inv_factor, sizeof(float));
 }
 
-/// The query state for the exact TurboQuant scan: the bit-sliced unit rotated query (for the MSE-sign dot) and the
-/// bit-sliced P2-projection of it (for the QJL-sign dot), plus the two estimator constants.
-struct TurboQuantQuery
+float turboQuantDistance(const RaBitQQuery & q, const char * code)
 {
-    RaBitQQuery mse;
-    RaBitQQuery qjl;
-    float c0 = 0.0f;
-    float k = 0.0f;
-};
-
-TurboQuantQuery buildTurboQuantQuery(const std::vector<float> & p1, const std::vector<float> & p2,
-                                     const Float64 * y, size_t dimensions)
-{
-    const size_t padded = p1.size() / PROJECTION_ROUNDS;
-    std::vector<float> work1(padded);
-    std::vector<float> work2(padded);
-
-    applyRandomProjection(p1, y, dimensions, work1.data());
-    double nrm2 = 0.0;
-    for (size_t i = 0; i < dimensions; ++i)
-        nrm2 += static_cast<double>(work1[i]) * static_cast<double>(work1[i]);
-    const float inv_norm = (nrm2 > 0.0) ? static_cast<float>(1.0 / std::sqrt(nrm2)) : 0.0f;
-    for (size_t i = 0; i < dimensions; ++i)
-        work1[i] *= inv_norm; /// q1 = unit(P1 y)
-
-    TurboQuantQuery out;
-    out.mse = buildRaBitQQuery(work1.data(), dimensions);
-    applyRandomProjection(p2, work1.data(), dimensions, work2.data()); /// P2 * q1
-    out.qjl = buildRaBitQQuery(work2.data(), dimensions);
-    out.c0 = static_cast<float>(std::sqrt(2.0 / (TURBOQUANT_PI * static_cast<double>(dimensions))));
-    out.k = static_cast<float>(std::sqrt(TURBOQUANT_PI / 2.0) / (static_cast<double>(dimensions) * static_cast<double>(padded)));
-    return out;
-}
-
-/// Exact TurboQuant cosine estimator -> cosineDistance. `code` is `d/8` MSE sign bits, `d/8` QJL sign bits, then `gamma`.
-float turboQuantDistance(const TurboQuantQuery & q, const char * code)
-{
-    const size_t code_bytes = q.mse.code_bytes; /// = dimensions / 8
-    const float mse_dot = raBitQNumerator(q.mse, code);
-    const float qjl_dot = raBitQNumerator(q.qjl, code + code_bytes);
-    float gamma = NAN;
-    std::memcpy(&gamma, code + 2 * code_bytes, sizeof(float));
-    /// Clamp the estimated cosine so the public `cosineDistance` stays in [0, 2] (the estimator can fall outside [-1, 1]).
-    const float cosine = std::clamp(q.c0 * mse_dot + q.k * gamma * qjl_dot, -1.0f, 1.0f);
+    const float sign_dot = raBitQNumerator(q, code);
+    const float low_dot = raBitQNumerator(q, code + q.code_bytes);
+    float inv_factor = NAN;
+    std::memcpy(&inv_factor, code + 2 * q.code_bytes, sizeof(float));
+    const float cosine = std::clamp(
+        (TURBOQUANT_SIGN_WEIGHT * sign_dot + TURBOQUANT_LOW_WEIGHT * low_dot) * q.inv_qnorm * inv_factor, -1.0f, 1.0f);
     return 1.0f - cosine;
 }
 
@@ -561,10 +510,8 @@ struct VectorQuantizer::Encoder
     QuantizationMethod codec = QuantizationMethod::RaBitQ;
     size_t dimensions = 0;
     size_t bits = 0;
-    std::vector<float> projection;   /// rabitq/int8: the (HD)^3 projection; turboquant: P1
-    std::vector<float> projection2;  /// turboquant: P2 (the QJL projection)
+    std::vector<float> projection;   /// rabitq/turboquant/int8: the (HD)^3 projection
     std::vector<float> work;         /// per-vector scratch for the rotated vector
-    std::vector<float> work2;        /// turboquant: second per-vector scratch
 };
 
 void VectorQuantizer::EncoderDeleter::operator()(Encoder * ptr) const noexcept { delete ptr; }
@@ -581,19 +528,11 @@ VectorQuantizer::EncoderPtr VectorQuantizer::createEncoder(std::string_view meth
     switch (encoder->codec)
     {
         case QuantizationMethod::RaBitQ:
+        case QuantizationMethod::TurboQuant:
         case QuantizationMethod::Int8:
             encoder->projection = generateRandomProjection(dimensions);
             encoder->work.resize(encoder->projection.size() / PROJECTION_ROUNDS);
             break;
-        case QuantizationMethod::TurboQuant:
-        {
-            encoder->projection = generateRandomProjection(dimensions);
-            encoder->projection2 = generateRandomProjection(dimensions, RANDOM_PROJECTION_SEED_QJL);
-            const size_t padded = encoder->projection.size() / PROJECTION_ROUNDS;
-            encoder->work.resize(padded);
-            encoder->work2.resize(padded);
-            break;
-        }
         case QuantizationMethod::PrefixInt8:
         case QuantizationMethod::PrefixBf16:
             break;
@@ -611,7 +550,7 @@ void VectorQuantizer::encode(Encoder & encoder, const float * vec, char * dst)
             encodeRaBitQ(encoder.projection, vec, dimensions, encoder.work.data(), dst);
             return;
         case QuantizationMethod::TurboQuant:
-            encodeTurboQuant(encoder.projection, encoder.projection2, vec, dimensions, encoder.work.data(), encoder.work2.data(), dst);
+            encodeTurboQuant(encoder.projection, vec, dimensions, encoder.work.data(), dst);
             return;
         case QuantizationMethod::PrefixInt8:
         {
@@ -702,7 +641,6 @@ struct VectorQuantizer::Query
     size_t bits = 0;
     size_t code_bytes = 0;
     RaBitQQuery rabitq;
-    TurboQuantQuery turbo;
     Int8Query int8;
     /// `prefix`: the leading `bits` dimensions of the query (full precision), its prefix norm, and the metric.
     std::vector<float> mrl_query;
@@ -727,21 +665,13 @@ VectorQuantizer::QueryPtr VectorQuantizer::prepareQuery(std::string_view method,
     switch (query->codec)
     {
         case QuantizationMethod::RaBitQ:
+        case QuantizationMethod::TurboQuant:
         {
-            query->code_bytes = dimensions / 8 + sizeof(float);
+            query->code_bytes = (query->codec == QuantizationMethod::TurboQuant ? dimensions / 4 : dimensions / 8) + sizeof(float);
             const std::vector<float> projection = generateRandomProjection(dimensions);
             std::vector<float> work(projection.size() / PROJECTION_ROUNDS);
             applyRandomProjection(projection, ref, dimensions, work.data());
             query->rabitq = buildRaBitQQuery(work.data(), dimensions);
-            break;
-        }
-        case QuantizationMethod::TurboQuant:
-        {
-            query->code_bytes = dimensions / 4 + sizeof(float);
-            const std::vector<float> p1 = generateRandomProjection(dimensions);
-            const std::vector<float> p2 = generateRandomProjection(dimensions, RANDOM_PROJECTION_SEED_QJL);
-            std::vector<Float64> ref64(ref, ref + dimensions);
-            query->turbo = buildTurboQuantQuery(p1, p2, ref64.data(), dimensions);
             break;
         }
         case QuantizationMethod::PrefixInt8:
@@ -788,7 +718,7 @@ float VectorQuantizer::distance(const Query & query, const char * code)
         case QuantizationMethod::RaBitQ:
             return raBitQDistance(query.rabitq, code);
         case QuantizationMethod::TurboQuant:
-            return turboQuantDistance(query.turbo, code);
+            return turboQuantDistance(query.rabitq, code);
         case QuantizationMethod::PrefixInt8:
         case QuantizationMethod::PrefixBf16:
         {
