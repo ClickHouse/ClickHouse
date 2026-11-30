@@ -98,7 +98,7 @@ SELECT a, x, d FROM t_nullable ORDER BY a;
 SELECT 'Nested leaf of a wide part, its current DEFAULT reads another column';
 CREATE TABLE t_nested_leaf (a UInt64, y String, `n.x` Array(String)) ENGINE = MergeTree ORDER BY a
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
-INSERT INTO t_nested_leaf VALUES (1, concat(hex(SHA256('a')), hex(SHA256('b'))), []);
+INSERT INTO t_nested_leaf VALUES (1, 'CA978112CA1BBDCAFAC231B39A23DC4DA786EFF8147C4E72B9807785AFEE48BB3E23E8160039594A33894F6564E1B1348BBD7A0088D42C4ACB73EEAED59C009D', []);
 SELECT countIf(column = 'n.x') FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_nested_leaf' AND active;
 ALTER TABLE t_nested_leaf MODIFY COLUMN `n.x` Array(String) DEFAULT [y];
 ALTER TABLE t_nested_leaf ADD COLUMN d UInt64 DEFAULT length(`n.x`[1]);
