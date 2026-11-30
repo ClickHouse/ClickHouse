@@ -75,13 +75,20 @@ Coordination::ZooKeeperRequestPtr readRequest(DB::ReadBuffer & in, bool use_xid_
     return request;
 }
 
-std::string writeRequest(const Coordination::ZooKeeperRequest & request, bool use_xid_64)
+std::string writeRequest(const Coordination::ZooKeeperRequest & request, bool use_xid_64, bool with_tracing)
 {
     DB::WriteBufferFromOwnString out;
     request.write(out, use_xid_64);
     out.finalize();
     checkLengthPrefix(out.str());
-    return out.str();
+    if (!with_tracing)
+        return out.str();
+
+    /// The tracing context follows the request and is not covered by its length prefix.
+    DB::WriteBufferFromOwnString out_with_tracing;
+    request.write(out_with_tracing, use_xid_64, /*supports_tracing=*/true);
+    out_with_tracing.finalize();
+    return out_with_tracing.str();
 }
 
 }
@@ -113,10 +120,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 
             /// Keeper writes the requests it receives to its log and its followers read them back,
             /// so a parsed request must be serialized the same way after another round.
-            const std::string serialized = writeRequest(*request, use_xid_64);
+            const std::string serialized = writeRequest(*request, use_xid_64, with_tracing);
             DB::ReadBufferFromString reread_in(serialized);
-            auto reread = readRequest(reread_in, use_xid_64, /*with_tracing=*/false);
-            if (!reread || !reread_in.eof() || writeRequest(*reread, use_xid_64) != serialized)
+            auto reread = readRequest(reread_in, use_xid_64, with_tracing);
+            if (!reread || !reread_in.eof() || writeRequest(*reread, use_xid_64, with_tracing) != serialized)
                 __builtin_trap();
 
             if (!with_responses)
@@ -127,6 +134,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             Coordination::Error error{};
             int32_t length = 0;
             Coordination::read(length, in);
+            const size_t count_before_response = in.count();
             if (use_xid_64)
             {
                 Coordination::read(xid, in);
@@ -152,6 +160,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
                 response->error = error;
             else
                 response->readImpl(in);
+
+            /// As `ZooKeeper::receiveEvent`: a response that does not end where its length says is rejected.
+            if (length < 0 || static_cast<size_t>(length) != in.count() - count_before_response)
+                break;
 
             DB::WriteBufferFromOwnString out;
             response->write(out, use_xid_64);
