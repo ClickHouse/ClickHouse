@@ -1,3 +1,5 @@
+-- The filter `inv_quantity_on_hand < cs_quantity` sits between joins, so the joins above it get no row count from below
+-- and keep their written order. Without join reordering the plan is the same before and after that change.
 SELECT
     i_item_desc,
     w_warehouse_name,
@@ -31,4 +33,5 @@ ORDER BY
     i_item_desc,
     w_warehouse_name,
     d_week_seq
-LIMIT 100;
+LIMIT 100
+SETTINGS query_plan_optimize_join_order_limit = 1;
