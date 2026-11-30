@@ -79,7 +79,7 @@ namespace Setting
     extern const SettingsString input_format;
     extern const SettingsString output_format;
     extern const SettingsUInt64 interactive_delay;
-    extern const SettingsUInt64 max_generic_compression_threads;
+    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsLogsLevel send_logs_level;
     extern const SettingsString send_logs_source_regexp;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
@@ -119,6 +119,12 @@ namespace ErrorCodes
     extern const int NO_DATA_TO_INSERT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int BAD_REQUEST_PARAMETER;
+    extern const int CANNOT_SCHEDULE_TASK;
+}
+
+namespace FailPoints
+{
+    extern const char grpc_call_start_thread_fail[];
 }
 
 namespace
@@ -1066,6 +1072,11 @@ namespace
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failed to start a call (failpoint `grpc_server_fail_to_start_call`)");
         });
+        fiu_do_on(FailPoints::grpc_call_start_thread_fail,
+        {
+            throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a task: failpoint `grpc_call_start_thread_fail`");
+        });
+        /// If the thread cannot be started, `Runner::dispatchNewCall` takes the responder back and cancels the call.
         call_thread = ThreadFromGlobalPool(runner_function);
     }
 
