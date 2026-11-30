@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
-#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -128,54 +127,6 @@ struct PatternData
     bool may_have_end_anchor = false;   /// True if the regexp may end with `$`. Assumed for raw `match()`
                                         /// regexps, which are not parsed.
 };
-
-/// Returns the pattern of an `isPatternBranch` node, or nothing for a malformed `LIKE`/`ILIKE` pattern.
-std::optional<PatternData> getPatternData(const FunctionNode & branch)
-{
-    const bool is_ilike = branch.getFunctionName() == "ilike";
-    const String & pattern_str = branch.getArguments().getNodes()[1]->as<ConstantNode &>().getValue().safeGet<String>();
-
-    PatternData data;
-    data.is_case_insensitive = is_ilike;
-
-    if (branch.getFunctionName() == "match")
-    {
-        /// match() already has a regexp pattern - use as is.
-        /// A regexp can never be a pure substring, so it always falls through to the
-        /// `multiMatchAny`/combined-`match` path; case-insensitivity flags inside the pattern
-        /// (e.g. `(?i)`, `(?mi:...)`) are preserved verbatim. Mark it as a raw regexp so the
-        /// rewrite keeps it on the RE2 (`match`) path instead of `multiMatchAny`, which uses
-        /// Vectorscan and rejects RE2-only syntax such as `\C`, see `hasRawRegexp`.
-        data.regexp = pattern_str;
-        data.is_raw_regexp = true;
-        data.may_have_end_anchor = true;
-        return data;
-    }
-
-    /// Check if LIKE pattern is a simple substring search (never throws).
-    data.is_substring = likePatternIsSubstring(pattern_str, data.substring);
-
-    /// Convert the LIKE/ILIKE pattern to a regexp. `likePatternToRegexp` throws
-    /// `CANNOT_PARSE_ESCAPE_SEQUENCE` for a malformed pattern (e.g. a trailing backslash).
-    /// The optimizer must not surface that error eagerly: the original `OR` chain may never
-    /// evaluate this branch at runtime (short-circuit), or the group may be below the
-    /// rewrite threshold and stay unchanged. On a parse failure we mark the whole group to
-    /// keep its original branches, preserving the query's runtime error / short-circuit
-    /// behavior. Only the expected parse error is swallowed; anything else propagates.
-    try
-    {
-        data.regexp = likePatternToRegexp(pattern_str, &data.may_have_end_anchor);
-        if (is_ilike)
-            data.regexp = "(?i)" + data.regexp;
-    }
-    catch (const Exception & e)
-    {
-        if (e.code() != ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE)
-            throw;
-        return {};
-    }
-    return data;
-}
 
 /// Tracks information about patterns for a single identifier/expression
 struct PatternInfo
@@ -366,17 +317,10 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        const bool is_argument_of_or = isArgumentOfOr();
         visit_stack.push_back(node.get());
 
         if (const auto * query_node = node->as<QueryNode>())
-        {
             group_by_keys_stack.push_back(getGroupByKeys(*query_node));
-            return;
-        }
-
-        if (isOrFunction(node))
-            or_stack.push_back({is_argument_of_or, is_argument_of_or ? or_stack.back().flatten : canFlattenChain(node)});
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
@@ -391,13 +335,6 @@ public:
 
         auto * function_node = node->as<FunctionNode>();
         if (!function_node || function_node->getFunctionName() != "or")
-            return;
-
-        const auto chain = or_stack.back();
-        or_stack.pop_back();
-
-        /// The outermost `or` takes the arguments of the `or`s nested in it.
-        if (chain.flatten && chain.is_argument_of_or)
             return;
 
         /// A node shared by several references is reached once per reference.
@@ -424,7 +361,7 @@ public:
         QueryTreeNodePtrWithHashMap<size_t> key_to_index;
 
         QueryTreeNodes arguments;
-        if (chain.flatten)
+        if (!isArgumentOfOr() && canFlattenChain(node))
             collectFlattenedLogicalArguments(*function_node, "or", arguments);
         else
             arguments = function_node->getArguments().getNodes();
@@ -438,8 +375,54 @@ public:
             }
 
             const auto & argument_function = argument->as<FunctionNode &>();
+            const bool is_ilike = argument_function.getFunctionName() == "ilike";
+            const bool is_match = argument_function.getFunctionName() == "match";
             const auto & like_first_argument = argument_function.getArguments().getNodes()[0];
-            auto data = getPatternData(argument_function);
+            const String & pattern_str = argument_function.getArguments().getNodes()[1]->as<ConstantNode &>().getValue().safeGet<String>();
+
+            PatternData data;
+            data.is_case_insensitive = is_ilike;
+            data.is_substring = false;
+
+            bool conversion_failed = false;
+            if (is_match)
+            {
+                /// match() already has a regexp pattern - use as is.
+                /// A regexp can never be a pure substring, so it always falls through to the
+                /// `multiMatchAny`/combined-`match` path; case-insensitivity flags inside the pattern
+                /// (e.g. `(?i)`, `(?mi:...)`) are preserved verbatim. Mark it as a raw regexp so the
+                /// rewrite keeps it on the RE2 (`match`) path instead of `multiMatchAny`, which uses
+                /// Vectorscan and rejects RE2-only syntax such as `\C` — see `hasRawRegexp`.
+                data.regexp = pattern_str;
+                data.is_substring = false;
+                data.is_raw_regexp = true;
+                data.may_have_end_anchor = true;
+            }
+            else
+            {
+                /// Check if LIKE pattern is a simple substring search (never throws).
+                data.is_substring = likePatternIsSubstring(pattern_str, data.substring);
+
+                /// Convert the LIKE/ILIKE pattern to a regexp. `likePatternToRegexp` throws
+                /// `CANNOT_PARSE_ESCAPE_SEQUENCE` for a malformed pattern (e.g. a trailing backslash).
+                /// The optimizer must not surface that error eagerly: the original `OR` chain may never
+                /// evaluate this branch at runtime (short-circuit), or the group may be below the
+                /// rewrite threshold and stay unchanged. On a parse failure we mark the whole group to
+                /// keep its original branches, preserving the query's runtime error / short-circuit
+                /// behavior. Only the expected parse error is swallowed; anything else propagates.
+                try
+                {
+                    data.regexp = likePatternToRegexp(pattern_str, &data.may_have_end_anchor);
+                    if (is_ilike)
+                        data.regexp = "(?i)" + data.regexp;
+                }
+                catch (const Exception & e)
+                {
+                    if (e.code() != ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE)
+                        throw;
+                    conversion_failed = true;
+                }
+            }
 
             auto it = key_to_index.find(like_first_argument);
             size_t idx = 0;
@@ -458,9 +441,8 @@ public:
             }
 
             per_key_data[idx].originals.push_back(argument);
-            if (data)
-                per_key_data[idx].info.patterns.push_back(std::move(*data));
-            else
+            per_key_data[idx].info.patterns.push_back(std::move(data));
+            if (conversion_failed)
                 per_key_data[idx].keep_originals = true;
         }
 
@@ -632,6 +614,7 @@ public:
             flattened.push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(0)));
 
         rewrites.push_back({node, std::move(flattened), std::move(index_hint_node)});
+        rewritten_nodes.insert(function_node);
     }
 
     /// `rewrites` is in post-order, so each chain is copied after the chains inside it are final.
@@ -664,56 +647,53 @@ private:
         return parent && parent->getFunctionName() == "or" && parent->getArgumentsNode().get() == visit_stack.back();
     }
 
+    /// A nested `or` tree is grouped as one chain only when its branches are distinct (a repeated one is computed once) patterns
+    /// of one left-hand side (the group keeps their order), and no `or` in it is rewritten by itself (the group could lose that).
     [[nodiscard]] bool canFlattenChain(const QueryTreeNodePtr & or_node) const
     {
         const auto & or_function = or_node->as<FunctionNode &>();
         if (!std::ranges::any_of(or_function.getArguments().getNodes(), isOrFunction))
-            return true;
+            return false;
 
         QueryTreeNodes branches;
         collectFlattenedLogicalArguments(or_function, "or", branches);
-        QueryTreeNodePtrWithHashMap<size_t> substrings_per_lhs;
+        QueryTreeNodePtrWithHashIgnoreAliasesSet distinct_branches;
+        QueryTreeNodePtrWithHashSet left_hand_sides;
         for (const auto & branch : branches)
         {
-            /// A chain with another branch gets no `indexHint`, so such a tree keeps its shape and its pattern groups keep theirs.
-            if (!isPatternBranch(branch))
+            /// A chain with another branch gets no `indexHint`.
+            if (!isPatternBranch(branch) || !distinct_branches.emplace(branch).second)
                 return false;
 
-            /// Grouping moves a branch up to the first branch with the same left-hand side, where a `match` or a malformed pattern could throw instead of being skipped.
             const auto & branch_function = branch->as<FunctionNode &>();
-            const auto data = getPatternData(branch_function);
-            if (!data || data->is_raw_regexp)
-                return false;
+            const auto & arguments = branch_function.getArguments().getNodes();
+            left_hand_sides.emplace(arguments[0]);
 
-            /// Parenthesized groups that each fit one `multiSearchAny` would merge into a group that does not.
-            if (data->is_substring
-                && ++substrings_per_lhs[branch_function.getArguments().getNodes()[0]] > std::numeric_limits<UInt8>::max())
+            /// `LIKE '%%'` matches an empty string, its empty `multiSearchAny` needle does not.
+            if (branch_function.getFunctionName() != "match" && arguments[1]->as<ConstantNode &>().getValue().safeGet<String>() == "%%")
                 return false;
         }
+        if (left_hand_sides.size() != 1)
+            return false;
 
         /// After `GROUP BY` a key is read from the aggregation result, so a tree that is or contains a key keeps its shape.
         const auto & keys = group_by_keys_stack.back();
-        if (keys.empty())
-            return true;
         QueryTreeNodes nodes{or_node};
         while (!nodes.empty())
         {
             auto current = std::move(nodes.back());
             nodes.pop_back();
-            if (isGroupByKeyAfterAggregation(current, keys))
+            if (!keys.empty() && isGroupByKeyAfterAggregation(current, keys))
                 return false;
-            if (isOrFunction(current))
-                for (const auto & argument : current->as<FunctionNode &>().getArguments())
-                    nodes.push_back(argument);
+            if (!isOrFunction(current))
+                continue;
+            if (rewritten_nodes.contains(current.get()))
+                return false;
+            for (const auto & argument : current->as<FunctionNode &>().getArguments())
+                nodes.push_back(argument);
         }
         return true;
     }
-
-    struct OrChain
-    {
-        bool is_argument_of_or = false;
-        bool flatten = true;
-    };
 
     struct Rewrite
     {
@@ -726,8 +706,8 @@ private:
     const FunctionOverloadResolverPtr and_function_resolver;
     std::unordered_set<const FunctionNode *> processed_nodes;
     std::vector<Rewrite> rewrites;
+    std::unordered_set<const IQueryTreeNode *> rewritten_nodes;
     std::vector<const IQueryTreeNode *> visit_stack;
-    std::vector<OrChain> or_stack;
     std::vector<QueryTreeNodes> group_by_keys_stack;
 };
 

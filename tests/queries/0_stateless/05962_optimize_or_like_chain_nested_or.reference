@@ -8,7 +8,7 @@ left-deep
 ilike
 1
 two columns
-2
+0
 mixed
 1
 results
@@ -58,6 +58,12 @@ may throw
 1
 more than 255 substrings
 2
+rewritten by itself
+2
+repeated branch
+0
+empty needle
+1	1
 multiMatchAny
 1
 4

@@ -48,6 +48,7 @@ SELECT n, (toNullable(n) = 1 OR CAST(n % 2, 'Bool')) OR ((s LIKE '%1%' OR s LIKE
 SELECT 'may throw';
 SELECT (s LIKE '%no%' OR t LIKE '%yes%') OR (s LIKE concat('bad', char(92)) OR t LIKE '%2%') OR (t LIKE '%3%' OR t LIKE '%4%') FROM (SELECT materialize('ok') AS s, materialize('yes') AS t) SETTINGS short_circuit_function_evaluation = 'force_enable';
 SELECT (s LIKE '%no%' OR t LIKE '%yes%') OR (match(s, '(') OR t LIKE '%2%') OR (t LIKE '%3%' OR t LIKE '%4%') FROM (SELECT materialize('ok') AS s, materialize('yes') AS t) SETTINGS short_circuit_function_evaluation = 'force_enable';
+SELECT (s LIKE '%no%' OR t LIKE '%t%') OR (s LIKE '%yes%' OR s LIKE '%b%' OR s LIKE '%c%') FROM (SELECT materialize('yes') AS s, toString(intDiv(1, number)) AS t FROM numbers(1)) SETTINGS short_circuit_function_evaluation = 'force_enable', short_circuit_function_evaluation_reorder_arguments = 0; -- { serverError ILLEGAL_DIVISION }
 
 SELECT 'more than 255 substrings';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE
@@ -68,6 +69,15 @@ SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHE
     OR s LIKE '%224%' OR s LIKE '%225%' OR s LIKE '%226%' OR s LIKE '%227%' OR s LIKE '%228%' OR s LIKE '%229%' OR s LIKE '%230%' OR s LIKE '%231%' OR s LIKE '%232%' OR s LIKE '%233%' OR s LIKE '%234%' OR s LIKE '%235%' OR s LIKE '%236%' OR s LIKE '%237%' OR s LIKE '%238%' OR s LIKE '%239%'
     OR s LIKE '%240%' OR s LIKE '%241%' OR s LIKE '%242%' OR s LIKE '%243%' OR s LIKE '%244%' OR s LIKE '%245%' OR s LIKE '%246%' OR s LIKE '%247%' OR s LIKE '%248%' OR s LIKE '%249%' OR s LIKE '%250%' OR s LIKE '%251%' OR s LIKE '%252%' OR s LIKE '%253%' OR s LIKE '%254%' OR s LIKE '%255%')
     SETTINGS allow_hyperscan = 0) WHERE explain ILIKE '%function_name: multiSearchAny,%';
+
+SELECT 'rewritten by itself';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s ILIKE '%5%' OR s ILIKE '%6%' OR s ILIKE '%7%' OR s ILIKE '%8%') SETTINGS allow_hyperscan = 0) WHERE explain ILIKE '%function_name: multiSearchAny%';
+
+SELECT 'repeated branch';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE ((s LIKE '%1%') OR (s LIKE '%1%')) OR ((s LIKE '%1%') OR (s LIKE '%1%'))) WHERE explain ILIKE '%function_name: multiSearchAny,%';
+
+SELECT 'empty needle';
+SELECT (s LIKE '%%' OR s LIKE '%a%') OR (s LIKE '%b%' OR s LIKE '%c%'), (s ILIKE '%%' OR s ILIKE '%a%') OR (s ILIKE '%b%' OR s ILIKE '%c%') FROM (SELECT materialize('') AS s);
 
 SELECT 'multiMatchAny';
 SET allow_hyperscan = 1, max_hyperscan_regexp_length = 0, max_hyperscan_regexp_total_length = 0, optimize_or_like_chain_min_patterns = 4;
