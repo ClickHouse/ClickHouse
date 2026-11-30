@@ -24,6 +24,13 @@ SELECT count() FROM t_autopr_large_constant
 WHERE s > concat('0', repeat(toString(8 - getSetting('automatic_parallel_replicas_mode')), 2000))
 SETTINGS log_comment = 'large_constant_2';
 
+-- Such a constant is identified by the column holding it rather than by its value, and the two analyses of a query
+-- share the result of a scalar subquery: the plans match and the optimization applies.
+SELECT count() FROM t_autopr_large_constant WHERE s > (SELECT concat('0', repeat('7', 2000)))
+SETTINGS log_comment = 'large_scalar_1';
+SELECT count() FROM t_autopr_large_constant WHERE s > (SELECT concat('0', repeat('7', 2000)))
+SETTINGS log_comment = 'large_scalar_2';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT log_comment,
@@ -32,8 +39,8 @@ SELECT log_comment,
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
   AND current_database = currentDatabase() AND type = 'QueryFinish'
-  -- `large_constant_` cannot collide with the comment the test harness sets, which starts with the test name
-  AND log_comment LIKE 'large_constant_%'
+  -- `large_` cannot collide with the comment the test harness sets, which starts with the test name
+  AND log_comment LIKE 'large_%'
   -- the replicas run sub-queries under the same comment; keep only the initiating query
   AND query_id = initial_query_id
 ORDER BY log_comment;

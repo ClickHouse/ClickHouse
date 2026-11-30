@@ -146,6 +146,27 @@ bool isConstantValueInCacheKey(const ActionsDAG::Node & node)
     return !has_aggregate_state;
 }
 
+/// Identifies a constant that `isConstantValueInCacheKey` leaves out by the column holding its value, without reading
+/// the value (see `large_constants_by_identity` of `ActionsDAG::updateHash`). A set is identified by its hash, which
+/// `Node::updateHash` adds on its own. A lambda is hashed by what it is: each analysis builds its own, and what it
+/// captures is usually small.
+void updateHashWithConstantIdentity(const ActionsDAG::Node & node, SipHash & hash_state)
+{
+    const WhichDataType which(node.result_type);
+    if (which.isSet())
+        return;
+    if (which.isFunction())
+    {
+        node.column->updateHashWithValue(0, hash_state);
+        return;
+    }
+
+    const IColumn * data = node.column.get();
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(data))
+        data = &column_const->getDataColumn();
+    hash_state.update(reinterpret_cast<uintptr_t>(data));
+}
+
 void tryFoldFunctionToConstant(
     ActionsDAG::Node & node,
     const ColumnsWithTypeAndName & arguments,
@@ -365,12 +386,12 @@ namespace
 UInt128 getSubtreeHash(
     const ActionsDAG::Node * root,
     std::unordered_map<const ActionsDAG::Node *, UInt128> & hashes,
-    bool build_independent, const Block * input_header, bool with_variable_size_constant_values)
+    bool build_independent, const Block * input_header, bool with_variable_size_constant_values, bool large_constants_by_identity)
 {
     computeForNodes({root}, hashes, [&](const ActionsDAG::Node * node)
     {
         SipHash hash_state;
-        node->updateOwnHash(hash_state, build_independent, input_header, with_variable_size_constant_values);
+        node->updateOwnHash(hash_state, build_independent, input_header, with_variable_size_constant_values, large_constants_by_identity);
         hash_state.update(node->children.size());
         for (const auto * child : node->children)
             hash_state.update(hashes.at(child));
@@ -382,14 +403,23 @@ UInt128 getSubtreeHash(
 }
 
 void ActionsDAG::Node::updateHash(
-    SipHash & hash_state, bool build_independent, const Block * input_header, bool with_variable_size_constant_values) const
+    SipHash & hash_state,
+    bool build_independent,
+    const Block * input_header,
+    bool with_variable_size_constant_values,
+    bool large_constants_by_identity) const
 {
     std::unordered_map<const Node *, UInt128> hashes;
-    hash_state.update(getSubtreeHash(this, hashes, build_independent, input_header, with_variable_size_constant_values));
+    hash_state.update(
+        getSubtreeHash(this, hashes, build_independent, input_header, with_variable_size_constant_values, large_constants_by_identity));
 }
 
 void ActionsDAG::Node::updateOwnHash(
-    SipHash & hash_state, bool build_independent, const Block * input_header, bool with_variable_size_constant_values) const
+    SipHash & hash_state,
+    bool build_independent,
+    const Block * input_header,
+    bool with_variable_size_constant_values,
+    bool large_constants_by_identity) const
 {
     hash_state.update(type);
 
@@ -438,7 +468,8 @@ void ActionsDAG::Node::updateOwnHash(
 
         /// An index hint's predicate is in its own DAG, not in its name or children.
         if (const auto * index_hint = FunctionIndexHint::tryGet(function_base); index_hint && !build_independent)
-            index_hint->getActions().updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values);
+            index_hint->getActions().updateHash(
+                hash_state, build_independent, input_header, with_variable_size_constant_values, large_constants_by_identity);
     }
 
     if (function)
@@ -468,7 +499,7 @@ void ActionsDAG::Node::updateOwnHash(
                 updateHashWithString(hash_state, argument.name);
                 updateHashWithString(hash_state, argument.type->getName());
             }
-            lambda_dag.updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values);
+            lambda_dag.updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values, large_constants_by_identity);
         };
 
         if (const auto * function_capture = typeid_cast<const FunctionCapture *>(function_base.get()))
@@ -510,6 +541,8 @@ void ActionsDAG::Node::updateOwnHash(
         /// normally for distributed propagation).
         if (!is_runtime_filter_id && (with_variable_size_constant_values || isConstantValueInCacheKey(*this)))
             column->updateHashWithValue(0, hash_state);
+        else if (!is_runtime_filter_id && large_constants_by_identity)
+            updateHashWithConstantIdentity(*this, hash_state);
 
         /// A `Const(Set)` needs its identity added rather than its value skipped: `ColumnSet` is a dummy
         /// column, so the call above hashes nothing for it, and in build-independent mode its
@@ -536,7 +569,7 @@ void ActionsDAG::Node::updateOwnHash(
     }
 }
 
-UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * input_header, bool with_variable_size_constant_values) const
+UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * input_header, bool large_constants_by_identity) const
 {
     const auto * node = tryFindInOutputs(name);
     /// Every caller names an output of its own DAG - a filter column, an array-joined column - so a
@@ -546,7 +579,8 @@ UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * inp
     SipHash hash;
     if (node)
     {
-        node->updateHash(hash, /*build_independent=*/true, input_header, with_variable_size_constant_values);
+        node->updateHash(
+            hash, /*build_independent=*/true, input_header, /*with_variable_size_constant_values=*/false, large_constants_by_identity);
     }
     else
     {
@@ -559,7 +593,7 @@ UInt64 ActionsDAG::getOutputIdentity(const std::string & name, const Block * inp
     return hash.get64();
 }
 
-UInt64 ActionsDAG::getComputedOutputsHash(const Block & input_header, bool with_variable_size_constant_values) const
+UInt64 ActionsDAG::getComputedOutputsHash(const Block & input_header, bool large_constants_by_identity) const
 {
     std::unordered_map<const Node *, UInt64> node_hashes;
     computeForNodes(outputs, node_hashes, [&](const Node * node) -> UInt64
@@ -582,7 +616,8 @@ UInt64 ActionsDAG::getComputedOutputsHash(const Block & input_header, bool with_
         else
         {
             SipHash hash;
-            node->updateOwnHash(hash, /*build_independent=*/true, &input_header, with_variable_size_constant_values);
+            node->updateOwnHash(
+                hash, /*build_independent=*/true, &input_header, /*with_variable_size_constant_values=*/false, large_constants_by_identity);
             for (const auto * child : node->children)
                 hash.update(node_hashes.at(child));
             return hash.get64();
@@ -604,12 +639,17 @@ UInt64 ActionsDAG::getHash() const
 }
 
 void ActionsDAG::updateHash(
-    SipHash & hash_state, bool build_independent, const Block * input_header, bool with_variable_size_constant_values) const
+    SipHash & hash_state,
+    bool build_independent,
+    const Block * input_header,
+    bool with_variable_size_constant_values,
+    bool large_constants_by_identity) const
 {
     std::unordered_map<const Node *, UInt128> hashes;
     hash_state.update(outputs.size());
     for (const auto * output : outputs)
-        hash_state.update(getSubtreeHash(output, hashes, build_independent, input_header, with_variable_size_constant_values));
+        hash_state.update(
+            getSubtreeHash(output, hashes, build_independent, input_header, with_variable_size_constant_values, large_constants_by_identity));
 }
 
 ActionsDAG::ActionsDAG(const NamesAndTypesList & inputs_)
@@ -5497,11 +5537,18 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
         /// it for the same reason.
         if (has_column)
         {
-            const bool serialize_constant = !node.is_runtime_filter_id
-                && (registry.with_variable_size_constant_values || isConstantValueInCacheKey(node)
-                    || WhichDataType(node.result_type).isSet());
+            const bool serialize_constant
+                = !node.is_runtime_filter_id && (isConstantValueInCacheKey(node) || WhichDataType(node.result_type).isSet());
             if (!registry.for_cache_key || serialize_constant)
+            {
                 serializeConstant(*node.result_type, *node.column, out, registry, input_header);
+            }
+            else if (!node.is_runtime_filter_id && registry.large_constants_by_identity)
+            {
+                SipHash identity;
+                updateHashWithConstantIdentity(node, identity);
+                writeBinaryLittleEndian(identity.get64(), out);
+            }
         }
 
         if (type == ActionType::INPUT)

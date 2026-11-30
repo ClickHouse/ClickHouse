@@ -54,7 +54,7 @@ UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & source)
     return hash.get64();
 }
 
-UInt64 calculateHashFromStep(const SourceStepWithFilter & read, bool with_variable_size_constant_values)
+UInt64 calculateHashFromStep(const SourceStepWithFilter & read, bool large_constants_by_identity)
 {
     SipHash hash;
     /// `SipHash::update` of a string mixes in its bytes and nothing else, so a sequence of strings
@@ -122,10 +122,10 @@ UInt64 calculateHashFromStep(const SourceStepWithFilter & read, bool with_variab
     /// policies that pass very different numbers of rows to the boundary would otherwise share an
     /// entry.
     if (const auto & row_level_filter = read.getRowLevelFilter())
-        row_level_filter->actions.updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, with_variable_size_constant_values);
+        row_level_filter->actions.updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, large_constants_by_identity);
     if (const auto & dag = read.getPrewhereInfo())
         dag->prewhere_actions.updateHash(
-            hash, /*build_independent=*/true, /*input_header=*/nullptr, with_variable_size_constant_values);
+            hash, /*build_independent=*/true, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, large_constants_by_identity);
     return hash.get64();
 }
 
@@ -186,7 +186,7 @@ std::optional<VectorWithMemoryTracking<size_t>> pureColumnPermutation(const Acti
     return result;
 }
 
-UInt64 calculateHashFromStep(const ITransformingStep & transform, bool with_variable_size_constant_values)
+UInt64 calculateHashFromStep(const ITransformingStep & transform, bool large_constants_by_identity)
 {
     /// A row-preserving step is transparent for the cache key (contributes nothing) ONLY if it also
     /// leaves the output byte layout unchanged - see `isByteTransparentTransform`. The cache stores
@@ -224,7 +224,7 @@ UInt64 calculateHashFromStep(const ITransformingStep & transform, bool with_vari
                 /// A computing step: hash what it computes, which is the same whether or not a rename was merged into it.
                 SipHash computed_hash;
                 computed_hash.update("computed columns");
-                computed_hash.update(expression->getExpression().getComputedOutputsHash(*transform.getInputHeaders().front(), with_variable_size_constant_values));
+                computed_hash.update(expression->getExpression().getComputedOutputsHash(*transform.getInputHeaders().front(), large_constants_by_identity));
                 return computed_hash.get64();
             }
         }
@@ -240,7 +240,7 @@ UInt64 calculateHashFromStep(const ITransformingStep & transform, bool with_vari
     SipHashingWriteBuffer wbuf(hash);
     SerializedSetsRegistry registry;
     registry.for_cache_key = true;
-    registry.with_variable_size_constant_values = with_variable_size_constant_values;
+    registry.large_constants_by_identity = large_constants_by_identity;
     /// The bytes are hashed in-process by the same binary that wrote them and never reach another
     /// node, so the version to write with is simply the one this binary speaks. Leaving it at the
     /// default 0 would make every step that gates on a minimum version (e.g. `WindowStep`) either
@@ -359,7 +359,7 @@ static bool forwardsInputsInOrder(const IQueryPlanStep & step)
     return true;
 }
 
-UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, JoinTableSide side, bool with_variable_size_constant_values)
+UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, JoinTableSide side, bool large_constants_by_identity)
 {
     SipHash hash;
 
@@ -379,13 +379,13 @@ UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, 
             /// other one's sample and picking the wrong build table. Making this build-independent for
             /// Auto-PR needs the two consumers separated first.
             if (side == JoinTableSide::Left && lhs.fromLeft())
-                lhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, with_variable_size_constant_values);
+                lhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, large_constants_by_identity);
             if (side == JoinTableSide::Left && rhs.fromLeft())
-                rhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, with_variable_size_constant_values);
+                rhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, large_constants_by_identity);
             if (side == JoinTableSide::Right && lhs.fromRight())
-                lhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, with_variable_size_constant_values);
+                lhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, large_constants_by_identity);
             if (side == JoinTableSide::Right && rhs.fromRight())
-                rhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, with_variable_size_constant_values);
+                rhs.getNode()->updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, large_constants_by_identity);
         }
     }
 
@@ -402,12 +402,12 @@ UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, 
 /// replicas sub-optimally - it never changes query results. We trade that small estimation
 /// imprecision for a simpler, cheaper key. Auto-PR also pairs two plans of one query on these keys and
 /// hands one the index analysis of the other, and a constant it leaves out can differ between them, so
-/// that key takes every value (`with_variable_size_constant_values`).
+/// that key identifies such a constant by the column holding it (`large_constants_by_identity`).
 void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes,
-    bool with_variable_size_constant_values)
+    bool large_constants_by_identity)
 {
     struct Frame
     {
@@ -462,8 +462,8 @@ void calculateHashTableCacheKeys(
                     /// (set when the child's frame was popped). Apply this join's per-side
                     /// contribution to produce the child's final cache key, then SipHash-combine
                     /// the two final-keyed children to derive this join's own raw hash.
-                    cache_keys[node.children.at(0)] ^= calculateJoinStepCacheKeyContribution(*join_step, JoinTableSide::Left, with_variable_size_constant_values);
-                    cache_keys[node.children.at(1)] ^= calculateJoinStepCacheKeyContribution(*join_step, JoinTableSide::Right, with_variable_size_constant_values);
+                    cache_keys[node.children.at(0)] ^= calculateJoinStepCacheKeyContribution(*join_step, JoinTableSide::Left, large_constants_by_identity);
+                    cache_keys[node.children.at(1)] ^= calculateJoinStepCacheKeyContribution(*join_step, JoinTableSide::Right, large_constants_by_identity);
                     frame.hash.update(cache_keys[node.children.at(0)]);
                     frame.hash.update(cache_keys[node.children.at(1)]);
                     const auto raw = frame.hash.get64();
@@ -579,7 +579,7 @@ void calculateHashTableCacheKeys(
                 for (const auto & column : *node.children.at(1)->step->getOutputHeader())
                     joined_header.insert(column);
                 mixed->getActionsDAG().updateHash(
-                    frame.hash, /*build_independent=*/true, &joined_header, with_variable_size_constant_values);
+                    frame.hash, /*build_independent=*/true, &joined_header, /*with_variable_size_constant_values=*/false, large_constants_by_identity);
             }
             /// Mix in the join's output column TYPES. The join produces its `required_output` columns
             /// directly, so two joins over the same inputs/keys that project a different number/types of
@@ -653,11 +653,11 @@ void calculateHashTableCacheKeys(
         if (const auto * source = dynamic_cast<const ReadFromParallelRemoteReplicasStep *>(node.step.get()))
             frame.hash.update(calculateHashFromStep(*source));
         else if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(node.step.get()))
-            frame.hash.update(calculateHashFromStep(*read, with_variable_size_constant_values));
+            frame.hash.update(calculateHashFromStep(*read, large_constants_by_identity));
         else if (const auto * transform = dynamic_cast<const ITransformingStep *>(node.step.get()))
         {
             // Completely ignore the ignored steps (i.e. the ones for which we return 0)
-            if (auto hash = calculateHashFromStep(*transform, with_variable_size_constant_values))
+            if (auto hash = calculateHashFromStep(*transform, large_constants_by_identity))
                 frame.hash.update(hash);
         }
 
@@ -700,17 +700,17 @@ void calculateHashTableCacheKeys(
 static void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
-    bool with_variable_size_constant_values)
+    bool large_constants_by_identity)
 {
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
-    calculateHashTableCacheKeys(root, cache_keys, raw_hashes, with_variable_size_constant_values);
+    calculateHashTableCacheKeys(root, cache_keys, raw_hashes, large_constants_by_identity);
 }
 
 UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64>
-calculateHashTableCacheKeys(const QueryPlan::Node & root, bool with_variable_size_constant_values)
+calculateHashTableCacheKeys(const QueryPlan::Node & root, bool large_constants_by_identity)
 {
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> cache_keys;
-    calculateHashTableCacheKeys(root, cache_keys, with_variable_size_constant_values);
+    calculateHashTableCacheKeys(root, cache_keys, large_constants_by_identity);
     return cache_keys;
 }
 

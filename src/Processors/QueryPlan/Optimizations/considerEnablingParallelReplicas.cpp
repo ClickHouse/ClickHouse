@@ -1224,11 +1224,13 @@ void considerEnablingParallelReplicas(
     /// The replicas plan takes over this plan's index analysis, so the two are to match only where they compute the same
     /// values. The keys above leave out a large constant, which can differ between the plans: the replicas plan is
     /// built with other settings, and a query can compute a value from one of them (`getSetting`). So the plans are
-    /// matched on keys that take every value. The keys above stay what the statistics and the boundary are stored under:
-    /// the boundary remembered from them can only decline.
-    const auto nopr_matching_hashes = calculateHashTableCacheKeys(root, /*with_variable_size_constant_values=*/true);
+    /// matched on keys that identify such a constant by the column holding it: the plans share that column for the
+    /// result of a scalar subquery, and reading a large value to hash it would cost more than the rest of planning. The
+    /// keys above stay what the statistics and the boundary are stored under: the boundary remembered from them can
+    /// only decline.
+    const auto nopr_matching_hashes = calculateHashTableCacheKeys(root, /*large_constants_by_identity=*/true);
     const auto pr_node_hashes
-        = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), /*with_variable_size_constant_values=*/true);
+        = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), /*large_constants_by_identity=*/true);
     single_replica_plan_boundary
         = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(replicas_plan_boundary), root, nopr_matching_hashes).first;
     if (!single_replica_plan_boundary)
