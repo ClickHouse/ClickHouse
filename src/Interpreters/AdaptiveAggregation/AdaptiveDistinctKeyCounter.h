@@ -16,7 +16,11 @@ namespace DB
 /// under a throw-mode `max_rows_to_group_by` can throw while it reads instead of at the merge.
 ///
 /// The counter takes the hash of a key in the thread's table, which is also the routing hash of the key's
-/// staged records, so a key counts once whether a table inserted it, a frozen table staged it, or both. It
+/// staged records, so a key counts once whether a table inserted it, a frozen table staged it, or both. The
+/// NULL key of a single `Nullable` key has no hash, because a table keeps it in a slot of its own instead of
+/// a cell, and a frozen table never stages it. So it counts exactly, once, however many learning or thawed
+/// tables insert it. A frozen table takes it into the slot uncounted, which leaves the count one key short at
+/// most and only defers a throw. It
 /// mixes the hash first, because the bits of a table hash can depend on the data: `HashCRC32` of an integer
 /// is linear, so the keys that pass a filter on the parity of some of their bits can all share the low bit
 /// of their hashes. The low `sample_bits` bits of the mixed hash choose the sample, one key in
@@ -50,7 +54,10 @@ public:
             sampled_keys.insert(mixed >> sample_bits);
     }
 
-    [[nodiscard]] UInt64 getCount() const { return sampled_keys.size() << sample_bits; }
+    /// Adds the NULL key of a single `Nullable` key, which a table keeps in a slot without a hash.
+    void addNullKey() { has_null_key = true; }
+
+    [[nodiscard]] UInt64 getCount() const { return (sampled_keys.size() << sample_bits) + has_null_key; }
 
     /// The error that the estimate of a count near `precise_count` practically never exceeds: a sixteenth of
     /// the count, about seven standard errors. A count that exceeds another by more than the margin means
@@ -66,6 +73,7 @@ private:
     /// The low `sample_bits` bits of a mixed hash, all zero for a key in the sample.
     const UInt64 sample_mask;
     HyperLogLogCounter<14, UInt64, TrivialHash, UInt64> sampled_keys;
+    bool has_null_key = false;
 };
 
 }

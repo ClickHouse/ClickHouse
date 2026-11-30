@@ -1667,14 +1667,22 @@ struct DistinctKeyCounterFeed
 
     /// Adds the key of `row` by its hash in the table, which is the routing hash of the key's staged records
     /// (see `AdaptiveDistinctKeyCounter`). The caller guarantees that `counter` is set and that the table has
-    /// just inserted the key of `row`. A state that precomputes the hashes of its rows gives the hash without
-    /// hashing the key again: after the emplace of a row, `getPrecomputedHash` returns its hash while
-    /// `can_precompute_hashes` holds. Otherwise the key is taken from `state` again, and the state and `pool`
-    /// stay as they were: a serialized key is written again, with the same bytes, into the scratch that the
-    /// emplace result points to, or it is allocated in `pool` and rolled back. A `PackedStringRef` key stores
-    /// its hash, so the table hashes it without reading the string.
+    /// just inserted the key of `row`. The NULL key of a single `Nullable` key counts without a hash: the
+    /// table keeps it in a slot of its own, and the row holds an arbitrary value under the NULL, whose hash
+    /// would count the NULL key again for every table that inserts it. A state that precomputes the
+    /// hashes of its rows gives the hash without hashing the key again: after the emplace of a row,
+    /// `getPrecomputedHash` returns its hash while `can_precompute_hashes` holds. Otherwise the key is
+    /// taken from `state` again, and the state and `pool` stay as they were: a serialized key is written
+    /// again, with the same bytes, into the scratch that the emplace result points to, or it is allocated in
+    /// `pool` and rolled back. A `PackedStringRef` key stores its hash, so the table hashes it without
+    /// reading the string.
     [[gnu::cold]] NO_INLINE void addRow(size_t row) const
     {
+        if (state.isNullAt(row))
+        {
+            counter->addNullKey();
+            return;
+        }
         if constexpr (State::has_pre_computed_hashes)
         {
             if (state.can_precompute_hashes)
