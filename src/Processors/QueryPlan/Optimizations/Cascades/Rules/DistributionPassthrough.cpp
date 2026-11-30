@@ -38,12 +38,12 @@ protected:
     {
         GroupExpressions result;
 
-        /// Per-block and non-deterministic functions (`rowNumberInAllBlocks`, `blockNumber`,
-        /// `nowInBlock`, `rand`, ...) produce different values when the stream is split across
-        /// nodes or recomputed per replica, so such a step runs on a single node only.
-        /// The rule-based planner applies the same rule when moving gathers across steps.
+        /// Per-block, stateful, and non-deterministic functions (`rowNumberInAllBlocks`, `blockNumber`,
+        /// `timeSeriesTagsToGroup`, `nowInBlock`, `rand`, ...) produce different values when the stream
+        /// is split across nodes or recomputed per replica, so such a step runs on a single node only.
+        /// `canHoistGatherThroughStep` applies the same rule when the rule-based planner moves a gather.
         if (const ActionsDAG * step_dag = QueryPlanOptimizations::tryGetActionsDAG(expression->getQueryPlanStep());
-            step_dag && QueryPlanOptimizations::dagContainsNonDeterministicFunction(*step_dag))
+            step_dag && step_dag->hasNonDeterministicOrStatefulFunctions())
         {
             DistributionDescription single_node;    /// node_count=1, not replicated (default)
             if (auto implementation_expression = tryCreateAtDistribution(expression, single_node))
