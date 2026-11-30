@@ -245,7 +245,10 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
     , object_with_metadata(object_with_metadata_)
 {
     read_options.min_bytes_for_seek = min_bytes_for_seek;
-    read_options.bytes_per_read_task = min_bytes_for_seek * 4;
+    /// Saturate: `min_bytes_for_seek` comes from an unrestricted setting.
+    read_options.bytes_per_read_task = min_bytes_for_seek > std::numeric_limits<size_t>::max() / 4
+        ? std::numeric_limits<size_t>::max()
+        : min_bytes_for_seek * 4;
     read_options.is_remote_fs = is_remote_fs_;
 
     if (!format_filter_info)
@@ -254,7 +257,8 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
 
 void ParquetV3BlockInputFormat::prefetch()
 {
-    if (need_only_count)
+    /// Without random access, reading the footer reads the whole file, while the previous file may still be in memory.
+    if (need_only_count || !Parquet::Prefetcher::supportsRandomAccess(*in, read_options))
         return;
     readFileFooterIfNeeded();
 }
@@ -310,11 +314,25 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
             /// The cell may have been evicted and replaced since the split, then share nothing.
             if (has_bucket_footer && footer_cache_cell->footer != buckets_to_read->file_footer)
                 shared_column_chunks = nullptr;
-            new_reader->reader.setFileFooter(footer_cache_cell->footer, footer_cache_cell->column_chunks, shared_column_chunks);
+            /// Offset indexes lie outside the footer: use and keep them only under a key that identifies the file content.
+            const bool key_identifies_content = object_with_metadata->metadata->getContentCacheToken().has_value();
+            new_reader->reader.setFileFooter(
+                footer_cache_cell->footer,
+                footer_cache_cell->column_chunks,
+                shared_column_chunks,
+                key_identifies_content ? footer_cache_cell->kept_offset_indexes : nullptr);
             if (footer_cache_hit && object_with_metadata->metadata->isEtagUsableAsCacheKey())
             {
                 metadata_cache_cell = footer_cache_cell;
                 metadata_cache_key = *footer_cache_key;
+            }
+            /// Only a hit may add to the cell.
+            if (footer_cache_hit && key_identifies_content)
+            {
+                new_reader->reader.max_read_offset_indexes_bytes = footer_cache_cell->kept_offset_indexes->remainingBytes();
+                new_reader->reader.max_read_column_indexes_bytes = footer_cache_cell->kept_offset_indexes->remainingColumnIndexBytes();
+                if (new_reader->reader.max_read_offset_indexes_bytes || new_reader->reader.max_read_column_indexes_bytes)
+                    offset_indexes_cache_cell = footer_cache_cell;
             }
         }
         else if (has_bucket_footer)
@@ -642,7 +660,16 @@ Chunk ParquetV3BlockInputFormat::read()
     {
         auto res = reader->read();
         if (!res.chunk)
+        {
+            if (offset_indexes_cache_cell)
+            {
+                metadata_cache->keepOffsetIndexes(*footer_cache_key, offset_indexes_cache_cell, reader->reader.takeReadOffsetIndexes());
+                offset_indexes_cache_cell.reset();
+            }
+            previous_block_missing_values = std::move(res.block_missing_values);
+            previous_approx_bytes_read_for_chunk = res.virtual_bytes_read;
             return {};
+        }
 
         previous_block_missing_values = std::move(res.block_missing_values);
         previous_approx_bytes_read_for_chunk = res.virtual_bytes_read;
@@ -664,6 +691,13 @@ std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3Bloc
     for (const auto & row_group : reader->reader.row_groups)
     {
         if (!row_group.need_to_process)
+            continue;
+
+        /// A row group skipped by a threshold that also filters rows holds no row of the result: its whole
+        /// range of the sort column sorts strictly beyond the threshold, which only tightens. It may have been
+        /// skipped only when delivered, after its rows were read and counted in `rows_pass` (see
+        /// `ReadManager::read`), and then it never updates `top_k_best_value`, so it must not count as matched.
+        if (!top_k_statistics_only && row_group.skipped_by_top_k.load())
             continue;
 
         bool produced_rows = false;
@@ -764,6 +798,7 @@ void ParquetV3BlockInputFormat::resetParser()
         min_max_from_statistics = false;
         metadata_cache_cell.reset();
         metadata_cache_key.reset();
+        offset_indexes_cache_cell.reset();
     }
     deferred_prewhere_actions.reset();
     deferred_prewhere_column_name.clear();
@@ -1263,6 +1298,7 @@ You can also read the same column into:
 
 * [`JSON`](/reference/data-types/newjson) or `Nullable(JSON)` if you want structured JSON output.
 * [`String`](/reference/data-types/string) or `Nullable(String)` if you want the JSON representation as text.
+* An ordinary [`Variant`](/reference/data-types/variant) type. Each value goes to the member that values of its variant type are written from (for example, `UInt8` for `int16`, `Date` for `date`, `Decimal(5, 2)` for `decimal4`, an `Array` for an array) and is converted to the member type; a value that matches no member throws an exception. When several members are written the same way, their values are all read into the member of exactly the type they are read as, so the member of a value can change on a round trip: in `Variant(UInt32, Int64)` both members are written as `int64`, and a `UInt32` value is read back as an `Int64` value.
 
 Accessing `Dynamic` or `JSON` subcolumns read from Parquet `VARIANT` through subqueries currently requires `enable_analyzer = 1`.
 
@@ -1279,9 +1315,13 @@ Reading a subcolumn of a Parquet `VARIANT` column always returns the same values
 ClickHouse writes:
 
 * [`Dynamic`](/reference/data-types/dynamic) columns as Parquet `VARIANT`.
-* [`Variant(...)`](/reference/data-types/variant) columns as Parquet `VARIANT`. Reading the file back yields `Dynamic` by default (Parquet `VARIANT` carries no closed type set); an explicit `Variant(...)` type hint restores the original type.
+* [`Variant(...)`](/reference/data-types/variant) columns (but not `Geometry`) as Parquet `VARIANT`. Reading the file back yields `Dynamic` by default (Parquet `VARIANT` carries no closed type set); an explicit `Variant(...)` type hint reads it back as `Variant` (see above).
 * [`JSON`](/reference/data-types/newjson) columns as Parquet `JSON` by default.
 * [`JSON`](/reference/data-types/newjson) columns as Parquet `VARIANT` if `output_format_parquet_json_as_variant = 1`.
+
+This includes such columns nested in `Array`, `Map` and `Tuple`. A `Variant` can be written only if reading it back restores its values: its members are scalar types, `JSON` or arrays of them, and every group of members written the same way has such a member, otherwise an exception is thrown. For example, `Variant(UInt32, UInt64)` (both are read as `Int64`), `Variant(Array(UInt8), Array(Int64))` (all arrays are read as `Array(Dynamic)`) and `Variant(Map(String, Int64), String)` cannot be written, use `Dynamic` instead.
+
+A `NULL` is written as a null of the whole group, except for a map key, which must be present and gets the variant `null` instead. `JSON` values are written as variant objects: with the setting `json_type_escape_dots_in_keys` enabled, the escaped dots in keys are restored on write and escaped again on read, so a key containing a dot is distinct from a nested path. The nesting depth of the written objects is limited by the setting `max_parser_depth` (`0` means no limit). Strings that are not valid UTF-8 are written as variant `binary` values. Object keys must be valid UTF-8, otherwise an exception is thrown.
 
 When writing Parquet `VARIANT`, ClickHouse uses the Parquet `VARIANT` wrapper with `metadata` and `value` fields, and adds a `typed_value` field when it can shred stable structure out of the payload. This keeps the file compatible with readers that understand Parquet `VARIANT` while still preserving mixed or ambiguous values in the residual `value` field.
 
@@ -1434,6 +1474,7 @@ To exchange data with Hadoop, you can use the [`HDFS table engine`](/reference/e
 | `output_format_parquet_compression_method`                                     | Compression method for Parquet output format. Supported codecs: snappy, lz4, brotli, zstd, gzip, none (uncompressed)                                                                                                              | `zstd`      |
 | `output_format_parquet_parallel_encoding`                                      | Do Parquet encoding in multiple threads.                                                                                                                                          | `1`         |
 | `output_format_parquet_data_page_size`                                         | Target page size in bytes, before compression.                                                                                                                                                                                      | `1048576`   |
+| `output_format_parquet_data_page_row_limit`                                    | Maximum number of rows in a data page; a page also ends at `output_format_parquet_data_page_size`. 0 means no limit.                                                                                                                | `20000`     |
 | `output_format_parquet_batch_size`                                             | Check page size every this many rows. Consider decreasing if you have columns with average values size above a few KBs.                                                                                                              | `1024`      |
 | `output_format_parquet_write_page_index`                                       | Add a possibility to write page index into parquet files.                                                                                                                                                                          | `1`         |
 | `output_format_parquet_geometadata`                                            | Write GeoParquet `geo` metadata into the Parquet file footer and encode top-level ClickHouse geo columns ([`Point`](/reference/data-types/geo#point), [`MultiPoint`](/reference/data-types/geo#multipoint), [`LineString`](/reference/data-types/geo#linestring), [`Polygon`](/reference/data-types/geo#polygon), [`MultiLineString`](/reference/data-types/geo#multilinestring), [`MultiPolygon`](/reference/data-types/geo#multipolygon)) as WKB. If `0`, those columns are written using their native underlying representation (e.g. `Point` as `Tuple(Float64, Float64)`) and no GeoParquet metadata is emitted.                                                                                                                                                                          | `1`         |

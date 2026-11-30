@@ -36,6 +36,8 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <IO/ReadHelpers.h>
 #include <Processors/Formats/Impl/Parquet/VariantUtils.h>
+#include <Processors/Formats/Impl/Parquet/VariantEncoding.h>
+#include <base/sanitizer_defs.h>
 
 /// This file deals with schema conversion and with repetition and definition levels.
 
@@ -217,6 +219,7 @@ void assertNoDefOverflow(ColumnChunkWriteState & s)
             "really need this for some reason).");
 }
 
+NO_SANITIZE_UNSIGNED_OVERFLOW
 void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, const NullMap & null_map)
 {
     /// Increment definition levels for non-nulls.

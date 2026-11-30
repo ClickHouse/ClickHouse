@@ -25,6 +25,7 @@
 #include <base/find_symbols.h>
 #include <Interpreters/castColumn.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/WriteHelpers.h>
 
 namespace DB
 {
@@ -1106,7 +1107,8 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
         dynamic_serialization.getSerializationInfoSettings(),
         is_null_map_subcolumn,
         nullable_added_by_extraction,
-        selected_subcolumn_is_null_map);
+        selected_subcolumn_is_null_map,
+        subcolumn_type_before_wrap);
 
     if (data.column)
     {
@@ -1133,7 +1135,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
                     nullptr,
                     variant_column.getNumVariants(),
                     selected_subcolumn_is_null_map);
-            res->data.column = creator->create(res->data.column);
+            res->data.column = creator->create(res->data.column, subcolumn_type_before_wrap);
         }
         /// Check if requested type was extracted from Dynamic variants. In this case we should use
         /// VariantSubcolumnCreator to create full subcolumn from the created null map.
@@ -1154,7 +1156,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
                     null_map_for_extracted_values,
                     0,
                     selected_subcolumn_is_null_map);
-                res->data.column = creator.create(res->data.column);
+                res->data.column = creator.create(res->data.column, subcolumn_type_before_wrap);
             }
         }
         /// Provided Dynamic column doesn't have subcolumn of this type, just create column filled with default values.
@@ -1168,7 +1170,10 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
         else
         {
             auto column = res->data.type->createColumn();
-            column->insertManyDefaults(data.column->size());
+            if (res->data.type->isDefaultInsertTrivial())
+                column->insertManyDefaults(data.column->size());
+            else
+                res->data.type->insertManyDefaultsInto(*column, data.column->size());
             res->data.column = std::move(column);
         }
     }
