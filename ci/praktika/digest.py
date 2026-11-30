@@ -27,6 +27,7 @@ def _is_local_run():
 class Digest:
     def __init__(self):
         self.digest_cache = {}
+        self.file_digest_cache = {}
 
     @staticmethod
     def _hash_digest_config(digest_config: Job.CacheDigestConfig) -> str:
@@ -63,8 +64,8 @@ class Digest:
             )
 
             hash_md5 = hashlib.md5()
-            for i, file_path in enumerate(included_files):
-                hash_md5 = self._calc_file_digest(file_path, hash_md5)
+            for file_path in included_files:
+                hash_md5.update(self._file_digest(file_path))
             submodules_shas = Digest.get_submodule_shas(config)
             if submodules_shas:
                 hash_md5.update(submodules_shas.encode())
@@ -197,6 +198,13 @@ class Digest:
                 "git submodule | awk '{print $1, $2}' | sed 's/^[+-]//'", verbose=True
             ).splitlines()
         ]
+
+    def _file_digest(self, file_path):
+        digest = self.file_digest_cache.get(file_path)
+        if digest is None:
+            digest = self._calc_file_digest(file_path, hashlib.md5()).digest()
+            self.file_digest_cache[file_path] = digest
+        return digest
 
     @staticmethod
     def _calc_file_digest(file_path, hash_md5):
