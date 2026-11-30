@@ -1380,7 +1380,7 @@ Changeable at runtime. Disabled by default.
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, workloads_respect_server_memory_limit, false, R"(
-When enabled, the server-wide memory limit is applied through the workload scheduler as a memory-reservation budget. A `MEMORY RESERVATION` resource `__server_memory__` is created implicitly if none is defined, and the `max_memory` of the root workload (the workload with an empty name) is derived from `max_server_memory_usage` (and its RAM ratio), so every workload shares one memory-reservation budget taken from that setting. This is a reservation-admission budget and does not replace the process-wide memory limit, which continues to apply. The budget is taken from the configured `max_server_memory_usage` when the configuration is loaded or reloaded; it does not follow runtime adjustments of the process-wide limit made by `memory_worker_dynamic_hard_limit`, so between reloads it may be larger than the limit in effect.
+When enabled, the server-wide memory limit is applied through the workload scheduler as a memory-reservation budget. A `MEMORY RESERVATION` resource `__server_memory__` is created implicitly if none is defined, and the `max_memory` of the root workload (the workload with an empty name) is derived from `max_server_memory_usage` (and its RAM ratio), so every workload shares one memory-reservation budget taken from that setting. This is a reservation-admission budget and does not replace the process-wide memory limit, which continues to apply. The budget is taken from the configured `max_server_memory_usage` when the configuration is loaded or reloaded; it does not follow runtime adjustments of the process-wide limit made by `memory_worker_dynamic_hard_limit`, so between reloads it may be larger than the limit in effect. The root workload also gets a spill threshold from `workloads_server_memory_to_spill_ratio`.
 
 Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload reserve from this budget: without a `default` workload, a query using the default `workload` setting value does not reserve from it, and with `throw_on_unknown_workload = 1` such a query fails instead. Background merges and mutations never reserve memory from workloads, so their memory is not part of this budget in any case.
 
@@ -1390,6 +1390,20 @@ Changeable at runtime. Disabled by default.
 
 ```xml
 <workloads_respect_server_memory_limit>true</workloads_respect_server_memory_limit>
+```
+
+**See Also**
+- [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
+)", 0) \
+    DECLARE(Double, workloads_server_memory_to_spill_ratio, 0.8, R"(
+The fraction of the server-wide memory-reservation budget (see `workloads_respect_server_memory_limit`) above which queries are asked to spill reclaimable memory to disk. It is applied as `max_memory_to_spill_ratio` of the root workload (the workload with an empty name), so it covers the memory reserved by all workloads together. Workloads can still define their own `max_memory_before_spill` or `max_memory_to_spill_ratio`. Must be in the range [0, 1]; `0` disables it. Has no effect unless `workloads_respect_server_memory_limit` is enabled and the server memory limit is finite.
+
+Changeable at runtime. Default 0.8.
+
+**Example**
+
+```xml
+<workloads_server_memory_to_spill_ratio>0.7</workloads_server_memory_to_spill_ratio>
 ```
 
 **See Also**
@@ -4033,6 +4047,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"throw_on_unknown_workload", {std::to_string(context->getThrowOnUnknownWorkload()), ChangeableWithoutRestart::Yes}},
             {"workloads_respect_server_cpu_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_cpu_limit", false)), ChangeableWithoutRestart::Yes}},
             {"workloads_respect_server_memory_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_memory_limit", false)), ChangeableWithoutRestart::Yes}},
+            {"workloads_server_memory_to_spill_ratio", {fmt::format("{}", context->getConfigRef().getDouble("workloads_server_memory_to_spill_ratio", 0.8)), ChangeableWithoutRestart::Yes}},
             {"implicit_default_workload", {std::to_string(context->getConfigRef().getBool("implicit_default_workload", false)), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_preemption", {std::to_string(context->getCPUSlotPreemption()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_quantum_ns", {std::to_string(context->getCPUSlotQuantum()), ChangeableWithoutRestart::Yes}},

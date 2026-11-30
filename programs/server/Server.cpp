@@ -446,6 +446,7 @@ namespace ServerSetting
     extern const ServerSettingsBool throw_on_unknown_workload;
     extern const ServerSettingsBool workloads_respect_server_cpu_limit;
     extern const ServerSettingsBool workloads_respect_server_memory_limit;
+    extern const ServerSettingsDouble workloads_server_memory_to_spill_ratio;
     extern const ServerSettingsBool implicit_default_workload;
     extern const ServerSettingsBool cpu_slot_preemption;
     extern const ServerSettingsUInt64 cpu_slot_quantum_ns;
@@ -3196,7 +3197,18 @@ try
                     implicit_entities_config.cpu_slots = static_cast<Int64>(concurrent_threads_soft_limit);
                 if (implicit_entities_config.respect_memory_limit && max_server_memory_usage != 0)
                     implicit_entities_config.memory_bytes = static_cast<Int64>(max_server_memory_usage);
-                global_context->getWorkloadEntityStoragePtr()->updateImplicitEntities(implicit_entities_config);
+                implicit_entities_config.memory_to_spill_ratio = new_server_settings[ServerSetting::workloads_server_memory_to_spill_ratio];
+                try
+                {
+                    global_context->getWorkloadEntityStoragePtr()->updateImplicitEntities(implicit_entities_config);
+                }
+                catch (...)
+                {
+                    if (initial_loading)
+                        throw;
+                    if (!workload_entities_exception)
+                        workload_entities_exception = std::current_exception();
+                }
             }
 
             if (!initial_loading)
