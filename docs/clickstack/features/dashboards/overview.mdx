@@ -598,7 +598,7 @@ A PromQL label values filter is always a variable and never broadcasts. In PromQ
 #### Ad hoc keys and values {#adhoc-filters}
 
 <Note>
-Ad hoc filters are experimental. To make them available, set `NEXT_PUBLIC_ENABLE_ADHOC_FILTERS=true` (see [optional features](/clickstack/managing/config#optional-features-and-deployment-modes)).
+In ClickStack versions 2.42 to 2.46, enable ad hoc filters with `NEXT_PUBLIC_ENABLE_ADHOC_FILTERS=true` (see [optional features](/clickstack/managing/config#optional-features-and-deployment-modes)). From version 2.47, they're always available.
 </Note>
 
 Instead of offering a single dropdown, an ad hoc filter lets the viewer build a list of `key operator value` conditions from the keys of its sources: columns and map keys for SQL sources, or labels for Prometheus sources. Keys and values are suggested as the viewer types. Configure:
