@@ -1,5 +1,11 @@
 ---
 users:
+  default:
+    password:
+      "@remove": 1
+    # SHA-256 of the empty string: keeps the passwordless connection used by the test helpers
+    # while not relying on `plaintext_password`, which is disallowed during the test.
+    password_sha256_hex: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
   admin:
     password_sha256_hex: c64c5e4e53ea1a9f1427d2713b3a22bbebe8940bc807adaf654744b1568c70ab
     access_management: 1
