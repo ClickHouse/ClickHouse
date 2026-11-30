@@ -118,6 +118,12 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
 
     zookeepers[zk->getArgs().zookeeper_name] = zk;
 
+    auto insert_defaults = [&](size_t first, size_t last)
+    {
+        for (size_t i = first; i <= last; ++i)
+            res_columns[i]->insertDefault();
+    };
+
     for (const auto & elem : zookeepers)
     {
         auto zookeeper = elem.second;
@@ -140,7 +146,7 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
             res_columns[3]->insert(index);
 
             /// ruok command
-            auto ruok_output = sendFourLetterCommand(host, port, "ruok");
+            auto ruok_output = sendFourLetterCommand(host, port, "ruok", zk_args);
             if (ruok_output.has_value())
             {
                 if (ruok_output.value() == "imok")
@@ -154,7 +160,7 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
 
             /// isro command
             /// The server will respond with "ro" if in read-only mode or "rw" if not in read-only mode.
-            auto isro_output = sendFourLetterCommand(host, port, "isro");
+            auto isro_output = sendFourLetterCommand(host, port, "isro", zk_args);
             if (isro_output.has_value())
                 res_columns[5]->insert(isro_output.value() == "ro");
             else
@@ -162,7 +168,7 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
 
 
             /// mntr command
-            auto mntr_output_expected = sendFourLetterCommand(host, port, "mntr");
+            auto mntr_output_expected = sendFourLetterCommand(host, port, "mntr", zk_args);
             if (mntr_output_expected.has_value())
             {
                 const String & mntr_output = mntr_output_expected.value();
@@ -296,9 +302,11 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                 else
                     res_columns[23]->insertDefault();
             }
+            else
+                insert_defaults(6, 23);
 
             /// srvr command
-            auto srvr_output_expected = sendFourLetterCommand(host, port, "srvr");
+            auto srvr_output_expected = sendFourLetterCommand(host, port, "srvr", zk_args);
             if (srvr_output_expected.has_value())
             {
                 const String & srvr_output = srvr_output_expected.value();
@@ -335,10 +343,12 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                 else
                     res_columns[27]->insertDefault();
             }
+            else
+                insert_defaults(24, 27);
 
 
             /// dirs command
-            auto dirs_output_expected = sendFourLetterCommand(host, port, "dirs");
+            auto dirs_output_expected = sendFourLetterCommand(host, port, "dirs", zk_args);
             if (dirs_output_expected.has_value())
             {
                 const String & dirs_output = dirs_output_expected.value();
@@ -356,9 +366,11 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                 else
                     res_columns[29]->insertDefault();
             }
+            else
+                insert_defaults(28, 29);
 
             /// lgif command
-            auto lgif_output_expected = sendFourLetterCommand(host, port, "lgif");
+            auto lgif_output_expected = sendFourLetterCommand(host, port, "lgif", zk_args);
             if (lgif_output_expected.has_value())
             {
                 const String & lgif_output = lgif_output_expected.value();
@@ -412,12 +424,14 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                 else
                     res_columns[37]->insertDefault();
             }
+            else
+                insert_defaults(30, 37);
         }
     }
 }
 
 
-std::expected<String,String> StorageSystemZooKeeperInfo::sendFourLetterCommand(const String & host, UInt16 port, std::string_view command) const
+std::expected<String,String> StorageSystemZooKeeperInfo::sendFourLetterCommand(const String & host, UInt16 port, std::string_view command, const zkutil::ZooKeeperArgs & zk_args) const
 {
     Poco::Net::StreamSocket socket;
 
@@ -426,7 +440,10 @@ std::expected<String,String> StorageSystemZooKeeperInfo::sendFourLetterCommand(c
     {
         auto address = DNSResolver::instance().resolveAddress(host, port);
         socket = Poco::Net::StreamSocket();
-        socket.connect(address);
+        socket.connect(address, Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(zk_args.connection_timeout_ms) * 1000));
+        const Poco::Timespan operation_timeout(static_cast<Poco::Timespan::TimeDiff>(zk_args.operation_timeout_ms) * 1000);
+        socket.setReceiveTimeout(operation_timeout);
+        socket.setSendTimeout(operation_timeout);
         socket.setNoDelay(true);
 
         auto in = std::make_shared<ReadBufferFromPocoSocket>(socket);
@@ -449,7 +466,7 @@ std::expected<String,String> StorageSystemZooKeeperInfo::sendFourLetterCommand(c
         DNSResolver::instance().removeHostFromCache(host);
 
         LOG_INFO(getLogger("StorageSystemZooKeeperInfo"), "Exception  {} ", getCurrentExceptionMessage(true));
-        return getCurrentExceptionMessage(true);
+        return std::unexpected(getCurrentExceptionMessage(true));
     }
 
     return response;

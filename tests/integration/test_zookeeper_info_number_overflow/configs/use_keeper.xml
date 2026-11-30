@@ -8,5 +8,11 @@
             <host>keeper</host>
             <port>9998</port>
         </node>
+        <node index="3">
+            <host>keeper</host>
+            <port>9996</port>
+        </node>
+        <zookeeper_load_balancing>in_order</zookeeper_load_balancing>
+        <operation_timeout_ms>2000</operation_timeout_ms>
     </zookeeper>
 </clickhouse>

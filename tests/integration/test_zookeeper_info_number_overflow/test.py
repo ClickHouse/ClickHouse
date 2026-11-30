@@ -15,12 +15,36 @@ cluster = ClickHouseCluster(__file__)
 # Keeper and server from the current build. The `zookeeper` config contains a
 # second host `keeper:9998` - a mock which responds to the four letter commands
 # with values above 2^31 - 1, as on a Keeper which has committed more than
-# 2^31 - 1 transactions.
+# 2^31 - 1 transactions - and a third host `keeper:9996`, where nothing listens
+# unless a test starts an endpoint there.
 keeper = cluster.add_instance(
     "keeper",
     main_configs=["configs/enable_keeper.xml", "configs/use_keeper.xml"],
     stay_alive=True,
 )
+
+# Listens on 9996 and never accepts, as a frozen Keeper: the kernel completes
+# the TCP handshake, so a client connects but never gets an answer.
+UNRESPONSIVE_ENDPOINT = (
+    "import os, socket, time\n"
+    "open('/tmp/unresponsive_4lw.pid', 'w').write(str(os.getpid()))\n"
+    "s = socket.socket()\n"
+    "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+    "s.bind(('0.0.0.0', 9996))\n"
+    "s.listen(64)\n"
+    "time.sleep(3600)\n"
+)
+
+
+def wait_for_endpoint(port):
+    address = (cluster.get_instance_ip("keeper"), port)
+    for _ in range(100):
+        try:
+            socket.create_connection(address, timeout=1).close()
+            return
+        except OSError:
+            time.sleep(0.1)
+    raise Exception(f"Four letter command endpoint on port {port} did not start")
 
 
 @pytest.fixture(scope="module")
@@ -32,16 +56,7 @@ def started_cluster():
             os.path.join(SCRIPT_DIR, "mock_keeper_4lw.py"), "/mock_keeper_4lw.py"
         )
         keeper.exec_in_container(["python3", "/mock_keeper_4lw.py"], detach=True)
-
-        mock_address = (cluster.get_instance_ip("keeper"), 9998)
-        for _ in range(100):
-            try:
-                socket.create_connection(mock_address, timeout=1).close()
-                break
-            except OSError:
-                time.sleep(0.1)
-        else:
-            raise Exception("Mock four letter command endpoint did not start")
+        wait_for_endpoint(9998)
 
         yield cluster
     finally:
@@ -100,3 +115,47 @@ def test_keeper_asynchronous_metrics_file_descriptor_counts(started_cluster):
 
     assert 0 < float(open_fd) < 2**31
     assert float(max_fd) == -1 or float(max_fd) >= float(open_fd)
+
+
+def assert_node_row_is_null(row):
+    # Only the columns from the config and `is_connected` have a value.
+    fields = row.strip().split("\t")
+    assert fields[:5] == ["zookeeper", "keeper", "9996", "2", "0"]
+    assert fields[5:] == ["\\N"] * 33
+
+
+def test_zookeeper_info_unreachable_node(started_cluster):
+    # Nothing listens on keeper:9996.
+    assert_node_row_is_null(
+        keeper.query("SELECT * FROM system.zookeeper_info WHERE port = 9996 FORMAT TSV")
+    )
+    assert (
+        keeper.query(
+            "SELECT port, is_connected, is_readonly, version IS NOT NULL"
+            " FROM system.zookeeper_info ORDER BY port"
+        )
+        == "9181\t1\t0\t1\n9996\t0\t\\N\t0\n9998\t1\t0\t1\n"
+    )
+
+
+def test_zookeeper_info_unresponsive_node(started_cluster):
+    # Each four letter command waits for keeper:9996 at most
+    # `operation_timeout_ms` (2000) of the `zookeeper` section.
+    keeper.exec_in_container(["python3", "-c", UNRESPONSIVE_ENDPOINT], detach=True)
+    try:
+        wait_for_endpoint(9996)
+        assert_node_row_is_null(
+            keeper.query(
+                "SELECT * FROM system.zookeeper_info WHERE port = 9996 FORMAT TSV",
+                timeout=60,
+            )
+        )
+    finally:
+        keeper.exec_in_container(
+            [
+                "bash",
+                "-c",
+                "pid=$(cat /tmp/unresponsive_4lw.pid); kill $pid;"
+                " for _ in $(seq 100); do kill -0 $pid 2>/dev/null || break; sleep 0.1; done",
+            ]
+        )
