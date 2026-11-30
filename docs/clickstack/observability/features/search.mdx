@@ -65,7 +65,6 @@ The filter sidebar lists fields and their values. Select a value to filter on it
 - By default, the sidebar suggests values without applying the current search or filters, so a value you select can return no results. To base the suggestions on them, open **Filter Settings** (the gear icon) and clear **Show All Values**.
 - `Map` columns, such as `LogAttributes` and `ResourceAttributes`, are grouped under their column name. Large groups have their own **Search keys...** box.
 - Each `Map` column fetches its own keys, so one large column doesn't crowd out the others. To see more keys per column, raise **Filter Keys Fetch Limit** in [Query settings](/clickstack/observability/managing/config#query-settings).
-- Keys appear first and their values fill in as they arrive, so you can start filtering before the whole sidebar has loaded.
 
 ### SQL search syntax {#sql-syntax}
 
@@ -83,7 +82,7 @@ Aliases aren't supported at this time (ex. you cannot use `column as "alias"`).
 
 Select rows in the results table with the checkboxes that appear when you hover over a row, and `Shift`-click a checkbox to select a range. Then open the selection menu above the table (for example **3 selected**) and choose **Download CSV**, **Copy as CSV**, **Copy as JSON**, or **Clear selection**.
 
-The export contains only the selected rows and the columns currently shown. Selecting rows turns live tail off, and running the search again clears the selection.
+The export contains only the selected rows and the columns currently shown. Selecting rows turns live tail off. Export before you run the search again or change the time range or sort order, because that can clear the selection.
 
 ## Saved searches {#saved-searches}
 
