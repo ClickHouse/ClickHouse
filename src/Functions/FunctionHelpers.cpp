@@ -11,6 +11,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
@@ -63,6 +64,8 @@ namespace Setting
     extern const SettingsBool cast_keep_nullable;
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
     extern const SettingsBool least_greatest_legacy_null_behavior;
+    extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool allow_lossy_numeric_supertype;
 }
 
 namespace ErrorCodes
@@ -640,6 +643,15 @@ bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, con
             && std::ranges::any_of(arguments, [](const DataTypePtr & type)
                 { return anyInTypeTree(*type, [](const IDataType & element) { return isDateOrDate32(element) || isStringOrFixedString(element); }); });
     }
+    return true;
+}
+
+bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & types)
+{
+    /// Both settings are used only when the types have no lossless common type.
+    if (setting == FunctionResultSetting(Setting::use_variant_as_common_type)
+        || setting == FunctionResultSetting(Setting::allow_lossy_numeric_supertype))
+        return types.size() > 1 && !tryGetLeastSupertype(types);
     return true;
 }
 

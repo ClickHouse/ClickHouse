@@ -32,6 +32,8 @@ class FunctionIfNull final : public IFunction
 public:
     static constexpr auto name = "ifNull";
 
+    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+
     explicit FunctionIfNull(ContextPtr context, bool use_variant_as_common_type_, bool allow_lossy_numeric_supertype_)
         : is_not_null(FunctionFactory::instance().get("isNotNull", context))
         , assume_not_null(FunctionFactory::instance().get("assumeNotNull", context))
@@ -45,6 +47,12 @@ public:
         const auto & settings = context->getSettingsRef();
         return std::make_shared<FunctionIfNull>(
             context, settings[Setting::use_variant_as_common_type], settings[Setting::allow_lossy_numeric_supertype]);
+    }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return commonTypeResultDependsOnSetting(setting, arguments);
     }
 
     [[nodiscard]] std::string getName() const override

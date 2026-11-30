@@ -35,11 +35,19 @@ class FunctionCoalesce final : public IFunction
 public:
     static constexpr auto name = "coalesce";
 
+    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+
     static FunctionPtr create(ContextPtr context)
     {
         const auto & settings = context->getSettingsRef();
         return std::make_shared<FunctionCoalesce>(
             context, settings[Setting::use_variant_as_common_type], settings[Setting::allow_lossy_numeric_supertype]);
+    }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return commonTypeResultDependsOnSetting(setting, arguments);
     }
 
     explicit FunctionCoalesce(ContextPtr context, bool use_variant_as_common_type_, bool allow_lossy_numeric_supertype_)

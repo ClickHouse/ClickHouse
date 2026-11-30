@@ -232,6 +232,11 @@ bool conversionResultDependsOnSetting(
 /// always applies.
 bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type);
 
+/// For `resultDependsOnSetting` of a function that returns a common type of `types`, e.g. the branches of `if` or the elements of
+/// `array`: `use_variant_as_common_type` and `allow_lossy_numeric_supertype` apply only when `types` have no lossless common type.
+/// Any other setting always applies.
+bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & types);
+
 bool isDecimalOrNullableDecimal(const DataTypePtr & type);
 bool isLowCardinalityType(const IDataType & type);
 /// Returns true if any of the argument types is or contains LowCardinality

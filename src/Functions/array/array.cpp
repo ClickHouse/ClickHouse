@@ -9,6 +9,8 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
@@ -30,6 +32,8 @@ class FunctionArray final : public IFunction
 public:
     static constexpr auto name = "array";
 
+    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+
     explicit FunctionArray(bool use_variant_as_common_type_ = false, bool allow_lossy_numeric_supertype_ = false)
         : use_variant_as_common_type(use_variant_as_common_type_)
         , allow_lossy_numeric_supertype(allow_lossy_numeric_supertype_)
@@ -40,6 +44,12 @@ public:
         const auto & settings = context->getSettingsRef();
         return std::make_shared<FunctionArray>(
             settings[Setting::use_variant_as_common_type], settings[Setting::allow_lossy_numeric_supertype]);
+    }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return commonTypeResultDependsOnSetting(setting, arguments);
     }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }

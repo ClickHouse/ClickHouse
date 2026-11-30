@@ -3,10 +3,17 @@
 #include <Functions/FunctionFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Core/ColumnNumbers.h>
+#include <Core/Settings.h>
 
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool allow_lossy_numeric_supertype;
+}
+
 namespace
 {
 
@@ -15,6 +22,9 @@ class FunctionIfNotFinite final : public IFunction
 {
 public:
     static constexpr auto name = "ifNotFinite";
+
+    /// Of the `if` it is computed with.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
 
     explicit FunctionIfNotFinite(ContextPtr context)
         : is_finite(FunctionFactory::instance().get("isFinite", context))
@@ -25,6 +35,12 @@ public:
     static FunctionPtr create(ContextPtr context)
     {
         return std::make_shared<FunctionIfNotFinite>(context);
+    }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return commonTypeResultDependsOnSetting(setting, arguments);
     }
 
     [[nodiscard]] std::string getName() const override

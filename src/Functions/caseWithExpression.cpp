@@ -1,6 +1,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionHelpers.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Columns/ColumnConst.h>
@@ -16,6 +17,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool allow_lossy_numeric_supertype;
 }
 
 namespace ErrorCodes
@@ -34,6 +36,10 @@ class FunctionCaseWithExpression final : public IFunction
 {
 public:
     static constexpr auto name = "caseWithExpression";
+
+    /// Also of the `if` and `multiIf` it is computed with.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+
     static FunctionPtr create(ContextPtr context_)
     {
         return std::make_shared<FunctionCaseWithExpression>(context_);
@@ -50,6 +56,18 @@ public:
         , use_variant_as_common_type(context_->getSettingsRef()[Setting::use_variant_as_common_type])
     {
     }
+    /// The values are the arguments after each `WHEN` value and the last one.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        DataTypes values;
+        for (size_t i = 2; i < arguments.size(); i += 2)
+            values.push_back(arguments[i]);
+        if (!arguments.empty())
+            values.push_back(arguments.back());
+        return commonTypeResultDependsOnSetting(setting, values);
+    }
+
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }

@@ -1,5 +1,6 @@
 #include <Functions/multiIf.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionIfBase.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/LowCardinalityOfKnownValues.h>
@@ -68,6 +69,9 @@ class FunctionMultiIf final : public FunctionIfBase
 {
 public:
     static constexpr auto name = "multiIf";
+
+    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+
     static FunctionPtr create(ContextPtr context_)
     {
         const auto & settings = context_->getSettingsRef();
@@ -94,6 +98,18 @@ public:
         , allow_lossy_numeric_supertype(allow_lossy_numeric_supertype_)
         , optimize_if_transform_const_strings_to_lowcardinality(optimize_if_transform_const_strings_to_lowcardinality_)
     {}
+
+    /// The branches are the arguments after each condition and the last one.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        DataTypes branches;
+        for (size_t i = 1; i < arguments.size(); i += 2)
+            branches.push_back(arguments[i]);
+        if (!arguments.empty())
+            branches.push_back(arguments.back());
+        return commonTypeResultDependsOnSetting(setting, branches);
+    }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] bool isVariadic() const override { return true; }
