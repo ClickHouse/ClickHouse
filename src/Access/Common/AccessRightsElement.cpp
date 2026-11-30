@@ -83,7 +83,7 @@ namespace
             return !isScopeFreeSelfAuthentication(element);
         };
         if (std::is_partitioned(elements.begin(), elements.end(), has_scope))
-            return elements;
+            return elements; /// NOLINT(bugprone-return-const-ref-from-parameter)
 
         ordered = elements;
         /// A scope-free entry before a scoped group would be parsed as sharing the following `ON`.
