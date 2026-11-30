@@ -54,9 +54,11 @@ struct NamedFormatSetting
 constexpr NamedFormatSetting format_factory_settings[] = {FORMAT_FACTORY_SETTINGS(LIST_FORMAT_SETTING, LIST_FORMAT_SETTING)};
 #undef LIST_FORMAT_SETTING
 
-/// The settings of reading a format: the function only writes.
+/// The settings of reading a format: the function only writes. `HiveText` writes with the delimiters of `input_format_hive_text_*`.
 bool isFormatInputSetting(std::string_view name)
 {
+    if (name.starts_with("input_format_hive_text_"))
+        return false;
     return name.starts_with("input_format_") || name.contains("schema_inference") || name == "date_time_input_format"
         || name == "precise_float_parsing";
 }
