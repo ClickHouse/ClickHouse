@@ -49,6 +49,7 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
     extern const int NOT_IMPLEMENTED;
+    extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace DB::Setting
@@ -764,8 +765,12 @@ static bool writeConsolidatedManifestFile(
 
     // Collect live data files from the current snapshot only; iterating older snapshots would resurrect deleted files.
     size_t total_data_files = 0;
-    // Only data manifests are consolidated; delete-file manifests are carried forward unchanged so deleted rows do not reappear.
-    std::unordered_set<String> delete_manifest_paths;
+    /// Manifests that are carried forward unchanged:
+    /// - delete-file manifests (only data manifests are consolidated), so deleted rows do not reappear;
+    /// - data manifests whose schema has no `schema-id` and is not a schema of metadata.json (see
+    ///   `IcebergSchemaProcessor::addIcebergTableSchemaWithoutId`). A rewritten manifest needs the `schema-id` of its schema,
+    ///   and this schema has none, while writing the current schema instead would make the data files be read with wrong columns.
+    std::unordered_set<String> carried_forward_manifest_paths;
     /// The data manifests of the current snapshot, i.e. exactly the ones a rewrite would replace.
     std::vector<IcebergPathFromMetadata> data_manifest_paths;
 
@@ -776,16 +781,25 @@ static bool writeConsolidatedManifestFile(
     {
         if (manifest_file.content_type == ManifestFileContentType::DELETE)
         {
-            delete_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
+            carried_forward_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
             continue;
         }
-        data_manifest_paths.push_back(manifest_file.manifest_file_path);
         const Int32 source_partition_spec_id = manifest_file.partition_spec_id;
 
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_table_components, context, log, manifest_file, static_cast<Int32>(current_schema_id));
 
-        for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
+        const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
+        if (std::ranges::any_of(data_files, [](const auto & data_file) { return IcebergSchemaProcessor::isSchemaIdWithoutExternalIdentity(data_file->resolved_schema_id); }))
+        {
+            LOG_INFO(log, "Manifest file {} has a schema without `schema-id` that is not a schema of the table metadata; it is kept as is",
+                     manifest_file.manifest_file_path.serialize());
+            carried_forward_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
+            continue;
+        }
+        data_manifest_paths.push_back(manifest_file.manifest_file_path);
+
+        for (const auto & data_file : data_files)
         {
             const Int32 source_schema_id = data_file->resolved_schema_id;
             /// The dump carries a type tag, so `UInt64` and `Int64` partition values never collide.
@@ -1028,7 +1042,7 @@ static bool writeConsolidatedManifestFile(
             false,
             /* per_entry_content_types */ {},
             existing_entry_counts,
-            /* carry_forward_manifest_paths */ delete_manifest_paths,
+            /* carry_forward_manifest_paths */ carried_forward_manifest_paths,
             /* entry_partition_spec_ids */ entry_partition_spec_ids,
             /* entry_partition_summaries */ entry_partition_summaries);
         buffer_manifest_list->finalize();
@@ -1082,6 +1096,13 @@ static bool writeConsolidatedManifestFile(
                 }
             }
         }
+    }
+    catch (const Exception & e)
+    {
+        /// The snapshot may already reference these files even though the commit was not confirmed.
+        if (e.code() != ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN)
+            cleanup();
+        throw;
     }
     catch (...)
     {
