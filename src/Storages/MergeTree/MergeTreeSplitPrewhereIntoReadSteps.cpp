@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 
 #include <Columns/ColumnConst.h>
+#include <Common/SipHash.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/ActionsDAGTraversal.h>
@@ -157,20 +158,19 @@ bool hasOwnEagerFunction(
 }
 
 /// One step's AND may evaluate a later cheap condition first (`short_circuit_function_evaluation_reorder_arguments`).
-bool cheapConditionFollows(const ActionsDAG::NodeRawConstPtrs & nodes, size_t index, const NodesInfo & info)
+/// For each node, whether a cheap condition follows it in its run of same-column conditions that cannot throw.
+std::vector<bool> cheapConditionFollows(
+    const ActionsDAG::NodeRawConstPtrs & nodes, const std::vector<bool> & may_throw, const NodesInfo & info)
 {
-    const auto & current = info.at(nodes[index]);
-    for (size_t i = index + 1; i < nodes.size(); ++i)
+    std::vector<bool> follows(nodes.size());
+    for (size_t i = nodes.size(); i-- > 1;)
     {
         const auto & next = info.at(nodes[i]);
-        if (!next.readsSameColumns(current)
-            || isDynamicRuntimePrewhereFilter(nodes[i]) != isDynamicRuntimePrewhereFilter(nodes[index])
-            || (next.may_throw && !prewhereConditionCannotThrow(nodes[i])))
-            return false;
-        if (!next.may_throw)
-            return true;
+        if (next.readsSameColumns(info.at(nodes[i - 1]))
+            && isDynamicRuntimePrewhereFilter(nodes[i]) == isDynamicRuntimePrewhereFilter(nodes[i - 1]) && !may_throw[i])
+            follows[i - 1] = !next.may_throw || follows[i];
     }
-    return false;
+    return follows;
 }
 
 /// Group adjacent atoms from one conjunction; a later refinement may split an existing
@@ -186,6 +186,11 @@ void appendGroups(
         previous.insert(previous.end(), group.nodes.begin(), group.nodes.end());
     auto computed = findReachableNodes(previous);
 
+    std::vector<bool> may_throw_nodes(nodes.size());
+    for (size_t i = 0; i < nodes.size(); ++i)
+        may_throw_nodes[i] = info.at(nodes[i]).may_throw && !prewhereConditionCannotThrow(nodes[i]);
+    const auto cheap_condition_follows = cheapConditionFollows(nodes, may_throw_nodes, info);
+
     for (size_t i = 0; i < nodes.size(); ++i)
     {
         const auto * node = nodes[i];
@@ -197,10 +202,10 @@ void appendGroups(
         const bool crosses_dynamic_filter_boundary = i != 0
             && isDynamicRuntimePrewhereFilter(node) != isDynamicRuntimePrewhereFilter(groups.back().nodes.front());
 
-        const bool may_throw = current.may_throw && !prewhereConditionCannotThrow(node);
+        const bool may_throw = may_throw_nodes[i];
         const bool can_share_step = same_columns && !crosses_dynamic_filter_boundary;
         const bool split_for_cost = can_share_step && !may_throw && can_split_for_cost && current.may_throw
-            && hasOwnEagerFunction(node, computed, info) && !cheapConditionFollows(nodes, i, info);
+            && hasOwnEagerFunction(node, computed, info) && !cheap_condition_follows[i];
 
         if (can_share_step && !may_throw && !split_for_cost)
             groups.back().nodes.push_back(node);
@@ -736,6 +741,9 @@ bool tryBuildPrewhereSteps(
             FunctionOverloadResolverPtr func_builder_and = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
             const auto & and_function_node = addFunction(step_dag, func_builder_and, new_condition_nodes);
             result_node = &and_function_node;
+            /// The next split step puts this name into its own, so hash it to keep the names in a long run short.
+            if (condition_groups[step_index].split_for_cost)
+                result_node = &step_dag->addAlias(*result_node, "__prewhere_filter_" + sipHash128String(result_node->result_name));
         }
         else
         {
