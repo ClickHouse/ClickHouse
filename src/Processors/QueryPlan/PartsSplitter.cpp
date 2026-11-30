@@ -229,6 +229,16 @@ VectorWithMemoryTracking<size_t> getOrderToLoadIndexes(const RangesInDataParts &
     return order;
 }
 
+/// An index can be loaded from a disk, and a query can do this for many parts, so this is checked before each of them.
+/// Returns false instead of throwing if the time is over with `timeout_overflow_mode = 'break'`. The ranges must be correct even then,
+/// because not every pipeline is stopped before it reads (`PARALLEL WITH`).
+/// Not the query of the thread: a dictionary is loaded in the thread group of the query that needs it, but with its own limits.
+[[nodiscard]] bool checkTimeLimitBeforeIndex(const Context & context)
+{
+    auto query_status = context.getProcessListElementSafe();
+    return !query_status || query_status->checkTimeLimit();
+}
+
 /// Adaptor to access PK values from the index of one part.
 class PartIndexAccess
 {
@@ -237,11 +247,6 @@ public:
     /// time without `copyRanges`.
     explicit PartIndexAccess(const IMergeTreeDataPart & part)
     {
-        /// The index can be loaded from a disk, and a query can do this for many parts.
-        if (auto query_context = CurrentThread::tryGetQueryContext())
-            if (auto query_status = query_context->getProcessListElementSafe())
-                query_status->checkTimeLimit();
-
         FailPointInjection::pauseFailPoint(FailPoints::parts_splitter_pause_before_index);
         index = part.getIndex();
     }
@@ -425,8 +430,11 @@ class IndexAccess
 {
 public:
     /// Takes the indexes from `part_indexes` if they have the needed values, loads the others, and leaves all of them there.
-    explicit IndexAccess(
-        const RangesInDataParts & parts_, PartIndexes & part_indexes, size_t max_columns_in_index = std::numeric_limits<size_t>::max())
+    IndexAccess(
+        const RangesInDataParts & parts_,
+        PartIndexes & part_indexes,
+        const Context & context,
+        size_t max_columns_in_index = std::numeric_limits<size_t>::max())
         : parts(parts_), loaded_columns(max_columns_in_index)
     {
         /// The primary index cache does not necessarily keep the indexes of all parts, so copy the needed values of those that it does
@@ -465,7 +473,11 @@ public:
             }
 
             if (!index)
+            {
+                if (!checkTimeLimitBeforeIndex(context))
+                    return;
                 index = std::make_shared<PartIndexAccess>(*part.data_part);
+            }
 
             indices[part_index] = index;
             if (index->isCopy())
@@ -488,7 +500,11 @@ public:
             loaded_columns = std::min(loaded_columns, indices[part_index]->getColumns());
             part_indexes[parts[part_index].data_part.get()] = indices[part_index];
         }
+        is_loaded = true;
     }
+
+    /// Returns false if the time is over, see `checkTimeLimitBeforeIndex`. There are no values then.
+    [[nodiscard]] bool isLoaded() const { return is_loaded; }
 
     [[nodiscard]] Values getValue(size_t part_idx, size_t mark) const
     {
@@ -561,6 +577,7 @@ private:
     const RangesInDataParts & parts;
     VectorWithMemoryTracking<PartIndexAccessPtr> indices;
     size_t loaded_columns;
+    bool is_loaded = false;
 };
 
 class RangesInDataPartsBuilder
@@ -731,7 +748,11 @@ String toString(const VectorWithMemoryTracking<PartsRangesIterator> & ranges_ite
 }
 
 SplitPartsRangesResult splitPartsRangesImpl(
-    RangesInDataParts ranges_in_data_parts, PartIndexes & part_indexes, bool in_reverse_order, const LoggerPtr & logger)
+    RangesInDataParts ranges_in_data_parts,
+    PartIndexes & part_indexes,
+    bool in_reverse_order,
+    const Context & context,
+    const LoggerPtr & logger)
 {
     /** Split ranges in data parts into intersecting ranges in data parts and non intersecting ranges in data parts.
       *
@@ -790,7 +811,10 @@ SplitPartsRangesResult splitPartsRangesImpl(
       * 2. If non intersecting range is small, it is better to not add it to non intersecting ranges, to avoid expensive seeks.
       */
 
-    IndexAccess index_access(ranges_in_data_parts, part_indexes);
+    IndexAccess index_access(ranges_in_data_parts, part_indexes, context);
+    if (!index_access.isLoaded())
+        return {{}, std::move(ranges_in_data_parts)};
+
     VectorWithMemoryTracking<PartsRangesIterator> parts_ranges;
 
     for (size_t part_index = 0; part_index < ranges_in_data_parts.size(); ++part_index)
@@ -1015,10 +1039,11 @@ SplitPartsRangesResult splitPartsRangesImpl(
 namespace DB
 {
 
-SplitPartsRangesResult splitPartsRanges(RangesInDataParts ranges_in_data_parts, bool in_reverse_order, const LoggerPtr & logger)
+SplitPartsRangesResult splitPartsRanges(
+    RangesInDataParts ranges_in_data_parts, bool in_reverse_order, const Context & context, const LoggerPtr & logger)
 {
     PartIndexes part_indexes;
-    return splitPartsRangesImpl(std::move(ranges_in_data_parts), part_indexes, in_reverse_order, logger);
+    return splitPartsRangesImpl(std::move(ranges_in_data_parts), part_indexes, in_reverse_order, context, logger);
 }
 
 
@@ -1033,6 +1058,7 @@ static SplitPartsByRanges splitIntersectingPartsRangesIntoLayersImpl(
     size_t max_layers,
     size_t max_columns_in_index,
     bool in_reverse_order,
+    const Context & context,
     const LoggerPtr & logger)
 {
     /** We will advance the iterator pointing to the mark with the smallest PK value until
@@ -1043,7 +1069,9 @@ static SplitPartsByRanges splitIntersectingPartsRangesIntoLayersImpl(
       * We use PartRangeIndex to track currently processing ranges, because after sort, RangeStart event is always placed
       * before Range End event and it is possible to encounter overlapping Range Start events for the same part.
       */
-    IndexAccess index_access(ranges_in_data_parts, part_indexes, max_columns_in_index);
+    IndexAccess index_access(ranges_in_data_parts, part_indexes, context, max_columns_in_index);
+    if (!index_access.isLoaded())
+        return {{std::move(ranges_in_data_parts)}, {}, in_reverse_order};
 
     using PartsRangesIteratorWithIndex = std::pair<PartsRangesIterator, PartRangeIndex>;
     std::priority_queue<PartsRangesIteratorWithIndex, VectorWithMemoryTracking<PartsRangesIteratorWithIndex>, std::greater<>> parts_ranges_queue;
@@ -1193,11 +1221,12 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     size_t max_layers,
     size_t max_columns_in_index,
     bool in_reverse_order,
+    const Context & context,
     const LoggerPtr & logger)
 {
     PartIndexes part_indexes;
     return splitIntersectingPartsRangesIntoLayersImpl(
-        std::move(ranges_in_data_parts), part_indexes, max_layers, max_columns_in_index, in_reverse_order, logger);
+        std::move(ranges_in_data_parts), part_indexes, max_layers, max_columns_in_index, in_reverse_order, context, logger);
 }
 
 
@@ -1283,7 +1312,12 @@ static ASTs buildFilters(const KeyDescription & primary_key, const VectorWithMem
 /// intervals that overlap its key range, and the work does not depend on the number of rejected granules.
 ///
 /// Only the index of the current part is kept, see `PartIndexAccess`.
-static RangesInDataParts findPKRangesForFinalAfterSkipIndexImpl(RangesInDataParts & ranges_in_data_parts, bool cannot_sort_primary_key, const LoggerPtr & logger)
+static RangesInDataParts findPKRangesForFinalAfterSkipIndexImpl(
+    RangesInDataParts & ranges_in_data_parts,
+    bool cannot_sort_primary_key,
+    bool can_stop_on_timeout,
+    const Context & context,
+    const LoggerPtr & logger)
 {
     RangesInDataPartsBuilder result(ranges_in_data_parts);
 
@@ -1346,6 +1380,9 @@ static RangesInDataParts findPKRangesForFinalAfterSkipIndexImpl(RangesInDataPart
         if (part.ranges.empty())
             continue;
 
+        if (!checkTimeLimitBeforeIndex(context) && can_stop_on_timeout)
+            return return_ranges_selected_by_primary_key();
+
         const PartIndexAccess index_access(*part.data_part);
         columns = std::min(columns, index_access.getColumns());
 
@@ -1398,6 +1435,9 @@ static RangesInDataParts findPKRangesForFinalAfterSkipIndexImpl(RangesInDataPart
         const auto & candidate_ranges = *ranges_in_data_parts[part_index].ranges_snapshot_after_pk_analysis;
         if (candidate_ranges.empty())
             continue;
+
+        if (!checkTimeLimitBeforeIndex(context) && can_stop_on_timeout)
+            return return_ranges_selected_by_primary_key();
 
         const size_t part_begin = candidate_ranges.front().begin;
         const size_t part_end = candidate_ranges.back().end;
@@ -1572,7 +1612,8 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
 
     if (split_parts_ranges_into_intersecting_and_non_intersecting_final)
     {
-        SplitPartsRangesResult split_result = splitPartsRangesImpl(intersecting_parts_ranges, part_indexes, in_reverse_order, logger);
+        SplitPartsRangesResult split_result
+            = splitPartsRangesImpl(intersecting_parts_ranges, part_indexes, in_reverse_order, *context, logger);
         result.non_intersecting_parts_ranges = std::move(split_result.non_intersecting_parts_ranges);
         intersecting_parts_ranges = std::move(split_result.intersecting_parts_ranges);
 
@@ -1590,7 +1631,7 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     }
 
     auto split_ranges = splitIntersectingPartsRangesIntoLayersImpl(
-        intersecting_parts_ranges, part_indexes, max_layers, primary_key.column_names.size(), in_reverse_order, logger);
+        intersecting_parts_ranges, part_indexes, max_layers, primary_key.column_names.size(), in_reverse_order, *context, logger);
     part_indexes.clear();
     result.borders = split_ranges.borders;
     result.merging_pipes = readByLayers(std::move(split_ranges), primary_key, create_merging_pipe, context);
@@ -1700,6 +1741,8 @@ RangesInDataParts findPKRangesForFinalAfterSkipIndex(
     const KeyDescription & sorting_key,
     RangesInDataParts & ranges_in_data_parts,
     bool within_partition,
+    bool can_stop_on_timeout,
+    const Context & context,
     const LoggerPtr & logger)
 {
     bool cannot_sort_primary_key = false;
@@ -1710,7 +1753,7 @@ RangesInDataParts findPKRangesForFinalAfterSkipIndex(
     }
 
     if (!within_partition)
-        return findPKRangesForFinalAfterSkipIndexImpl(ranges_in_data_parts, cannot_sort_primary_key, logger);
+        return findPKRangesForFinalAfterSkipIndexImpl(ranges_in_data_parts, cannot_sort_primary_key, can_stop_on_timeout, context, logger);
 
     MapWithMemoryTracking<String, RangesInDataParts> parts_by_partition;
     for (auto & part : ranges_in_data_parts)
@@ -1719,7 +1762,8 @@ RangesInDataParts findPKRangesForFinalAfterSkipIndex(
     RangesInDataParts result;
     for (auto & [_, partition_parts] : parts_by_partition)
     {
-        auto partition_result = findPKRangesForFinalAfterSkipIndexImpl(partition_parts, cannot_sort_primary_key, logger);
+        auto partition_result
+            = findPKRangesForFinalAfterSkipIndexImpl(partition_parts, cannot_sort_primary_key, can_stop_on_timeout, context, logger);
         std::move(partition_result.begin(), partition_result.end(), std::back_inserter(result));
     }
 

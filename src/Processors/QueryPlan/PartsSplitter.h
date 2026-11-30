@@ -33,7 +33,8 @@ std::optional<bool> deriveReverseOrder(const KeyDescription & primary_key, const
 
 /// Split ranges in data parts into non-intersecting (unique key ranges) and
 /// intersecting (overlapping key ranges that need FINAL merge).
-SplitPartsRangesResult splitPartsRanges(RangesInDataParts ranges_in_data_parts, bool in_reverse_order, const LoggerPtr & logger);
+SplitPartsRangesResult splitPartsRanges(
+    RangesInDataParts ranges_in_data_parts, bool in_reverse_order, const Context & context, const LoggerPtr & logger);
 
 struct SplitPartsWithRangesByPrimaryKeyResult
 {
@@ -69,12 +70,15 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
   * the initial set of granules returned from the skip index by
   * looking for that initial set of PK ranges across all other newer parts.
   * If within_partition is true (all versions of a row are in one partition), granules are only added back from parts of the same partition.
+  * If can_stop_on_timeout is true, a timeout with `timeout_overflow_mode = 'break'` selects all ranges selected by the primary key.
   */
 RangesInDataParts findPKRangesForFinalAfterSkipIndex(
     const KeyDescription & primary_key,
     const KeyDescription & sorting_key,
     RangesInDataParts & ranges_in_data_parts,
     bool within_partition,
+    bool can_stop_on_timeout,
+    const Context & context,
     const LoggerPtr & logger);
 
 struct SplitPartsByRanges
@@ -91,6 +95,7 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     size_t max_layers,
     size_t max_columns_in_index,
     bool in_reverse_order,
+    const Context & context,
     const LoggerPtr & logger);
 
 Pipes readByLayers(

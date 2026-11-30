@@ -343,7 +343,8 @@ static void apply(struct JoinsAndSourcesWithCommonPrimaryKeyPrefix & data)
     /// The types of PK prefix expression always match because JOIN equality is applied to identical types (after conversions).
     auto logger = getLogger("optimizeJoinByLayers");
     auto all_split = splitIntersectingPartsRangesIntoLayers(
-        all_parts, data.sources.front()->getNumStreams(), data.common_prefix, data.is_reverse_order, logger);
+        all_parts, data.sources.front()->getNumStreams(), data.common_prefix, data.is_reverse_order,
+        *data.sources.front()->getContext(), logger);
     VectorWithMemoryTracking<SplitPartsByRanges> splits(analysis_results.size());
     splits[0].borders = std::move(all_split.borders);
     splits[0].in_reverse_order = data.is_reverse_order;

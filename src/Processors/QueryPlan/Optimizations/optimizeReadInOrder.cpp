@@ -2325,7 +2325,8 @@ static bool splitUniqExactInOrderIntoLayers(AggregatingStep & aggregating, size_
         return false;
 
     auto split = splitIntersectingPartsRangesIntoLayers(
-        analysis->parts_with_ranges, reading.getNumStreams(), prefix, *in_reverse_order, getLogger("optimizeUniqExactInOrderLayers"));
+        analysis->parts_with_ranges, reading.getNumStreams(), prefix, *in_reverse_order, *reading.getContext(),
+        getLogger("optimizeUniqExactInOrderLayers"));
     if (split.layers.size() <= 1)
         return false;
 

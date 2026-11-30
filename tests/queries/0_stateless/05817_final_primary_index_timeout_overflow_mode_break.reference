@@ -1,0 +1,12 @@
+both splitters	1
+join	1
+layers	1
+skip index, all parts	1
+skip index, one part	1
+both splitters	250	53625
+concurrent queries	50	1225
+concurrent queries	50	1225
+layers	250	53625
+skip index, all parts	200	34900
+skip index, one part	50	1225
+50	1225

@@ -4419,9 +4419,17 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
 
             if (final_second_pass)
             {
+                /// A query that is out of time must not fail in `checkLimits` only because of the ranges that are not narrowed down.
+                const Int64 max_partitions_to_read = getMaxPartitionsToRead(settings, *data_settings_);
+                const bool can_exceed_max_partitions = max_partitions_to_read > 0
+                    && countPartitions(result.parts_with_ranges) > static_cast<size_t>(max_partitions_to_read);
+                const bool has_max_concurrent_queries = (*data_settings_)[MergeTreeSetting::max_concurrent_queries] > 0
+                    && (*data_settings_)[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries] > 0;
+                const bool can_stop_on_timeout = !can_exceed_max_partitions && !has_max_concurrent_queries;
+
                 result.parts_with_ranges
                     = findPKRangesForFinalAfterSkipIndex(primary_key, metadata_snapshot->getSortingKey(), result.parts_with_ranges,
-                        expandSkipIndexGranulesWithinPartition(data, *metadata_snapshot), log);
+                        expandSkipIndexGranulesWithinPartition(data, *metadata_snapshot), can_stop_on_timeout, *context_, log);
                 add_index_stat_row_for_pk_expand = true;
             }
         }
@@ -8019,7 +8027,7 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
         RangesInDataParts intersecting;
         if (split_non_intersecting)
         {
-            auto ranges = splitPartsRanges(std::move(span), *in_reverse_order, log);
+            auto ranges = splitPartsRanges(std::move(span), *in_reverse_order, *context, log);
             intersecting = std::move(ranges.intersecting_parts_ranges);
 
             /// Non-intersecting ranges read without a merge (the worker applies the engine sign/is_deleted
@@ -8045,7 +8053,7 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
         {
             const size_t intersecting_layers = std::max<size_t>(1, span_budget * intersecting_marks / span_marks);
             auto split = splitIntersectingPartsRangesIntoLayers(
-                std::move(intersecting), intersecting_layers, primary_key.column_names.size(), *in_reverse_order, log);
+                std::move(intersecting), intersecting_layers, primary_key.column_names.size(), *in_reverse_order, *context, log);
             for (size_t i = 0; i < split.layers.size(); ++i)
                 if (!split.layers[i].empty())
                     buckets.push_back({split.layers[i].getDescriptions(), /*needs_merge=*/ true, split.borders, i});
