@@ -1,6 +1,10 @@
 first TTL merge	1
-after mutation with the setting	1
-after mutation without the setting	2
+rewritten ttl.txt with the setting	1
+hardlinked ttl.txt without the setting, before restart	1
+hardlinked ttl.txt without the setting, after restart	1
+rewritten ttl.txt without the setting	2
 2
 11
 21
+31
+41
