@@ -29,8 +29,8 @@ Whether that pays off depends on the query:
   such as a `GROUP BY` over a very high-cardinality column, gets slower: the extra network
   transfer and the final merge cost more than the parallel reading saves.
 
-Turning parallel replicas on with `enable_parallel_replicas = 1` is all-or-nothing: the setting applies to
-every query of the user, profile, or session, the ones that get faster and the ones that get slower.
+Turning parallel replicas on with `enable_parallel_replicas = 1`, for a user, a profile, or the whole service, is
+all-or-nothing: the setting applies to every query, the ones that get faster and the ones that get slower.
 Automatic parallel replicas make the choice per query instead.
 
 ## What it does {#what-it-does}
@@ -44,8 +44,10 @@ When automatic parallel replicas are enabled:
 - When in doubt, the query runs on one replica, exactly as without the feature. A query is never moved to
   parallel replicas unless the model predicts that it pays off.
 
-You don't change your queries. Queries that would get slower with parallel replicas keep running on one
-replica, thus the name "automatic".
+<Tip>
+  You don't change your queries. Queries that would get slower with parallel replicas keep running on one
+  replica, thus the name "automatic".
+</Tip>
 
 <div className="ch-image-lg">
 
@@ -151,7 +153,7 @@ makes it 2.8 times slower, ~1,400 ms.
 
 For some queries parallel replicas split the reading of only one table between the replicas. Every other table
 in the same query is read in full by each replica. The time estimate alone may say parallel replicas would be faster,
-but the lion's share of the reading would be duplicated on every replica. In such cases as well ClickHouse keeps the query on one replica.
+but the lion's share of the reading would be duplicated on every replica. In such cases, ClickHouse also keeps the query on one replica.
 
 ## How it works {#how-it-works}
 
@@ -188,7 +190,7 @@ flowchart TD
 
 </div>
 
-Statistics are kept in memory on each replica, per query. If the amount of data a query reads changes a lot,
+Statistics are kept in memory on each replica, per query (see [Limitations](#limitations) for more details). If the amount of data a query reads changes a lot,
 for example because the table grew, the statistics are collected again before the next decision.
 
 Making the decision costs time, because ClickHouse plans the query a second time to compare the two ways to
@@ -258,7 +260,7 @@ the reason a query was skipped and the numbers the decision was based on. Run a 
 - **The first run doesn't benefit.** A query is decided on its second run on a replica. Queries that run
   only once always run on one replica.
 - **Statistics are per replica and in memory.** If your queries go to different replicas, each replica
-  collects its own statistics first. They are lost when a replica restarts.
+  collects its own statistics first. The storage is an in-memory SLRU cache that can keep up to 1 million entries. The cache is lost when a replica restarts.
 - **Only queries that parallel replicas support.** For example, queries with `FINAL` always run on one
   replica. See the [parallel replicas limitations](/deployment-guides/parallel-replicas#limitations).
 - **Some query shapes stay on one replica.** Queries with some steps, such as `UNION`, `DISTINCT` or
@@ -270,7 +272,7 @@ the reason a query was skipped and the numbers the decision was based on. Run a 
 
 ## What's next {#whats-next}
 
-Automatic parallel replicas are under development. The next steps address the limitations above:
+Automatic parallel replicas are generally available, and we continue to improve them. The next steps address the limitations above:
 
 - **Count processing time, not only bytes.** ClickHouse will also measure how much CPU time each part of a
   query takes, so that compute-heavy queries can be moved to parallel replicas too.
