@@ -86,6 +86,11 @@ SELECT a.tup.x FROM t_s AS a JOIN t_s2 AS b ON a.id = b.id JOIN t_c AS c ON a.id
 SELECT a.tup.x FROM (SELECT 1 AS id, CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a JOIN (SELECT 1 AS id, CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b USING (id) JOIN (SELECT 1 AS id) AS c USING (id) FORMAT TSVWithNames;
 SELECT s.`tup.x` FROM (SELECT a.tup.x FROM (SELECT 1 AS id, CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a JOIN (SELECT 1 AS id, CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b USING (id) JOIN (SELECT 1 AS id) AS c USING (id)) AS s;
 WITH s AS (SELECT a.tup.x FROM (SELECT 1 AS id, CAST(tuple(5), 'Tuple(x Int32)') AS tup) AS a JOIN (SELECT 1 AS id, CAST(tuple(6), 'Tuple(x Int32)') AS tup) AS b USING (id) JOIN (SELECT 1 AS id) AS c USING (id)) SELECT s.`tup.x` FROM s;
+CREATE TABLE t_n (id Int32, n Nested(x Int32, y Int32)) ENGINE = Memory;
+INSERT INTO t_n VALUES (1, [5], [6]);
+SELECT a.n FROM t_n AS a JOIN t_n AS b ON a.id = b.id JOIN t_n AS c ON a.id = c.id FORMAT TSVWithNames;
+SELECT s.n FROM (SELECT a.n FROM t_n AS a JOIN t_n AS b ON a.id = b.id JOIN t_n AS c ON a.id = c.id) AS s;
+SELECT a.n, b.n FROM t_n AS a JOIN t_n AS b ON a.id = b.id JOIN t_n AS c ON a.id = c.id FORMAT TSVWithNames;
 
 SELECT '-- case 15: later readers of the result column names';
 SELECT a.all FROM (SELECT 1 AS id, 2 AS all) AS a JOIN (SELECT 1 AS id, 3 AS all) AS b ON a.id = b.id ORDER BY ALL; -- { serverError UNEXPECTED_EXPRESSION }

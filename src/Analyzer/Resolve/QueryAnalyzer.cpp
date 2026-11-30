@@ -4958,6 +4958,22 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
                     if (column_node)
                         column_name = column_node->getColumnName() + "." + subcolumn_name_node->getValue().safeGet<String>();
                 }
+                /// A `Nested` prefix `n` of flattened arrays `n.x` and `n.y` is `nested(['x', 'y'], n.x, n.y)`.
+                else if (is_identifier_reference && function_node && function_node->getFunctionName() == "nested")
+                {
+                    const auto & arguments = function_node->getArguments().getNodes();
+                    const auto * field_names_node = arguments.size() >= 2 ? arguments[0]->as<ConstantNode>() : nullptr;
+                    column_node = field_names_node ? arguments[1]->as<ColumnNode>() : nullptr;
+                    if (column_node)
+                    {
+                        String field_suffix = "." + field_names_node->getValue().safeGet<Array>().at(0).safeGet<String>();
+                        column_name = column_node->getColumnName();
+                        if (column_name.ends_with(field_suffix))
+                            column_name.resize(column_name.size() - field_suffix.size());
+                        else
+                            column_node = nullptr;
+                    }
+                }
 
                 if (!(is_identifier_reference || is_matcher_reference) || !column_node)
                     continue;
