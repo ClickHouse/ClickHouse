@@ -34,6 +34,24 @@ endif()
 include (cmake/arch.cmake)
 include (cmake/target.cmake)
 include (cmake/tools.cmake)
+
+if (NOT CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "None")
+    set (CMAKE_BUILD_TYPE "RelWithDebInfo")
+    message (STATUS "CMAKE_BUILD_TYPE is not set, set to default = ${CMAKE_BUILD_TYPE}")
+endif ()
+message (STATUS "CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}")
+
+string (TOUPPER ${CMAKE_BUILD_TYPE} CMAKE_BUILD_TYPE_UC)
+
+# Reproducible builds.
+if (CMAKE_BUILD_TYPE_UC STREQUAL "DEBUG")
+    set (ENABLE_BUILD_PATH_MAPPING_DEFAULT OFF)
+else ()
+    set (ENABLE_BUILD_PATH_MAPPING_DEFAULT ON)
+endif ()
+
+option (ENABLE_BUILD_PATH_MAPPING "Enable remapping of file source paths in debug info, predefined preprocessor macros, and __builtin_FILE(). It's used to generate reproducible builds. See https://reproducible-builds.org/docs/build-path" ${ENABLE_BUILD_PATH_MAPPING_DEFAULT})
+
 include (cmake/ccache.cmake)
 include (cmake/clang_tidy.cmake)
 include (cmake/git.cmake)
@@ -60,14 +78,6 @@ option(ENABLE_CHECK_HEAVY_BUILDS "Don't allow C++ translation units to compile t
 if (ENABLE_CHECK_HEAVY_BUILDS)
     enable_heavy_build_check_if_needed()
 endif ()
-
-if (NOT CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "None")
-    set (CMAKE_BUILD_TYPE "RelWithDebInfo")
-    message (STATUS "CMAKE_BUILD_TYPE is not set, set to default = ${CMAKE_BUILD_TYPE}")
-endif ()
-message (STATUS "CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}")
-
-string (TOUPPER ${CMAKE_BUILD_TYPE} CMAKE_BUILD_TYPE_UC)
 
 list(REVERSE CMAKE_FIND_LIBRARY_SUFFIXES)
 
@@ -182,6 +192,8 @@ if (OS_LINUX)
         # Fold identical code and data sections to reduce binary size.
         # `all` also folds the functions whose address is taken (`safe` keeps them distinct, as C and C++ require).
         # This only matters for code that compares the addresses of two different functions with identical bodies.
+        # zlib-ng did so (`zfree == zcfree`, and gRPC's `zfree_gpr` is folded with `zcfree`), which corrupted the heap
+        # in gRPC compression; our fork of zlib-ng no longer compares the allocation callbacks.
         # Most of what `all` adds are instances of one template whose address is stored and called, never compared
         # (`IAggregateFunctionHelper<T>::addFree`, the type-erased thunks of `std::function`), and the whole Rust
         # library, whose address-significance table is lost when its symbols are stripped. Data is not affected:
@@ -358,15 +370,6 @@ if (NOT OS_DARWIN)
     # Enable it explicitly.
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -fasynchronous-unwind-tables")
 endif()
-
-# Reproducible builds.
-if (CMAKE_BUILD_TYPE_UC STREQUAL "DEBUG")
-    set (ENABLE_BUILD_PATH_MAPPING_DEFAULT OFF)
-else ()
-    set (ENABLE_BUILD_PATH_MAPPING_DEFAULT ON)
-endif ()
-
-option (ENABLE_BUILD_PATH_MAPPING "Enable remapping of file source paths in debug info, predefined preprocessor macros, and __builtin_FILE(). It's used to generate reproducible builds. See https://reproducible-builds.org/docs/build-path" ${ENABLE_BUILD_PATH_MAPPING_DEFAULT})
 
 if (ENABLE_BUILD_PATH_MAPPING)
     # Fix DW_AT_comp_dir to "." regardless of the build directory location, then strip the source
@@ -658,6 +661,9 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
     # ThinLTO instead of being optimized in one serial regular LTO module. The name must be unique in a link.
     string (APPEND CMAKE_CXX_COMPILE_OBJECT " -funique-source-file-names -funique-source-file-identifier=<OBJECT>")
     set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -flto=thin -fwhole-program-vtables")
+    # For sources that many modules import from and that change often (see src/CMakeLists.txt): the key of a module
+    # in the ThinLTO cache includes the hash of every module it imports from, and native objects are not imported.
+    set (NO_LTO_COMPILE_OPTIONS -fno-lto -fno-whole-program-vtables)
 
     if(LINKER_NAME MATCHES "lld")
         # Do not verify every module with debug info again on each load and import; the LTO pipeline still verifies each module.
@@ -696,6 +702,9 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         set (CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=default")
         set (CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
         set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
+        # NO_LTO_COMPILE_OPTIONS is only for sources that define data and no functions or classes: CFI has nothing to
+        # check in them, and they have no vtable that whole-program devirtualization would miss.
+        list (APPEND NO_LTO_COMPILE_OPTIONS -fno-sanitize=cfi)
         if (GLIBC_COMPATIBILITY)
             # Rust std finds `__pthread_get_minstack` with `dlsym` (see base/glibc-compatibility/pthread_get_minstack.c).
             set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--export-dynamic-symbol=__pthread_get_minstack")
