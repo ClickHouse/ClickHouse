@@ -153,7 +153,7 @@ actual=${CLICKHOUSE_TMP}/05507_${CLICKHOUSE_DATABASE}_actual
 # Parallel replicas and a second hop would add to the depth by themselves.
 function run()
 {
-    (echo "set enable_analyzer = 1, prefer_localhost_replica = 0, enable_parallel_replicas = 0; set $1;"; queries) | $CLICKHOUSE_CLIENT --ignore-error 2>&1
+    (echo "set prefer_localhost_replica = 0, enable_parallel_replicas = 0; set $1;"; queries) | $CLICKHOUSE_CLIENT --ignore-error 2>&1
 }
 
 run "distributed_product_mode = 'deny', allow_push_predicate_ast_for_distributed_subqueries = 0" | tee "$expected"
@@ -190,7 +190,7 @@ run "distributed_product_mode = 'global', max_distributed_depth = 1"
 
 # The same `IN` written over the `Distributed` table directly is none of this: there the mode is applied.
 echo '-- directly over the Distributed table'
-$CLICKHOUSE_CLIENT --enable_analyzer 1 --prefer_localhost_replica 0 -q "
+$CLICKHOUSE_CLIENT --prefer_localhost_replica 0 -q "
 select 'global', count() from events_05507 where id in (select id from lookup_05507) settings distributed_product_mode = 'global';
 select 'local', count() from events_05507 where id in (select id from lookup_05507) settings distributed_product_mode = 'local';
 select 'deny', count() from events_05507 where id in (select id from lookup_05507) settings distributed_product_mode = 'deny'; -- { serverError DISTRIBUTED_IN_JOIN_SUBQUERY_DENIED }
@@ -198,10 +198,10 @@ select 'deny', count() from events_05507 where id in (select id from lookup_0550
 
 echo '-- lazily'
 query_id="05507_${CLICKHOUSE_DATABASE}_$RANDOM$RANDOM"
-$CLICKHOUSE_CLIENT --enable_analyzer 1 --prefer_localhost_replica 0 --enable_parallel_replicas 0 --serialize_query_plan 0 --distributed_product_mode global --network_compression_method none -q "
+$CLICKHOUSE_CLIENT --prefer_localhost_replica 0 --enable_parallel_replicas 0 --serialize_query_plan 0 --distributed_product_mode global --network_compression_method none -q "
 system enable failpoint use_delayed_remote_source;
 select count() from events_view where id in (select id from lookup_05507) settings max_distributed_depth = 1;"
-$CLICKHOUSE_CLIENT --enable_analyzer 1 --prefer_localhost_replica 0 --enable_parallel_replicas 0 --serialize_query_plan 0 --distributed_product_mode global --network_compression_method none --query_id "$query_id" -q "
+$CLICKHOUSE_CLIENT --prefer_localhost_replica 0 --enable_parallel_replicas 0 --serialize_query_plan 0 --distributed_product_mode global --network_compression_method none --query_id "$query_id" -q "
 explain pipeline distributed = 1 select count() from (select id from events_05507 union all select id from some) where id in (select number from numbers(100000))" > /dev/null
 $CLICKHOUSE_CLIENT -q "
 system disable failpoint use_delayed_remote_source;
@@ -210,7 +210,7 @@ select 'sent with an explain', round(ProfileEvents['NetworkSendBytes'] / 1600000
 where event_date >= yesterday() and event_time >= now() - 600 and current_database = currentDatabase() and query_id = '$query_id' and type = 'QueryFinish'"
 
 # A result over the limit is not sent.
-$CLICKHOUSE_CLIENT --enable_analyzer 1 --prefer_localhost_replica 0 --enable_parallel_replicas 0 --serialize_query_plan 0 -q "
+$CLICKHOUSE_CLIENT --prefer_localhost_replica 0 --enable_parallel_replicas 0 --serialize_query_plan 0 -q "
 select count() from events_view where id in (select id from lookup_05507) settings distributed_product_mode = 'global', max_rows_to_transfer = 2;
 select count() from events_view where id + rand() % 1 in (select id from lookup_05507) settings distributed_product_mode = 'global', max_rows_to_transfer = 2;
 "

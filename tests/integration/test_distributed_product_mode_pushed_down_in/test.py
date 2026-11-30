@@ -71,7 +71,6 @@ def test_pushed_down_in(mode, prefer_global):
         result = coordinator.query(
             f"SELECT count() FROM {source} WHERE {condition}",
             settings={
-                "enable_analyzer": 1,
                 "distributed_product_mode": mode,
                 "prefer_global_in_and_join": prefer_global,
             },

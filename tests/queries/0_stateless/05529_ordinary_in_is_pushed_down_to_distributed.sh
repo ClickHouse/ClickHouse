@@ -106,7 +106,7 @@ global inside, allow|id in (select number from numbers(5) where number global in
 EOF
 )
 
-CLIENT="$CLICKHOUSE_CLIENT --enable_analyzer 1 --prefer_localhost_replica 0 --enable_parallel_replicas 0 --serialize_query_plan 0 --enable_add_distinct_to_in_subqueries 0"
+CLIENT="$CLICKHOUSE_CLIENT --prefer_localhost_replica 0 --enable_parallel_replicas 0 --serialize_query_plan 0 --enable_add_distinct_to_in_subqueries 0"
 LOG="event_date >= yesterday() and event_time >= now() - 600 and startsWith(log_comment, '05529_$CLICKHOUSE_DATABASE|')"
 
 # `serialize_query_plan = 0`: a plan is sent without what is pushed down.
