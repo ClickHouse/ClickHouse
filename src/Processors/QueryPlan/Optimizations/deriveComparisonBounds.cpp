@@ -3,6 +3,7 @@
 #include <Columns/ColumnConst.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
+#include <Common/SipHash.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -152,26 +153,30 @@ bool hasOrder(const Field & value)
     }
 }
 
-/// Values of different kinds are never bounds of one chain. The kind only keeps them apart in the sort.
-size_t getOrderKind(const Field & value)
+/// Values of different kinds are never bounds of one chain. The kind only keeps them apart in the sort:
+/// decimals of different scales can overflow when they are compared.
+std::pair<size_t, UInt32> getOrderKind(const Field & value)
 {
     switch (value.getType())
     {
         case Field::Types::Decimal32:
+            return {1, value.safeGet<DecimalField<Decimal32>>().getScale()};
         case Field::Types::Decimal64:
+            return {1, value.safeGet<DecimalField<Decimal64>>().getScale()};
         case Field::Types::Decimal128:
+            return {1, value.safeGet<DecimalField<Decimal128>>().getScale()};
         case Field::Types::Decimal256:
-            return 1;
+            return {1, value.safeGet<DecimalField<Decimal256>>().getScale()};
         case Field::Types::String:
-            return 2;
+            return {2, 0};
         case Field::Types::UUID:
-            return 3;
+            return {3, 0};
         case Field::Types::IPv4:
-            return 4;
+            return {4, 0};
         case Field::Types::IPv6:
-            return 5;
+            return {5, 0};
         default:
-            return 0;
+            return {0, 0};
     }
 }
 
@@ -201,7 +206,7 @@ public:
                 continue;
 
             const auto comparison = tryGetComparison(*atom);
-            if (!comparison)
+            if (!comparison || !hasSettingsOfChain(*atom))
                 continue;
 
             const auto * lower = atom->children[comparison->lower_first ? 0 : 1]->getWithoutAlias();
@@ -285,6 +290,20 @@ private:
         return true;
     }
 
+    /// A derived comparison has the function of one comparison and the constant of another one.
+    /// The settings of a function say how it reads a constant, so all comparisons of a chain must have the same.
+    std::optional<UInt64> settings_of_chain;
+
+    bool hasSettingsOfChain(const Node & atom)
+    {
+        SipHash hash;
+        atom.function_base->updateHash(hash);
+        const auto settings = hash.get64();
+        if (!settings_of_chain)
+            settings_of_chain = settings;
+        return *settings_of_chain == settings;
+    }
+
     void addEdge(const Node * lower, const Node * upper, Relation relation, const Node * atom)
     {
         below[upper].push_back({lower, relation, atom});
@@ -305,7 +324,10 @@ private:
             const auto constant_type = removeLowCardinality(constant->result_type);
             if (expression_type->isNullable() || !isConvertedToOtherSide(constant_type, expression_type))
                 return {};
-            bound.value = tryConvertFieldToType(bound.value, *expression_type, constant_type.get());
+            /// A time point that does not fit the scale of the expression is not a bound.
+            bound.value = isStringOrFixedString(constant_type)
+                ? tryConvertFieldToType(bound.value, *expression_type, constant_type.get())
+                : tryConvertFieldToTypeExact(bound.value, *expression_type, constant_type.get());
             bound.for_same_type_only = true;
         }
 
@@ -432,10 +454,32 @@ const Node * addBoundsToConjunctions(ActionsDAG & dag, const Node * node, std::u
     return result;
 }
 
+/// A chain has a comparison of two expressions. Most filters have none, and need no further work.
+bool hasComparisonOfExpressions(const ActionsDAG::NodeRawConstPtrs & filters)
+{
+    std::unordered_set<const Node *> visited;
+    std::vector<const Node *> nodes(filters.begin(), filters.end());
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.back();
+        nodes.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        if (tryGetComparison(*node) && !isConstant(*node->children[0]->getWithoutAlias()) && !isConstant(*node->children[1]->getWithoutAlias()))
+            return true;
+        nodes.insert(nodes.end(), node->children.begin(), node->children.end());
+    }
+    return false;
+}
+
 }
 
 std::optional<ActionsDAG> deriveComparisonBounds(const ActionsDAG::NodeRawConstPtrs & filters)
 {
+    if (!hasComparisonOfExpressions(filters))
+        return {};
+
     auto dag = ActionsDAG::buildFilterActionsDAG(filters);
     if (!dag)
         return {};
@@ -446,7 +490,7 @@ std::optional<ActionsDAG> deriveComparisonBounds(const ActionsDAG::NodeRawConstP
     const auto atoms = ActionsDAG::extractConjunctionAtoms(dag->getOutputs().front());
     ActionsDAG::NodeRawConstPtrs conjuncts;
     for (const auto * atom : atoms)
-        if (const auto * atom_with_bounds = addBoundsToConjunctions(*dag, atom, with_bounds); atom_with_bounds != atom)
+        if (const auto * atom_with_bounds = addBoundsToConjunctions(*dag, atom, with_bounds); atom_with_bounds != atom->getWithoutAlias())
             conjuncts.push_back(atom_with_bounds);
     for (const auto & bound : ComparisonChains(atoms).derive())
         conjuncts.push_back(&addComparison(*dag, bound));

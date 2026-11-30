@@ -60,6 +60,9 @@ SELECT 'string constant';
 SELECT count() FROM t_chain_dates WHERE d < e AND e < '2000-07-19';
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain_dates WHERE d < e AND e < '2000-07-19') WHERE explain LIKE '%Granules: 2/100%';
 
+SELECT 'other settings of a comparison';
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM (SELECT * FROM t_chain_dates WHERE d < e SETTINGS cast_string_to_date_time_mode = 'best_effort_us') WHERE e < '2000-07-19' SETTINGS cast_string_to_date_time_mode = 'basic') WHERE explain LIKE '%Granules: 100/100%';
+
 SELECT 'non-deterministic';
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain WHERE a < rand() AND rand() < 500) WHERE explain LIKE '%Granules: 100/100%';
 
