@@ -66,7 +66,7 @@ public:
 protected:
     void transform(Chunk & chunk) override
     {
-        const GPUChunkPtr device = gpuChunkOf(chunk, getName());
+        const GPUChunkPtr device = extractGPUChunk(chunk, getName());
         const size_t rows = device->rows();
         for (const auto & launch : launches)
         {
@@ -80,7 +80,7 @@ protected:
             device->hold(std::move(values));
             device->addColumn(GPU::DeviceFixedColumn{.element_type = expression.value_type, .data = data, .rows = rows});
         }
-        chunk = chunkOf(device);
+        chunk = toChunk(device);
     }
 
 private:

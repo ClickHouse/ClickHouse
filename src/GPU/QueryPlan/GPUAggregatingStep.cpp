@@ -123,8 +123,8 @@ public:
 protected:
     void consume(Chunk chunk) override
     {
-        const GPUChunkPtr device = gpuChunkOf(chunk, getName());
-        device->takeOn(cuda::stream_ref{lane->stream->get()});
+        const GPUChunkPtr device = extractGPUChunk(chunk, getName());
+        device->useOn(cuda::stream_ref{lane->stream->get()});
 
         Stopwatch watch;
         lane->group_by.addBatch(columnsAt(*device, state->key_positions), columnsAt(*device, state->value_positions), device->kept());
@@ -253,7 +253,7 @@ protected:
                 std::vector<GPU::GPUElementType> types;
                 for (const auto & aggregate : state->aggregates)
                     types.push_back(aggregate.result_type);
-                chunk = chunkOf(rowOverNoRows(*state->result_over_no_rows, types, merged->stream));
+                chunk = toChunk(rowOverNoRows(*state->result_over_no_rows, types, merged->stream));
             }
             return;
         }
@@ -264,7 +264,7 @@ protected:
         for (size_t i = 0; i < state->aggregates.size(); ++i)
             device->addColumn(merged->group_by.value(i));
         device->hold(merged);
-        chunk = chunkOf(std::move(device));
+        chunk = toChunk(std::move(device));
     }
 
 private:
