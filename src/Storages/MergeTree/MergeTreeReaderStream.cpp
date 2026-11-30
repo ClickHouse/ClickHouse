@@ -364,136 +364,111 @@ ReadRangesRegistry::~ReadRangesRegistry()
         std::erase(block->read_ranges_registries, this);
     }
 
-    /// Freed here rather than with the members, which are destroyed after the timer; after the lock, as in `release`.
-    decltype(read_ranges_by_path) freed;
-    std::lock_guard lock(mutex);
+    const bool counted = !stopped();
+    size_t bytes = 0;
+    for (auto & shard : shards)
+    {
+        /// Freed here rather than with the members, which are destroyed after the timer.
+        Ranges ranges;
+        size_t merged = 0;
+        {
+            std::lock_guard lock(shard.mutex);
+            ranges.swap(shard.ranges);
+            merged = shard.merged;
+        }
+        if (!counted)
+            continue;
+
+        merge(ranges, merged);
+        for (const auto & range : ranges)
+            bytes += range.end - range.begin;
+    }
+    if (counted)
+        (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
+}
+
+void ReadRangesRegistry::registerRanges(UInt64 part, std::span<StreamRanges * const> streams)
+{
+    if (streams.empty())
+        return;
+
+    /// The counting can stop right after the check: what is added then stays until the registry is destroyed, which
+    /// is at most what one step of a reader loads.
     if (!stopped())
     {
-        size_t bytes = 0;
-        for (auto & [_, read_ranges] : read_ranges_by_path)
-            bytes += read_ranges.mergeAndCount();
-        (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
-    }
-    freed.swap(read_ranges_by_path);
-}
-
-ReadRangesRegistry::ReadRanges * ReadRangesRegistry::getReadRanges(const String & path)
-{
-    /// Also for a file looked up before. `registerRanges` checks again, as the counting can stop after the lookup.
-    if (stopped())
-    {
-        releaseAll();
-        return nullptr;
-    }
-
-    const UInt128 key = sipHash128(path.data(), path.size());
-    {
-        std::lock_guard lock(mutex);
-        if (auto it = read_ranges_by_path.find(key); it != read_ranges_by_path.end())
-            return &it->second;
-        if (reserve(units_per_file))
-            return &read_ranges_by_path.try_emplace(key).first->second;
-    }
-    releaseAll();
-    return nullptr;
-}
-
-size_t ReadRangesRegistry::ReadRanges::add(CompressedBlockRanges & ranges)
-{
-    std::lock_guard lock(mutex);
-    const size_t capacity_before = united_ranges.capacity();
-    for (const auto & [begin, end] : ranges)
-    {
-        chassert(begin <= end);
-        /// A reader mostly goes on from where its last range ended. When several threads read the file, their ranges
-        /// interleave and are appended instead, to be coalesced by the next merge.
-        if (!united_ranges.empty())
+        size_t grown = 0;
         {
-            auto & [last_begin, last_end] = united_ranges.back();
-            if (last_begin <= begin && begin <= last_end)
+            auto & shard = shards[part % shards.size()];
+            std::lock_guard lock(shard.mutex);
+            auto & ranges = shard.ranges;
+            const size_t capacity_before = ranges.capacity();
+            for (auto * stream : streams)
             {
-                last_end = std::max(last_end, end);
-                continue;
+                chassert(stream->file);
+                for (const auto & [begin, end] : stream->ranges)
+                {
+                    chassert(begin <= end);
+                    /// A stream mostly goes on from where its last range ended. That range is extended in place while
+                    /// it is among the appended ones, which are in no order. Whatever is there now is checked to be
+                    /// a range the new one continues, so a position a merge made stale does no harm.
+                    if (shard.merged <= stream->last_range && stream->last_range < ranges.size())
+                    {
+                        auto & last = ranges[stream->last_range];
+                        if (last.file == *stream->file && last.begin <= begin && begin <= last.end)
+                        {
+                            last.end = std::max(last.end, end);
+                            continue;
+                        }
+                    }
+                    stream->last_range = ranges.size();
+                    ranges.emplace_back(*stream->file, begin, end);
+                }
             }
+            /// Merged in bulk, once the appended ranges are twice as many as the merged ones, so that each merge is
+            /// paid for by the ranges appended since the last one. Not as many: after a merge every stream appends
+            /// the continuation of its range once, and these alone must not bring the next merge.
+            if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
+                merge(ranges, shard.merged);
+            grown = ranges.capacity() - capacity_before;
         }
-
-        united_ranges.emplace_back(begin, end);
-        /// Merged in bulk, once the appended ranges are as many as the merged ones, so that each merge is paid for by
-        /// the ranges appended since the last one. Merged as soon as they are, before the next range grows the memory,
-        /// which is what the limit is charged by.
-        if (united_ranges.size() - merged >= std::max<size_t>(merged, 64))
-            mergeLocked();
+        /// Charged by the memory the ranges hold, which merging does not give back.
+        if (grown)
+            charge(grown);
     }
-    ranges.clear();
-    return united_ranges.capacity() - capacity_before;
+    for (auto * stream : streams)
+        stream->ranges.clear();
 }
 
-size_t ReadRangesRegistry::ReadRanges::mergeAndCount() noexcept
+void ReadRangesRegistry::merge(Ranges & ranges, size_t & merged) noexcept
 {
-    std::lock_guard lock(mutex);
-    mergeLocked();
-    size_t bytes = 0;
-    for (const auto & [begin, end] : united_ranges)
-        bytes += end - begin;
-    return bytes;
-}
-
-void ReadRangesRegistry::ReadRanges::mergeLocked() noexcept
-{
-    if (merged == united_ranges.size())
+    if (merged == ranges.size())
         return;
 
-    const auto appended = united_ranges.begin() + merged;
-    std::sort(appended, united_ranges.end());
+    const auto appended = ranges.begin() + merged;
+    std::sort(appended, ranges.end());
     /// Without the memory for a buffer, it merges without one.
-    std::inplace_merge(united_ranges.begin(), appended, united_ranges.end());
+    std::inplace_merge(ranges.begin(), appended, ranges.end());
 
     size_t last = 0;
-    for (size_t i = 1; i < united_ranges.size(); ++i)
+    for (size_t i = 1; i < ranges.size(); ++i)
     {
-        if (united_ranges[i].first <= united_ranges[last].second)
-            united_ranges[last].second = std::max(united_ranges[last].second, united_ranges[i].second);
+        if (ranges[i].file == ranges[last].file && ranges[i].begin <= ranges[last].end)
+            ranges[last].end = std::max(ranges[last].end, ranges[i].end);
         else
-            united_ranges[++last] = united_ranges[i];
+            ranges[++last] = ranges[i];
     }
-    united_ranges.resize(last + 1);
-    merged = united_ranges.size();
+    ranges.resize(last + 1);
+    merged = ranges.size();
 }
 
-void ReadRangesRegistry::registerRanges(ReadRanges * file_ranges, CompressedBlockRanges & ranges)
+void ReadRangesRegistry::charge(size_t num_ranges)
 {
-    /// A file looked up once the counting stopped keeps nothing.
-    if (ranges.empty() || !file_ranges)
-    {
-        ranges.clear();
+    if (!block->max_counted_ranges
+        || block->read_ranges.fetch_add(num_ranges, std::memory_order_relaxed) + num_ranges <= block->max_counted_ranges)
         return;
-    }
 
-    if (stopped())
-    {
-        ranges.clear();
-        /// Also what was added to the file after the others were freed.
-        file_ranges->release();
-        releaseAll();
-        return;
-    }
-
-    /// Charged by the memory the ranges hold, which merging does not give back.
-    const size_t grown = file_ranges->add(ranges);
-    if (grown && !reserve(grown))
-    {
-        file_ranges->release();
-        releaseAll();
-    }
-}
-
-void ReadRangesRegistry::ReadRanges::release() noexcept
-{
-    /// Freed after the lock.
-    CompressedBlockRanges freed;
-    std::lock_guard lock(mutex);
-    freed.swap(united_ranges);
-    merged = 0;
+    block->counted_ranges_limit_exceeded.store(true, std::memory_order_relaxed);
+    releaseAll();
 }
 
 void ReadRangesRegistry::releaseAll()
@@ -503,7 +478,7 @@ void ReadRangesRegistry::releaseAll()
     {
         std::lock_guard lock(block->read_ranges_registries_mutex);
         for (auto * registry : block->read_ranges_registries)
-            registry->releaseOwn();
+            registry->release();
     }
     LOG_DEBUG(
         getLogger("RuntimeDataflowStatisticsCacheUpdater"),
@@ -511,30 +486,21 @@ void ReadRangesRegistry::releaseAll()
         block->max_counted_ranges);
 }
 
-void ReadRangesRegistry::releaseOwn()
+void ReadRangesRegistry::release()
 {
-    std::lock_guard lock(mutex);
-    for (auto & [_, read_ranges] : read_ranges_by_path)
-        read_ranges.release();
+    for (auto & shard : shards)
+    {
+        /// Freed after the lock.
+        Ranges freed;
+        std::lock_guard lock(shard.mutex);
+        freed.swap(shard.ranges);
+        shard.merged = 0;
+    }
 }
 
 bool ReadRangesRegistry::stopped() const
 {
     return block->counted_ranges_limit_exceeded.load(std::memory_order_relaxed);
-}
-
-bool ReadRangesRegistry::reserve(size_t units)
-{
-    if (stopped())
-        return false;
-    if (!block->max_counted_ranges)
-        return true;
-    if (block->read_ranges.fetch_add(units, std::memory_order_relaxed) + units <= block->max_counted_ranges)
-        return true;
-    block->read_ranges.fetch_sub(units, std::memory_order_relaxed);
-    /// Logged by `releaseAll`, which follows, out of the locks.
-    block->counted_ranges_limit_exceeded.store(true, std::memory_order_relaxed);
-    return false;
 }
 
 void MergeTreeReaderStream::setRangesReadSink(CompressedBlockRanges * ranges_read_)

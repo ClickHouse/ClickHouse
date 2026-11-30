@@ -16,7 +16,7 @@ SET automatic_parallel_replicas_min_bytes_per_replica = 0;
 SET use_query_condition_cache = 0;
 SET automatic_parallel_replicas_undecided_retry_after_executions = 10;
 
--- The first counted file takes more units than the limit.
+-- The first step of a reader loads a range from each of the two columns, which is more than the limit.
 SELECT key % 10 AS k, max(value) FROM t_autopr_input_ranges GROUP BY k FORMAT Null
 SETTINGS automatic_parallel_replicas_max_counted_ranges = 1, log_comment = 'autopr_input_ranges_collect';
 SELECT key % 10 AS k, max(value) FROM t_autopr_input_ranges GROUP BY k FORMAT Null
