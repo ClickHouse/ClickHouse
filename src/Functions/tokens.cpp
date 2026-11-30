@@ -157,7 +157,6 @@ private:
     {
         auto & offsets_data = column_offsets_input.getData();
         offsets_data.resize(input_rows_count);
-        size_t tokens_count = 0;
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -173,7 +172,6 @@ private:
                 while (cur < length && tokenizer_.nextInStringLike(data, length, cur, token))
                 {
                     column_result.insertData(token.data(), token.size());
-                    ++tokens_count;
                 }
             }
             else
@@ -181,12 +179,11 @@ private:
                 forEachToken(tokenizer_, input.data(), input.size(), [&](const char * token_start, size_t token_len)
                 {
                     column_result.insertData(token_start, token_len);
-                    ++tokens_count;
                     return false;
                 });
             }
 
-            offsets_data[i] = tokens_count;
+            offsets_data[i] = column_result.size();
         }
     }
 
@@ -332,7 +329,7 @@ Splits a string into tokens using the given tokenizer.
 Available tokenizers:
 - `splitByNonAlpha` splits strings along non-alphanumeric ASCII characters (also see function [splitByNonAlpha](/reference/functions/regular-functions/splitting-merging-functions#splitByNonAlpha)).
 - `splitByString(S)` splits strings along certain user-defined separator strings `S` (also see function [splitByString](/reference/functions/regular-functions/splitting-merging-functions#splitByString)). The separators can be specified using an optional parameter, for example, `tokens(value, 'splitByString', [', ', '; ', '\n', '\\'])`. Note that each string can consist of multiple characters (`', '` in the example). The default separator list, if not specified explicitly, is a single whitespace `[' ']`.
-- `splitByRegexp(regexp[, match_tokens])` splits strings according to a user-defined regular expression `regexp`. The regular expression is mandatory, for example, `tokens(value, 'splitByRegexp', '[^\p{L}\p{N}#+]+')`. With the optional `match_tokens` argument left at its default (`false`; `0`/`1` are also accepted), `regexp` is a separator (also see function [splitByRegexp](/sql-reference/functions/splitting-merging-functions.md/#splitByRegexp)). With `match_tokens = true`, `regexp` is matched directly instead: each match contributes at most one token - its first capture group, or the whole match if `regexp` has no capture group - and everything outside the matches is discarded, for example `tokens('tag:hello tag:world', 'splitByRegexp', 'tag:(\w+)', true)` returns `['hello', 'world']`.
+- `splitByRegexp(regexp[, match_tokens])` splits strings according to a user-defined regular expression `regexp`. The regular expression is mandatory, for example, `tokens(value, 'splitByRegexp', '[^\p{L}\p{N}#+]+')`. With the optional `match_tokens` argument left at its default (`false`; `0`/`1` are also accepted), `regexp` is a separator (also see function [splitByRegexp](/reference/functions/regular-functions/splitting-merging-functions#splitByRegexp)). With `match_tokens = true`, `regexp` is matched directly instead: each match contributes at most one token - its first capture group, or the whole match if `regexp` has no capture group - and everything outside the matches is discarded, for example `tokens('tag:hello tag:world', 'splitByRegexp', 'tag:(\w+)', true)` returns `['hello', 'world']`.
 - `regexpMasked([base][, masks = [...]][, custom_masks = [...]])` splits strings like the base tokenizer (`splitByNonAlpha` by default, or `splitByString`), but keeps every match of a mask - a regular expression for a value such as an IP address, a UUID, a timestamp, a number, a path or a URL - as one token. The whole definition is passed as one string, for example `tokens(value, 'regexpMasked(masks = [\'ip\'], custom_masks = [\'sess_[0-9a-f]+\'])')`. See the [text index](/reference/engines/table-engines/mergetree-family/textindexes#tokenizer-regexp-masked) documentation for the built-in masks and the matching rules.
 - `asciiCJK` splits strings into tokens using Unicode word boundary rules (similar to UAX #29). ASCII alphanumeric characters and underscores form tokens with connectors (`:` for letters, `.` and `'` for same-type characters). Non-ASCII Unicode characters become single-character tokens.
 - `chinese` segments Chinese text into words using a dictionary and a hidden Markov model (the algorithm follows [jieba](https://github.com/fxsjy/jieba); the embedded dictionary and model data are derived from [cppjieba](https://github.com/yanyiwu/cppjieba)). Unlike `asciiCJK`, which treats every non-ASCII character as a single-character token, `chinese` groups consecutive Chinese characters into words, which yields more meaningful tokens and higher search quality for Chinese text. An optional `granularity` argument is either `coarse_grained` (the default) or `fine_grained`; the latter additionally enumerates overlapping sub-words, improving recall at the cost of a larger index.
