@@ -2,7 +2,6 @@
 # pylint: disable=redefined-outer-name
 
 import signal
-import time
 import uuid
 
 import pytest
@@ -40,9 +39,11 @@ def test_tmp_data_no_leftovers(start_cluster):
         "max_bytes_ratio_before_external_group_by": 0,
         "max_bytes_ratio_before_external_sort": 0,
         "max_bytes_ratio_before_external_distinct": 0,
+        "max_bytes_ratio_before_external_set": 0,
         "max_bytes_before_external_group_by": "10K",
         "max_bytes_before_external_sort": "10K",
         "max_bytes_before_external_distinct": "10K",
+        "max_bytes_before_external_set": "10K",
         "join_algorithm": "grace_hash",
         # Spilling is driven by the byte threshold; `max_bytes_in_join` is a hard cap.
         "max_bytes_before_external_join": "20K",
@@ -54,23 +55,94 @@ def test_tmp_data_no_leftovers(start_cluster):
         "SELECT ignore(*) FROM numbers(10 * 1024 * 1024) ORDER BY sipHash64(number)",
         settings=settings,
     )
-    q("SELECT * FROM system.numbers GROUP BY ALL", settings=settings)
-    q("SELECT DISTINCT * FROM system.numbers", settings=settings)
+    # These never finish, so they still hold their temporary files at the kill
+    unbounded = {
+        "ExternalAggregationCompressedBytes": "SELECT * FROM system.numbers GROUP BY ALL",
+        "ExternalDistinctCompressedBytes": "SELECT DISTINCT * FROM system.numbers",
+        "ExternalSetCompressedBytes": "SELECT count() FROM numbers(10) WHERE number IN (SELECT number FROM system.numbers)",
+    }
+    query_ids = {event: str(uuid.uuid4()) for event in unbounded}
+    for event, query in unbounded.items():
+        q(query, query_id=query_ids[event], settings=settings)
+    # Spills, then fails with "Too many grace hash join buckets", so it is not waited on
     q(
         "SELECT * FROM system.numbers as t1 JOIN system.numbers as t2 USING (number)",
         settings=settings,
     )
 
-    # Wait a bit to make sure the temporary data is written to disk
-    time.sleep(5)
+    def temporary_files():
+        return set(node.exec_in_container(["ls", "-1", "/var/lib/clickhouse/tmp/"]).split())
 
-    # Hard restart the node
-    node.restart_clickhouse(kill=True)
-    path_to_data = "/var/lib/clickhouse/"
+    try:
+        # Wait until each never-ending query has written temporary data to disk
+        for event, query_id in query_ids.items():
+            assert_eq_with_retry(
+                node,
+                f"SELECT ProfileEvents['{event}'] > 0 FROM system.processes WHERE query_id = '{query_id}'",
+                "1",
+                retry_count=100,
+                sleep_time=0.1,
+            )
+    finally:
+        # Hard kill the node and record the temporary files it left behind
+        node.stop_clickhouse(kill=True)
+        leftovers = temporary_files()
+        node.start_clickhouse()
 
-    # Check that there are no temporary files left.
-    result = node.exec_in_container(["bash", "-c", f"ls -1 {path_to_data}tmp/"])
-    assert result == ""
+    assert leftovers, "The killed server left no temporary files"
+    # The restarted server can already have temporary files of its own (e.g. a vertical merge)
+    survivors = temporary_files() & leftovers
+    assert not survivors, f"Temporary files survived the restart: {sorted(survivors)}"
+
+
+def test_set_cancellation_releases_temporary_data(start_cluster):
+    metric_query = "SELECT value FROM system.metrics WHERE metric = 'TemporaryFilesForSet'"
+    baseline_metric = node.query(metric_query)
+
+    def temporary_files():
+        return node.exec_in_container(["ls", "-1", "/var/lib/clickhouse/tmp/"])
+
+    baseline_files = temporary_files()
+    query_id = str(uuid.uuid4())
+    # The subquery never ends, so the set on disk keeps receiving keys until the query is killed.
+    request = node.get_query_request(
+        "SELECT count() FROM numbers(10) WHERE number IN (SELECT number FROM system.numbers) FORMAT Null",
+        query_id=query_id,
+        settings={
+            "max_threads": 1,
+            "max_bytes_before_external_set": "1M",
+            "max_bytes_ratio_before_external_set": 0,
+            "max_untracked_memory": 0,
+        },
+    )
+    try:
+        # Wait until the set has written temporary data before cancelling the query.
+        assert_eq_with_retry(
+            node,
+            "SELECT ProfileEvents['SetsSpilledToDisk'] = 1 AND ProfileEvents['ExternalSetWritePart'] > 0"
+            " AND ProfileEvents['ExternalSetCompressedBytes'] > 0"
+            f" FROM system.processes WHERE query_id = '{query_id}'",
+            "1",
+            retry_count=100,
+            sleep_time=0.1,
+        )
+    finally:
+        node.query(f"KILL QUERY WHERE query_id = '{query_id}' SYNC")
+
+    error = request.get_error()
+    assert "QUERY_WAS_CANCELLED" in error, error
+    assert_eq_with_retry(
+        node,
+        f"SELECT count() FROM system.processes WHERE query_id = '{query_id}'",
+        "0",
+    )
+    assert_eq_with_retry(node, metric_query, baseline_metric)
+    wait_condition(
+        temporary_files,
+        lambda files: files == baseline_files,
+        max_attempts=100,
+        delay=0.1,
+    )
 
 
 @pytest.mark.parametrize("cancel_stage", ["writing", "extraction"])

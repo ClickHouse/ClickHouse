@@ -1,4 +1,5 @@
 #include <Storages/IStorage.h>
+#include <Common/AsyncTaskExecutor.h>
 
 #include <Disks/IStoragePolicy.h>
 #include <Common/CurrentThread.h>
@@ -11,6 +12,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Interpreters/getEffectiveMaxThreads.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <QueryPipeline/Pipe.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
@@ -20,9 +22,9 @@
 #include <Backups/RestorerFromBackup.h>
 #include <Backups/IBackup.h>
 #include <Planner/collectSelectedColumnsFromTable.h>
-#include <Common/MemoryTrackerUtils.h>
 
 #include <algorithm>
+#include <Databases/IDatabase.h>
 
 
 namespace DB
@@ -33,15 +35,14 @@ namespace Setting
     extern const SettingsBool parallelize_output_from_storages;
     extern const SettingsBool distributed_aggregation_memory_efficient;
     extern const SettingsBool async_socket_for_remote;
-    extern const SettingsUInt64 max_distributed_connections;
-    extern const SettingsMaxThreads max_threads;
-    extern const SettingsUInt64 max_threads_min_free_memory_per_thread;
+    extern const SettingsNonZeroUInt64 max_distributed_connections;
 }
 
 namespace ErrorCodes
 {
     extern const int TABLE_IS_DROPPED;
     extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int DEADLOCK_AVOIDED;
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_RESTORE_TABLE;
@@ -61,7 +62,7 @@ IStorage::IStorage(StorageID storage_id_, std::unique_ptr<StorageInMemoryMetadat
 {
     const String type_str = type == RWLockImpl::Type::Read ? "READ" : "WRITE";
     throw Exception(ErrorCodes::DEADLOCK_AVOIDED,
-        "{} locking attempt on \"{}\" has timed out! ({}ms) Possible deadlock avoided. Client should retry. Owner query ids: {}",
+        "{} locking attempt on \"{}\" has timed out ({}ms) Possible deadlock avoided. Client should retry. Owner query ids: {}",
         type_str, getStorageID(), acquire_timeout.totalMilliseconds(), rwlock->getOwnerQueryIdsDescription());
 }
 
@@ -172,7 +173,7 @@ IStorage::AlterLockHolder IStorage::lockForAlter(const Poco::Timespan & acquire_
     auto lock = tryLockForAlter(acquire_timeout);
     if (lock == std::nullopt)
         throw Exception(ErrorCodes::DEADLOCK_AVOIDED,
-                        "Locking attempt for ALTER on \"{}\" has timed out! ({} ms) "
+                        "Locking attempt for ALTER on \"{}\" has timed out ({} ms) "
                         "Possible deadlock avoided. Client should retry.",
                         getStorageID().getFullTableName(), acquire_timeout.totalMilliseconds());
     return std::move(*lock);
@@ -251,13 +252,13 @@ void IStorage::read(
     ///
     /// This resize is picked while the query plan is being built, where there is no
     /// `BuildQueryPipelineSettings` to take the budget from, hence the direct call to
-    /// `getMaxThreadsForAvailableMemory`. The other three post-read resizes are picked in
+    /// `getEffectiveMaxThreads`. The other three post-read resizes are picked in
     /// `initializePipeline` and read `BuildQueryPipelineSettings::max_threads`, which is this same helper
-    /// applied to the same two settings.
+    /// applied to the same settings.
     const auto & settings = context->getSettingsRef();
-    const size_t max_threads_execute_query = isRemote() && !settings[Setting::async_socket_for_remote]
+    const size_t max_threads_execute_query = isRemote() && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote])
         ? settings[Setting::max_distributed_connections]
-        : getMaxThreadsForAvailableMemory(settings[Setting::max_threads], settings[Setting::max_threads_min_free_memory_per_thread]);
+        : getEffectiveMaxThreads(*context);
     const size_t resize_to = std::min(num_streams, max_threads_execute_query);
 
     if (!should_not_resize && parallelize_output && parallelizeOutputAfterReading(context) && output_ports > 0
@@ -414,6 +415,12 @@ bool IStorage::hasUniqueKey() const
     return metadata.get()->hasUniqueKey();
 }
 
+void IStorage::deleteByUniqueKey(const ASTPtr &, ContextPtr)
+{
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "DELETE on a UNIQUE KEY table is not supported by engine {}", getName());
+}
+
 VectorWithMemoryTracking<String> IStorage::getAllRegisteredNames() const
 {
     VectorWithMemoryTracking<String> result;
@@ -436,7 +443,8 @@ NameDependencies IStorage::getDependentViewsByColumn(ContextPtr context) const
         if (view_metadata->select.inner_query)
         {
             const auto & select_query = view_metadata->select.inner_query;
-            auto interpreter = InterpreterSelectQueryAnalyzer(select_query, context, SelectQueryOptions{}.noModify());
+            auto interpreter = InterpreterSelectQueryAnalyzer(
+                select_query, context, SelectQueryOptions{}.noModify().allowCompoundTableIdentifierQualification(false));
             auto query_tree = interpreter.getQueryTree();
             Names required_columns = collectSelectedColumnsFromTable(query_tree, current_storage_id, context);
 

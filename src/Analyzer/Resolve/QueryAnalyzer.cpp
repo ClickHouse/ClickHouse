@@ -13,6 +13,7 @@
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/MatcherNode.h>
+#include <Analyzer/Passes/IfConstantConditionPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
@@ -41,14 +42,17 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/StringUtils.h>
 
 #include <Core/Settings.h>
 
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
 
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
@@ -58,6 +62,8 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/validateGroupByKeyType.h>
 
+#include <AggregateFunctions/IAggregateFunction.h>
+
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
@@ -66,9 +72,12 @@
 #include <Columns/IColumn.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/convertColumnToType.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageDummy.h>
+#include <Storages/StorageMerge.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageView.h>
 #include <Storages/ColumnsDescription.h>
 
@@ -79,8 +88,10 @@
 #include <base/scope_guard.h>
 #include <base/Decimal_fwd.h>
 #include <base/types.h>
+#include <base/sanitizer_defs.h>
 
 #include <boost/algorithm/string/predicate.hpp>
+#include <map>
 #include <memory>
 #include <ranges>
 
@@ -108,6 +119,7 @@ namespace Setting
     extern const SettingsBool joined_subquery_requires_alias;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsUInt64 max_subquery_depth;
+    extern const SettingsBool optimize_redundant_distinct_in_aggregate_functions;
     extern const SettingsUInt64 recursive_cte_max_steps_in_type_inference;
     extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsBool rewrite_count_distinct_if_with_count_distinct_implementation;
@@ -117,7 +129,7 @@ namespace Setting
     extern const SettingsBool allow_suspicious_types_in_order_by;
     extern const SettingsBool validate_group_by_all_key_types;
     extern const SettingsBool allow_correlated_subqueries;
-    extern const SettingsBool allow_experimental_lateral_join;
+    extern const SettingsBool enable_lateral_join;
     extern const SettingsString implicit_table_at_top_level;
     extern const SettingsBool parallel_replicas_for_cluster_engines;
     extern const SettingsBool enable_identifier_resolve_cache;
@@ -174,6 +186,20 @@ void checkMaterializedCTESubqueryIsNotCorrelated(
             scope_node->formatASTForErrorMessage());
 }
 
+/// Whether `resolveQuery` disabled `parallel_replicas_for_cluster_engines` for the query of `scope` or an enclosing query.
+bool isClusterVariantDisabledForQuery(const IdentifierResolveScope & scope)
+{
+    const IdentifierResolveScope * scope_to_check = scope.getNearestQueryScope();
+    while (scope_to_check)
+    {
+        const auto & query_context = scope_to_check->scope_node->as<QueryNode &>().getMutableContext();
+        if (!query_context->getSettingsRef()[Setting::parallel_replicas_for_cluster_engines])
+            return true;
+        scope_to_check = scope_to_check->parent_scope ? scope_to_check->parent_scope->getNearestQueryScope() : nullptr;
+    }
+    return false;
+}
+
 /// A named `APPLY (x -> untuple(x), 'prefix')` resolves to a list of `tupleElement(arg, name)`
 /// calls (see `untuple` handling in resolveFunction). Recognize that shape so the matcher can
 /// expand it into one prefixed projection column per element, matching the legacy analyzer.
@@ -211,37 +237,6 @@ bool isMaterializedCTEDefinition(const QueryTreeNodePtr & node)
     if (const auto * table_node = node->as<TableNode>())
         return table_node->isMaterializedCTE();
     return false;
-}
-
-/// Recursively clears aliases from `node` and all of its descendants, stopping at
-/// nested-scope boundaries (`QUERY`, `UNION`, `LAMBDA`).
-///
-/// Background: during identifier resolution, when an identifier resolves to an alias
-/// (e.g. `cond` in `PREWHERE cond` resolves to the projection alias `cond`), the alias
-/// body is deep-cloned and the clone replaces the identifier. Only the clone's root is
-/// registered for later alias removal; the clone's descendants — which carry the
-/// original inner aliases (clone preserves aliases) — are not. A plain non-recursive
-/// `removeAlias` on each registered node therefore leaks inner aliases when the alias
-/// body itself contains alias-bearing nodes.
-///
-/// This walk catches those inner aliases. Nested subqueries / lambdas live in separate
-/// scopes that are responsible for their own alias cleanup, so the walk stops at their
-/// boundary.
-void removeAliasesRecursive(QueryTreeNodePtr & node)
-{
-    if (!node)
-        return;
-
-    node->removeAlias();
-
-    auto node_type = node->getNodeType();
-    if (node_type == QueryTreeNodeType::QUERY
-        || node_type == QueryTreeNodeType::UNION
-        || node_type == QueryTreeNodeType::LAMBDA)
-        return;
-
-    for (auto & child : node->getChildren())
-        removeAliasesRecursive(child);
 }
 
 /// Hides lambda argument names in the scopes they belong to and restores them on destruction.
@@ -403,16 +398,39 @@ void hideLambdaArgumentsShadowingAliasExpression(
 
 }
 
-QueryAnalyzer::QueryAnalyzer(bool only_analyze_)
+QueryAnalyzer::QueryAnalyzer(
+    bool only_analyze_,
+    bool positional_arguments_already_resolved_,
+    StoragePtr replaced_storage_,
+    bool view_source_in_subqueries_,
+    bool allow_compound_table_identifier_qualification_)
     : identifier_resolver(node_to_projection_name)
     , only_analyze(only_analyze_)
+    , positional_arguments_already_resolved(positional_arguments_already_resolved_)
+    , replaced_storage(std::move(replaced_storage_))
+    , view_source_in_subqueries(view_source_in_subqueries_)
+    , allow_compound_table_identifier_qualification(allow_compound_table_identifier_qualification_)
 {}
 
 QueryAnalyzer::~QueryAnalyzer() = default;
 
+void QueryAnalyzer::applyRootScopeRestrictions(const QueryTreeNodePtr & node, IdentifierResolveScope & scope) const
+{
+    if (allow_compound_table_identifier_qualification)
+        return;
+
+    scope.allow_compound_table_identifier_qualification = false;
+    if (auto * query_node = node->as<QueryNode>())
+        query_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
+    else if (auto * union_node = node->as<UnionNode>())
+        union_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
+}
+
 void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context)
 {
     IdentifierResolveScope & scope = createIdentifierResolveScope(node, /*parent_scope=*/ nullptr);
+
+    applyRootScopeRestrictions(node, scope);
 
     if (!scope.context)
         scope.context = context;
@@ -470,7 +488,7 @@ void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePt
             /// a single expression node too, not only for a list: otherwise an alias defined and later
             /// referenced within a standalone expression (such as a column DEFAULT expression checked
             /// during `ALTER TABLE ... DROP COLUMN`) is not found and resolution fails with UNKNOWN_IDENTIFIER.
-            QueryExpressionsAliasVisitor visitor(scope.aliases);
+            QueryExpressionsAliasVisitor visitor(scope.aliases, scope.context);
             visitor.visit(node);
 
             if (node_type == QueryTreeNodeType::LIST)
@@ -482,7 +500,7 @@ void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePt
         }
         case QueryTreeNodeType::TABLE_FUNCTION:
         {
-            QueryExpressionsAliasVisitor expressions_alias_visitor(scope.aliases);
+            QueryExpressionsAliasVisitor expressions_alias_visitor(scope.aliases, scope.context);
             resolveTableFunction(node, scope, expressions_alias_visitor, false /*nested_table_function*/);
             break;
         }
@@ -496,6 +514,7 @@ void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePt
         }
     }
 
+    restoreReplacedTableStoragesIfNeeded(node);
     validateCorrelatedSubqueries(node, scope.context);
     inlineMaterializedCTEIfNeeded(node, context);
 }
@@ -503,6 +522,9 @@ void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePt
 void QueryAnalyzer::resolveConstantExpression(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context)
 {
     IdentifierResolveScope & scope = createIdentifierResolveScope(node, /*parent_scope=*/ nullptr);
+
+    applyRootScopeRestrictions(node, scope);
+
     if (!scope.context)
         scope.context = context;
 
@@ -534,7 +556,7 @@ void QueryAnalyzer::resolveConstantExpression(QueryTreeNodePtr & node, const Tab
     /// above and is needed for a single expression node too, not only for a list: otherwise an alias
     /// defined and later referenced within a standalone constant expression (such as a user predicate
     /// passed to `mergeTreeAnalyzeIndexes`) is not found and resolution fails with UNKNOWN_IDENTIFIER.
-    QueryExpressionsAliasVisitor visitor(scope.aliases);
+    QueryExpressionsAliasVisitor visitor(scope.aliases, scope.context);
     visitor.visit(node);
 
     if (node_type == QueryTreeNodeType::LIST)
@@ -542,6 +564,7 @@ void QueryAnalyzer::resolveConstantExpression(QueryTreeNodePtr & node, const Tab
     else
         resolveExpressionNode(node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
+    restoreReplacedTableStoragesIfNeeded(node);
     validateCorrelatedSubqueries(node, scope.context);
 }
 
@@ -910,27 +933,14 @@ void QueryAnalyzer::mergeWindowWithParentWindow(const QueryTreeNodePtr & window_
   * Example: SELECT id, value FROM test_table ORDER BY 1, 2;
   * Example: SELECT id, value FROM test_table LIMIT 5 BY 1, 2;
   */
+NO_SANITIZE_UNSIGNED_OVERFLOW
 void QueryAnalyzer::replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_list, const QueryTreeNodes & projection_nodes, IdentifierResolveScope & scope)
 {
     const auto & settings = scope.context->getSettingsRef();
     if (!settings[Setting::enable_positional_arguments])
         return;
-    const bool is_view_inner = scope.context->isViewInnerQuery();
-    if (!is_view_inner)
-    {
-        /// Skip resolution on distributed/parallel-replicas local plan nodes: the initiator
-        /// already resolved positional arguments in the outer query. View-inner contexts are
-        /// exempt because views are expanded on the local node and were never resolved by the
-        /// initiator.
-        if (scope.context->isPositionalArgumentsAlreadyResolved())
-            return;
-        /// Skip only on remote shard execution (SECONDARY_QUERY): the initiator already
-        /// resolved positional arguments. Do not skip for contexts that never set the kind
-        /// (NO_QUERY), e.g. a Replicated database DDL worker running CREATE ... AS SELECT,
-        /// which must resolve positional arguments itself.
-        if (scope.context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
-            return;
-    }
+    if (positional_arguments_already_resolved)
+        return;
 
     auto & node_list_typed = node_list->as<ListNode &>();
 
@@ -1133,45 +1143,6 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
     }
 }
 
-void QueryAnalyzer::validateJoinTableExpressionWithoutAlias(const QueryTreeNodePtr & join_node, const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope) const
-{
-    if (!scope.context->getSettingsRef()[Setting::joined_subquery_requires_alias])
-        return;
-
-    bool table_expression_has_alias = table_expression_node->hasAlias();
-    if (table_expression_has_alias)
-        return;
-
-    /// An inlined view is named by the view, the way a table is named, so it needs no alias where a subquery does.
-    if (getInlinedViewName(table_expression_node.get()))
-        return;
-
-    if (const auto * join = join_node->as<const JoinNode>(); join && join->getKind() == JoinKind::Paste)
-        return;
-
-    auto * query_node = table_expression_node->as<QueryNode>();
-    auto * union_node = table_expression_node->as<UnionNode>();
-    if ((query_node && !query_node->getCTEName().empty()) || (union_node && !union_node->getCTEName().empty()))
-        return;
-
-    /// A parameterized view has a name to qualify its columns with, so it is exempt like the plain table below.
-    if (const auto * table_function_node = table_expression_node->as<TableFunctionNode>();
-        table_function_node && table_function_node->isParameterizedView())
-        return;
-
-    auto table_expression_node_type = table_expression_node->getNodeType();
-
-    if (table_expression_node_type == QueryTreeNodeType::TABLE_FUNCTION ||
-        table_expression_node_type == QueryTreeNodeType::QUERY ||
-        table_expression_node_type == QueryTreeNodeType::UNION)
-        throw Exception(ErrorCodes::ALIAS_REQUIRED,
-                        "JOIN {} no alias for subquery or table function {}. "
-                        "In scope {} (set joined_subquery_requires_alias = 0 to disable restriction)",
-                        join_node->formatASTForErrorMessage(),
-                        table_expression_node->formatASTForErrorMessage(),
-                        scope.scope_node->formatASTForErrorMessage());
-}
-
 std::pair<bool, UInt64> QueryAnalyzer::recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into)
 {
     checkStackSize();
@@ -1189,7 +1160,7 @@ std::pair<bool, UInt64> QueryAnalyzer::recursivelyCollectMaxOrdinaryExpressions(
 
     // We don't need to have GROUPING under GROUP BY ALL, so we treat GROUPING
     // as an aggregate function for GROUP BY ALL expansion
-    if (function->isAggregateFunction() || function->isWindowFunction() || Poco::icompare(function->getFunctionName(), "grouping") == 0)
+    if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), "grouping") == 0)
         return {true, 0};
 
     UInt64 pushed_children = 0;
@@ -1316,8 +1287,30 @@ void QueryAnalyzer::expandLimitByAll(QueryNode & query_tree_node_typed)
     query_tree_node_typed.setIsLimitByAll(false);
 }
 
+namespace
+{
+
+bool isStateOf(const DataTypes & argument_types, const String & name, NullsAction action, const Array & parameters)
+{
+    if (argument_types.size() != 1)
+        return false;
+    const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(argument_types[0].get());
+    if (!state_type)
+        return false;
+
+    AggregateFunctionProperties properties;
+    auto function = AggregateFunctionFactory::instance().get(name, action, state_type->getArgumentsDataTypes(), parameters, properties);
+    return function->haveSameStateRepresentation(*state_type->getFunction());
+}
+
+}
+
 std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
-    const std::string & aggregate_function_name, NullsAction action, const ContextPtr & context)
+    const std::string & aggregate_function_name,
+    NullsAction action,
+    const DataTypes & argument_types,
+    const Array & parameters,
+    const ContextPtr & context)
 {
     std::string result_aggregate_function_name = aggregate_function_name;
     auto aggregate_function_name_lowercase = Poco::toLower(aggregate_function_name);
@@ -1343,7 +1336,43 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
         result_aggregate_function_name = result_aggregate_function_name.substr(0, prefix_length) + "DistinctIf";
     }
 
-    bool need_add_or_null = settings[Setting::aggregate_functions_null_for_empty] && !result_aggregate_function_name.ends_with("OrNull");
+    /// Drop -Distinct when duplicates do not change the result, so there is no need to build a set of distinct values.
+    /// Only -Distinct and -DistinctIf at the end are dropped: `minDistinctState` keeps its state format.
+    /// A `LowCardinality` argument is kept with -Distinct: it adds each used dictionary value once,
+    /// while the function without -Distinct would make a full copy of the column without `LowCardinality`.
+    /// Secondary queries keep the names chosen by the initiator, which can be an older server expecting -Distinct states.
+    bool has_low_cardinality_argument = std::ranges::any_of(argument_types, [](const DataTypePtr & type) { return type->lowCardinality(); });
+    bool is_secondary_query = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
+    if (settings[Setting::optimize_redundant_distinct_in_aggregate_functions] && !has_low_cardinality_argument && !is_secondary_query)
+    {
+        for (std::string_view suffix : {"DistinctIf", "Distinct"})
+        {
+            if (!result_aggregate_function_name.ends_with(suffix))
+                continue;
+
+            size_t nested_name_size = result_aggregate_function_name.size() - suffix.size();
+            auto properties = AggregateFunctionFactory::instance().tryGetProperties(result_aggregate_function_name.substr(0, nested_name_size), action);
+            if (properties && properties->ignores_identical_values)
+                result_aggregate_function_name.erase(nested_name_size, strlen("Distinct"));
+            break;
+        }
+    }
+
+    static constexpr std::array<std::string_view, 4> suffixes_to_replace = {"MergeState", "Merge", "State", "If"};
+
+    /// Must be idempotent: shards and parallel replicas resolve the rewritten names (`sumOrNullIf`) again.
+    auto is_already_rewritten = [&](std::string_view suffix)
+    {
+        if (!result_aggregate_function_name.ends_with("OrNull" + String(suffix)))
+            return false;
+        if (suffix != "MergeState" && suffix != "Merge")
+            return true;
+        /// `-Merge` over states of another function (e.g. stored `sumOrNullOrNull` states) is still rewritten.
+        auto nested_name = result_aggregate_function_name.substr(0, result_aggregate_function_name.size() - suffix.size());
+        return isStateOf(argument_types, nested_name, action, parameters);
+    };
+    bool need_add_or_null = settings[Setting::aggregate_functions_null_for_empty] && !result_aggregate_function_name.ends_with("OrNull")
+        && std::ranges::none_of(suffixes_to_replace, is_already_rewritten);
     if (need_add_or_null)
     {
         auto properties = AggregateFunctionFactory::instance().tryGetProperties(result_aggregate_function_name, action);
@@ -1363,7 +1392,6 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
         {
             size_t function_name_size = result_aggregate_function_name.size();
 
-            static constexpr std::array<std::string_view, 4> suffixes_to_replace = {"MergeState", "Merge", "State", "If"};
             for (const auto & suffix : suffixes_to_replace)
             {
                 auto suffix_string_value = String(suffix);
@@ -1372,7 +1400,13 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
                 if (!result_aggregate_function_name.ends_with(suffix_to_check))
                     continue;
 
-                result_aggregate_function_name = result_aggregate_function_name.substr(0, function_name_size - suffix_to_check.size());
+                auto base_name = result_aggregate_function_name.substr(0, function_name_size - suffix_to_check.size());
+
+                /// sumMergeOrNull consumes sum states, sumOrNullMerge consumes sumOrNull states
+                if ((suffix == "MergeState" || suffix == "Merge") && isStateOf(argument_types, base_name, action, parameters))
+                    break;
+
+                result_aggregate_function_name = std::move(base_name);
                 result_aggregate_function_name += "OrNull";
                 result_aggregate_function_name += suffix_string_value;
 
@@ -1930,7 +1964,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
     /// Try to resolve table identifier from database catalog
     if (!resolve_result.resolved_identifier && identifier_resolve_context.allow_to_check_database_catalog && identifier_lookup.isTableExpressionLookup())
     {
-        resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(identifier_lookup.identifier, scope.context);
+        resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
+            identifier_lookup.identifier, scope.context, scope.allow_compound_table_identifier_qualification, replaced_storage);
     }
 
     /// Try to resolve identifier as a niladic function (SQL standard functions that allow omitting parentheses)
@@ -2142,6 +2177,30 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
     if (nearest_query_scope)
         table_expression_data = &nearest_query_scope->getTableExpressionDataOrThrow(table_expression_node);
 
+    /** Whether the column will be removed by `EXCEPT` or substituted by `REPLACE` in `resolveMatcher`
+      * (an `APPLY` before them uses the column). Such a column does not need to be resolved,
+      * so the expression of an ALIAS column is not analyzed for `SELECT * EXCEPT (alias_column)`.
+      */
+    auto is_column_discarded_by_transformers = [&](const std::string & column_name)
+    {
+        for (const auto & transformer : matcher_node_typed.getColumnTransformers().getNodes())
+        {
+            if (transformer->as<ApplyColumnTransformerNode>())
+                return false;
+            if (auto * except_transformer = transformer->as<ExceptColumnTransformerNode>())
+            {
+                if (except_transformer->isColumnMatching(column_name))
+                    return true;
+            }
+            else if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
+            {
+                if (replace_transformer->findReplacementExpression(column_name))
+                    return true;
+            }
+        }
+        return false;
+    };
+
     QueryTreeNodes matched_column_nodes;
 
     for (const auto & column : matched_columns)
@@ -2150,13 +2209,11 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
         if (!matcher_node_typed.isMatchingColumn(column_name))
             continue;
 
-        if (table_expression_data)
+        if (table_expression_data && !is_column_discarded_by_transformers(column_name))
         {
-            const auto & node_map = table_expression_data->getColumnNodeMap();
-            auto column_node_it = node_map.find(column_name);
-            if (column_node_it != node_map.end())
+            if (auto column_node = table_expression_data->tryGetColumnNode(column_name))
             {
-                matched_column_nodes.emplace_back(column_node_it->second);
+                matched_column_nodes.emplace_back(std::move(column_node));
                 continue;
             }
         }
@@ -2408,7 +2465,6 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
     chassert(matcher_node_typed.isQualified());
 
     auto expression_identifier_lookup = IdentifierLookup{matcher_node_typed.getQualifiedIdentifier(), IdentifierLookupContext::EXPRESSION};
-    expression_identifier_lookup.is_matcher_qualifier = true;
     auto expression_identifier_resolve_result = tryResolveIdentifier(expression_identifier_lookup, scope);
     auto expression_query_tree_node = expression_identifier_resolve_result.resolved_identifier;
 
@@ -2786,13 +2842,15 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                       * In this case `id` is not present in the left table expression,
                       * so asterisk should return `id` from the right table expression.
                       */
-                    auto is_column_from_parent_scope = [&scope](const QueryTreeNodePtr & using_node_from_table)
+                    /// `table_expression_node_to_data` is populated only on the join-owning scope.
+                    auto is_column_from_parent_scope = [&nearest_query_scope](const QueryTreeNodePtr & using_node_from_table)
                     {
                         if (using_node_from_table->getNodeType() != QueryTreeNodeType::COLUMN)
                             return false;
                         const auto & using_column_from_table = using_node_from_table->as<ColumnNode &>();
-                        auto table_expression_data_it = scope.table_expression_node_to_data.find(using_column_from_table.getColumnSource());
-                        if (table_expression_data_it != scope.table_expression_node_to_data.end())
+                        const auto & table_expression_node_to_data = nearest_query_scope->table_expression_node_to_data;
+                        auto table_expression_data_it = table_expression_node_to_data.find(using_column_from_table.getColumnSource());
+                        if (table_expression_data_it != table_expression_node_to_data.end())
                         {
                             const auto & table_expression_data = table_expression_data_it->second;
                             const auto & column_name = using_column_from_table.getColumnName();
@@ -2808,8 +2866,9 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                         is_column_from_parent_scope(join_using_column_nodes.at(1)))
                         continue;
 
+                    /// `join_use_nulls` and the PREWHERE rollback map `join_columns_with_changed_types` live on the query scope.
                     QueryTreeNodePtr matched_column_node = createProjectionForUsing(
-                        join_using_column_node, join_node->getKind(), scope, semi_anti_star_checker.preservedSideOrNone());
+                        join_using_column_node, join_node->getKind(), *nearest_query_scope, semi_anti_star_checker.preservedSideOrNone());
                     matched_column_node->setAlias(join_using_column_name);
 
                     table_expression_column_names_to_skip.insert(join_using_column_name);
@@ -2896,6 +2955,298 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
 }
 
 
+/// Whether the join tree `join_tree_node` has `table_expression` somewhere below it.
+static bool joinTreeContainsTableExpression(const QueryTreeNodePtr & join_tree_node, const IQueryTreeNode * table_expression)
+{
+    if (!join_tree_node)
+        return false;
+
+    if (join_tree_node.get() == table_expression)
+        return true;
+
+    switch (join_tree_node->getNodeType())
+    {
+        case QueryTreeNodeType::JOIN:
+        {
+            const auto & join_node = join_tree_node->as<const JoinNode &>();
+            return joinTreeContainsTableExpression(join_node.getLeftTableExpressionNode(), table_expression)
+                || joinTreeContainsTableExpression(join_node.getRightTableExpressionNode(), table_expression);
+        }
+        case QueryTreeNodeType::CROSS_JOIN:
+        {
+            for (const auto & operand : join_tree_node->as<const CrossJoinNode &>().getTableExpressions())
+            {
+                if (joinTreeContainsTableExpression(operand, table_expression))
+                    return true;
+            }
+            return false;
+        }
+        case QueryTreeNodeType::ARRAY_JOIN:
+            return joinTreeContainsTableExpression(join_tree_node->as<const ArrayJoinNode &>().getTableExpressionNode(), table_expression);
+        default:
+            return false;
+    }
+}
+
+/** The innermost join of `join_tree_node` that has the two table expressions in different operands - the join whose kind
+  * decides whether their equally named columns may coexist. Returns nullptr when the join tree does not contain both.
+  */
+static const IQueryTreeNode * findInnermostJoinCombiningTableExpressions(
+    const QueryTreeNodePtr & join_tree_node,
+    const IQueryTreeNode * first_table_expression,
+    const IQueryTreeNode * second_table_expression)
+{
+    if (!joinTreeContainsTableExpression(join_tree_node, first_table_expression)
+        || !joinTreeContainsTableExpression(join_tree_node, second_table_expression))
+        return nullptr;
+
+    QueryTreeNodes operands;
+
+    switch (join_tree_node->getNodeType())
+    {
+        case QueryTreeNodeType::JOIN:
+        {
+            const auto & join_node = join_tree_node->as<const JoinNode &>();
+            operands = {join_node.getLeftTableExpressionNode(), join_node.getRightTableExpressionNode()};
+            break;
+        }
+        case QueryTreeNodeType::CROSS_JOIN:
+            operands = join_tree_node->as<const CrossJoinNode &>().getTableExpressions();
+            break;
+        case QueryTreeNodeType::ARRAY_JOIN:
+            return findInnermostJoinCombiningTableExpressions(
+                join_tree_node->as<const ArrayJoinNode &>().getTableExpressionNode(), first_table_expression, second_table_expression);
+        default:
+            return nullptr;
+    }
+
+    for (const auto & operand : operands)
+    {
+        if (joinTreeContainsTableExpression(operand, first_table_expression)
+            && joinTreeContainsTableExpression(operand, second_table_expression))
+            return findInnermostJoinCombiningTableExpressions(operand, first_table_expression, second_table_expression);
+    }
+
+    return join_tree_node.get();
+}
+
+/// The table expression a matched node originates from. Subcolumns and `Nested` columns are resolved into functions
+/// (`getSubcolumn`, `nested`) over the actual columns, and the column is not necessarily the first argument.
+/// The column source of an array-joined column is the `ArrayJoinNode` itself, while the other columns of the same table
+/// expression keep the wrapped table expression as their source, hence the unwrapping.
+static const IQueryTreeNode * getMatchedColumnSource(const QueryTreeNodePtr & node)
+{
+    if (const auto * column_node = node->as<ColumnNode>())
+    {
+        const IQueryTreeNode * column_source = column_node->getColumnSourceOrNull().get();
+        while (const auto * array_join_node = column_source ? column_source->as<ArrayJoinNode>() : nullptr)
+            column_source = array_join_node->getTableExpressionNode().get();
+        return column_source;
+    }
+
+    if (const auto * function_node = node->as<FunctionNode>())
+    {
+        for (const auto & argument : function_node->getArguments().getNodes())
+        {
+            if (const auto * column_source = getMatchedColumnSource(argument))
+                return column_source;
+        }
+    }
+
+    return nullptr;
+}
+
+/** Whether the unresolved lambda body `node` may use the lambda argument `argument_name`. Columns captured from the
+  * table expressions (`x -> b + c`) do not count: they do not carry the name of the matched column. A nested lambda
+  * that shadows the argument or a matcher in the body is conservatively treated as a use. An explicitly aliased
+  * subexpression is named by its alias (`x -> (x AS z)` names the result `z`), so it does not carry the argument name.
+  */
+static bool lambdaBodyMayUseArgument(const QueryTreeNodePtr & node, const std::string & argument_name)
+{
+    if (!node || node->hasAlias())
+        return false;
+
+    if (const auto * identifier_node = node->as<IdentifierNode>())
+        return identifier_node->getIdentifier().front() == argument_name;
+
+    if (node->as<MatcherNode>())
+        return true;
+
+    for (const auto & child : node->getChildren())
+    {
+        if (lambdaBodyMayUseArgument(child, argument_name))
+            return true;
+    }
+
+    return false;
+}
+
+/** Whether the name the resolved expression `node` is formatted by may contain the name of the matched column `matched_node`.
+  * A named lambda or a SQL UDF is replaced by its resolved body, and a following transformer reads the name of that body
+  * rather than the name of the call: `WITH (y -> 0) AS f SELECT * APPLY f APPLY toString` produces `toString(0)`.
+  * The source expressions of folded constants are looked into. An explicitly aliased subexpression is named by its alias,
+  * so it does not carry the column name (`WITH (y -> (y + 1 AS z)) AS f ... APPLY f` names the resolved body `z`).
+  * A column is compared together with its source: an equally named column of another table expression is not the matched one.
+  */
+static bool resolvedExpressionNameMayContainMatchedColumn(const QueryTreeNodePtr & node, const QueryTreeNodePtr & matched_node)
+{
+    if (!node || node->hasAlias())
+        return false;
+
+    if (const auto * column_node = node->as<ColumnNode>())
+    {
+        const auto * matched_column_node = matched_node->as<ColumnNode>();
+        if (matched_column_node && column_node->getColumnName() == matched_column_node->getColumnName()
+            && column_node->getColumnSourceOrNull() == matched_column_node->getColumnSourceOrNull())
+            return true;
+    }
+    else if (!matched_node->as<ColumnNode>() && node->isEqual(*matched_node, {.compare_aliases = false}))
+    {
+        return true;
+    }
+
+    if (const auto * constant_node = node->as<ConstantNode>())
+        return resolvedExpressionNameMayContainMatchedColumn(constant_node->getSourceExpression(), matched_node);
+
+    for (const auto & child : node->getChildren())
+    {
+        if (resolvedExpressionNameMayContainMatchedColumn(child, matched_node))
+            return true;
+    }
+
+    return false;
+}
+
+/** Whether the projection name `name` may contain the name of the matched column `column_name` as an identifier.
+  * The name of a resolved expression keeps the names of nested calls of named lambdas and SQL UDFs even when their bodies
+  * ignore the argument: `WITH (y -> 0) AS f, (y -> f(y) + 1) AS g SELECT * APPLY g` caches `plus(f(a), 1)`, while the
+  * resolved expression is the folded constant `plus(0, 1)`. Only the name tells whether it depends on the column.
+  * The check may report false positives (a string literal or another identifier spelled like the column), which only
+  * makes the alias requirement stricter.
+  */
+static bool projectionNameMayContainColumnName(std::string_view name, std::string_view column_name)
+{
+    if (column_name.empty())
+        return false;
+
+    for (size_t pos = name.find(column_name); pos != std::string_view::npos; pos = name.find(column_name, pos + 1))
+    {
+        size_t end = pos + column_name.size();
+        bool starts_at_boundary = pos == 0 || !isWordCharASCII(name[pos - 1]) || !isWordCharASCII(column_name.front());
+        bool ends_at_boundary = end == name.size() || !isWordCharASCII(name[end]) || !isWordCharASCII(column_name.back());
+        if (starts_at_boundary && ends_at_boundary)
+            return true;
+    }
+
+    return false;
+}
+
+/** Nearest scope, up to the enclosing QUERY/UNION scope, whose `member` is not empty.
+  * `registered_table_expression_nodes` and `nullable_group_by_keys` are populated only on the scope
+  * that owns the join tree, never on a lambda's child scope.
+  */
+template <typename Member>
+static IdentifierResolveScope * findNearestScopeWithNonEmpty(IdentifierResolveScope & scope, Member IdentifierResolveScope::* member)
+{
+    for (auto * scope_ptr = &scope; scope_ptr; scope_ptr = scope_ptr->parent_scope)
+    {
+        if (!(scope_ptr->*member).empty())
+            return scope_ptr;
+
+        if (isQueryOrUnionNode(scope_ptr->scope_node))
+            break;
+    }
+
+    return nullptr;
+}
+
+/** Columns matched from different table expressions of a join that end up with the same projection name can be told apart
+  * only when the matcher qualifies them with the name or alias of their table expression (see qualifyColumnNodesWithProjectionNames).
+  * A subquery, union or table function without an alias has no such name, so with `joined_subquery_requires_alias` enabled
+  * a duplicate projection name coming from it is reported as a missing alias.
+  *
+  * Example: SELECT * FROM test_table, (SELECT 1 AS id);
+  *
+  * `matched_columns` are the matched columns before the column transformers replaced them: a transformed node no longer
+  * carries the source of the column its projection name is derived from (`SELECT * APPLY (x -> 1 + x)`).
+  * Only a collision that qualification can resolve is reported: the matched columns themselves must be equally named,
+  * and the final projection names must be derived from them. Columns `a` and `b` that a transformer ignoring its argument
+  * turns into equally named results (`SELECT * APPLY (x -> 0)`) collide no matter how the inputs are qualified.
+  */
+void QueryAnalyzer::validateMatchedColumnsFromJoinCanBeQualified(
+    const QueryTreeNodePtr & matcher_node,
+    const std::vector<MatchedColumnBeforeTransformers> & matched_columns,
+    const ProjectionNames & matched_projection_names,
+    const IdentifierResolveScope & scope)
+{
+    if (matched_columns.size() < 2 || !scope.context->getSettingsRef()[Setting::joined_subquery_requires_alias])
+        return;
+
+    const auto * nearest_query_scope = scope.getNearestQueryScope();
+    const auto * nearest_query_node = nearest_query_scope ? nearest_query_scope->scope_node->as<QueryNode>() : nullptr;
+    if (!nearest_query_node)
+        return;
+
+    const auto & join_tree_node = nearest_query_node->getJoinTreeNode();
+    if (!join_tree_node)
+        return;
+
+    /// Only equally named columns of different table expressions matter. A single table expression is allowed to expose
+    /// equally named columns (SELECT * FROM (SELECT x, x FROM t)), and they do not need a qualification.
+    std::map<std::pair<std::string_view, std::string_view>, size_t> names_to_first_node_index;
+    size_t matched_columns_size = matched_columns.size();
+    for (size_t i = 0; i < matched_columns_size; ++i)
+    {
+        if (!matched_columns[i].projection_name_derived_from_column)
+            continue;
+
+        auto [it, inserted] = names_to_first_node_index.emplace(std::pair{std::string_view(matched_columns[i].name), std::string_view(matched_projection_names[i])}, i);
+        if (inserted)
+            continue;
+
+        const auto & first_node = matched_columns[it->second].node;
+        const auto & second_node = matched_columns[i].node;
+        const auto * first_column_source = getMatchedColumnSource(first_node);
+        const auto * second_column_source = getMatchedColumnSource(second_node);
+        if (first_column_source == second_column_source)
+            continue;
+
+        /// `PASTE JOIN` concatenates its operands positionally and allows equally named columns of unaliased subqueries (see
+        /// IdentifierResolver::getUnaliasedTableExpressionRequiringAlias). Only the join that actually combines these two
+        /// columns matters: a `PASTE JOIN` elsewhere in the tree says nothing about them.
+        const auto * combining_join = findInnermostJoinCombiningTableExpressions(join_tree_node, first_column_source, second_column_source);
+        const auto * combining_join_node = combining_join ? combining_join->as<JoinNode>() : nullptr;
+
+        auto unaliased_table_expression = IdentifierResolver::getUnaliasedTableExpressionRequiringAlias(
+            first_node, second_node, combining_join_node, scope);
+        if (!unaliased_table_expression)
+            continue;
+
+        throw Exception(ErrorCodes::ALIAS_REQUIRED,
+            "Matcher {} produces several columns named '{}' and they cannot be qualified: no alias for subquery or table function {}. "
+            "In scope {} (set joined_subquery_requires_alias = 0 to disable restriction)",
+            matcher_node->formatASTForErrorMessage(),
+            matched_projection_names[i],
+            unaliased_table_expression->formatASTForErrorMessage(),
+            scope.scope_node->formatASTForErrorMessage());
+    }
+}
+
+/// `ExpressionsStack` is per-scope, so an aggregate enclosing a lambda sits on a parent scope's stack.
+static bool isInAggregateOrGroupingFunctionScope(const IdentifierResolveScope & scope)
+{
+    for (const auto * scope_ptr = &scope; scope_ptr; scope_ptr = scope_ptr->parent_scope)
+    {
+        if (scope_ptr->expressions_in_resolve_process_stack.hasAggregateOrGroupingFunction())
+            return true;
+
+        if (scope_ptr->scope_node->getNodeType() == QueryTreeNodeType::QUERY)
+            break;
+    }
+
+    return false;
+}
+
 /** Resolve query tree matcher. Check MatcherNode.h for detailed matcher description. Check ColumnTransformers.h for detailed transformers description.
   *
   * 1. Populate matched expression nodes resolving qualified or unqualified matcher.
@@ -2915,14 +3266,16 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     else
         matched_expression_nodes_with_names = resolveUnqualifiedMatcher(matcher_node, scope);
 
-    if (scope.join_use_nulls)
+    auto * join_tree_scope = findNearestScopeWithNonEmpty(scope, &IdentifierResolveScope::registered_table_expression_nodes);
+
+    if (join_tree_scope && join_tree_scope->join_use_nulls)
     {
         /** If we are resolving matcher came from the result of JOIN and `join_use_nulls` is set,
           * we need to convert joined column type to Nullable.
           * We are checking all registered_table_expression_nodes which contains all table expressions that are used to resolve matcher.
           * If it's on null side, we need to convert column type to Nullable.
           */
-        for (const auto & table_expression : scope.registered_table_expression_nodes)
+        for (const auto & table_expression : join_tree_scope->registered_table_expression_nodes)
         {
             const JoinNode * nearest_scope_join_node = table_expression->as<JoinNode>();
             if (!nearest_scope_join_node)
@@ -2934,7 +3287,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 if (!join_identifier_side)
                     continue;
                 auto projection_name_it = node_to_projection_name.find(node);
-                auto nullable_node = IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(node, node->getResultType(), nearest_scope_join_node->getKind(), join_identifier_side, scope);
+                /// Records the type change in the given scope's `join_columns_with_changed_types`.
+                auto nullable_node = IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(node, node->getResultType(), nearest_scope_join_node->getKind(), join_identifier_side, *join_tree_scope);
                 if (nullable_node)
                 {
                     node = nullable_node;
@@ -2958,7 +3312,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     ///
     /// We traverse the APPLY expression tree because the aggregate function may be nested
     /// inside other function calls (e.g. `toString(argMax(x, number))`), not just at the top level.
-    /// We use `AggregateFunctionFactory` name lookup (not `FunctionNode::isAggregateFunction`) because
+    /// We use `AggregateFunctionFactory` name lookup (not `FunctionNode::isAggregationCall`) because
     /// APPLY expressions have not been resolved yet at this point — `FunctionNode::kind` is still `UNKNOWN`.
     auto has_aggregate_function_in_tree = [](const IQueryTreeNode * root) -> bool
     {
@@ -3012,12 +3366,14 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         }
     }
 
-    if (!scope.nullable_group_by_keys.empty() && !scope.expressions_in_resolve_process_stack.hasAggregateOrGroupingFunction() && !has_aggregate_apply_transformer)
+    auto * group_by_keys_scope = findNearestScopeWithNonEmpty(scope, &IdentifierResolveScope::nullable_group_by_keys);
+
+    if (group_by_keys_scope && !isInAggregateOrGroupingFunctionScope(scope) && !has_aggregate_apply_transformer)
     {
         for (auto & [node, _] : matched_expression_nodes_with_names)
         {
-            auto it = scope.nullable_group_by_keys.find(node);
-            if (it != scope.nullable_group_by_keys.end())
+            auto it = group_by_keys_scope->nullable_group_by_keys.find(node);
+            if (it != group_by_keys_scope->nullable_group_by_keys.end())
             {
                 /// Look up the projection name before the clone replaces the node: the map is keyed
                 /// by node identity, so afterwards the original key is unreachable.
@@ -3052,6 +3408,13 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     ProjectionNames result_projection_names;
     ProjectionNames node_projection_names;
 
+    /** The matched columns before the transformers replaced them, in the same order as `result_projection_names`.
+      * A transformer turns the matched column into an arbitrary expression over it (`APPLY`) or into an unrelated
+      * expression (`REPLACE`), but the projection name of the result is usually still derived from the matched column, so
+      * the table expression that has to be qualified is the source of the matched column, not of the transformed node.
+      */
+    std::vector<MatchedColumnBeforeTransformers> matched_columns_before_transformers;
+
     for (auto & [node, column_name] : matched_expression_nodes_with_names)
     {
         bool apply_transformer_was_used = false;
@@ -3065,9 +3428,18 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         else
             result_projection_names.push_back(column_name);
 
+        matched_columns_before_transformers.push_back({node, result_projection_names.back(), /*projection_name_derived_from_column=*/ true});
+
         String apply_column_name_prefix;
         /// Prefix the projection name: it carries the qualifier (`f_t2.a`) that tells same-named columns apart.
         String apply_prefixed_projection_name = result_projection_names.back();
+        /// Whether the name the next transformer sees for its argument depends on the matched column. It can differ from
+        /// whether the display name does: `APPLY (x -> 0, 'f')` names the result `fa`, but a following unprefixed
+        /// `APPLY toString` formats the fresh constant by its own name, `toString(0)`, for every column.
+        bool argument_name_derived_from_column = true;
+        /// The name the next transformer reads for its argument. It may differ from the matched column's name after an
+        /// earlier transformer (`p_a` after `APPLY (x -> x, 'p_')`, `plus(a, 1)` after `APPLY (x -> x + 1)`).
+        String argument_name = result_projection_names.back();
 
         const auto & column_transformers = matcher_node_typed.getColumnTransformers().getNodes();
         for (const auto & transformer : column_transformers)
@@ -3080,10 +3452,16 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
             /// The name this matched column carries into the transformer. A name the transformer
             /// changes belongs to this chain alone and may not be published on a shared node.
             const String projection_name_before_transformer = result_projection_names.back();
+            /// The name this transformer reads for its argument.
+            const String argument_name_before_transformer = argument_name;
             const bool is_last_transformer = transformer.get() == column_transformers.back().get();
+            /// Whether the natural name of the node this transformer produces depends on the matched column.
+            bool natural_name_derived_from_column = argument_name_derived_from_column;
 
             if (auto * apply_transformer = transformer->as<ApplyColumnTransformerNode>())
             {
+                /// Whether the natural name of the transformed result contains the name of its argument.
+                bool transformer_name_uses_argument = true;
                 const auto & expression_node = apply_transformer->getExpressionNode();
                 apply_transformer_was_used = true;
                 apply_column_name_prefix = apply_transformer->getColumnNamePrefix();
@@ -3113,6 +3491,12 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     node_projection_names = resolveLambda(expression_node, lambda_expression_to_resolve, {node}, lambda_scope);
                     auto & lambda_expression_to_resolve_typed = lambda_expression_to_resolve->as<LambdaNode &>();
                     node = lambda_expression_to_resolve_typed.getExpression();
+
+                    /// A lambda that ignores its argument (`x -> 0`, `x -> b + c`) names the result after its body alone, so
+                    /// qualifying the matched column would not change that name.
+                    const auto & unresolved_lambda = expression_node->as<LambdaNode &>();
+                    transformer_name_uses_argument = lambdaBodyMayUseArgument(
+                        unresolved_lambda.getExpression(), unresolved_lambda.getArguments().getNames().front());
                 }
                 else if (apply_transformer->getApplyTransformerType() == ApplyColumnTransformerType::FUNCTION)
                 {
@@ -3139,6 +3523,18 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                         transformer->formatASTForErrorMessage(),
                         scope.scope_node->formatASTForErrorMessage());
                 }
+
+                /// The natural name of the result depends on the matched column only if it contains the argument name and
+                /// that name does. A prefix keeps the display name the transformer received, which is derived from the
+                /// column only if no earlier transformer has discarded it (`APPLY (x -> 0) APPLY (x -> x, 'f')` produces
+                /// `f0` for every column); otherwise the display name is the natural one.
+                /// This is the name of the call (`f(a)` for `WITH (y -> 0) AS f SELECT * APPLY f`), which still depends on the
+                /// column even if the call is replaced by a body ignoring its argument. The name a following transformer reads
+                /// can differ from it; it is handled below.
+                auto & matched_column = matched_columns_before_transformers.back();
+                natural_name_derived_from_column = argument_name_derived_from_column && transformer_name_uses_argument;
+                if (apply_column_name_prefix.empty())
+                    matched_column.projection_name_derived_from_column = natural_name_derived_from_column;
 
                 execute_apply_transformer = true;
             }
@@ -3180,6 +3576,11 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
                 replace_transformer_was_used = true;
                 apply_prefixed_projection_name = column_name;
+                /// The result is displayed under the name of the replaced column, but the replacement node keeps its own
+                /// name, which a following transformer uses for its argument: `REPLACE (0 AS a) APPLY toString` produces
+                /// `toString(0)` for every column.
+                natural_name_derived_from_column = false;
+                matched_columns_before_transformers.back().projection_name_derived_from_column = true;
 
                 if (replace_transformer->isStrict())
                     strict_transformer_to_used_column_names[replace_transformer].insert(column_name);
@@ -3236,7 +3637,11 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             /// The first element reuses the name slot already pushed for this
                             /// matched column; the rest add new sibling slots.
                             if (i != 0)
+                            {
                                 result_projection_names.push_back({});
+                                /// Every element derives its name from the same matched column.
+                                matched_columns_before_transformers.push_back(matched_columns_before_transformers.back());
+                            }
                             result_projection_names.back() = element_projection_name;
 
                             node_to_projection_name.emplace(node_list_nodes[i], element_projection_name);
@@ -3302,6 +3707,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     /// transformer must observe the updated name (`APPLY (identity, 'p_') APPLY toString`
                     /// -> `toString(p_a)`).
                     node_to_projection_name.insert_or_assign(node, result_projection_names.back());
+                    argument_name = result_projection_names.back();
+                    argument_name_derived_from_column = matched_columns_before_transformers.back().projection_name_derived_from_column;
                     /// resolveExpressionNode reads resolved_expressions before node_to_projection_name,
                     /// so the name must reach that cache too. A private copy has no entry yet.
                     if (execute_apply_transformer)
@@ -3319,16 +3726,53 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     /// (`toString(identity(a))`, `upper(toString(a))`), matching the legacy path.
                     /// The prefix only affects this column's terminal display name above.
                     node_to_projection_name.emplace(node, natural_projection_name);
+                    argument_name = natural_projection_name;
+                    argument_name_derived_from_column = natural_name_derived_from_column;
+
+                    /// A following transformer reads the cached name of the node rather than `natural_projection_name` when
+                    /// the node already has one (see resolveExpressionNode). A named lambda or a SQL UDF is replaced by its
+                    /// resolved body, which is cached under its own name: `0` for `WITH (y -> 0) AS f ... APPLY f`, `z` for
+                    /// `WITH (y -> (y + 1 AS z)) AS f ... APPLY f`. Then the dependence is that of the name actually read.
+                    if (execute_apply_transformer && argument_name_derived_from_column)
+                    {
+                        String argument_name_for_next_transformer = natural_projection_name;
+                        if (auto resolved_it = resolved_expressions.find(node);
+                            resolved_it != resolved_expressions.end() && resolved_it->second.size() == 1)
+                            argument_name_for_next_transformer = resolved_it->second.front();
+                        else if (node->hasAlias())
+                            argument_name_for_next_transformer = node->getAlias();
+                        else if (auto name_it = node_to_projection_name.find(node); name_it != node_to_projection_name.end())
+                            argument_name_for_next_transformer = name_it->second;
+
+                        /// The cached name keeps the names of nested calls (`plus(f(a), 1)`) even if their resolved bodies
+                        /// no longer contain the column (`plus(0, 1)`), so the name itself is checked as well. The argument
+                        /// may already be renamed by an earlier transformer (`plus(f(p_a), 1)` after `APPLY (x -> x, 'p_')`),
+                        /// so look for the name this transformer read for its argument, not only for the column's name.
+                        if (argument_name_for_next_transformer != natural_projection_name)
+                            argument_name_derived_from_column = resolvedExpressionNameMayContainMatchedColumn(
+                                    node, matched_columns_before_transformers.back().node)
+                                || projectionNameMayContainColumnName(argument_name_for_next_transformer, argument_name_before_transformer)
+                                || projectionNameMayContainColumnName(
+                                    argument_name_for_next_transformer, matched_columns_before_transformers.back().name);
+                        argument_name = argument_name_for_next_transformer;
+                    }
                 }
                 node_projection_names.clear();
             }
         }
 
         if (node)
+        {
             list->getNodes().push_back(node);
+        }
         else
+        {
             result_projection_names.pop_back();
+            matched_columns_before_transformers.pop_back();
+        }
     }
+
+    validateMatchedColumnsFromJoinCanBeQualified(matcher_node, matched_columns_before_transformers, result_projection_names, scope);
 
     for (auto & [strict_transformer, used_column_names] : strict_transformer_to_used_column_names)
     {
@@ -3726,6 +4170,7 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
             lambda_node->formatASTForErrorMessage(),
             scope.scope_node->formatASTForErrorMessage());
     lambdas_in_resolve_process.insert(lambda_with_hash);
+    SCOPE_EXIT({ lambdas_in_resolve_process.erase(lambda_with_hash); });
 
     size_t arguments_size = lambda_arguments.size();
     if (lambda_arguments_nodes_size != arguments_size)
@@ -3737,7 +4182,7 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
             scope.scope_node->formatASTForErrorMessage());
 
     /// Initialize aliases in lambda scope
-    QueryExpressionsAliasVisitor visitor(scope.aliases);
+    QueryExpressionsAliasVisitor visitor(scope.aliases, scope.context);
     visitor.visit(lambda_to_resolve.getExpression());
 
     /** Bind lambda arguments to the provided argument nodes.
@@ -3765,8 +4210,6 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
 
     /// Lambda body expression is resolved as standard query expression node.
     auto result_projection_names = resolveExpressionNode(lambda_to_resolve.getExpression(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
-
-    lambdas_in_resolve_process.erase(lambda_with_hash);
 
     return result_projection_names;
 }
@@ -4104,6 +4547,17 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                     }
                 }
 
+                /// A qualifier that matches a table expression names it, see `tryResolveIdentifierFromTableExpression`.
+                if (from_clause_hint.empty())
+                {
+                    if (auto qualifying = IdentifierResolver::tryFindTableExpressionByQualifier(unresolved_identifier, scope); qualifying.node)
+                        throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "Identifier '{}' cannot be resolved from {}{}. In scope {}",
+                            unresolved_identifier.getFullName(),
+                            IdentifierResolver::describeTableExpressionForErrorMessage(qualifying.node, *qualifying.data),
+                            getHintsErrorMessageSuffix(hints),
+                            scope.scope_node->formatASTForErrorMessage());
+                }
+
                 /// The typo hint goes before the formatted query, which can be many kilobytes long, so that
                 /// the actionable part of the message does not end up behind it. The optional `FROM`-clause
                 /// hint is still attached via `addMessage` to keep the number of placeholders in
@@ -4372,6 +4826,12 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                     }
                     break;
                 }
+
+                if (is_correlated_column_node && scope_ptr->nullable_collapsed_group_by_key_columns.contains(node))
+                {
+                    node->convertToNullable();
+                    break;
+                }
             }
 
             /// For local references stop at the first surrounding QUERY scope.
@@ -4630,7 +5090,12 @@ void expandTuplesInList(QueryTreeNodes & key_list)
     expanded_keys.reserve(key_list.size());
     for (auto const & key : key_list)
     {
-        if (auto * function = key->as<FunctionNode>(); function != nullptr && function->getFunctionName() == "tuple")
+        const auto * function = key->as<FunctionNode>();
+        /// a `tuple` that the query does not write is folded into a constant when its arguments are constants
+        if (const auto * constant = key->as<ConstantNode>(); constant && constant->hasSourceExpression() && !constant->getSourceExpression()->hasOriginalAST())
+            function = constant->getSourceExpression()->as<FunctionNode>();
+
+        if (function != nullptr && function->getFunctionName() == "tuple")
         {
             std::copy(function->getArguments().begin(), function->getArguments().end(), std::back_inserter(expanded_keys));
         }
@@ -4658,6 +5123,10 @@ bool convertNestedGroupByKeysToNullable(
     const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context)
 {
+    /// The identifier resolve cache can make several references one node: change it in place only through its own copy.
+    if (node.use_count() > 1)
+        node = node->clone();
+
     if (nodeSupportsConvertToNullable(node) && nullable_group_by_keys.contains(node))
     {
         node->convertToNullable();
@@ -4740,6 +5209,32 @@ void registerNullableGroupByKeys(const QueryTreeNodes & group_by_keys, Identifie
     }
 }
 
+/// The columns `IfConstantConditionPass` may collapse `node` to: the branches of nested `if`/`multiIf`, whatever their conditions.
+void registerConstantConditionBranchColumns(const QueryTreeNodePtr & node, IdentifierResolveScope & scope)
+{
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node || (function_node->getFunctionName() != "if" && function_node->getFunctionName() != "multiIf"))
+        return;
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    if (arguments.size() != 3)
+        return;
+
+    for (size_t i = 1; i < 3; ++i)
+    {
+        if (arguments[i]->getNodeType() == QueryTreeNodeType::COLUMN)
+            scope.nullable_collapsed_group_by_key_columns.insert(arguments[i]->clone());
+        else
+            registerConstantConditionBranchColumns(arguments[i], scope);
+    }
+}
+
+void registerCollapsedGroupByKeyColumns(const QueryTreeNodes & group_by_keys, IdentifierResolveScope & scope)
+{
+    for (const auto & key : group_by_keys)
+        registerConstantConditionBranchColumns(key, scope);
+}
+
 }
 
 /** Resolve GROUP BY clause.
@@ -4797,7 +5292,12 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
     }
 
     if (!nullable_group_by_keys.empty())
+    {
         registerNullableGroupByKeys(nullable_group_by_keys, scope);
+        /// Only if `IfConstantConditionPass` folds the keys of this query, so that the collapsed columns exist after aggregation.
+        if (!ifConstantConditionFoldingMergesGroupingKeys(query_node_typed, scope.context))
+            registerCollapsedGroupByKeyColumns(nullable_group_by_keys, scope);
+    }
 
     /// With group_by_use_nulls the projection (and the other clauses) are re-resolved after GROUP BY
     /// so that expressions equal to a key become Nullable via the scope.nullable_group_by_keys
@@ -4823,11 +5323,27 @@ void QueryAnalyzer::resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpo
 {
     auto & interpolate_node_list_typed = interpolate_node_list->as<ListNode &>();
 
+    /// the fill reads the projection and the sort keys, computed before it
+    auto & query_node_typed = scope.scope_node->as<QueryNode &>();
+    QueryTreeNodes ready_columns = query_node_typed.getProjection().getNodes();
+    for (const auto & sort_node : query_node_typed.getOrderBy().getNodes())
+        ready_columns.push_back(sort_node->as<SortNode &>().getExpression());
+
+    /// `FillingTransform` pairs each executed `INTERPOLATE` output with one destination column of its
+    /// input header, by position, so a column may be an `INTERPOLATE` output at most once.
+    NameSet interpolate_column_names;
+
     for (auto & interpolate_node : interpolate_node_list_typed.getNodes())
     {
         auto & interpolate_node_typed = interpolate_node->as<InterpolateNode &>();
 
         auto column_to_interpolate_name = interpolate_node_typed.getExpressionName();
+
+        if (!interpolate_column_names.emplace(column_to_interpolate_name).second)
+            throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
+                "Column '{}' can't be an INTERPOLATE output more than once. In scope {}",
+                column_to_interpolate_name,
+                scope.scope_node->formatASTForErrorMessage());
 
         resolveExpressionNode(interpolate_node_typed.getExpression(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
@@ -4838,6 +5354,9 @@ void QueryAnalyzer::resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpo
         interpolate_scope.expression_argument_name_to_node.emplace(column_to_interpolate_name, fake_column_node);
 
         resolveExpressionNode(interpolation_to_resolve, interpolate_scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+
+        /// a fill row is computed from one previous row, it cannot multiply rows
+        assertNoArrayJoinOutside(interpolation_to_resolve, ready_columns, ErrorCodes::UNSUPPORTED_METHOD, "in INTERPOLATE");
     }
 }
 
@@ -4874,6 +5393,88 @@ NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(QueryTreeNodePt
     return projection_columns;
 }
 
+void QueryAnalyzer::replaceTableStorageForParallelReplicasReadIfNeeded(const TableNodePtr & table_node, IdentifierResolveScope & scope)
+{
+    if (table_node->isTemporaryTable() || !scope.context->canReplaceClusterEngineWithClusterVariant())
+        return;
+
+    /// The cluster read does not support `PREWHERE`.
+    const auto * query_node = scope.scope_node->as<QueryNode>();
+    if (!query_node || query_node->hasPrewhere() || isClusterVariantDisabledForQuery(scope))
+        return;
+
+    /// As in a distributed query, a subquery of a query with a replaced table reads its tables itself.
+    for (const auto * current_scope = scope.parent_scope; current_scope; current_scope = current_scope->parent_scope)
+        if (std::ranges::any_of(replaced_table_storages, [&](const auto & replaced) { return replaced.query_node == current_scope->scope_node; }))
+            return;
+
+    StoragePtr storage = table_node->getStorage();
+    StorageSnapshotPtr storage_snapshot = table_node->getStorageSnapshot();
+    if (auto nested = resolveStorageProxy(storage); nested != storage)
+    {
+        /// A lazy stand-in forwards neither the metadata refresh nor, before loading, the metadata of the table.
+        if (!nested->isObjectStorage())
+            return;
+        storage = nested;
+        storage->updateExternalDynamicMetadataIfExists(scope.context);
+        auto metadata = storage->getInMemoryMetadataPtr(scope.context, false);
+        storage_snapshot = storage->getStorageSnapshot(metadata, scope.context);
+    }
+
+    if (!storage->isObjectStorage())
+        return;
+
+    auto cluster_storage = storage->getStorageForParallelReplicasRead(storage_snapshot, scope.context);
+    if (!cluster_storage)
+        return;
+
+    replaced_table_storages.push_back({cluster_storage, storage, storage_snapshot, scope.scope_node});
+    table_node->replaceStorage(cluster_storage, cluster_storage->getStorageSnapshot(storage_snapshot->metadata, scope.context));
+}
+
+const QueryAnalyzer::ReplacedTableStorage * QueryAnalyzer::findReplacedTableStorage(const StoragePtr & replacement) const
+{
+    auto it = std::ranges::find_if(replaced_table_storages, [&](const auto & replaced) { return replaced.replacement == replacement; });
+    return it == replaced_table_storages.end() ? nullptr : &*it;
+}
+
+void QueryAnalyzer::restoreReplacedTableStoragesIfNeeded(const QueryTreeNodePtr & node)
+{
+    if (replaced_table_storages.empty())
+        return;
+
+    /// A remote read does not support correlated subqueries, and on a replica any other source of the query may take this
+    /// table's read tasks, so such a query reads the tables itself.
+    bool is_correlated = false;
+    bool reads_other_source = false;
+    std::vector<TableNode *> table_nodes;
+    traverseQueryTree(
+        node,
+        [](const QueryTreeNodePtr &, const QueryTreeNodePtr &) { return true; },
+        [&](const QueryTreeNodePtr & current_node)
+        {
+            if (const auto * subquery = current_node->as<QueryNode>(); subquery && subquery->isCorrelated())
+                is_correlated = true;
+            else if (const auto * union_node = current_node->as<UnionNode>(); union_node && union_node->isCorrelated())
+                is_correlated = true;
+            else if (auto * table_node = current_node->as<TableNode>())
+            {
+                table_nodes.push_back(table_node);
+                if (!findReplacedTableStorage(table_node->getStorage()))
+                    reads_other_source = true;
+            }
+            else if (current_node->as<TableFunctionNode>())
+                reads_other_source = true;
+        });
+
+    if (!is_correlated && !reads_other_source)
+        return;
+
+    for (auto * table_node : table_nodes)
+        if (const auto * replaced = findReplacedTableStorage(table_node->getStorage()))
+            table_node->replaceStorage(replaced->storage, replaced->storage_snapshot);
+}
+
 /** Initialize query join tree node.
   *
   * 1. Resolve identifiers.
@@ -4881,12 +5482,18 @@ NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(QueryTreeNodePt
   */
 void QueryAnalyzer::initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, IdentifierResolveScope & scope)
 {
-    std::deque<QueryTreeNodePtr *> join_tree_node_ptrs_to_process_queue;
-    join_tree_node_ptrs_to_process_queue.push_back(&join_tree_node);
+    struct JoinTreeNodeToProcess
+    {
+        QueryTreeNodePtr * node_ptr;
+        bool is_single_table_expression;
+    };
+
+    std::deque<JoinTreeNodeToProcess> join_tree_node_ptrs_to_process_queue;
+    join_tree_node_ptrs_to_process_queue.push_back({&join_tree_node, true});
 
     while (!join_tree_node_ptrs_to_process_queue.empty())
     {
-        auto * current_join_tree_node_ptr = join_tree_node_ptrs_to_process_queue.front();
+        auto [current_join_tree_node_ptr, is_single_table_expression] = join_tree_node_ptrs_to_process_queue.front();
         join_tree_node_ptrs_to_process_queue.pop_front();
 
         auto & current_join_tree_node = *current_join_tree_node_ptr;
@@ -4991,6 +5598,10 @@ void QueryAnalyzer::initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_nod
                 resolved_identifier->setAlias(current_join_tree_node_alias);
                 current_join_tree_node = resolved_identifier;
 
+                if (is_single_table_expression && !table_expression_modifiers.has_value())
+                    if (auto table_node = std::dynamic_pointer_cast<TableNode>(resolved_identifier))
+                        replaceTableStorageForParallelReplicasReadIfNeeded(table_node, scope);
+
                 scope.table_expressions_in_resolve_process.insert(current_join_tree_node.get());
                 break;
             }
@@ -5017,7 +5628,7 @@ void QueryAnalyzer::initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_nod
             case QueryTreeNodeType::ARRAY_JOIN:
             {
                 auto & array_join = current_join_tree_node->as<ArrayJoinNode &>();
-                join_tree_node_ptrs_to_process_queue.push_back(&array_join.getTableExpressionNode());
+                join_tree_node_ptrs_to_process_queue.push_back({&array_join.getTableExpressionNode(), is_single_table_expression});
                 scope.table_expressions_in_resolve_process.insert(current_join_tree_node.get());
                 break;
             }
@@ -5025,7 +5636,7 @@ void QueryAnalyzer::initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_nod
             {
                 auto & join = current_join_tree_node->as<CrossJoinNode &>();
                 for (auto & expr : join.getTableExpressions())
-                    join_tree_node_ptrs_to_process_queue.push_back(&expr);
+                    join_tree_node_ptrs_to_process_queue.push_back({&expr, false});
 
                 scope.table_expressions_in_resolve_process.insert(current_join_tree_node.get());
                 scope.joins_count += join.getTableExpressions().size() - 1;
@@ -5034,8 +5645,8 @@ void QueryAnalyzer::initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_nod
             case QueryTreeNodeType::JOIN:
             {
                 auto & join = current_join_tree_node->as<JoinNode &>();
-                join_tree_node_ptrs_to_process_queue.push_back(&join.getLeftTableExpressionNode());
-                join_tree_node_ptrs_to_process_queue.push_back(&join.getRightTableExpressionNode());
+                join_tree_node_ptrs_to_process_queue.push_back({&join.getLeftTableExpressionNode(), false});
+                join_tree_node_ptrs_to_process_queue.push_back({&join.getRightTableExpressionNode(), false});
                 scope.table_expressions_in_resolve_process.insert(current_join_tree_node.get());
                 ++scope.joins_count;
                 if (join.isUsingJoinExpression())
@@ -5182,77 +5793,85 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
         return;
 
     /// For the table / table-function path, install a populator that materialises
-    /// the column-node map (and resolves any ALIAS column expressions) on first use.
-    /// The populator captures the in-map `data` (its address is stable across
+    /// the column-node map on first use, and a resolver of ALIAS column expressions,
+    /// which is called for each ALIAS column only if the query uses it.
+    /// They capture the in-map `data` (its address is stable across
     /// `unordered_map` rehashes) and a kept-alive `storage_snapshot`.
     if (table_node || table_function_node)
     {
         auto & data = data_it->second;
-        data.setColumnNodeMapPopulator(
-            [this, &data, table_expression_node, captured_storage_snapshot = std::move(storage_snapshot), &scope]
-            (ColumnNameToColumnNodeMap & node_map) mutable
+        auto populator = [&data, table_expression_node, captured_storage_snapshot = storage_snapshot]
+            (ColumnNameToColumnNodeMap & node_map)
         {
             const auto & columns_description = captured_storage_snapshot->metadata->getColumns();
 
-            std::vector<std::pair<std::string, ColumnNodePtr>> alias_columns_to_resolve;
+            std::vector<std::string> alias_columns;
 
             /** For ALIAS columns in table we must additionally analyze ALIAS expressions.
               * Example: CREATE TABLE test_table (id UInt64, alias_value_1 ALIAS id + 5);
               *
-              * To do that we collect alias columns and build table column name to column node map.
-              * For each alias column we build identifier resolve scope, initialize it with table column name to node map
-              * and resolve alias column.
-              *
-              * The caller (`ensureColumnNodeMapIsPopulated`) has already emplaced an empty map and
-              * passes it by reference; insert directly into it (rather than into a local map we
-              * move at the end) so that any recursive `getColumnNodeMap()` triggered by
-              * alias-expression resolution below finds the placeholder ColumnNodes.
+              * Here we only collect the ALIAS columns, and their expressions are built and resolved
+              * by the resolver below when the column is requested.
               */
             node_map.reserve(data.column_names_and_types.size());
             for (const auto & column_name_and_type : data.column_names_and_types)
             {
                 const auto & column_default = columns_description.getDefault(column_name_and_type.name);
                 if (column_default && column_default->kind == ColumnDefaultKind::Alias)
-                {
-                    auto alias_expression = buildQueryTree(column_default->expression, scope.context);
-                    auto column_node = std::make_shared<ColumnNode>(column_name_and_type, std::move(alias_expression), table_expression_node);
-                    node_map.emplace(column_name_and_type.name, column_node);
-                    alias_columns_to_resolve.emplace_back(column_name_and_type.name, column_node);
-                }
-                else
-                {
-                    auto column_node = std::make_shared<ColumnNode>(column_name_and_type, table_expression_node);
-                    node_map.emplace(column_name_and_type.name, column_node);
-                }
+                    alias_columns.push_back(column_name_and_type.name);
+
+                auto column_node = std::make_shared<ColumnNode>(column_name_and_type, table_expression_node);
+                node_map.emplace(column_name_and_type.name, column_node);
             }
 
-            for (auto & [alias_column_to_resolve_name, alias_column_to_resolve] : alias_columns_to_resolve)
-            {
-                /** Alias column could be potentially resolved during resolve of other ALIAS column.
-                  * Example: CREATE TABLE test_table (id UInt64, alias_value_1 ALIAS id + alias_value_2, alias_value_2 ALIAS id + 5) ENGINE=TinyLog;
-                  *
-                  * During resolve of alias_value_1, alias_value_2 column will be resolved.
-                  */
-                alias_column_to_resolve = node_map[alias_column_to_resolve_name];
+            return alias_columns;
+        };
 
-                IdentifierResolveScope & alias_column_resolve_scope = createIdentifierResolveScope(alias_column_to_resolve, &scope /*parent_scope*/);
-                alias_column_resolve_scope.table_expression_data_for_alias_resolution = &data;
-                alias_column_resolve_scope.context = scope.context;
+        /** An ALIAS column can reference other ALIAS columns.
+          * Example: CREATE TABLE test_table (id UInt64, alias_value_1 ALIAS id + alias_value_2, alias_value_2 ALIAS id + 5) ENGINE=TinyLog;
+          *
+          * During resolve of alias_value_1, alias_value_2 column will be resolved.
+          */
+        auto alias_column_resolver = [this, &data, &scope, captured_storage_snapshot = std::move(storage_snapshot)](const ColumnNodePtr & alias_column_to_resolve)
+        {
+            const auto & column_default = captured_storage_snapshot->metadata->getColumns().getDefault(alias_column_to_resolve->getColumnName());
+            if (!column_default || column_default->kind != ColumnDefaultKind::Alias)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} is not an ALIAS column", alias_column_to_resolve->getColumnName());
 
-                /// Initialize aliases in alias column scope
-                QueryExpressionsAliasVisitor visitor(alias_column_resolve_scope.aliases);
-                visitor.visit(alias_column_to_resolve->getExpression());
+            data.alias_columns_in_resolution.push_back(alias_column_to_resolve->getColumnName());
+            bool alias_column_resolved = false;
+            SCOPE_EXIT({
+                data.alias_columns_in_resolution.pop_back();
+                if (!alias_column_resolved)
+                    alias_column_to_resolve->setExpression(nullptr);
+            });
 
-                resolveExpressionNode(alias_column_resolve_scope.scope_node,
-                    alias_column_resolve_scope,
-                    false /*allow_lambda_expression*/,
-                    false /*allow_table_expression*/);
-                auto & resolved_expression = alias_column_to_resolve->getExpression();
-                if (resolved_expression->getResultType()->getName() != alias_column_to_resolve->getResultType()->getName())
-                    resolved_expression = buildCastFunction(resolved_expression, alias_column_to_resolve->getResultType(), scope.context, true);
-                node_map[alias_column_to_resolve_name] = alias_column_to_resolve;
-            }
-        });
+            alias_column_to_resolve->setExpression(buildQueryTree(column_default->expression, scope.context));
+
+            auto [scope_it, scope_inserted] = node_to_scope_map.try_emplace(alias_column_to_resolve, alias_column_to_resolve, &scope /*parent_scope*/);
+            /// The scope exists only if an earlier resolution of this column threw, and holds the state of that attempt.
+            if (!scope_inserted)
+                scope_it->second = IdentifierResolveScope(alias_column_to_resolve, &scope /*parent_scope*/);
+            IdentifierResolveScope & alias_column_resolve_scope = scope_it->second;
+            alias_column_resolve_scope.table_expression_data_for_alias_resolution = &data;
+            /// `ALIAS` expressions are stored SQL: read table names in them as written.
+            alias_column_resolve_scope.allow_compound_table_identifier_qualification = false;
+
+            /// Initialize aliases in alias column scope
+            QueryExpressionsAliasVisitor visitor(alias_column_resolve_scope.aliases, alias_column_resolve_scope.context);
+            visitor.visit(alias_column_to_resolve->getExpression());
+
+            resolveExpressionNode(alias_column_resolve_scope.scope_node,
+                alias_column_resolve_scope,
+                false /*allow_lambda_expression*/,
+                false /*allow_table_expression*/);
+            auto & resolved_expression = alias_column_to_resolve->getExpression();
+            if (resolved_expression->getResultType()->getName() != alias_column_to_resolve->getResultType()->getName())
+                resolved_expression = buildCastFunction(resolved_expression, alias_column_to_resolve->getResultType(), scope.context, true);
+            alias_column_resolved = true;
+        };
+
+        data.setColumnNodeMapPopulator(std::move(populator), std::move(alias_column_resolver));
     }
 }
 
@@ -5291,6 +5910,75 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 
     auto & scope_context = scope.context;
 
+    /// Always use getQueryContext() for table function result caching (shared across all subqueries).
+    /// The execution context is used for the actual table function execution and its settings
+    /// are incorporated into the cache key (so identical settings still reuse the cache,
+    /// while different settings get separate entries).
+    /// The same execution context is used to infer the structure of a parameterized view, because the view
+    /// is read with the settings of its scope.
+    /// If a parent *subquery* has per-subquery SETTINGS, use the nearest query scope's
+    /// context (which has accumulated settings applied). We only consider subqueries
+    /// (not the outermost query) because the outermost query's SETTINGS are already on
+    /// the query context, and switching to the QueryNode's own context copy could change
+    /// non-settings state (e.g. isDistributed) and break table function execution
+    /// (for example, causing s3 to create a remote StorageObjectStorageCluster).
+    /// A subquery customizes its settings context when it has either `SETTINGS x = value` changes or
+    /// `SETTINGS x = DEFAULT` resets. Both are persisted on the `QueryNode`, so the context follows the
+    /// query tree through cloning and conversion back to AST for distributed execution.
+    /// A subquery customizes its settings when it is a `QueryNode` with its own `SETTINGS` clause, or a
+    /// `UnionNode` with a query-level `SETTINGS` clause of the union. In the latter case every arm was
+    /// built from the union's context, so the nearest query scope below it already carries the settings.
+    /// An operand of a set operation is not a subquery, but it customizes its settings as well when it has
+    /// a `SETTINGS` clause of its own: `SELECT ... UNION ALL (SELECT ... FROM view(...) SETTINGS x = 1)`.
+    /// The clause of the parenthesized operand applies only to it (see `ParserUnionQueryElement`), so it is
+    /// not on the query context even when the set operation is the outermost query. The only clause an operand
+    /// shares with the set operation is the trailing clause of the last operand, which `QueryTreeBuilder`
+    /// appends to the clauses of the set operation, so that one is a suffix of them.
+    auto has_own_settings = [](const auto & node, const UnionNode & parent_union)
+    {
+        auto is_suffix = [](const auto & suffix, const auto & whole)
+        {
+            return suffix.size() <= whole.size() && std::equal(suffix.begin(), suffix.end(), whole.end() - suffix.size());
+        };
+
+        const auto & operands = parent_union.getQueries().getNodes();
+        bool is_last_operand = !operands.empty() && operands.back().get() == &node;
+        return !(is_last_operand
+            && is_suffix(node.getSettingsChanges(), parent_union.getSettingsChanges())
+            && is_suffix(node.getDefaultSettings(), parent_union.getDefaultSettings())
+            && is_suffix(node.getQueryParameters(), parent_union.getQueryParameters()));
+    };
+
+    auto scope_customizes_settings = [&](const IdentifierResolveScope & scope_to_check) -> bool
+    {
+        const auto * parent_union = scope_to_check.parent_scope && scope_to_check.parent_scope->scope_node
+            ? scope_to_check.parent_scope->scope_node->as<UnionNode>()
+            : nullptr;
+        if (const auto * query_node = scope_to_check.scope_node->as<QueryNode>())
+            return query_node->hasSettingsChanges()
+                && (query_node->isSubquery() || (parent_union && has_own_settings(*query_node, *parent_union)));
+        if (const auto * union_node = scope_to_check.scope_node->as<UnionNode>())
+            return union_node->hasSettingsChanges()
+                && (union_node->isSubquery() || (parent_union && has_own_settings(*union_node, *parent_union)));
+        return false;
+    };
+
+    ContextPtr execution_context = scope_context->getQueryContext();
+    {
+        const IdentifierResolveScope * scope_to_check = &scope;
+        while (scope_to_check != nullptr)
+        {
+            if (scope_customizes_settings(*scope_to_check))
+            {
+                auto * nearest_query_scope = scope.getNearestQueryScope();
+                if (nearest_query_scope)
+                    execution_context = nearest_query_scope->scope_node->as<QueryNode &>().getMutableContext();
+                break;
+            }
+            scope_to_check = scope_to_check->parent_scope;
+        }
+    }
+
     TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().tryGet(table_function_name, scope_context);
     if (!table_function_ptr)
     {
@@ -5318,22 +6006,19 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     resolveExpressionNode(nodes[1], scope, /* allow_lambda_expression */false, /* allow_table_function */false);
                     if (auto * constant = nodes[1]->as<ConstantNode>())
                     {
-                        /// Serialize the constant value using datatype specific
-                        /// interfaces to match the deserialization in ReplaceQueryParametersVistor.
+                        /// Serialize the constant with its own data type, straight from its column, to match the
+                        /// deserialization in `ReplaceQueryParameterVisitor`. Same as `analyzeFunctionParamValues`
+                        /// does for the other entrypoints of a parameterized view (`DESCRIBE`, `EXPLAIN SYNTAX`).
                         WriteBufferFromOwnString buf;
-                        const auto & value = constant->getValue();
-                        auto real_type = constant->getResultType();
-                        auto temporary_column  = real_type->createColumn();
-                        temporary_column->insert(value);
-                        real_type->getDefaultSerialization()->serializeTextEscaped(*temporary_column, 0, buf, {});
+                        constant->getResultType()->getDefaultSerialization()->serializeTextEscaped(
+                            constant->getColumn()->getDataColumn(), 0, buf, {});
                         view_params[identifier_node->getIdentifier().getFullName()] = buf.str();
                     }
                 }
             }
         }
 
-        auto context = scope_context->getQueryContext();
-        auto parameterized_view_storage = context->buildParameterizedViewStorage(
+        auto parameterized_view_storage = execution_context->buildParameterizedViewStorage(
             database_name,
             table_name,
             view_params);
@@ -5343,6 +6028,9 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             VectorWithMemoryTracking<size_t> skip_analysis_arguments_indexes(table_function_node_typed.getArguments().getNodes().size());
             std::iota(skip_analysis_arguments_indexes.begin(), skip_analysis_arguments_indexes.end(), 0);
             table_function_node_typed.resolve({}, parameterized_view_storage, scope_context, std::move(skip_analysis_arguments_indexes));
+            IdentifierResolver::checkAccessToTableMetadata(
+                table_function_node_typed.getStorage(), table_function_node_typed.getStorageID(),
+                table_function_node_typed.getStorageSnapshot(), scope_context);
             return;
         }
 
@@ -5515,6 +6203,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         const auto & insert_columns = *scope_context->getInsertionTableColumnsDescription();
         const auto & insert_column_names = scope_context->hasInsertionTableColumnNames() ? *scope_context->getInsertionTableColumnNames() : insert_columns.getOrdinary().getNames();
         DB::ColumnsDescription structure_hint;
+        NameToNameSetMap insertion_columns_by_hint_column;
 
         bool use_columns_from_insert_query = true;
 
@@ -5556,6 +6245,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                       * A source column has a single type, so the hint is usable only if all the
                       * insert table columns that it is mapped to agree on the type.
                       */
+                    insertion_columns_by_hint_column[column.name].insert(*insert_column_name_it);
                     if (const auto * already_hinted = structure_hint.tryGet(column.name))
                     {
                         if (!already_hinted->type->equals(*column.type))
@@ -5649,44 +6339,22 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                         ColumnDescription column = insert_columns.get(*insert_column_name_it);
                         /// Change ephemeral columns to default columns.
                         column.default_desc.kind = ColumnDefaultKind::Default;
+                        insertion_columns_by_hint_column[column.name].insert(column.name);
                         structure_hint.add(std::move(column));
                     }
                 }
 
                 if (!structure_hint.empty())
+                {
+                    removeMisboundDefaultsFromStructureHint(structure_hint, insertion_columns_by_hint_column, insert_columns);
                     table_function_ptr->setStructureHint(structure_hint);
+                }
             }
             else if (use_structure_from_insertion_table_in_table_functions == 1)
                 throw Exception(ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH, "Number of columns in insert table less than required by SELECT expression.");
         }
     }
 
-    /// Always use getQueryContext() for table function result caching (shared across all subqueries).
-    /// The execution context is used for the actual table function execution and its settings
-    /// are incorporated into the cache key (so identical settings still reuse the cache,
-    /// while different settings get separate entries).
-    /// If a parent *subquery* has per-subquery SETTINGS, use the nearest query scope's
-    /// context (which has accumulated settings applied). We only consider subqueries
-    /// (not the outermost query) because the outermost query's SETTINGS are already on
-    /// the query context, and switching to the QueryNode's own context copy could change
-    /// non-settings state (e.g. isDistributed) and break table function execution
-    /// (for example, causing s3 to create a remote StorageObjectStorageCluster).
-    ContextPtr execution_context = scope_context->getQueryContext();
-    {
-        const IdentifierResolveScope * scope_to_check = &scope;
-        while (scope_to_check != nullptr)
-        {
-            if (auto * query_node = scope_to_check->scope_node->as<QueryNode>();
-                query_node && query_node->hasSettingsChanges() && query_node->isSubquery())
-            {
-                auto * nearest_query_scope = scope.getNearestQueryScope();
-                if (nearest_query_scope)
-                    execution_context = nearest_query_scope->scope_node->as<QueryNode &>().getMutableContext();
-                break;
-            }
-            scope_to_check = scope_to_check->parent_scope;
-        }
-    }
 
     /// The `parallel_replicas_for_cluster_engines` setting may have been disabled on
     /// a query node's local context (in resolveQuery, when cluster alternatives are
@@ -5695,23 +6363,28 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     /// when multiple views are processed in parallel from the same INSERT.
     /// Walk up all ancestor query scopes because the decision may have been made by
     /// an outer query (e.g. when a table function is inside a subquery in a JOIN).
-    if (execution_context->getSettingsRef()[Setting::parallel_replicas_for_cluster_engines])
+    if (execution_context->getSettingsRef()[Setting::parallel_replicas_for_cluster_engines] && isClusterVariantDisabledForQuery(scope))
     {
-        const IdentifierResolveScope * scope_to_check = scope.getNearestQueryScope();
-        while (scope_to_check)
-        {
-            const auto & qn_context = scope_to_check->scope_node->as<QueryNode &>().getMutableContext();
-            if (!qn_context->getSettingsRef()[Setting::parallel_replicas_for_cluster_engines])
-            {
-                auto overridden_context = Context::createCopy(execution_context);
-                overridden_context->setSetting("parallel_replicas_for_cluster_engines", false);
-                execution_context = overridden_context;
-                break;
-            }
-            scope_to_check = scope_to_check->parent_scope ? scope_to_check->parent_scope->getNearestQueryScope() : nullptr;
-        }
+        auto overridden_context = Context::createCopy(execution_context);
+        overridden_context->setSetting("parallel_replicas_for_cluster_engines", false);
+        execution_context = overridden_context;
     }
     auto table_function_storage = scope_context->getQueryContext()->executeTableFunction(table_function_ast, table_function_ptr, execution_context);
+
+    /// `merge` with one argument or with a database that evaluates to '' reads the current database, which the servers this query
+    /// is sent to do not share, so the database it resolved replaces any database argument except a `REGEXP`, which is not analyzed.
+    /// A secondary query is left as sent: its `IN` set names are hashed from the query tree and must match the sender's.
+    if (const auto * merge_storage = typeid_cast<const StorageMerge *>(table_function_storage.get());
+        merge_storage && scope_context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
+    {
+        auto & argument_nodes = table_function_node_typed.getArguments().getNodes();
+        auto database_node = std::make_shared<ConstantNode>(merge_storage->getSourceDatabaseNameOrRegexp());
+        if (argument_nodes.size() == 1)
+            argument_nodes.insert(argument_nodes.begin(), std::move(database_node));
+        else if (!std::ranges::contains(skip_analysis_arguments_indexes, 0))
+            argument_nodes[0] = std::move(database_node);
+    }
+
     table_function_node_typed.resolve(std::move(table_function_ptr), std::move(table_function_storage), scope_context, std::move(skip_analysis_arguments_indexes));
 }
 
@@ -5881,11 +6554,15 @@ void QueryAnalyzer::checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode &
         return;
 
     /// An inlined view is a table by name and takes no part in this check, as it does not without inlining.
+    /// A CTE is named as well: its name qualifies its columns just like an alias.
     auto as_unnamed_subquery = [&](const QueryTreeNodePtr & table_expression_node) -> QueryNode *
     {
         if (getInlinedViewName(table_expression_node.get()))
             return nullptr;
-        return table_expression_node->as<QueryNode>();
+        auto * query_node = table_expression_node->as<QueryNode>();
+        if (query_node && !query_node->getCTEName().empty())
+            return nullptr;
+        return query_node;
     };
 
     auto * left_node = as_unnamed_subquery(join_node.getLeftTableExpressionNode());
@@ -5919,10 +6596,7 @@ void QueryAnalyzer::resolveCrossJoin(QueryTreeNodePtr & cross_join_node, Identif
     auto & expressions = cross_join_node_typed.getTableExpressions();
 
     for (auto & expr : expressions)
-    {
         resolveQueryJoinTreeNode(expr, scope, expressions_visitor);
-        validateJoinTableExpressionWithoutAlias(cross_join_node, expr, scope);
-    }
 }
 
 static bool getColumnsFromTableExpression(
@@ -6105,10 +6779,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
     auto & join_node_typed = join_node->as<JoinNode &>();
 
     resolveQueryJoinTreeNode(join_node_typed.getLeftTableExpressionNode(), scope, expressions_visitor);
-    validateJoinTableExpressionWithoutAlias(join_node, join_node_typed.getLeftTableExpressionNode(), scope);
-
     resolveQueryJoinTreeNode(join_node_typed.getRightTableExpressionNode(), scope, expressions_visitor);
-    validateJoinTableExpressionWithoutAlias(join_node, join_node_typed.getRightTableExpressionNode(), scope);
 
     if (isCorrelatedQueryOrUnionNode(join_node_typed.getLeftTableExpressionNode()))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -6118,9 +6789,9 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
     /// Check the experimental setting for any LATERAL JOIN, regardless of whether the subquery is correlated
     if (join_node_typed.isLateral())
     {
-        if (!scope.context->getSettingsRef()[Setting::allow_experimental_lateral_join])
+        if (!scope.context->getSettingsRef()[Setting::enable_lateral_join])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "LATERAL JOIN is experimental. Set 'allow_experimental_lateral_join = 1' to enable it");
+                "LATERAL JOIN is experimental. Set 'enable_lateral_join = 1' to enable it");
     }
 
     if (isCorrelatedQueryOrUnionNode(join_node_typed.getRightTableExpressionNode()))
@@ -6310,7 +6981,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             }
 
             auto & projection_node = left_subquery->getProjection().getNodes().front();
-            QueryExpressionsAliasVisitor alias_visitor(left_subquery_scope.aliases);
+            QueryExpressionsAliasVisitor alias_visitor(left_subquery_scope.aliases, left_subquery_scope.context);
             alias_visitor.visit(projection_node);
             resolveExpressionNode(projection_node, left_subquery_scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
@@ -6594,6 +7265,11 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     if (view->isSealed(*storage_snapshot->metadata, scope.context))
         return;
 
+    /// An inlined `DEFINER` / `NONE` body could be shipped to parallel replicas, and its own query context would have no owner.
+    const auto & view_metadata = *storage_snapshot->metadata;
+    if (view_metadata.sql_security_type == SQLSecurityType::DEFINER || view_metadata.sql_security_type == SQLSecurityType::NONE)
+        return;
+
     auto storage_id = storage->getStorageID();
 
     /// Inlining replaces the view's TableNode with the view body, so the SELECT check the planner
@@ -6721,8 +7397,14 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
         }
 
         /// Resolve the row policy filter expression against result_node's columns.
+        /// A row policy is a stored definition: read table names in it as written.
         auto filter_node = buildQueryTree(row_policy_filter->expression->clone(), scope.context);
-        QueryAnalyzer filter_analyzer(this->only_analyze);
+        QueryAnalyzer filter_analyzer(
+            this->only_analyze,
+            /*positional_arguments_already_resolved_=*/ false,
+            replaced_storage,
+            view_source_in_subqueries,
+            /*allow_compound_table_identifier_qualification_=*/ false);
         filter_analyzer.resolve(filter_node, result_node, scope.context);
 
         /// Build wrapper: SELECT <cols> FROM (result_node) WHERE <resolved_filter>
@@ -6966,8 +7648,9 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
         {
             bool is_distributed = false;
 
+            /// A replaced table is read like the table itself, so the other sources of the query keep their own cluster read.
             if (auto * table_node = join_tree_node->as<TableNode>())
-                is_distributed = table_node->getStorage()->isRemote();
+                is_distributed = table_node->getStorage()->isRemote() && !findReplacedTableStorage(table_node->getStorage());
             else if (auto * table_function_node = join_tree_node->as<TableFunctionNode>())
                 is_distributed = table_function_node->getStorage()->isRemote();
 
@@ -7042,10 +7725,10 @@ HavingConjunctMoveAction classifyHavingConjunctForMove(const QueryTreeNodePtr & 
 
         if (auto * function_node = current->as<FunctionNode>())
         {
-            if (function_node->isWindowFunction())
+            if (function_node->isWindowCall())
                 return HavingConjunctMoveAction::AbortRewrite;
 
-            if (function_node->isOrdinaryFunction())
+            if (function_node->isOrdinaryCall())
             {
                 if (auto function_base = function_node->getFunction())
                 {
@@ -7057,7 +7740,7 @@ HavingConjunctMoveAction classifyHavingConjunctForMove(const QueryTreeNodePtr & 
                 }
             }
 
-            if (function_node->isAggregateFunction() && verdict == HavingConjunctMoveAction::Move)
+            if (function_node->isAggregationCall() && verdict == HavingConjunctMoveAction::Move)
                 verdict = HavingConjunctMoveAction::KeepInHaving;
 
             if (function_node->getFunctionName() == "grouping" && verdict == HavingConjunctMoveAction::Move)
@@ -7262,7 +7945,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             projection_alias_names.insert(projection_node->getAlias());
 
     /// Initialize aliases in query node scope
-    QueryExpressionsAliasVisitor visitor(scope.aliases);
+    QueryExpressionsAliasVisitor visitor(scope.aliases, scope.context);
 
     if (scope.context->getSettingsRef()[Setting::enable_scopes_for_with_statement])
     {
@@ -7270,7 +7953,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     }
     else
     {
-        QueryExpressionsAliasVisitor alias_collector(scope.global_with_aliases);
+        QueryExpressionsAliasVisitor alias_collector(scope.global_with_aliases, scope.context);
         alias_collector.visit(query_node_typed.getWithNode());
 
         scope.aliases = scope.global_with_aliases;
@@ -7461,7 +8144,12 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
         scope.allow_resolve_from_using = false;
         bool in_prewhere = scope.in_prewhere;
         scope.in_prewhere = true;
+        /// PREWHERE columns keep their pre-join types: the rollback below cannot descend into a
+        /// lambda body, so promoting here would leave types the storage cannot supply.
+        bool join_use_nulls = scope.join_use_nulls;
+        scope.join_use_nulls = false;
         resolveExpressionNode(prewhere_node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+        scope.join_use_nulls = join_use_nulls;
         scope.in_prewhere = in_prewhere;
         scope.allow_resolve_from_using = allow_resolve_from_using;
 
@@ -7572,8 +8260,6 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
         }
     }
 
-    expandLimitByAll(query_node_typed);
-
     if (query_node_typed.hasLimitByLimit())
     {
         resolveExpressionNode(query_node_typed.getLimitByLimit(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
@@ -7587,11 +8273,13 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     }
 
     if (query_node_typed.hasLimitBy())
-    {
         replaceNodesWithPositionalArguments(query_node_typed.getLimitByNode(), query_node_typed.getProjection().getNodes(), scope);
 
+    /// After the positional arguments: the projection expressions `ALL` expands to are not positions.
+    expandLimitByAll(query_node_typed);
+
+    if (query_node_typed.hasLimitBy())
         resolveExpressionNodeList(query_node_typed.getLimitByNode(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
-    }
 
     if (query_node_typed.hasLimit())
     {

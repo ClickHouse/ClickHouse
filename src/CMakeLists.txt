@@ -114,6 +114,12 @@ add_subdirectory (Daemon)
 add_subdirectory (Loggers)
 add_subdirectory (Formats)
 
+if (ENABLE_GPU)
+    add_subdirectory (GPU)
+
+    add_headers_and_sources(dbms GPU)
+endif ()
+
 if (ENABLE_EXAMPLES)
     add_subdirectory (Examples)
 endif()
@@ -147,10 +153,12 @@ add_headers_and_sources(clickhouse_common_io Common/JSONParsers)
 add_headers_and_sources(clickhouse_common_io Common/HashTable)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler/Nodes)
+add_headers_and_sources(clickhouse_common_io Common/Silk)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler/Nodes/SpaceShared)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler/Nodes/TimeShared)
 add_headers_and_sources(clickhouse_common_io IO)
 add_headers_and_sources(clickhouse_common_io IO/Archives)
+add_headers_and_sources(clickhouse_common_io IO/HTTP)
 add_headers_and_sources(clickhouse_common_io IO/Protobuf)
 add_headers_and_sources(clickhouse_common_io IO/S3)
 add_headers_and_sources(clickhouse_common_io IO/AzureBlobStorage)
@@ -160,6 +168,7 @@ list (REMOVE_ITEM clickhouse_common_io_sources Common/ExceptionExt.cpp)
 
 
 add_headers_and_sources(clickhouse_compression Compression)
+add_headers_and_sources(clickhouse_compression Compression/Adaptive)
 add_library(clickhouse_compression ${clickhouse_compression_headers} ${clickhouse_compression_sources})
 
 if (TARGET ch_contrib::sz3)
@@ -191,6 +200,11 @@ if (TARGET ch_contrib::nats_io)
     add_headers_and_sources(dbms Storages/NATS)
 endif()
 
+if (USE_PULSAR)
+    add_subdirectory(Storages/Pulsar/Client/Proto)
+    add_headers_and_sources(dbms Storages/Pulsar/Client)
+endif()
+
 add_headers_and_sources(dbms Storages/ObjectStorage)
 add_headers_and_sources(dbms Storages/ObjectStorage/Azure)
 add_headers_and_sources(dbms Storages/ObjectStorage/S3)
@@ -211,6 +225,7 @@ add_headers_and_sources(dbms Common/Scheduler/Workload)
 add_headers_and_sources(dbms Core/YTsaurus)
 add_headers_and_sources(dbms Storages/YTsaurus)
 add_headers_and_sources(dbms Storages/BigQuery)
+add_headers_and_sources(dbms Storages/Elasticsearch)
 
 add_headers_and_sources(dbms Core/Streaming)
 add_headers_and_sources(dbms Storages/Streaming)
@@ -219,7 +234,7 @@ add_headers_and_sources(dbms Storages/MergeTree/Streaming/Cursors)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadingPlan)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Subscription)
 
-if (TARGET ch_contrib::amqp_cpp)
+if (USE_RABBITMQ)
     add_headers_and_sources(dbms Storages/RabbitMQ)
 endif()
 
@@ -277,6 +292,8 @@ else()
 endif ()
 
 list(APPEND clickhouse_common_io_sources ${CONFIG_INCLUDE_PATH}/config_version.cpp)
+# Changes with every commit, see NO_LTO_COMPILE_OPTIONS.
+set_source_files_properties(${CONFIG_INCLUDE_PATH}/config_version.cpp PROPERTIES COMPILE_OPTIONS "${NO_LTO_COMPILE_OPTIONS}")
 
 if (NOT ENABLE_SSL)
     list (REMOVE_ITEM clickhouse_common_io_sources Common/OpenSSLHelpers.cpp)
@@ -323,13 +340,9 @@ endif ()
 # the ThreadFuzzer test); see commit d5825ec8 / azat 2024-03-04.
 set_source_files_properties(Common/ThreadFuzzer.cpp PROPERTIES COMPILE_FLAGS "-fomit-frame-pointer -momit-leaf-frame-pointer")
 
-# Arrow IPC buffers use intentionally unaligned int32 offset arrays — suppress the alignment check.
 # RocksDB EmbeddedRocksDB full scan hits a pointer-overflow when a corrupted slice size
 # causes pointer arithmetic to overflow. Pre-existing bug: https://github.com/ClickHouse/ClickHouse/issues/99862
 if (SANITIZE STREQUAL "address,undefined")
-    set_source_files_properties(
-        ${CMAKE_CURRENT_SOURCE_DIR}/Processors/Formats/Impl/ArrowColumnToCHColumn.cpp
-        PROPERTIES COMPILE_FLAGS "-fno-sanitize=alignment")
     set_source_files_properties(
         ${CMAKE_CURRENT_SOURCE_DIR}/Storages/RocksDB/StorageEmbeddedRocksDB.cpp
         PROPERTIES COMPILE_FLAGS "-fno-sanitize=pointer-overflow")
@@ -354,7 +367,8 @@ if (TARGET ch_contrib::azure_sdk)
 endif()
 
 target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::sparsehash)
-target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::stringzilla)
+target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::stringzilla)
+target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::heks)
 if (TARGET ch_contrib::consistent_hashing)
     target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::consistent_hashing)
 endif()
@@ -391,7 +405,10 @@ add_object_library(clickhouse_interpreters Interpreters)
 add_object_library(clickhouse_interpreters_cache Interpreters/Cache)
 add_object_library(clickhouse_interpreters_filecache Interpreters/FileCache)
 add_object_library(clickhouse_interpreters_hash_join Interpreters/HashJoin)
+add_object_library(clickhouse_interpreters_adaptive_aggregation Interpreters/AdaptiveAggregation)
+add_object_library(clickhouse_interpreters_disk_set Interpreters/DiskSet)
 add_object_library(clickhouse_interpreters_access Interpreters/Access)
+add_object_library(clickhouse_interpreters_whatif Interpreters/WhatIf)
 add_object_library(clickhouse_interpreters_mysql Interpreters/MySQL)
 add_object_library(clickhouse_interpreters_clusterproxy Interpreters/ClusterProxy)
 add_object_library(clickhouse_interpreters_jit Interpreters/JIT)
@@ -418,6 +435,7 @@ add_object_library(clickhouse_storages_mergetree_compaction_parts_collectors Sto
 add_object_library(clickhouse_storages_mergetree_compaction_parts_finders Storages/MergeTree/Compaction/PartsFinders)
 add_object_library(clickhouse_storages_mergetree_patch_parts Storages/MergeTree/PatchParts)
 add_object_library(clickhouse_storages_mergetree_projection_index Storages/MergeTree/ProjectionIndex)
+add_object_library(clickhouse_storages_mergetree_whatif Storages/MergeTree/WhatIf)
 add_object_library(clickhouse_storages_statistics Storages/Statistics)
 add_object_library(clickhouse_storages_s3queue Storages/ObjectStorageQueue)
 add_object_library(clickhouse_storages_materializedview Storages/MaterializedView)
@@ -444,6 +462,9 @@ set_source_files_properties(Server/WebUIRequestHandler.cpp PROPERTIES OBJECT_DEP
     "${CMAKE_SOURCE_DIR}/programs/server/play.html;\
 ${CMAKE_SOURCE_DIR}/programs/server/dashboard.html;\
 ${CMAKE_SOURCE_DIR}/programs/server/js/uplot.js;\
+${CMAKE_SOURCE_DIR}/programs/server/js/uplot.min.css;\
+${CMAKE_SOURCE_DIR}/programs/server/js/leaflet.js;\
+${CMAKE_SOURCE_DIR}/programs/server/js/leaflet.css;\
 ${CMAKE_SOURCE_DIR}/programs/server/js/lz-string.js;\
 ${CMAKE_SOURCE_DIR}/programs/server/js/xterm.min.js;\
 ${CMAKE_SOURCE_DIR}/programs/server/js/xterm.min.css;\
@@ -472,14 +493,6 @@ set_source_files_properties(Server/KeeperDashboardRequestHandler.cpp PROPERTIES 
 set_source_files_properties(Server/KeeperJemallocHandler.cpp PROPERTIES OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/programs/server/jemalloc.html")
 
-# Common/FrequencyHolder.cpp embeds files from contrib/nlp-data/ via #embed.
-# Add OBJECT_DEPENDS only if the submodule is checked out.
-set(_nlp_charset "${CMAKE_SOURCE_DIR}/contrib/nlp-data/charset.zst")
-if (EXISTS "${_nlp_charset}")
-    set_source_files_properties(Common/FrequencyHolder.cpp PROPERTIES OBJECT_DEPENDS
-        "${_nlp_charset}")
-endif()
-
 set_source_files_properties(Storages/System/attachInformationSchemaTables.cpp PROPERTIES OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/schemata.sql;\
 ${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/tables.sql;\
@@ -490,7 +503,11 @@ ${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/referential_const
 ${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/statistics.sql;\
 ${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/engines.sql;\
 ${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/character_sets.sql;\
-${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/collations.sql")
+${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/collations.sql;\
+${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/user_privileges.sql;\
+${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/schema_privileges.sql;\
+${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/table_privileges.sql;\
+${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/column_privileges.sql")
 
 if (ENABLE_SSL)
     add_object_library(clickhouse_server_acme Server/ACME)
@@ -498,7 +515,7 @@ endif()
 if (TARGET ch_contrib::ssh)
     add_object_library(clickhouse_server_ssh Server/SSH)
 endif()
-if (TARGET ch_contrib::arrow_flight)
+if (TARGET ch_contrib::arrow_flight_proto)
     add_object_library(clickhouse_server_arrowflight Server/ArrowFlight)
 endif()
 add_object_library(clickhouse_server_embedded_client Server/ClientEmbedded)
@@ -515,6 +532,9 @@ add_object_library(clickhouse_processors_formats_impl Processors/Formats/Impl)
 add_object_library(clickhouse_processors_transforms Processors/Transforms)
 add_object_library(clickhouse_processors_transforms_window Processors/Transforms/Window)
 add_object_library(clickhouse_window_functions WindowFunctions)
+add_object_library(clickhouse_window_functions_common WindowFunctions/Common)
+add_object_library(clickhouse_window_functions_general WindowFunctions/General)
+add_object_library(clickhouse_window_functions_aggregate WindowFunctions/Aggregate)
 add_object_library(clickhouse_processors_sources Processors/Sources)
 add_object_library(clickhouse_processors_sinks Processors/Sinks)
 add_object_library(clickhouse_processors_merges Processors/Merges)
@@ -522,11 +542,14 @@ add_object_library(clickhouse_processors_ttl Processors/TTL)
 add_object_library(clickhouse_processors_merges_algorithms Processors/Merges/Algorithms)
 add_object_library(clickhouse_processors_streaming Processors/Streaming)
 add_object_library(clickhouse_processors_queryplan Processors/QueryPlan)
+add_object_library(clickhouse_processors_queryplan_fragments Processors/QueryPlan/Fragments)
 add_object_library(clickhouse_processors_queryplan_optimizations Processors/QueryPlan/Optimizations)
 add_object_library(clickhouse_processors_queryplan_profiling_execution Processors/QueryPlan/Profiling/Execution)
 add_object_library(clickhouse_processors_queryplan_profiling_metrics Processors/QueryPlan/Profiling/Metrics)
 add_object_library(clickhouse_processors_queryplan_profiling_time Processors/QueryPlan/Profiling/Time)
 add_object_library(clickhouse_processors_queryplan_profiling_analysis Processors/QueryPlan/Profiling/Analysis)
+add_object_library(clickhouse_processors_queryplan_profiling_render Processors/QueryPlan/Profiling/Render)
+add_object_library(clickhouse_processors_queryplan_profiling_capture Processors/QueryPlan/Profiling/Capture)
 add_object_library(clickhouse_processors_queryplan_streaming Processors/QueryPlan/Streaming)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades Processors/QueryPlan/Optimizations/Cascades)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades_rules Processors/QueryPlan/Optimizations/Cascades/Rules)
@@ -548,35 +571,24 @@ if (CMAKE_BUILD_TYPE_UC STREQUAL "DEBUG" AND ARCH_AMD64)
 endif()
 add_object_library(clickhouse_user_defined_functions Functions/UserDefined)
 
-# Libcxx hardening means out-of-bounds checks which causes noticeable degradations for some workflows.
-# TUs where libcxx hardening needs to be disabled are specified here.
-set_property(SOURCE
-    Columns/IColumn.cpp                        # hashjoin_with_large_output
-    Processors/Transforms/WindowTransform.cpp  # window functions
-    Processors/Transforms/Window/SlidingBlocks.cpp  # window functions
-    Processors/Transforms/Window/SlidingIndexes.cpp  # window functions
-    Processors/Transforms/Window/Partition.cpp  # window functions
-    Processors/Transforms/Window/WindowTransformParams.cpp  # window functions
-    WindowFunctions/WindowFunctionRank.cpp                   # window functions
-    WindowFunctions/WindowFunctionDenseRank.cpp              # window functions
-    WindowFunctions/WindowFunctionRowNumber.cpp              # window functions
-    WindowFunctions/WindowFunctionNtile.cpp                  # window functions
-    WindowFunctions/WindowFunctionPercentRank.cpp            # window functions
-    WindowFunctions/WindowFunctionCumeDist.cpp               # window functions
-    WindowFunctions/WindowFunctionNthValue.cpp               # window functions
-    WindowFunctions/WindowFunctionLagLead.cpp                # window functions
-    WindowFunctions/WindowFunctionExponentialTimeDecayed.cpp # window functions
-    WindowFunctions/WindowFunctionNonNegativeDerivative.cpp  # window functions
-    Interpreters/Aggregator.cpp                # destroy_aggregate_states
-    Common/IntervalTree.cpp                    # range_hashed_dictionary
-    PROPERTY COMPILE_FLAGS "-U_LIBCPP_HARDENING_MODE -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_NONE")
-
 if (USE_PARQUET)
     add_object_library(clickhouse_processors_formats_impl_parquet Processors/Formats/Impl/Parquet)
+elseif (USE_AVRO OR USE_ORC)
+    # The Avro and ORC input formats read Iceberg variants with the Parquet variant decoder.
+    list (APPEND dbms_sources Processors/Formats/Impl/Parquet/VariantEncoding.cpp)
+    list (APPEND dbms_headers Processors/Formats/Impl/Parquet/VariantEncoding.h)
 endif()
+
+# Unconditional: when USE_VORTEX is off, the sources compile to the registration stubs.
+add_object_library(clickhouse_processors_formats_impl_vortex Processors/Formats/Impl/Vortex)
+add_object_library(clickhouse_processors_formats_impl_puffin Processors/Formats/Impl/Puffin)
 
 if (USE_ARROW)
     add_object_library(clickhouse_processors_formats_impl_arrow_ipc Processors/Formats/Impl/ArrowIPC)
+endif()
+
+if (USE_ORC)
+    add_object_library(clickhouse_processors_formats_impl_orc Processors/Formats/Impl/ORC)
 endif()
 
 if (TARGET ch_contrib::nuraft)
@@ -587,6 +599,17 @@ endif()
 add_library (dbms STATIC ${dbms_headers} ${dbms_sources})
 
 target_link_libraries (dbms PRIVATE ch_contrib::libdivide daemon)
+
+if (ENABLE_GPU)
+    target_link_libraries (dbms PRIVATE clickhouse_gpu_cudf ch_gpu::cudart ch_contrib::nvcomp)
+
+    # The streams are named as `rmm::cuda_stream_view`, which holds a `cudaStream_t` and nothing
+    # of either standard library. Only the headers are taken: linking the island's targets would
+    # bring their libstdc++ build with them.
+    target_include_directories (dbms SYSTEM BEFORE PRIVATE
+        "$<TARGET_PROPERTY:_cccl,INTERFACE_INCLUDE_DIRECTORIES>"
+        "$<TARGET_PROPERTY:_rmm,INTERFACE_INCLUDE_DIRECTORIES>")
+endif ()
 target_link_libraries (dbms PRIVATE ch_contrib::sql_console_resources)
 target_link_libraries (dbms PRIVATE ch_contrib::clickstack_resources)
 target_link_libraries (dbms PRIVATE ch_contrib::xxHash)
@@ -606,14 +629,16 @@ if (TARGET ch_contrib::llvm)
 endif ()
 
 # Otherwise it will slow down stack traces printing too much.
+set (SYMBOLIZER_SOURCES
+        Common/Elf.cpp
+        Common/Dwarf.cpp
+        Common/MachO.cpp
+        Common/SymbolIndex.cpp
+        Common/ThreadFuzzer.cpp)
 if ("${CMAKE_BUILD_TYPE_UC}" STREQUAL "DEBUG")
-    set_source_files_properties(
-            Common/Elf.cpp
-            Common/Dwarf.cpp
-            Common/MachO.cpp
-            Common/SymbolIndex.cpp
-            Common/ThreadFuzzer.cpp
-            PROPERTIES COMPILE_FLAGS "-O2 ${WITHOUT_COVERAGE_FLAGS}")
+    set_source_files_properties(${SYMBOLIZER_SOURCES} PROPERTIES COMPILE_FLAGS "-O2 ${WITHOUT_COVERAGE_FLAGS}")
+elseif (WITH_COVERAGE)
+    set_property(SOURCE ${SYMBOLIZER_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${WITHOUT_COVERAGE_FLAGS_LIST})
 endif()
 
 target_link_libraries (clickhouse_common_io
@@ -634,11 +659,17 @@ target_link_libraries (clickhouse_compression
             clickhouse_parsers
         PRIVATE
             ch_contrib::lz4
+            ch_contrib::gdeflate
             ch_contrib::zxc
             ch_contrib::roaring
 )
 if (TARGET ch_contrib::fastpfor)
     target_link_libraries (clickhouse_compression PRIVATE ch_contrib::fastpfor)
+endif()
+
+if (TARGET ch_rust::pco)
+    target_include_directories(clickhouse_compression PRIVATE $<TARGET_PROPERTY:ch_rust::pco,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_link_libraries(clickhouse_compression PUBLIC ch_rust::pco)
 endif()
 
 target_link_libraries(clickhouse_common_io
@@ -662,7 +693,7 @@ if (TARGET ch_contrib::libfiu)
 endif()
 
 if (TARGET ch_contrib::silk_fibers)
-    target_link_libraries(clickhouse_common_io PRIVATE ch_contrib::silk_fibers)
+    target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::silk_fibers)
 endif()
 
 if (TARGET ch_contrib::cpuid)
@@ -799,13 +830,13 @@ if (TARGET ch_contrib::capnp)
     target_link_libraries(dbms PRIVATE ch_contrib::capnp)
 endif ()
 
-if (TARGET ch_contrib::parquet)
-    target_link_libraries(dbms PRIVATE ch_contrib::parquet)
+if (TARGET ch_contrib::parquet_format)
+    target_link_libraries(dbms PRIVATE ch_contrib::parquet_format)
 endif ()
 
 # Native Arrow IPC reader/writer needs only the FlatBuffers-generated metadata headers, not the Arrow runtime.
 if (TARGET ch_contrib::arrow_ipc_metadata)
-    target_link_libraries(dbms PRIVATE ch_contrib::arrow_ipc_metadata)
+    target_link_libraries(dbms PUBLIC ch_contrib::arrow_ipc_metadata)
 endif ()
 
 if (TARGET ch_contrib::avrocpp)
@@ -877,10 +908,6 @@ if (TARGET ch_contrib::snappy)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::snappy ch_contrib::crc32c)
 endif()
 
-if (TARGET ch_contrib::amqp_cpp)
-    target_link_libraries(dbms PUBLIC ch_contrib::amqp_cpp)
-endif()
-
 if (TARGET ch_contrib::sqlite)
     target_link_libraries(dbms PUBLIC ch_contrib::sqlite)
 endif()
@@ -899,11 +926,6 @@ if (TARGET ch_contrib::liburing)
 endif()
 
 target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::fast_float)
-
-if (USE_ORC)
-    target_link_libraries(dbms PUBLIC ${ORC_LIBRARIES})
-    target_include_directories(dbms SYSTEM BEFORE PUBLIC ${ORC_INCLUDE_DIR} "${PROJECT_BINARY_DIR}/contrib/orc/c++/include")
-endif ()
 
 if (TARGET ch_contrib::rocksdb)
     target_link_libraries(dbms PUBLIC ch_contrib::rocksdb)
@@ -970,10 +992,6 @@ if (TARGET ch_contrib::prometheus_protobufs)
     target_link_libraries(dbms PUBLIC ch_contrib::prometheus_protobufs)
 endif()
 
-if (TARGET ch_rust::skim)
-    target_include_directories(dbms PRIVATE $<TARGET_PROPERTY:ch_rust::skim,INTERFACE_INCLUDE_DIRECTORIES>)
-    target_link_libraries(dbms PUBLIC ch_rust::skim)
-endif()
 
 if (TARGET ch_contrib::google_cloud_cpp)
     target_link_libraries(dbms PUBLIC ch_contrib::google_cloud_cpp)
@@ -989,18 +1007,30 @@ if (TARGET ch_rust::delta_kernel_rs)
     target_link_libraries(dbms PRIVATE ch_rust::delta_kernel_rs)
 endif ()
 
+if (TARGET ch_rust::vortex)
+    # Last in the link line for the same reason as delta_kernel_rs above: the crate carries its own
+    # zstd and our contrib has to win.
+    target_include_directories(dbms PRIVATE $<TARGET_PROPERTY:ch_rust::vortex,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_link_libraries(clickhouse_common_io PRIVATE ch_rust::vortex)
+    target_link_libraries(dbms PRIVATE ch_rust::vortex)
+endif ()
+
 if (TARGET ch_contrib::sha3iuf)
     target_link_libraries(dbms PUBLIC ch_contrib::sha3iuf)
 endif()
 
-if (TARGET ch_contrib::arrow_flight)
-    target_link_libraries(dbms PUBLIC ch_contrib::arrow_flight)
+if (TARGET ch_contrib::arrow_flight_proto)
+    target_link_libraries(dbms PUBLIC ch_contrib::arrow_flight_proto)
 endif()
 
 
 
 if (ENABLE_BUZZHOUSE)
     target_link_libraries(dbms PRIVATE clickhouse_buzzhouse_proto)
+endif()
+
+if (USE_PULSAR)
+    target_link_libraries(dbms PRIVATE clickhouse_pulsar_proto)
 endif()
 
 if (TARGET ch_rust::wasmtime)
@@ -1023,6 +1053,9 @@ if (ENABLE_TESTS)
     # gtest framework has substandard code
     target_compile_options(unit_tests_dbms PRIVATE
         -Wno-sign-compare
+        # gtest prints pointers in its assertion messages, so the ban on printing of pointers (see the root CMakeLists.txt) is lifted for tests.
+        -UFMT_DISALLOW_POINTERS
+        -U_LIBCPP_DISALLOW_PRINTING_POINTERS
     )
 
     target_compile_definitions(unit_tests_dbms PRIVATE
@@ -1036,6 +1069,7 @@ if (ENABLE_TESTS)
         clickhouse_aggregate_functions
         clickhouse_parsers
         clickhouse_storages_system
+        clickhouse_wyrd
         dbms
         clickhouse_common_zookeeper_base
         clickhouse_common_config
@@ -1047,8 +1081,23 @@ if (ENABLE_TESTS)
         # propagates transitively in full-library builds, so declare the dependency explicitly.
         ch_contrib::lz4)
 
+    target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::heks)
+
+    if (USE_PULSAR)
+        target_link_libraries(unit_tests_dbms PRIVATE clickhouse_pulsar_proto)
+    endif()
+
+    # `gtest_memchr_strlen_page_boundary` calls every x86_64 `memchr` / `strlen` tier directly.
+    if (TARGET libllvmlibc_str_test_candidates)
+        target_link_libraries(unit_tests_dbms PRIVATE libllvmlibc_str_test_candidates)
+    endif()
+
     if (TARGET ch_contrib::krb5)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::krb5)
+    endif()
+
+    if (TARGET ch_contrib::brotli)
+        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::brotli)
     endif()
 
     if (TARGET ch_contrib::simdjson)
@@ -1075,13 +1124,37 @@ if (ENABLE_TESTS)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::hdfs)
     endif()
 
-    if (TARGET ch_contrib::parquet)
-        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::parquet)
+    if (TARGET ch_contrib::parquet_format)
+        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::parquet_format)
+    endif()
+
+    if (TARGET ch_contrib::arrow_ipc_metadata)
+        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::arrow_ipc_metadata)
     endif()
 
     if (TARGET ch_contrib::silk_fibers)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::silk_fibers)
     endif()
+endif ()
+
+if (ENABLE_TESTS)
+    macro (grep_wyrd_gtest_sources BASE_DIR DST_VAR)
+        file(GLOB_RECURSE "${DST_VAR}" CONFIGURE_DEPENDS RELATIVE "${BASE_DIR}" "gtest_wyrd*.cpp")
+    endmacro()
+
+    # attach all wyrd gtest sources
+    grep_wyrd_gtest_sources("${ClickHouse_SOURCE_DIR}/src" wyrd_gtest_sources)
+    clickhouse_add_executable(unit_tests_wyrd ${wyrd_gtest_sources})
+
+    # `dbms` references symbols defined in `clickhouse_functions` and `clickhouse_storages_system`
+    # (e.g. `StorageSystemNumbers`, `clearPointInPolygonCache`). Builds without function and data
+    # sections (the coverage build) cannot drop these references, so the libraries must be linked.
+    target_link_libraries(unit_tests_wyrd PRIVATE
+        clickhouse_wyrd_enabled
+        clickhouse_functions
+        clickhouse_storages_system
+        dbms
+    )
 endif ()
 
 if (TARGET ch_contrib::jwt-cpp)
