@@ -29,3 +29,8 @@ SETTINGS join_algorithm = 'hash', max_bytes_ratio_before_external_join = 0.5;
 SELECT count() FROM (SELECT number AS nk, number AS id FROM numbers(10)) AS l
 RIGHT JOIN (SELECT CAST(NULL AS Nullable(UInt64)) AS nk, number AS id FROM numbers(32000000)) AS r ON l.nk = r.nk AND l.id = r.id
 SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5;
+
+-- Rows the ON filter rejects are kept for an outer join but are not in the hash table, they can still be split.
+SELECT count() FROM numbers(10) AS l
+RIGHT JOIN (SELECT number AS id FROM numbers(32000000)) AS r ON l.number = r.id AND r.id = 0
+SETTINGS join_algorithm = 'grace_hash', max_bytes_ratio_before_external_join = 0.5;
