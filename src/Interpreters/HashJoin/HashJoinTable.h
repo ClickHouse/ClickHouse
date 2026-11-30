@@ -491,7 +491,7 @@ public:
     using Cursor = std::any;
 
     /// `key_class` is the key type of a one-bucket map. A two-level `layout` turns it into the two-level type.
-    /// `robin_hood_mode` comes from the setting `enable_robin_hood_hash_for_joins`: when a two-level map may switch to the Robin Hood mode.
+    /// `robin_hood_mode` says when a two-level map may switch to the Robin Hood mode.
     /// In the mode `OnMemoryPressure` the buckets ask `growth_budget`, which must outlive the table.
     HashJoinTable(
         Type key_class,

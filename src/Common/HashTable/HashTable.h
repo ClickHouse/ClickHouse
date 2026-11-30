@@ -450,7 +450,7 @@ public:
             if (robin_hood_mode == RobinHoodMode::Always)
                 in_place = size_degree >= robin_hood_size_degree;
             /// The smallest hash tables hold no more elements in the Robin Hood mode, so they grow.
-            else if (maxFill(size_degree, true) > maxFill(size_degree, false))
+            else if (robin_hood_mode == RobinHoodMode::OnMemoryPressure && maxFill(size_degree, true) > maxFill(size_degree, false))
                 in_place = budget->preferSmallerTable(bufSize() * ((1ULL << step) - 1), bufSize());
         }
 
@@ -474,7 +474,7 @@ public:
         {
             robin_hood_size = plain_size_degree > robin_hood_size_degree;
         }
-        else if ((1ULL << plain_size_degree) > bufSize())
+        else if (robin_hood_mode == RobinHoodMode::OnMemoryPressure && (1ULL << plain_size_degree) > bufSize())
         {
             robin_hood_size = budget->preferSmallerTable((1ULL << plain_size_degree) - bufSize(), bufSize());
             first_size_degree = initial_size_degree;

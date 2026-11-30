@@ -6,6 +6,7 @@
 /// How a hash table grower may use the Robin Hood mode, see `HashTableGrowerWithPrecalculationAndRobinHood`.
 enum class RobinHoodMode : UInt8
 {
+    Never,
     /// Switch to it, in place instead of growing, when `HashTableGrowthBudget` says that growing costs too much memory.
     OnMemoryPressure,
     /// Switch to it when the hash table becomes large.

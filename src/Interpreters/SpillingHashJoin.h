@@ -145,8 +145,8 @@ private:
     /// instead of holding all of it in bucket 0 until the next spill request (MergeJoin always
     /// puts the drained blocks on disk right away).
     void switchToExternalJoin(JoinBuildContext context, bool spill_immediately = false);
-    /// Unless `enable_robin_hood_hash_for_joins` is set, halves the hash tables of `hash_join` when that fits in memory and makes
-    /// `too_many_bytes` false for the bytes of the join. Returns whether the join can go on in memory.
+    /// If the hash tables of `hash_join` switch to the Robin Hood mode under memory pressure, halves them when that fits in memory
+    /// and makes `too_many_bytes` false for the bytes of the join. Returns whether the join can go on in memory.
     bool stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> too_many_bytes);
     /// Every insert into the external join funnels through here: MergeJoin inserts are
     /// serialized by `merge_join_insert_mutex` (single-threaded build), GraceHashJoin inserts

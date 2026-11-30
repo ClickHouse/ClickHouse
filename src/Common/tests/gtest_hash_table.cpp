@@ -955,12 +955,24 @@ TEST(HashTableRobinHood, GrowerOnMemoryPressure)
     ASSERT_TRUE(robin_hood_sized.isRobinHood());
     ASSERT_FALSE(robin_hood_sized.overflow(600));
 
-    /// The mode `Always` needs no budget.
+    /// The modes `Always` and `Never` need no budget.
     Grower always;
     always.setRobinHoodMode(RobinHoodMode::Always, nullptr);
+    Grower never;
+    never.setRobinHoodMode(RobinHoodMode::Never, nullptr);
     for (size_t i = 0; i < 10; ++i)
+    {
         always.increaseSize();
+        never.increaseSize();
+    }
     ASSERT_TRUE(always.isRobinHood());
+    ASSERT_FALSE(never.isRobinHood());
+
+    Grower never_sized;
+    never_sized.setRobinHoodMode(RobinHoodMode::Never, nullptr);
+    never_sized.set(600);
+    ASSERT_EQ(never_sized.bufSize(), 2048);
+    ASSERT_FALSE(never_sized.isRobinHood());
 }
 
 TEST(HashTableRobinHood, OnMemoryPressureKeepsTheInvariants)

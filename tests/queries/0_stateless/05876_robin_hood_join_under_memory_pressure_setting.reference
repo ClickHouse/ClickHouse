@@ -1,0 +1,3 @@
+0: the same result, spilled 1, switched 0, halved 0
+1: the same result, spilled 0, switched 0, halved 1
+compatibility 26.11	false

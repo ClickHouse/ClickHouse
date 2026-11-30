@@ -875,7 +875,8 @@ public:
     void setSpillThreshold(size_t max_bytes_before_external_join) { data->growth_budget.setSpillThreshold(max_bytes_before_external_join); }
 
     /// What `halveHashTables` would do now: the bytes it would free, and the most it would allocate at once, a new bucket
-    /// buffer per thread. Both are 0 with `enable_robin_hood_hash_for_joins = 1`. Call it while no build thread inserts.
+    /// buffer per thread. Both are 0 unless the buckets are in the mode `RobinHoodMode::OnMemoryPressure`.
+    /// Call it while no build thread inserts.
     struct Halving
     {
         size_t freed_bytes = 0;

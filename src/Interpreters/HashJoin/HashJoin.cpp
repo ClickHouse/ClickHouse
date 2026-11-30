@@ -133,6 +133,13 @@ size_t capReserveAtSpillBudget(size_t keys, size_t max_reserve_bytes, size_t cel
     return std::min(keys, max_reserve_bytes / (SPILL_THRESHOLD_DIVISOR * max_cells_per_key * cell_size));
 }
 
+RobinHoodMode robinHoodMode(const TableJoin & table_join)
+{
+    if (table_join.enableRobinHoodHashForJoins())
+        return RobinHoodMode::Always;
+    return table_join.enableRobinHoodHashUnderMemoryPressure() ? RobinHoodMode::OnMemoryPressure : RobinHoodMode::Never;
+}
+
 Block filterColumnsPresentInSampleBlock(const Block & block, const Block & sample_block)
 {
     Block filtered_block;
@@ -453,7 +460,7 @@ HashJoin::HashJoin(
                 strictness,
                 maps_kind,
                 build_layout,
-                table_join->enableRobinHoodHashForJoins() ? RobinHoodMode::Always : RobinHoodMode::OnMemoryPressure,
+                robinHoodMode(*table_join),
                 &table_budget));
     }
     chassert(std::ranges::all_of(data->tables, [&](const auto & table) { return table->type() == keyType(); }));
@@ -1675,7 +1682,7 @@ HashJoin::RightTableData::~RightTableData()
 
 HashJoin::Halving HashJoin::estimateHalvingHashTables() const
 {
-    if (table_join->enableRobinHoodHashForJoins())
+    if (robinHoodMode(*table_join) != RobinHoodMode::OnMemoryPressure)
         return {};
     Halving halving;
     size_t largest_new_bucket_bytes = 0;
