@@ -192,10 +192,10 @@ public:
 
     bool empty() const { return is_empty.load(); }
 
-    std::vector<RightPart> startJoining()
+    VectorWithMemoryTracking<RightPart> startJoining()
     {
         LOG_TRACE(log, "Joining file bucket {}", idx);
-        std::vector<RightPart> parts;
+        VectorWithMemoryTracking<RightPart> parts;
         {
             std::unique_lock<std::mutex> left_lock(left_file_mutex);
             std::unique_lock<std::mutex> right_lock(right_file_mutex);
@@ -256,8 +256,8 @@ private:
         if (right_part_bytes >= RIGHT_PART_BYTES)
         {
             const size_t next_position = right_file.getHolder()->startNewBlock();
-            right_parts.back().end = next_position;
             right_parts.push_back(RightPart{.position = next_position});
+            right_parts[right_parts.size() - 2].end = next_position;
             right_part_bytes = 0;
         }
     }
@@ -283,7 +283,7 @@ private:
 
     std::atomic_bool is_empty = true;
     /// Guarded by `right_file_mutex`.
-    std::vector<RightPart> right_parts = {RightPart{}};
+    VectorWithMemoryTracking<RightPart> right_parts = {RightPart{}};
     size_t right_part_bytes = 0;
 
     std::atomic<State> state;
@@ -913,7 +913,7 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
     return nullptr;
 }
 
-size_t GraceHashJoin::loadBucketInParallel(const std::vector<RightPart> & parts, size_t threads)
+size_t GraceHashJoin::loadBucketInParallel(const VectorWithMemoryTracking<RightPart> & parts, size_t threads)
 {
     if (!load_pool)
         load_pool = std::make_unique<ThreadPool>(CurrentMetrics::GraceHashJoinLoadThreads,
@@ -922,7 +922,7 @@ size_t GraceHashJoin::loadBucketInParallel(const std::vector<RightPart> & parts,
 
     auto next_part = std::make_shared<std::atomic<size_t>>(0);
     auto num_rows = std::make_shared<std::atomic<size_t>>(0);
-    auto load = [this, parts, next_part, num_rows, threads](size_t stream)
+    auto load = [this, &parts, next_part, num_rows, threads](size_t stream)
     {
         const auto context = JoinBuildContext::forStream(stream, threads);
         for (size_t i = next_part->fetch_add(1); i < parts.size(); i = next_part->fetch_add(1))

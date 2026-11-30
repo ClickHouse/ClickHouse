@@ -10830,7 +10830,7 @@ Possible values:
 
 - `auto` — `parallel_hash_join_threshold` decides, from the estimated number of rows in the right table. See that setting for a join without an estimate.
 - `serial` — the hash table is one part, filled by one thread, whatever the estimate.
-- `parallel` — the hash table is split into parts that up to `max_threads` threads fill at the same time (one thread with `max_threads = 1`), whatever the estimate. A grace hash join then also splits the hash table of every bucket that it loads from disk with more than 8 MiB of right-side data, and loads that bucket on up to `max_threads` threads. Under a memory limit this needs more memory than loading it on one thread.
+- `parallel` — the hash table is split into parts that up to `max_threads` threads fill at the same time (one thread with `max_threads = 1`), whatever the estimate. A grace hash join then also splits the hash table of each bucket that it loads from disk with more than 8 MiB of right-side data, and loads that bucket on up to `max_threads` threads. It still loads a bucket on one thread when `max_bytes_in_join` is set, when `legacy_join_size_limits_trigger_spilling` is enabled, or when the empty split table would take more than a quarter of the spill threshold. Under a memory limit, loading on several threads needs more memory than loading on one.
 
 Some joins always build one part, whatever the value:
 

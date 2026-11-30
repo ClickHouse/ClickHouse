@@ -12,6 +12,7 @@
 #include <Common/MultiVersion.h>
 #include <Common/SharedMutex.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 
 #include <mutex>
@@ -145,7 +146,7 @@ private:
     };
 
     /// Loads the current bucket's right file on `threads` threads, each reading its own parts. Returns the rows read.
-    size_t loadBucketInParallel(const std::vector<RightPart> & parts, size_t threads);
+    size_t loadBucketInParallel(const VectorWithMemoryTracking<RightPart> & parts, size_t threads);
 
     /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
     void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
