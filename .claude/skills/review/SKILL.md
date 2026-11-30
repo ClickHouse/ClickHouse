@@ -205,7 +205,7 @@ SEVERITY MODEL – WHAT DESERVES A COMMENT
 Severity comes from user/system impact and confidence, not from which prompt uncovered the issue.
 
 An unresolved Blocker thread holds the full CI and the merge of the PR. A Blocker is a defect from the list below that the PR introduces, or a pre-existing one that the PR claims to fix (see ATTRIBUTION). Two kinds of findings are never Blockers:
-- A defect that can be reached only after an administrator deliberately sets something up on the server: files, symlinks, or permissions on its disk, or its configuration. It is a Major when the setup is an ordinary use of a documented feature, and not a finding when the setup itself grants what the finding describes or only makes sense to weaken the server.
+- A defect that can be reached only after an administrator deliberately sets something up on the server: files, symlinks, or permissions on its disk, or its configuration. It is a Major when the setup is an ordinary use of a documented feature, and not a finding when the setup itself grants what the finding describes or only makes sense to weaken the server. This never lowers a security defect that a user other than the administrator can reach (a leak, such as a runtime address, an access bypass, or a privilege escalation): it keeps its severity.
 - Findings about tests, documentation, performance evidence, or PR metadata.
 
 **Blockers** – must be fixed before merge
