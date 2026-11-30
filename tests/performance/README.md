@@ -29,8 +29,10 @@ same rule and enable both architectures: submodules, build files, compiler image
 the performance harness, fixtures and server configuration, setting defaults,
 and the constants in `src/Core/Defines.h` used by default expressions.
 The `ci-force-all` label runs the full suite on eight shards per architecture.
-Full runs retain the existing query sampling settings. Master, release, nightly
-and special Iceberg comparisons keep their existing behavior.
+Full runs, and the Iceberg runs of a pull request, measure every query of each
+test XML the pull request adds or changes, and at most 10 queries, chosen at
+random, of every other test unless it sets `run_all_queries="1"`. Master,
+release, nightly and special Iceberg comparisons do not use coverage selection.
 
 Each job attaches `performance_selection.json` with its tests, selection reasons,
 coverage identities, source mapping gaps and query policy. Tests whose coverage
@@ -92,13 +94,13 @@ Test template:
 
 The drop queries also run when the test fails, and a test whose drop queries cannot be shown to have cleaned up stops the rest of its batch.
 
-Currently, do not use `run_all_queries="1"` outside the standard benchmarks `clickbench.xml`, `tpch.xml` and `tpcds.xml`. Master runs and full pull request runs measure at most 10 queries of a test, chosen at random, and the attribute makes them measure every query of the test, which slows down CI. The nightly job runs all queries of every test anyway.
+Currently, do not use `run_all_queries="1"` outside the standard benchmarks `clickbench.xml`, `tpch.xml` and `tpcds.xml`. Master runs and full pull request runs measure at most 10 queries of a test, chosen at random, and the attribute makes them measure every query of the test, which slows down CI. A pull request measures every query of each test XML it adds or changes without the attribute, and the nightly job runs all queries of every test anyway.
 
 If your test takes more than 10 minutes, please, add tag `long` to have an opportunity to run all tests and skip long ones.
 
 ### Queries whose time keeps growing with each run
 
-Every query runs several times on the same tables, with nothing reset between the runs. The check of a pull request that adds or changes a test fails when the time of a query of the test keeps growing with each run on the tested server (at least 5 runs, correlation of run number and time above 0.8, last run over first above 1.2). Queries that only read (no shell script and no `INSERT`, `ALTER`, `OPTIMIZE`, `SYSTEM` or other statement that writes) are not checked: their runs read the same data, so a slower run there comes from the host. Usually each run reads what the previous runs changed, for example a table that grows with every timed `INSERT`. A pull request job runs at most 10 queries of a test, chosen at random, unless the test sets `run_all_queries="1"`. Make every run do the same work, for example write to `/dev/null` instead of a file, or make an `UPDATE` skip the rows it already rewrote.
+Every query runs several times on the same tables, with nothing reset between the runs. The check of a pull request that adds or changes a test fails when the time of a query of the test keeps growing with each run on the tested server (at least 5 runs, correlation of run number and time above 0.8, last run over first above 1.2). Queries that only read (no shell script and no `INSERT`, `ALTER`, `OPTIMIZE`, `SYSTEM` or other statement that writes) are not checked: their runs read the same data, so a slower run there comes from the host. Usually each run reads what the previous runs changed, for example a table that grows with every timed `INSERT`. Make every run do the same work, for example write to `/dev/null` instead of a file, or make an `UPDATE` skip the rows it already rewrote.
 
 ### Unstable queries in a new or changed test
 
@@ -205,6 +207,8 @@ A timeout on the reference side only of an SQL query that only reads (`SELECT`, 
 * Every test runs under `timeout -k 60` with a 4-hour budget. A non-zero exit always leaves an error record (`124`: budget expired, `137`: killed), so the job is red. A failed upload of the required results (raw runs, query metrics, test times) is red too.
 * Teardown: on exit, including `SIGTERM`, `perf.py` runs the drop queries on every server that ran setup and prints `teardown-complete` only if all of them succeeded (a missing table is accepted on a reference whose setup failed). Without that line the harness records `teardown incomplete, stopping the batch` and runs no further tests on that host; what was measured is still reported.
 * Changes reported by the nightly are unconfirmed: `confirm_changes` is skipped, and the repetition from night to night is the confirmation.
+
+Without `--long` (the `master_head` jobs of pull requests and master), the tests and the log export end 10 minutes before `job_end` (`TESTS_END_RESERVE_SEC`), so that the report fits into the job timeout. Each test runs under `timeout -k 60` with the time left. A test cut by it, or not started, is an error record, so the job is red with its report. The log export gets the rest of that time, down to dropping the export without sending the logs. `perf.py` runs its teardown on `SIGTERM` in every mode.
 
 To get the text of a reported `query_index` (0-based, after substitutions), check out the tests of that run and use `tests/performance/scripts/perf.py --print-queries tests/performance/<test>.xml --queries-to-run <query_index>`.
 
