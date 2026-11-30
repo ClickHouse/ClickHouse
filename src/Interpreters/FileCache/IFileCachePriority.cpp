@@ -28,31 +28,27 @@ IFileCachePriority::IFileCachePriority(QueueType queue_type_, size_t max_size_, 
 {
 }
 
-void IFileCachePriority::setSettings(const FileCachePrioritySettings & settings)
+void IFileCachePriority::registerMaintenanceJobs(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings)
 {
-    priority_settings = settings;
-}
-
-void IFileCachePriority::registerMaintenanceJobs(FileCacheMaintenanceTask & task)
-{
+    setMaintenanceTask(task, settings);
     /// The first interval is counted from now. A zero time point would make the first run clean up at once.
-    next_invalidated_entries_cleanup_time = FileCacheMaintenanceTask::Clock::now() + priority_settings.invalidated_entries_cleanup_interval;
+    next_invalidated_entries_cleanup_time
+        = FileCacheMaintenanceTask::Clock::now() + settings.invalidated_entries_cleanup_interval.load(std::memory_order_relaxed);
     task.addJob(
         "clean up invalidated entries", [this](MaintenanceTimePoint now) { return cleanUpInvalidatedEntriesIfDue(now); });
-    setMaintenanceTask(task, priority_settings.invalidated_entries_cleanup_threshold);
 }
 
-void IFileCachePriority::setMaintenanceTask(FileCacheMaintenanceTask & task, size_t threshold)
+void IFileCachePriority::setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings)
 {
-    invalidated_entries_cleanup_threshold = threshold;
+    priority_settings = &settings;
     maintenance_task = &task;
 }
 
 IFileCachePriority::MaintenanceTimePoint IFileCachePriority::cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now)
 {
-    const auto interval = priority_settings.invalidated_entries_cleanup_interval;
-    const auto max_batch = priority_settings.invalidated_entries_cleanup_max_batch;
-    if (getInvalidatedEntriesCountApprox() < invalidated_entries_cleanup_threshold
+    const auto interval = priority_settings->invalidated_entries_cleanup_interval.load(std::memory_order_relaxed);
+    const auto max_batch = priority_settings->invalidated_entries_cleanup_max_batch.load(std::memory_order_relaxed);
+    if (getInvalidatedEntriesCountApprox() < priority_settings->invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed)
         && now < next_invalidated_entries_cleanup_time)
         return next_invalidated_entries_cleanup_time;
 

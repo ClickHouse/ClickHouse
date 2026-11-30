@@ -18,26 +18,29 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-FileCacheMaintenanceTask::FileCacheMaintenanceTask(String log_name_)
+FileCacheMaintenanceTask::FileCacheMaintenanceTask(BackgroundSchedulePool & pool, String log_name_)
     : log_name(std::move(log_name_))
+    , task(pool.createTask(StorageID::createEmpty(), log_name, [this] { run(); }))
 {
+    /// A new task can already be scheduled. A deactivated one cannot, so a `wake` before `start` only sets the flag.
+    task->deactivate();
 }
 
 void FileCacheMaintenanceTask::addJob(String job_name, Job job)
 {
-    if (task)
+    if (started)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot add job `{}` to a maintenance task which was already started", job_name);
 
     jobs.push_back({std::move(job_name), std::move(job)});
 }
 
-void FileCacheMaintenanceTask::start(BackgroundSchedulePool & pool)
+void FileCacheMaintenanceTask::start()
 {
-    if (task)
+    if (started)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Maintenance task `{}` was already started", log_name);
 
-    task = pool.createTask(StorageID::createEmpty(), log_name, [this] { run(); });
-    task->schedule();
+    started = true;
+    task->activateAndSchedule();
 }
 
 void FileCacheMaintenanceTask::wake()
@@ -46,14 +49,13 @@ void FileCacheMaintenanceTask::wake()
     if (wake_requested.load(std::memory_order_relaxed) || wake_requested.exchange(true))
         return;
 
-    if (task && task->schedule())
+    if (task->schedule())
         ProfileEvents::increment(ProfileEvents::FilesystemCacheMaintenanceTaskWakeUps);
 }
 
 void FileCacheMaintenanceTask::stop()
 {
-    if (task)
-        task->deactivate();
+    task->deactivate();
 }
 
 void FileCacheMaintenanceTask::run()

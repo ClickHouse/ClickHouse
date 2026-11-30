@@ -232,7 +232,8 @@ void LRUFileCachePriority::addInvalidatedRef(std::weak_ptr<Entry> entry, LRUQueu
 
     /// `wake` is called outside `invalidated_mutex`, because it can take the lock of the schedule pool task.
     /// It is called once, when the count reaches the threshold: the run which it starts sees the later entries too.
-    if (maintenance_task && prev + 1 == invalidated_entries_cleanup_threshold)
+    if (maintenance_task
+        && prev + 1 == priority_settings->invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed))
         maintenance_task->wake();
 }
 

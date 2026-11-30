@@ -132,12 +132,12 @@ public:
 protected:
     [[noreturn]] CachePriorityGuard & getPriorityGuard() const override;
 
-    void setMaintenanceTask(FileCacheMaintenanceTask & task, size_t threshold) override
+    void setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings) override
     {
-        /// The threshold is stored in this priority too: the cleanup job of a top-level priority reads it from here.
-        IFileCachePriority::setMaintenanceTask(task, threshold);
-        getPriority(SegmentType::Data).setMaintenanceTask(task, threshold);
-        getPriority(SegmentType::System).setMaintenanceTask(task, threshold);
+        /// The settings are stored in this priority too: the cleanup job of a top-level priority reads them from here.
+        IFileCachePriority::setMaintenanceTask(task, settings);
+        getPriority(SegmentType::Data).setMaintenanceTask(task, settings);
+        getPriority(SegmentType::System).setMaintenanceTask(task, settings);
     }
 
     size_t removeInvalidatedEntries(size_t max_batch) override

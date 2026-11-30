@@ -405,12 +405,9 @@ public:
 
     virtual void resetEvictionPos(EvictionCursor cursor) = 0;
 
-    /// Must be called before `registerMaintenanceJobs`, and only on the top-level priority of a cache.
-    void setSettings(const FileCachePrioritySettings & settings);
-
     /// Adds the jobs of this priority to `task` and lets the priority wake it. Called once, by `FileCache` on its
-    /// top-level priority, before `task.start`. `task` must be stopped before this priority is destroyed.
-    void registerMaintenanceJobs(FileCacheMaintenanceTask & task);
+    /// top-level priority, before `task.start`. `task` and `settings` must outlive this priority.
+    void registerMaintenanceJobs(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings);
 
     struct UsageStat
     {
@@ -519,9 +516,9 @@ protected:
     /// return a redirected guard, and by the Overcommit/Split wrappers to throw.
     virtual CachePriorityGuard & getPriorityGuard() const { return priority_guard; }
 
-    /// Lets this priority wake `task` once `threshold` invalidated entries accumulate in one of its queues.
+    /// Lets this priority wake `task` once the threshold of invalidated entries from `settings` is reached in a queue.
     /// A wrapper must pass the call on to its inner priorities. Only the top-level priority adds jobs.
-    virtual void setMaintenanceTask(FileCacheMaintenanceTask & task, size_t threshold);
+    virtual void setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings);
 
     /// Removes up to `max_batch` invalidated entries and returns the number removed. Each entry is removed under the
     /// write lock of its queue. A wrapper removes from all its inner priorities.
@@ -541,8 +538,8 @@ protected:
 
     /// Owned by `FileCache`. Null in a priority without a task, as in a query priority or in a test.
     FileCacheMaintenanceTask * maintenance_task = nullptr;
-    /// Wake `maintenance_task` once a queue accumulates this many invalidated entries.
-    size_t invalidated_entries_cleanup_threshold = 0;
+    /// Owned by `FileCache`. Set together with `maintenance_task`.
+    const FileCachePrioritySettings * priority_settings = nullptr;
 
 private:
     /// The same type as `FileCacheMaintenanceTask::TimePoint`, written out to avoid including that header here.
@@ -552,8 +549,7 @@ private:
     /// a batch is not full. A job of the maintenance task.
     MaintenanceTimePoint cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now);
 
-    /// The members below are set and used only in the top-level priority of a cache.
-    FileCachePrioritySettings priority_settings;
+    /// Used only in the top-level priority of a cache.
     MaintenanceTimePoint next_invalidated_entries_cleanup_time;
 };
 

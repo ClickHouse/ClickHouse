@@ -314,8 +314,9 @@ private:
     const size_t drop_cache_threads;
     std::unique_ptr<ThreadPool> drop_cache_pool;
 
-    /// Must outlive `main_priority`, which keeps a pointer to it, so it is declared first.
+    /// Both must outlive `main_priority`, which keeps pointers to them, so they are declared first.
     FileCacheMaintenanceTask maintenance_task;
+    FileCachePrioritySettings priority_settings;
 
     /// Per-client last-access timestamps live in the overcommit priority's
     /// `CacheUsage` (reached via `main_priority`). The TTL and check interval are

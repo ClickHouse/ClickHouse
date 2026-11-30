@@ -127,13 +127,13 @@ public:
     CachePriorityGuard & getPriorityGuardForTests() { return getPriorityGuard(); }
 
 protected:
-    void setMaintenanceTask(FileCacheMaintenanceTask & task, size_t threshold) override
+    void setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings) override
     {
         /// The task is stored in this priority too: `OvercommitFileCachePriority` copies it from here into the
         /// per-user priorities which it creates later.
-        IFileCachePriority::setMaintenanceTask(task, threshold);
-        protected_queue.setMaintenanceTask(task, threshold);
-        probationary_queue.setMaintenanceTask(task, threshold);
+        IFileCachePriority::setMaintenanceTask(task, settings);
+        protected_queue.setMaintenanceTask(task, settings);
+        probationary_queue.setMaintenanceTask(task, settings);
     }
 
     size_t removeInvalidatedEntries(size_t max_batch) override
