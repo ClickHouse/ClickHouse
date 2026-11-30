@@ -24,9 +24,11 @@ trap cleanup EXIT
 rm -rf "${BASE}"
 mkdir -p "${BASE}"
 
-# The attach probes the missing file without creating it and logs the failure; the log line is
-# forwarded to the client by `send_logs_level`, so keep it out of the test output.
-${CLICKHOUSE_CLIENT} --query "ATTACH DATABASE ${ATTACHED_DB} ENGINE = SQLite('${DB_PATH}')" 2>/dev/null
+CLIENT_TRACE=$(echo "${CLICKHOUSE_CLIENT}" | sed 's/'"--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}"'/--send_logs_level=trace/g')
+
+# The attach probes the missing file without creating it and logs the failure; capture the streamed
+# log for the check below.
+ATTACH_LOGS=$(${CLIENT_TRACE} --query "ATTACH DATABASE ${ATTACHED_DB} ENGINE = SQLite('${DB_PATH}')" 2>&1)
 
 # Table enumeration must not throw while the database file is missing: one broken SQLite database
 # must not fail `SHOW TABLES` or queries over `system.tables` that enumerate all databases
@@ -41,9 +43,11 @@ ${CLICKHOUSE_CLIENT} --query "SELECT * FROM ${ATTACHED_DB}.t1" 2>&1 | grep -oF '
 # A client receives the errors and log records of its query before its access to the database is checked,
 # so they must not name the database file.
 echo 'The errors of a query do not name the database file:'
-CLIENT_TRACE=$(echo "${CLICKHOUSE_CLIENT}" | sed 's/'"--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}"'/--send_logs_level=trace/g')
 OUTPUT=$(${CLIENT_TRACE} --query "SHOW TABLES FROM ${ATTACHED_DB}" 2>&1; ${CLIENT_TRACE} --query "SELECT * FROM ${ATTACHED_DB}.t1" 2>&1)
-grep -qF 'Cannot access sqlite database' <<< "${OUTPUT}" && ! grep -qF '04549_sqlite_db_missing_' <<< "${OUTPUT}" && echo 'yes' || echo 'no'
+MESSAGES=$(printf '%s\n%s\n' "${ATTACH_LOGS}" "${OUTPUT}" | grep -F 'Cannot access sqlite database')
+grep -qF '<Error> SQLiteEngine: Cannot access sqlite database' <<< "${ATTACH_LOGS}" \
+    && grep -qF 'Cannot access sqlite database' <<< "${OUTPUT}" \
+    && ! grep -qF '04549_sqlite_db_missing_' <<< "${MESSAGES}" && echo 'yes' || echo 'no'
 
 if [[ -e "${DB_PATH}" ]]; then
     echo 'SQLite database file was created by ATTACH'

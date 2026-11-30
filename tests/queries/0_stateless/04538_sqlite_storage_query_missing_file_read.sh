@@ -11,7 +11,9 @@ DB_PATH="${BASE}/data.sqlite"
 
 function cleanup()
 {
-    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_04538" \
+    # `DROP TABLE IF EXISTS` does not drop a detached table, so attach it first.
+    ${CLICKHOUSE_CLIENT} --query "ATTACH TABLE IF NOT EXISTS t_04538" \
+        && ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_04538" \
         && rm -rf "${BASE}"
 }
 trap cleanup EXIT
@@ -37,3 +39,6 @@ if [[ -e "${DB_PATH}" ]]; then
 else
     echo 'SQLite database file was not created'
 fi
+
+# Restore the file, so that a table a failed cleanup leaves behind can still open its database.
+sqlite3 "${DB_PATH}" 'CREATE TABLE source(id INTEGER);'

@@ -12,7 +12,9 @@ DB_PATH="${DB_DIR}/data.sqlite"
 
 function cleanup()
 {
-    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_04499" \
+    # `DROP TABLE IF EXISTS` does not drop a detached table, so attach it first.
+    ${CLICKHOUSE_CLIENT} --query "ATTACH TABLE IF NOT EXISTS t_04499" \
+        && ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_04499" \
         && rm -rf "${BASE}"
 }
 trap cleanup EXIT
