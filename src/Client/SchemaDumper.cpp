@@ -906,9 +906,10 @@ void dumpDatabaseSchema(
             "The `--dump-schema-exclude` database list {} contains no database names", quoteString(exclude_databases));
 
     /// Materialized-view target columns are required to hide inner storage and order explicit targets.
+    /// The filter keeps the probe from listing external databases, which would contact their services.
     try
     {
-        fetch("SELECT target_database, target_table FROM system.tables LIMIT 0");
+        fetch("SELECT target_database, target_table FROM system.tables WHERE database = 'system' AND name = 'tables'");
     }
     catch (const Exception & e)
     {
