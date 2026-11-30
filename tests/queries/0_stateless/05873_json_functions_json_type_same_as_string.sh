@@ -3,8 +3,8 @@
 # no-fasttest: the Fast test build has neither simdjson nor rapidjson.
 # no-flaky-check: it analyzes thousands of function calls, and the thread fuzzer of the flaky check slows each one down.
 
-# Every function of src/Functions/FunctionsJSON.cpp that takes a `JSON` argument (all but `JSONExtractLeafValues` and
-# `JSONExtractLeafPathsAndValues`, which reject it) must return for a `JSON` column what it returns for the same
+# Every function of src/Functions/FunctionsJSON.cpp that takes a `JSON` argument (but `JSONExtractLeafValues` and
+# `JSONExtractLeafPathsAndValues`, which have their own test) must return for a `JSON` column what it returns for the same
 # document as a `String`. The expected side runs the function on the source document where the `JSON` type keeps it
 # as is, and on `c::String` where the type normalizes it (dropped nulls and empty objects, sorted keys, a dotted key
 # stored as a nested path, typed paths). Every mismatching (call, row) is printed.

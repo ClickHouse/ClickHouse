@@ -75,8 +75,7 @@ SELECT JSONExtract('{"t":["a","b"]}', 't', 'Nullable(Tuple(x String, y String))'
 SELECT JSONExtract('{"m":{"k1":["a","b"],"k2":{"x":"c","y":"d"}}}', 'm', 'Map(String, Tuple(x String, y String))');
 SELECT JSONExtractKeysAndValues('{"k1":["a","b"],"k2":{"x":"c","y":"d"}}', 'Tuple(x String, y String)');
 
--- The setting applies to the JSON data type as to a JSON string: the value is
--- extracted from the JSON text of the column.
+-- The setting applies to the JSON data type as to a JSON string.
 
 -- A typed path keeps the positional array fill on insert and on extraction.
 CREATE TABLE t_05045_json (j JSON(t Tuple(x Int64, y Int64))) ENGINE = MergeTree ORDER BY tuple();
