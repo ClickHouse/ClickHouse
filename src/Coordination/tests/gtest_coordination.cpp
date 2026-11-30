@@ -59,6 +59,9 @@ namespace DB::CoordinationSetting
     extern const CoordinationSettingsInt64 snapshot_zstd_compression_level;
     extern const CoordinationSettingsUInt64 write_snapshot_version;
     extern const CoordinationSettingsUInt64 write_log_entry_version;
+    extern const CoordinationSettingsUInt64 max_request_queue_bytes_size;
+    extern const CoordinationSettingsUInt64 max_response_queue_bytes_size;
+    extern const CoordinationSettingsMilliseconds operation_timeout_ms;
 }
 
 namespace DB::ErrorCodes
@@ -2213,6 +2216,8 @@ public:
     {
         return dispatcher.in_flight_batches[batch_idx % dispatcher.in_flight_batches.size()].late_reads.add(read);
     }
+
+    static size_t responsesQueueSize(const KeeperRequestDispatcher & dispatcher) { return dispatcher.responses_queue.size(); }
 };
 
 class KeeperRequestDispatcherOldTestAccessor
@@ -2315,7 +2320,7 @@ struct DispatcherFixture
         };
     }
 
-    DispatcherFixture()
+    explicit DispatcherFixture(std::shared_ptr<DB::CoordinationSettings> settings = nullptr)
     {
         std::string xml = R"(<clickhouse><keeper_server>
             <server_id>1</server_id>
@@ -2327,7 +2332,7 @@ struct DispatcherFixture
         std::stringstream stream(xml); // NOLINT(readability-isolate-declaration)
         config = new Poco::Util::XMLConfiguration(stream);
 
-        keeper_context = ::makeKeeperContext(false, nullptr);
+        keeper_context = ::makeKeeperContext(false, std::move(settings));
         keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", dir.path));
         keeper_context->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", dir.path));
         keeper_context->setStateFileDisk(std::make_shared<DB::DiskLocal>("StateFile", dir.path));
@@ -3014,6 +3019,80 @@ TEST(KeeperDispatcher, FourLetterCommandsDrainBeforeShutdown)
     ASSERT_EQ(commands_drained.wait_for(std::chrono::seconds(1)), std::future_status::ready)
         << "finishing a four-letter command did not unblock shutdown";
     commands_drained.get();
+}
+
+/// shutdownRequests has stopped the response thread, so a response that does not fit into the
+/// response queue must not wait operation_timeout_ms for space that nothing frees.
+TEST(KeeperDispatcher, FullResponseQueueAfterShutdownDoesNotWait)
+{
+    auto settings = std::make_shared<DB::CoordinationSettings>();
+    /// One queued response uses up the byte budget, so the next one does not fit.
+    (*settings)[DB::CoordinationSetting::max_response_queue_bytes_size] = 0;
+    DispatcherFixture fixture(settings);
+    auto & dispatcher = *fixture.dispatcher;
+    const UInt64 operation_timeout_ms = (*settings)[DB::CoordinationSetting::operation_timeout_ms].totalMilliseconds();
+
+    auto make_response = [](int32_t xid)
+    {
+        auto response = std::make_shared<Coordination::ZooKeeperGetResponse>();
+        response->xid = xid;
+        return DB::KeeperResponseForSession{/*session_id=*/ 1, response};
+    };
+
+    dispatcher.shutdownRequests();
+
+    dispatcher.onResponse(make_response(1));
+    ASSERT_EQ(RequestDispatcherAccessor::responsesQueueSize(dispatcher), 1u);
+
+    Stopwatch watch;
+    dispatcher.onResponse(make_response(2));
+    const auto elapsed_ms = watch.elapsedMilliseconds();
+
+    EXPECT_EQ(RequestDispatcherAccessor::responsesQueueSize(dispatcher), 1u) << "the second response fit into the queue";
+    EXPECT_LT(elapsed_ms, operation_timeout_ms / 2) << "onResponse waited for queue space after shutdown started";
+
+    dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
+}
+
+/// A caller already waiting for request queue space must give up once shutdown is called, because
+/// shutdownRequests joins the only thread that pops the queue.
+TEST(KeeperDispatcher, FullRequestQueueWaiterGivesUpOnShutdown)
+{
+    auto settings = std::make_shared<DB::CoordinationSettings>();
+    /// One queued request uses up the byte budget, so the next one has to wait.
+    (*settings)[DB::CoordinationSetting::max_request_queue_bytes_size] = 0;
+    DispatcherFixture fixture(settings);
+    auto & dispatcher = *fixture.dispatcher;
+    const UInt64 operation_timeout_ms = (*settings)[DB::CoordinationSetting::operation_timeout_ms].totalMilliseconds();
+
+    ASSERT_TRUE(dispatcher.putRequest(makeWriteRequest(1, 1, "/a").request, /*session_id=*/ 1, /*use_xid_64=*/ false));
+
+    std::thread shutdown_caller(
+        [&]
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(notify_after_ms));
+            fixture.keeper_context->setShutdownCalled();
+        });
+
+    Stopwatch watch;
+    bool accepted = true;
+    try
+    {
+        accepted = dispatcher.putRequest(makeWriteRequest(1, 2, "/b").request, /*session_id=*/ 1, /*use_xid_64=*/ false);
+    }
+    catch (const DB::Exception & e)
+    {
+        ADD_FAILURE() << "putRequest kept waiting for queue space after shutdown was called: " << e.message();
+    }
+    const auto elapsed_ms = watch.elapsedMilliseconds();
+    shutdown_caller.join();
+
+    EXPECT_FALSE(accepted);
+    /// The entry check cannot answer: the flag is set notify_after_ms after the call started waiting.
+    EXPECT_GE(elapsed_ms, static_cast<UInt64>(notify_after_ms) / 2);
+    EXPECT_LT(elapsed_ms, operation_timeout_ms / 2);
+
+    dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
 }
 
 #endif

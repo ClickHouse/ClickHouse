@@ -424,7 +424,7 @@ void KeeperRequestDispatcher::onResponse(KeeperResponseForSession response) noex
         auto start_time = std::chrono::steady_clock::now();
         while (true)
         {
-            /// Once shutting_down is set nothing pops responses_queue anymore, so drop the response.
+            /// Once shutting_down is set, queued responses are never delivered, so drop this one.
             if (shutting_down.load())
                 return;
 
