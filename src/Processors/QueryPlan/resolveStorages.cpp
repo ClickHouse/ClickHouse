@@ -163,7 +163,9 @@ static QueryPlanResourceHolder replaceReadingFromTable(
 
             storage = *bound_storage;
             snapshot = *bound_snapshot;
-            storage_id_to_check = storage->getStorageID();
+            /// Not set: the query plan cache checks access itself when it looks up the plan, by the
+            /// columns the query names, while the physical read can differ (e.g. `count` reads the
+            /// smallest column).
         }
         else
         {

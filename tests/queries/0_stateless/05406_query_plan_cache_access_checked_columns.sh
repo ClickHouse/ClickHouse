@@ -7,7 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 user="plan_cache_access_checked_user_${CLICKHOUSE_DATABASE}"
-settings="--enable_query_plan_cache=1 --allow_experimental_analyzer=1 --enable_parallel_replicas=0"
+settings="--enable_query_plan_cache=1 --enable_parallel_replicas=0"
 
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${user}"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_plan_cache_access_checked"

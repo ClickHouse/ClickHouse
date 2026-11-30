@@ -2,7 +2,6 @@
 -- Tag no-parallel: resets the global query plan cache and inspects system.query_log.
 
 SET enable_query_plan_cache = 1;
-SET allow_experimental_analyzer = 1;
 SET enable_parallel_replicas = 0;
 
 DROP TABLE IF EXISTS qpc_dependency_incompatible;

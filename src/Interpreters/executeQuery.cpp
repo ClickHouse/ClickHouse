@@ -3596,7 +3596,6 @@ static BlockIO executeQueryImpl(
             /// earlier stage (e.g. `--stage fetch_columns`) lacks the later steps.
             && stage == QueryProcessingStage::Complete
             && out_ast && (out_ast->as<ASTSelectQuery>() || out_ast->as<ASTSelectWithUnionQuery>())
-            && settings[Setting::allow_experimental_analyzer]
             /// Parallel replicas optimizer operates on ReadFromMergeTree nodes which are absent from
             /// universalized (cached) plans. Exclude to avoid incorrect pipeline construction.
             /// TODO: To support parallel replicas, `materializePlan` must restore plan nodes that the

@@ -12,7 +12,7 @@ suffix="${CLICKHOUSE_DATABASE//[^a-zA-Z0-9_]/_}"
 user_a="qpc_hidden_a_${suffix}"
 user_b="qpc_hidden_b_${suffix}"
 table="qpc_hidden_${suffix}"
-settings="--enable_query_plan_cache=1 --allow_experimental_analyzer=1 --enable_parallel_replicas=0"
+settings="--enable_query_plan_cache=1 --enable_parallel_replicas=0"
 
 cleanup()
 {

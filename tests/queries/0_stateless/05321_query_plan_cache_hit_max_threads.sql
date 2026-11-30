@@ -5,7 +5,6 @@
 -- `max_threads = 1` must not limit a later query with a larger `max_threads` to one thread.
 
 SET enable_query_plan_cache = 1;
-SET allow_experimental_analyzer = 1;
 SET enable_parallel_replicas = 0;
 SET use_concurrency_control = 0;
 SET max_threads_min_free_memory_per_thread = 0;

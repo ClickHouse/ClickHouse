@@ -15,7 +15,7 @@ table="qpc_acl_${suffix}"
 test_start_table="qpc_acl_test_start_${suffix}"
 query_id_shared="qpc_acl_shared_${suffix}"
 query_id_count="qpc_acl_count_${suffix}"
-settings="--enable_query_plan_cache=1 --allow_experimental_analyzer=1 --enable_parallel_replicas=0 --optimize_trivial_count_query=0"
+settings="--enable_query_plan_cache=1 --enable_parallel_replicas=0 --optimize_trivial_count_query=0"
 
 cleanup()
 {

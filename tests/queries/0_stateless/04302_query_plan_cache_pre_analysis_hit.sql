@@ -2,7 +2,6 @@
 -- Tag no-parallel: uses global query plan cache and system.query_log.
 
 SET enable_query_plan_cache = 1;
-SET allow_experimental_analyzer = 1;
 SET enable_parallel_replicas = 0;
 
 CREATE TEMPORARY TABLE test_start (ts DateTime64(6)) ENGINE = Memory;
