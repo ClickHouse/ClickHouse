@@ -396,9 +396,13 @@ BlockIO InterpreterCreateUserQuery::execute()
 
     Strings names = query.names->toStrings();
     const auto authenticated_user_id = access->getUserID();
+    /// Under `EXECUTE AS` the current user is not the one who logged in. `authenticated_user` is empty in
+    /// contexts without a session, such as a distributed DDL worker, where the initiator has already checked it.
+    const auto & authenticated_user_name = getContext()->getClientInfo().authenticated_user;
+    const bool impersonated = !authenticated_user_name.empty() && authenticated_user_name != access->getUserName();
     const bool self_service = isAuthenticationOnlyAlter(query)
         && names.size() == 1 && query.storage_name.empty()
-        && authenticated_user_id && names.front() == access->getUserName();
+        && authenticated_user_id && !impersonated && names.front() == access->getUserName();
 
     /// `CREATE USER OR REPLACE` overwrites an existing user - its authentication methods, its granted
     /// roles and its settings - so it is a drop followed by a create and requires the privileges of both.

@@ -820,14 +820,18 @@ GRANT ALTER USER SELF AUTHENTICATION TO alice;
 REVOKE ALTER USER SELF AUTHENTICATION FROM alice;
 ```
 
-`ALL` and `ACCESS MANAGEMENT` include the privilege. It is independent of `ALTER USER`: revoking `ALTER USER` does not revoke it.
+`ALL` and `ACCESS MANAGEMENT` include the privilege. It is independent of `ALTER USER`: revoking `ALTER USER` does not revoke it. A user who has `ALL` or `ACCESS MANAGEMENT` with `ALTER USER` revoked therefore gets this privilege after upgrading to a version that has it. To keep such a user from changing their own authentication methods, revoke it explicitly:
+
+```sql
+REVOKE ALTER USER SELF AUTHENTICATION FROM alice;
+```
 
 The privilege authorizes an `ALTER USER` statement only if:
 
 - the statement names only the current user and has no `IN <storage>` clause;
 - the statement changes only authentication methods and has no user-level `VALID UNTIL` or `VALID FOR` clause.
 
-The current password is not required, and existing sessions are not disconnected. Any authentication method can be set, including `no_password` if the server allows it.
+The current password is not required, and existing sessions are not disconnected. Any authentication method can be set, including `no_password` and `plaintext_password`. If the server disallows them (`allow_no_password`, `allow_plaintext_password`), the statement still succeeds, but such a method cannot be used to log in, so replacing all methods with it locks the account.
 
 A new authentication method cannot outlive the account. If every existing method of the account has a `VALID UNTIL` deadline, a new method without a deadline, or with a later one, gets the latest of those deadlines. A method-level `VALID UNTIL` or `VALID FOR` clause can set an earlier deadline.
 

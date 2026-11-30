@@ -119,7 +119,11 @@ deny_change "CREATE TOKEN SETTINGS create_token_default_ttl_seconds = 0"
 
 echo "Short syntax, mixed groups and global scope validation"
 expect_error SYNTAX_ERROR admin "GRANT ALTER USER SELF AUTHENTICATION ON $bob TO $replay"
-expect_error SYNTAX_ERROR admin "GRANT ALTER USER SELF AUTHENTICATION ON *.* TO $replay"
+admin "GRANT ALTER USER SELF AUTHENTICATION ON *.* TO $replay"
+grants=$(admin "SHOW GRANTS FOR $replay FORMAT TSVRaw")
+[[ "$grants" == "GRANT ALTER USER SELF AUTHENTICATION TO $replay" ]] || fail "Incorrect global-scope grant: $grants"
+admin "REVOKE ALTER USER SELF AUTHENTICATION ON *.* FROM $replay"
+assert_query "SELECT count() FROM system.grants WHERE user_name = '$replay'" 0
 expect_error INVALID_GRANT admin "GRANT SELECT, ALTER USER SELF AUTHENTICATION ON ${CLICKHOUSE_DATABASE}.a_table TO $replay"
 expect_error SYNTAX_ERROR admin "GRANT ALTER USER SELF AUTHENTICATION(x) ON *.* TO $replay"
 expect_error SYNTAX_ERROR admin "GRANT ALTER USER SELF AUTHENTICATION, SELECT TO $replay"

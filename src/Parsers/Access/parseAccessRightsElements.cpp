@@ -132,7 +132,15 @@ bool parseAccessRightsElementsWithoutOptions(IParser::Pos & pos, Expected & expe
             if (access_and_columns.size() == 1 && access_and_columns.front().first == self_authentication
                 && access_and_columns.front().second.empty())
             {
-                /// Leave `ON CLUSTER` to the enclosing parser; an object-target `ON` is invalid here.
+                /// `ON *.*` is optional, as it is the only scope of a global privilege. Leave `ON CLUSTER`
+                /// to the enclosing parser; an object-target `ON` is invalid here.
+                IParserBase::wrapParseImpl(pos, [&]
+                {
+                    return ParserKeyword{Keyword::ON}.ignore(pos, expected)
+                        && ParserToken{TokenType::Asterisk}.ignore(pos, expected)
+                        && ParserToken{TokenType::Dot}.ignore(pos, expected)
+                        && ParserToken{TokenType::Asterisk}.ignore(pos, expected);
+                });
                 res_elements.emplace_back(self_authentication);
                 return true;
             }
