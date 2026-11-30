@@ -257,8 +257,8 @@ using CommandSegments = std::vector<CommandSegment>;
 /// Normalize the query itself before it can be sent to an ON CLUSTER or replicated-DDL worker.
 /// AlterCommand::parse normalizes only its private clone, which is too late for a dispatched AST.
 /// `table` is the altered table if it exists on this host: the names of the columns the table is going
-/// to have after the query tell a reference to an independent column with a dotted name (`c.a`) from a
-/// reference to a subcolumn of the column the default is written in. The table schema is consulted only
+/// to have once the segment of the command is committed tell a reference to an independent column with a
+/// dotted name (`c.a`) from a reference to a subcolumn of the column the default is written in. The table schema is consulted only
 /// after `check_access` succeeds, so that an unauthorized query cannot learn which columns exist.
 /// An `ON CLUSTER` query may be submitted from a host that does not have the table. Then a declaration
 /// whose defaults need the schema is left as written: each host normalizes it against its own table when it
@@ -270,11 +270,19 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
     const bool defer_to_hosts = !table && !alter.cluster.empty();
     std::unordered_set<const IAST *> deferred_declarations;
 
-    /// The columns of the table after the query, and the renames the query makes: the position of the
-    /// command, the old name and the new name.
+    /// The columns of the table after each segment of `AlterCommands` of the query, the segment of each
+    /// command, and the renames the query makes: the position of the command, the old name and the new name.
+    ///
+    /// The segments are committed one by one (see `runCommandSegments`), and a later segment may fail, e.g.
+    /// in the validation of a mutation, after the preceding ones are committed. So a default may refer only
+    /// to the columns the table has once the segment of its command is committed: a column added by a later
+    /// segment does not make a reference to `c.a` an independent column rather than a subcolumn of `c`.
     struct ResultingSchema
     {
+        /// The columns so far, while the schema is being built.
         NameSet column_names;
+        std::vector<NameSet> column_names_after_segment;
+        std::vector<size_t> segment_of_command;
         std::vector<std::tuple<size_t, String, String>> renames;
     };
 
@@ -284,6 +292,7 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
     {
         /// The columns of the table, then the commands of the query applied in order, as `AlterCommand::apply` does.
         ResultingSchema result;
+        result.segment_of_command.resize(commands.size());
         auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
         for (const auto & column : metadata_snapshot->getColumns())
             result.column_names.insert(column.name);
@@ -308,6 +317,7 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
         /// is prepared with the metadata committed by the preceding segments.
         NameSet initial_column_names;
         bool starts_alter_segment = true;
+        bool has_alter_segment = false;
         auto existed_initially = [&](const String & name)
         {
             return initial_column_names.contains(name) || (share_nested_offsets && has_nested_in(initial_column_names, name));
@@ -325,9 +335,15 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
 
             if (starts_alter_segment)
             {
+                /// The columns do not change between the segments of `AlterCommands`, so the columns at
+                /// the start of this segment are the columns after the preceding one.
+                if (has_alter_segment)
+                    result.column_names_after_segment.push_back(result.column_names);
+                has_alter_segment = true;
                 initial_column_names = result.column_names;
                 starts_alter_segment = false;
             }
+            result.segment_of_command[i] = result.column_names_after_segment.size();
 
             if (command.type == ASTAlterCommand::ADD_COLUMN)
             {
@@ -376,6 +392,8 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
                 }
             }
         }
+        if (has_alter_segment)
+            result.column_names_after_segment.push_back(std::move(result.column_names));
         return result;
     };
 
@@ -407,12 +425,14 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
                 resulting_schema = build_resulting_schema();
 
             /// A rename applied after this command rewrites the references in the defaults of all columns
-            /// (see `AlterCommand::apply`), including the default this command sets.
+            /// (see `AlterCommand::apply`), including the default this command sets. A rename in a later
+            /// segment does so when that segment runs, so the reference is valid until then as written.
+            const size_t segment = resulting_schema->segment_of_command[i];
             String resulting_name = name;
             for (const auto & [position, from, to] : resulting_schema->renames)
-                if (position > i && resulting_name == from)
+                if (position > i && resulting_schema->segment_of_command[position] == segment && resulting_name == from)
                     resulting_name = to;
-            return resulting_schema->column_names.contains(resulting_name);
+            return resulting_schema->column_names_after_segment[segment].contains(resulting_name);
         };
 
         /// `AlterCommand::parse` pins the current state version for `ADD COLUMN` (on the workers as
