@@ -94,9 +94,7 @@ constexpr const char * TASK_PROCESSED_OUT_REASON = "Task has been already proces
 
 static constexpr int MAX_TRIES_TO_EXECUTE = 3;
 
-// NOTE: we don't want to introduce new kind of error instead of UNFINISHED
-// because it would likely break clients expecting UNFINISHED and we'll break contract
-// of async operations by explicit error => better to keep this internal machinery
+/// These operations are already queued for replication. Keep `UNFINISHED` for the client and stop retrying the DDL.
 static bool isAsynchronousReplicatedOperation(const Exception & exception)
 {
     if (exception.code() != ErrorCodes::UNFINISHED)

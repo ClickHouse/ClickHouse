@@ -85,3 +85,47 @@ def test_non_leader_replica(started_cluster):
     )
     assert node1.query("EXISTS new_table_with_ddl") == "1\n"
     assert node2.query("EXISTS new_table_with_ddl") == "1\n"
+
+
+def test_leader_only_ddl_with_inactive_replica(started_cluster):
+    table = "default.ddl_inactive_replica"
+    table_path = "/clickhouse/tables/ddl_inactive_replica"
+    ddl_queue = "/clickhouse/task_queue/ddl"
+    zk = started_cluster.get_kazoo_client("zoo1")
+    try:
+        node1.query(
+            f"CREATE TABLE {table} ON CLUSTER test_cluster (id UInt64) "
+            f"ENGINE = ReplicatedMergeTree('{table_path}', '{{instance}}') ORDER BY id"
+        )
+        node1.query(f"INSERT INTO {table} VALUES (1)")
+        node2.query(f"SYSTEM SYNC REPLICA {table}")
+
+        # Keep both DDL workers online while replication sees node2 as inactive.
+        zk.delete(f"{table_path}/replicas/node2/is_active")
+        for query in (
+            f"DELETE FROM {table} ON CLUSTER test_cluster WHERE id = 1",
+            f"ALTER TABLE {table} ON CLUSTER test_cluster ADD COLUMN c UInt8",
+        ):
+            previous_entries = set(zk.get_children(ddl_queue))
+            error = node1.query_and_get_error(
+                query,
+                settings={
+                    "distributed_ddl_task_timeout": 5,
+                    "lightweight_deletes_sync": 2,
+                    "alter_sync": 2,
+                    "replication_wait_for_inactive_replica_timeout": 0,
+                },
+                timeout=30,
+            )
+            assert "(UNFINISHED)" in error
+            assert "replicas are inactive right now" in error
+            (entry,) = set(zk.get_children(ddl_queue)) - previous_entries
+            task = f"{ddl_queue}/{entry}"
+            assert zk.exists(f"{task}/shards/node1:9000,node2:9000/executed")
+            finished = zk.get_children(f"{task}/finished")
+            assert set(finished) == {"node1:9000", "node2:9000"}
+    finally:
+        zk.stop()
+        zk.close()
+        for node in (node1, node2):
+            node.query(f"DROP TABLE IF EXISTS {table} SYNC")
