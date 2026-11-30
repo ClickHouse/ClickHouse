@@ -31,54 +31,54 @@ public:
         LOG_TRACE(getLogger("FullSortingMergeJoin"), "Will use full sorting merge join");
     }
 
-    std::string getName() const override { return "FullSortingMergeJoin"; }
+    [[nodiscard]] std::string getName() const override { return "FullSortingMergeJoin"; }
 
     /// The single-stream variant of the selected algorithm. The `parallel_*` variants are reported by
     /// `JoinStep` only when the join was actually built sharded (see `getShardedAlgorithm`).
-    std::string getAlgorithm() const override
+    [[nodiscard]] std::string getAlgorithm() const override
     {
         return toString(isSortedMerge() ? JoinAlgorithm::SORTED_MERGE : JoinAlgorithm::FULL_SORTING_MERGE);
     }
 
-    const TableJoin & getTableJoin() const override { return *table_join; }
+    [[nodiscard]] const TableJoin & getTableJoin() const override { return *table_join; }
 
-    bool isCloneSupported() const override
+    [[nodiscard]] bool isCloneSupported() const override
     {
         return getTotals().empty();
     }
 
-    std::shared_ptr<IJoin> clone(const std::shared_ptr<TableJoin> & table_join_,
+    [[nodiscard]] std::shared_ptr<IJoin> clone(const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader,
         SharedHeader right_sample_block_) const override
     {
         return std::make_shared<FullSortingMergeJoin>(table_join_, right_sample_block_, null_direction, selected_algorithm);
     }
 
-    int getNullDirection() const { return null_direction; }
+    [[nodiscard]] int getNullDirection() const { return null_direction; }
 
     /// The algorithm actually selected from the `join_algorithm` priority list: `full_sorting_merge`,
     /// `parallel_full_sorting_merge`, `sorted_merge` or `parallel_sorted_merge`. All four build this same
     /// object, so this cannot be recovered from list membership alone (`full_sorting_merge,
     /// parallel_full_sorting_merge` selects the former and never reaches the latter). The optimizer passes
     /// gate their rewrites on this, so listing a variant as a fallback does not silently change behavior.
-    JoinAlgorithm getSelectedAlgorithm() const { return selected_algorithm; }
+    [[nodiscard]] JoinAlgorithm getSelectedAlgorithm() const { return selected_algorithm; }
 
     /// True when `parallel_full_sorting_merge` was the algorithm selected: only then may
     /// `optimizeParallelFullSortingMergeJoin` shard the join by the hash of the join keys. The
     /// `parallel_sorted_merge` algorithm is parallelized differently - by primary-key ranges
     /// (`optimizeJoinByShards`), which keeps the in-order reads intact.
-    bool isParallel() const { return selected_algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE; }
+    [[nodiscard]] bool isParallel() const { return selected_algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE; }
 
     /// True when the join was selected as `sorted_merge` or `parallel_sorted_merge`: the algorithms that are
     /// available only when both inputs can be efficiently read in the order of the join keys.
-    bool isSortedMerge() const
+    [[nodiscard]] bool isSortedMerge() const
     {
         return selected_algorithm == JoinAlgorithm::SORTED_MERGE || selected_algorithm == JoinAlgorithm::PARALLEL_SORTED_MERGE;
     }
 
     /// The algorithm to report when the join pipeline is built sharded: the selected `parallel_*` variant,
     /// otherwise the same as `getAlgorithm` (e.g. `full_sorting_merge` sharded by `query_plan_join_shard_by_pk_ranges`).
-    std::string getShardedAlgorithm() const
+    [[nodiscard]] std::string getShardedAlgorithm() const
     {
         if (selected_algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE || selected_algorithm == JoinAlgorithm::PARALLEL_SORTED_MERGE)
             return toString(selected_algorithm);
@@ -175,33 +175,33 @@ public:
     }
 
     void setTotals(const Block & block) override { totals = block; }
-    const Block & getTotals() const override { return totals; }
+    [[nodiscard]] const Block & getTotals() const override { return totals; }
 
-    size_t getTotalRowCount() const override
+    [[nodiscard]] size_t getTotalRowCount() const override
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin::getTotalRowCount should not be called");
     }
 
-    size_t getTotalByteCount() const override
+    [[nodiscard]] size_t getTotalByteCount() const override
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin::getTotalByteCount should not be called");
     }
 
-    bool alwaysReturnsEmptySet() const override { return false; }
+    [[nodiscard]] bool alwaysReturnsEmptySet() const override { return false; }
 
-    StepAnalysisReport getAnalysisReport() const override
+    [[nodiscard]] StepAnalysisReport getAnalysisReport() const override
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin::getAnalysisReport should not be called");
     }
 
-    IBlocksStreamPtr
+    [[nodiscard]] IBlocksStreamPtr
     getNonJoinedBlocks(const Block & /* left_sample_block */, const Block & /* result_sample_block */, UInt64 /* max_block_size */) const override
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin::getNonJoinedBlocks should not be called");
     }
 
     /// Left and right streams have the same priority and are processed simultaneously
-    JoinPipelineType pipelineType() const override { return JoinPipelineType::YShaped; }
+    [[nodiscard]] JoinPipelineType pipelineType() const override { return JoinPipelineType::YShaped; }
 
 private:
     std::shared_ptr<TableJoin> table_join;
