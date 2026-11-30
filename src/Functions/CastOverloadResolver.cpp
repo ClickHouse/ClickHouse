@@ -58,6 +58,8 @@ namespace Setting
     extern const SettingsBool type_json_skip_duplicate_key_detection;
     extern const SettingsUInt64 input_format_json_max_depth;
     extern const SettingsBool input_format_json_infer_incomplete_types_as_strings;
+    extern const SettingsBool input_format_json_infer_array_of_dynamic_from_array_of_different_types;
+    JSON_INFERENCE_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
     extern const SettingsBool output_format_always_write_decimal_point_in_float_and_decimal;
     extern const SettingsBool output_format_decimal_trailing_zeros;
     extern const SettingsUInt64 output_format_float_precision;
@@ -683,6 +685,7 @@ FunctionResultSettings getConversionResultSettings(ConversionResultKind kind)
         Setting::input_format_try_infer_exponent_floats, Setting::input_format_try_infer_variants, Setting::input_format_try_infer_dates,
         Setting::input_format_try_infer_datetimes, Setting::input_format_try_infer_datetimes_only_datetime64,
         Setting::schema_inference_make_columns_nullable, Setting::input_format_json_infer_incomplete_types_as_strings,
+        Setting::input_format_json_infer_array_of_dynamic_from_array_of_different_types, JSON_INFERENCE_RESULT_SETTINGS(LIST_RESULT_SETTING)
         Setting::aggregate_function_input_format,
         Setting::type_json_skip_invalid_typed_paths, Setting::type_json_use_partial_match_to_skip_paths_by_regexp,
         Setting::type_json_skip_null_typed_paths, Setting::type_json_skip_duplicated_paths,

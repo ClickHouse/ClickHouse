@@ -51,6 +51,8 @@ namespace Setting
     extern const SettingsBool type_json_skip_duplicate_key_detection;
     extern const SettingsUInt64 input_format_json_max_depth;
     extern const SettingsBool input_format_json_infer_incomplete_types_as_strings;
+    extern const SettingsBool input_format_json_infer_array_of_dynamic_from_array_of_different_types;
+    JSON_INFERENCE_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
     extern const SettingsBool type_json_use_partial_match_to_skip_paths_by_regexp;
     extern const SettingsBool cast_string_to_dynamic_use_inference;
     extern const SettingsBool cast_string_to_variant_use_inference;
@@ -566,7 +568,8 @@ bool conversionResultDependsOnSetting(
         Setting::input_format_try_infer_datetimes, Setting::input_format_try_infer_datetimes_only_datetime64,
         Setting::input_format_try_infer_exponent_floats, Setting::input_format_try_infer_integers,
         Setting::input_format_try_infer_variants, Setting::input_format_tsv_use_best_effort_in_schema_inference,
-        Setting::schema_inference_make_columns_nullable, Setting::input_format_json_infer_incomplete_types_as_strings};
+        Setting::schema_inference_make_columns_nullable, Setting::input_format_json_infer_incomplete_types_as_strings,
+        Setting::input_format_json_infer_array_of_dynamic_from_array_of_different_types, JSON_INFERENCE_RESULT_SETTINGS(LIST_RESULT_SETTING)};
 
     /// The settings of parsing text.
     static const FunctionResultSetting parsing_settings[] = {

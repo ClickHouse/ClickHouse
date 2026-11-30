@@ -87,6 +87,18 @@ struct CapturedResultSettings
     M(String, bool_false_representation) \
     M(Bool, precise_float_parsing)
 
+/// More settings of inferring the type of a value from `JSON` text, for a `Dynamic`, `Variant` or `JSON` result. See
+/// `conversionResultDependsOnSetting`.
+#define JSON_INFERENCE_RESULT_SETTINGS(M) \
+    M(Bool, input_format_json_read_bools_as_numbers) \
+    M(Bool, input_format_json_read_bools_as_strings) \
+    M(Bool, input_format_json_read_numbers_as_strings) \
+    M(Bool, input_format_json_read_objects_as_strings) \
+    M(Bool, input_format_json_try_infer_named_tuples_from_objects) \
+    M(Bool, input_format_json_use_string_type_for_ambiguous_paths_in_named_tuples_inference_from_objects) \
+    M(Bool, enable_nullable_tuple_type) \
+    M(Bool, schema_inference_make_json_columns_nullable)
+
 /// For the lists of settings of the form `M(TYPE, NAME)`.
 #define DECLARE_RESULT_SETTING(TYPE, NAME) extern const Settings##TYPE NAME;
 #define LIST_RESULT_SETTING(TYPE, NAME) Setting::NAME,

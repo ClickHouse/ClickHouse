@@ -15,5 +15,7 @@ json raw depth expected	1
 json raw depth	1
 json incomplete expected	1
 json incomplete	1
+json array inference expected	1
+json array inference	1
 hive text expected	1
 hive text	1
