@@ -43,6 +43,45 @@ SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_ev
     max_threads = 1, max_block_size = 1000, log_comment = '05401_nested_1'
 FORMAT Null;
 
+-- A part of the heavy argument used twice only inside it is executed once for both uses, so the heavy argument is still moved.
+SELECT length(repeat(toString(number), 10)) + position(repeat(toString(number), 10), '7') > 25 AND number % 10 != 1
+FROM numbers(1000)
+SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0, compile_expressions = 0,
+    max_threads = 1, max_block_size = 1000, log_comment = '05401_internal_0'
+FORMAT Null;
+SELECT length(repeat(toString(number), 10)) + position(repeat(toString(number), 10), '7') > 25 AND number % 10 != 1
+FROM numbers(1000)
+SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1, compile_expressions = 0,
+    max_threads = 1, max_block_size = 1000, log_comment = '05401_internal_1'
+FORMAT Null;
+
+-- The same with a short-circuit function inside the heavy argument whose arguments do not share it.
+SELECT length(repeat(toString(number), 10)) + position(repeat(toString(number), 10), '7') + if(number % 3 = 0, cityHash64(number) % 7, 0) > 25
+    AND number % 10 != 1
+FROM numbers(1000)
+SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0, compile_expressions = 0,
+    max_threads = 1, max_block_size = 1000, log_comment = '05401_internal_if_0'
+FORMAT Null;
+SELECT length(repeat(toString(number), 10)) + position(repeat(toString(number), 10), '7') + if(number % 3 = 0, cityHash64(number) % 7, 0) > 25
+    AND number % 10 != 1
+FROM numbers(1000)
+SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1, compile_expressions = 0,
+    max_threads = 1, max_block_size = 1000, log_comment = '05401_internal_if_1'
+FORMAT Null;
+
+-- A short-circuit function inside the heavy argument executes its arguments separately, so a part they share is executed by each
+-- of them, and the heavy argument is not moved.
+SELECT (position(repeat(toString(number), 10), '7') > 0 OR length(repeat(toString(number), 10)) > 25) AND number % 10 != 1
+FROM numbers(1000)
+SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0, compile_expressions = 0,
+    max_threads = 1, max_block_size = 1000, log_comment = '05401_internal_or_0'
+FORMAT Null;
+SELECT (position(repeat(toString(number), 10), '7') > 0 OR length(repeat(toString(number), 10)) > 25) AND number % 10 != 1
+FROM numbers(1000)
+SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1, compile_expressions = 0,
+    max_threads = 1, max_block_size = 1000, log_comment = '05401_internal_or_1'
+FORMAT Null;
+
 -- A shared part that is an output is executed on all rows anyway, so the rest of the heavy argument is still moved.
 SELECT repeat(toString(number), 10) AS r, isValidUTF8(r) AND number % 10 != 1
 FROM numbers(1000)
