@@ -15610,7 +15610,7 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() con
     if (!(*data_settings)[MergeTreeSetting::enable_block_number_column])
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with materialized _block_number column. "
-            "Run 'MODIFY SETTING enable_block_number_column = 1' command to enable it"));
+            "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it"));
 
     if (!(*data_settings)[MergeTreeSetting::enable_block_offset_column])
         return std::unexpected(PreformattedMessage::create(
