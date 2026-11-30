@@ -509,9 +509,18 @@ public:
     {
         /// A storage that uses the server's identity follows the restriction of the accessing session
         /// (see `AzureObjectStorage::applyNewSettings`), so a cached engine is rebuilt when it changes.
+        /// Catalog-vended SAS tokens rotate (see `AzureObjectStorage::tryRefreshCredentialsViaCallback`), and the engine
+        /// keeps the token it was built with, so a rotation must rebuild it as well.
+        const auto connection_params = object_storage->getAzureBlobStorageConnectionParams();
         SipHash hash;
-        hash.update(object_storage->getAzureBlobStorageConnectionParams()->forbid_implicit_credentials);
+        hash.update(connection_params->forbid_implicit_credentials);
+        hash.update(connection_params->endpoint.sas_auth);
         return hash.get128();
+    }
+
+    bool refreshCredentials() override
+    {
+        return object_storage->tryRefreshCredentialsViaCallback();
     }
 
     /// The Azure object storage resolves a key inside the container and the endpoint prefix of the table. The table's

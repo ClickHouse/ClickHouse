@@ -958,4 +958,80 @@ TEST(AzureReadBigAt, RejectsReplacedBlobThroughIfMatch)
     ASSERT_EQ(transport->getDownloadCount(), static_cast<size_t>(1));
 }
 
+namespace
+{
+
+/// Rejects the requests signed with the expired SAS token and answers the others as `RangeResponseTransport`.
+class ExpiredSasTransport : public Azure::Core::Http::HttpTransport
+{
+public:
+    explicit ExpiredSasTransport(size_t size) : accepted(size, size) {}
+
+    std::unique_ptr<Azure::Core::Http::RawResponse> Send(
+        Azure::Core::Http::Request & request, const Azure::Core::Context & context) override
+    {
+        if (request.GetUrl().GetAbsoluteUrl().find("sig=expired") == std::string::npos)
+            return accepted.Send(request, context);
+
+        ++rejected_requests;
+        auto response = std::make_unique<Azure::Core::Http::RawResponse>(
+            1, 1, Azure::Core::Http::HttpStatusCode::Forbidden, "Server failed to authenticate the request");
+        response->SetHeader("x-ms-error-code", "AuthenticationFailed");
+        response->SetHeader("Content-Length", "0");
+        response->SetBodyStream(std::make_unique<FixedBodyStream>(std::vector<uint8_t>{}, 0));
+        return response;
+    }
+
+    size_t rejected_requests = 0;
+
+private:
+    RangeResponseTransport accepted;
+};
+
+}
+
+/// Credentials that a buffer refreshes after the old ones were rejected are published to the storage, so the other
+/// consumers of its connection parameters (the Delta kernel engine that commits an `INSERT`) do not keep the expired ones.
+TEST(AzureReadObject, RefreshedCredentialsArePublishedToTheStorage)
+{
+    auto transport = std::make_shared<ExpiredSasTransport>(/* size */ 100);
+
+    DB::AzureBlobStorage::ConnectionParams connection_params;
+    connection_params.endpoint.storage_account_url = "http://azure.invalid";
+    connection_params.endpoint.container_name = "container";
+    connection_params.endpoint.sas_auth = "sig=expired";
+    connection_params.client_options.Retry.MaxRetries = 0;
+    connection_params.client_options.Transport.Transport = transport;
+
+    size_t refreshes = 0;
+    auto refresh = [connection_params, &refreshes]() -> std::optional<DB::AzureBlobStorage::ConnectionParams>
+    {
+        ++refreshes;
+        auto new_params = connection_params;
+        new_params.endpoint.sas_auth = "sig=fresh";
+        return new_params;
+    };
+
+    auto object_storage = std::make_unique<DB::AzureObjectStorage>(
+        "azure",
+        connection_params.createForContainer(),
+        std::make_unique<DB::AzureBlobStorage::RequestSettings>(),
+        connection_params,
+        /* object_namespace */ "container",
+        /* description */ "azure",
+        /* common_key_prefix */ "",
+        refresh);
+
+    DB::StoredObject object("blob", /* local_path */ "", /* bytes_size */ 100);
+    auto buffer = object_storage->readObject(object, DB::ReadSettings{});
+
+    std::string data;
+    ASSERT_NO_THROW(DB::readStringUntilEOF(data, *buffer));
+    ASSERT_EQ(data.size(), static_cast<size_t>(100));
+
+    ASSERT_GE(transport->rejected_requests, 1u);
+    ASSERT_EQ(refreshes, 1u);
+    ASSERT_EQ(object_storage->getAzureBlobStorageConnectionParams()->endpoint.sas_auth, "sig=fresh");
+}
+
 #endif

@@ -63,7 +63,7 @@ public:
     bool exists(const StoredObject & object) const override;
 
     /// Callers obtain tokens from it directly, bypassing the client, so a restricted server identity is never handed out.
-    AzureBlobStorage::AuthMethod getAzureBlobStorageAuthMethod() const override { return connection_params.get()->getPermittedAuthMethod(); }
+    AzureBlobStorage::AuthMethod getAzureBlobStorageAuthMethod() const override { return connection_params->get()->getPermittedAuthMethod(); }
 
     std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT
         const StoredObject & object,
@@ -132,7 +132,7 @@ public:
 
     std::shared_ptr<const AzureBlobStorage::RequestSettings> getSettings() const  { return settings.get(); }
     std::shared_ptr<const AzureBlobStorage::ContainerClient> getAzureBlobStorageClient() const override { return client.get(); }
-    std::shared_ptr<const AzureBlobStorage::ConnectionParams> getAzureBlobStorageConnectionParams() const override { return connection_params.get(); }
+    std::shared_ptr<const AzureBlobStorage::ConnectionParams> getAzureBlobStorageConnectionParams() const override { return connection_params->get(); }
 
     bool isReadOnly() const override { return settings.get()->read_only; }
 
@@ -147,7 +147,7 @@ public:
 
     AzureBlobStorage::ConnectionParams getConnectionParameters() const
     {
-        return *connection_params.get();
+        return *connection_params->get();
     }
 
     ObjectStoragePtr cloneImpl() const override;
@@ -194,7 +194,8 @@ private:
     /// The parameters the current `client` was built from (the auth method included). Swapped
     /// together with the client by `applyNewSettings`, so the ADLS paths, which build a client
     /// per request from these parameters, never diverge from the rebuilt blob client.
-    MultiVersion<AzureBlobStorage::ConnectionParams> connection_params;
+    /// Shared with the credentials refreshers of the buffers, which publish the refreshed parameters here.
+    const std::shared_ptr<MultiVersion<AzureBlobStorage::ConnectionParams>> connection_params;
 
     /// What the container client was built from by `applyNewSettings`: the endpoint, the credentials and the
     /// SDK retry options. Compared on the next `applyNewSettings` to skip a needless client rebuild. Empty until

@@ -149,6 +149,7 @@ const std::unordered_set<String> & WriteTransaction::getTimestampNtzPaths() cons
 
 void WriteTransaction::create(const DB::Names & partition_columns)
 {
+    engine_credentials_fingerprint = kernel_helper->getCredentialsFingerprint();
     auto * engine_builder = kernel_helper->createBuilder();
     engine = DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
 
@@ -269,9 +270,20 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files)
         throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a commit failure before the log write enabled");
     });
 
+    /// The engine keeps the credentials it was built with, while the data files may have been uploaded with
+    /// credentials that were refreshed after the old ones expired (catalog-vended credentials). The log entry
+    /// must be written with the current ones. The transaction does not keep the engine it was created with:
+    /// the kernel takes the engine for the commit separately.
+    KernelExternEngine commit_engine;
+    if (kernel_helper->getCredentialsFingerprint() != engine_credentials_fingerprint)
+    {
+        LOG_DEBUG(log, "Storage credentials changed since the transaction was created, rebuilding the engine for the commit");
+        commit_engine = DeltaLake::KernelUtils::unwrapResult(::builder_build(kernel_helper->createBuilder()), "builder_build");
+    }
+
     using KernelCommittedTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCommittedTransaction, ::free_committed_transaction>;
     KernelCommittedTransaction committed(DeltaLake::KernelUtils::unwrapResult(
-        ::commit(transaction.release(), engine.get()),
+        ::commit(transaction.release(), commit_engine.get() ? commit_engine.get() : engine.get()),
         "commit"));
     auto * committed_handle = committed.get();
     auto version = ::committed_transaction_version(&committed_handle);
