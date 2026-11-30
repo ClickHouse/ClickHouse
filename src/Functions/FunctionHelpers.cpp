@@ -604,6 +604,15 @@ bool conversionResultDependsOnSetting(
     if (has_type(to, may_hold_any) && has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }))
         return true;
 
+    /// A number becomes a `Date` as a Unix timestamp in the time zone of the session, e.g. `toDate(n)`.
+    if (has_type(to, [](const IDataType & type) { return isDateOrDate32(type); })
+        && has_type(from, [](const IDataType & type) { return isNumber(type); }))
+        return true;
+
+    /// A time without an explicit time zone becomes a `Time` in the time zone of the session, e.g. `toTime(dt)`.
+    if (has_type(to, [](const IDataType & type) { return isTime(type) || isTime64(type); }) && has_type(from, has_implicit_time_zone))
+        return true;
+
     if (!has_type(to, has_implicit_time_zone))
         return false;
 

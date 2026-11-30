@@ -220,7 +220,8 @@ struct FunctionResultSetting;
 ///   text, and of type inference only when `to` has a `Dynamic`, `Variant` or `JSON`;
 /// - `session_timezone` applies when a `DateTime` or `DateTime64` without an explicit time zone is written as text, when a type is
 ///   inferred from text, when `to` has such a time that the function creates (`creates_result_type`), which takes the time zone of
-///   the session, and otherwise when text or a value without a time zone (`Date`, `Time`) becomes such a time;
+///   the session, when text or a value without a time zone (`Date`, `Time`) becomes such a time, when a number becomes a `Date`
+///   as a Unix timestamp, and when such a time becomes a `Time`;
 /// - `date_time_overflow_behavior` applies only when `to` has a date or a time.
 /// Any other setting always applies.
 bool conversionResultDependsOnSetting(
