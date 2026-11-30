@@ -16,6 +16,7 @@
 
 #include <Common/ZooKeeper/ZooKeeperNodeCache.h>
 #include <Common/Config/ConfigProcessor.h>
+#include <Common/EventNotifier.h>
 #include <Common/Exception.h>
 #include <Common/parseGlobs.h>
 #include <Common/re2.h>
@@ -190,6 +191,8 @@ int mainEntryClickHouseExtractFromConfig(int argc, char ** argv)
         po::notify(options);
 
         setupLogging(log_level);
+        if (process_zk_includes)
+            DB::EventNotifier::init();
         for (const auto & value : extractFromConfig(config_path, key, process_zk_includes, ignore_errors, get_users))
             std::cout << value << std::endl;
     }
