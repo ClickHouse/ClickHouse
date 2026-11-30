@@ -667,6 +667,20 @@ ALWAYS_INLINE inline UInt64 lowBits(UInt64 word, UInt64 count)
     return word & ((UInt64(1) << count) - 1);
 }
 
+/// The lower bits of a word, as many as the lower byte of an entry says: it is always less than 64.
+/// BZHI takes the count from the lower byte of its operand, so the entry does not have to be masked.
+#if defined(__x86_64__) && defined(__BMI2__)
+ALWAYS_INLINE inline UInt64 lowBitsByEntry(UInt64 word, UInt64 entry)
+{
+    return _bzhi_u64(word, static_cast<UInt32>(entry));
+}
+#else
+ALWAYS_INLINE inline UInt64 lowBitsByEntry(UInt64 word, UInt64 entry)
+{
+    return lowBits(word, entry & 63);
+}
+#endif
+
 
 ALWAYS_INLINE inline DecompressStatus Decompressor::decompressImpl(
     const UInt8 * const in, const size_t in_size, const bool end_of_input,
@@ -1031,7 +1045,7 @@ have_decode_tables:
             *out_next = static_cast<UInt8>(entry >> ENTRY_PAYLOAD_SHIFT);
             out_next += entry >> ENTRY_COUNT_SHIFT;
             const size_t length = ((entry >> ENTRY_LENGTH_SHIFT) & 0xFF) + MIN_MATCH_LEN
-                + (lowBits(prev_bitbuf, entry & 63) >> ((entry >> 8) & 63));
+                + (lowBitsByEntry(prev_bitbuf, entry) >> ((entry >> 8) & 63));
 
             entry = offset_table[bitbuf & ((1U << OFFSET_TABLE_BITS) - 1)];
             if (entry & ENTRY_EXCEPTIONAL) [[unlikely]]
@@ -1055,7 +1069,7 @@ have_decode_tables:
             prev_bitbuf = bitbuf;
             CONSUME_BITS(entry);
             const size_t offset = (entry >> ENTRY_PAYLOAD_SHIFT)
-                + (lowBits(prev_bitbuf, entry & 63) >> ((entry >> 8) & 63));
+                + (lowBitsByEntry(prev_bitbuf, entry) >> ((entry >> 8) & 63));
 
             if (offset > static_cast<size_t>(out_next - history_begin)) [[unlikely]]
                 goto bad_data;
@@ -1151,7 +1165,7 @@ generic_loop:
             }
 
             const size_t length = ((entry >> ENTRY_LENGTH_SHIFT) & 0xFF) + MIN_MATCH_LEN
-                + (lowBits(prev_bitbuf, entry & 63) >> ((entry >> 8) & 63));
+                + (lowBitsByEntry(prev_bitbuf, entry) >> ((entry >> 8) & 63));
 
             entry = offset_table[bitbuf & ((1U << OFFSET_TABLE_BITS) - 1)];
             if (entry & ENTRY_EXCEPTIONAL) [[unlikely]]
@@ -1165,7 +1179,7 @@ generic_loop:
                     goto bad_symbol;
             }
             const size_t offset = (entry >> ENTRY_PAYLOAD_SHIFT)
-                + (lowBits(bitbuf, entry & 63) >> ((entry >> 8) & 63));
+                + (lowBitsByEntry(bitbuf, entry) >> ((entry >> 8) & 63));
             CONSUME_BITS(entry);
 
             if (FAKE_BITS_CONSUMED())

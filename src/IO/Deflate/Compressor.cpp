@@ -1354,12 +1354,15 @@ void compressFastest(State & c, const UInt8 * in, size_t in_size, bool is_final,
     UInt32 next_hash = c.next_hashes[0];
     const UInt32 max_insert_length = c.max_insert_length;
     HashTableMatchFinder & mf = *c.ht_mf;
+    /// In local variables: otherwise they are loaded from the state again after every store into it.
+    Sequence * const sequences = c.sequences;
+    const Sequence * const sequences_end = sequences + c.seq_store_length;
 
     do
     {
         const UInt8 * const in_block_begin = in_next;
         const UInt8 * const in_max_block_end = chooseMaxBlockEnd(in_next, in_end, FAST_SOFT_MAX_BLOCK_LENGTH);
-        Sequence * seq = c.sequences;
+        Sequence * seq = sequences;
         UInt32 litrunlen = 0;
 
         beginSequences(c, litrunlen);
@@ -1397,10 +1400,10 @@ void compressFastest(State & c, const UInt8 * in, size_t in_size, bool is_final,
             {
                 chooseLiteral(c, *in_next++, false, litrunlen);
             }
-        } while (in_next < in_max_block_end && seq < &c.sequences[c.seq_store_length]);
+        } while (in_next < in_max_block_end && seq < sequences_end);
 
         seq->litrunlen_and_length = litrunlen;
-        finishBlock(c, os, in_block_begin, static_cast<UInt32>(in_next - in_block_begin), c.sequences, in_next == in_end && is_final);
+        finishBlock(c, os, in_block_begin, static_cast<UInt32>(in_next - in_block_begin), sequences, in_next == in_end && is_final);
     } while (in_next != in_end && !os.overflow);
 
     c.in_cur_base = in_cur_base;
