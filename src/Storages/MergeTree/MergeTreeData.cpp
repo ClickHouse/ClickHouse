@@ -4306,6 +4306,9 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
 
         if (!gone_parts.empty())
             LOG_INFO(log, "Forgetting {} parts whose directories are gone: [{}]", gone_parts.size(), fmt::join(getPartsNames(gone_parts), ", "));
+        /// Not left to the destructor, which a query holding the part delays: a part loaded under the same name would read these entries.
+        for (const auto & part : gone_parts)
+            asMutableDeletingPart(part)->clearCaches();
         removePartsFinally(gone_parts);
         return !gone_parts.empty();
     };
@@ -4440,6 +4443,8 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
                     addPartContributionToUncompressedBytesInPatches(res.part);
                     addPartContributionToDataVolume(res.part);
                 });
+                /// As for a forgotten part: a part created later under this name on the old disk must not read its cache entries.
+                asMutableDeletingPart(moved_parts.front())->clearCaches();
             }
             else
             {

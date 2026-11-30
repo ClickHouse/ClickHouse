@@ -194,3 +194,62 @@ ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(x) FROM reader3 SETTINGS use_u
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE reader3 SYNC"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE writer3 SYNC"
+
+# A query that still holds a forgotten part delays its destructor: the part the writer then creates under its name, with another
+# index granularity, must not read its cached marks.
+disk_path_4="${CLICKHOUSE_DISKS_FILES}/05832/${CLICKHOUSE_DATABASE}_4/"
+writer4_ddl()
+{
+    echo "
+CREATE TABLE writer4 (x UInt64) ORDER BY x
+SETTINGS table_disk = true, index_granularity = $1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+  disk = disk(
+      name = 05832_writer4_${CLICKHOUSE_DATABASE},
+      type = object_storage,
+      object_storage_type = local,
+      metadata_type = plain_rewritable,
+      metadata_snapshot_write_delay_ms = 0,
+      path = '${disk_path_4}')"
+}
+
+${CLICKHOUSE_CLIENT} --query "$(writer4_ddl 1)"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO writer4 SELECT 1 + number FROM numbers(16)"
+
+${CLICKHOUSE_CLIENT} --query "
+CREATE TABLE reader4 (x UInt64) ORDER BY x
+SETTINGS table_disk = true, prewarm_mark_cache = 0,
+  disk = disk(
+      readonly = true,
+      name = 05832_reader4_${CLICKHOUSE_DATABASE},
+      type = object_storage,
+      object_storage_type = local,
+      metadata_type = plain_rewritable,
+      path = '${disk_path_4}')
+"
+
+${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(x) FROM reader4 SETTINGS use_uncompressed_cache = 0"
+
+holder_id="${CLICKHOUSE_DATABASE}_05832_holder"
+${CLICKHOUSE_CLIENT} --query_id "$holder_id" --query "
+SELECT x, sleepEachRow(2) FROM reader4
+SETTINGS max_block_size = 1, max_threads = 1, use_uncompressed_cache = 0, use_columns_cache = 0 FORMAT Null" \
+    > /dev/null 2>&1 &
+holder_pid=$!
+while clickhouse_test_time_left && kill -0 "$holder_pid" 2>/dev/null; do
+    [[ $(${CLICKHOUSE_CLIENT} --query "
+        SELECT count() FROM system.processes WHERE query_id = '$holder_id' AND read_rows > 0") == 1 ]] && break
+    sleep 0.1
+done
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE writer4 SYNC"
+${CLICKHOUSE_CLIENT} --query "SYSTEM RESTART DISK 05832_reader4_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} --query "$(writer4_ddl 2)"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO writer4 SELECT 100 + number FROM numbers(16)"
+${CLICKHOUSE_CLIENT} --query "SYSTEM RESTART DISK 05832_reader4_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(x) FROM reader4 WHERE x >= 108 SETTINGS use_uncompressed_cache = 0"
+
+${CLICKHOUSE_CLIENT} --kill_throw_if_noop 0 --query "KILL QUERY WHERE query_id = '$holder_id' SYNC FORMAT Null"
+wait $holder_pid
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE reader4 SYNC"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE writer4 SYNC"
