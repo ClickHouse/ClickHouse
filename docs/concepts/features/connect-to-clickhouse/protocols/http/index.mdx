@@ -383,7 +383,7 @@ gzip -c rows.csv \
 
 ### Access tables with S3 clients {#s3-compatible-access}
 
-Available in ClickHouse 26.11 and later.
+Available in ClickHouse 26.12 and later.
 
 The HTTP interface accepts requests signed with [AWS Signature Version 4](https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-authenticating-requests.html), so tables can be read and written by S3-compatible clients and libraries as objects. Use path-style addressing with the HTTP interface as the endpoint: the database is the bucket, and `table.format.compression` is the object key. The access key ID is the ClickHouse user name, and the secret access key is the user's password. Any region is accepted.
 
