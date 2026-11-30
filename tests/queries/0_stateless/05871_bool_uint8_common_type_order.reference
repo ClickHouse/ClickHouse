@@ -70,10 +70,14 @@ Array(AggregateFunction(anyTuple, Tuple(UInt8)))	Array(AggregateFunction(anyTupl
 1	0
 0	1
 1	0
-UInt8	1
-UInt8	2
-UInt8	1
-UInt8	2
+1
+2
+1
+2
+1
+2
+1
+2
 0	1
 1	0
 0	1

@@ -300,6 +300,18 @@ bool isCompositeSimpleAggregateFunction(const IDataType & type)
     return typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(nested.getCustomName()) && nested.getNumberOfChildren() > 0;
 }
 
+/// `CAST` converts a `Variant` only to an extension of it, matching the alternatives by name.
+bool haveDifferentVariantsInSamePlace(const IDataType & lhs, const IDataType & rhs)
+{
+    checkStackSize();
+    if (isVariant(lhs))
+        return lhs.getName() != rhs.getName();
+    for (size_t i = 0; i < lhs.getNumberOfChildren(); ++i)
+        if (haveDifferentVariantsInSamePlace(*lhs.getChild(i), *rhs.getChild(i)))
+            return true;
+    return false;
+}
+
 DataTypePtr findSmallestIntervalSuperType(const DataTypes &types, TypeIndexSet &types_set)
 {
     auto min_interval = IntervalKind::Kind::Year;
@@ -339,7 +351,8 @@ bool equalsIncludingBool(const IDataType & lhs, const IDataType & rhs)
 {
     if (!lhs.equals(rhs))
         return false;
-    if (isCompositeSimpleAggregateFunction(lhs) || isCompositeSimpleAggregateFunction(rhs))
+    if (isCompositeSimpleAggregateFunction(lhs) || isCompositeSimpleAggregateFunction(rhs)
+        || haveDifferentVariantsInSamePlace(lhs, rhs))
         return true;
     return haveBoolInSamePlaces(lhs, rhs);
 }
