@@ -1,4 +1,7 @@
+import time
+
 import pytest
+from kazoo.exceptions import NoNodeError
 
 from helpers.cluster import ClickHouseCluster
 
@@ -75,3 +78,55 @@ def test_ddl_worker_replicas(started_cluster):
         assert len(lines[0]) == 0
     finally:
         node4.start_clickhouse()
+
+
+def test_failed_claim_does_not_remove_foreign_active_node(started_cluster):
+    replica_path = "/clickhouse/task_queue/replicas/node4:9000"
+    active_path = f"{replica_path}/active"
+    wait_msg = "replicas/node4:9000/active') already exists but it isn"
+    claim_msg = f"Cannot mark a replica active: active_path={active_path}"
+
+    def wait_for_log_count(substring, previous):
+        deadline = time.monotonic() + 60
+        while int(node4.count_in_log(substring)) <= previous:
+            assert time.monotonic() < deadline, f"'{substring}' is not logged"
+            time.sleep(0.5)
+
+    zk = started_cluster.get_kazoo_client("zoo1")
+    try:
+        node4.stop_clickhouse()
+        node1.query_with_retry(
+            sql=f"SELECT count() FROM system.zookeeper WHERE path='{replica_path}'",
+            check_callback=lambda result: result.strip() == "0",
+        )
+
+        # Another session owns the node, so node4 waits for it to disappear.
+        zk.create(active_path, b"foreign-1", ephemeral=True)
+        waits = int(node4.count_in_log(wait_msg))
+        claims = int(node4.count_in_log(claim_msg))
+        node4.start_clickhouse()
+        wait_for_log_count(wait_msg, waits)
+
+        # Re-create it in one step: node4 wakes up and fails to claim it.
+        transaction = zk.transaction()
+        transaction.delete(active_path)
+        transaction.create(active_path, b"foreign-2", ephemeral=True)
+        assert transaction.commit() == [True, active_path]
+        wait_for_log_count(claim_msg, claims)
+
+        node4.stop_clickhouse()
+        data, stat = zk.get(active_path)
+        assert data == b"foreign-2"
+        assert stat.ephemeralOwner == zk.client_id[0]
+    finally:
+        try:
+            zk.delete(active_path)
+        except NoNodeError:
+            pass
+        node4.start_clickhouse()
+        node1.query_with_retry(
+            sql=f"SELECT count() FROM system.zookeeper WHERE path='{replica_path}'",
+            check_callback=lambda result: result.strip() == "1",
+        )
+        zk.stop()
+        zk.close()

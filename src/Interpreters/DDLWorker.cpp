@@ -1591,6 +1591,7 @@ void DDLWorker::markReplicasActive(bool reinitialized)
         if (code != Coordination::Error::ZOK)
         {
             LOG_WARNING(log, "Cannot mark a replica active: active_path={}, active_id={}, code={}", active_path, active_id, Coordination::errorMessage(code));
+            continue;
         }
         else
         {
