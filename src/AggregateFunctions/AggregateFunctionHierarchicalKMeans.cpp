@@ -330,9 +330,10 @@ void normalizeCentroids(Float * centroids, size_t num_centroids, size_t dim)
 
         if (sq_norm > 0)
         {
-            const Float inv_norm = static_cast<Float>(1.0 / std::sqrt(sq_norm));
+            /// In double: below a norm of 1 / FLT_MAX the Float32 reciprocal overflows.
+            const double inv_norm = 1.0 / std::sqrt(sq_norm);
             for (size_t coord = 0; coord < dim; ++coord)
-                centroid[coord] *= inv_norm;
+                centroid[coord] = static_cast<Float>(static_cast<double>(centroid[coord]) * inv_norm);
         }
         else
         {

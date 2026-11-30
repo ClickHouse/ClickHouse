@@ -44,6 +44,16 @@ SELECT round(min(n), 5), round(max(n), 5) FROM (
             FROM numbers(20000))))) AS n
 );
 
+SELECT '-- cosine_distance = 1 keeps centroids unit length when the norm is below 1 / FLT_MAX';
+SELECT hierarchicalKMeans(1, 16, 20, 100, 0, 1)([1e-40, 0]::Array(Float32));
+SELECT hierarchicalKMeans(1, 16, 20, 100, 0, 1)([0, 1e-44]::Array(Float64));
+-- Normal-norm rows whose mean is [0, 5e-41].
+SELECT hierarchicalKMeans(1, 16, 20, 100, 0, 1)(v) FROM (SELECT arrayJoin([[1, 1e-40], [-1, 0]])::Array(Float32) AS v);
+SELECT arrayMap(c -> round(L2Norm(c), 5), hierarchicalKMeans(4, 16, 20, 100, 0, 1)(v))
+FROM (SELECT [toFloat32(number + 1) * 1e-41, 1e-41]::Array(Float32) AS v FROM numbers(2));
+SELECT arrayMap(c -> round(L2Norm(c), 5), hierarchicalKMeans(4, 2, 20, 100, 0, 1)(v))
+FROM (SELECT [toFloat32(number + 1) * 1e-41, 1e-41]::Array(Float32) AS v FROM numbers(10));
+
 SELECT '-- degenerate input still terminates and returns k';
 SELECT length(hierarchicalKMeans(50)(v)) FROM (SELECT [1.0, 2.0, 3.0]::Array(Float32) AS v FROM numbers(5000));
 SELECT length(hierarchicalKMeans(200)(v)) FROM (SELECT [toFloat32(number % 3), 1.0]::Array(Float32) AS v FROM numbers(10000));

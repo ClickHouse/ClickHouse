@@ -17,6 +17,12 @@
 1
 -- cosine_distance = 1 makes every centroid unit length
 1	1
+-- cosine_distance = 1 keeps centroids unit length when the norm is below 1 / FLT_MAX
+[[1,0]]
+[[0,1]]
+[[0,1]]
+[1,1]
+[1,1,1,1]
 -- degenerate input still terminates and returns k
 50
 200
