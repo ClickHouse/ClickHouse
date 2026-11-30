@@ -17,7 +17,7 @@ Resync involves the following operations in order:
 2. The resync ClickPipe creates (or replaces) a new set of destination tables which have the same names as the original tables except with a `_resync` suffix.
 3. Initial load is performed on the `_resync` tables of every table in the pipe. Tables are loaded according to the [snapshot number of tables in parallel](/integrations/clickpipes/postgres/parallel-initial-load#tables-parallel-pg-snapshot) setting (one at a time by default), so a `_resync` table stays empty until its turn.
 4. Once every table is loaded, the `_resync` tables are swapped with the original tables. Soft deleted rows are transferred from the original tables to the `_resync` tables before the swap.
-5. CDC starts for all tables and replays the changes made on the source since the resync started.
+5. If CDC is enabled, it starts for all tables and replays the changes made on the source since the resync started.
 
 All the settings of the original ClickPipe are retained in the resync ClickPipe. The statistics of the original ClickPipe are cleared in the UI.
 
