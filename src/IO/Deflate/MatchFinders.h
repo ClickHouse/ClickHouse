@@ -101,7 +101,13 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashTableMatchFinder
 
     MatchPos hash_tab[1U << HASH_ORDER][BUCKET_SIZE];
 
+    /// In the quick mode, a stream that is known to be short uses only this many buckets: filling the whole table
+    /// would take longer than compressing the data. Such a stream is shorter than the window, so nothing slides.
+    static constexpr UInt32 SMALL_HASH_ORDER = 12;
+    static constexpr size_t SMALL_STREAM_SIZE = 1U << SMALL_HASH_ORDER;
+
     void init() { initMatchFinderTables(&hash_tab[0][0], sizeof(hash_tab) / sizeof(MatchPos)); }
+    void initSmall() { initMatchFinderTables(&hash_tab[0][0], BUCKET_SIZE << SMALL_HASH_ORDER); }
     void slideWindow() { rebaseMatchFinderTables(&hash_tab[0][0], sizeof(hash_tab) / sizeof(MatchPos)); }
 
     /** Find the longest match at the position among the two positions of its bucket, and insert the position:
@@ -113,7 +119,7 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashTableMatchFinder
       */
     ALWAYS_INLINE UInt32 longestMatch(
         const UInt8 *& in_base, const UInt8 * in_next, UInt32 window_size, UInt32 max_len, UInt32 nice_len, UInt32 & next_hash, UInt32 & offset_ret,
-        bool two_candidates)
+        bool two_candidates, UInt32 hash_order = HASH_ORDER)
     {
         UInt32 best_len = 0;
         const UInt8 * best_match = in_next;
@@ -130,7 +136,7 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashTableMatchFinder
         const MatchPos cutoff = static_cast<MatchPos>(cur_pos - window_size);
 
         const UInt32 hash = next_hash;
-        next_hash = hashBytes(loadLE32(in_next + 1), HASH_ORDER);
+        next_hash = hashBytes(loadLE32(in_next + 1), hash_order);
         const UInt32 seq = loadLE32(in_next);
         prefetchForWrite(&hash_tab[next_hash]);
 
@@ -221,7 +227,8 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashTableMatchFinder
     /// Go over `count` positions without searching, and insert only the first `insert_count` of them
     /// as the first positions of their buckets.
     ALWAYS_INLINE void skipBytesQuick(
-        const UInt8 *& in_base, const UInt8 * in_next, const UInt8 * in_end, UInt32 count, UInt32 insert_count, UInt32 & next_hash)
+        const UInt8 *& in_base, const UInt8 * in_next, const UInt8 * in_end, UInt32 count, UInt32 insert_count, UInt32 & next_hash,
+        UInt32 hash_order = HASH_ORDER)
     {
         if (count + REQUIRED_BYTES > static_cast<size_t>(in_end - in_next)) [[unlikely]]
             return;
@@ -239,10 +246,10 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashTableMatchFinder
         for (UInt32 i = 0; i < insert_count; ++i)
         {
             hash_tab[hash][0] = static_cast<MatchPos>(cur_pos + i);
-            hash = hashBytes(loadLE32(in_next + i + 1), HASH_ORDER);
+            hash = hashBytes(loadLE32(in_next + i + 1), hash_order);
         }
         if (insert_count != count)
-            hash = hashBytes(loadLE32(in_next + count), HASH_ORDER);
+            hash = hashBytes(loadLE32(in_next + count), hash_order);
 
         prefetchForWrite(&hash_tab[hash]);
         next_hash = hash;

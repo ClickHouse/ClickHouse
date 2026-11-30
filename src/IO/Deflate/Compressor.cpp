@@ -1348,9 +1348,11 @@ size_t compressNone(const UInt8 * in, size_t in_size, UInt8 * out, size_t out_ca
   * and of the positions inside a match only the first ones are inserted into the hash table, the same number
   * of them for almost all the matches, so there is nothing to predict.
   */
-template <bool quick, bool full_window>
+template <bool quick, bool full_window, bool small_table = false>
 void compressFastest(State & c, const UInt8 * in, size_t in_size, bool is_final, OutputBitstream & os)
 {
+    static constexpr UInt32 hash_order = small_table ? HashTableMatchFinder::SMALL_HASH_ORDER : HashTableMatchFinder::HASH_ORDER;
+
     const UInt8 * in_next = in;
     const UInt8 * const in_end = in_next + in_size;
     const UInt8 * in_cur_base = c.in_cur_base;
@@ -1394,12 +1396,12 @@ void compressFastest(State & c, const UInt8 * in, size_t in_size, bool is_final,
             }
 
             UInt32 offset = 0;
-            const UInt32 length = mf.longestMatch(in_cur_base, in_next, window_size, max_len, nice_len, next_hash, offset, !quick);
+            const UInt32 length = mf.longestMatch(in_cur_base, in_next, window_size, max_len, nice_len, next_hash, offset, !quick, hash_order);
             if (length)
             {
                 chooseMatch(c, length, offset, false, seq, litrunlen);
                 if constexpr (quick)
-                    mf.skipBytesQuick(in_cur_base, in_next + 1, in_end, length - 1, std::min(length - 1, max_insert_length), next_hash);
+                    mf.skipBytesQuick(in_cur_base, in_next + 1, in_end, length - 1, std::min(length - 1, max_insert_length), next_hash, hash_order);
                 else
                     mf.skipBytes(in_cur_base, in_next + 1, in_end, length - 1, next_hash);
                 in_next += length;
@@ -2323,9 +2325,15 @@ void runParser(State & c, const UInt8 * in, size_t in_size, bool is_final, Outpu
         return;
     }
 
+    /// A short stream that is given at once, in the quick mode with the usual window: see `SMALL_HASH_ORDER`.
+    const bool small_table = c.parser == Parser::Fastest && c.max_search_depth == 1 && !c.stream_continues && is_final
+        && in_size <= HashTableMatchFinder::SMALL_STREAM_SIZE && c.window_size == MATCHFINDER_WINDOW_SIZE;
+
     if (!c.stream_continues)
     {
-        if (c.parser == Parser::Fastest)
+        if (small_table)
+            c.ht_mf->initSmall();
+        else if (c.parser == Parser::Fastest)
             c.ht_mf->init();
         else if (c.parser == Parser::NearOptimal)
             c.n->bt_mf.init();
@@ -2383,7 +2391,9 @@ void runParser(State & c, const UInt8 * in, size_t in_size, bool is_final, Outpu
         case Parser::Fastest:
             if (c.max_search_depth == 1)
             {
-                if (c.window_size == MATCHFINDER_WINDOW_SIZE)
+                if (small_table)
+                    compressFastest<true, true, true>(c, in, in_size, is_final, os);
+                else if (c.window_size == MATCHFINDER_WINDOW_SIZE)
                     compressFastest<true, true>(c, in, in_size, is_final, os);
                 else
                     compressFastest<true, false>(c, in, in_size, is_final, os);
