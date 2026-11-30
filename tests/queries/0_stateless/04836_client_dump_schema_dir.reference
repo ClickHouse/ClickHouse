@@ -1,0 +1,36 @@
+--- files, in the printed order
+Dumped database d_z schema to WORK/dir/d_z.sql
+Dumped database d_a schema to WORK/dir/d_a.sql
+Dumped database d_o schema to WORK/dir/d_o.sql
+Dumped database d_b schema to WORK/dir/d_b.sql
+Note: some tables depend on tables in another dumped database; replay these files in the order printed above.
+d_z.sql:
+CREATE DATABASE d_z
+CREATE TABLE d_z.t
+d_a.sql:
+CREATE DATABASE d_a
+CREATE TABLE d_a.tgt
+CREATE MATERIALIZED VIEW d_a.mv
+d_o.sql:
+CREATE DATABASE d_o
+d_b.sql:
+CREATE DATABASE d_b
+CREATE VIEW d_b.v
+--- stdout writes an Overlay after its source
+CREATE DATABASE d_a
+CREATE DATABASE d_b
+CREATE DATABASE d_z
+CREATE DATABASE d_o
+--- replaying the files in that order gives the same dump
+equal
+--- a cycle between databases is refused in dir mode only
+Cannot dump to `--dump-schema-dir`: these databases have circular cross-database table dependencies, so no file order would replay correctly; use `--dump-schema` without `--dump-schema-dir` instead, which orders individual tables directly. (BAD_ARGUMENTS)
+rc=36
+Warning: cyclic dependencies between dumped objects: d_c1.v, d_c2.v; they are written last and may fail to replay.
+--- a file that cannot be opened
+Cannot open WORK/bad/d_z.sql for writing. (CANNOT_OPEN_FILE)
+rc=76
+--- every database except the excluded ones
+rc=0
+test databases: 6
+default: 0

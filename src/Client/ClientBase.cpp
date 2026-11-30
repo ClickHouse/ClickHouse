@@ -125,10 +125,6 @@
 #include <boost/algorithm/string.hpp>
 
 #include <Common/config_version.h>
-#include <sys/ioctl.h>
-#ifdef __sun
-#include <sys/filio.h>
-#endif
 #include <Common/XDGBaseDirectories.h>
 #include <base/find_symbols.h>
 
@@ -1444,16 +1440,6 @@ bool ClientBase::isFileDescriptorSuitableForInput(int fd)
     struct stat file_stat{};
     return fstat(fd, &file_stat) == 0
         && (S_ISREG(file_stat.st_mode) || S_ISLNK(file_stat.st_mode));
-}
-
-bool ClientBase::stdinHoldsInput() const
-{
-    if (isFileDescriptorSuitableForInput(stdin_fd))
-        return true;
-    struct stat file_stat{};
-    int available = 0;
-    return fstat(stdin_fd, &file_stat) == 0 && (S_ISFIFO(file_stat.st_mode) || S_ISSOCK(file_stat.st_mode))
-        && ioctl(stdin_fd, FIONREAD, &available) == 0 && available > 0;
 }
 
 void ClientBase::setDefaultFormatsAndCompressionFromConfiguration()
@@ -5002,9 +4988,6 @@ void ClientBase::addCommonOptions(OptionsDescription & options_description)
         ("processed-rows", "Print the number of locally processed rows")
 
         ("interactive", "Process queries-file or --query query and start interactive mode")
-        ("dump-schema", po::value<std::string>()->implicit_value(""), fmt::format("Dump the schema DDL - `CREATE` statements for databases, tables, views, materialized views, and dictionaries - for the given comma-separated database(s) (or all user databases, if no value is given) to stdout in dependency order, then exit. Backquote a name that contains a comma or significant spaces, doubling any backquote inside it. Similar to `pg_dump --schema-only`. Cannot be combined with {}.", dumpSchemaConflicts()).c_str())
-        ("dump-schema-exclude", po::value<std::string>(), "Comma-separated list of database(s) to skip when dumping all databases with `--dump-schema` (no value). Names may be backquoted as in `--dump-schema`. Cannot be combined with an explicit database list.")
-        ("dump-schema-dir", po::value<std::string>(), "Used with `--dump-schema`: write the SQL of each dumped database to its own `<database>.sql` file in this directory (created if it doesn't exist), and print the written files to stdout in the order to replay them.")
         ("pager", po::value<std::string>(), "Pipe all output into this command (less or similar)")
         ("prompt", po::value<std::string>(), "Custom prompt string")
 
@@ -5012,6 +4995,15 @@ void ClientBase::addCommonOptions(OptionsDescription & options_description)
 
         ("client_logs_file", po::value<std::string>(), "Path to a file for writing client logs. Currently we only have fatal logs (when the client crashes)")
         ("vim", "Use emulated vim editing mode.")
+    ;
+}
+
+void ClientBase::addDumpSchemaOptions(OptionsDescription & options_description)
+{
+    options_description.main_description->add_options()
+        ("dump-schema", po::value<std::string>()->implicit_value(""), "Dump the schema DDL - `CREATE` statements for databases, tables, views, materialized views, and dictionaries - for the given comma-separated database(s) (or all user databases, if no value is given) to stdout in dependency order, then exit. Backquote a name that contains a comma or significant spaces, doubling any backquote inside it. Similar to `pg_dump --schema-only`. Cannot be combined with `--query` or `--queries-file`.")
+        ("dump-schema-exclude", po::value<std::string>(), "Comma-separated list of database(s) to skip when dumping all databases with `--dump-schema` (no value). Names may be backquoted as in `--dump-schema`. Cannot be combined with an explicit database list.")
+        ("dump-schema-dir", po::value<std::string>(), "Used with `--dump-schema`: write the SQL of each dumped database to its own `<database>.sql` file in this directory (created if it doesn't exist), and print the written files to stdout in the order to replay them.")
     ;
 }
 
@@ -5337,9 +5329,23 @@ void ClientBase::validateClientConfiguration()
     validate_numeric_key("suggestion_limit", [&](const char * key) { config.getInt(key); });
 }
 
+void ClientBase::checkDumpSchemaOptions(bool ignored_input_given, std::string_view ignored_input_names)
+{
+    const auto & config = getClientConfiguration();
+    const bool dump_schema = config.has("dump-schema");
+    if (dump_schema && (!queries.empty() || !queries_files.empty()))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option '--dump-schema' cannot be combined with '--query' or '--queries-file'");
+    if (dump_schema && ignored_input_given)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option '--dump-schema' cannot be combined with {}", ignored_input_names);
+    if (!dump_schema && (config.has("dump-schema-exclude") || config.has("dump-schema-dir")))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Options '--dump-schema-exclude'/'--dump-schema-dir' require '--dump-schema'");
+    if (dump_schema && !config.getString("dump-schema").empty() && config.has("dump-schema-exclude"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`--dump-schema` with an explicit database list cannot be combined with `--dump-schema-exclude`");
+}
+
 bool ClientBase::tryRunDumpSchema()
 {
-    /// Flag combinations are validated earlier, in `processConfig()`, before `connect()`.
     if (!getClientConfiguration().has("dump-schema"))
         return false;
 

@@ -432,8 +432,7 @@ void BlobKillerThread::shutdown()
 
     task->deactivate();
 
-    /// A killer that never started, as with `load_tables_readonly`, removes nothing.
-    if (!started || !metadata_storage->hasDeadBlobsQueue())
+    if (!metadata_storage->hasDeadBlobsQueue())
         return;
 
     /// We need to execute it here explicitly because some blobs may be in the metadata storage queue.

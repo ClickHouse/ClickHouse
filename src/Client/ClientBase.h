@@ -135,8 +135,8 @@ protected:
     void runNonInteractive();
     /// Handles `--dump-schema`, if given, and returns true; otherwise returns false unchanged.
     bool tryRunDumpSchema();
-    /// Whether stdin is a file, or a pipe or socket that already holds data; an empty one is not waited on.
-    bool stdinHoldsInput() const;
+    /// Refuses the option combinations `--dump-schema` cannot honour; `ignored_input_names` names the input options.
+    void checkDumpSchemaOptions(bool ignored_input_given, std::string_view ignored_input_names);
 
     char * argv0 = nullptr;
     String app_name; /// Application name for help messages (e.g., "clickhouse client" or "clickhouse-client")
@@ -245,6 +245,8 @@ protected:
     virtual void printHelpMessage(const OptionsDescription & options_description) = 0;
     /// Add options that are common for the embedded client, regular client or clickhouse-local.
     void addCommonOptions(OptionsDescription & options_description);
+    /// Add the `--dump-schema` options, which only clickhouse-client takes.
+    static void addDumpSchemaOptions(OptionsDescription & options_description);
     /// Add user-level or MergeTree-level settings to the list of possible command line options.
     /// In case if any of that will appear during options parsing the corresponding setting will be
     /// changed in the cmd_settings or in cmd_merge_tree_settings object.
@@ -289,12 +291,6 @@ protected:
     /// mirroring it into `format` would make it override the `FORMAT` clause of `INSERT` queries
     /// on the input side.
     virtual std::string_view mappedFormatOptionSetting() const { return "output_format"; }
-
-    /// What `--dump-schema` cannot be combined with, as its help names it.
-    virtual std::string_view dumpSchemaConflicts() const
-    {
-        return "`--query`, `--queries-file`, `--external` (including `--scalar`) or input on stdin";
-    }
 
     static std::filesystem::path getHistoryFilePath();
 private:

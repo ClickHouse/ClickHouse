@@ -1264,6 +1264,7 @@ void Client::addExtraOptions(OptionsDescription & options_description)
         ("inline-insert-data",
             "Send INSERT data as is in the query text instead of converting it to blocks in the native format. "
             "The server will parse the inline data itself, avoiding the round-trip to receive table structure.");
+    addDumpSchemaOptions(options_description);
 
     /// Commandline options related to external tables.
 
@@ -1497,18 +1498,8 @@ void Client::processConfig()
     if (!queries.empty() && !queries_files.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Options '--query' and '--queries-file' cannot be specified at the same time");
 
-    bool dump_schema = getClientConfiguration().has("dump-schema");
-    if (dump_schema && (!queries.empty() || !queries_files.empty()))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option '--dump-schema' cannot be combined with '--query' or '--queries-file'");
-    /// Input on stdin or in `--external` is ignored by the dump; an empty pipe is not waited on, so `ssh host ... --dump-schema` runs.
-    if (dump_schema && (stdinHoldsInput() || !external_tables.empty() || !external_scalars.empty()))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option '--dump-schema' cannot be combined with '--external' or input on stdin");
-    if (!dump_schema && (getClientConfiguration().has("dump-schema-exclude") || getClientConfiguration().has("dump-schema-dir")))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Options '--dump-schema-exclude'/'--dump-schema-dir' require '--dump-schema'");
-    if (dump_schema && !getClientConfiguration().getString("dump-schema", "").empty()
-        && getClientConfiguration().has("dump-schema-exclude"))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "`--dump-schema` with an explicit database list cannot be combined with `--dump-schema-exclude`");
+    checkDumpSchemaOptions(!external_tables.empty() || !external_scalars.empty(), "'--external' or '--scalar'");
+    const bool dump_schema = getClientConfiguration().has("dump-schema");
 
     /// Batch mode is enabled if one of the following is true:
     /// - -q (--query) command line option is present.
@@ -1517,8 +1508,7 @@ void Client::processConfig()
     /// - stdin is not a terminal. In this case queries are read from it.
     /// - --queries-file command line option is present.
     ///   The value of the option is used as file with query (or of multiple queries) to execute.
-    /// - --dump-schema is present. It always runs non-interactively, so its output can be
-    ///   redirected to a file without an interactive banner or warnings mixed into the SQL.
+    /// - --dump-schema is present. Its output is SQL, so no banner or warning may mix into it.
 
     delayed_interactive = config().has("interactive") && (!queries.empty() || !queries_files.empty());
     if (!dump_schema && stdin_is_a_tty && (delayed_interactive || (queries.empty() && queries_files.empty())))
