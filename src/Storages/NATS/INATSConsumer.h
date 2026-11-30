@@ -40,7 +40,7 @@ public:
         String reply;
 
         /// The bytes that count against the bound of buffered messages.
-        size_t bytes() const { return message.size() + subject.size() + reply.size(); }
+        [[nodiscard]] size_t bytes() const { return message.size() + subject.size() + reply.size(); }
     };
 
     [[nodiscard]] bool isSubscribed() const { return subscribed; }

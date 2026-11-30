@@ -96,7 +96,7 @@ struct Message
     String status_description;
 
     /// The bytes the message holds, which count against the bounds of buffered messages: the subjects can be long too.
-    size_t bytes() const { return subject.size() + reply.size() + data.size() + status_description.size(); }
+    [[nodiscard]] size_t bytes() const { return subject.size() + reply.size() + data.size() + status_description.size(); }
 };
 
 class Connection
