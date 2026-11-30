@@ -1,0 +1,70 @@
+#include <Functions/UserDefined/FunctionProperties.h>
+
+#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
+#include <Parsers/ASTCreateWasmFunctionQuery.h>
+
+
+namespace DB
+{
+
+namespace
+{
+
+/// If no function has this name, either returns `std::nullopt` or throws `UNKNOWN_FUNCTION`, depending on `throw_if_unknown`.
+std::optional<FunctionProperties> getFunctionPropertiesImpl(const String & function_name, const ContextPtr & context, bool throw_if_unknown)
+{
+    /// An `EXECUTABLE` function is not stateful, so only its `deterministic` flag matters. It is read from the configuration
+    /// and the function is not built: `UserDefinedExecutableFunctionFactory::tryGet` builds it without parameters, which
+    /// throws `BAD_ARGUMENTS` for a function that declares them, e.g. `test_function_parameter_python(1)(k)`.
+    if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(function_name, context))
+        return FunctionProperties{
+            .name = function_name,
+            .is_deterministic = *is_deterministic,
+            .is_deterministic_in_scope_of_query = *is_deterministic,
+            .is_stateful = false};
+
+    FunctionOverloadResolverPtr function;
+
+    /// `WASM` functions are stored together with the SQL user-defined ones. A SQL one is skipped: it is replaced by its body
+    /// before an expression gets here.
+    const auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
+    if (user_defined_function && user_defined_function->as<ASTCreateWasmFunctionQuery>())
+    {
+        UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(context);
+        function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(function_name, context);
+    }
+
+    if (!function)
+    {
+        /// `get` throws `UNKNOWN_FUNCTION` with hints, and with a note if the name belongs to an aggregate function.
+        const auto & factory = FunctionFactory::instance();
+        function = throw_if_unknown ? factory.get(function_name, context) : factory.tryGet(function_name, context);
+    }
+
+    if (!function)
+        return std::nullopt;
+
+    return FunctionProperties{
+        .name = function->getName(),
+        .is_deterministic = function->isDeterministic(),
+        .is_deterministic_in_scope_of_query = function->isDeterministicInScopeOfQuery(),
+        .is_stateful = function->isStateful()};
+}
+
+}
+
+std::optional<FunctionProperties> tryGetFunctionProperties(const String & function_name, const ContextPtr & context)
+{
+    return getFunctionPropertiesImpl(function_name, context, /*throw_if_unknown=*/ false);
+}
+
+FunctionProperties getFunctionProperties(const String & function_name, const ContextPtr & context)
+{
+    /// The result is never empty here: an unknown name throws.
+    return *getFunctionPropertiesImpl(function_name, context, /*throw_if_unknown=*/ true);
+}
+
+}
