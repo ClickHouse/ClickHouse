@@ -249,7 +249,7 @@ if (TARGET ch_contrib::rocksdb)
 endif()
 
 if (TARGET ch_contrib::maxminddb)
-    add_headers_and_sources(dbms Storages/MaxMindDB)
+    add_headers_and_sources(dbms Storages/MMDB)
 endif()
 
 if (TARGET ch_contrib::aws_s3)

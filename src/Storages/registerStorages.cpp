@@ -100,7 +100,7 @@ void registerStorageEmbeddedRocksDB(StorageFactory & factory);
 #endif
 
 #if USE_MAXMINDDB
-void registerStorageMaxMindDB(StorageFactory & factory);
+void registerStorageMMDB(StorageFactory & factory);
 #endif
 
 #if USE_LIBPQXX
@@ -218,7 +218,7 @@ void registerStorages()
 #endif
 
 #if USE_MAXMINDDB
-    registerStorageMaxMindDB(factory);
+    registerStorageMMDB(factory);
 #endif
 
 #if USE_LIBPQXX

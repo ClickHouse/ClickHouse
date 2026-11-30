@@ -102,7 +102,7 @@ def write_database(path, ip_version, records):
         "node_count": Value(6, len(nodes)),
         "record_size": Value(5, 24),
         "ip_version": Value(5, ip_version),
-        "database_type": "ClickHouse-MaxMindDB-Test",
+        "database_type": "ClickHouse-MMDB-Test",
         "languages": ["en", "fr"],
         "binary_format_major_version": Value(5, 2),
         "binary_format_minor_version": Value(5, 0),

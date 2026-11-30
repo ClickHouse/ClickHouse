@@ -1,4 +1,4 @@
-#include <Storages/MaxMindDB/MaxMindDBGeneration.h>
+#include <Storages/MMDB/MMDBGeneration.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
@@ -41,7 +41,7 @@ namespace
 void checkMMDB(int status)
 {
     if (status != MMDB_SUCCESS)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "MaxMindDB: {}", MMDB_strerror(status));
+        throw Exception(ErrorCodes::INCORRECT_DATA, "MMDB: {}", MMDB_strerror(status));
 }
 
 using EntryDataList = std::unique_ptr<MMDB_entry_data_list_s, decltype(&MMDB_free_entry_data_list)>;
@@ -58,7 +58,7 @@ EntryDataList readList(MMDB_entry_s entry)
 const MMDB_entry_data_s & take(MMDB_entry_data_list_s *& cursor)
 {
     if (!cursor)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "MaxMindDB record ends before its declared number of values");
+        throw Exception(ErrorCodes::INCORRECT_DATA, "MMDB record ends before its declared number of values");
     const auto & data = cursor->entry_data;
     cursor = cursor->next;
     return data;
@@ -67,7 +67,7 @@ const MMDB_entry_data_s & take(MMDB_entry_data_list_s *& cursor)
 std::string_view mapKey(const MMDB_entry_data_s & data)
 {
     if (data.type != MMDB_DATA_TYPE_UTF8_STRING || !data.has_data)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "MaxMindDB map key must be a UTF-8 string");
+        throw Exception(ErrorCodes::INCORRECT_DATA, "MMDB map key must be a UTF-8 string");
     return {data.utf8_string, data.data_size};
 }
 
@@ -183,12 +183,12 @@ DataTypePtr inferType(MMDB_entry_data_list_s *& cursor)
                 names.emplace_back(mapKey(take(cursor)));
                 if (names.back().empty() || names.back().contains('\0'))
                     throw Exception(
-                        ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "MaxMindDB map keys must be nonempty and contain no NUL bytes");
+                        ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "MMDB map keys must be nonempty and contain no NUL bytes");
                 types.push_back(inferType(cursor));
             }
             return std::make_shared<DataTypeTuple>(types, names);
         }
-        default: throw Exception(ErrorCodes::INCORRECT_DATA, "Unsupported MaxMindDB data type {}", data.type);
+        default: throw Exception(ErrorCodes::INCORRECT_DATA, "Unsupported MMDB data type {}", data.type);
     }
 }
 
@@ -199,7 +199,7 @@ void appendNumber(U value, IColumn & column)
     if constexpr (std::is_floating_point_v<T>)
         converted = static_cast<T>(value);
     else if (!accurate::convertNumeric(value, converted))
-        throw Exception(ErrorCodes::TYPE_MISMATCH, "MaxMindDB number is not representable in the declared column type");
+        throw Exception(ErrorCodes::TYPE_MISMATCH, "MMDB number is not representable in the declared column type");
     assert_cast<ColumnVector<T> &>(column).insertValue(converted);
 }
 
@@ -226,7 +226,7 @@ void appendNumber(const MMDB_entry_data_s & data, IColumn & column)
         }
         default: break;
     }
-    throw Exception(ErrorCodes::TYPE_MISMATCH, "MaxMindDB value has an incompatible numeric type");
+    throw Exception(ErrorCodes::TYPE_MISMATCH, "MMDB value has an incompatible numeric type");
 }
 
 /// This tree contains types and field names only; payload bytes go directly into the columns.
@@ -249,7 +249,7 @@ struct ValueDecoder
         else if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
         {
             if (!tuple->hasExplicitNames() && !tuple->getElements().empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB maps require named Tuple elements");
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB maps require named Tuple elements");
             names = tuple->getElementNames();
             for (const auto & element : tuple->getElements())
                 children.emplace_back(element);
@@ -259,13 +259,13 @@ struct ValueDecoder
         else if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
         {
             if (map->getKeyType()->getTypeId() != TypeIndex::String)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB Map keys must have type String");
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB Map keys must have type String");
             children.emplace_back(map->getValueType());
         }
         else if (
             kind != TypeIndex::String && kind != TypeIndex::Nothing && !isInteger(type) && kind != TypeIndex::Float32
             && kind != TypeIndex::Float64)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Type {} is not supported for MaxMindDB payload columns", type->getName());
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Type {} is not supported for MMDB payload columns", type->getName());
     }
 
     void missing(IColumn & column) const
@@ -282,7 +282,7 @@ struct ValueDecoder
         if (kind != TypeIndex::Nullable && kind != TypeIndex::Array && kind != TypeIndex::Map)
             throw Exception(
                 ErrorCodes::TYPE_MISMATCH,
-                "MaxMindDB field is missing but its declared type {} cannot represent missing values",
+                "MMDB field is missing but its declared type {} cannot represent missing values",
                 type->getName());
         column.insertDefault();
     }
@@ -290,7 +290,7 @@ struct ValueDecoder
     void scalar(const MMDB_entry_data_s & data, IColumn & column) const
     {
         if (is_bool && data.type != MMDB_DATA_TYPE_BOOLEAN)
-            throw Exception(ErrorCodes::TYPE_MISMATCH, "MaxMindDB Bool column requires a boolean value");
+            throw Exception(ErrorCodes::TYPE_MISMATCH, "MMDB Bool column requires a boolean value");
         switch (kind)
         {
             case TypeIndex::String: {
@@ -299,27 +299,27 @@ struct ValueDecoder
                 else if (data.type == MMDB_DATA_TYPE_BYTES)
                     assert_cast<ColumnString &>(column).insertData(reinterpret_cast<const char *>(data.bytes), data.data_size);
                 else
-                    throw Exception(ErrorCodes::TYPE_MISMATCH, "MaxMindDB String column requires a string or bytes value");
+                    throw Exception(ErrorCodes::TYPE_MISMATCH, "MMDB String column requires a string or bytes value");
                 return;
             }
-#define MAXMINDDB_NUMBER_CASE(T) \
+#define MMDB_NUMBER_CASE(T) \
     case TypeIndex::T: return appendNumber<T>(data, column);
-                MAXMINDDB_NUMBER_CASE(UInt8)
-                MAXMINDDB_NUMBER_CASE(UInt16)
-                MAXMINDDB_NUMBER_CASE(UInt32)
-                MAXMINDDB_NUMBER_CASE(UInt64)
-                MAXMINDDB_NUMBER_CASE(UInt128)
-                MAXMINDDB_NUMBER_CASE(UInt256)
-                MAXMINDDB_NUMBER_CASE(Int8)
-                MAXMINDDB_NUMBER_CASE(Int16)
-                MAXMINDDB_NUMBER_CASE(Int32)
-                MAXMINDDB_NUMBER_CASE(Int64)
-                MAXMINDDB_NUMBER_CASE(Int128)
-                MAXMINDDB_NUMBER_CASE(Int256)
-                MAXMINDDB_NUMBER_CASE(Float32)
-                MAXMINDDB_NUMBER_CASE(Float64)
-#undef MAXMINDDB_NUMBER_CASE
-            default: throw Exception(ErrorCodes::TYPE_MISMATCH, "MaxMindDB value is incompatible with {}", type->getName());
+                MMDB_NUMBER_CASE(UInt8)
+                MMDB_NUMBER_CASE(UInt16)
+                MMDB_NUMBER_CASE(UInt32)
+                MMDB_NUMBER_CASE(UInt64)
+                MMDB_NUMBER_CASE(UInt128)
+                MMDB_NUMBER_CASE(UInt256)
+                MMDB_NUMBER_CASE(Int8)
+                MMDB_NUMBER_CASE(Int16)
+                MMDB_NUMBER_CASE(Int32)
+                MMDB_NUMBER_CASE(Int64)
+                MMDB_NUMBER_CASE(Int128)
+                MMDB_NUMBER_CASE(Int256)
+                MMDB_NUMBER_CASE(Float32)
+                MMDB_NUMBER_CASE(Float64)
+#undef MMDB_NUMBER_CASE
+            default: throw Exception(ErrorCodes::TYPE_MISMATCH, "MMDB value is incompatible with {}", type->getName());
         }
     }
 
@@ -337,7 +337,7 @@ struct ValueDecoder
         if (kind == TypeIndex::Array)
         {
             if (data.type != MMDB_DATA_TYPE_ARRAY)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "MaxMindDB Array column requires an array");
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "MMDB Array column requires an array");
             auto & array = assert_cast<ColumnArray &>(column);
             for (UInt32 i = 0; i < data.data_size; ++i)
                 children.front().list(cursor, array.getData());
@@ -346,7 +346,7 @@ struct ValueDecoder
         else if (kind == TypeIndex::Map)
         {
             if (data.type != MMDB_DATA_TYPE_MAP)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "MaxMindDB Map column requires a map");
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "MMDB Map column requires a map");
             auto & array = assert_cast<ColumnMap &>(column).getNestedColumn();
             auto & tuple = assert_cast<ColumnTuple &>(array.getData());
             for (UInt32 i = 0; i < data.data_size; ++i)
@@ -360,7 +360,7 @@ struct ValueDecoder
         else if (kind == TypeIndex::Tuple)
         {
             if (data.type != MMDB_DATA_TYPE_MAP)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "MaxMindDB Tuple column requires a map");
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "MMDB Tuple column requires a map");
             auto & tuple = assert_cast<ColumnTuple &>(column);
             const size_t old_size = tuple.size();
             for (UInt32 i = 0; i < data.data_size; ++i)
@@ -373,7 +373,7 @@ struct ValueDecoder
                 {
                     const size_t position = it - names.begin();
                     if (tuple.getColumn(position).size() != old_size)
-                        throw Exception(ErrorCodes::INCORRECT_DATA, "MaxMindDB map contains duplicate keys");
+                        throw Exception(ErrorCodes::INCORRECT_DATA, "MMDB map contains duplicate keys");
                     children[position].list(cursor, tuple.getColumn(position));
                 }
             }
@@ -402,7 +402,7 @@ struct ValueDecoder
             auto * cursor = values.get();
             list(cursor, column);
             if (cursor)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected trailing values in MaxMindDB record");
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected trailing values in MMDB record");
         }
         else
             scalar(data, column);
@@ -410,7 +410,7 @@ struct ValueDecoder
 };
 }
 
-struct MaxMindDBColumnDecoder::Column
+struct MMDBColumnDecoder::Column
 {
     NameAndTypePair description;
     Strings path;
@@ -478,7 +478,7 @@ struct MaxMindDBColumnDecoder::Column
         for (const auto & element : path)
         {
             if (element.contains('\0'))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB field names must not contain NUL bytes");
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB field names must not contain NUL bytes");
             path_pointers.push_back(element.c_str());
         }
         path_pointers.push_back(nullptr);
@@ -510,28 +510,28 @@ struct MaxMindDBColumnDecoder::Column
     }
 };
 
-MaxMindDBColumnDecoder::MaxMindDBColumnDecoder(const NamesAndTypesList & columns)
+MMDBColumnDecoder::MMDBColumnDecoder(const NamesAndTypesList & columns)
 {
     projections.reserve(columns.size());
     for (const auto & column : columns)
     {
         projections.push_back(
-            column.name == "ip" || MaxMindDBGeneration::isMetadataColumn(column.name) ? nullptr : std::make_unique<Column>(column));
+            column.name == "ip" || MMDBGeneration::isMetadataColumn(column.name) ? nullptr : std::make_unique<Column>(column));
     }
 }
 
-MaxMindDBColumnDecoder::~MaxMindDBColumnDecoder() = default;
+MMDBColumnDecoder::~MMDBColumnDecoder() = default;
 
-void MaxMindDBColumnDecoder::startBlock(size_t) {}
+void MMDBColumnDecoder::startBlock(size_t) {}
 
-void MaxMindDBColumnDecoder::append(MMDB_entry_s entry, MutableColumns & columns)
+void MMDBColumnDecoder::append(MMDB_entry_s entry, MutableColumns & columns)
 {
     for (size_t i = 0; i < projections.size(); ++i)
         if (projections[i])
             projections[i]->append(entry, *columns[i]);
 }
 
-Block MaxMindDBColumnDecoder::sampleBlock() const
+Block MMDBColumnDecoder::sampleBlock() const
 {
     Block result;
     for (const auto & projection : projections)
@@ -540,12 +540,12 @@ Block MaxMindDBColumnDecoder::sampleBlock() const
     return result;
 }
 
-bool MaxMindDBGeneration::isMetadataColumn(std::string_view name)
+bool MMDBGeneration::isMetadataColumn(std::string_view name)
 {
     return name == metadata_column_name || name.starts_with("_mmdb_metadata.");
 }
 
-DataTypePtr MaxMindDBGeneration::getMetadataType()
+DataTypePtr MMDBGeneration::getMetadataType()
 {
     static const auto type = std::make_shared<DataTypeTuple>(
         DataTypes{
@@ -571,14 +571,14 @@ DataTypePtr MaxMindDBGeneration::getMetadataType()
     return type;
 }
 
-MaxMindDBGeneration::MaxMindDBGeneration(std::unique_ptr<MaxMindDBFile> file_)
+MMDBGeneration::MMDBGeneration(std::unique_ptr<MMDBFile> file_)
     : file(std::move(file_))
 {
     const auto status = MMDB_open(file->path.c_str(), MMDB_MODE_MMAP, &mmdb);
     checkMMDB(status);
     SCOPE_FAIL({ MMDB_close(&mmdb); });
     if (mmdb.metadata.ip_version != 4 && mmdb.metadata.ip_version != 6)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "MaxMindDB metadata must specify IP version 4 or 6");
+        throw Exception(ErrorCodes::INCORRECT_DATA, "MMDB metadata must specify IP version 4 or 6");
 
     const auto & metadata = mmdb.metadata;
     Array languages;
@@ -607,19 +607,19 @@ MaxMindDBGeneration::MaxMindDBGeneration(std::unique_ptr<MaxMindDBFile> file_)
     metadata_column = std::move(column);
 }
 
-MaxMindDBGeneration::~MaxMindDBGeneration()
+MMDBGeneration::~MMDBGeneration()
 {
     MMDB_close(&mmdb);
 }
 
-ColumnPtr MaxMindDBGeneration::getMetadataColumn(const String & name) const
+ColumnPtr MMDBGeneration::getMetadataColumn(const String & name) const
 {
     if (name == metadata_column_name)
         return metadata_column;
     return getMetadataType()->getSubcolumn(name.substr(std::string_view(metadata_column_name).size() + 1), metadata_column);
 }
 
-void MaxMindDBGeneration::forEachRecord(const std::function<void(MMDB_entry_s)> & visitor) const
+void MMDBGeneration::forEachRecord(const std::function<void(MMDB_entry_s)> & visitor) const
 {
     UnorderedSetWithMemoryTracking<UInt32> offsets;
     for (UInt32 node_number = 0; node_number < mmdb.metadata.node_count; ++node_number)
@@ -629,7 +629,7 @@ void MaxMindDBGeneration::forEachRecord(const std::function<void(MMDB_entry_s)> 
         const auto visit = [&](UInt8 kind, MMDB_entry_s entry)
         {
             if (kind == MMDB_RECORD_TYPE_INVALID)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid MaxMindDB search tree record");
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid MMDB search tree record");
             if (kind == MMDB_RECORD_TYPE_DATA && offsets.insert(entry.offset).second)
                 visitor(entry);
         };
@@ -638,7 +638,7 @@ void MaxMindDBGeneration::forEachRecord(const std::function<void(MMDB_entry_s)> 
     }
 }
 
-ColumnsDescription MaxMindDBGeneration::inferSchema() const
+ColumnsDescription MMDBGeneration::inferSchema() const
 {
     DataTypePtr merged;
     forEachRecord(
@@ -648,11 +648,11 @@ ColumnsDescription MaxMindDBGeneration::inferSchema() const
             auto * cursor = list.get();
             auto type = inferType(cursor);
             if (type->getTypeId() != TypeIndex::Tuple || cursor)
-                throw Exception(ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "MaxMindDB root records must be maps");
+                throw Exception(ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "MMDB root records must be maps");
             merged = merged ? mergeTypes(merged, type) : type;
         });
     if (!merged)
-        throw Exception(ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "Cannot infer MaxMindDB schema from a database with no data records");
+        throw Exception(ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "Cannot infer MMDB schema from a database with no data records");
     const auto & tuple = assert_cast<const DataTypeTuple &>(*merged);
     NamesAndTypesList columns;
     columns.emplace_back(
@@ -661,32 +661,32 @@ ColumnsDescription MaxMindDBGeneration::inferSchema() const
     {
         const auto & name = tuple.getElementNames()[i];
         if (name == "ip")
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB root payload field ip conflicts with the reserved lookup column ip");
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB root payload field ip conflicts with the reserved lookup column ip");
         if (isMetadataColumn(name))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB root payload field {} is reserved for database metadata", name);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB root payload field {} is reserved for database metadata", name);
         columns.emplace_back(name, tuple.getElement(i));
     }
     return ColumnsDescription(columns);
 }
 
-void MaxMindDBGeneration::validateSchema(const ColumnsDescription & columns) const
+void MMDBGeneration::validateSchema(const ColumnsDescription & columns) const
 {
     for (const auto & column : columns)
         if (isMetadataColumn(column.name))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB column {} is reserved for database metadata", column.name);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB column {} is reserved for database metadata", column.name);
     if (!columns.has("ip"))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB requires an ip column of type IPv4 or IPv6");
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB requires an ip column of type IPv4 or IPv6");
     const auto key_type = columns.getPhysical("ip").type->getTypeId();
     if (key_type != TypeIndex::IPv4 && key_type != TypeIndex::IPv6)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB ip column must have type IPv4 or IPv6");
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB ip column must have type IPv4 or IPv6");
     if (key_type == TypeIndex::IPv6 && mmdb.metadata.ip_version == 4)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB IPv4 databases require an IPv4 lookup column");
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB IPv4 databases require an IPv4 lookup column");
     if (!columns.getAliases().empty() || !columns.getMaterialized().empty() || !columns.getDefaults().empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB columns must not have default, materialized, or alias expressions");
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB columns must not have default, materialized, or alias expressions");
 
     auto payload_columns = columns.getOrdinary();
     payload_columns.remove_if([](const auto & column) { return column.name == "ip"; });
-    MaxMindDBColumnDecoder decoder(payload_columns);
+    MMDBColumnDecoder decoder(payload_columns);
     auto decoded = decoder.sampleBlock().cloneEmptyColumns();
     forEachRecord(
         [&](MMDB_entry_s entry)
@@ -694,20 +694,20 @@ void MaxMindDBGeneration::validateSchema(const ColumnsDescription & columns) con
             MMDB_entry_data_s root{};
             checkMMDB(MMDB_get_value(&entry, &root, nullptr));
             if (root.type != MMDB_DATA_TYPE_MAP)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "MaxMindDB root records must be maps");
+                throw Exception(ErrorCodes::INCORRECT_DATA, "MMDB root records must be maps");
             MMDB_entry_data_s reserved{};
             const auto status = MMDB_get_value(&entry, &reserved, "ip", nullptr);
             if (status != MMDB_LOOKUP_PATH_DOES_NOT_MATCH_DATA_ERROR)
                 checkMMDB(status);
             if (reserved.has_data)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB root payload field ip conflicts with the reserved lookup column ip");
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB root payload field ip conflicts with the reserved lookup column ip");
             reserved = {};
             const auto metadata_status = MMDB_get_value(&entry, &reserved, metadata_column_name, nullptr);
             if (metadata_status != MMDB_LOOKUP_PATH_DOES_NOT_MATCH_DATA_ERROR)
                 checkMMDB(metadata_status);
             if (reserved.has_data)
                 throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS, "MaxMindDB root payload field {} is reserved for database metadata", metadata_column_name);
+                    ErrorCodes::BAD_ARGUMENTS, "MMDB root payload field {} is reserved for database metadata", metadata_column_name);
             decoder.append(entry, decoded);
             for (auto & column : decoded)
                 column->popBack(1);

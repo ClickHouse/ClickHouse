@@ -8,19 +8,19 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 set -euo pipefail
 
 mkdir -p "$CLICKHOUSE_USER_FILES_UNIQUE"
-python3 "$CUR_DIR/helpers/maxminddb.py" "$CLICKHOUSE_USER_FILES_UNIQUE"
+python3 "$CUR_DIR/helpers/mmdb.py" "$CLICKHOUSE_USER_FILES_UNIQUE"
 relative="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 user="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 error_file="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}.err"
 
 query()
 {
-    $CLICKHOUSE_CLIENT --allow_experimental_maxminddb_table_engine 1 --print_pretty_type_names 0 -q "$1"
+    $CLICKHOUSE_CLIENT --allow_experimental_mmdb_table_engine 1 --print_pretty_type_names 0 -q "$1"
 }
 
 user_query()
 {
-    $CLICKHOUSE_CLIENT --user "$user" --allow_experimental_maxminddb_table_engine 1 --send_logs_level fatal -q "$1"
+    $CLICKHOUSE_CLIENT --user "$user" --allow_experimental_mmdb_table_engine 1 --send_logs_level fatal -q "$1"
 }
 
 cleanup()
@@ -32,7 +32,7 @@ trap cleanup EXIT
 
 # Reading a subcolumn must return the same value as reading the whole column and taking the subcolumn of it.
 echo "Dotted map keys"
-query "CREATE TABLE projections ENGINE = MaxMindDB('$relative/projections.mmdb') SETTINGS refresh_interval = '0'"
+query "CREATE TABLE projections ENGINE = MMDB('$relative/projections.mmdb') SETTINGS refresh_interval = '0'"
 query "SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 'projections' ORDER BY position FORMAT TSV"
 # `x.a.b` names both the element `a.b` of `x` and the element `b` of the element `a` of `x`.
 query "SELECT x FROM projections WHERE ip = toIPv4('8.8.8.8')"
@@ -54,7 +54,7 @@ query "SELECT ip, w.o.t.s FROM projections WHERE ip IN (toIPv4('1.1.1.1'), toIPv
 
 # A fresh table definition reads a file of the server, so it requires the `READ ON FILE` grant.
 echo "Grants"
-query "DROP USER IF EXISTS $user; CREATE USER $user; GRANT CREATE TABLE, DROP TABLE, SELECT ON ${CLICKHOUSE_DATABASE}.* TO $user; GRANT TABLE ENGINE ON MaxMindDB TO $user"
+query "DROP USER IF EXISTS $user; CREATE USER $user; GRANT CREATE TABLE, DROP TABLE, SELECT ON ${CLICKHOUSE_DATABASE}.* TO $user; GRANT TABLE ENGINE ON MMDB TO $user"
 
 expect_denied()
 {
@@ -69,11 +69,11 @@ expect_denied()
     fi
 }
 
-inferred="CREATE TABLE inferred ENGINE = MaxMindDB('$relative/v4_A.mmdb') SETTINGS refresh_interval = '0'"
-declared="CREATE TABLE declared (ip IPv4, version String) ENGINE = MaxMindDB('$relative/v4_A.mmdb') SETTINGS refresh_interval = '0'"
+inferred="CREATE TABLE inferred ENGINE = MMDB('$relative/v4_A.mmdb') SETTINGS refresh_interval = '0'"
+declared="CREATE TABLE declared (ip IPv4, version String) ENGINE = MMDB('$relative/v4_A.mmdb') SETTINGS refresh_interval = '0'"
 # A full definition in an `ATTACH` query is a fresh definition as well. An Atomic database requires its UUID.
 uuid=$(query "SELECT generateUUIDv4()")
-attached="ATTACH TABLE attached UUID '$uuid' (ip IPv4, version String) ENGINE = MaxMindDB('$relative/v4_A.mmdb') SETTINGS refresh_interval = '0'"
+attached="ATTACH TABLE attached UUID '$uuid' (ip IPv4, version String) ENGINE = MMDB('$relative/v4_A.mmdb') SETTINGS refresh_interval = '0'"
 
 expect_denied "$inferred"
 expect_denied "$declared"

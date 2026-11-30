@@ -2,27 +2,27 @@
 
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Storages/IStorage.h>
-#include <Storages/MaxMindDB/MaxMindDBGeneration.h>
-#include <Storages/MaxMindDB/MaxMindDBSettings.h>
+#include <Storages/MMDB/MMDBGeneration.h>
+#include <Storages/MMDB/MMDBSettings.h>
 #include <Common/MultiVersion.h>
 
 namespace DB
 {
-class StorageMaxMindDB final : public IStorage, public WithContext
+class StorageMMDB final : public IStorage, public WithContext
 {
 public:
-    StorageMaxMindDB(
+    StorageMMDB(
         const StorageID & table_id,
-        std::unique_ptr<MaxMindDBSource> source_,
-        std::unique_ptr<MaxMindDBSettings> settings_,
+        std::unique_ptr<MMDBSource> source_,
+        std::unique_ptr<MMDBSettings> settings_,
         const ColumnsDescription & columns,
         const ConstraintsDescription & constraints,
         const String & comment,
         const ASTPtr & primary_key,
         ContextPtr context_);
-    ~StorageMaxMindDB() override;
+    ~StorageMMDB() override;
 
-    String getName() const override { return "MaxMindDB"; }
+    String getName() const override { return "MMDB"; }
     bool supportsSubcolumns() const override { return true; }
     bool supportsTruncate() const override { return false; }
 
@@ -43,9 +43,9 @@ public:
 private:
     void refresh();
 
-    std::unique_ptr<MaxMindDBSource> source;
-    std::unique_ptr<MaxMindDBSettings> settings;
-    MultiVersion<MaxMindDBGeneration> generation;
+    std::unique_ptr<MMDBSource> source;
+    std::unique_ptr<MMDBSettings> settings;
+    MultiVersion<MMDBGeneration> generation;
     UInt64 refresh_interval_ms;
     BackgroundSchedulePoolTaskHolder refresh_task;
     LoggerPtr log;

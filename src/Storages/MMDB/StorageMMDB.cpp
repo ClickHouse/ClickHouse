@@ -1,4 +1,4 @@
-#include <Storages/MaxMindDB/StorageMaxMindDB.h>
+#include <Storages/MMDB/StorageMMDB.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
@@ -39,24 +39,24 @@ extern const int SUPPORT_IS_DISABLED;
 
 namespace Setting
 {
-extern const SettingsBool allow_experimental_maxminddb_table_engine;
+extern const SettingsBool allow_experimental_mmdb_table_engine;
 }
 
 namespace
 {
-struct MaxMindDBSnapshotData : StorageSnapshot::Data
+struct MMDBSnapshotData : StorageSnapshot::Data
 {
-    explicit MaxMindDBSnapshotData(MaxMindDBGenerationPtr generation_)
+    explicit MMDBSnapshotData(MMDBGenerationPtr generation_)
         : generation(std::move(generation_))
     {
     }
-    MaxMindDBGenerationPtr generation;
+    MMDBGenerationPtr generation;
 };
 
 class LookupReader
 {
 public:
-    LookupReader(MaxMindDBGenerationPtr generation_, const NamesAndTypesList & columns_, TypeIndex ip_type_)
+    LookupReader(MMDBGenerationPtr generation_, const NamesAndTypesList & columns_, TypeIndex ip_type_)
         : generation(std::move(generation_))
         , columns(columns_)
         , decoder(columns)
@@ -67,7 +67,7 @@ public:
             if (column.name == "ip")
                 ip_position = header.columns();
             ColumnPtr initial;
-            if (MaxMindDBGeneration::isMetadataColumn(column.name))
+            if (MMDBGeneration::isMetadataColumn(column.name))
             {
                 auto value = generation->getMetadataColumn(column.name);
                 metadata_columns.emplace_back(header.columns(), value);
@@ -113,7 +113,7 @@ public:
                     result = MMDB_lookup_sockaddr(&generation->database(), reinterpret_cast<const sockaddr *>(&address), &status);
                 }
                 if (status != MMDB_SUCCESS)
-                    throw Exception(ErrorCodes::INCORRECT_DATA, "MaxMindDB lookup failed: {}", MMDB_strerror(status));
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "MMDB lookup failed: {}", MMDB_strerror(status));
             }
             if (null_map)
                 (*null_map)[row] = result.found_entry;
@@ -142,21 +142,21 @@ public:
     }
 
 private:
-    MaxMindDBGenerationPtr generation;
+    MMDBGenerationPtr generation;
     NamesAndTypesList columns;
-    MaxMindDBColumnDecoder decoder;
+    MMDBColumnDecoder decoder;
     TypeIndex ip_type;
     Block header;
     std::optional<size_t> ip_position;
     std::vector<std::pair<size_t, ColumnPtr>> metadata_columns;
 };
 
-class MaxMindDBSourceProcessor final : public ISource
+class MMDBSourceProcessor final : public ISource
 {
 public:
-    MaxMindDBSourceProcessor(
+    MMDBSourceProcessor(
         SharedHeader header,
-        MaxMindDBGenerationPtr generation,
+        MMDBGenerationPtr generation,
         const NamesAndTypesList & columns,
         ColumnPtr keys_,
         size_t begin,
@@ -172,7 +172,7 @@ public:
     {
     }
 
-    String getName() const override { return "MaxMindDB"; }
+    String getName() const override { return "MMDB"; }
 
     Chunk generate() override
     {
@@ -195,10 +195,10 @@ private:
     size_t max_block_size;
 };
 
-class ReadFromMaxMindDB final : public SourceStepWithFilter
+class ReadFromMMDB final : public SourceStepWithFilter
 {
 public:
-    ReadFromMaxMindDB(
+    ReadFromMMDB(
         SharedHeader header,
         const Names & names,
         const SelectQueryInfo & info,
@@ -212,7 +212,7 @@ public:
     {
     }
 
-    String getName() const override { return "ReadFromMaxMindDB"; }
+    String getName() const override { return "ReadFromMMDB"; }
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override
     {
@@ -226,7 +226,7 @@ public:
         const auto ip_type = storage_snapshot->metadata->columns.getPhysical("ip").type;
         if (full_scan)
             throw Exception(
-                ErrorCodes::BAD_ARGUMENTS, "MaxMindDB requires an equality or IN predicate on the ip column; full scans are not supported");
+                ErrorCodes::BAD_ARGUMENTS, "MMDB requires an equality or IN predicate on the ip column; full scans are not supported");
         if (fields->empty())
         {
             pipeline.init(Pipe(std::make_shared<NullSource>(getOutputHeader())));
@@ -240,7 +240,7 @@ public:
             keys->insert(field);
         ColumnPtr shared_keys = std::move(keys);
 
-        const auto & generation = assert_cast<const MaxMindDBSnapshotData &>(*storage_snapshot->data).generation;
+        const auto & generation = assert_cast<const MMDBSnapshotData &>(*storage_snapshot->data).generation;
         const auto columns = storage_snapshot->getColumnsByNames(
             GetColumnsOptions(GetColumnsOptions::All)
                 .withSubcolumns()
@@ -250,7 +250,7 @@ public:
         const size_t streams = std::min(std::max<size_t>(1, num_streams), shared_keys->size());
         for (size_t stream = 0; stream < streams; ++stream)
         {
-            auto processor = std::make_shared<MaxMindDBSourceProcessor>(
+            auto processor = std::make_shared<MMDBSourceProcessor>(
                 getOutputHeader(),
                 generation,
                 columns,
@@ -273,10 +273,10 @@ private:
 };
 }
 
-StorageMaxMindDB::StorageMaxMindDB(
+StorageMMDB::StorageMMDB(
     const StorageID & table_id,
-    std::unique_ptr<MaxMindDBSource> source_,
-    std::unique_ptr<MaxMindDBSettings> settings_,
+    std::unique_ptr<MMDBSource> source_,
+    std::unique_ptr<MMDBSettings> settings_,
     const ColumnsDescription & columns,
     const ConstraintsDescription & constraints,
     const String & comment,
@@ -287,9 +287,9 @@ StorageMaxMindDB::StorageMaxMindDB(
     , source(std::move(source_))
     , settings(std::move(settings_))
     , refresh_interval_ms(settings->refreshIntervalMilliseconds())
-    , log(getLogger("StorageMaxMindDB"))
+    , log(getLogger("StorageMMDB"))
 {
-    auto opened = std::make_unique<MaxMindDBGeneration>(source->load({}, *settings));
+    auto opened = std::make_unique<MMDBGeneration>(source->load({}, *settings));
     StorageInMemoryMetadata metadata;
     metadata.setColumns(columns.empty() ? opened->inferSchema() : columns);
     metadata.setConstraints(constraints);
@@ -297,41 +297,41 @@ StorageMaxMindDB::StorageMaxMindDB(
     opened->validateSchema(metadata.columns);
     VirtualColumnsDescription virtuals;
     const ColumnsDescription metadata_columns(
-        NamesAndTypesList{{MaxMindDBGeneration::metadata_column_name, MaxMindDBGeneration::getMetadataType()}});
+        NamesAndTypesList{{MMDBGeneration::metadata_column_name, MMDBGeneration::getMetadataType()}});
     for (const auto & column : metadata_columns.get(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns()))
         virtuals.addEphemeral(column.name, column.type, "", VirtualsMaterializationPlace::Reader);
     metadata.setVirtuals(virtuals);
     metadata.primary_key
         = KeyDescription::getKeyFromAST(primary_key ? primary_key : make_intrusive<ASTIdentifier>("ip"), metadata.columns, {}, context_);
     if (metadata.primary_key.column_names != Names{"ip"})
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB PRIMARY KEY must be the ip column");
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB PRIMARY KEY must be the ip column");
     source->checkVersion(opened->sourceFile());
     setInMemoryMetadata(metadata);
     generation.set(std::move(opened));
 }
 
-StorageMaxMindDB::~StorageMaxMindDB()
+StorageMMDB::~StorageMMDB()
 {
     shutdown(false);
 }
 
-void StorageMaxMindDB::startup()
+void StorageMMDB::startup()
 {
     if (refresh_interval_ms)
     {
-        refresh_task = getContext()->getSchedulePool()->createTask(getStorageID(), "MaxMindDBRefresh", [this] { refresh(); });
+        refresh_task = getContext()->getSchedulePool()->createTask(getStorageID(), "MMDBRefresh", [this] { refresh(); });
         refresh_task->activate();
         refresh_task->scheduleAfter(refresh_interval_ms);
     }
 }
 
-void StorageMaxMindDB::shutdown(bool)
+void StorageMMDB::shutdown(bool)
 {
     if (refresh_task)
         refresh_task->deactivate();
 }
 
-void StorageMaxMindDB::refresh()
+void StorageMMDB::refresh()
 {
     std::string_view stage = "source metadata or download";
     try
@@ -340,7 +340,7 @@ void StorageMaxMindDB::refresh()
         if (auto file = source->load(current->sourceFile().version, *settings))
         {
             stage = "opening the database";
-            auto next = std::make_unique<MaxMindDBGeneration>(std::move(file));
+            auto next = std::make_unique<MMDBGeneration>(std::move(file));
             stage = "schema validation";
             const auto metadata = getInMemoryMetadataPtr(getContext(), false);
             next->validateSchema(metadata->columns);
@@ -354,7 +354,7 @@ void StorageMaxMindDB::refresh()
         /// Exception bodies from remote servers can contain credentials echoed by the server.
         LOG_ERROR(
             log,
-            "MaxMindDB refresh for {} failed during {} with error code {}; retaining the current generation",
+            "MMDB refresh for {} failed during {} with error code {}; retaining the current generation",
             getStorageID().getNameForLogs(),
             stage,
             getCurrentExceptionCode());
@@ -362,12 +362,12 @@ void StorageMaxMindDB::refresh()
     refresh_task->scheduleAfter(refresh_interval_ms);
 }
 
-StorageSnapshotPtr StorageMaxMindDB::getStorageSnapshot(const StorageMetadataPtr & metadata, ContextPtr) const
+StorageSnapshotPtr StorageMMDB::getStorageSnapshot(const StorageMetadataPtr & metadata, ContextPtr) const
 {
-    return std::make_shared<StorageSnapshot>(*this, metadata, std::make_shared<MaxMindDBSnapshotData>(generation.get()));
+    return std::make_shared<StorageSnapshot>(*this, metadata, std::make_shared<MMDBSnapshotData>(generation.get()));
 }
 
-void StorageMaxMindDB::read(
+void StorageMMDB::read(
     QueryPlan & query_plan,
     const Names & column_names,
     const StorageSnapshotPtr & snapshot,
@@ -379,38 +379,38 @@ void StorageMaxMindDB::read(
 {
     snapshot->check(column_names);
     auto block = snapshot->getSampleBlockForColumns(column_names);
-    const auto & current = assert_cast<const MaxMindDBSnapshotData &>(*snapshot->data).generation;
+    const auto & current = assert_cast<const MMDBSnapshotData &>(*snapshot->data).generation;
     for (auto & column : block)
-        if (MaxMindDBGeneration::isMetadataColumn(column.name))
+        if (MMDBGeneration::isMetadataColumn(column.name))
             column.column = ColumnConst::create(current->getMetadataColumn(column.name), 0);
     auto header = std::make_shared<const Block>(std::move(block));
     query_plan.addStep(
-        std::make_unique<ReadFromMaxMindDB>(header, column_names, query_info, snapshot, query_context, max_block_size, num_streams));
+        std::make_unique<ReadFromMMDB>(header, column_names, query_info, snapshot, query_context, max_block_size, num_streams));
 }
 
-void registerStorageMaxMindDB(StorageFactory & factory);
-void registerStorageMaxMindDB(StorageFactory & factory)
+void registerStorageMMDB(StorageFactory & factory);
+void registerStorageMMDB(StorageFactory & factory)
 {
     factory.registerStorage(
-        "MaxMindDB",
+        "MMDB",
         [](const StorageFactory::Arguments & args) -> StoragePtr
         {
             const auto local_context = args.getLocalContext();
             if (args.mode == LoadingStrictnessLevel::CREATE
-                && !local_context->getSettingsRef()[Setting::allow_experimental_maxminddb_table_engine])
+                && !local_context->getSettingsRef()[Setting::allow_experimental_mmdb_table_engine])
                 throw Exception(
                     ErrorCodes::SUPPORT_IS_DISABLED,
-                    "The MaxMindDB table engine is experimental; set allow_experimental_maxminddb_table_engine = 1");
+                    "The MMDB table engine is experimental; set allow_experimental_mmdb_table_engine = 1");
             checkStorageSettingNames(args);
             if (args.storage_def->order_by || args.storage_def->partition_by || args.storage_def->sample_by)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
-                    "MaxMindDB supports only PRIMARY KEY ip; ORDER BY, PARTITION BY, and SAMPLE BY are not supported");
-            auto settings = std::make_unique<MaxMindDBSettings>();
+                    "MMDB supports only PRIMARY KEY ip; ORDER BY, PARTITION BY, and SAMPLE BY are not supported");
+            auto settings = std::make_unique<MMDBSettings>();
             settings->loadFromQuery(*args.storage_def);
-            auto source = std::make_unique<MaxMindDBSource>(
+            auto source = std::make_unique<MMDBSource>(
                 args.engine_args, local_context, args.table_id, isFreshTableDefinition(args.mode, args.query.attach_short_syntax));
-            return std::make_shared<StorageMaxMindDB>(
+            return std::make_shared<StorageMMDB>(
                 args.table_id,
                 std::move(source),
                 std::move(settings),
@@ -427,16 +427,16 @@ void registerStorageMaxMindDB(StorageFactory & factory)
             .supports_schema_inference = true,
             /// Classify the engine as external for restore; the source checks the actual transport's grant.
             .source_access_type = AccessTypeObjects::Source::FILE,
-            .has_builtin_setting_fn = MaxMindDBSettings::hasBuiltin,
+            .has_builtin_setting_fn = MMDBSettings::hasBuiltin,
         },
         Documentation{
             .description = R"DOCS_MD(
-`MaxMindDB` is an experimental read-only table engine for local MaxMind DB files. It uses `libmaxminddb` to perform binary longest-prefix IP lookups from a memory-mapped database without importing records into ClickHouse.
+`MMDB` is an experimental read-only table engine for local files in the MMDB format, independent of the database provider. It uses `libmaxminddb` to perform binary longest-prefix IP lookups from a memory-mapped database without importing records into ClickHouse.
 
 ```sql
-SET allow_experimental_maxminddb_table_engine = 1;
+SET allow_experimental_mmdb_table_engine = 1;
 
-CREATE TABLE geoip ENGINE = MaxMindDB('GeoLite2-City.mmdb')
+CREATE TABLE geoip ENGINE = MMDB('GeoLite2-City.mmdb')
 SETTINGS refresh_interval = '5m';
 
 SELECT country.iso_code FROM geoip WHERE ip = toIPv4('8.8.8.8');
@@ -446,7 +446,7 @@ The engine accepts manual schemas or infers types from MMDB records. The `ip` co
 
 `refresh_interval` controls checks for local file replacements (`'0'` disables checking). Updates should atomically replace the source. A new generation must validate against the persisted schema before publication.
 )DOCS_MD",
-            .syntax = "ENGINE = MaxMindDB(local_mmdb_path)",
+            .syntax = "ENGINE = MMDB(local_mmdb_path)",
             .related = {"File", "EmbeddedRocksDB"},
         });
 }

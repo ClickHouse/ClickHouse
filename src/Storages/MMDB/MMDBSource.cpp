@@ -1,10 +1,10 @@
-#include <Storages/MaxMindDB/MaxMindDBSource.h>
+#include <Storages/MMDB/MMDBSource.h>
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessType.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
-#include <Storages/MaxMindDB/MaxMindDBSettings.h>
+#include <Storages/MMDB/MMDBSettings.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
@@ -28,9 +28,9 @@ String localVersion(const String & path)
 {
     struct stat info{};
     if (::stat(path.c_str(), &info) != 0)
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, path, "Cannot stat MaxMindDB file");
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, path, "Cannot stat MMDB file");
     if (!S_ISREG(info.st_mode))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB source must be a regular file");
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB source must be a regular file");
 #if defined(__APPLE__)
     const auto & modified = info.st_mtimespec;
 #else
@@ -40,19 +40,19 @@ String localVersion(const String & path)
 }
 }
 
-MaxMindDBFile::MaxMindDBFile() = default;
-MaxMindDBFile::~MaxMindDBFile() = default;
-MaxMindDBSource::~MaxMindDBSource() = default;
+MMDBFile::MMDBFile() = default;
+MMDBFile::~MMDBFile() = default;
+MMDBSource::~MMDBSource() = default;
 
-MaxMindDBSource::MaxMindDBSource(ASTs & arguments, ContextPtr context_, const StorageID &, bool check_access)
+MMDBSource::MMDBSource(ASTs & arguments, ContextPtr context_, const StorageID &, bool check_access)
     : WithContext(context_->getGlobalContext())
 {
     if (arguments.size() != 1)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB local sources require a single file path");
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB local sources require a single file path");
     arguments.front() = evaluateConstantExpressionOrIdentifierAsLiteral(arguments.front(), context_);
     const String path_string = checkAndGetLiteralArgument<String>(arguments.front(), "source");
     if (path_string.empty() || path_string.contains('\0') || path_string.contains("://"))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB local sources require a nonempty file path");
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB local sources require a nonempty file path");
 
     if (check_access)
         context_->checkAccess(AccessType::READ, toStringSource(AccessTypeObjects::Source::FILE));
@@ -62,12 +62,12 @@ MaxMindDBSource::MaxMindDBSource(ASTs & arguments, ContextPtr context_, const St
     local_path = std::filesystem::absolute(path).string();
 }
 
-std::unique_ptr<MaxMindDBFile> MaxMindDBSource::load(const String & current_version, const MaxMindDBSettings &) const
+std::unique_ptr<MMDBFile> MMDBSource::load(const String & current_version, const MMDBSettings &) const
 {
     const auto context = getContext();
     if (context->getApplicationType() == Context::ApplicationType::SERVER && !pathStartsWith(local_path, context->getUserFilesPath()))
-        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "MaxMindDB file must be inside user_files_path");
-    auto file = std::make_unique<MaxMindDBFile>();
+        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "MMDB file must be inside user_files_path");
+    auto file = std::make_unique<MMDBFile>();
     file->path = local_path;
     file->version = localVersion(local_path);
     if (file->version == current_version)
@@ -75,9 +75,9 @@ std::unique_ptr<MaxMindDBFile> MaxMindDBSource::load(const String & current_vers
     return file;
 }
 
-void MaxMindDBSource::checkVersion(const MaxMindDBFile & file) const
+void MMDBSource::checkVersion(const MMDBFile & file) const
 {
     if (localVersion(local_path) != file.version)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaxMindDB source changed while preparing a generation; retry the operation");
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "MMDB source changed while preparing a generation; retry the operation");
 }
 }

@@ -1,17 +1,17 @@
 ---
-description: 'Query MaxMind DB files directly with binary IP lookups and hot reload.'
-sidebarTitle: 'MaxMindDB'
-slug: /engines/table-engines/integrations/maxminddb
-title: 'MaxMindDB table engine'
+description: 'Query MMDB files directly with binary IP lookups and hot reload.'
+sidebarTitle: 'MMDB'
+slug: /engines/table-engines/integrations/mmdb
+title: 'MMDB table engine'
 doc_type: 'reference'
 ---
 
-`MaxMindDB` is an experimental, read-only ClickHouse table engine for local [MaxMind DB](https://maxmind.github.io/MaxMind-DB/) files. It performs binary longest-prefix matching using `libmaxminddb` without importing MMDB records.
+`MMDB` is an experimental, read-only ClickHouse table engine for local files in the [MMDB format](https://maxmind.github.io/MaxMind-DB/), independent of the database provider. It performs binary longest-prefix matching using `libmaxminddb` without importing MMDB records.
 
 ```sql
-SET allow_experimental_maxminddb_table_engine = 1;
+SET allow_experimental_mmdb_table_engine = 1;
 
-CREATE TABLE geoip ENGINE = MaxMindDB('GeoLite2-City.mmdb')
+CREATE TABLE geoip ENGINE = MMDB('GeoLite2-City.mmdb')
 SETTINGS refresh_interval = '5m';
 
 SELECT country.iso_code FROM geoip WHERE ip = toIPv4('8.8.8.8');
