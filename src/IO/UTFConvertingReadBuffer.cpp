@@ -2,8 +2,13 @@
 #include <IO/PeekableReadBuffer.h>
 #include <IO/UTFConvertingReadBuffer.h>
 #include <Common/Exception.h>
-#include <simdutf.h>
 #include <bit>
+
+#include "config.h"
+
+#if USE_SIMDUTF
+#    include <simdutf.h>
+#endif
 
 namespace DB
 {
@@ -538,6 +543,7 @@ bool UTFConvertingReadBuffer::convertFromUTF16()
             break;
         }
 
+#if USE_SIMDUTF
         /// Check 2-byte alignment of impl->position()
         if (reinterpret_cast<uintptr_t>(impl->position()) % alignof(char16_t) == 0)
         {
@@ -598,8 +604,9 @@ bool UTFConvertingReadBuffer::convertFromUTF16()
             impl->ignore(num_units * 2);
         }
         else
+#endif
         {
-            /// Fallback for unaligned source buffer
+            /// Fallback for unaligned source buffer (or a build without `simdutf`): one code unit at a time.
             uint16_t code_unit = 0;
             if (!readUTF16CodeUnit(code_unit))
             {
