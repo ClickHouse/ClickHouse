@@ -21,9 +21,8 @@ extern const size_t POPULATE_THRESHOLD;
 
 static constexpr size_t MALLOC_MIN_ALIGNMENT = alignof(std::max_align_t);
 
-/// The number of bytes that `Allocator` currently holds in anonymous mappings created directly with `mmap`
-/// (large hash table buffers backed by transparent huge pages), bypassing jemalloc.
-/// They are not included in the jemalloc statistics, so `MemoryWorker` adds them to its measurements.
+/// The number of bytes that `HugePageAllocator` currently holds in anonymous mappings created directly with `mmap`,
+/// bypassing jemalloc. They are not included in the jemalloc statistics, so `MemoryWorker` adds them to its measurements.
 size_t getAllocatorDirectlyMappedBytes();
 
 /// The allocators refuse anything of this size or larger: such an allocation can never succeed,
@@ -72,6 +71,31 @@ protected:
     static constexpr bool clear_memory = clear_memory_;
 
 private:
+};
+
+
+/** Allocates zero-filled memory areas that are accessed at random and are worth backing by transparent huge pages,
+  * such as the shared memory area of the buckets of a two-level hash table (see `TwoLevelHashTableBucketAllocator`).
+  *
+  * With 4 KiB pages almost every probe of a hash table that is much larger than the TLB reach also misses the TLB
+  * and needs a page walk. On distributions that ship with `transparent_hugepage/enabled = madvise`, the memory gets
+  * transparent huge pages only if we ask for them. So an area of at least one huge page is mapped directly with `mmap`,
+  * aligned to the huge page size, and advised with `MADV_HUGEPAGE` before it is populated.
+  *
+  * This is an exception from the rule above: every such area is a fresh mapping instead of memory reused by jemalloc,
+  * and that is slow for workloads that create and drop many large buffers. So `Allocator` does not do it,
+  * and this allocator is meant only for the few large areas whose random access pattern pays for it.
+  *
+  * Smaller areas, and all areas when transparent huge pages are not available, are allocated by `Allocator<true, true>`.
+  */
+class HugePageAllocator
+{
+public:
+    static void * alloc(size_t size, size_t alignment = 0);
+    static void free(void * buf, size_t size, size_t alignment = 0);
+
+    /// The size of a transparent huge page, or 0 if this allocator does not map anything directly on this system.
+    static size_t hugePageSize();
 };
 
 

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <utility>
@@ -13,12 +12,13 @@
   * so that the area is large enough to be backed by transparent huge pages.
   * See `TwoLevelHashTable::growAllBuckets`.
   *
-  * The area is reference-counted by the buckets that have their buffers in it: a bucket can be moved to another
-  * table, or it can grow on its own when somebody inserts into it directly (the merge of two-level aggregation
-  * states does it). In the latter case the bucket moves to a private buffer.
+  * The area is allocated by `HugePageAllocator`. It is reference-counted by the buckets that have their buffers in it:
+  * a bucket can be moved to another table, or it can grow on its own when somebody inserts into it directly
+  * (the merge of two-level aggregation states does it). In the latter case the bucket moves to a private buffer
+  * of the `Base` allocator.
   *
   * It is opt-in: only a table whose allocator is `TwoLevelHashTableBucketAllocator` has this code,
-  * see `TwoLevelHashTableGroupedAllocator`.
+  * see `TwoLevelHashTableGroupedAllocator`. Such a table grows its buckets together by default.
   */
 struct TwoLevelHashTableArena
 {
@@ -26,17 +26,6 @@ struct TwoLevelHashTableArena
     size_t size = 0;
     std::atomic<size_t> refs = 0;
 };
-
-/// Temporary knob for the A/B comparison with the same binary: `CLICKHOUSE_TWO_LEVEL_GROUPED=1` enables it.
-inline bool twoLevelHashTableGroupedGrowthEnabled()
-{
-    static const bool value = []
-    {
-        const char * env = getenv("CLICKHOUSE_TWO_LEVEL_GROUPED"); // NOLINT(concurrency-mt-unsafe)
-        return env && env[0] == '1';
-    }();
-    return value;
-}
 
 /// The allocator of a bucket of a `TwoLevelHashTable`. Without an arena it is the same as `Base`.
 template <typename Base>
@@ -51,7 +40,7 @@ class TwoLevelHashTableBucketAllocator : private Base
         chassert(arena);
         if (arena->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
         {
-            Base::free(arena->data, arena->size);
+            HugePageAllocator::free(arena->data, arena->size);
             delete arena;
         }
         arena = nullptr;
@@ -112,7 +101,7 @@ public:
     static TwoLevelHashTableArena * createArena(size_t size)
     {
         auto arena = std::make_unique<TwoLevelHashTableArena>();
-        arena->data = Base().alloc(size);
+        arena->data = HugePageAllocator::alloc(size);
         arena->size = size;
         return arena.release();
     }
@@ -121,7 +110,7 @@ public:
     static void destroyArena(TwoLevelHashTableArena * arena_)
     {
         chassert(arena_->refs == 0);
-        Base().free(arena_->data, arena_->size);
+        HugePageAllocator::free(arena_->data, arena_->size);
         delete arena_;
     }
 

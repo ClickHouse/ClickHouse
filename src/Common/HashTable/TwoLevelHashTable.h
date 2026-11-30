@@ -35,10 +35,13 @@ namespace ErrorCodes
   *
   * Experiment: a table opts in to the grouped growth by using `TwoLevelHashTableGroupedAllocator` as its allocator
   * (the two-level maps of `Aggregator` do it). The default allocator leaves the buckets and their code as they were.
-  * With `CLICKHOUSE_TWO_LEVEL_GROUPED=1` the buckets of such a table are placed in one memory area and grow together,
-  * see `growAllBuckets`. Then the area can be backed by huge pages, but the resizes are not amortized anymore,
-  * and threads must not fill different buckets at the same time: a table filled by several threads must not opt in,
-  * or it must call `disableGroupedGrowth` first.
+  * The buckets of a table that opted in are placed in one memory area and grow together, see `growAllBuckets`.
+  * Then the area is backed by transparent huge pages (see `HugePageAllocator`), but the resizes are not amortized
+  * anymore, and an insert through the table (`emplace`, `insert`, `operator[]`) can move every bucket.
+  * So nobody may touch such a table while another thread inserts through it. Threads may still fill different buckets
+  * at the same time by writing to `impls[bucket]` directly (the merge of aggregation states does it): a bucket
+  * that grows this way moves to a private buffer. A table whose buckets are filled by several threads through
+  * the table itself must not opt in, or it must call `disableGroupedGrowth` first.
   */
 
 /// The allocator of a two-level hash table whose buckets can grow together.
@@ -136,7 +139,7 @@ protected:
     static constexpr bool supports_grouped_growth = NUM_BUCKETS > 1 && is_two_level_hash_table_bucket_allocator<BucketAllocator>;
 
     /// Whether the buckets grow together, see `growAllBuckets`.
-    bool grouped_growth = supports_grouped_growth && twoLevelHashTableGroupedGrowthEnabled();
+    bool grouped_growth = supports_grouped_growth;
 
     bool isBucketInArena(size_t bucket) { return impls[bucket].getAllocator().inArena(); }
 
@@ -155,7 +158,7 @@ protected:
 
     /// Move every bucket into one new memory area with the same size of every bucket, large enough for
     /// one more element in `bucket` (or `NUM_BUCKETS` if it is called not for an insert).
-    /// The memory area is allocated at once, so it is large enough for huge pages, see `HashTableAllocator`.
+    /// The memory area is allocated at once, so it is large enough for huge pages, see `HugePageAllocator`.
     NO_INLINE void growAllBuckets(size_t bucket, std::optional<BucketGrower> min_grower = {})
     {
         BucketGrower new_grower = min_grower ? *min_grower : impls[bucket < NUM_BUCKETS ? bucket : 0].grower;
@@ -186,6 +189,8 @@ protected:
         {
             Impl & impl = impls[i];
             Cell * old_buf = impl.buf;
+            /// A bucket that gave its buffer away (`clearAndShrink`, a move) is not expected in a table that is inserted into.
+            chassert(old_buf);
             const size_t old_cells = impl.grower.bufSize();
             const size_t old_bytes = impl.getBufferSizeInBytes();
 
@@ -197,6 +202,9 @@ protected:
                 if (!old_buf[j].isZero(impl))
                     impl.insertUniqueNonZero(&old_buf[j], old_buf[j].getHash(impl));
 
+            /// `fits` guarantees that the bucket did not grow on its own while it was being moved.
+            chassert(impl.buf == arena_cells + i * cells_per_bucket);
+
             /// The old buffer is either private or the bucket's share of the previous arena.
             impl.getAllocator().free(old_buf, old_bytes);
             impl.getAllocator().adoptArena(arena);
@@ -204,9 +212,10 @@ protected:
     }
 
 public:
-    /// Lets the buckets grow on their own, as without `CLICKHOUSE_TWO_LEVEL_GROUPED`. Must be called before
-    /// threads start to fill different buckets of a table with `TwoLevelHashTableGroupedAllocator` at the same time:
-    /// `growAllBuckets` moves every bucket, including the ones that other threads are writing.
+    /// Lets the buckets grow on their own, as in a table with the default allocator. Must be called before
+    /// threads start to fill different buckets of a table with `TwoLevelHashTableGroupedAllocator` at the same time
+    /// through the table itself (not through `impls[bucket]`): `growAllBuckets` moves every bucket,
+    /// including the ones that other threads are writing.
     void disableGroupedGrowth() { grouped_growth = false; }
 
     TwoLevelHashTable() = default;
