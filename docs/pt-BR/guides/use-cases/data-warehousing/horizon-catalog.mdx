@@ -8,10 +8,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/pt-BR/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 O ClickHouse pode se conectar ao [Snowflake Horizon Catalog](https://docs.snowflake.com/en/user-guide/tables-iceberg-access-using-external-query-engine-snowflake-horizon)
 por meio da API REST do Iceberg exposta pelo Horizon (com tecnologia do Apache Polaris).
 Isso permite **ler e gravar** tabelas Iceberg gerenciadas pelo Snowflake no ClickHouse usando o
@@ -27,10 +23,10 @@ O Horizon é relacionado ao Snowflake Open Catalog / Polaris auto-hospedado, mas
 | Credencial             | `client_id:client_secret`                        | PAT ou JWT de par de chaves como `catalog_credential` (OAuth client&#95;secret; sem divisão em &#39;:&#39;), ou `auth_header` do tipo bearer |
 
 <Note>
-  Como este recurso está em beta, habilite-o com:
-  `SET allow_database_iceberg = 1;`
-
   O tipo de catálogo `horizon` está disponível a partir da versão 26.8.
+
+  Ele vem habilitado por padrão a partir da versão 26.12. Em versões anteriores, ou quando a configuração `compatibility` estiver definida com uma versão anterior à 26.12, habilite-o com:
+  `SET allow_database_iceberg = 1;`
 </Note>
 
 ## Pré-requisitos {#prerequisites}
@@ -51,8 +47,6 @@ O Horizon é relacionado ao Snowflake Open Catalog / Polaris auto-hospedado, mas
 ### Opção A: token de acesso programático (recomendado) {#option-a-programmatic-access-token-recommended}
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE horizon_catalog
 ENGINE = DataLakeCatalog('https://<org>-<account>.snowflakecomputing.com/polaris/api/catalog')
 SETTINGS

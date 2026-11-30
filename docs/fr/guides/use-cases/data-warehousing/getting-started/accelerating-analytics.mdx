@@ -20,24 +20,18 @@ MergeTree offre plusieurs avantages par rapport à la lecture directe des format
 
 Ce guide montre comment charger des données depuis un catalogue dans une table MergeTree à l’aide de `INSERT INTO SELECT` afin d’accélérer les analyses.
 
-<div id="connect-catalog">
-  ## Se connecter au catalogue
-</div>
+## Se connecter au catalogue {#connect-catalog}
 
-Nous utiliserons la même connexion à Unity Catalog que dans le [guide précédent](/fr/guides/use-cases/data-warehousing/getting-started/connecting-catalogs), en passant par l’endpoint REST Iceberg :
+Nous utiliserons la même connexion à Unity Catalog que dans le [guide précédent](/fr/guides/use-cases/data-warehousing/getting-started/connecting-catalogs), en passant par l’endpoint REST Iceberg. Sur les versions antérieures à 26.12, activez d’abord le catalogue comme indiqué dans ce guide.
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE unity
 ENGINE = DataLakeCatalog('https://<workspace-id>.cloud.databricks.com/api/2.1/unity-catalog/iceberg-rest')
 SETTINGS catalog_type = 'rest', catalog_credential = '<client-id>:<client-secret>', warehouse = 'workspace',
 oauth_server_uri = 'https://<workspace-id>.cloud.databricks.com/oidc/v1/token', auth_scope = 'all-apis,sql';
 ```
 
-<div id="list-tables">
-  ### Lister les tables
-</div>
+### Lister les tables {#list-tables}
 
 ```sql
 SHOW TABLES FROM unity
@@ -50,9 +44,7 @@ SHOW TABLES FROM unity
 └────────────────────────────────────────────────────┘
 ```
 
-<div id="explore-schema">
-  ### Explorez le schéma
-</div>
+### Explorez le schéma {#explore-schema}
 
 ```sql
 SHOW CREATE TABLE unity.`icebench.single_day_log`
@@ -97,9 +89,7 @@ FROM unity.`icebench.single_day_log`
 1 row in set. Elapsed: 1.265 sec.
 ```
 
-<div id="query-lakehouse">
-  ## Requête sur la table du lac de données
-</div>
+## Requête sur la table du lac de données {#query-lakehouse}
 
 Exécutons une requête qui filtre les logs par nom de thread et type d’instance, recherche des erreurs dans le texte du message et regroupe les résultats par logger :
 
@@ -131,13 +121,9 @@ Peak memory usage: 4.35 GiB.
 
 La requête prend près de **9 secondes** car ClickHouse doit effectuer un parcours complet de la table sur l’ensemble des fichiers Parquet du stockage objet. Les performances pourraient être améliorées grâce au partitionnement, mais des colonnes comme `logger_name` peuvent présenter une cardinalité trop élevée pour permettre un partitionnement efficace. Nous ne disposons pas non plus d’indices tels que les [index de texte](/fr/reference/engines/table-engines/mergetree-family/mergetree#text) pour réduire davantage le volume de données à analyser. C’est là que MergeTree excelle.
 
-<div id="load-data">
-  ## Charger des données dans une table MergeTree
-</div>
+## Charger des données dans une table MergeTree {#load-data}
 
-<div id="create-table">
-  ### Créer une table optimisée
-</div>
+### Créer une table optimisée {#create-table}
 
 Nous créons une table MergeTree avec un schéma optimisé. Notez quelques différences clés par rapport au schéma Iceberg :
 
@@ -176,9 +162,7 @@ ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
 
-<div id="insert-data">
-  ### Insérer des données depuis le catalogue
-</div>
+### Insérer des données depuis le catalogue {#insert-data}
 
 Utilisez `INSERT INTO SELECT` pour charger les ~300 M de lignes de la table du lac de données dans notre table ClickHouse :
 
@@ -191,9 +175,7 @@ INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
 Peak memory usage: 18.62 GiB.
 ```
 
-<div id="reexecute-query">
-  ## Réexécuter la requête
-</div>
+## Réexécuter la requête {#reexecute-query}
 
 Si nous exécutons maintenant la même requête sur la table MergeTree, nous constatons que les performances s’améliorent considérablement :
 

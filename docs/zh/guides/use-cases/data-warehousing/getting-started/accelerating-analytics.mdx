@@ -20,24 +20,18 @@ doc_type: 'guide'
 
 本指南将介绍如何使用 `INSERT INTO SELECT` 将目录中的数据加载到 MergeTree 表中，以加快分析速度。
 
-<div id="connect-catalog">
-  ## 连接到目录
-</div>
+## 连接到目录 {#connect-catalog}
 
-我们将使用与[上一篇指南](/zh/guides/use-cases/data-warehousing/getting-started/connecting-catalogs)中相同的 Unity Catalog 连接，通过 Iceberg REST 端点接入：
+我们将使用与[上一篇指南](/zh/guides/use-cases/data-warehousing/getting-started/connecting-catalogs)中相同的 Unity Catalog 连接，通过 Iceberg REST 端点接入。对于 26.12 之前的版本，请先按照该指南中的说明启用目录。
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE unity
 ENGINE = DataLakeCatalog('https://<workspace-id>.cloud.databricks.com/api/2.1/unity-catalog/iceberg-rest')
 SETTINGS catalog_type = 'rest', catalog_credential = '<client-id>:<client-secret>', warehouse = 'workspace',
 oauth_server_uri = 'https://<workspace-id>.cloud.databricks.com/oidc/v1/token', auth_scope = 'all-apis,sql';
 ```
 
-<div id="list-tables">
-  ### 查看表
-</div>
+### 查看表 {#list-tables}
 
 ```sql
 SHOW TABLES FROM unity
@@ -50,9 +44,7 @@ SHOW TABLES FROM unity
 └────────────────────────────────────────────────────┘
 ```
 
-<div id="explore-schema">
-  ### 查看 schema
-</div>
+### 查看 schema {#explore-schema}
 
 ```sql
 SHOW CREATE TABLE unity.`icebench.single_day_log`
@@ -97,9 +89,7 @@ FROM unity.`icebench.single_day_log`
 1 row in set. Elapsed: 1.265 sec.
 ```
 
-<div id="query-lakehouse">
-  ## 查询数据湖表中的数据
-</div>
+## 查询数据湖表中的数据 {#query-lakehouse}
 
 运行以下查询：按线程名称和实例类型过滤日志，在消息文本中搜索错误，并按 logger 对结果进行分组：
 
@@ -131,13 +121,9 @@ Peak memory usage: 4.35 GiB.
 
 该查询耗时接近 **9 秒**，因为 ClickHouse 必须对对象存储中的所有 Parquet 文件执行全表扫描。虽然可以通过分区提升性能，但像 `logger_name` 这样的列基数可能过高，难以通过分区获得理想效果。我们也没有诸如[文本索引](/zh/reference/engines/table-engines/mergetree-family/mergetree#text)之类的索引来进一步缩小扫描范围。这正是 MergeTree 的优势所在。
 
-<div id="load-data">
-  ## 将数据导入 MergeTree
-</div>
+## 将数据导入 MergeTree {#load-data}
 
-<div id="create-table">
-  ### 创建优化后的表
-</div>
+### 创建优化后的表 {#create-table}
 
 我们创建一个 MergeTree 表，并对 schema 做了一些优化。注意，它与 Iceberg schema 有以下几个关键区别：
 
@@ -176,9 +162,7 @@ ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
 
-<div id="insert-data">
-  ### 从目录中插入数据
-</div>
+### 从目录中插入数据 {#insert-data}
 
 使用 `INSERT INTO SELECT` 将数据湖表中的约 3 亿行数据加载到我们的 ClickHouse 表中：
 
@@ -191,9 +175,7 @@ INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
 Peak memory usage: 18.62 GiB.
 ```
 
-<div id="reexecute-query">
-  ## 再次执行查询
-</div>
+## 再次执行查询 {#reexecute-query}
 
 如果现在对 MergeTree 表执行相同的查询，就会发现性能有了显著提升：
 

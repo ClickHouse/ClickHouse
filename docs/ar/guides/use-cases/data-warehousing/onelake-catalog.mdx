@@ -8,22 +8,16 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 يدعم ClickHouse التكامل مع عدة كتالوجات ‏(مثل OneLake وUnity وGlue وPolaris وغيرها). سيوضح لك هذا الدليل الخطوات اللازمة للاستعلام عن بياناتك المخزنة في Microsoft OneLake باستخدام ClickHouse و[OneLake](https://learn.microsoft.com/en-us/fabric/onelake/onelake-overview).
 
 يدعم Microsoft OneLake عدة تنسيقات جداول ضمن بيئة lakehouse الخاصة به. ومع ClickHouse، يمكنك الاستعلام عن جداول Iceberg.
 
 <Note>
-  نظرًا لأن هذه الميزة لا تزال في المرحلة التجريبية، فستحتاج إلى تفعيلها باستخدام:
+  يكون هذا الـ catalog مفعّلًا افتراضيًا بدءًا من الإصدار 26.12. أما في الإصدارات الأقدم، أو عند ضبط الإعداد `compatibility` على إصدار أقدم من 26.12، فيمكنك تفعيله باستخدام:
   `SET allow_database_iceberg = 1;`
 </Note>
 
-<div id="gathering-requirements">
-  ## جمع المتطلبات الخاصة بـ OneLake
-</div>
+## جمع المتطلبات الخاصة بـ OneLake {#gathering-requirements}
 
 قبل الاستعلام عن جدولك في Microsoft Fabric، ستحتاج إلى جمع المعلومات التالية:
 
@@ -38,19 +32,11 @@ import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 راجع [وثائق Microsoft OneLake](http://learn.microsoft.com/en-us/fabric/onelake/table-apis/table-apis-overview#prerequisites) للمساعدة في العثور على هذه القيم.
 
-<div id="creating-a-connection-between-unity-catalog-and-clickhouse">
-  ## إنشاء اتصال بين OneLake وClickHouse
-</div>
+## إنشاء اتصال بين OneLake وClickHouse {#creating-a-connection-between-unity-catalog-and-clickhouse}
 
-بعد توفر المعلومات المطلوبة أعلاه، يمكنك الآن إنشاء اتصال بين Microsoft OneLake وClickHouse، ولكن قبل ذلك يجب تفعيل الكتالوجات:
+بعد توفر المعلومات المطلوبة أعلاه، يمكنك الآن إنشاء اتصال بين Microsoft OneLake وClickHouse.
 
-```sql
-SET allow_database_iceberg=1
-```
-
-<div id="connect-onelake">
-  ### الاتصال بـ OneLake
-</div>
+### الاتصال بـ OneLake {#connect-onelake}
 
 ```sql
 CREATE DATABASE onelake_catalog
@@ -65,9 +51,7 @@ onelake_client_id = '<client_id>',
 onelake_client_secret = '<client_secret>'
 ```
 
-<div id="querying-onelake-using-clickhouse">
-  ## الاستعلام عن OneLake باستخدام ClickHouse
-</div>
+## الاستعلام عن OneLake باستخدام ClickHouse {#querying-onelake-using-clickhouse}
 
 الآن وبعد إعداد الاتصال، يمكنك البدء في الاستعلام عن OneLake:
 
@@ -169,9 +153,7 @@ Query id: 8bd5bd8e-83be-453e-9a88-32de12ba7f24
    └─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-<div id="loading-data-from-onelake-into-clickhouse">
-  ## استيراد البيانات من بحيرة البيانات إلى ClickHouse
-</div>
+## استيراد البيانات من بحيرة البيانات إلى ClickHouse {#loading-data-from-onelake-into-clickhouse}
 
 إذا كنت بحاجة إلى استيراد البيانات من OneLake إلى ClickHouse:
 

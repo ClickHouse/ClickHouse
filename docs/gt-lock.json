@@ -7,42 +7,42 @@
       "versionId": "626f994624b93eb9edf478df58264b0784feb8e8423734cc7c78955f5ed4b4f7",
       "translations": {
         "zh": {
-          "updatedAt": "2026-11-30T09:09:20.212Z",
+          "updatedAt": "2026-11-30T09:38:12.321Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "es": {
-          "updatedAt": "2026-11-30T09:09:19.904Z",
+          "updatedAt": "2026-11-30T09:38:11.918Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "ja": {
-          "updatedAt": "2026-11-30T09:09:19.965Z",
+          "updatedAt": "2026-11-30T09:38:12.000Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "fr": {
-          "updatedAt": "2026-11-30T09:09:20.330Z",
+          "updatedAt": "2026-11-30T09:38:12.473Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "ru": {
-          "updatedAt": "2026-11-30T09:09:20.151Z",
+          "updatedAt": "2026-11-30T09:38:12.243Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-30T09:09:20.088Z",
+          "updatedAt": "2026-11-30T09:38:12.166Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "ar": {
-          "updatedAt": "2026-11-30T09:09:20.272Z",
+          "updatedAt": "2026-11-30T09:38:12.397Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         },
         "ko": {
-          "updatedAt": "2026-11-30T09:09:20.027Z",
+          "updatedAt": "2026-11-30T09:38:12.084Z",
           "fileName": "docs.json",
           "postProcessHash": "0a99daf8b2191b0b886dfda03a8bd3d37eb1e9a522f877e934c01fccb60eaf7b"
         }
@@ -35594,98 +35594,97 @@
     },
     {
       "fileId": "b72122e9e959e5222864886be9362392468a4f0754706b003c26552d060e1e85",
-      "versionId": "7c023311a9ce36af13e80e9faad0efff56de4427e0248218f0ddd5ee43741688",
+      "versionId": "aa9d5d62d7595fc201b4a4e23bf205b895b5fad9d4f8961d38442af6a7767145",
       "translations": {
         "es": {
-          "updatedAt": "2026-11-17T19:23:07.863Z",
+          "updatedAt": "2026-11-30T09:38:15.142Z",
           "fileName": "es/guides/use-cases/data-warehousing/biglake-catalog.mdx",
-          "postProcessHash": "8b90a00286c8ee72841d7818f272d9a6cb1b683264bde75ba2556a8ebbaa55b3"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.863Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/biglake-catalog.mdx",
-          "postProcessHash": "de70b50101b05bd09b90d5b925e8ffc7b2684ff382cfd951292d06004985ed4c"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.863Z",
-          "fileName": "ko/guides/use-cases/data-warehousing/biglake-catalog.mdx",
-          "postProcessHash": "6dd679f7263493e6a85b7cd0832c197ce71125e5ea2019c2470df4fa349efe23"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.863Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/biglake-catalog.mdx",
-          "postProcessHash": "907a53a85efd15568dcb87b32043bff31d8cbd0f8832bdac0c87c1116b674f79"
+          "postProcessHash": "18734b22af02d303766521b35d9ab357de495a03007dcb533f3fb3a3315a069c"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:07.864Z",
+          "updatedAt": "2026-11-30T09:38:15.148Z",
           "fileName": "ru/guides/use-cases/data-warehousing/biglake-catalog.mdx",
-          "postProcessHash": "c8eb8c5c07452448dd20c7259edb1a757f7a9ea2f78dea5a52769af3525bdb56"
+          "postProcessHash": "e9809cd377bcb27b5b29b928229b9471445d3c00fe9b592781a76a63bf9686ad"
         },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.864Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/biglake-catalog.mdx",
-          "postProcessHash": "556108e56d690015398488ed45042b768214488e671a4643f1e403f5d9548769"
+        "ko": {
+          "updatedAt": "2026-11-30T09:38:15.150Z",
+          "fileName": "ko/guides/use-cases/data-warehousing/biglake-catalog.mdx",
+          "postProcessHash": "d9426dc5ce0f9552d92db0d552c677237cda2e5786a81237dcd38ec1da3cb625"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:07.864Z",
+          "updatedAt": "2026-11-30T09:38:15.151Z",
           "fileName": "ar/guides/use-cases/data-warehousing/biglake-catalog.mdx",
-          "postProcessHash": "8642ba578a483e0e65890c15dea5586489022f8585e117d7f67f1fa311f3910a"
+          "postProcessHash": "b2ea1670879e0da8f3aa49cfe0231a307faf6b9bb86dd50136536cf2c2cb78a1"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.162Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/biglake-catalog.mdx",
+          "postProcessHash": "7e5002f430363f4dd9d51b58a07bdd5d8252a7dc7308acad010e241ebfa1274d"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.195Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/biglake-catalog.mdx",
+          "postProcessHash": "39c08753276e611251ffa1342be7d7d1f47c19b2c55978b7a300076b806d866d"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T09:38:15.201Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/biglake-catalog.mdx",
+          "postProcessHash": "75cf51e3d2a759c22ef91d95b31e2fe9d0d9680336b06f6569eefeaf21c869fd"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.864Z",
+          "updatedAt": "2026-11-30T09:38:15.202Z",
           "fileName": "fr/guides/use-cases/data-warehousing/biglake-catalog.mdx",
-          "postProcessHash": "4b827d677bd14a08bee6f0fb4f09c95aaea1f1ff2375dfc8e4f19f2bd4015a33"
+          "postProcessHash": "68192adf64f3f733610e98c7d9669de8bd13ce021bc21885fb0b4408586b3f60"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/biglake-catalog.mdx"
     },
     {
       "fileId": "607694485f8cba326e966d25bfd1642ac3daaf344b5c0ee0f71dd3259ea8eae6",
-      "versionId": "2aab15be86b33764724f7aa5b1594d9bddee7341c79f29044d65ff6848f22abe",
+      "versionId": "3208f7394310c8308938f5c66446f23a52b4c206e4d81eb5be5c8562c4c939d6",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:06.492Z",
-          "fileName": "es/guides/use-cases/data-warehousing/glue-catalog.mdx",
-          "postProcessHash": "7877943ac0f8ff5cb13599095ea83de664c2dc3250e5f91332fc8a6f54ba96b7"
+        "ru": {
+          "updatedAt": "2026-11-30T09:38:15.151Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/glue-catalog.mdx",
+          "postProcessHash": "45a7ae590bfc64eb4fae4e6384191e2684f3c5cd919440189b56626091b2b9cd"
         },
         "ja": {
-          "updatedAt": "2026-08-14T10:41:06.492Z",
+          "updatedAt": "2026-11-30T09:38:15.158Z",
           "fileName": "ja/guides/use-cases/data-warehousing/glue-catalog.mdx",
-          "postProcessHash": "9911aac9685b7a3f072d0dba97ec39f17c2d40de58386f5e9f12e74f5d95f2f9"
-        },
-        "ko": {
-          "updatedAt": "2026-08-14T10:41:06.492Z",
-          "fileName": "ko/guides/use-cases/data-warehousing/glue-catalog.mdx",
-          "postProcessHash": "f06fef26959d6cc5d53a9169ec0271c5a25e7ef479b723013622c1f4fb80ad38"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:06.492Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/glue-catalog.mdx",
-          "postProcessHash": "f75722120b7d88f203a3b6ccaa823972f215479a2ad3eb4ec94376f9608049dc"
-        },
-        "ru": {
-          "updatedAt": "2026-08-14T10:41:06.493Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/glue-catalog.mdx",
-          "postProcessHash": "49a9ff529e2cbdcb979ce074bc9acc2e5644b39a32093ee0c192a449e04b5f04"
-        },
-        "zh": {
-          "updatedAt": "2026-08-14T10:41:06.493Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/glue-catalog.mdx",
-          "postProcessHash": "d7211969b4ba685fa43db1bd9d9e88c8795320b11d8070cef2f148224dfbe63d"
-        },
-        "ar": {
-          "updatedAt": "2026-08-14T10:41:06.493Z",
-          "fileName": "ar/guides/use-cases/data-warehousing/glue-catalog.mdx",
-          "postProcessHash": "e61418ae05baa632acb021f19bfcfd0dd22004216db8e39e38b2e88bf8d28f7f"
+          "postProcessHash": "398054c15f1f2d67ac6a42fc9e82c5c90df9bc68f7f0ac47cbfa8bceace79ce9"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:06.493Z",
+          "updatedAt": "2026-11-30T09:38:15.196Z",
           "fileName": "fr/guides/use-cases/data-warehousing/glue-catalog.mdx",
-          "postProcessHash": "507bf19e6fe9c5d0b6ad3e0a88984e0e3adefab420afdf9c04443395cc202b95"
+          "postProcessHash": "d9335f4031d4a469734f6f12920fa74c493257a7f09731c0efbbc665eea63279"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T09:38:15.200Z",
+          "fileName": "ko/guides/use-cases/data-warehousing/glue-catalog.mdx",
+          "postProcessHash": "a114db3cabfb10f5ac4e129a67b97580ddbbb099b495326e9358a3c9a7b800d4"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.204Z",
+          "fileName": "es/guides/use-cases/data-warehousing/glue-catalog.mdx",
+          "postProcessHash": "f6362b8f311b89b1b4da2633ed537053057c4e43bfe486778c6a2bbf9e0537aa"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.206Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/glue-catalog.mdx",
+          "postProcessHash": "53b663238e495b06f66d1c966767fb444a0fc8761aae4d584aed12ebb17a934a"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.206Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/glue-catalog.mdx",
+          "postProcessHash": "74b78196b2ce2ea359b26971340ecc28824cd971f6a193f9478ed696d383331b"
+        },
+        "ar": {
+          "updatedAt": "2026-11-30T09:38:15.208Z",
+          "fileName": "ar/guides/use-cases/data-warehousing/glue-catalog.mdx",
+          "postProcessHash": "e6253f90bb5f050d21627506f62d109efe2121aee6fcd13c2eab79a345bb0407"
         }
       },
-      "fileName": "guides/use-cases/data-warehousing/glue-catalog.mdx",
-      "staged": false
+      "fileName": "guides/use-cases/data-warehousing/glue-catalog.mdx"
     },
     {
       "fileId": "9e0f7f5e6f8e1eda4ae3d15755118a5f81d40f78e638ac89ce08a3d591a316c9",
@@ -35736,330 +35735,329 @@
     },
     {
       "fileId": "185d3db40a50699355a93a1b09c285a2cdba94cdd019959e0637e421e6dd0918",
-      "versionId": "36197d389880603a3a572130331c919ec679c3c0370a2bab4a3749f6a1d909fb",
+      "versionId": "6fc57bfad5d23cb6208cbafee6abf060611dba037c6d224a8527083b020a365e",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.867Z",
-          "fileName": "es/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
-          "postProcessHash": "036ddacde86372e1df194b2e1d406480bb34dc70947484f8e391e712dfb33f2d"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.867Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
-          "postProcessHash": "dce97faa63e07e0dd7308fe6720f709cabc8eb2b39f0f71fbfa807125dbc7c5d"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.868Z",
-          "fileName": "ko/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
-          "postProcessHash": "3f900e59c947d9025bafdf5a045b0fd591451e401b62b6c2f6b34ca97064b338"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.868Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
-          "postProcessHash": "457535171c9e22fa9d6cb42ca4af76f86d8f9e70ad3178ea0864545733f52a86"
-        },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:07.868Z",
+          "updatedAt": "2026-11-30T09:38:15.143Z",
           "fileName": "ru/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
-          "postProcessHash": "fd0f5dd648030dded6516079f1fe75c65da525226a7b4577afc7d83027a6aa59"
+          "postProcessHash": "5745aa495c23904e5e572dcb4a4eeae9f630bd908365f6c20c3842d547b5b804"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:07.868Z",
+          "updatedAt": "2026-11-30T09:38:15.144Z",
           "fileName": "zh/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
-          "postProcessHash": "ca064b953b3f1b3c9375c129f5e80fe33fac119748197395e29a29c5be8bd26c"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:07.868Z",
-          "fileName": "ar/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
-          "postProcessHash": "fb5aa71896022995909b7301d22e155f38968d551b5ee6a6f9d63518f0986260"
+          "postProcessHash": "20eb688f9b595b88c71d19f840f0e70d15694ef6733d58fc42bc200dd168697c"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.869Z",
+          "updatedAt": "2026-11-30T09:38:15.145Z",
           "fileName": "fr/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
-          "postProcessHash": "46d4064620c5945f37e1132900215b0aeda3e4e5ecf0c40dee4f47dc0dbc88f9"
+          "postProcessHash": "1b210de228cdc75fb7dc40fd29eb481a91d26b1f5ef49b5332f6b5575f52ce71"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T09:38:15.152Z",
+          "fileName": "ko/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
+          "postProcessHash": "07a17c500fbe3e64d711d44f814ab2243d8d16bee7682ea9e0a0bcca9c5cd006"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T09:38:15.153Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
+          "postProcessHash": "58607a28beec9308234a2bd0e36e7a82ba8b72f369c75aca22d8492f9077686e"
+        },
+        "ar": {
+          "updatedAt": "2026-11-30T09:38:15.192Z",
+          "fileName": "ar/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
+          "postProcessHash": "ff827cac42029ab279709d5dd6f26d2aef217e33f4f8ab51c6a35374410646c2"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.204Z",
+          "fileName": "es/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
+          "postProcessHash": "dca03eca97d14c11d65bb70499f0c23564a93b35a72d6720a509175cf9e60e1c"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.208Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/lakekeeper-catalog.mdx",
+          "postProcessHash": "b1731993f6d35856732db7f834da7c8cd6aa20e9f27c38cc772e1de5debb3a8a"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/lakekeeper-catalog.mdx"
     },
     {
       "fileId": "0c5b3158748ab8b3a9c428b23ab75e14106db7b9b56adc63a21e122aededb5d5",
-      "versionId": "d78da181c9002517cf77c1afc41159dd27ce560e84d5c7a19cc6114d966bc649",
+      "versionId": "059dd493ce8e48da92410b34c3ab41902245c5b80d364028eb08641f46622603",
       "translations": {
         "es": {
-          "updatedAt": "2026-11-17T19:23:07.869Z",
+          "updatedAt": "2026-11-30T09:38:15.141Z",
           "fileName": "es/guides/use-cases/data-warehousing/nessie-catalog.mdx",
-          "postProcessHash": "7c5ca9d0a0e69cd4f484b6d75663e56b66780b1cc1ebd72385fdfae3877c9d99"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.869Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/nessie-catalog.mdx",
-          "postProcessHash": "46e30bab940ea32da52aebfcef2fe2d9f9dadc3fec2b1953193ae67879a61cca"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.869Z",
-          "fileName": "ko/guides/use-cases/data-warehousing/nessie-catalog.mdx",
-          "postProcessHash": "2cc65627d41adf5ac665be374f4b3271e6f8256e593c594168510abd9daf94ea"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.869Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/nessie-catalog.mdx",
-          "postProcessHash": "b5baece8a08f4f0a454d8659065a90f64f325d881b6602d2f1bfe8544404e940"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:07.870Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/nessie-catalog.mdx",
-          "postProcessHash": "c3d85ea4cee205a2aa8f42d19d3622c6c99f31431590e690ae8ee834071af434"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.870Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/nessie-catalog.mdx",
-          "postProcessHash": "fd27dc12406a445a5d3c3713ba2732e1f2bb950511ae2107339ab05363a5dc7f"
+          "postProcessHash": "37941a9363d7af44b2e338b8ce1fdff758f4a0bd477eefb3ca023a5a8b037b5e"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:07.870Z",
+          "updatedAt": "2026-11-30T09:38:15.145Z",
           "fileName": "ar/guides/use-cases/data-warehousing/nessie-catalog.mdx",
-          "postProcessHash": "45771033c8c813df5597e4604967e4cb60136b98bd9cbb66d9f34a313fa002d0"
+          "postProcessHash": "4183106cf738c35b361bd279766f5d32509f7012eef77d744d8b73d0e4a8a247"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T09:38:15.146Z",
+          "fileName": "ko/guides/use-cases/data-warehousing/nessie-catalog.mdx",
+          "postProcessHash": "faf1b443356bc11bbb02ed02da7a9a86c2c9f49686db250da22d35489d2b34d4"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.148Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/nessie-catalog.mdx",
+          "postProcessHash": "2df148021c1392068255b1fb464da50846f44db96aac64259638c31fb0b9fd5e"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T09:38:15.150Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/nessie-catalog.mdx",
+          "postProcessHash": "c0407efa15795445bd0a324f0008d331a52d7e5f35d01739b91b3cca1fe33178"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T09:38:15.151Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/nessie-catalog.mdx",
+          "postProcessHash": "87728f33708678ae9b7b49859e96c85a07e60fcf0a314ff83592eb5ce168a6d1"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.201Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/nessie-catalog.mdx",
+          "postProcessHash": "a7b152999e0312e7205aa19c847db3d27d0e8a34d110d6e31f66c9af760c9ff8"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.870Z",
+          "updatedAt": "2026-11-30T09:38:15.203Z",
           "fileName": "fr/guides/use-cases/data-warehousing/nessie-catalog.mdx",
-          "postProcessHash": "d70eaebc2ef5992dfa30e6cf1133e631210485def3e681d0268d8fad8720a809"
+          "postProcessHash": "c22851a6f2eadd1fae8834f3ed3f78e69542497801206398f30d7cf6a6ed2a3e"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/nessie-catalog.mdx"
     },
     {
       "fileId": "c971e55868c70016087666c4e60c3b9d9d6deab23543574428f1d31531f66610",
-      "versionId": "e426e47dc4acecf221b48f66ddac65becd16d7d84f57f67133f9a4e0f9357f54",
+      "versionId": "635273e234b0127d0b68c83ebb73e19e7ab3e772ebf7620cb061c597d4618169",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:06.496Z",
-          "fileName": "es/guides/use-cases/data-warehousing/onelake-catalog.mdx",
-          "postProcessHash": "781081f1c82a41121c9ebb879240044cf98438413e99635b62c0f5da8ee2a7e9"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:06.496Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/onelake-catalog.mdx",
-          "postProcessHash": "99fdb6c34632bdc187e40c539ab25124a35632c59292f548cb24d9c63dd78f4f"
+        "ar": {
+          "updatedAt": "2026-11-30T09:38:15.143Z",
+          "fileName": "ar/guides/use-cases/data-warehousing/onelake-catalog.mdx",
+          "postProcessHash": "1764819199977183e03801df628dafb4af4e8ae76d201e1d313bd74b3933dc8e"
         },
         "ko": {
-          "updatedAt": "2026-08-14T10:41:06.496Z",
+          "updatedAt": "2026-11-30T09:38:15.147Z",
           "fileName": "ko/guides/use-cases/data-warehousing/onelake-catalog.mdx",
-          "postProcessHash": "c617219ef2a57be583f29649c89d9242cb985c40fc59d713615d9cfb0586d9f5"
+          "postProcessHash": "9ce95b18d3921d902c4a8171a91f3b91957ab96b04fec1eb3c972c22bb8ce975"
         },
-        "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:06.497Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/onelake-catalog.mdx",
-          "postProcessHash": "e6723e183ced05862990543eb48cce33c7593d972ba0c669bf5f6ca859af147b"
+        "ja": {
+          "updatedAt": "2026-11-30T09:38:15.151Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/onelake-catalog.mdx",
+          "postProcessHash": "e6d41f17691dfab3042ca482f1eae5ef5a4c01af71b751f5478b0ac82dc5e0b3"
         },
         "ru": {
-          "updatedAt": "2026-08-14T10:41:06.497Z",
+          "updatedAt": "2026-11-30T09:38:15.158Z",
           "fileName": "ru/guides/use-cases/data-warehousing/onelake-catalog.mdx",
-          "postProcessHash": "dc5cfca571becb79d0ad9e1b7dbeaa1e37cd953b03de9a0e7c0918362662f604"
+          "postProcessHash": "09f9b865fa50751e7facca93ced34bbde577392812974f632f5210c49016c073"
         },
-        "zh": {
-          "updatedAt": "2026-08-14T10:41:06.497Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/onelake-catalog.mdx",
-          "postProcessHash": "63f794670c77d8e142a205a206162a1af8293c50017e178550bd1fa190da254e"
-        },
-        "ar": {
-          "updatedAt": "2026-08-14T10:41:06.497Z",
-          "fileName": "ar/guides/use-cases/data-warehousing/onelake-catalog.mdx",
-          "postProcessHash": "56c4093a39e82a59d2a71adcf6f54bac0641b0c0c866189d745f6559b9692f37"
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.161Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/onelake-catalog.mdx",
+          "postProcessHash": "00d7f1fb33a31fe4a9281dd20cb61d067d50c076a2c746de8e4cb4df410afac7"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:06.497Z",
+          "updatedAt": "2026-11-30T09:38:15.192Z",
           "fileName": "fr/guides/use-cases/data-warehousing/onelake-catalog.mdx",
-          "postProcessHash": "e779f4dd1b2944637b58a15a510fb5b38bcefc9cf368e1d896e0de85b97a189a"
+          "postProcessHash": "e8a1e006ec0d2ef9ed248a8f90cb97f1e5c46714b9b2e9777041fe019355e33c"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.195Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/onelake-catalog.mdx",
+          "postProcessHash": "c3e70841999f1a9a10cb5046ff3231d2272b2efb5d384474ae1eb5999ad55930"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.196Z",
+          "fileName": "es/guides/use-cases/data-warehousing/onelake-catalog.mdx",
+          "postProcessHash": "57084600f8e7f8451ccc56a4af6c6c823f5a572a7f276df05384748e4fb2897a"
         }
       },
-      "fileName": "guides/use-cases/data-warehousing/onelake-catalog.mdx",
-      "staged": false
+      "fileName": "guides/use-cases/data-warehousing/onelake-catalog.mdx"
     },
     {
       "fileId": "26bfcd38ad3a19acf471ad6d9f7bf6b046373827ee205cd1b068d4db3b558d44",
-      "versionId": "c0920800f2393cfcc575c6c350aa53656fc6450893a2d053b31592ff532ba3cb",
+      "versionId": "9c3de5167d47bef812ee9a9632dcdd1f00faf5568090941c4aa3e6bee09e9ffe",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.871Z",
-          "fileName": "es/guides/use-cases/data-warehousing/polaris-catalog.mdx",
-          "postProcessHash": "9fab8907f0930f9905e3f0136073a85bd1791d1357ca8ec617b0f8fd9159de1e"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.871Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/polaris-catalog.mdx",
-          "postProcessHash": "56329f2ae002393f04a70541453230f664530bf9e4a3b9b9826cecd474560223"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.871Z",
-          "fileName": "ko/guides/use-cases/data-warehousing/polaris-catalog.mdx",
-          "postProcessHash": "efd4dfd33ef3b86c9d9ee522cde6a569d646d83c50ddfa8f3ed9dc6cad7f6f89"
+        "ru": {
+          "updatedAt": "2026-11-30T09:38:15.152Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/polaris-catalog.mdx",
+          "postProcessHash": "ad3e44da9c996585f7476f538cd25dad480ea9cd411b4907a928371bc6dbc09a"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.872Z",
+          "updatedAt": "2026-11-30T09:38:15.153Z",
           "fileName": "pt-BR/guides/use-cases/data-warehousing/polaris-catalog.mdx",
-          "postProcessHash": "51aef6a8b279efeae0655a752da1b44939979a7a9aebad0254253a177ea1c0cd"
+          "postProcessHash": "e20110c4b9e98d0bc6970974b32882be800cc2547431510c378346ce8107094e"
         },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:07.872Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/polaris-catalog.mdx",
-          "postProcessHash": "cba0c5ed45b226fde70c44e88eaf404ed63549fb69cfdd5ea5d68c3e998f52e1"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.872Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/polaris-catalog.mdx",
-          "postProcessHash": "5ed1178be94e3d888bb31454d63e197c4a9386a58fc63f409321d198cb6a5980"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:07.872Z",
-          "fileName": "ar/guides/use-cases/data-warehousing/polaris-catalog.mdx",
-          "postProcessHash": "e4741e9c1b214050cd9f6e89863a7c02d719a812032efe3afa887e76171a8c00"
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.155Z",
+          "fileName": "es/guides/use-cases/data-warehousing/polaris-catalog.mdx",
+          "postProcessHash": "639145ae809d06633f847dea8ed53bc70c8f5286a976b655ee8e094109fb4d7c"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.872Z",
+          "updatedAt": "2026-11-30T09:38:15.156Z",
           "fileName": "fr/guides/use-cases/data-warehousing/polaris-catalog.mdx",
-          "postProcessHash": "6ac03b329a52634b7577aa219bc7584cce2ea37581104a876530a1d1e7267e19"
+          "postProcessHash": "1cc485e6fd58ef747877c09a721b4d39c391e9edef84d2d2c05863499c4ebe9e"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T09:38:15.160Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/polaris-catalog.mdx",
+          "postProcessHash": "e88f72e03d50123ce707ceacd335707c5f90c7a393dd4137abb4b020a64bd351"
+        },
+        "ar": {
+          "updatedAt": "2026-11-30T09:38:15.200Z",
+          "fileName": "ar/guides/use-cases/data-warehousing/polaris-catalog.mdx",
+          "postProcessHash": "026180f8ba223c2ccfd1864de8e5fe69c102230662788138918960032968d071"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.202Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/polaris-catalog.mdx",
+          "postProcessHash": "527d27e2f753e6c1a0e1a3c97a49535d9692d59efc3093759f92579b5c1974f2"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T09:38:15.207Z",
+          "fileName": "ko/guides/use-cases/data-warehousing/polaris-catalog.mdx",
+          "postProcessHash": "64cd57527eec7b07225b5c200360829d98aa5d2c1a5da6c84c6f60cbae7d72e9"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/polaris-catalog.mdx"
     },
     {
       "fileId": "3cdca7ba761a175b815c6fc1a4a67b5a4506c9ffb9cebcab77e429b6f752129a",
-      "versionId": "835214514805aff021168cd3731b07e1cb83f9fb6e4639a88fe2deb7057eee67",
+      "versionId": "53793d3e7e064b2f0096a30e274d2409101ca67417c0472f3cbdfed087e6cab6",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.873Z",
-          "fileName": "es/guides/use-cases/data-warehousing/rest-catalog.mdx",
-          "postProcessHash": "0aadb3d252b9de3d508dfae99307ffbf0b94dffbb8fbbab63acad9cdc3fe6618"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.873Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/rest-catalog.mdx",
-          "postProcessHash": "6c9d5daa0f3487276b83d5294b1c4c9031bb4cdff721a0c4892095d4496a510d"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.873Z",
-          "fileName": "ko/guides/use-cases/data-warehousing/rest-catalog.mdx",
-          "postProcessHash": "27552c96534809eb9f70412c19704b0142b8d1ee2c5b7853f14c8fcdf8ec6039"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.873Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/rest-catalog.mdx",
-          "postProcessHash": "493e4d8c35a2c798f3623561b543ae5a0f89bb6b60fd05eddad41c2dae697c13"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:07.873Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/rest-catalog.mdx",
-          "postProcessHash": "c6de869bcd16d56d0d346f12ce48cec26d9574cdcc9769b8546da0d08673da82"
-        },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:07.874Z",
+          "updatedAt": "2026-11-30T09:38:15.144Z",
           "fileName": "zh/guides/use-cases/data-warehousing/rest-catalog.mdx",
-          "postProcessHash": "bf4db391b5d84752236ce42bd6d942169585ffa2f84005722085f38a9794adde"
+          "postProcessHash": "b7b22f9286e3c994aa734d589e7c30fe494b2a59258e4cbbe78db47737bd7533"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:07.874Z",
+          "updatedAt": "2026-11-30T09:38:15.146Z",
           "fileName": "ar/guides/use-cases/data-warehousing/rest-catalog.mdx",
-          "postProcessHash": "e8b2aab56ab3eb17516e2711894995e75e114fd31d8aa468f93f58765031319a"
+          "postProcessHash": "8f1fa4566f7714d6f9e3c3862a1bf9995b118aeed0945e9c175c7c89d47f52a9"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T09:38:15.150Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/rest-catalog.mdx",
+          "postProcessHash": "4b895972ea343921321c994f2ce8903e98c72ad5330286163cb7b4f90aa21c51"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T09:38:15.157Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/rest-catalog.mdx",
+          "postProcessHash": "689ae0eba8c99220ce8602e5ae93319e5c07fb621af77317602813db72b249cf"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.197Z",
+          "fileName": "es/guides/use-cases/data-warehousing/rest-catalog.mdx",
+          "postProcessHash": "a9ff349f40f0d766052be408e5bd92eda302802e6f58d6545d7b9b687f8e6a15"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.874Z",
+          "updatedAt": "2026-11-30T09:38:15.197Z",
           "fileName": "fr/guides/use-cases/data-warehousing/rest-catalog.mdx",
-          "postProcessHash": "6fa9c75a330f4c8a23aeef2fc15cbc045dd63ff416b318d976b391d48d1c21c4"
+          "postProcessHash": "94060a949f8e5fa21776be403bd7b6dd898eb143f70340cb33220f67de86d7f8"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T09:38:15.205Z",
+          "fileName": "ko/guides/use-cases/data-warehousing/rest-catalog.mdx",
+          "postProcessHash": "e678383c86f853f5e540bbb15e8b51516744ae867e14f0f7ed7fa897414f215c"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.206Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/rest-catalog.mdx",
+          "postProcessHash": "e4d98468bd361eca7c4cf2139c83360a329d87ef2ad6493687f0ef5c6eb8b8cb"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/rest-catalog.mdx"
     },
     {
       "fileId": "401c97cd792d972ea1e7f8fcfaf5307e884650b110fc27d74a0afd1641e897bc",
-      "versionId": "8378b775fc509d7552e3eed4f1889d76eabcb722827f3e6abaa2515c0cf85ef1",
+      "versionId": "519663c91daa5961c27c23a7f9320f68dd46b175ca309758a3caf450471ba511",
       "translations": {
-        "zh": {
-          "updatedAt": "2026-11-29T10:26:22.925Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/support-matrix.mdx",
-          "postProcessHash": "17e9df96034934224aee822d15dc28493cd8bed82d88242cbfe2f2bdb15c48e9"
-        },
-        "ru": {
-          "updatedAt": "2026-11-29T10:26:22.926Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/support-matrix.mdx",
-          "postProcessHash": "0dfeff707f2159a17dcb2987b8677565d35ae5157e018a412098e161f5ad805a"
-        },
         "es": {
-          "updatedAt": "2026-11-29T10:26:22.927Z",
+          "updatedAt": "2026-11-30T09:38:15.149Z",
           "fileName": "es/guides/use-cases/data-warehousing/support-matrix.mdx",
-          "postProcessHash": "6d1fa51d3c4bb646924196ee6543fb5882e1ee83c277023ab31fff0d6fd21ceb"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-29T10:26:22.927Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/support-matrix.mdx",
-          "postProcessHash": "1980aad0fb3d6cc7b52039570a0f0fc7fd9f835eb5f67adf4b9acec18e094795"
-        },
-        "ar": {
-          "updatedAt": "2026-11-29T10:26:22.928Z",
-          "fileName": "ar/guides/use-cases/data-warehousing/support-matrix.mdx",
-          "postProcessHash": "98ba50773574eb63540b9780258cad922a922390c8f3e27a93afcb7b085f3d9c"
+          "postProcessHash": "e535576444bb402d8a74f3207f63f8c1797ce29f82cf4dfcf1f7b6720ad1db43"
         },
         "ko": {
-          "updatedAt": "2026-11-29T10:26:22.929Z",
+          "updatedAt": "2026-11-30T09:38:15.149Z",
           "fileName": "ko/guides/use-cases/data-warehousing/support-matrix.mdx",
-          "postProcessHash": "bb2bc07b0dd2ce005e51c25189b3f15d77c048eb440e29ea3a76b99d26f9e081"
+          "postProcessHash": "9c451e0949d1295b5c9140acfe8cab89073002a564fc9f2fecdd267fa13ebc00"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T09:38:15.197Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/support-matrix.mdx",
+          "postProcessHash": "2f05462831f199675212f79612b22057eff9db034377486551d82714c041e920"
         },
         "ja": {
-          "updatedAt": "2026-11-29T10:26:22.929Z",
+          "updatedAt": "2026-11-30T09:38:15.203Z",
           "fileName": "ja/guides/use-cases/data-warehousing/support-matrix.mdx",
-          "postProcessHash": "b6535c3b963c28edd5b68e8fd4f60963646322c01fdb8b20d9b30884e50e8160"
+          "postProcessHash": "41ac8cf35ee715007eac02652b1fe65c6b9fb0b5f1e76eb43cd4445b8cf4407a"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.204Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/support-matrix.mdx",
+          "postProcessHash": "2319e2abd3d405cc1ea4e7c5a9ca8b9dadedf5abb724fc34fbc7cb6847063829"
         },
         "fr": {
-          "updatedAt": "2026-11-29T10:26:22.930Z",
+          "updatedAt": "2026-11-30T09:38:15.207Z",
           "fileName": "fr/guides/use-cases/data-warehousing/support-matrix.mdx",
-          "postProcessHash": "2d3a1c647c7c737228fe3eacefe1ca15ecfb289932bd61e5ef2fe6c72daee2a4"
+          "postProcessHash": "24d97add4f9a6ee2508dc967c16833feec248de153393e4fc340887667fc71a2"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.209Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/support-matrix.mdx",
+          "postProcessHash": "26a5924b718ea41200daf867623aa6b9c2565f60ea048d83e3dbccc413c66ecb"
+        },
+        "ar": {
+          "updatedAt": "2026-11-30T09:38:15.210Z",
+          "fileName": "ar/guides/use-cases/data-warehousing/support-matrix.mdx",
+          "postProcessHash": "343adb1fb638ea7a5ed218a1ab4c3ad8bb3edc6dc3e20a6f911d6686e4b63895"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/support-matrix.mdx"
     },
     {
       "fileId": "21d85bfadbff5c7e39c21ae29b2cce122fdbaa63fd6127a9bde63d929d2b215e",
-      "versionId": "25ffdd737ca939411388231db060c68e1664253051c8f6614cfafb16614d13fd",
+      "versionId": "9029928e296caa9e36b884d26dc8e1228d5cbb76835e6b9ec7f1553a0d3d0864",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.879Z",
-          "fileName": "es/guides/use-cases/data-warehousing/unity-catalog.mdx",
-          "postProcessHash": "466a32856d269f39e5bef70f6a58ce436bbf7f5e2c2c5a1bc82c81f88ed4cf6f"
-        },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:07.879Z",
+          "updatedAt": "2026-11-30T09:38:15.148Z",
           "fileName": "ja/guides/use-cases/data-warehousing/unity-catalog.mdx",
-          "postProcessHash": "b5eccea1b8c40ba516378803673cae8ddda8c99a1266a3ad7d4a0a63128a1147"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.880Z",
-          "fileName": "ko/guides/use-cases/data-warehousing/unity-catalog.mdx",
-          "postProcessHash": "ee618cd7ce417d10376b39fa67549cddfd34d9b81efc9030d37114c556496fa4"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.880Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/unity-catalog.mdx",
-          "postProcessHash": "b2b59189be1aec8536787560d83fb28a2d922714c41e7a06b5e15e55c01b1c7b"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:07.880Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/unity-catalog.mdx",
-          "postProcessHash": "e3a8c2a0b1a74e442de1b19f4d91b700e8ac6b790b540c9519193b7fdd2059c1"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.880Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/unity-catalog.mdx",
-          "postProcessHash": "af3378d8b40a9eb2cf10dcf8f386abc4ccd7399370ce5741f030b6d7a69e0c53"
+          "postProcessHash": "9a8aca47a34d386cef9fa7d539411ee7469ef3db1672a633b0782b4e07ddf94f"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:07.880Z",
+          "updatedAt": "2026-11-30T09:38:15.159Z",
           "fileName": "ar/guides/use-cases/data-warehousing/unity-catalog.mdx",
-          "postProcessHash": "b534ee58e39b9de213c3b62859ed7491b99aa3780ac47973e2f362bfa8f9612c"
+          "postProcessHash": "23137ef29c290228cf4402cd2683b62227b9be4f3c059b23ced9d56bb876789f"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T09:38:15.161Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/unity-catalog.mdx",
+          "postProcessHash": "183e267d2bcbbcf7dc54b6d461cd5349ef77efaefd7e084f90161eb868ed1d10"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.201Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/unity-catalog.mdx",
+          "postProcessHash": "7264089a0441d0e23a08444dcce292e61d25e48c0024bbe3bfbcb4defdaf395a"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.201Z",
+          "fileName": "es/guides/use-cases/data-warehousing/unity-catalog.mdx",
+          "postProcessHash": "0f2ba71f4301d5b96c25bd70d41ea34982b208355ac859a58c3d7feb63ee92a6"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.881Z",
+          "updatedAt": "2026-11-30T09:38:15.205Z",
           "fileName": "fr/guides/use-cases/data-warehousing/unity-catalog.mdx",
-          "postProcessHash": "6c3483385200a568945480cd830c0f1edebd82e637f5213eee0638757dc5ee95"
+          "postProcessHash": "0096927c885c00004f8edafeca3145483861aae28fd2c8c576211abf93d1e566"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.205Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/unity-catalog.mdx",
+          "postProcessHash": "2e9d17f8cb3ab8cda5dea29f832550f3f790252a8bd9210d9cd889bee6257314"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T09:38:15.208Z",
+          "fileName": "ko/guides/use-cases/data-warehousing/unity-catalog.mdx",
+          "postProcessHash": "7fa60a148500ec82b874cf2772efba12e6121e739bb0d51663ec2c6359ad4690"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/unity-catalog.mdx"
@@ -46624,47 +46622,47 @@
     },
     {
       "fileId": "cf0c6f5a7a0a233258dfee0021a28786f13d797c035de89e34e681b5cabfd71e",
-      "versionId": "456fe5bac8043f81b315b68627e7722f52f61c8b7153ad522e1e6e8eb39a1105",
+      "versionId": "9bbdd31669552e67ff8f6bcc708ba4d81a0b83519a09b0f243bffac41eea6bdb",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:08.134Z",
-          "fileName": "es/products/cloud/features/data-catalogs.mdx",
-          "postProcessHash": "e2d273786be27bd9e61b964426e580182b6f7f3bf2ff978fd88675eabf1cb51b"
+        "fr": {
+          "updatedAt": "2026-11-30T09:38:15.144Z",
+          "fileName": "fr/products/cloud/features/data-catalogs.mdx",
+          "postProcessHash": "57865d275cd2f9fb7c4a203bfd86f0df16b076ef4f7b1c13bda225a0f211efee"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:08.134Z",
+          "updatedAt": "2026-11-30T09:38:15.146Z",
           "fileName": "ja/products/cloud/features/data-catalogs.mdx",
-          "postProcessHash": "7ddc1719eb52bdf908c41866195178733f22e3e629c50be0fafd3f30d45d29bd"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:08.134Z",
-          "fileName": "ko/products/cloud/features/data-catalogs.mdx",
-          "postProcessHash": "d206859ce8882ff7ae99b02cc5222b96b25e6d207e26109da007a4203551e77f"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:08.134Z",
-          "fileName": "pt-BR/products/cloud/features/data-catalogs.mdx",
-          "postProcessHash": "c741ec11e206a0b2293976912ab549ae55c32ddfa8b8499b02e7781f5fbdddc4"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:08.135Z",
-          "fileName": "ru/products/cloud/features/data-catalogs.mdx",
-          "postProcessHash": "485071c81ed70ebb96db7e1d27c7d2f9ce5ee90740b92776b551a291e605a6e7"
+          "postProcessHash": "1318adf72f5e81800db76dc90eaa93b8383afe46b0e0f6006509532d9ab44357"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:08.135Z",
+          "updatedAt": "2026-11-30T09:38:15.147Z",
           "fileName": "zh/products/cloud/features/data-catalogs.mdx",
-          "postProcessHash": "3abd89a5f6c85fa226c47613fc4f797d043859767ba34c347fd5060bac5c2c0f"
+          "postProcessHash": "8c2145ca3c4746de6863552ea385250394722c2bdfd4977859d225d3244e26b7"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.153Z",
+          "fileName": "pt-BR/products/cloud/features/data-catalogs.mdx",
+          "postProcessHash": "d4049951fd5ea0849a4f1496efcca0ec526da514a9417c58654754ae6add9acb"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.156Z",
+          "fileName": "es/products/cloud/features/data-catalogs.mdx",
+          "postProcessHash": "1b87f4dbe497c7974ae84564363e17567dcf45e808ab0cdd5bce46b618959665"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T09:38:15.193Z",
+          "fileName": "ko/products/cloud/features/data-catalogs.mdx",
+          "postProcessHash": "8a55ce1503813b35aac5df89120a3ff8ac16fed5da638ede285c5e19d700eed7"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T09:38:15.196Z",
+          "fileName": "ru/products/cloud/features/data-catalogs.mdx",
+          "postProcessHash": "dc39814ef60a36e71793e617bd5d53537ceb00e45f3ecc030a897397fcd13f6d"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:08.135Z",
+          "updatedAt": "2026-11-30T09:38:15.203Z",
           "fileName": "ar/products/cloud/features/data-catalogs.mdx",
-          "postProcessHash": "03102a8b3b00ecee8246208a647532812ac6cc137fc87cb510acf68523aa51ec"
-        },
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:08.135Z",
-          "fileName": "fr/products/cloud/features/data-catalogs.mdx",
-          "postProcessHash": "100eee6840340b8814e465e83fa06018a3345e0578d4bdf276e7de58906e34dd"
+          "postProcessHash": "77ff31404ffe13afd51f26ed55cb69e3d59e74a83bd32869d2020aae5020208d"
         }
       },
       "fileName": "products/cloud/features/data-catalogs.mdx"
@@ -76209,99 +76207,97 @@
     },
     {
       "fileId": "4f40efa70d733f3b3183137df51910dd7b0f5220dffa97950d3986fe20881430",
-      "versionId": "8fd208a42dbd66db528621ec50a92a729286ec5716511d27f792419933cf8d13",
+      "versionId": "97d39e61a3bf05935f99b9e81da315b24e5b2ef3c8a78d5ded019a0f07b67d72",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:07.959Z",
-          "fileName": "es/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "1eadc36275c76fe190f139c33eed24636acd29d54f794182cbe76fb45af09c53"
-        },
         "ja": {
-          "updatedAt": "2026-08-14T10:41:07.959Z",
+          "updatedAt": "2026-11-30T09:38:15.145Z",
           "fileName": "ja/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "33bfd45f8475da268c6dff655855ef8bcb66c63d9de25ac9323a3a55370272eb"
+          "postProcessHash": "79bc663d5646a31c58c8ae68f4d0cbeac4a86995a947c266e306686393aba079"
         },
-        "ko": {
-          "updatedAt": "2026-08-14T10:41:07.959Z",
-          "fileName": "ko/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "c277bacd24ea72c47c0ee1b552f3e3b2ead7883ae6df90275bf7c2621c78e1e7"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:07.959Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "5ad0b398e8002f80fd24c51343442a5a6e5373214cd327d94d8361c492448777"
-        },
-        "ru": {
-          "updatedAt": "2026-08-14T10:41:07.960Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "97a0078c46ecf7b783aac430a1fc769c24c1b9d3fb5c6dc7b2d72a35348c9210"
-        },
-        "zh": {
-          "updatedAt": "2026-08-14T10:41:07.960Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "8bbf9d27417be4d38473c0e5e3ba898e176ba263c9da8cd5f7c53c70858883b5"
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.158Z",
+          "fileName": "es/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "4191ab5256eb942a4931bd7915ca95350fe2f72fd5b02c87929d824500a94596"
         },
         "ar": {
-          "updatedAt": "2026-08-14T10:41:07.960Z",
+          "updatedAt": "2026-11-30T09:38:15.160Z",
           "fileName": "ar/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "9b5546c7e53e97de7e04ba202b823d8eb060e3f4ba4b8b9c2b95511ba2e3aac4"
+          "postProcessHash": "ce9ba21a579be69ace6b7397af4667c069f56bd5798b5c585e577bc8c843ad53"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.193Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "72ee399a501c73b4bb45af6866d553c3316d4e5d0d876d38b5b6a0d239163766"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T09:38:15.194Z",
+          "fileName": "ko/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "8725f44dad4119deff03b51d4bea1e5e0cbc52427fdf8772fa04b564c1d67caa"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T09:38:15.196Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "0247b96bc603e1d55037752ef9bdd88432d94089bdd4837de197bf360b6e9047"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.202Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "d1b12f7acc86bccd8c6ce7b5a7079d97e99d00dff99fba591a196f8ca73414af"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:07.960Z",
+          "updatedAt": "2026-11-30T09:38:15.202Z",
           "fileName": "fr/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "06a824798267807ca596215fbb3138f6e2836261f6588c2fc0ffeeec0bcb5d54"
+          "postProcessHash": "1f48ca954cb0ec9a9c4080cc6a9d63d120ca266e751b05f49ad3721a91727789"
         }
       },
-      "fileName": "guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-      "staged": false
+      "fileName": "guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx"
     },
     {
       "fileId": "85c1b60d77f22d2fd2ff0b49f00d560e351dbaf4366eb5ef42723fc5fdfc271d",
-      "versionId": "dddb262400bb53742a8f204cb90f28a67732cd742807eb0ab82a42db347008d3",
+      "versionId": "cd19bb8382fd071afbb38dbdef229cf183273bd3d205a5d56221613c701840e7",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-08-16T14:59:42.588Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
-          "postProcessHash": "1103cc1cee6eea89dfeffa6c8db66f9337e11a9c6b0b413edc07debef35bc533"
+        "ko": {
+          "updatedAt": "2026-11-30T09:38:15.150Z",
+          "fileName": "ko/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
+          "postProcessHash": "7d11a946ae0751835bd2ac5c8294a1feef0f6baf0bf0faeb364f9e8e116b3440"
         },
         "fr": {
-          "updatedAt": "2026-08-16T14:59:42.591Z",
+          "updatedAt": "2026-11-30T09:38:15.151Z",
           "fileName": "fr/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
-          "postProcessHash": "2eef3132e1d20cdea1977e1c6ced7cafe6f44e43d0d1e8f7c54ed6b058adba74"
+          "postProcessHash": "3ebdd477ed5259bcc8db37ffe9e582e08a6370afe3fcd9dcee5a457a6f8abe8e"
         },
-        "es": {
-          "updatedAt": "2026-08-16T14:59:42.591Z",
-          "fileName": "es/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
-          "postProcessHash": "ae863b43e1e3e94c7529f8742cdf8092f59553b7ff3e05053d210f1a17098f42"
-        },
-        "zh": {
-          "updatedAt": "2026-08-16T14:59:42.592Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
-          "postProcessHash": "8d0760355c8c73baf7e66bd33afb63d06066b6bac478336fc585bba6cb791851"
-        },
-        "ko": {
-          "updatedAt": "2026-08-16T14:59:42.593Z",
-          "fileName": "ko/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
-          "postProcessHash": "72fc7b5bb69ad696176eefae1ecea664aa03c36051185c11b0ac7bf69991da21"
-        },
-        "ar": {
-          "updatedAt": "2026-08-16T14:59:42.595Z",
-          "fileName": "ar/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
-          "postProcessHash": "a1374e976438f6718c9a6b2089ba84f5674b81eeaf205b3a7b273908cd5d4374"
-        },
-        "ja": {
-          "updatedAt": "2026-08-16T14:59:42.600Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
-          "postProcessHash": "622f5f06936f0170e78cdea0b85d81b10574d47cfbd00629a3c05052a55f0713"
+        "ru": {
+          "updatedAt": "2026-11-30T09:38:15.157Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
+          "postProcessHash": "2c84038e7aeb6643d9918c69b89f632848794aa6934127a70175dfabf14a6e0b"
         },
         "pt-BR": {
-          "updatedAt": "2026-08-16T14:59:42.602Z",
+          "updatedAt": "2026-11-30T09:38:15.200Z",
           "fileName": "pt-BR/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
-          "postProcessHash": "1623bb99abfb42db88a6130d160df3117b37a00d07b2ec9d2633c2672a667a2d"
+          "postProcessHash": "ccd9c4c5d4fce2f11eb586e060fc5cf12bec5e92890b56410d213b3a139e6200"
+        },
+        "ar": {
+          "updatedAt": "2026-11-30T09:38:15.202Z",
+          "fileName": "ar/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
+          "postProcessHash": "925c5bafe5c7ceee4a007ce6b6a3129e489b0791fd1e805c2224cc5d6f63cd0d"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.204Z",
+          "fileName": "es/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
+          "postProcessHash": "cf12705e28ba98eb3196af650619db508bf2c4549df26046320a5a7340a3c337"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T09:38:15.206Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
+          "postProcessHash": "f6e26e0313be149dae6aa247172de06fed6b6ec4962f21d48f07d8c423a648ac"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.208Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
+          "postProcessHash": "707adbdc8a4725f6a19dadec53cff1d1ed866dd4f4c2f5be27c33b53e4590b6e"
         }
       },
-      "fileName": "guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx",
-      "staged": false
+      "fileName": "guides/use-cases/data-warehousing/getting-started/connecting-catalogs.mdx"
     },
     {
       "fileId": "43f8558cfd8d565e8e5bd8167e1e1419063e41057608ad589c93dc6bf69af306",
@@ -131735,47 +131731,47 @@
     },
     {
       "fileId": "c474d7a951f9014abe9a5abc308999c2fb82a99e81e984bee1458d8bd62ff1b7",
-      "versionId": "b2dd3ce216aa10815c1d56ed3f0e1a21919e80a2fdfdba1be07c748d4368dc1e",
+      "versionId": "60e62b60ae98a4d038bb1e9120d6c4af43b8bd50b4462140baf50f12ae717054",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-25T16:59:38.904Z",
-          "fileName": "es/integrations/data-catalogs.mdx",
-          "postProcessHash": "2beae6ecbda26eea62d8bcfd41f6493d17773893ee5d99df02e19f16454d1c5e"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:38.909Z",
-          "fileName": "pt-BR/integrations/data-catalogs.mdx",
-          "postProcessHash": "d8c9dfeb714187444706a00dd354565685672bfd044a316b07bf13aa24221e37"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:38.913Z",
-          "fileName": "ja/integrations/data-catalogs.mdx",
-          "postProcessHash": "73a9cdf802dbdd3146488c0feba0a3f71d429cfb462d7164a9112b4dfe0b3256"
+        "fr": {
+          "updatedAt": "2026-11-30T09:38:15.152Z",
+          "fileName": "fr/integrations/data-catalogs.mdx",
+          "postProcessHash": "abfe151872a77e633e00c3e946a8418336e28bad592a7bef095789d3a97cfc80"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:38.918Z",
+          "updatedAt": "2026-11-30T09:38:15.155Z",
           "fileName": "zh/integrations/data-catalogs.mdx",
-          "postProcessHash": "e46ae2327e46d15ffb9daf3f87e9ffd818581699f9a1c67c31553780ce7d9c99"
+          "postProcessHash": "54bd2537f4a4ce07b79df8b35cf941199ef71f0679403bb0d735f66227322c0d"
         },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:38.920Z",
-          "fileName": "fr/integrations/data-catalogs.mdx",
-          "postProcessHash": "b84791edcdfe28603aeebe68c408cb2f66da6547a7f6b3c72eee74263fd229d0"
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.193Z",
+          "fileName": "pt-BR/integrations/data-catalogs.mdx",
+          "postProcessHash": "2726d33e3ad30834fd6bbc8607bb1561f9c07a9a583d8d4d4e9a49065738e17f"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:38.933Z",
+          "updatedAt": "2026-11-30T09:38:15.194Z",
           "fileName": "ko/integrations/data-catalogs.mdx",
-          "postProcessHash": "c34b0a147715b6e633d1c4341a441bcd64a254c497b3135f5ed14d6400c8d37c"
+          "postProcessHash": "f710892b2321662bf5e4a0520a862be595d25e2c9a7a535eed4104830dff6235"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.196Z",
+          "fileName": "es/integrations/data-catalogs.mdx",
+          "postProcessHash": "7c8e077bdfe1a6289106af6b5d1d3b38e24bd185d55e522f8fb7fe3c5ea6a8e1"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.072Z",
+          "updatedAt": "2026-11-30T09:38:15.197Z",
           "fileName": "ar/integrations/data-catalogs.mdx",
-          "postProcessHash": "c806d030a81f7ec5fa8eec4c54f6d4ec32f5d48858c9fadf8da0cad7efe23b73"
+          "postProcessHash": "97fadd3411d15cc9ee02fe39135a671ca6b3f40f074e8c58f55e7102fd010a1a"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T09:38:15.200Z",
+          "fileName": "ja/integrations/data-catalogs.mdx",
+          "postProcessHash": "73c4e40478174f611c629d5c07282a7727b8d2e9a87fda56bef8ba2b4dbe1619"
         },
         "ru": {
-          "updatedAt": "2026-11-25T16:59:39.186Z",
+          "updatedAt": "2026-11-30T09:38:15.201Z",
           "fileName": "ru/integrations/data-catalogs.mdx",
-          "postProcessHash": "7bf7f31e926ccd48d1234199c9db894414cfd6baaa743e3377158c6a8042b24e"
+          "postProcessHash": "39efc93f7f9c45b60aa31b59c0a49e761e5efc434890adddd4d31edb6ac7ac61"
         }
       },
       "fileName": "integrations/data-catalogs.mdx"
@@ -134101,47 +134097,47 @@
     },
     {
       "fileId": "93c45184df0eb7fdd452f8d84e7b250c055b3af7d7dff5d4122461e1633007ba",
-      "versionId": "ee90684584b5bbed0ec94a9ad430f1fef1d43818ce2180623ff1a6a0d1b51a0d",
+      "versionId": "82797cd57332224ec9bbae5d7092deb2674f091d4dd398ab63ba4a4d5c805e9a",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.874Z",
-          "fileName": "es/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
-          "postProcessHash": "1858ca1385385677670b6416623eed8549770c48cf59bc5adcd588544f2476a3"
+        "ko": {
+          "updatedAt": "2026-11-30T09:38:15.147Z",
+          "fileName": "ko/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
+          "postProcessHash": "457736be2d7609e114f42cccbda26c8c16e6c701304b136918a7fa3d3b488be8"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:07.874Z",
+          "updatedAt": "2026-11-30T09:38:15.155Z",
           "fileName": "ja/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
-          "postProcessHash": "aa92a0a94b5c319c6cd672ef1562a4b1025955c39cd28056574efe0613771909"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.875Z",
-          "fileName": "ko/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
-          "postProcessHash": "59e67f00f2ea1f2e0162d214bedf7f37f62b203816c2812a091b34dad5942600"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.875Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
-          "postProcessHash": "58446b6f83a0e25e0991a20599065c7cb08c4fadb76979ff557d47b04394b7ff"
+          "postProcessHash": "676c1e0443848311199aefcdadec3d0d2b98b1559a1abc9897a0b4c4b72e70c0"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:07.875Z",
+          "updatedAt": "2026-11-30T09:38:15.156Z",
           "fileName": "ru/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
-          "postProcessHash": "d33ebaa6c853764b47e9bfcd8b2427d927c4a58e0c23ff8cc2ef9392d624c369"
+          "postProcessHash": "1c445bcb6ef548f3424514c79a87f99e7a3effe73d315b08ff38c0a814eb4962"
         },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.875Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
-          "postProcessHash": "ffd5b4f52afe350c96c1a95e38069f848ea81ee13e4dc123b485b899b991db3f"
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.157Z",
+          "fileName": "es/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
+          "postProcessHash": "bc46553f8f5646af51aede282a850b1b3f84082af3c050c39ba1c8f234047325"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:07.875Z",
+          "updatedAt": "2026-11-30T09:38:15.192Z",
           "fileName": "ar/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
-          "postProcessHash": "a3b161e5e580d9db561a7919d1c3e1524f6f8893b9793aa8e0d95dd5a647ff4b"
+          "postProcessHash": "82b2666cc622420b809f5489708cf7e1fd680713eab7403b2ffcd0de8b7e4724"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.876Z",
+          "updatedAt": "2026-11-30T09:38:15.203Z",
           "fileName": "fr/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
-          "postProcessHash": "112a8b2472de126200b2ae1b99fa98da6b4f19ccaf22b7789bc662a7b970f173"
+          "postProcessHash": "8adf00114df80288e4ab428d844a6796f84b9182ec0041f47bbbc37270550985"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.205Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
+          "postProcessHash": "4fe3c92db5f4dd45a54c3962456d1baf8809e8a86945aeb6ae7e5d415fb1731f"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.206Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/seaweedfs-catalog.mdx",
+          "postProcessHash": "191da06692a88f33ea6c01556a30873c40a355ec177b33117bc54d58b82ca24a"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/seaweedfs-catalog.mdx"
@@ -134669,47 +134665,47 @@
     },
     {
       "fileId": "331c9ba0f65d3fcc1e377d95bb923a479cdd1979d5c545c7f8b5a8e2cf1725c6",
-      "versionId": "ba73570249740dbb16aa9e51342793cfcf082009fcc09a7294f1e1ee7314617a",
+      "versionId": "e0d35783b826ebf8e377cd01dc3dce89d5eaf261d2f20e2a3bfa8f6401b91d0e",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.865Z",
-          "fileName": "es/guides/use-cases/data-warehousing/horizon-catalog.mdx",
-          "postProcessHash": "83434db85ea3d07acbc963e9081e8ebc1efd3dc2d1a5caa4948f9c925b89a92c"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.865Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/horizon-catalog.mdx",
-          "postProcessHash": "1e9f356ccd868a8ce9512577bae1b5f707d1c82275ec8f0cfd50e4c4d5f0507d"
-        },
         "ko": {
-          "updatedAt": "2026-11-17T19:23:07.865Z",
+          "updatedAt": "2026-11-30T09:38:15.159Z",
           "fileName": "ko/guides/use-cases/data-warehousing/horizon-catalog.mdx",
-          "postProcessHash": "8fb720f51ce24e0ef0ffe2f07a1eb77c11dbf195641fea31c6a02f67accf7418"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.866Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/horizon-catalog.mdx",
-          "postProcessHash": "eb0877cab42e9f455897d3e7eafae04a10c7b9e42d4a0c6816629f9e2f6ba25c"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:07.866Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/horizon-catalog.mdx",
-          "postProcessHash": "5681969ee23bfe4b07ca3a1188b89853952344975be05bd70f3f99c16db91681"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.866Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/horizon-catalog.mdx",
-          "postProcessHash": "cf0eae3c0fc3ca6071794578eb23423922ce484eab35eac3268ef1c482ab12c3"
+          "postProcessHash": "d5d6ef156ecf31bd05f651ce9780b683df159823c318ad13308d2b134c0f6ff9"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:07.866Z",
+          "updatedAt": "2026-11-30T09:38:15.194Z",
           "fileName": "ar/guides/use-cases/data-warehousing/horizon-catalog.mdx",
-          "postProcessHash": "76a5cbdaa5ed01fced356b846d439fe6c4bc3e003251a82c247607faa84e539b"
+          "postProcessHash": "11703ecf82d22cc029cc9720f3ab92eb642e4dc8b218a09522f7ddcac0021ef3"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.194Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/horizon-catalog.mdx",
+          "postProcessHash": "2785b205577421b7d7d0e8a0c54daf8595aca596adf200dfbf1e7914f786086a"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.866Z",
+          "updatedAt": "2026-11-30T09:38:15.203Z",
           "fileName": "fr/guides/use-cases/data-warehousing/horizon-catalog.mdx",
-          "postProcessHash": "9ae1eb274138f9b92025510d6231bda9d4ba9a956d8b9e6466a0d1c22f240f97"
+          "postProcessHash": "5473d8e0d4f806e60c8df8f776827a28135d0c355ac781d3a8d9efb3fbf98781"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T09:38:15.203Z",
+          "fileName": "es/guides/use-cases/data-warehousing/horizon-catalog.mdx",
+          "postProcessHash": "dae70515c057a3ed565ff26b6d1bd532ced1a4160308b3dc7ed27d5754a3b095"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T09:38:15.205Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/horizon-catalog.mdx",
+          "postProcessHash": "6eeb3df3b275dd42de4d54926e09455920bf78f179e6e821c54b7b0b43fba5b9"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.205Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/horizon-catalog.mdx",
+          "postProcessHash": "be0e3231eeb374ed9d860bb836bd137e3a3c5e2fd98c272d2a788909984125d7"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T09:38:15.207Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/horizon-catalog.mdx",
+          "postProcessHash": "b8d1fd3a3a6343c7bf788a00a024e8560398c63ef906a63dfae2dbe0ddb929ff"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/horizon-catalog.mdx"
@@ -153751,47 +153747,47 @@
     },
     {
       "fileId": "b7de1865348ba94b7d5cd95270a94139a435a8d5b06644456b83bf9275190090",
-      "versionId": "31d14fbab393703570dd2604f0b2bc8203d02e9e62cde4df363ce042147e51dd",
+      "versionId": "3086c6ec926a48bb9655d87b75a355d4c9f5fe5454da58f50b60064ad5f3e599",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-11-29T10:26:22.922Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "bfd0cff1a96b16bc094a0d0b58b0a5ad4ce2559d63e45e2ff25ebaeddaf66384"
-        },
-        "zh": {
-          "updatedAt": "2026-11-29T10:26:22.923Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "21abbc71bdcbb8edd3beb76c435b402f605874147d81be2286cdfb33b3992e0c"
-        },
-        "ja": {
-          "updatedAt": "2026-11-29T10:26:22.924Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "d38852552dbc107d276ae654a4839afe5f18e21dd7f4272aa9255b870ca966d2"
-        },
         "es": {
-          "updatedAt": "2026-11-29T10:26:22.925Z",
+          "updatedAt": "2026-11-30T09:38:15.154Z",
           "fileName": "es/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "8d91b0e1e1fc4a4f29b258caf4f17df3200cfd7d2ddf63a0522c35f0382ae6bc"
+          "postProcessHash": "8302880c122429c40a35ff893f0d83203d15e8daf11cecc61a48773cf29f443e"
         },
         "ru": {
-          "updatedAt": "2026-11-29T10:26:22.928Z",
+          "updatedAt": "2026-11-30T09:38:15.154Z",
           "fileName": "ru/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "e344d8c72b70afd72bafbb9d1dc6d62503269a4123226663241f5a2925860e70"
+          "postProcessHash": "b32dcccc5fe82b146623c4c82504b89268f4e486a378dc151d2999c27692308d"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T09:38:15.160Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "a289b6277a21698a140b509929096c305e4988df8f988163cc80b91f7b52395c"
         },
         "ko": {
-          "updatedAt": "2026-11-29T10:26:22.930Z",
+          "updatedAt": "2026-11-30T09:38:15.195Z",
           "fileName": "ko/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "9240eba27abd90b06541821e2efbb23f5131e01a7e817aa532f16ac2640f12b8"
+          "postProcessHash": "d0e715fc78dc1dec6f0f764a42e984dcc2b0e001ff95e21810fdff84616d916e"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T09:38:15.207Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "f1b260eefe3da211f21cbfb345c80b6536ad20f1072bbde2b62612f66115506e"
         },
         "fr": {
-          "updatedAt": "2026-11-29T10:26:22.931Z",
+          "updatedAt": "2026-11-30T09:38:15.208Z",
           "fileName": "fr/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "de56c84e2e223baa19b76846c5ba82b305bba68b5a9d436dcc1a138040c5ea6e"
+          "postProcessHash": "1a26e645ce2bfcec4a7c2223c6a57343b3e0a636fc150bfda5630ea578bbe3a6"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T09:38:15.209Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
+          "postProcessHash": "f55795d3762ba2e319a65dc2d0866447b5a16c992d6e22ad391d55b1ae2cad57"
         },
         "ar": {
-          "updatedAt": "2026-11-29T10:26:22.931Z",
+          "updatedAt": "2026-11-30T09:38:15.209Z",
           "fileName": "ar/guides/use-cases/data-warehousing/iceberg-feature-support.mdx",
-          "postProcessHash": "c919e02396bc83a20de52789710726821a5eacb382278a34ad61c5cb75c5653e"
+          "postProcessHash": "dcf3408a876066eaee6d9a1c113300ef05a9af554f0dcf5293fdaefaac632135"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/iceberg-feature-support.mdx"

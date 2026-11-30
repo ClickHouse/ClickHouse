@@ -9,17 +9,13 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse поддерживает интеграцию с несколькими каталогами (Unity, Glue, Polaris,
 и т. д.). В этом руководстве мы покажем, как выполнять запросы к данным
 с помощью ClickHouse и [каталога Apache Polaris](https://polaris.apache.org/releases/1.1.0/getting-started/using-polaris/#setup).
 Apache Polaris поддерживает таблицы Iceberg и таблицы Delta (через Generic Tables). На данный момент эта интеграция поддерживает только таблицы Iceberg.
 
 <Note>
-  Эта возможность находится на стадии бета-тестирования. Чтобы включить ее, выполните:
+  Начиная с версии 26.12 этот каталог включен по умолчанию. В более ранних версиях, а также если в настройке `compatibility` указана версия более ранняя, чем 26.12, включите его командой:
   `SET allow_database_iceberg = 1;`
 
   В версиях до 25.8, где эта возможность является экспериментальной, используйте вместо этого `SET allow_experimental_database_iceberg = 1;`.

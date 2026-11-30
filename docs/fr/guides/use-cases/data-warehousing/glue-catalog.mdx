@@ -1,50 +1,41 @@
 ---
 slug: /use-cases/data-lake/glue-catalog
-sidebarTitle: 'catalogue AWS Glue'
-title: 'catalogue AWS Glue'
+sidebarTitle: 'Catalogue AWS Glue'
+title: 'Catalogue AWS Glue'
 description: "Dans ce guide, nous allons vous montrer comment interroger
- vos données dans des buckets S3 à l'aide de ClickHouse et du AWS catalogue de données Glue."
+ vos données dans des buckets S3 à l'aide de ClickHouse et du AWS Catalogue de données Glue."
 keywords: ['Glue', 'Lac de données']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
-ClickHouse prend en charge l’intégration avec plusieurs catalogs (Unity, Glue, Polaris,
+ClickHouse prend en charge l’intégration avec plusieurs Catalogues (Unity, Glue, Polaris,
 etc.). Dans ce guide, nous vous expliquons comment interroger vos données dans des
-buckets S3 à l’aide de ClickHouse et du catalogue de données Glue.
+buckets S3 à l’aide de ClickHouse et du Catalogue de données Glue.
 
 <Note>
   Glue prend en charge de nombreux formats de table, mais cette intégration ne prend en charge que les tables Iceberg.
 </Note>
 
-<div id="configuring">
-  ## Configuration de Glue dans AWS
-</div>
+## Configuration de Glue dans AWS {#configuring}
 
-Pour vous connecter au catalogue Glue, vous aurez besoin de :
+Pour vous connecter au Catalogue Glue, vous aurez besoin de :
 
-* La région AWS de votre catalogue
+* La région AWS de votre Catalogue
 * l&#39;ID de clé d&#39;accès/la clé d&#39;accès secrète (v25.12+) ou de l&#39;ARN du rôle AWS (v26.2+)
 
 Pour l&#39;authentification par rôle AWS, le nom de session du rôle AWS est un champ supplémentaire facultatif.
 
 <Note>
-  Vous devrez l’activer avec `SET allow_database_glue_catalog = 1;`
+  Ce Catalogue est activé par défaut à partir de la version 26.12. Sur les versions antérieures, ou lorsque le paramètre `compatibility` est défini sur une version antérieure à 26.12, activez-le avec :
+  `SET allow_database_glue_catalog = 1;`
 </Note>
 
-<div id="connecting">
-  ## Établir une connexion entre le catalogue de données Glue et ClickHouse
-</div>
+## Établir une connexion entre le catalogue de données Glue et ClickHouse {#connecting}
 
 Une fois votre AWS Glue Catalog configuré, vous pouvez vous authentifier et établir une connexion entre ClickHouse et AWS Glue Catalog.
 
-<div id="aws-access-key-secret">
-  ### Clé d’accès AWS / clé secrète AWS
-</div>
+### Clé d’accès AWS / clé secrète AWS {#aws-access-key-secret}
 
 ```sql title="Query"
 CREATE DATABASE glue
@@ -56,9 +47,7 @@ SETTINGS
     aws_secret_access_key = '<secret-key>'
 ```
 
-<div id="aws-role">
-  ### Rôle AWS
-</div>
+### Rôle AWS {#aws-role}
 
 ```sql title="Query"
 CREATE DATABASE glue
@@ -70,9 +59,7 @@ SETTINGS
     aws_role_session_name = 'clickhouse-glue-session' 
 ```
 
-<div id="query-glue-catalog">
-  ## Interroger le catalogue de données Glue avec ClickHouse
-</div>
+## Interroger le catalogue de données Glue avec ClickHouse {#query-glue-catalog}
 
 Maintenant que la connexion est établie, vous pouvez commencer à interroger Glue :
 
@@ -224,9 +211,7 @@ SHOW CREATE TABLE `iceberg-benchmark.hitsiceberg`;
   └─────────────────────────────────────────────────────────┘
 ```
 
-<div id="loading-data-into-clickhouse">
-  ## Chargement des données depuis votre lac de données vers ClickHouse
-</div>
+## Chargement des données depuis votre lac de données vers ClickHouse {#loading-data-into-clickhouse}
 
 Si vous devez charger des données depuis Glue dans ClickHouse, commencez par créer une
 table ClickHouse locale :

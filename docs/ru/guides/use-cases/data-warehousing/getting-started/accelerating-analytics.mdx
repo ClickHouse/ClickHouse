@@ -20,24 +20,18 @@ doc_type: 'guide'
 
 В этом руководстве показано, как загружать данные из каталога в таблицу MergeTree с помощью `INSERT INTO SELECT`, чтобы ускорить аналитику.
 
-<div id="connect-catalog">
-  ## Подключение к каталогу
-</div>
+## Подключение к каталогу {#connect-catalog}
 
-Мы будем использовать то же подключение к Unity Catalog из [предыдущего руководства](/ru/guides/use-cases/data-warehousing/getting-started/connecting-catalogs) и подключаться через конечную точку Iceberg REST:
+Мы будем использовать то же подключение к Unity Catalog из [предыдущего руководства](/ru/guides/use-cases/data-warehousing/getting-started/connecting-catalogs) и подключаться через конечную точку Iceberg REST. В версиях до 26.12 сначала включите каталог, как описано в том руководстве.
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE unity
 ENGINE = DataLakeCatalog('https://<workspace-id>.cloud.databricks.com/api/2.1/unity-catalog/iceberg-rest')
 SETTINGS catalog_type = 'rest', catalog_credential = '<client-id>:<client-secret>', warehouse = 'workspace',
 oauth_server_uri = 'https://<workspace-id>.cloud.databricks.com/oidc/v1/token', auth_scope = 'all-apis,sql';
 ```
 
-<div id="list-tables">
-  ### Список таблиц
-</div>
+### Список таблиц {#list-tables}
 
 ```sql
 SHOW TABLES FROM unity
@@ -50,9 +44,7 @@ SHOW TABLES FROM unity
 └────────────────────────────────────────────────────┘
 ```
 
-<div id="explore-schema">
-  ### Изучите схему
-</div>
+### Изучите схему {#explore-schema}
 
 ```sql
 SHOW CREATE TABLE unity.`icebench.single_day_log`
@@ -97,9 +89,7 @@ FROM unity.`icebench.single_day_log`
 1 строка в наборе. Elapsed: 1.265 sec.
 ```
 
-<div id="query-lakehouse">
-  ## Запрос к таблице озера данных
-</div>
+## Запрос к таблице озера данных {#query-lakehouse}
 
 Выполним запрос, который фильтрует журналы по имени потока и типу инстанса, ищет в тексте сообщения ошибки и группирует результаты по логгеру:
 
@@ -131,13 +121,9 @@ LIMIT 5
 
 Запрос выполняется почти **9 секунд**, потому что ClickHouse приходится полностью сканировать таблицу по всем файлам Parquet в объектном хранилище. Производительность можно было бы повысить с помощью партиционирования, но у столбцов вроде `logger_name` может быть слишком высокая мощность, чтобы партиционирование было эффективным. У нас также нет индексов, таких как [Текстовые индексы](/ru/reference/engines/table-engines/mergetree-family/mergetree#text), чтобы ещё сильнее отсекать данные. Именно здесь MergeTree показывает себя лучше всего.
 
-<div id="load-data">
-  ## Загрузите данные в MergeTree
-</div>
+## Загрузите данные в MergeTree {#load-data}
 
-<div id="create-table">
-  ### Создание оптимизированной таблицы
-</div>
+### Создание оптимизированной таблицы {#create-table}
 
 Создадим таблицу MergeTree, немного оптимизировав схему. Обратите внимание на несколько ключевых отличий от схемы Iceberg:
 
@@ -176,9 +162,7 @@ ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
 
-<div id="insert-data">
-  ### Вставка данных из каталога
-</div>
+### Вставка данных из каталога {#insert-data}
 
 Используйте `INSERT INTO SELECT`, чтобы загрузить ~300 млн строк из таблицы озера данных в нашу таблицу ClickHouse:
 
@@ -191,9 +175,7 @@ INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
 Peak memory usage: 18.62 GiB.
 ```
 
-<div id="reexecute-query">
-  ## Выполните запрос повторно
-</div>
+## Выполните запрос повторно {#reexecute-query}
 
 Если теперь снова выполнить тот же запрос к таблице MergeTree, мы увидим, что производительность значительно возрастет:
 

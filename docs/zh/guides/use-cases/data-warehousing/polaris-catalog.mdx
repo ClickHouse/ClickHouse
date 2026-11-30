@@ -9,15 +9,11 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse 支持与多个目录 (Unity、Glue、Polaris 等) 集成。本指南将逐步介绍如何使用 ClickHouse 和 [Apache Polaris 目录](https://polaris.apache.org/releases/1.1.0/getting-started/using-polaris/#setup) 查询您的数据。
 Apache Polaris 支持 Iceberg 表和 Delta Tables (通过 Generic Tables) 。目前，此集成仅支持 Iceberg 表。
 
 <Note>
-  该功能目前处于 Beta 阶段，可使用以下命令启用：
+  自 26.12 版本起，该目录默认启用。在更早的版本中，或当 `compatibility` 设置的值早于 26.12 时，可使用以下命令启用：
   `SET allow_database_iceberg = 1;`
 
   在 25.8 之前的版本中，该功能仍处于 Experimental 阶段，请改用 `SET allow_experimental_database_iceberg = 1;`。

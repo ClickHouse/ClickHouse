@@ -20,24 +20,18 @@ MergeTree には、オープンテーブルフォーマットを直接読み取�
 
 このガイドでは、より高速な分析を実現するために、`INSERT INTO SELECT` を使用してカタログから MergeTree テーブルにデータを読み込む方法を説明します。
 
-<div id="connect-catalog">
-  ## カタログに接続する
-</div>
+## カタログに接続する {#connect-catalog}
 
-[前のガイド](/ja/guides/use-cases/data-warehousing/getting-started/connecting-catalogs)で使用したものと同じ Unity Catalog 接続を使い、Iceberg REST エンドポイント経由で接続します。
+[前のガイド](/ja/guides/use-cases/data-warehousing/getting-started/connecting-catalogs)で使用したものと同じ Unity Catalog 接続を使い、Iceberg REST エンドポイント経由で接続します。26.12 より前のバージョンでは、前のガイドの説明に従い、先にカタログを有効化してください。
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE unity
 ENGINE = DataLakeCatalog('https://<workspace-id>.cloud.databricks.com/api/2.1/unity-catalog/iceberg-rest')
 SETTINGS catalog_type = 'rest', catalog_credential = '<client-id>:<client-secret>', warehouse = 'workspace',
 oauth_server_uri = 'https://<workspace-id>.cloud.databricks.com/oidc/v1/token', auth_scope = 'all-apis,sql';
 ```
 
-<div id="list-tables">
-  ### テーブルの一覧
-</div>
+### テーブルの一覧 {#list-tables}
 
 ```sql
 SHOW TABLES FROM unity
@@ -50,9 +44,7 @@ SHOW TABLES FROM unity
 └────────────────────────────────────────────────────┘
 ```
 
-<div id="explore-schema">
-  ### Exploreでスキーマを確認する
-</div>
+### Exploreでスキーマを確認する {#explore-schema}
 
 ```sql
 SHOW CREATE TABLE unity.`icebench.single_day_log`
@@ -97,9 +89,7 @@ FROM unity.`icebench.single_day_log`
 1 行 in set. Elapsed: 1.265 sec.
 ```
 
-<div id="query-lakehouse">
-  ## データレイクのテーブルに対するクエリ
-</div>
+## データレイクのテーブルに対するクエリ {#query-lakehouse}
 
 スレッド名とインスタンスタイプでログを絞り込み、メッセージテキスト内のエラーを検索し、結果をロガーごとにグループ化するクエリを実行してみましょう。
 
@@ -131,13 +121,9 @@ Peak memory usage: 4.35 GiB.
 
 このクエリに **9秒近く** かかるのは、ClickHouse がオブジェクトストレージ内のすべての Parquet ファイルに対してフルテーブルスキャンを実行する必要があるためです。パーティション化によってパフォーマンスを改善できる可能性はありますが、`logger_name` のようなカラムはカーディナリティが高すぎて、効果的にパーティション化できない場合があります。また、データをさらに絞り込むための [Text indices](/ja/reference/engines/table-engines/mergetree-family/mergetree#text) のようなインデックスもありません。こうした場面で MergeTree が真価を発揮します。
 
-<div id="load-data">
-  ## MergeTree にデータをロードする
-</div>
+## MergeTree にデータをロードする {#load-data}
 
-<div id="create-table">
-  ### 最適化されたテーブルを作成する
-</div>
+### 最適化されたテーブルを作成する {#create-table}
 
 スキーマを最適化するための工夫をいくつか加えた MergeTree テーブルを作成します。Iceberg のスキーマとの主な違いは次のとおりです。
 
@@ -176,9 +162,7 @@ ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
 
-<div id="insert-data">
-  ### カタログからデータを取り込む
-</div>
+### カタログからデータを取り込む {#insert-data}
 
 `INSERT INTO SELECT` を使用して、データレイクのテーブルにある約3億件のデータを ClickHouse テーブルに読み込みます。
 
@@ -191,9 +175,7 @@ INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
 Peak memory usage: 18.62 GiB.
 ```
 
-<div id="reexecute-query">
-  ## クエリを再実行する
-</div>
+## クエリを再実行する {#reexecute-query}
 
 ここで同じクエリを MergeTree テーブルに対して実行すると、パフォーマンスが大幅に向上することがわかります。
 

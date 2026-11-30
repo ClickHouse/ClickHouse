@@ -20,24 +20,18 @@ doc_type: 'guide'
 
 يوضح هذا الدليل كيفية تحميل البيانات من كتالوج إلى جدول MergeTree باستخدام `INSERT INTO SELECT` للحصول على تحليلات أسرع.
 
-<div id="connect-catalog">
-  ## الاتصال بالكتالوج
-</div>
+## الاتصال بالكتالوج {#connect-catalog}
 
-سنستخدم اتصال Unity Catalog نفسه الوارد في [الدليل السابق](/ar/guides/use-cases/data-warehousing/getting-started/connecting-catalogs)، عبر نقطة نهاية REST الخاصة بـ Iceberg:
+سنستخدم اتصال Unity Catalog نفسه الوارد في [الدليل السابق](/ar/guides/use-cases/data-warehousing/getting-started/connecting-catalogs)، عبر نقطة نهاية REST الخاصة بـ Iceberg. في الإصدارات الأقدم من 26.12، فعِّل الكتالوج أولاً كما هو موضح هناك.
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE unity
 ENGINE = DataLakeCatalog('https://<workspace-id>.cloud.databricks.com/api/2.1/unity-catalog/iceberg-rest')
 SETTINGS catalog_type = 'rest', catalog_credential = '<client-id>:<client-secret>', warehouse = 'workspace',
 oauth_server_uri = 'https://<workspace-id>.cloud.databricks.com/oidc/v1/token', auth_scope = 'all-apis,sql';
 ```
 
-<div id="list-tables">
-  ### عرض الجداول
-</div>
+### عرض الجداول {#list-tables}
 
 ```sql
 SHOW TABLES FROM unity
@@ -50,9 +44,7 @@ SHOW TABLES FROM unity
 └────────────────────────────────────────────────────┘
 ```
 
-<div id="explore-schema">
-  ### استكشاف المخطط
-</div>
+### استكشاف المخطط {#explore-schema}
 
 ```sql
 SHOW CREATE TABLE unity.`icebench.single_day_log`
@@ -97,9 +89,7 @@ FROM unity.`icebench.single_day_log`
 1 row in set. Elapsed: 1.265 sec.
 ```
 
-<div id="query-lakehouse">
-  ## الاستعلام في جدول بحيرة البيانات
-</div>
+## الاستعلام في جدول بحيرة البيانات {#query-lakehouse}
 
 لنُجرِ استعلامًا يُصفّي السجلات حسب اسم الخيط ونوع المثيل، ويبحث في نص الرسالة عن الأخطاء، ويجمع النتائج حسب المُسجِّل:
 
@@ -131,13 +121,9 @@ Peak memory usage: 4.35 GiB.
 
 يستغرق الاستعلام ما يقارب **9 ثوانٍ** لأن ClickHouse يضطر إلى إجراء فحص كامل للجدول عبر جميع ملفات Parquet في تخزين الكائنات. ويمكن تحسين الأداء باستخدام التقسيم، لكن أعمدة مثل `logger_name` قد تكون عالية التفرّد بدرجة تجعل تقسيمها بفعالية أمرًا صعبًا. كما لا تتوفر لدينا فهارس مثل [الفهارس النصية](/ar/reference/engines/table-engines/mergetree-family/mergetree#text) لتقليص البيانات بدرجة أكبر. وهنا يتفوّق MergeTree.
 
-<div id="load-data">
-  ## إدخال البيانات إلى MergeTree
-</div>
+## إدخال البيانات إلى MergeTree {#load-data}
 
-<div id="create-table">
-  ### أنشئ جدولًا مُحسَّنًا
-</div>
+### أنشئ جدولًا مُحسَّنًا {#create-table}
 
 ننشيء جدول MergeTree مع بذل بعض الجهد لتحسين المخطط. لاحظ بعض الاختلافات الرئيسية مقارنةً بمخطط Iceberg:
 
@@ -176,9 +162,7 @@ ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
 
-<div id="insert-data">
-  ### إدراج البيانات من الكتالوج
-</div>
+### إدراج البيانات من الكتالوج {#insert-data}
 
 استخدم `INSERT INTO SELECT` لتحميل نحو 300 مليون صف من جدول بحيرة البيانات إلى جدول ClickHouse لدينا:
 
@@ -191,9 +175,7 @@ INSERT INTO single_day_log SELECT * FROM icebench.`icebench.single_day_log`
 Peak memory usage: 18.62 GiB.
 ```
 
-<div id="reexecute-query">
-  ## أعد تنفيذ الاستعلام
-</div>
+## أعد تنفيذ الاستعلام {#reexecute-query}
 
 إذا نفّذنا الآن الاستعلام نفسه على جدول MergeTree، فسنلاحظ تحسنًا كبيرًا في الأداء:
 

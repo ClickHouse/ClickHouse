@@ -8,10 +8,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse peut se connecter au [Snowflake Horizon Catalog](https://docs.snowflake.com/en/user-guide/tables-iceberg-access-using-external-query-engine-snowflake-horizon)
 via l’API REST Iceberg exposée par Horizon (basée sur Apache Polaris).
 Vous pouvez ainsi **lire et écrire** des tables Iceberg gérées par Snowflake depuis ClickHouse à l’aide du
@@ -19,18 +15,18 @@ moteur de base de données `DataLakeCatalog` avec `catalog_type = 'horizon'`.
 
 Horizon est lié à Snowflake Open Catalog / Polaris auto-hébergé, mais il s’agit de solutions distinctes :
 
-|                           | Open Catalog / Polaris (`catalog_type = 'rest'`) | Horizon (`catalog_type = 'horizon'`)                                                                                                                    |
-| ------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Endpoint                  | URI d’Open Catalog ou de Polaris auto-hébergé    | `https://<org>-<account>.snowflakecomputing.com/polaris/api/catalog`                                                                                    |
-| Warehouse                 | Nom du catalogue / warehouse Polaris             | Nom de la **base de données** Snowflake (généralement en majuscules)                                                                                    |
-| Portée d’authentification | `PRINCIPAL_ROLE:ALL` (généralement)              | `session:role:<ROLE>`                                                                                                                                   |
+|                           | Open Catalog / Polaris (`catalog_type = 'rest'`) | Horizon (`catalog_type = 'horizon'`)                                                                                                                               |
+| ------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Endpoint                  | URI d’Open Catalog ou de Polaris auto-hébergé    | `https://<org>-<account>.snowflakecomputing.com/polaris/api/catalog`                                                                                               |
+| Warehouse                 | Nom du catalogue / warehouse Polaris             | Nom de la **base de données** Snowflake (généralement en majuscules)                                                                                               |
+| Portée d’authentification | `PRINCIPAL_ROLE:ALL` (généralement)              | `session:role:<ROLE>`                                                                                                                                              |
 | Identifiants              | `client_id:client_secret`                        | PAT ou JWT signé avec une paire de clés comme `catalog_credential` (OAuth client&#95;secret ; non séparé sur &#39;:&#39;), ou en-tête d’autorisation `auth_header` |
 
 <Note>
-  Cette fonctionnalité étant en bêta, activez-la avec :
-  `SET allow_database_iceberg = 1;`
-
   Le type de catalogue `horizon` est disponible à partir de la version 26.8.
+
+  Il est activé par défaut à partir de la version 26.12. Sur les versions antérieures, ou lorsque le paramètre `compatibility` est défini sur une version antérieure à 26.12, activez-le avec :
+  `SET allow_database_iceberg = 1;`
 </Note>
 
 ## Prérequis {#prerequisites}
@@ -51,8 +47,6 @@ Horizon est lié à Snowflake Open Catalog / Polaris auto-hébergé, mais il s�
 ### Option A : jeton d’accès programmatique (recommandé) {#option-a-programmatic-access-token-recommended}
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE horizon_catalog
 ENGINE = DataLakeCatalog('https://<org>-<account>.snowflakecomputing.com/polaris/api/catalog')
 SETTINGS
