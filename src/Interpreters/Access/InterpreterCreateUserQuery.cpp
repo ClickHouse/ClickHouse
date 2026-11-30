@@ -363,6 +363,10 @@ namespace
         if (hasAccountPropertyChanges(query))
             return false;
 
+        /// `CREATE TOKEN` does not support `ON CLUSTER`, see `self_service` in `InterpreterCreateUserQuery::execute`.
+        if (!query.cluster.empty())
+            return false;
+
         const auto names = query.names->toStrings();
         return (names.size() == 1) && (names.front() == current_user_name);
     }
@@ -400,8 +404,10 @@ BlockIO InterpreterCreateUserQuery::execute()
     /// contexts without a session, such as a distributed DDL worker, where the initiator has already checked it.
     const auto & authenticated_user_name = getContext()->getClientInfo().authenticated_user;
     const bool impersonated = !authenticated_user_name.empty() && authenticated_user_name != access->getUserName();
+    /// `ON CLUSTER` requires `ALTER USER`, as `CREATE TOKEN` does not support it. The queued query is executed
+    /// later and finds the account by name, so it could change an account recreated in the meantime.
     const bool self_service = isAuthenticationOnlyAlter(query)
-        && names.size() == 1 && query.storage_name.empty()
+        && names.size() == 1 && query.storage_name.empty() && query.cluster.empty()
         && authenticated_user_id && !impersonated && names.front() == access->getUserName();
 
     /// `CREATE USER OR REPLACE` overwrites an existing user - its authentication methods, its granted
@@ -540,20 +546,11 @@ BlockIO InterpreterCreateUserQuery::execute()
         for (auto & authentication_method_ast : cluster_query.authentication_methods)
             authentication_method_ast->grants.replaceEmptyDatabase(getContext()->getCurrentDatabase());
 
-        /// Replicas may execute the query without a user, so the cap is shipped as an explicit clause.
-        if (authorized_by_self_authentication)
-        {
-            const time_t account_deadline = getAccountDeadline(*access_control.read<User>(*self_service_user_id));
-            checkSessionOutlivesAccount(getContext()->getAuthenticationValidUntil(), account_deadline);
-            capValidUntil(authentication_methods, account_deadline);
-        }
-
         auto rewrite_deadline = [](IAST & owner, ASTPtr & valid_until, bool & is_interval, time_t deadline)
         {
-            /// No deadline: no clause, or the `VALID UNTIL 'infinity'` sentinel (`0` == "no expiration"),
-            /// which is time-zone independent and is left untouched. A method without a clause can have
-            /// a deadline only from `capValidUntil`, and then the clause is added.
-            if (deadline == 0)
+            /// No clause to canonicalize, or the deadline is the `VALID UNTIL 'infinity'` sentinel
+            /// (`0` == "no expiration"), which is time-zone independent and is left untouched.
+            if (!valid_until || deadline == 0)
                 return;
 
             /// The explicit `UTC` suffix in the literal makes every replica parse the resulting

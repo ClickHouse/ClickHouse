@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest
+# Tags: no-fasttest
 # Tag no-fasttest: user manipulation is not supported there
-# Tag zookeeper: `ON CLUSTER`
 
 # `ALTER USER SELF AUTHENTICATION` is allowed only from a session whose authentication method lives at least as long
 # as the account: a short-lived credential must not add a longer-lived one or remove one.
@@ -17,8 +16,7 @@ create_user()
     $CLICKHOUSE_CLIENT --query "
         DROP USER IF EXISTS $user;
         CREATE USER $user IDENTIFIED WITH $1;
-        GRANT ALTER USER SELF AUTHENTICATION TO $user;
-        GRANT CLUSTER ON *.* TO $user;"
+        GRANT ALTER USER SELF AUTHENTICATION TO $user;"
 }
 
 as_user()
@@ -44,7 +42,6 @@ as_user token "ALTER USER $user IDENTIFIED WITH sha256_password BY 'replaced'"
 as_user token "ALTER USER $user ADD IDENTIFIED WITH sha256_password BY 'added'"
 as_user token "ALTER USER $user ADD IDENTIFIED WITH sha256_password BY 'added' VALID UNTIL '2098-01-01 00:00:00 UTC'"
 as_user token "ALTER USER $user RESET AUTHENTICATION METHODS TO NEW"
-as_user token "ALTER USER $user ON CLUSTER test_shard_localhost IDENTIFIED WITH sha256_password BY 'replaced'"
 methods
 as_user permanent "ALTER USER $user ADD IDENTIFIED WITH sha256_password BY 'added'"
 methods
