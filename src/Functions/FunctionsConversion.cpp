@@ -4068,6 +4068,12 @@ FunctionCast::WrapperType FunctionCast::createVariantToColumnWrapper(
         /// Different variants may have converted to the same target type but with different nullability
         /// under accurateCastOrNull; unify them so the result column type matches every column we insert from.
         unifyConvertedColumnsNullability({&cast_variant_columns});
+
+        /// All rows are values of one variant, in order.
+        if (auto only_discr = column_variant.getGlobalDiscriminatorOfOneNoneEmptyVariantNoNulls();
+            only_discr && cast_variant_columns[*only_discr] && cast_variant_columns[*only_discr]->size() == input_rows_count)
+            return cast_variant_columns[*only_discr];
+
         const auto & local_discriminators = column_variant.getLocalDiscriminators();
         auto res = cloneEmptyFromFirstConvertedColumn(cast_variant_columns);
         if (!res)
