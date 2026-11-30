@@ -101,6 +101,7 @@ extern const int LOGICAL_ERROR;
 extern const int BAD_ARGUMENTS;
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 extern const int CANNOT_CONNECT_NATS;
+extern const int INVALID_STATE;
 extern const int QUERY_NOT_ALLOWED;
 }
 
@@ -988,6 +989,13 @@ void StorageNATS::threadFunc()
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
+        /// A failed cycle is not repeated at once: a persistent error (e.g. the JetStream consumer was deleted) must not
+        /// make a loop that floods the log.
+        consumers_queues_are_empty = true;
+        /// A consumer that the server refused for good subscribes again, which looks the JetStream consumer up again
+        /// (it may have been created again meanwhile).
+        if (getCurrentExceptionCode() == ErrorCodes::INVALID_STATE && consumers_ready)
+            unsubscribeConsumers(/* discard_unread */ false);
     }
 
     if (shutdown_called)
@@ -1117,8 +1125,14 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
         executor.setCancelCallback(
             [this]
             {
+                /// Also connects again the consumers that lost their connection (e.g. the server restarted during a slow
+                /// insert): the task that does it otherwise may have no thread either.
                 for (const auto & consumer : getCreatedConsumers())
+                {
                     consumer->keepAlive();
+                    if (!consumer->reconnectIfNeeded())
+                        consumers_ready.store(false);
+                }
                 return false;
             },
             KEEPALIVE_DURING_STREAMING_MS);
