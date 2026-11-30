@@ -17,6 +17,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/misc.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTDictionary.h>
@@ -28,8 +29,11 @@
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTViewTargets.h>
+#include <Parsers/ASTWithElement.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
+#include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/TimeSeries/createTimeSeriesInnerTable.h>
@@ -46,24 +50,35 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <set>
+#include <string_view>
 #include <vector>
+
+#include <fmt/ranges.h>
 
 
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsUInt64 max_query_size;
+}
+
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_COMPILE_REGEXP;
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_WRITE_TO_FILE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int UNKNOWN_DATABASE;
+    extern const int UNKNOWN_IDENTIFIER;
     extern const int UNKNOWN_PACKET_FROM_SERVER;
 }
 
@@ -73,6 +88,9 @@ namespace
 using QualifiedName = std::pair<String, String>;
 using Row = std::vector<Field>;
 using NamesByDatabase = std::map<String, std::set<String>>;
+/// Setting values by name.
+using SettingValues = std::map<String, String>;
+using NameMatcher = std::function<bool(const String &)>;
 
 String fullName(const QualifiedName & name)
 {
@@ -248,6 +266,9 @@ std::vector<QualifiedName> readPairArray(const Field & firsts_field, const Field
 /// Parses a stored CREATE. One this client cannot parse cannot be ordered, so the dump stops.
 ASTPtr parseCreate(const String & create_query, const String & object)
 {
+    if (create_query.empty())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot dump for --dump-schema: the server returned an empty CREATE for {} (missing SHOW grants?)", object);
     try
     {
         ParserCreateQuery parser;
@@ -277,6 +298,8 @@ struct SchemaObject
     /// The emitted objects this one must be created after.
     std::set<QualifiedName> edges;
     std::optional<String> definer;
+    /// The settings that replaying its CREATE needs.
+    SettingValues settings;
     bool emit = true;
 
     [[nodiscard]] QualifiedName key() const { return {database, name}; }
@@ -329,7 +352,7 @@ std::map<QualifiedName, InnerOwner> findInnerTables(const std::vector<SchemaObje
             if (kind == ViewTarget::To || kind == ViewTarget::Inner || explicit_kinds.contains(kind))
                 continue;
             /// `buildTargets` builds the optional kinds only when the CREATE declares them.
-            if (kind == ViewTarget::RecentSamples && !mentioned_kinds.contains(kind))
+            if ((kind == ViewTarget::RecentSamples || kind == ViewTarget::TimeRanges) && !mentioned_kinds.contains(kind))
                 continue;
             owners[{object.database, getTimeSeriesInnerTableName(kind, id, TimeSeriesVersion::LATEST)}] = {object.key(), id.hasUUID()};
         }
@@ -372,52 +395,130 @@ std::optional<QualifiedName> qualifiedName(const IAST & node, const String & dat
     return node.as<ASTLiteral>() ? splitName(*name, database) : QualifiedName{database, *name};
 }
 
-/// The objects a stored CREATE of an object in `database` may read when it is created.
-/// It reads literals and identifiers only and evaluates nothing, so it over-approximates.
-std::set<QualifiedName> namedObjects(const ASTCreateQuery & create, const String & database, const NamesByDatabase & emitted)
+/// Whether the arguments of a table function or an engine can name a ClickHouse table; an external service's never do.
+bool readsClickHouseTables(const String & name)
+{
+    static const std::set<std::string_view> names = {"remote", "remoteSecure", "cluster", "clusterAllReplicas", "loop", "dictionary",
+        "mergeTreeIndex", "mergeTreeProjection", "mergeTreeTextIndex", "mergeTreeCodecBlockCounts", "mergeTreeAnalyzeIndexes",
+        "prometheusQuery", "prometheusQueryRange", "Distributed", "Remote", "RemoteSecure", "Buffer", "Dictionary", "Alias"};
+    return names.contains(name) || name.starts_with("timeSeries");
+}
+
+/// Matches the names that a regexp argument of `merge` selects. A computed argument matches every name, so the order
+/// over-approximates. Throws `CANNOT_COMPILE_REGEXP` for a regexp that does not compile.
+NameMatcher regexpMatcher(const IAST & argument)
+{
+    const auto pattern = plainName(argument);
+    if (!pattern)
+        return [](const String &) { return true; };
+    auto regexp = std::make_shared<OptimizedRegularExpression>(*pattern);
+    return [regexp](const String & name) { return regexp->match(name); };
+}
+
+/// Parses `text` with `parser`, or returns nullptr when it does not parse.
+ASTPtr tryParse(IParser & parser, const String & text)
+{
+    String error;
+    const char * begin = text.data();
+    return tryParseQuery(parser, begin, text.data() + text.size(), error, false, "", false, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH,
+        DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true);
+}
+
+/// The objects a stored CREATE of an object in `database` may read when it is created, and in `referenced` the ones its
+/// table expressions name. It reads literals and identifiers only and evaluates nothing, so it over-approximates.
+std::set<QualifiedName> namedObjects(
+    const ASTCreateQuery & create, const String & database, const NamesByDatabase & emitted, std::set<QualifiedName> & referenced)
 {
     std::set<QualifiedName> names;
-    auto add = [&](const IAST & node, const String & default_database)
+    auto add = [&](const IAST & node, const String & default_database) -> std::optional<QualifiedName>
     {
-        if (auto name = qualifiedName(node, default_database); name && !name->first.empty())
-            names.insert(std::move(*name));
+        auto name = qualifiedName(node, default_database);
+        if (!name || name->first.empty() || name->second.empty())
+            return std::nullopt;
+        names.insert(*name);
+        return name;
     };
 
-    /// `merge` reads every table its regexp matches.
+    /// A function that reads a table by name.
+    auto add_function = [&](const ASTFunction & function)
+    {
+        if (!function.arguments || function.arguments->children.empty())
+            return;
+        const auto & arguments = function.arguments->children;
+        if (functionIsDictGet(function.name) || functionIsJoinGet(function.name) || function.name == "dictionary")
+            add(*arguments[0], database);
+        else if (functionIsInOrGlobalInOperator(function.name) && arguments.size() == 2
+                 && dynamic_cast<const ASTIdentifier *>(arguments[1].get()))
+            add(*arguments[1], database);
+    };
+
+    /// A table that a table expression names, unless it is a `WITH` name, and a function that reads a table by name.
+    std::set<String> with_names;
+    auto add_reads = [&](const IAST & node)
+    {
+        if (const auto * table = node.as<ASTTableExpression>(); table && table->database_and_table_name)
+        {
+            if (auto name = add(*table->database_and_table_name, database))
+                referenced.insert(*name);
+        }
+        else if (const auto * with = node.as<ASTWithElement>())
+            with_names.insert(with->name);
+        else if (const auto * function = node.as<ASTFunction>())
+            add_function(*function);
+    };
+
+    /// A string argument can be a `structure`, whose DEFAULT expressions can read tables too.
+    auto add_structure = [&](const IAST & node)
+    {
+        const auto * literal = node.as<ASTLiteral>();
+        if (!literal || literal->value.getType() != Field::Types::String)
+            return;
+        ParserColumnDeclarationList parser;
+        if (const ASTPtr columns = tryParse(parser, literal->value.safeGet<String>()))
+            forEachNode(*columns, [&](const IAST & column_node)
+            {
+                if (const auto * function = column_node.as<ASTFunction>())
+                    add_function(*function);
+            });
+    };
+
+    /// `merge` reads every table its regexps match. A regexp that does not compile reads nothing, since every read of
+    /// the object then fails.
     auto add_merge = [&](const ASTs & arguments)
     {
-        const auto table_regexp = plainName(*arguments.back());
-        if (!table_regexp)
-            return;
-        std::vector<String> databases;
-        const auto * regexp_function = arguments.size() == 2 ? arguments[0]->as<ASTFunction>() : nullptr;
-        if (arguments.size() == 1)
-            databases.push_back(database);
-        else if (regexp_function && equalsCaseInsensitive(regexp_function->name, "REGEXP") && regexp_function->arguments
-            && regexp_function->arguments->children.size() == 1)
+        try
         {
-            if (const auto pattern = plainName(*regexp_function->arguments->children[0]))
-            {
-                OptimizedRegularExpression database_regexp(*pattern);
-                for (const auto & [db, _] : emitted)
-                    if (database_regexp.match(db))
-                        databases.push_back(db);
-            }
-        }
-        else if (const auto name = plainName(*arguments[0]))
-            databases.push_back(name->empty() ? database : *name);
+            const auto * regexp_function = arguments.size() == 2 ? arguments[0]->as<ASTFunction>() : nullptr;
+            NameMatcher database_matches;
+            if (arguments.size() == 1)
+                database_matches = [&](const String & db) { return db == database; };
+            else if (regexp_function && equalsCaseInsensitive(regexp_function->name, "REGEXP") && regexp_function->arguments
+                     && regexp_function->arguments->children.size() == 1)
+                database_matches = regexpMatcher(*regexp_function->arguments->children[0]);
+            else if (const auto name = plainName(*arguments[0]))
+                database_matches = [db = name->empty() ? database : *name](const String & other) { return other == db; };
+            else
+                database_matches = [](const String &) { return true; };
 
-        OptimizedRegularExpression regexp(*table_regexp);
-        for (const auto & db : databases)
-            if (auto it = emitted.find(db); it != emitted.end())
-                for (const auto & table : it->second)
-                    if (regexp.match(table))
-                        names.emplace(db, table);
+            const NameMatcher table_matches = regexpMatcher(*arguments.back());
+            for (const auto & [db, tables] : emitted)
+                if (database_matches(db))
+                    for (const auto & table : tables)
+                        if (table_matches(table))
+                            names.emplace(db, table);
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::CANNOT_COMPILE_REGEXP)
+                throw;
+        }
     };
 
     /// A table function or a table engine.
     auto add_call = [&](const ASTFunction & function, bool is_engine)
     {
+        if (function.arguments)
+            forEachNode(*function.arguments, add_structure);
         const ASTs arguments = function.arguments ? function.arguments->children : ASTs{};
         if (equalsCaseInsensitive(function.name, "merge"))
         {
@@ -429,10 +530,9 @@ std::set<QualifiedName> namedObjects(const ASTCreateQuery & create, const String
         auto own_tables = emitted.find(database);
         if (!is_engine
             && (function.name.contains('.') || (own_tables != emitted.end() && own_tables->second.contains(function.name))))
-        {
             names.insert(splitName(function.name, database));
+        if (!readsClickHouseTables(function.name))
             return;
-        }
         /// A qualified argument, two consecutive plain ones, or the only one.
         for (size_t i = 0; i < arguments.size(); ++i)
         {
@@ -448,24 +548,14 @@ std::set<QualifiedName> namedObjects(const ASTCreateQuery & create, const String
 
     forEachNode(create, [&](const IAST & node)
     {
+        add_reads(node);
         if (const auto * table = node.as<ASTTableExpression>())
         {
-            if (table->database_and_table_name)
-                add(*table->database_and_table_name, database);
             if (const auto * function = table->table_function ? table->table_function->as<ASTFunction>() : nullptr)
                 add_call(*function, false);
         }
         else if (const auto * storage = node.as<ASTStorage>(); storage && storage->engine)
             add_call(*storage->engine, true);
-        else if (const auto * function = node.as<ASTFunction>(); function && function->arguments && !function->arguments->children.empty())
-        {
-            const auto & arguments = function->arguments->children;
-            if (functionIsDictGet(function->name) || functionIsJoinGet(function->name) || function->name == "dictionary")
-                add(*arguments[0], database);
-            else if (functionIsInOrGlobalInOperator(function->name) && arguments.size() == 2
-                     && dynamic_cast<const ASTIdentifier *>(arguments[1].get()))
-                add(*arguments[1], database);
-        }
     });
 
     if (const auto * function = create.as_table_function ? create.as_table_function->as<ASTFunction>() : nullptr)
@@ -473,22 +563,37 @@ std::set<QualifiedName> namedObjects(const ASTCreateQuery & create, const String
     if (!create.as_table.empty())
         names.emplace(create.as_database.empty() ? database : create.as_database, create.as_table);
 
-    /// A dictionary source that names a table.
-    if (create.dictionary && create.dictionary->source && create.dictionary->source->elements)
+    /// A `CLICKHOUSE` dictionary source reads a table by name, or by its `WHERE` condition or its query.
+    auto add_text = [&](IParser && parser, const String & text)
+    {
+        if (const ASTPtr ast = tryParse(parser, text))
+            forEachNode(*ast, add_reads);
+    };
+    if (create.dictionary && create.dictionary->source && create.dictionary->source->elements
+        && equalsCaseInsensitive(create.dictionary->source->name, "clickhouse"))
     {
         std::optional<String> source_database;
         std::optional<String> source_table;
         for (const auto & element : create.dictionary->source->elements->children)
-            if (const auto * pair = element->as<ASTPair>(); pair && pair->second)
-            {
-                if (pair->first == "db")
-                    source_database = plainName(*pair->second);
-                else if (pair->first == "table")
-                    source_table = plainName(*pair->second);
-            }
+        {
+            const auto * pair = element->as<ASTPair>();
+            const auto text = pair && pair->second ? plainName(*pair->second) : std::nullopt;
+            if (!text)
+                continue;
+            if (pair->first == "db")
+                source_database = text;
+            else if (pair->first == "table")
+                source_table = text;
+            else if (pair->first == "where")
+                add_text(ParserExpression(), *text);
+            else if (pair->first == "query")
+                add_text(ParserSelectWithUnionQuery(), *text);
+        }
         if (source_table)
             names.emplace(source_database && !source_database->empty() ? *source_database : database, *source_table);
     }
+
+    std::erase_if(referenced, [&](const QualifiedName & name) { return name.first == database && with_names.contains(name.second); });
     return names;
 }
 
@@ -606,24 +711,42 @@ std::vector<size_t> orderObjects(
             const auto & edges = objects[index.at(name)].edges;
             return std::ranges::find_if(edges, [&](const QualifiedName & edge) { return level.contains(edge); });
         };
+        std::map<QualifiedName, size_t> pending_edges;
+        std::map<QualifiedName, std::vector<QualifiedName>> dependents;
+        std::set<QualifiedName> ready;
+        for (const auto & name : level)
+        {
+            size_t & count = pending_edges[name];
+            for (const auto & edge : objects[index.at(name)].edges)
+                if (level.contains(edge))
+                {
+                    ++count;
+                    dependents[edge].push_back(name);
+                }
+            if (count == 0)
+                ready.insert(name);
+        }
         String written;
         while (!level.empty())
         {
-            auto next = std::ranges::find_if(level, [&](const QualifiedName & name)
-            {
-                return first_pending_edge(name) == objects[index.at(name)].edges.end();
-            });
-            if (next == level.end())
+            QualifiedName next;
+            if (!ready.empty())
+                next = *ready.begin();
+            else
             {
                 /// Every object left waits for another, so following those edges from the smallest name reaches a cycle.
                 std::set<QualifiedName> seen;
-                next = level.begin();
-                while (seen.insert(*next).second)
-                    next = level.find(*first_pending_edge(*next));
+                next = *level.begin();
+                while (seen.insert(next).second)
+                    next = *first_pending_edge(next);
             }
-            order.push_back(index.at(*next));
-            written += (written.empty() ? "" : ", ") + fullName(*next);
+            order.push_back(index.at(next));
+            written += (written.empty() ? "" : ", ") + fullName(next);
             level.erase(next);
+            ready.erase(next);
+            for (const auto & dependent : dependents[next])
+                if (level.contains(dependent) && --pending_edges.at(dependent) == 0)
+                    ready.insert(dependent);
         }
         err << "Warning: cyclic dependencies between dumped objects: " << written
             << "; they are written last and may fail to replay.\n";
@@ -668,37 +791,62 @@ std::optional<std::vector<String>> orderDatabases(const std::vector<String> & da
 /// Warns when stored CREATE statements contain masked credentials.
 void reportMaskedSecrets(const std::vector<SchemaObject> & objects, const std::map<String, String> & database_queries, std::ostream & err)
 {
-    std::set<QualifiedName> masked;
-    for (const auto & object : objects)
-        if (object.emit && object.create_query.contains("[HIDDEN]"))
-            masked.insert(object.key());
-
     /// `SHOW CREATE DATABASE` is masked by the same path, and a credential lives on the database
     /// itself for the engines that carry one (`PostgreSQL`, `MySQL`, a data lake catalog, ...).
-    std::set<String> masked_databases;
+    std::vector<String> masked;
     for (const auto & [database, create_query] : database_queries)
         if (create_query.contains("[HIDDEN]"))
-            masked_databases.insert(database);
-
-    for (const auto & database : masked_databases)
-        err << "Warning: database " << backQuoteIfNeed(database)
-            << " has credentials masked as [HIDDEN] in its stored CREATE; replaying this dump would "
-               "create it with that literal instead of the real value.\n";
+            masked.push_back("database " + backQuoteIfNeed(database));
+    std::set<QualifiedName> masked_objects;
+    for (const auto & object : objects)
+        if (object.emit && object.create_query.contains("[HIDDEN]"))
+            masked_objects.insert(object.key());
+    for (const auto & name : masked_objects)
+        masked.push_back(fullName(name));
 
     for (const auto & name : masked)
-        err << "Warning: " << fullName(name)
+        err << "Warning: " << name
             << " has credentials masked as [HIDDEN] in its stored CREATE; replaying this dump would "
                "create it with that literal instead of the real value.\n";
-
-    if (!masked.empty() || !masked_databases.empty())
+    if (!masked.empty())
         err << "Warning: re-run with a session allowed to see secrets to dump those objects faithfully.\n";
 }
 
-/// Writes the CREATE of each database, then each object, switching the session database that unqualified names use.
+/// The settings that keep the stored shape of `object` on replay.
+SettingValues replaySettings(const SchemaObject & object)
+{
+    SettingValues needed;
+    const auto & create = object.create();
+    const ASTs columns = create.columns_list && create.columns_list->columns ? create.columns_list->columns->children : ASTs{};
+    for (const auto & child : columns)
+    {
+        const auto * column = child->as<ASTColumnDeclaration>();
+        if (!column)
+            continue;
+        /// A stored column never spells out its nullability, so the replaying session's default would decide it.
+        needed["data_type_default_nullable"] = "0";
+        /// The source kept a `Nested` column, which CREATE flattens unless `flatten_nested = 0`.
+        if (const auto * declared = column->getType() ? column->getType()->as<ASTDataType>() : nullptr;
+            declared && equalsCaseInsensitive(declared->name, "Nested"))
+            needed["flatten_nested"] = "0";
+    }
+    return needed;
+}
+
+/// Writes the settings that the statements need, the CREATE of each database, then each object, switching the session
+/// database that unqualified names use.
 void render(
     std::ostream & out, const std::vector<String> & databases, const std::map<String, String> & database_queries,
     const std::vector<const SchemaObject *> & objects)
 {
+    SettingValues needed;
+    for (const auto * object : objects)
+        needed.insert(object->settings.begin(), object->settings.end());
+    for (const auto & [name, value] : needed)
+        out << "SET " << name << " = " << value << ";\n";
+    if (!needed.empty())
+        out << '\n';
+
     for (const auto & db : databases)
         out << database_queries.at(db) << ";\n\n";
     String current_database;
@@ -736,12 +884,12 @@ void dumpDatabaseSchema(
              "read_overflow_mode_leaf", "group_by_overflow_mode", "sort_overflow_mode", "set_overflow_mode", "join_overflow_mode",
              "transfer_overflow_mode", "distinct_overflow_mode"})
         internal_settings.set(mode, String("throw"));
-    /// The settings that reshape the result of a SELECT apply to every query of the session, the dump's own catalog reads
-    /// too: `executeQueryImpl` wraps such a query for the query-construction ones, so a `filter` leaves an object out of the
-    /// dump silently, and an output format `Null` sends no rows at all. The dump resets them for its own queries.
+    /// Settings that reshape, limit or cache a SELECT result (`limit`, `filter`, `format`, `max_result_rows`, ...) also apply
+    /// to the dump's catalog reads, so they are reset.
     const Settings default_settings;
     for (const auto * name : {"limit", "offset", "page", "select", "filter", "order", "sort", "additional_result_filter",
-             "additional_table_filters", "format", "output_format", "default_format"})
+             "additional_table_filters", "format", "output_format", "default_format", "max_result_rows", "max_result_bytes",
+             "use_query_cache"})
         internal_settings.set(name, default_settings.get(name));
     auto fetch = [&](const String & query) { return fetchRows(connection, timeouts, client_info, query, internal_settings); };
 
@@ -757,18 +905,19 @@ void dumpDatabaseSchema(
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The `--dump-schema-exclude` database list {} contains no database names", quoteString(exclude_databases));
 
-    if (!database_list.empty() && !exclude_list.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "`--dump-schema` with an explicit database list cannot be combined with `--dump-schema-exclude`");
-
     /// Materialized-view target columns are required to hide inner storage and order explicit targets.
-    std::set<String> system_tables_columns;
-    for (const auto & row : fetch("SELECT name FROM system.columns WHERE database = 'system' AND table = 'tables'"))
-        system_tables_columns.insert(row[0].safeGet<String>());
-    if (!system_tables_columns.contains("target_database") || !system_tables_columns.contains("target_table"))
+    try
+    {
+        fetch("SELECT target_database, target_table FROM system.tables LIMIT 0");
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::UNKNOWN_IDENTIFIER)
+            throw;
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "`--dump-schema` requires a server whose `system.tables` has `target_database` and `target_table` "
             "(added in 26.6); this server does not have them, and a dump taken without them would not replay");
+    }
 
     struct DatabaseInfo
     {
@@ -778,38 +927,27 @@ void dumpDatabaseSchema(
     std::map<String, DatabaseInfo> database_info;
     for (const auto & row : fetch("SELECT name, engine, is_external FROM system.databases"))
         database_info.emplace(row[0].safeGet<String>(), DatabaseInfo{row[1].safeGet<String>(), row[2].safeGet<UInt64>() != 0});
-    std::vector<String> all_databases;
-    for (const auto & entry : database_info)
-        all_databases.push_back(entry.first);
 
     std::vector<String> target_databases;
     if (!database_list.empty())
     {
-        String missing;
-        String predefined;
+        std::vector<String> missing;
+        std::vector<String> predefined;
         for (const auto & db : database_list)
         {
-            if (std::find(all_databases.begin(), all_databases.end(), db) == all_databases.end())
-            {
-                if (!missing.empty())
-                    missing += ", ";
-                missing += backQuoteIfNeed(db);
-            }
+            if (!database_info.contains(db))
+                missing.push_back(backQuoteIfNeed(db));
             else if (DatabaseCatalog::isPredefinedDatabase(db))
-            {
-                if (!predefined.empty())
-                    predefined += ", ";
-                predefined += backQuoteIfNeed(db);
-            }
+                predefined.push_back(backQuoteIfNeed(db));
             else
                 target_databases.push_back(db);
         }
         if (!missing.empty())
-            throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database(s) {} do not exist", missing);
+            throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database(s) {} do not exist", fmt::join(missing, ", "));
         /// The all-databases path skips these; naming one explicitly would emit a CREATE DATABASE
         /// that fails to replay, because the database already exists on every server.
         if (!predefined.empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Database(s) {} are predefined and cannot be dumped", predefined);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Database(s) {} are predefined and cannot be dumped", fmt::join(predefined, ", "));
 
         std::sort(target_databases.begin(), target_databases.end());
         target_databases.erase(std::unique(target_databases.begin(), target_databases.end()), target_databases.end());
@@ -818,23 +956,17 @@ void dumpDatabaseSchema(
     {
         /// A typo here would silently include the database the user meant to leave out, so an
         /// exclude name is validated the way the explicit include list is: it must exist.
-        String missing_excludes;
+        std::vector<String> missing_excludes;
         for (const auto & db : exclude_list)
-        {
-            if (std::find(all_databases.begin(), all_databases.end(), db) == all_databases.end())
-            {
-                if (!missing_excludes.empty())
-                    missing_excludes += ", ";
-                missing_excludes += backQuoteIfNeed(db);
-            }
-        }
+            if (!database_info.contains(db))
+                missing_excludes.push_back(backQuoteIfNeed(db));
         if (!missing_excludes.empty())
             throw Exception(ErrorCodes::UNKNOWN_DATABASE,
-                "Database(s) {} in `--dump-schema-exclude` do not exist", missing_excludes);
+                "Database(s) {} in `--dump-schema-exclude` do not exist", fmt::join(missing_excludes, ", "));
 
         std::set<String> exclude_set(exclude_list.begin(), exclude_list.end());
-        /// `all_databases` is sorted, so filtering it keeps `target_databases` sorted too.
-        for (const auto & db : all_databases)
+        /// `database_info` is sorted, so filtering it keeps `target_databases` sorted too.
+        for (const auto & [db, _] : database_info)
             if (!DatabaseCatalog::isPredefinedDatabase(db) && !exclude_set.contains(db))
                 target_databases.push_back(db);
     }
@@ -870,7 +1002,7 @@ void dumpDatabaseSchema(
     }
 
     /// An `Overlay` database needs its sources to exist when it is created.
-    std::map<String, std::set<String>> database_edges;
+    std::map<String, std::set<String>> overlay_sources;
     for (const auto & db : target_databases)
     {
         const auto & create = database_asts.at(db)->as<const ASTCreateQuery &>();
@@ -883,22 +1015,25 @@ void dumpDatabaseSchema(
             if (!source)
                 continue;
             if (dumped.contains(*source))
-                database_edges[db].insert(*source);
+                overlay_sources[db].insert(*source);
             else if (!DatabaseCatalog::isPredefinedDatabase(*source))
                 err << "Warning: database " << backQuoteIfNeed(db) << " is an Overlay of database " << backQuoteIfNeed(*source)
                     << ", which is outside the dumped database(s) and will not be created by this dump; replaying this dump into a "
                     << "fresh instance requires it to already exist.\n";
         }
     }
-    const std::vector<String> database_create_order = orderDatabases(target_databases, database_edges).value_or(target_databases);
 
     std::vector<SchemaObject> objects;
     if (!listed_databases.empty())
     {
-        for (const auto & row : fetch(
-                 "SELECT database, name, engine, create_table_query, uuid, loading_dependencies_database, loading_dependencies_table, "
-                 "dependencies_database, dependencies_table, target_database, target_table FROM system.tables "
-                 "WHERE database IN (" + listed_databases + ") AND NOT is_temporary ORDER BY database, name"))
+        const String query = "SELECT database, name, engine, create_table_query, uuid, loading_dependencies_database, "
+            "loading_dependencies_table, dependencies_database, dependencies_table, target_database, target_table FROM system.tables "
+            "WHERE database IN (" + listed_databases + ") AND NOT is_temporary ORDER BY database, name";
+        /// The list names every dumped database, so it can be longer than a query the session allows.
+        Settings settings = internal_settings;
+        if (query.size() >= settings[Setting::max_query_size])
+            settings[Setting::max_query_size] = query.size() + 1;
+        for (const auto & row : fetchRows(connection, timeouts, client_info, query, settings))
         {
             SchemaObject & object = objects.emplace_back();
             object.database = row[0].safeGet<String>();
@@ -932,18 +1067,22 @@ void dumpDatabaseSchema(
 
     /// What an object's own CREATE names, including through the server's columns, is an edge of the object that creates
     /// it on replay: a helper's edges move to its owner, and an edge to a helper goes to the helper's owner.
+    std::map<QualifiedName, std::set<QualifiedName>> unseen_references;
     for (const auto & object : objects)
     {
-        std::set<QualifiedName> names = namedObjects(object.create(), object.database, emitted);
+        /// The names that the server computed or a table expression gives, which are not guesses.
+        std::set<QualifiedName> referenced;
+        std::set<QualifiedName> names = namedObjects(object.create(), object.database, emitted, referenced);
         for (const auto & [db, table] : object.loading_dependencies)
-            names.emplace(db.empty() ? object.database : db, table);
+            referenced.emplace(db.empty() ? object.database : db, table);
         if (const auto * targets = object.create().targets)
             for (const auto & target : targets->targets)
                 if (!target.table_id.table_name.empty())
                 {
                     const auto & id = target.table_id;
-                    names.emplace(id.database_name.empty() ? object.database : id.database_name, id.table_name);
+                    referenced.emplace(id.database_name.empty() ? object.database : id.database_name, id.table_name);
                 }
+        names.insert(referenced.begin(), referenced.end());
 
         const QualifiedName self = owner_of(object.key());
         for (const auto & name : names)
@@ -956,6 +1095,9 @@ void dumpDatabaseSchema(
                     fullName(self), fullName(name), fullName(it->second.owner));
             objects[index.at(self)].edges.insert(owner_of(name));
         }
+        for (const auto & name : referenced)
+            if (dumped.contains(name.first) && !database_info.at(name.first).is_external && !index.contains(name))
+                unseen_references[self].insert(name);
     }
     /// The server lists the views that read a table as its dependents.
     for (const auto & object : objects)
@@ -965,6 +1107,7 @@ void dumpDatabaseSchema(
 
     /// Only edges to emitted objects order the dump; an edge to a database outside the dump is reported.
     std::map<QualifiedName, std::set<QualifiedName>> outside_edges;
+    std::map<String, std::set<String>> database_edges = overlay_sources;
     bool has_cross_database_dependency = false;
     for (auto & object : objects)
     {
@@ -981,12 +1124,17 @@ void dumpDatabaseSchema(
                 outside_edges[object.key()].insert(edge);
                 continue;
             }
-            /// The tables of a dumped external database are not listed, so an edge into it orders only the databases.
+            /// The tables of a dumped external database are not listed, so an edge into it orders only the databases,
+            /// except that a table of an `Overlay` database is its sources' table of that name.
             const bool listed = index.contains(edge);
             if (!listed && !db->second.is_external)
                 continue;
             if (listed)
                 kept.insert(edge);
+            else if (auto overlay = overlay_sources.find(edge.first); overlay != overlay_sources.end())
+                for (const auto & source : overlay->second)
+                    if (const QualifiedName table{source, edge.second}; index.contains(table) && owner_of(table) != object.key())
+                        kept.insert(owner_of(table));
             if (edge.first != object.database)
             {
                 database_edges[object.database].insert(edge.first);
@@ -997,13 +1145,21 @@ void dumpDatabaseSchema(
     }
 
     for (auto & object : objects)
-        if (object.emit)
-            prepareForReplay(object);
+    {
+        if (!object.emit)
+            continue;
+        prepareForReplay(object);
+        object.settings = replaySettings(object);
+    }
 
     for (const auto & [name, edges] : outside_edges)
         for (const auto & edge : edges)
             err << "Warning: " << fullName(name) << " may depend on " << fullName(edge)
                 << ", which is outside the dumped database(s).\n";
+    for (const auto & [name, references] : unseen_references)
+        for (const auto & reference : references)
+            err << "Warning: " << fullName(name) << " references " << fullName(reference)
+                << ", which this session cannot see or which does not exist.\n";
 
     /// A named collection lives on the server, not in a database, and its values can hold credentials, so the dump
     /// reports its uses instead of creating it.
@@ -1017,6 +1173,7 @@ void dumpDatabaseSchema(
     }
     catch (const Exception & e)
     {
+        /// Denied only under `select_from_system_db_requires_grant`; otherwise the table lists the collections the user may see.
         if (e.code() != ErrorCodes::ACCESS_DENIED)
             throw;
         err << "Warning: this session cannot read system.named_collections, so named-collection uses were not checked.\n";
@@ -1039,6 +1196,25 @@ void dumpDatabaseSchema(
             err << "Warning: " << fullName(object.key()) << " runs as definer user " << backQuoteIfNeed(*object.definer)
                 << ", which the dump does not create; create it before replaying.\n";
 
+    /// The server inlines SQL user-defined functions into most stored CREATEs, but not into a dictionary's attributes.
+    std::set<String> user_functions;
+    for (const auto & row : fetch("SELECT name FROM system.functions WHERE origin = 'SQLUserDefined'"))
+        user_functions.insert(row[0].safeGet<String>());
+    for (const auto & object : objects)
+    {
+        if (!object.emit)
+            continue;
+        std::set<String> calls;
+        forEachNode(*object.ast, [&](const IAST & node)
+        {
+            if (const auto * function = node.as<ASTFunction>(); function && user_functions.contains(function->name))
+                calls.insert(function->name);
+        });
+        for (const auto & function : calls)
+            err << "Warning: " << fullName(object.key()) << " calls user-defined function " << backQuoteIfNeed(function)
+                << ", which the dump does not create; create it before replaying.\n";
+    }
+
     reportMaskedSecrets(objects, database_queries, err);
 
     const std::vector<size_t> order = orderObjects(objects, index, err);
@@ -1048,7 +1224,7 @@ void dumpDatabaseSchema(
         std::vector<const SchemaObject *> ordered;
         for (size_t i : order)
             ordered.push_back(&objects[i]);
-        render(out, database_create_order, database_queries, ordered);
+        render(out, orderDatabases(target_databases, overlay_sources).value_or(target_databases), database_queries, ordered);
         out.flush();
         if (out.fail())
             throw Exception(ErrorCodes::CANNOT_WRITE_TO_FILE, "Failed writing the schema dump to the output");
@@ -1072,8 +1248,7 @@ void dumpDatabaseSchema(
     for (const auto & db : target_databases)
     {
         String lowercase_filename = file_path(db).filename().string();
-        std::transform(lowercase_filename.begin(), lowercase_filename.end(), lowercase_filename.begin(),
-            [](unsigned char c) { return std::tolower(c); });
+        toLowerASCII(lowercase_filename);
         if (auto [it, inserted] = database_by_lowercase_filename.emplace(lowercase_filename, db); !inserted)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot dump to `--dump-schema-dir`: databases {} and {} would be written to the same file "

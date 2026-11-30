@@ -5339,6 +5339,8 @@ void ClientBase::checkDumpSchemaOptions(bool ignored_input_given, std::string_vi
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option '--dump-schema' cannot be combined with {}", ignored_input_names);
     if (!dump_schema && (config.has("dump-schema-exclude") || config.has("dump-schema-dir")))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Options '--dump-schema-exclude'/'--dump-schema-dir' require '--dump-schema'");
+    if (config.has("dump-schema-dir") && config.getString("dump-schema-dir").empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option '--dump-schema-dir' needs a directory");
     if (dump_schema && !config.getString("dump-schema").empty() && config.has("dump-schema-exclude"))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`--dump-schema` with an explicit database list cannot be combined with `--dump-schema-exclude`");
