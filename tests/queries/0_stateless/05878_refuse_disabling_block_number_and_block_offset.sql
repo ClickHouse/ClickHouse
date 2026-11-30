@@ -43,10 +43,10 @@ ALTER TABLE t_disable_block_columns ADD COLUMN c UInt8;
 
 SELECT extractAll(engine_full, 'enable_block_\\w+_column = \\w+') FROM system.tables WHERE database = currentDatabase() AND name = 't_disable_block_columns';
 
--- A table without data has no parts, so there the settings can be disabled.
+-- It does not matter whether the table has data: an empty table is refused as well.
 TRUNCATE TABLE t_disable_block_columns;
-ALTER TABLE t_disable_block_columns MODIFY SETTING enable_block_number_column = 0;
-ALTER TABLE t_disable_block_columns RESET SETTING enable_block_offset_column;
+ALTER TABLE t_disable_block_columns MODIFY SETTING enable_block_number_column = 0; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_disable_block_columns RESET SETTING enable_block_offset_column; -- { serverError BAD_ARGUMENTS }
 
 SELECT extractAll(engine_full, 'enable_block_\\w+_column = \\w+') FROM system.tables WHERE database = currentDatabase() AND name = 't_disable_block_columns';
 

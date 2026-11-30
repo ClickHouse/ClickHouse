@@ -27,18 +27,15 @@ SELECT extractAll(engine_full, 'enable_block_\\w+_column = \\w+') FROM system.ta
 
 DROP TABLE t_block_number_after_offset;
 
--- A table without data has no parts with duplicates, so there it is allowed.
+-- It does not matter whether the table has data: an empty table is refused as well.
 CREATE TABLE t_block_number_after_offset (id UInt64, v String) ENGINE = MergeTree ORDER BY id
 SETTINGS enable_block_number_column = 0, enable_block_offset_column = 1;
 
-ALTER TABLE t_block_number_after_offset MODIFY SETTING enable_block_number_column = 1;
-ALTER TABLE t_block_number_after_offset MODIFY SETTING enable_block_number_column = 0;
-
-INSERT INTO t_block_number_after_offset SELECT number, 'a' FROM numbers(5);
 ALTER TABLE t_block_number_after_offset MODIFY SETTING enable_block_number_column = 1; -- { serverError BAD_ARGUMENTS }
 
+INSERT INTO t_block_number_after_offset SELECT number, 'a' FROM numbers(5);
 TRUNCATE TABLE t_block_number_after_offset;
-ALTER TABLE t_block_number_after_offset MODIFY SETTING enable_block_number_column = 1;
+ALTER TABLE t_block_number_after_offset MODIFY SETTING enable_block_number_column = 1; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE t_block_number_after_offset;
 

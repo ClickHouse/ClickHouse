@@ -6,7 +6,7 @@
 
 DROP TABLE IF EXISTS t_either_name;
 CREATE TABLE t_either_name (a UInt64) ENGINE = MergeTree ORDER BY a
-SETTINGS allow_experimental_block_number_column = 1;
+SETTINGS allow_experimental_block_number_column = 0;
 
 -- Only the entries for this setting, so that settings the server states of its own do not show up here
 CREATE VIEW v_stored_setting AS
@@ -14,12 +14,14 @@ SELECT extractAll(engine_full, '(?:allow_experimental_|enable_)block_number_colu
 FROM system.tables WHERE database = currentDatabase() AND name = 't_either_name';
 
 -- Writing it under its other name replaces the entry instead of adding a second one
-ALTER TABLE t_either_name MODIFY SETTING enable_block_number_column = 0;
+ALTER TABLE t_either_name MODIFY SETTING enable_block_number_column = 1;
 SELECT * FROM v_stored_setting;
 
--- And a reset under either name clears it
-ALTER TABLE t_either_name MODIFY SETTING allow_experimental_block_number_column = 1;
-SELECT * FROM v_stored_setting;
+-- And a reset under either name clears it. The setting cannot be disabled once it is enabled,
+-- so this is a table that states it as disabled.
+DROP TABLE t_either_name;
+CREATE TABLE t_either_name (a UInt64) ENGINE = MergeTree ORDER BY a
+SETTINGS allow_experimental_block_number_column = 0;
 ALTER TABLE t_either_name RESET SETTING enable_block_number_column;
 SELECT * FROM v_stored_setting;
 

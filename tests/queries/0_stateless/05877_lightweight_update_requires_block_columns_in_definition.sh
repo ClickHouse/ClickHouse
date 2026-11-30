@@ -41,18 +41,15 @@ $CLICKHOUSE_LOCAL --path "${DATA_DIR}/data" --config-file "${CONFIG}" --enable_l
 
     -- An old table has them only from the server configuration.
     UPDATE t_old SET v = 'updated' WHERE id = 1; -- { serverError NOT_IMPLEMENTED }
-    -- And they cannot be written to its definition, because the table has data.
+    -- And they cannot be written to its definition.
     ALTER TABLE t_old MODIFY SETTING enable_block_number_column = 1; -- { serverError BAD_ARGUMENTS }
     ALTER TABLE t_old MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1; -- { serverError BAD_ARGUMENTS }
     ALTER TABLE t_old ADD COLUMN c UInt8;
     SELECT 't_old', * FROM t_old ORDER BY id;
 
-    -- An empty table can get them.
+    -- It does not matter whether the table has data: an empty table is refused as well.
     UPDATE t_old_empty SET v = 'updated' WHERE id = 1; -- { serverError NOT_IMPLEMENTED }
-    ALTER TABLE t_old_empty MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1;
-    INSERT INTO t_old_empty SELECT number, 'a' FROM numbers(3);
-    UPDATE t_old_empty SET v = 'updated' WHERE id = 1;
-    SELECT 't_old_empty', * FROM t_old_empty ORDER BY id;
+    ALTER TABLE t_old_empty MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1; -- { serverError BAD_ARGUMENTS }
 "
 
 rm -rf "${DATA_DIR}"

@@ -7615,12 +7615,12 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     /// Parts merged with only `enable_block_offset_column` enabled store `_block_offset` without `_block_number`,
     /// so (`_block_number`, `_block_offset`) is not unique in them. Lightweight updates identify rows by this pair,
-    /// so enabling `enable_block_number_column` on such a table is refused, unless the table is empty.
+    /// so enabling `enable_block_number_column` on such a table is refused, whether it has data or not.
     /// Writing the setting to the definition of a table that has it only from the server configuration is refused
     /// as well: the configuration could have been different when the existing parts were written.
     ///
     /// The existing parts keep the columns they were written with, whatever the settings become later. So neither
-    /// of the two settings can be disabled or removed from the definition while the table contains data: otherwise
+    /// of the two settings can be disabled or removed from the definition: otherwise
     /// the check above is bypassed by disabling `enable_block_offset_column`, enabling `enable_block_number_column`
     /// and enabling `enable_block_offset_column` back, and the parts with duplicates are still there.
     if (!is_secondary_replay)
@@ -7649,12 +7649,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
         for (const auto & change : {block_number, block_offset})
         {
-            if (((change.was_enabled && !change.is_enabled) || (change.was_in_definition && !change.is_in_definition))
-                && getTotalActiveSizeInRows() != 0)
+            if ((change.was_enabled && !change.is_enabled) || (change.was_in_definition && !change.is_in_definition))
             {
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
-                    "Cannot disable `{}` for table {}: the table contains data. "
+                    "Cannot disable `{}` for table {}. "
                     "Existing parts keep the `_block_number` and `_block_offset` columns they were written with, "
                     "so if the setting is enabled again later, rows may share the same (`_block_number`, `_block_offset`), "
                     "and lightweight updates and deletes would affect more rows than intended. This leads to data loss. "
@@ -7664,13 +7663,12 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
 
         if (block_offset.was_enabled
-            && ((!block_number.was_enabled && block_number.is_enabled) || (!block_number.was_in_definition && block_number.is_in_definition))
-            && getTotalActiveSizeInRows() != 0)
+            && ((!block_number.was_enabled && block_number.is_enabled) || (!block_number.was_in_definition && block_number.is_in_definition)))
         {
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Cannot enable `enable_block_number_column` for table {}: "
-                "`enable_block_offset_column` is already enabled and the table contains data. "
+                "`enable_block_offset_column` is already enabled. "
                 "Existing rows may share the same (`_block_number`, `_block_offset`), "
                 "so lightweight updates and deletes would affect more rows than intended. This leads to data loss. "
                 "Create a new table with both settings enabled and copy the data into it",
@@ -15615,7 +15613,7 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() con
     if (!(*data_settings)[MergeTreeSetting::enable_block_offset_column])
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with materialized _block_offset column. "
-            "Run 'MODIFY SETTING enable_block_offset_column = 1' command to enable it"));
+            "Create a new table with both `enable_block_number_column` and `enable_block_offset_column` enabled and copy the data into it"));
 
     return {};
 }
@@ -15625,13 +15623,15 @@ bool MergeTreeData::isSettingEnabledInDefinition(const StorageInMemoryMetadata &
     if (!metadata.hasSettingsChanges())
         return false;
 
+    /// A definition can state the setting more than once, under different names. The last one is in effect.
+    bool enabled = false;
     for (const auto & change : metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes)
     {
         if (MergeTreeSettings::resolveName(change.name) == setting_name)
-            return SettingFieldBool(change.value).value;
+            enabled = SettingFieldBool(change.value).value;
     }
 
-    return false;
+    return enabled;
 }
 
 std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
