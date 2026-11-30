@@ -142,7 +142,7 @@ def test_leader_only_ddl_marks_task_executed_with_inactive_replica(started_clust
                 DDL_SETTINGS,
                 "Mutation is not finished because some replicas are inactive right now",
             )
-            assert_task_executed(zk, get_last_task_entry(DB, TABLE, "_row_exists"))
+            assert_task_executed(zk, get_last_task_entry(DB, TABLE, "DELETE FROM"))
 
             assert_async_query(
                 f"ALTER TABLE {DB}.{TABLE} ON CLUSTER {CLUSTER} ADD COLUMN metadata_column UInt8",
