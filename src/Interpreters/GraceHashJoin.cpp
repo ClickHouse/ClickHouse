@@ -5,6 +5,7 @@
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
+#include <Interpreters/Squashing.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <base/FnTraits.h>
@@ -121,7 +122,21 @@ namespace
             }
 
             lock.unlock();
-            return concatenateBlocks(blocks);
+
+            if (blocks.size() <= 1)
+                return blocks.empty() ? Block{} : std::move(blocks.front());
+
+            /// Unlike `concatenateBlocks`, reserves the exact size: the bucket's hash join keeps this block.
+            Block header = blocks.front().cloneEmpty();
+            Chunks chunks;
+            chunks.reserve(blocks.size());
+            for (auto & block : blocks)
+            {
+                size_t rows = block.rows();
+                chunks.emplace_back(block.getColumns(), rows);
+                block.clear();
+            }
+            return header.cloneWithColumns(Squashing::squashWithoutChunkInfo(std::move(chunks)).detachColumns());
         }
 
     private:

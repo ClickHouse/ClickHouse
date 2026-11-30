@@ -829,6 +829,12 @@ static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, const Bl
         result.emplace_back(block.cloneEmpty());
     }
 
+    if (num_rows && std::all_of(selector.begin(), selector.end(), [&](size_t shard) { return shard == selector[0]; }))
+    {
+        result[selector[0]] = block;
+        return result;
+    }
+
     for (size_t i = 0; i < num_cols; ++i)
     {
         auto dispatched_columns = block.getByPosition(i).column->scatter(num_shards, selector);

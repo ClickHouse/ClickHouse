@@ -10,4 +10,5 @@
 
     <query>SELECT sum(n) FROM (SELECT number * 2 AS n FROM numbers_mt(3000000)) AS lhs JOIN (SELECT number * 3 AS n FROM numbers_mt(3000000)) AS rhs USING (n) FORMAT Null</query>
     <query>SELECT sum(n), sum(length(s)) FROM (SELECT number * 2 AS n FROM numbers_mt(3000000)) AS lhs JOIN (SELECT number * 3 AS n, toString(number) AS s FROM numbers_mt(3000000)) AS rhs USING (n) FORMAT Null</query>
+    <query>SELECT sum(n), sum(length(s)) FROM (SELECT number * 2 AS n FROM numbers_mt(3000000)) AS lhs JOIN (SELECT (number % 100000) * 6 AS n, repeat(toString(number % 10), 100) AS s FROM numbers_mt(3000000)) AS rhs USING (n) FORMAT Null</query>
 </test>
