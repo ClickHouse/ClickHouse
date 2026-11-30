@@ -1029,7 +1029,7 @@ def test_lance_s3_invalid_uri_error(started_cluster):
         FROM lanceS3('http://[invalid', 'minio', 'secret')
         """
     )
-    assert "POCO_EXCEPTION" in invalid_uri_error
+    assert "BAD_ARGUMENTS" in invalid_uri_error
     assert "Bad URI syntax" in invalid_uri_error
 
 
