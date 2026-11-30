@@ -72,8 +72,12 @@ do
     fi
     with_spill_threshold "right_$variant" $percent "SELECT count(), sum(cityHash64(l.k, r.v)) FROM $LEFT AS l RIGHT JOIN $R AS r ON l.k = r.k"
     with_spill_threshold "full_$variant" $percent "SELECT count(), sum(cityHash64(l.k, r.v)) FROM $LEFT AS l FULL JOIN $R AS r ON l.k = r.k"
-    # No right column is selected, so the hash tables store the keys alone.
-    with_spill_threshold "anti_$variant" $percent "SELECT count(), sum(cityHash64(l.k)) FROM $LEFT AS l LEFT ANTI JOIN $R AS r ON l.k = r.k"
+    # No right column is selected, so the hash tables store the keys alone. Not in the first case: the right blocks that
+    # such a join keeps, and so its bytes, differ between builds, and with them whether it halves or switches in place there.
+    if [ "$variant" = switched ]
+    then
+        with_spill_threshold "anti_$variant" $percent "SELECT count(), sum(cityHash64(l.k)) FROM $LEFT AS l LEFT ANTI JOIN $R AS r ON l.k = r.k"
+    fi
     STRING_QUERY="SELECT count(), sum(cityHash64(l.s, r.v)) FROM $LEFT AS l INNER JOIN $R AS r ON l.s = r.s"
     with_spill_threshold "packed_string_$variant" $percent "$STRING_QUERY" "enable_packed_string_keys_in_hash_join = 1"
     # Without packing, the hash tables store the strings with their hashes.
