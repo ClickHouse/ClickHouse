@@ -25,9 +25,6 @@ using RabbitMQConsumerPtr = std::shared_ptr<RabbitMQConsumer>;
 class StorageRabbitMQ final: public IStreamingStorage, WithContext
 {
 public:
-    /// SYSTEM STOP/PAUSE blocks future cycles; the source checks it to end an idle wait early.
-    bool isConsumeBlocked() const { return stream_control.isBlocked(); }
-
     StorageRabbitMQ(
             const StorageID & table_id_,
             ContextPtr context_,
@@ -175,6 +172,7 @@ private:
     /// started.
     std::mutex loop_mutex;
 
+    size_t read_attempts = 0;
     mutable bool drop_table = false;
 
     RabbitMQConsumerPtr createConsumer();
@@ -191,6 +189,8 @@ private:
     void startLoop();
     void stopLoop();
     void stopLoopIfNoReaders();
+    /// `loop_lock` is the caller's lock of `loop_mutex`.
+    bool restoreConnection(std::lock_guard<std::mutex> & loop_lock);
 
     static Names parseSettings(String settings_list);
     static AMQP::ExchangeType defineExchangeType(String exchange_type_);

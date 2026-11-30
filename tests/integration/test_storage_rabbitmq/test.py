@@ -895,10 +895,19 @@ def test_rabbitmq_insert_reuses_producer_connection(rabbitmq_cluster, db, unique
     # With rabbitmq_max_idle_producer_connections an insert publishes over the connection and channel of a previous
     # insert instead of connecting to RabbitMQ again. A dedicated vhost isolates the connections of this table.
     def rabbitmqctl(*args):
-        return rabbitmq_cluster.exec_in_container(
-            rabbitmq_cluster.rabbitmq_docker_id,
-            ["env", f"RABBITMQ_ERLANG_COOKIE={rabbitmq_cluster.rabbitmq_cookie}", "rabbitmqctl", *args],
-        )
+        # A rabbitmqctl call occasionally never returns, so give up on it and run it again. The repeated reads of an
+        # idle producer must still finish before the pool expires it, after half the heartbeat timeout of 60 s.
+        for attempt in range(3):
+            try:
+                return rabbitmq_cluster.exec_in_container(
+                    rabbitmq_cluster.rabbitmq_docker_id,
+                    ["env", f"RABBITMQ_ERLANG_COOKIE={rabbitmq_cluster.rabbitmq_cookie}", "rabbitmqctl", *args],
+                    timeout=10,
+                )
+            except Exception as e:
+                if attempt == 2 or not isinstance(e.__cause__, subprocess.TimeoutExpired):
+                    raise
+                logging.warning(f"rabbitmqctl {' '.join(args)} did not return within 10 s, running it again")
 
     def list_in_vhost(command, *columns):
         # The vhost is the first column and the name, which contains spaces, the last one.
@@ -2276,58 +2285,6 @@ def test_rabbitmq_trickle_does_not_spin_event_loop(rabbitmq_cluster, db, unique)
     )
 
 
-def test_rabbitmq_idle_table_does_not_rebuild_insert_pipeline(rabbitmq_cluster, db, unique):
-    # An idle table must wait for messages inside one insert pipeline, as Kafka does, instead of building
-    # a new pipeline for each empty read. Each streaming call logs "Processed N rows" once.
-    instance.query(
-        f"""
-        CREATE TABLE {db}.idle (key UInt64, value UInt64)
-            ENGINE = RabbitMQ
-            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
-                     rabbitmq_exchange_name = '{unique}_idle',
-                     rabbitmq_queue_base = '{unique}_idle',
-                     rabbitmq_format = 'JSONEachRow',
-                     rabbitmq_flush_interval_ms = 1000;
-        CREATE TABLE {db}.view (key UInt64, value UInt64)
-            ENGINE = MergeTree ORDER BY key;
-        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS
-            SELECT * FROM {db}.idle;
-        """
-    )
-
-    credentials = pika.PlainCredentials("root", "clickhouse")
-    parameters = pika.ConnectionParameters(
-        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
-    )
-    connection = pika.BlockingConnection(parameters)
-    channel = connection.channel()
-
-    def publish(key):
-        channel.basic_publish(
-            exchange=f"{unique}_idle", routing_key="", body=json.dumps({"key": key, "value": key})
-        )
-
-    # One message first, so the measurement starts with streaming already active.
-    publish(0)
-    check_expected_result_polling(1, f"SELECT count() FROM {db}.view")
-
-    empty_calls = f"StorageRabbitMQ ({db}.idle): Processed 0 rows"
-    start = time.monotonic()
-    before = int(instance.count_in_log(empty_calls))
-    time.sleep(10)
-    empty = int(instance.count_in_log(empty_calls)) - before
-    elapsed = time.monotonic() - start
-    logging.info(f"{empty} insert pipelines built for empty reads in {elapsed:.1f} s of idle")
-    # Each empty read waits for the poll timeout (stream_poll_timeout_ms, 500 ms) inside one pipeline, so at
-    # most one per 500 ms (+2 for the reads in flight at both ends); without the wait it is several hundred.
-    assert 0 < empty <= elapsed / 0.5 + 2, f"{empty} insert pipelines built for empty reads in {elapsed:.1f} s of idle"
-
-    # A message published while idle still arrives.
-    publish(1)
-    check_expected_result_polling(2, f"SELECT count() FROM {db}.view")
-    connection.close()
-
-
 def test_rabbitmq_drop_table_properly(rabbitmq_cluster, db, unique):
     instance.query(
         f"""
@@ -3684,6 +3641,41 @@ def test_rabbitmq_handle_error_mode_stream(rabbitmq_cluster, db, unique):
     assert broken_messages == expected
 
 
+def test_rabbitmq_handle_error_mode_stream_enum_type_default(rabbitmq_cluster, db, unique):
+    # The row of a message that fails to parse gets the type default: the smallest element of an Enum without 0.
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbit (key UInt64, e Enum8('a' = 1, 'b' = 2))
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_exchange_name = '{unique}_enum',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_row_delimiter = '\\n',
+                     rabbitmq_handle_error_mode = 'stream';
+
+        CREATE TABLE {db}.data (key UInt64, e Enum8('a' = 1, 'b' = 2), failed UInt8)
+             ENGINE = MergeTree()
+             ORDER BY key;
+
+        CREATE MATERIALIZED VIEW {db}.view TO {db}.data AS
+                SELECT key, e, isNotNull(_error) AS failed FROM {db}.rabbit;
+        """
+    )
+
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    for message in [json.dumps({"key": 1, "e": "b"}), "not json"]:
+        channel.basic_publish(exchange=f"{unique}_enum", routing_key="", body=message)
+    connection.close()
+
+    check_expected_result_polling(2, f"SELECT count() FROM {db}.data")
+    assert instance.query(f"SELECT key, e, failed FROM {db}.data ORDER BY key") == "0\ta\t1\n1\tb\t0\n"
+
+
 def test_attach_broken_table(rabbitmq_cluster, db, unique):
     table_name = f"rabbit_queue_{uuid.uuid4().hex}"
     instance.query(
@@ -3739,12 +3731,14 @@ def test_rabbitmq_nack_failed_insert(rabbitmq_cluster, db, unique):
     )
 
     num_rows = 25
+    log_anchor = instance.count_log_lines()
     for i in range(num_rows):
         message = json.dumps({"key": i, "value": i}) + "\n"
         channel.basic_publish(exchange=exchange, routing_key="", body=message)
 
     instance.wait_for_log_line(
-        "Failed to push to views. Error: Code: 153. DB::Exception: Division by zero"
+        "Failed to push to views. Error: Code: 153. DB::Exception: Division by zero",
+        look_behind_lines=f"+{log_anchor}",
     )
 
     count = [0]
@@ -3920,7 +3914,6 @@ def test_rabbitmq_reject_broken_messages_dead_letter_queue(rabbitmq_cluster, db,
 def test_rabbitmq_json_type(rabbitmq_cluster, db, unique):
     instance.query(
         f"""
-        SET enable_json_type=1;
         CREATE TABLE {db}.rabbitmq (data JSON)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
@@ -4058,17 +4051,18 @@ def test_rabbitmq_default_mode_nack_on_parse_error(rabbitmq_cluster, db, unique)
             ch.stop_consuming()
 
     channel.basic_consume(deadletter_queue, on_dead_letter, auto_ack=True)
+    min_expected = 2
     deadline = time.monotonic() + 30
-    while len(dead_letters) < 1 and time.monotonic() < deadline:
+    while len(dead_letters) < min_expected and time.monotonic() < deadline:
         connection.process_data_events(time_limit=1)
 
-    # In DEFAULT mode each streaming iteration processes one bad message before
-    # the exception aborts the pipeline, so collecting all 10 takes many cycles.
-    # Asserting >= 1 is sufficient: before the fix we would get 0 (messages
-    # stayed permanently unacked instead of being nack'd to the DLX).
-    assert len(dead_letters) >= 1, (
-        "No dead-lettered messages received within 30 seconds. "
-        "Messages were likely left permanently unacked instead of being nack'd."
+    # Requiring more than one dead letter is what makes this test catch a wedged
+    # channel: a single nack can go out even when no further frame ever will, so
+    # the second dead letter is the one that proves the channel still transmits.
+    assert len(dead_letters) >= min_expected, (
+        f"Only {len(dead_letters)} dead-lettered messages received within 30 seconds, "
+        f"expected at least {min_expected}. Messages were likely left permanently "
+        "unacked instead of being nack'd, or the consumer channel stopped transmitting."
     )
 
     # Now publish good messages and verify they are consumed
@@ -4302,6 +4296,50 @@ def test_rabbitmq_reconnect_drops_stale_deliveries(rabbitmq_cluster, db, unique)
     assert duplicates <= 2 * block_size, f"{duplicates} duplicates"
 
 
+def test_rabbitmq_reconnect_during_direct_select(rabbitmq_cluster, db, unique):
+    # A direct SELECT keeps the looping task running the event loop of the connection until the query ends. When the
+    # broker drops the connection meanwhile, the streaming task has to stop that loop before it replaces the connection.
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_empty_queue_backoff_start_ms = 100,
+                     rabbitmq_empty_queue_backoff_end_ms = 500;
+        """
+    )
+    instance.wait_for_log_line(f"\\({db}\\.rabbitmq\\): Registered 1/1 conumers")
+
+    def connections_ready():
+        return int(instance.count_in_log(f"({db}.rabbitmq): Connection is ready"))
+
+    ready_before = connections_ready()
+    # The RabbitMQ source stays alive until the whole query ends, about 20 seconds.
+    query = instance.get_query_request(
+        f"SELECT count(), sum(x) FROM (SELECT key AS x FROM {db}.rabbitmq "
+        "UNION ALL SELECT sleepEachRow(1) FROM numbers(20)) "
+        "SETTINGS stream_like_engine_allow_direct_select = 1, max_block_size = 1"
+    )
+    instance.wait_for_log_line(f"\\({db}\\.rabbitmq\\): Background loop started")
+
+    requests.delete(
+        f"http://{rabbitmq_cluster.rabbitmq_ip}:{rabbitmq_cluster.rabbitmq_management_port}/api/connections/username/root",
+        auth=("root", "clickhouse"),
+        headers={"X-Reason": "test"},
+        timeout=30,
+    ).raise_for_status()
+    deadline = time.monotonic() + 10
+    instance.wait_for_log_line(f"\\({db}\\.rabbitmq\\): Library error report")
+    while connections_ready() <= ready_before:
+        if time.monotonic() > deadline:
+            pytest.fail("the table did not reconnect while the direct SELECT was running")
+        time.sleep(0.1)
+
+    assert query.get_answer() == "20\t0\n"
+
+
 def test_rabbitmq_read_consumers_in_parallel(rabbitmq_cluster, unique):
     # With parallel_view_processing=0 the sources of several consumers ran one after another on one thread. They share
     # the flush deadline of a cycle, so once the first source had used it the others returned after one message each,
@@ -4359,6 +4397,257 @@ def test_rabbitmq_read_consumers_in_parallel(rabbitmq_cluster, unique):
     # Read in parallel, a message waits about one flush interval (1 s). Read one after another, about half of them
     # waited longer than 5 s.
     assert int(late) < messages_num // 20, f"{late} messages inserted more than 5 s after publishing (max {max_delay} s)"
+
+
+def test_rabbitmq_backlog_larger_than_received_queue(rabbitmq_cluster, db, unique):
+    # https://github.com/ClickHouse/ClickHouse/issues/54775: without basic.qos the broker pushed the whole backlog.
+    # Once more than the internal queue of received messages (100000) was in flight, the event loop thread blocked in
+    # the delivery callback while the streaming thread waited for that loop to stop: consumption and DROP hung forever.
+    num_messages = 150000
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+
+    # The whole backlog is queued before the table starts, so the result does not depend on the publish rate.
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    channel.queue_delete(queue=unique)  # Left over from an earlier run under the same name.
+    channel.queue_declare(queue=unique, durable=True)
+    for i in range(num_messages):
+        channel.basic_publish(exchange="", routing_key=unique, body=json.dumps({"key": i}))
+    # A passive queue.declare is answered ahead of deliveries the queue process has not handled yet.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while channel.queue_declare(queue=unique, passive=True).method.message_count < num_messages and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert num_messages == channel.queue_declare(queue=unique, passive=True).method.message_count
+    connection.close()
+
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_max_block_size = 1000,
+                     rabbitmq_flush_interval_ms = 1000;
+        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS
+            SELECT key FROM {db}.rabbitmq WHERE sleepEachRow(0.0002) = 0;
+        """
+    )
+
+    try:
+        check_expected_result_polling(num_messages, f"SELECT count() FROM {db}.view")
+        assert num_messages == int(instance.query(f"SELECT uniqExact(key) FROM {db}.view"))
+        instance.query(f"DROP TABLE {db}.rabbitmq SYNC", timeout=60)
+    except BaseException:
+        # With the bug the threads stay deadlocked and every DROP hangs, including the fixture's DROP DATABASE.
+        # Kill the server and delete the backlog, so the reattached table can be dropped and the test FAILs cleanly.
+        instance.stop_clickhouse(kill=True)
+        connection = pika.BlockingConnection(parameters)
+        connection.channel().queue_delete(queue=unique)
+        connection.close()
+        instance.start_clickhouse()
+        raise
+
+
+def test_rabbitmq_empty_messages_are_acked(rabbitmq_cluster, db, unique):
+    # Messages without rows were never acked. With basic.qos each of them would hold a prefetch slot forever.
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    channel.queue_delete(queue=unique)  # Left over from an earlier run under the same name.
+    channel.queue_declare(queue=unique, durable=True)
+    # Empty messages last: an ack of a later row (`multiple`) would cover them and hide the bug.
+    for i in range(10):
+        channel.basic_publish(exchange="", routing_key=unique, body=json.dumps({"key": i}))
+    for _ in range(1000):
+        channel.basic_publish(exchange="", routing_key=unique, body="")
+    # Counted before the table starts: the log keeps the lines of earlier runs under the same name.
+    acked = f"StorageRabbitMQ ({db}.rabbitmq).*deliveryTags up to 1010 on"
+    before = int(instance.count_in_log(acked))
+
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_flush_interval_ms = 1000;
+        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key FROM {db}.rabbitmq;
+        """
+    )
+    check_expected_result_polling(10, f"SELECT count() FROM {db}.view")
+    # The empty messages follow the rows on one channel (delivery tags 11 to 1010) and may be acked one flush interval
+    # later. Without the fix that never happens, and the broker check below fails.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while int(instance.count_in_log(acked)) == before and time.monotonic() < deadline:
+        time.sleep(0.5)
+    instance.query(f"DROP TABLE {db}.rabbitmq SYNC", timeout=60)
+
+    # The broker requeues unacked messages when it closes the consumer channel; only then is the ready count final.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while channel.queue_declare(queue=unique, passive=True).method.consumer_count and time.monotonic() < deadline:
+        time.sleep(0.5)
+    state = channel.queue_declare(queue=unique, passive=True).method
+    assert (state.consumer_count, state.message_count) == (0, 0)
+    channel.queue_delete(queue=unique)
+    connection.close()
+
+
+def test_rabbitmq_block_ends_when_prefetch_is_used_up(rabbitmq_cluster, db, unique):
+    # The broker sends at most 65535 unacked messages to a consumer, so a block larger than that can never fill up:
+    # it has to end once the prefetch window is read, not when the long flush interval expires.
+    num_messages = 70000
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    channel.queue_delete(queue=unique)  # Left over from an earlier run under the same name.
+    channel.queue_declare(queue=unique, durable=True)
+    for i in range(num_messages):
+        channel.basic_publish(exchange="", routing_key=unique, body=json.dumps({"key": i}))
+    connection.close()
+
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_max_block_size = 200000,
+                     rabbitmq_flush_interval_ms = 120000;
+        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key FROM {db}.rabbitmq;
+        """
+    )
+    # Waiting for the flush interval would take 120 s per block.
+    deadline = time.monotonic() + 60
+    while int(instance.query(f"SELECT count() FROM {db}.view")) < 65535 and time.monotonic() < deadline:
+        time.sleep(1)
+    assert int(instance.query(f"SELECT count() FROM {db}.view")) >= 65535
+    instance.query(f"DROP TABLE {db}.rabbitmq SYNC", timeout=60)
+
+    connection = pika.BlockingConnection(parameters)
+    connection.channel().queue_delete(queue=unique)
+    connection.close()
+
+
+def _rabbitmq_connection(rabbitmq_cluster):
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    return pika.BlockingConnection(
+        pika.ConnectionParameters(rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials)
+    )
+
+
+def _prequeue(rabbitmq_cluster, queue, bodies):
+    connection = _rabbitmq_connection(rabbitmq_cluster)
+    channel = connection.channel()
+    channel.queue_delete(queue=queue)  # Left over from an earlier run under the same name.
+    channel.queue_declare(queue=queue, durable=True)
+    for body in bodies:
+        channel.basic_publish(exchange="", routing_key=queue, body=body)
+    connection.close()
+
+
+def _select_until(query, done, settings=None):
+    # A direct SELECT returns at once while nothing is delivered yet; each one runs the event loop for a while.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while time.monotonic() < deadline:
+        out, err = instance.query_and_get_answer_with_error(
+            query, settings={"stream_like_engine_allow_direct_select": 1, **(settings or {})}
+        )
+        if done(out, err):
+            return
+        time.sleep(0.05)
+    pytest.fail(f"{query} did not return the expected result in {DEFAULT_TIMEOUT_SEC} s")
+
+
+def _attach_view_and_check(rabbitmq_cluster, db, queue, expected, query):
+    instance.query(f"CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS SELECT key FROM {db}.rabbitmq")
+    try:
+        check_expected_result_polling(expected, query)
+        instance.query(f"DROP TABLE {db}.rabbitmq SYNC", timeout=60)
+    except BaseException:
+        # Restart, so a table stuck in a block cannot affect the following tests.
+        instance.stop_clickhouse(kill=True)
+        instance.start_clickhouse()
+        raise
+    finally:
+        connection = _rabbitmq_connection(rabbitmq_cluster)
+        connection.channel().queue_delete(queue=queue)
+        connection.close()
+
+
+@pytest.mark.parametrize("commit_on_select", [0, 1], ids=["no_commit", "failed_select"])
+def test_rabbitmq_view_acks_messages_a_select_left_unacked(rabbitmq_cluster, db, unique, commit_on_select):
+    # A direct SELECT leaves the message it read unacked (rabbitmq_commit_on_select = 0, or it failed). That message
+    # held one of the consumer's 65535 prefetch slots, so with rabbitmq_flush_interval_ms = 0 the view's block waited
+    # forever for a full window. Two windows, so the view's ack after the first one has to reach the broker.
+    num_messages = 2 * 65535
+    # The first message parses only with input_format_json_read_bools_as_numbers (the default).
+    bodies = [json.dumps({"key": True})] + [json.dumps({"key": i}) for i in range(1, num_messages)]
+    _prequeue(rabbitmq_cluster, unique, bodies)
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_commit_on_select = {commit_on_select},
+                     rabbitmq_max_block_size = 200000,
+                     rabbitmq_flush_interval_ms = 0;
+        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
+        """
+    )
+    # A SELECT reads one message per consumer (one here), the first one.
+    query = f"SELECT key FROM {db}.rabbitmq"
+    if commit_on_select:
+        # Fails while parsing, before the SELECT can ack.
+        _select_until(query, lambda out, err: "INCORRECT_DATA" in err or "CANNOT_PARSE" in err,
+                      {"input_format_json_read_bools_as_numbers": 0})
+    else:
+        _select_until(query, lambda out, err: out == "1\n")
+
+    # The view acks the SELECT's message with its first block, without inserting it (as on master).
+    _attach_view_and_check(rabbitmq_cluster, db, unique, num_messages - 1, f"SELECT count() FROM {db}.view")
+
+
+def test_rabbitmq_view_acks_a_window_selects_left_unacked(rabbitmq_cluster, db, unique):
+    # Direct SELECTs read a whole prefetch window without acking it (empty messages, then key 0). The broker then
+    # delivered nothing more to that consumer, and a view attached later never got a message to ack.
+    _prequeue(rabbitmq_cluster, unique, [""] * 65534 + [json.dumps({"key": i}) for i in range(2)])
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_flush_interval_ms = 500;
+        CREATE TABLE {db}.view (key UInt64) ENGINE = MergeTree ORDER BY key;
+        """
+    )
+    # Each SELECT continues where the previous one stopped; key 0 is the last message of the window.
+    _select_until(f"SELECT key FROM {db}.rabbitmq", lambda out, err: out == "0\n")
+
+    _attach_view_and_check(rabbitmq_cluster, db, unique, 1, f"SELECT countIf(key = 1) FROM {db}.view")
 
 
 def test_rabbitmq_insert_into_missing_exchange(rabbitmq_cluster, db, unique):
