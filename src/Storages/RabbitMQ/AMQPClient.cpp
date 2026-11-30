@@ -8,9 +8,10 @@
 
 #include "config.h"
 
+#include <Poco/URI.h>
+
 #if USE_SSL
 #include <Poco/Net/Context.h>
-#include <Poco/URI.h>
 #include <Poco/Net/SecureStreamSocket.h>
 #endif
 
