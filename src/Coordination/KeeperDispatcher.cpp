@@ -769,7 +769,10 @@ void KeeperDispatcher::clusterUpdateThread()
 
         try
         {
-            if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change); res == Accepted)
+            const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
+            last_command_was_leader_change = res == WaitBeforeChangingLeader;
+
+            if (res == Accepted)
             {
                 LOG_DEBUG(log, "Processing config update {}: accepted", action);
                 if (update.accepted)
@@ -777,8 +780,6 @@ void KeeperDispatcher::clusterUpdateThread()
             }
             else
             {
-                last_command_was_leader_change = res == WaitBeforeChangingLeader;
-
                 (void)cluster_update_queue.pushFront(update);
                 LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
 
@@ -789,6 +790,7 @@ void KeeperDispatcher::clusterUpdateThread()
         }
         catch (...)
         {
+            last_command_was_leader_change = false;
             tryLogCurrentException(log, fmt::format("Dropping config update {}", action));
         }
     }
