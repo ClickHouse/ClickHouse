@@ -477,11 +477,12 @@ void ReadRangesRegistry::countAllAndFree()
         return;
 
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRangesFreed);
+    /// Reset before the ranges are freed, so that what the other threads charge meanwhile stays charged. The ranges
+    /// they add to a registry already freed are kept; those added to one not yet freed are freed and only bring the
+    /// next sweep earlier.
+    block->read_ranges.store(0, std::memory_order_relaxed);
     for (auto * registry : block->read_ranges_registries)
         registry->countAndFree();
-    /// What the other threads charge meanwhile, for the ranges they added before or after their registry was freed,
-    /// is lost or kept: either way at most what one step of a reader adds.
-    block->read_ranges.store(0, std::memory_order_relaxed);
 }
 
 void MergeTreeReaderStream::setRangesReadSink(CompressedBlockRanges * ranges_read_)
