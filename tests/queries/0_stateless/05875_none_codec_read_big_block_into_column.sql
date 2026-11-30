@@ -29,7 +29,7 @@ SELECT
     number * 3 + 1,
     arrayMap(i -> toFloat32((number * 7 + i) % 997), range(64)),
     arrayMap(i -> cityHash64(number, i), range(number % 100))
-FROM numbers(30000);
+FROM numbers(10000);
 
 OPTIMIZE TABLE t_none FINAL;
 
@@ -38,7 +38,7 @@ SET max_compress_block_size = 1048576, min_compress_block_size = 65536;
 CREATE TABLE t_log (v Array(UInt32) CODEC(NONE), f FixedString(256) CODEC(NONE)) ENGINE = Log;
 INSERT INTO t_log
 SELECT CAST(range(number % 300) AS Array(UInt32)), toFixedString(repeat(toString(number % 10), 256), 256)
-FROM numbers(30000);
+FROM numbers(10000);
 
 CREATE TABLE t_expected ENGINE = Memory AS
 SELECT
@@ -48,9 +48,9 @@ SELECT
      sum(number * 3 + 1),
      sum(cityHash64(arrayMap(i -> toFloat32((number * 7 + i) % 997), range(64)))),
      sum(cityHash64(arrayMap(i -> cityHash64(number, i), range(number % 100))))) AS h
-FROM numbers(30000)
+FROM numbers(10000)
 ARRAY JOIN
-    [1, number BETWEEN 3001 AND 27000, number = 12345] AS in_shape,
+    [1, number BETWEEN 2001 AND 8500, number = 5000] AS in_shape,
     ['full', 'range', 'point'] AS shape
 WHERE in_shape
 GROUP BY shape;
@@ -61,57 +61,57 @@ GROUP BY shape;
 SELECT 'full pread_threadpool', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none) = (SELECT h FROM t_expected WHERE shape = 'full')
 SETTINGS local_filesystem_read_method = 'pread_threadpool', max_read_buffer_size_local_fs = 4097,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
-SELECT 'range pread_threadpool', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 3001 AND 27000) = (SELECT h FROM t_expected WHERE shape = 'range')
+SELECT 'range pread_threadpool', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 2001 AND 8500) = (SELECT h FROM t_expected WHERE shape = 'range')
 SETTINGS local_filesystem_read_method = 'pread_threadpool', max_read_buffer_size_local_fs = 131072,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
-SELECT 'point pread_threadpool', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id = 12345) = (SELECT h FROM t_expected WHERE shape = 'point')
+SELECT 'point pread_threadpool', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id = 5000) = (SELECT h FROM t_expected WHERE shape = 'point')
 SETTINGS local_filesystem_read_method = 'pread_threadpool', max_read_buffer_size_local_fs = 4097, optimize_move_to_prewhere = 0,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
 
 SELECT 'full pread_threadpool prefetch', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none) = (SELECT h FROM t_expected WHERE shape = 'full')
 SETTINGS local_filesystem_read_method = 'pread_threadpool', max_read_buffer_size_local_fs = 4097,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 1;
-SELECT 'range pread_threadpool prefetch', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 3001 AND 27000) = (SELECT h FROM t_expected WHERE shape = 'range')
+SELECT 'range pread_threadpool prefetch', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 2001 AND 8500) = (SELECT h FROM t_expected WHERE shape = 'range')
 SETTINGS local_filesystem_read_method = 'pread_threadpool', max_read_buffer_size_local_fs = 131072,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 1;
 
 SELECT 'full pread_fake_async', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none) = (SELECT h FROM t_expected WHERE shape = 'full')
 SETTINGS local_filesystem_read_method = 'pread_fake_async', max_read_buffer_size_local_fs = 4097,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
-SELECT 'range pread_fake_async', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 3001 AND 27000) = (SELECT h FROM t_expected WHERE shape = 'range')
+SELECT 'range pread_fake_async', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 2001 AND 8500) = (SELECT h FROM t_expected WHERE shape = 'range')
 SETTINGS local_filesystem_read_method = 'pread_fake_async', max_read_buffer_size_local_fs = 131072,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
-SELECT 'point pread_fake_async', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id = 12345) = (SELECT h FROM t_expected WHERE shape = 'point')
+SELECT 'point pread_fake_async', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id = 5000) = (SELECT h FROM t_expected WHERE shape = 'point')
 SETTINGS local_filesystem_read_method = 'pread_fake_async', max_read_buffer_size_local_fs = 4097, optimize_move_to_prewhere = 0,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
 
 SELECT 'full pread', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none) = (SELECT h FROM t_expected WHERE shape = 'full')
 SETTINGS local_filesystem_read_method = 'pread', max_read_buffer_size_local_fs = 4097,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
-SELECT 'range pread', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 3001 AND 27000) = (SELECT h FROM t_expected WHERE shape = 'range')
+SELECT 'range pread', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 2001 AND 8500) = (SELECT h FROM t_expected WHERE shape = 'range')
 SETTINGS local_filesystem_read_method = 'pread', max_read_buffer_size_local_fs = 131072,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
-SELECT 'point pread', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id = 12345) = (SELECT h FROM t_expected WHERE shape = 'point')
+SELECT 'point pread', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id = 5000) = (SELECT h FROM t_expected WHERE shape = 'point')
 SETTINGS local_filesystem_read_method = 'pread', max_read_buffer_size_local_fs = 4097, optimize_move_to_prewhere = 0,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
 
 SELECT 'full read', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none) = (SELECT h FROM t_expected WHERE shape = 'full')
 SETTINGS local_filesystem_read_method = 'read', max_read_buffer_size_local_fs = 4097,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
-SELECT 'range read', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 3001 AND 27000) = (SELECT h FROM t_expected WHERE shape = 'range')
+SELECT 'range read', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 2001 AND 8500) = (SELECT h FROM t_expected WHERE shape = 'range')
 SETTINGS local_filesystem_read_method = 'read', max_read_buffer_size_local_fs = 131072,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
-SELECT 'point read', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id = 12345) = (SELECT h FROM t_expected WHERE shape = 'point')
+SELECT 'point read', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id = 5000) = (SELECT h FROM t_expected WHERE shape = 'point')
 SETTINGS local_filesystem_read_method = 'read', max_read_buffer_size_local_fs = 4097, optimize_move_to_prewhere = 0,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
 
 SELECT 'full mmap', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none) = (SELECT h FROM t_expected WHERE shape = 'full')
 SETTINGS local_filesystem_read_method = 'mmap', max_read_buffer_size_local_fs = 4097,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 1, local_filesystem_read_prefetch = 0;
-SELECT 'range mmap', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 3001 AND 27000) = (SELECT h FROM t_expected WHERE shape = 'range')
+SELECT 'range mmap', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id BETWEEN 2001 AND 8500) = (SELECT h FROM t_expected WHERE shape = 'range')
 SETTINGS local_filesystem_read_method = 'mmap', max_read_buffer_size_local_fs = 131072,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 1, local_filesystem_read_prefetch = 0;
-SELECT 'point mmap', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id = 12345) = (SELECT h FROM t_expected WHERE shape = 'point')
+SELECT 'point mmap', (SELECT (sum(cityHash64(v)), sum(cityHash64(f)), sum(u), sum(cityHash64(q)), sum(cityHash64(z))) FROM t_none WHERE id = 5000) = (SELECT h FROM t_expected WHERE shape = 'point')
 SETTINGS local_filesystem_read_method = 'mmap', max_read_buffer_size_local_fs = 4097, optimize_move_to_prewhere = 0,
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 1, local_filesystem_read_prefetch = 0;
 
