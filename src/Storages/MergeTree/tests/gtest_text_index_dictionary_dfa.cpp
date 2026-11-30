@@ -141,3 +141,64 @@ TEST(TextIndexDictionaryDFA, DeterminizationBudget)
     EXPECT_FALSE(DFA::fromRegexp(regexp, 1024));
     EXPECT_TRUE(DFA::fromRegexp(re2::RE2("^foo.*bar$")));
 }
+
+TEST(TextIndexDictionaryDFA, AcceptsInRangeIsExact)
+{
+    /// The languages use only `a`, `b`, `c` and have at most 4 states, so a range with bounds of length <= 3 that holds a match holds one of length <= 8.
+    std::vector<std::string> strings{""};
+    for (size_t i = 0; i < strings.size(); ++i)
+    {
+        if (strings[i].size() < 8)
+        {
+            for (char c : {'a', 'b', 'c'})
+                strings.push_back(strings[i] + c);
+        }
+    }
+    std::sort(strings.begin(), strings.end());
+    std::vector<std::string> bounds;
+    std::copy_if(strings.begin(), strings.end(), std::back_inserter(bounds), [](const auto & s) { return s.size() <= 3; });
+
+    auto check = [&](const DFA & automaton, const auto & accepts)
+    {
+        std::vector<std::string> accepted;
+        std::copy_if(strings.begin(), strings.end(), std::back_inserter(accepted), accepts);
+        for (const auto & begin : bounds)
+        {
+            auto first_accepted = std::lower_bound(accepted.begin(), accepted.end(), begin);
+            EXPECT_EQ(automaton.acceptsInRange(begin, std::nullopt), first_accepted != accepted.end()) << begin;
+            for (const auto & end : bounds)
+            {
+                const bool expected = first_accepted != accepted.end() && *first_accepted < end;
+                EXPECT_EQ(automaton.acceptsInRange(begin, end), expected) << "[" << begin << ", " << end << ")";
+            }
+        }
+    };
+
+    for (const char * pattern : {"^a*b$", "^ab?c$", "^(ab|ba)*$", "^[bc]+a$", "^c{2}$", "^[ab]c[abc]?$", "^(a|bc)+$", "^abc$", "^$",
+                                 "^b[abc]*$", "^[abc]*cb$", "^a[abc]*c$"})
+    {
+        SCOPED_TRACE(pattern);
+        re2::RE2 regexp(pattern);
+        auto automaton = DFA::fromRegexp(regexp);
+        ASSERT_TRUE(automaton);
+        check(*automaton, [&](const auto & s) { return re2::RE2::PartialMatch(s, regexp); });
+    }
+
+    for (const std::string literal : {"", "b", "ab", "cab"})
+    {
+        SCOPED_TRACE(literal);
+        check(*DFA::literal(literal, false), [&](const auto & s) { return s == literal; });
+        check(*DFA::literal(literal, true), [&](const auto & s) { return s.starts_with(literal); });
+    }
+
+    /// Bytes compare as unsigned, as in the dictionary.
+    auto high = DFA::literal("a\xff", true);
+    EXPECT_TRUE(high->acceptsInRange("a\xff", "b"));
+    EXPECT_TRUE(high->acceptsInRange(std::string("a\0", 2), "b"));
+    EXPECT_FALSE(high->acceptsInRange("a", "a\xff"));
+    EXPECT_FALSE(high->acceptsInRange("a\xff\x01", "a\xff\x01"));
+
+    DFA empty({{false, {{0, 255, 0}}}});
+    EXPECT_FALSE(empty.acceptsInRange("", std::nullopt));
+    EXPECT_FALSE(empty.acceptsInRange("", "b"));
+}
