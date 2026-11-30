@@ -107,9 +107,13 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashTableMatchFinder
     /** Find the longest match at the position among the two positions of its bucket, and insert the position:
       * it becomes the first one of the bucket, and the previous first one becomes the second if it is inside the window.
       * Returns the length, or 0 if there is no match.
+      *
+      * Without `two_candidates`, only the first position of a bucket is used: there are fewer loads, stores
+      * and branches that are hard to predict, and fewer matches are found.
       */
     ALWAYS_INLINE UInt32 longestMatch(
-        const UInt8 *& in_base, const UInt8 * in_next, UInt32 window_size, UInt32 max_len, UInt32 nice_len, UInt32 & next_hash, UInt32 & offset_ret)
+        const UInt8 *& in_base, const UInt8 * in_next, UInt32 window_size, UInt32 max_len, UInt32 nice_len, UInt32 & next_hash, UInt32 & offset_ret,
+        bool two_candidates)
     {
         UInt32 best_len = 0;
         const UInt8 * best_match = in_next;
@@ -132,7 +136,19 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashTableMatchFinder
 
         MatchPos cur_node = hash_tab[hash][0];
         hash_tab[hash][0] = static_cast<MatchPos>(cur_pos);
-        if (cur_node > cutoff)
+        if (!two_candidates)
+        {
+            if (cur_node > cutoff)
+            {
+                const UInt8 * const match = base + cur_node;
+                if (loadLE32(match) == seq)
+                {
+                    best_len = extendMatch(in_next, match, 4, max_len);
+                    best_match = match;
+                }
+            }
+        }
+        else if (cur_node > cutoff)
         {
             const UInt8 * match = base + cur_node;
             const MatchPos to_insert = cur_node;
@@ -202,21 +218,34 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashTableMatchFinder
         next_hash = hash;
     }
 
-    /// Go over `count` positions without inserting them.
-    ALWAYS_INLINE void skipBytesWithoutInsertion(const UInt8 *& in_base, const UInt8 * in_next, const UInt8 * in_end, UInt32 count, UInt32 & next_hash)
+    /// Go over `count` positions without searching, and insert only the first `insert_count` of them
+    /// as the first positions of their buckets.
+    ALWAYS_INLINE void skipBytesQuick(
+        const UInt8 *& in_base, const UInt8 * in_next, const UInt8 * in_end, UInt32 count, UInt32 insert_count, UInt32 & next_hash)
     {
         if (count + REQUIRED_BYTES > static_cast<size_t>(in_end - in_next)) [[unlikely]]
             return;
 
-        /// The window slides at the same moments as when the positions are inserted.
-        if (static_cast<UInt32>(in_next - in_base) + count - 1 >= MATCHFINDER_WINDOW_SIZE)
+        /// The window slides at the same moments as when all the positions are inserted.
+        Int32 cur_pos = static_cast<Int32>(in_next - in_base);
+        if (cur_pos + count - 1 >= MATCHFINDER_WINDOW_SIZE)
         {
             slideWindow();
             in_base += MATCHFINDER_WINDOW_SIZE;
+            cur_pos -= MATCHFINDER_WINDOW_SIZE;
         }
 
-        next_hash = hashBytes(loadLE32(in_next + count), HASH_ORDER);
-        prefetchForWrite(&hash_tab[next_hash]);
+        UInt32 hash = next_hash;
+        for (UInt32 i = 0; i < insert_count; ++i)
+        {
+            hash_tab[hash][0] = static_cast<MatchPos>(cur_pos + i);
+            hash = hashBytes(loadLE32(in_next + i + 1), HASH_ORDER);
+        }
+        if (insert_count != count)
+            hash = hashBytes(loadLE32(in_next + count), HASH_ORDER);
+
+        prefetchForWrite(&hash_tab[hash]);
+        next_hash = hash;
     }
 };
 
@@ -426,6 +455,58 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashChainsMatchFinder
             hash4 = hashBytes(next_seq, HASH4_ORDER);
             ++cur_pos;
         } while (--remaining);
+
+        prefetchForWrite(&hash3_tab[hash3]);
+        prefetchForWrite(&hash4_tab[hash4]);
+        next_hashes[0] = hash3;
+        next_hashes[1] = hash4;
+    }
+
+    /// Go over `count` positions without searching, and insert only the first `insert_count` of them (at least one).
+    ALWAYS_INLINE void skipBytesLimited(
+        const UInt8 *& in_base, const UInt8 * in_next, const UInt8 * in_end, UInt32 count, UInt32 insert_count, UInt32 * next_hashes)
+    {
+        if (count + 5 > static_cast<size_t>(in_end - in_next)) [[unlikely]]
+            return;
+
+        UInt32 cur_pos = static_cast<UInt32>(in_next - in_base);
+        UInt32 hash3 = next_hashes[0];
+        UInt32 hash4 = next_hashes[1];
+        UInt32 remaining = insert_count;
+        do
+        {
+            if (cur_pos == MATCHFINDER_WINDOW_SIZE)
+            {
+                slideWindow();
+                in_base += MATCHFINDER_WINDOW_SIZE;
+                cur_pos = 0;
+            }
+            hash3_tab[hash3] = static_cast<MatchPos>(cur_pos);
+            link(cur_pos, hash4_tab[hash4]);
+            hash4_tab[hash4] = static_cast<MatchPos>(cur_pos);
+
+            const UInt32 next_seq = loadLE32(++in_next);
+            hash3 = hashBytes(next_seq & 0xFFFFFF, HASH3_ORDER);
+            hash4 = hashBytes(next_seq, HASH4_ORDER);
+            ++cur_pos;
+        } while (--remaining);
+
+        if (insert_count != count)
+        {
+            /// The rest of the positions is passed over. The window slides as if they were inserted:
+            /// the next position that is searched must not be after the end of the window.
+            const UInt32 passed = count - insert_count;
+            in_next += passed;
+            cur_pos += passed;
+            if (cur_pos > MATCHFINDER_WINDOW_SIZE)
+            {
+                slideWindow();
+                in_base += MATCHFINDER_WINDOW_SIZE;
+            }
+            const UInt32 next_seq = loadLE32(in_next);
+            hash3 = hashBytes(next_seq & 0xFFFFFF, HASH3_ORDER);
+            hash4 = hashBytes(next_seq, HASH4_ORDER);
+        }
 
         prefetchForWrite(&hash3_tab[hash3]);
         prefetchForWrite(&hash4_tab[hash4]);

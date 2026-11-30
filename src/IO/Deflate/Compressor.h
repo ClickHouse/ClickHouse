@@ -36,11 +36,16 @@ struct CompressorOptions
 
     /// If not zero, they replace the parameters of the level: how many candidates for a match are looked at,
     /// and the length of a match that is taken without looking further. The level still selects the algorithm.
+    /// At the level 1, a depth of 1 selects the quick mode: one earlier position with the same hash is tried
+    /// instead of two. It is faster, it compresses worse, and it is not what libdeflate does at any level.
     UInt32 max_search_depth = 0;
     UInt32 nice_match_length = 0;
 
-    /// For the level 1 only. If not zero, the positions inside a match that is longer than this are not remembered
-    /// for the search of the next matches (as zlib does at its fast levels): it is faster, and it compresses worse.
+    /// For the quick mode of the level 1 and for the levels 2 - 9. If not zero, of the positions inside a match
+    /// (after the ones where a match was searched) only the first `max_insert_length` are remembered for the search
+    /// of the next matches; zlib has a similar limit at its fast levels. It is faster on highly compressible data,
+    /// where remembering every byte of the long matches is a large part of the work, it compresses a little worse,
+    /// and the output is not the one of libdeflate anymore.
     UInt32 max_insert_length = 0;
 
     /// If not zero, `compressBlocks` will be called only with parts not larger than this, and `compress` will not be
@@ -90,9 +95,9 @@ public:
     static constexpr int DEFAULT_LEVEL = 6;
 
     /** The options for a level of zlib, from 0 to 9. The levels of zlib are mapped to the algorithms of this compressor
-      * with their own parameters, which are chosen so that at every level the compression is faster, and the result
-      * is not larger, than the ones of zlib-ng at this level, for different kinds of data (text, rows in TSV and JSON,
-      * columns of numbers, logs, machine code).
+      * with their own parameters, which are chosen so that at every level the compression is faster than the one
+      * of zlib-ng at this level, and the result is not larger or larger by a fraction of a percent, for different kinds
+      * of data (text, rows in TSV and JSON, columns of numbers, logs, machine code) on x86-64 and AArch64.
       */
     static CompressorOptions optionsForZlibLevel(int zlib_level);
 

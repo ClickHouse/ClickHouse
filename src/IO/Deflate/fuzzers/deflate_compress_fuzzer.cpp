@@ -9,7 +9,7 @@
 
 
 /** Compresses arbitrary bytes and decompresses them back:
-  *   - with the compressor at every level, as a whole and as chunks of a stream;
+  *   - with the compressor at every level and with other parameters of the search, as a whole and as chunks of a stream;
   *   - with the API of zlib (`deflate`), with the data and the room for the output in pieces of arbitrary sizes,
   *     different kinds of flushes, strategies, sizes of the window, and a preset dictionary.
   * The result must be the original data, and the bounds of the size of the compressed data must hold.
@@ -66,9 +66,20 @@ void checkDecompressesTo(Format format, const Bytes & compressed, const uint8_t 
 }
 
 /// The compressor: the whole data at once, and the same data as two chunks followed by an empty final block.
-void testCompressor(int level, Format format, const uint8_t * data, size_t size)
+void testCompressor(const Parameters & parameters, int level, Format format, const uint8_t * data, size_t size)
 {
-    Compressor compressor(level);
+    CompressorOptions options;
+    options.level = level;
+    /// In a half of the cases, with other parameters of the search: a depth of 1 is the quick mode of the level 1,
+    /// and a limit of the insertions selects other variants of the parsers of the levels 2 - 9.
+    if (parameters.flush & 0x80)
+    {
+        options.max_search_depth = 1 + parameters.in_chunk % 40;
+        options.nice_match_length = 3 + parameters.dictionary_size;
+        options.max_insert_length = parameters.out_chunk % 70;
+    }
+
+    Compressor compressor(options);
     check(compressor.isValid());
 
     Bytes compressed(compressBound(format, size));
@@ -202,7 +213,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     if (size < sizeof(Parameters))
         return 0;
 
-    Parameters parameters;
+    Parameters parameters{};
     memcpy(&parameters, data, sizeof(parameters));
     data += sizeof(parameters);
     size -= sizeof(parameters);
@@ -210,7 +221,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     /// The near-optimal levels are slow: less data for them.
     const int level = parameters.level % (Compressor::MAX_LEVEL + 1);
     if (level < 10 || size <= 20000)
-        testCompressor(level, static_cast<Format>(parameters.format % 3), data, size);
+        testCompressor(parameters, level, static_cast<Format>(parameters.format % 3), data, size);
 
     testZlibAPI(parameters, data, size);
     return 0;
