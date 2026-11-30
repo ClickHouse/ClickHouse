@@ -99,6 +99,10 @@ TEST(ParseWithSizeSuffix, UInt32)
         {"Ti shift wider than the type", "1Ti", throws},
         {"negative is rejected", "-1Ki", throws},
         {"zero with a huge suffix", "0T", 0},
+        /// The number before the suffix must fit too.
+        {"plain max", "4294967295", std::numeric_limits<UInt32>::max()},
+        {"plain 2^32", "4294967296", throws},
+        {"number wraps to 1 before Ki", "4294967297Ki", throws},
     });
 }
 
@@ -115,6 +119,10 @@ TEST(ParseWithSizeSuffix, Int64)
         {"wraps to a negative value today", "99999999Ti", throws},
         {"largest T that fits", "9223372T", 9223372000000000000LL},
         {"T overflows", "9223373T", throws},
+        /// The number before the suffix must fit too.
+        {"plain min", "-9223372036854775808", std::numeric_limits<Int64>::min()},
+        {"plain 2^63", "9223372036854775808", throws},
+        {"number wraps negative before Ki", "9223372036854775808Ki", throws},
     });
 }
 
@@ -129,5 +137,9 @@ TEST(ParseWithSizeSuffix, UInt64)
         {"T overflows", "18446745T", throws},
         {"huge T", "99999999T", throws},
         {"trailing garbage after suffix", "1Kix", throws},
+        /// The number before the suffix must fit too.
+        {"plain 2^64", "18446744073709551616", throws},
+        {"number wraps to 0 before Ki", "18446744073709551616Ki", throws},
+        {"number wraps to 1 before Ki", "18446744073709551617Ki", throws},
     });
 }
