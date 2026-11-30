@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -120,6 +121,9 @@ public:
     /// Memory used by the states and transitions.
     [[nodiscard]] size_t memoryUsage() const;
 
+    /// Whether the DFA accepts some string in [`begin`, `end`), or in [`begin`, +inf) without `end`.
+    [[nodiscard]] bool acceptsInRange(std::string_view begin, std::optional<std::string_view> end) const;
+
     /// Intersects the DFA with a sorted sequence of tokens, i.e. a dictionary. The DFA itself is immutable: it is built
     /// once per query and shared by the dictionary scans of all parts. Every scan uses its own `Cursor`, which remembers
     /// the states visited for the previous token. Adjacent dictionary tokens usually share a long prefix, and the states
@@ -169,6 +173,10 @@ private:
     static constexpr StateID dead = UINT32_MAX;
     [[nodiscard]] StateID step(StateID state, uint8_t byte) const;
     [[nodiscard]] const Transition * nextTransition(StateID state, unsigned byte) const;
+    /// Whether some string >= `bound` leads from `state` to an accepting state.
+    [[nodiscard]] bool acceptsAtOrAbove(StateID state, std::string_view bound) const;
+    /// Whether some string < `bound` leads from `state` to an accepting state.
+    [[nodiscard]] bool acceptsBelow(StateID state, std::string_view bound) const;
     /// Indexed by `StateID`, state 0 is the start state.
     std::vector<State> states;
 };

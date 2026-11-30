@@ -215,6 +215,85 @@ size_t TextIndexDictionaryDFA::memoryUsage() const
     return bytes;
 }
 
+/// The constructor prunes dead states, so a state is live iff it is accepting or has a transition.
+bool TextIndexDictionaryDFA::acceptsAtOrAbove(StateID state, std::string_view bound) const
+{
+    for (char c : bound)
+    {
+        const unsigned byte = static_cast<uint8_t>(c);
+        if (nextTransition(state, byte + 1))
+            return true;
+        state = step(state, static_cast<uint8_t>(byte));
+        if (state == dead)
+            return false;
+    }
+    return states[state].accepting || !states[state].transitions.empty();
+}
+
+bool TextIndexDictionaryDFA::acceptsBelow(StateID state, std::string_view bound) const
+{
+    for (char c : bound)
+    {
+        const unsigned byte = static_cast<uint8_t>(c);
+        /// A string ending here is a proper prefix of `bound`.
+        if (states[state].accepting)
+            return true;
+        const auto * smallest = nextTransition(state, 0);
+        if (smallest && smallest->first < byte)
+            return true;
+        state = step(state, static_cast<uint8_t>(byte));
+        if (state == dead)
+            return false;
+    }
+    return false;
+}
+
+/// A string in [`begin`, `end`) is their common prefix followed by nothing (if that is `begin`), `begin`'s next byte, a byte in between, or `end`'s next byte.
+bool TextIndexDictionaryDFA::acceptsInRange(std::string_view begin, std::optional<std::string_view> end) const
+{
+    if (!end)
+        return acceptsAtOrAbove(0, begin);
+    if (*end <= begin)
+        return false;
+
+    size_t common = 0;
+    while (common < begin.size() && begin[common] == (*end)[common])
+        ++common;
+    chassert(common < end->size());
+
+    StateID state = 0;
+    for (size_t i = 0; i < common; ++i)
+    {
+        state = step(state, static_cast<uint8_t>(begin[i]));
+        if (state == dead)
+            return false;
+    }
+
+    const unsigned end_byte = static_cast<uint8_t>((*end)[common]);
+    unsigned first_free_byte = 0;
+    if (common == begin.size())
+    {
+        if (states[state].accepting)
+            return true;
+    }
+    else
+    {
+        const unsigned begin_byte = static_cast<uint8_t>(begin[common]);
+        StateID next = step(state, static_cast<uint8_t>(begin_byte));
+        if (next != dead && acceptsAtOrAbove(next, begin.substr(common + 1)))
+            return true;
+        first_free_byte = begin_byte + 1;
+    }
+
+    /// Any live transition on a byte in [`first_free_byte`, `end_byte`) leads into the range.
+    const auto * free_transition = nextTransition(state, first_free_byte);
+    if (free_transition && std::max<unsigned>(free_transition->first, first_free_byte) < end_byte)
+        return true;
+
+    StateID next = step(state, static_cast<uint8_t>(end_byte));
+    return next != dead && acceptsBelow(next, end->substr(common + 1));
+}
+
 /// Reads `token` with the DFA. If `token` is rejected, computes the smallest string greater than `token` which is still
 /// a prefix of a matching token. This works like incrementing a number: keep the longest prefix of `token` which can be
 /// continued with a larger byte than in `token`, and append the smallest such byte.
