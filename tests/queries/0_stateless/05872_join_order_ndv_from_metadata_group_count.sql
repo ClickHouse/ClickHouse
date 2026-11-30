@@ -54,7 +54,8 @@ SELECT arrayMin(arrayMap(x -> toFloat64OrZero(x), extractAll(arrayStringConcat(g
 FROM (EXPLAIN estimates = 1 SELECT DISTINCT k FROM (SELECT k FROM skewed INTERSECT ALL SELECT k FROM measured));
 
 SELECT 'The rule-based distributed plan shuffles the 10001 groups instead of merging them on one node';
-SET enable_cascades_optimizer = 0, distributed_plan_max_rows_to_broadcast = 1000;
+-- A `max_rows_to_group_by` limit, randomized in CI, makes the distributed plan fall back to local execution.
+SET enable_cascades_optimizer = 0, distributed_plan_max_rows_to_broadcast = 1000, max_rows_to_group_by = 0;
 SELECT countIf(explain LIKE '%ShuffleExchange%') > 0
 FROM (EXPLAIN SELECT k, count() FROM skewed GROUP BY k);
 SELECT (SELECT groupArray(explain) FROM (EXPLAIN SELECT k, count() FROM skewed GROUP BY k))
