@@ -1129,12 +1129,6 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       `Code: 241` can stop the file between the two, and then every restart, of the previous release too, refuses to
 #       attach the table. Requires the attach thread, the fixture table and the code together, so the same refusal of
 #       any other table still fails this job.
-# `SQLiteEngine: Cannot access sqlite database` + `Error status: 14` + a `user_files/` fixture path of one of the SQLite
-#       tests listed in the matcher below is a database or table that the previous release's copy of the test left
-#       without its file: its cleanup removes the file even when the `DROP` before it did not run (04499, 04500, 04506,
-#       04538 and 04665 also remove it mid-test on purpose), and the upgraded server cannot open the object at startup.
-#       A failed open of any other SQLite database or table still fails this job. A prefix is removable once the
-#       previous release's copy of its test removes the file only after a successful `DROP`.
 echo "Check for Error messages in server log:"
 rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
            -e "Code: 236. DB::Exception: Cancelled mutating parts" \
@@ -1235,7 +1229,6 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The directory .*/user_files/05316_file_log_globs_.* of the path .* does not exist" \
     | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/05565_part_move_to_shard_source_part_removed_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_replace_cover_rep (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_replace_cover_rep .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
-    | grep -av -e "SQLiteEngine: Cannot access sqlite database '[^']*/user_files/\(04141_sqlite_escaping_\|04499_sqlite_lazy_\|04500_sqlite_reclassify_\|04505_sqlite_dqs_\|04506_sqlite_missing_file_\|04507_sqlite_quoted_columns_\|04538_sqlite_query_missing_\|04549_sqlite_db_missing_\|04665_sqlite_mv_reclassify_\|05055_anchor_\|05137_sqlite_create_missing_\|05219_sqlite_db_replaced_\|05222_sqlite_file_replacement_\|05259_sqlite_concurrent_\|05260_sqlite_filter_columns_\|05261_sqlite_hot_journal_\|test_04618_sqlite_\)[^']*'\. Error status: 14\. Message: unable to open database file" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
 
 if [ -s /test_output/upgrade_error_messages.txt ]; then
