@@ -24,3 +24,10 @@ CREATE TABLE t_mv_dst (a UInt64, b String) ENGINE = MergeTree ORDER BY a;
 CREATE MATERIALIZED VIEW t_mv TO t_mv_dst AS SELECT a * 10 AS a, b FROM t_target;
 INSERT INTO t_merge VALUES (255, 'not written');
 SELECT * FROM t_mv_dst ORDER BY ALL;
+
+SELECT '--- a MATERIALIZED column of the Merge table is written into an ordinary column of the table to write';
+CREATE TABLE t_mat_dst (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE t_mat_merge (a UInt64, b UInt64 MATERIALIZED a * 10) ENGINE = Merge(currentDatabase(), '^t_mat_dst$', t_mat_dst);
+INSERT INTO t_mat_merge (a) VALUES (7);
+INSERT INTO t_mat_merge VALUES (8);
+SELECT * FROM t_mat_dst ORDER BY ALL;

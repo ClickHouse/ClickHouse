@@ -447,10 +447,11 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
     auto target_metadata = target->getInMemoryMetadataPtr(local_context, false);
 
     /// The columns of the `Merge` table that the target table does not have are not written, as they are read
-    /// as defaults from it. The target table fills in its other columns with its defaults.
+    /// as defaults from it. The target table fills in its other columns with its defaults. The `MATERIALIZED`
+    /// columns of the `Merge` table are already computed by the outer `INSERT`, so they are written as well.
     const auto target_insertable = target_metadata->getSampleBlockInsertable();
     Names columns_to_insert;
-    for (const auto & column : metadata_snapshot->getSampleBlockNonMaterialized())
+    for (const auto & column : metadata_snapshot->getSampleBlock())
         if (target_insertable.has(column.name))
             columns_to_insert.push_back(column.name);
 

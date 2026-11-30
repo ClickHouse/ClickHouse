@@ -7,3 +7,6 @@
 250	default
 --- the materialized view of the table to write sees the converted data
 2550	default
+--- a MATERIALIZED column of the Merge table is written into an ordinary column of the table to write
+7	70
+8	80
