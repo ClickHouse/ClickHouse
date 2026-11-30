@@ -8454,7 +8454,7 @@ Allow to merge expressions into JOIN step during join reordering optimization.
     DECLARE(Bool, query_plan_merge_filters_into_join, true, R"(
 Merge a filter between joins into the join graph during join reordering. Without it such a filter splits the joins below and above it into two groups that are reordered separately.
 
-Only a filter above an inner join is merged, and only when it is a single condition that cannot become a join key (not an equality, a disjunction or a conjunction): it becomes a condition of that join.
+Only a filter directly above an inner join is merged. Its condition is not a join condition: it is applied after the first join that has all tables of that inner join.
 )", 0, \
         {"26.12", false, true, "New setting. Merge a filter between joins into the join graph during join reordering."}) \
     DECLARE(Bool, query_plan_convert_join_to_in, false, R"(

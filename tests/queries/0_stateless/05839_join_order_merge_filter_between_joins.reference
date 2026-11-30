@@ -10,14 +10,14 @@ a filter above an outer join is not merged
 Join: inv[no_stats~5000] ⟖ fact[no_stats~1000] ⋈ dim[no_stats~10]
 Join: inv[no_stats~5000] ⟖ fact[no_stats~1000]
 717	30890
-an equality or a disjunction could become a join key, so it stays in the filter
-Join: inv[no_stats~5000] ⋈ fact[no_stats~1000] ⋈ dim[no_stats~10]
-Join: inv[no_stats~5000] ⋈ fact[no_stats~1000]
+an equality and a disjunction are merged as well: the condition is not a join key
+Join: inv[no_stats~5000] ⋈ (fact[no_stats~1000] ⋈ dim[no_stats~10])
+Join: fact[no_stats~1000] ⋈ dim[no_stats~10]
 145	6400
-Join: inv[no_stats~5000] ⋈ fact[no_stats~1000] ⋈ dim[no_stats~10]
-Join: inv[no_stats~5000] ⋈ fact[no_stats~1000]
+Join: inv[no_stats~5000] ⋈ (fact[no_stats~1000] ⋈ dim[no_stats~10])
+Join: fact[no_stats~1000] ⋈ dim[no_stats~10]
 600	24780
-a conjunction stays in the filter: its conditions guard each other
-Join: inv[no_stats~5000] ⋈ fact[no_stats~1000] ⋈ dim[no_stats~10]
-Join: inv[no_stats~5000] ⋈ fact[no_stats~1000]
+a conjunction is merged as one condition: its parts still guard each other
+Join: inv[no_stats~5000] ⋈ (fact[no_stats~1000] ⋈ dim[no_stats~10])
+Join: fact[no_stats~1000] ⋈ dim[no_stats~10]
 1
