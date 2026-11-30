@@ -17,7 +17,7 @@ ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 INSERT INTO t_zero VALUES (1, 0.0, [0.0]), (2, -0.0, [-0.0]), (3, 1.5, [1.5]);
 SELECT groupArray(id) FROM (SELECT id FROM t_zero WHERE x = -0.0 ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM t_zero WHERE x = 0.0 ORDER BY id);
--- A set compares floats bitwise, so only `-0.0` is in it; the index must agree.
+-- A set matches `-0.0` and `0.0` as equal, so both zeros are in it; the index must agree.
 SELECT groupArray(id) FROM (SELECT id FROM t_zero WHERE x IN (-0.0, 7) ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM t_zero WHERE has(arr, toFloat32(-0.0)) ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM t_zero WHERE hasAll(arr, [toFloat32(0.0)]) ORDER BY id);
@@ -79,7 +79,7 @@ ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 INSERT INTO t_zero VALUES (1, 0.0, [0.0]), (2, -0.0, [-0.0]), (3, 1.5, [1.5]);
 SELECT groupArray(id) FROM (SELECT id FROM t_zero WHERE x = -0.0 ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM t_zero WHERE x = 0.0 ORDER BY id);
--- A set compares floats bitwise, so only `-0.0` is in it; the index must agree.
+-- A set matches `-0.0` and `0.0` as equal, so both zeros are in it; the index must agree.
 SELECT groupArray(id) FROM (SELECT id FROM t_zero WHERE x IN (-0.0, 7) ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM t_zero WHERE has(arr, toFloat32(-0.0)) ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM t_zero WHERE hasAll(arr, [toFloat32(0.0)]) ORDER BY id);
