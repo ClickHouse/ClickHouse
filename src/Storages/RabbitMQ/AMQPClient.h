@@ -156,7 +156,8 @@ public:
 
     /// Reads, without waiting, everything that is already there, so that the closing of the connection or the channel
     /// by the broker is noticed even if it comes after many deliveries. Deliveries are buffered, at most `max_deliveries`.
-    void receiveAvailable(size_t max_deliveries);
+    /// Reads what has arrived already, until `max_deliveries` deliveries or `max_bytes` bytes of their bodies are buffered.
+    void receiveAvailable(size_t max_deliveries, size_t max_bytes);
 
     /// Puts the channel into the confirm mode.
     void confirmSelect();

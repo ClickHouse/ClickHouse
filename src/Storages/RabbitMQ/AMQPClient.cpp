@@ -1233,18 +1233,26 @@ std::optional<Delivery> Connection::receiveDelivery(Poco::Timespan timeout)
     return delivery;
 }
 
-void Connection::receiveAvailable(size_t max_deliveries)
+void Connection::receiveAvailable(size_t max_deliveries, size_t max_bytes)
 {
     checkUsable();
     try
     {
+        size_t bytes = 0;
+        for (const auto & delivery : deliveries)
+            bytes += delivery.body.size();
+
         /// Bounded by frames as well: frames other than deliveries (e.g. heartbeats) do not count as deliveries.
         size_t frames = 0;
-        while (deliveries.size() < max_deliveries && frames < max_deliveries + MAX_FRAMES_AFTER_DEADLINE && waitForInput(Clock::now()))
+        while (deliveries.size() < max_deliveries && bytes < max_bytes && frames < max_deliveries + MAX_FRAMES_AFTER_DEADLINE
+               && waitForInput(Clock::now()))
         {
             ++frames;
+            const size_t num_deliveries = deliveries.size();
             if (auto method = processFrame(receiveFrameOrThrow()))
                 fail(fmt::format("unexpected method {}.{}", method->class_id, method->method_id));
+            if (deliveries.size() > num_deliveries)
+                bytes += deliveries.back().body.size();
         }
     }
     catch (...)

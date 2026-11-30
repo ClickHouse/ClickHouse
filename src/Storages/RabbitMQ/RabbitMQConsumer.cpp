@@ -14,8 +14,9 @@ namespace DB
 /// Waiting for messages is done in slices of this length, to notice that the consumer is stopped or the read is cancelled.
 static constexpr UInt64 WAIT_SLICE_MS = 100;
 
-/// Bounds the deliveries buffered in memory by `checkConnection`.
+/// Bound the deliveries buffered in memory by `checkConnection`: the rest stays in the socket or in the broker.
 static constexpr size_t MAX_READ_AHEAD_DELIVERIES = 100000;
+static constexpr size_t MAX_READ_AHEAD_BYTES = 64 * 1024 * 1024;
 
 /// The unacknowledged deliveries of a consumer (`basic.qos`), as with the previous client. Set explicitly, so that a
 /// default prefetch configured on the broker does not apply, and blocks end when the window is used up.
@@ -157,7 +158,7 @@ bool RabbitMQConsumer::checkConnection()
 
     try
     {
-        connection.get().receiveAvailable(MAX_READ_AHEAD_DELIVERIES);
+        connection.get().receiveAvailable(MAX_READ_AHEAD_DELIVERIES, MAX_READ_AHEAD_BYTES);
     }
     catch (...) /// Ok: setError logs the exception
     {
