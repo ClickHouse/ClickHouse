@@ -128,6 +128,13 @@ public:
         /// Do not compare the cte name or check the is_cte flag for the query node.
         /// Calculate a hash as if is_cte is false and cte_name is empty.
         bool ignore_cte = false;
+        /// Hash the identifier of a table expression at its position in the tree, so the hash
+        /// depends on which of several content-equal table expressions a column refers to.
+        /// Used for `IN` set keys when a subquery joins a table with itself: without this,
+        /// `SELECT l.x ... JOIN ...` and `SELECT r.x ... JOIN ...` share one hash and one set.
+        /// Keep this off for hashes that must stay compatible with older versions (distributed
+        /// headers embed `__set_<hash>` in column names).
+        bool hash_table_expression_positions = false;
     };
 
     /** Is tree equal to other tree with node root.
