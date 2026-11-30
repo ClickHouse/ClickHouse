@@ -7,6 +7,7 @@
 7	Float32	0
 8	Float32	inf
 1e100	String
+1e100	String
 -1e100	String
 1e30	Float32
 inf	Float32

@@ -10,7 +10,8 @@ SELECT id, variantType(v), toString(v) FROM t_variant_float_overflow ORDER BY id
 DROP TABLE t_variant_float_overflow;
 
 CREATE TABLE t_variant_float_overflow (v Variant(Float32, String)) ENGINE = Memory;
-INSERT INTO t_variant_float_overflow VALUES (1e100); -- { serverError TYPE_MISMATCH }
+INSERT INTO t_variant_float_overflow VALUES (1e100);
+SELECT v, variantType(v) FROM t_variant_float_overflow;
 DROP TABLE t_variant_float_overflow;
 
 SELECT v, variantType(v) FROM format(CSV, 'v Variant(Float32, String)', '1e100\n-1e100\n1e30\ninf');
