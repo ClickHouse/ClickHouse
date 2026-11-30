@@ -15,7 +15,7 @@ struct IndexDescription;
 /// see `SerializationLowCardinality::deserializeCompleteDictionaries`.
 ///
 /// It is created once per query. Like skip indexes, it is used right before a part is read, by `MergeTreeSkipIndexReader`,
-/// if the read supports it (see `ReadFromMergeTree::supportsLowCardinalityDictionariesOnDataRead`), and by index analysis
+/// if the read supports it (see `ReadFromMergeTree::supportsFilteringOnDataRead`), and by index analysis
 /// otherwise (see `MergeTreeDataSelectExecutor::filterPartsByLowCardinalityDictionaries`). In both cases it is used after
 /// the query condition cache, the primary key and the skip indexes, so the dictionaries are not read for the parts they
 /// exclude, and on data read, also not for the parts that a query with `LIMIT` does not reach.
@@ -39,13 +39,13 @@ public:
     ~MergeTreeLowCardinalityDictionariesFilter();
 
     /// Whether the part can match the filter. Reads the dictionaries of the part. Thread-safe.
-    bool canMatch(const MergeTreeData::DataPartPtr & part) const;
+    [[nodiscard]] bool canMatch(const MergeTreeData::DataPartPtr & part) const;
 
     /// Reading the dictionaries of a part costs a read per column, which is more than a read of fewer marks could save,
     /// see `min_marks_per_part_to_load_statistics`.
-    size_t getMinMarksPerPart() const { return min_marks_per_part; }
+    [[nodiscard]] size_t getMinMarksPerPart() const { return min_marks_per_part; }
 
-    Names getColumnNames() const;
+    [[nodiscard]] Names getColumnNames() const;
 
 private:
     struct ColumnCondition;
