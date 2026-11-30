@@ -293,13 +293,6 @@ bool haveBoolInSamePlaces(const IDataType & lhs, const IDataType & rhs)
     return true;
 }
 
-bool isCompositeSimpleAggregateFunction(const IDataType & type)
-{
-    const auto * nullable = typeid_cast<const DataTypeNullable *>(&type);
-    const IDataType & nested = nullable ? *nullable->getNestedType() : type;
-    return typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(nested.getCustomName()) && nested.getNumberOfChildren() > 0;
-}
-
 /// `CAST` converts a `Variant` only to an extension of it, matching the alternatives by name.
 bool haveDifferentVariantsInSamePlace(const IDataType & lhs, const IDataType & rhs)
 {
@@ -349,12 +342,7 @@ DataTypePtr findSmallestIntervalSuperType(const DataTypes &types, TypeIndexSet &
 
 bool equalsIncludingBool(const IDataType & lhs, const IDataType & rhs)
 {
-    if (!lhs.equals(rhs))
-        return false;
-    if (isCompositeSimpleAggregateFunction(lhs) || isCompositeSimpleAggregateFunction(rhs)
-        || haveDifferentVariantsInSamePlace(lhs, rhs))
-        return true;
-    return haveBoolInSamePlaces(lhs, rhs);
+    return lhs.equals(rhs) && (haveDifferentVariantsInSamePlace(lhs, rhs) || haveBoolInSamePlaces(lhs, rhs));
 }
 
 template <LeastSupertypeOnError on_error>

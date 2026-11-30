@@ -31,8 +31,7 @@ template <LeastSupertypeOnError on_error = LeastSupertypeOnError::Throw>
 DataTypePtr getLeastSupertype(const DataTypes & types);
 
 /// Whether `lhs.equals(rhs)` and both have `Bool` in the same places: `equals` does not tell `Bool` from `UInt8`.
-/// Only `equals` is checked where `CAST` cannot relabel: a `SimpleAggregateFunction` of a type with children (or
-/// `Nullable` of one), converted element by element, and differently named `Variant`s in the same place.
+/// Only `equals` is checked when differently named `Variant`s are in the same place, as `CAST` cannot convert them.
 bool equalsIncludingBool(const IDataType & lhs, const IDataType & rhs);
 
 /// Same as above but return String type instead of throwing exception.

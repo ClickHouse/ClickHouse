@@ -21,6 +21,7 @@ UInt8	1
 UInt8	2
 Bool	UInt8	UInt8
 [1,2]	Array(UInt8)	[2,1]	Array(UInt8)	[true,false]	Array(Bool)
+Map(String, UInt8)	{'a':1,'b':2}	Map(String, UInt8)	Map(UInt8, String)	Map(UInt8, String)
 UInt8	1
 UInt8	2
 UInt8	1
@@ -82,9 +83,20 @@ Array(AggregateFunction(anyTuple, Tuple(UInt8)))	Array(AggregateFunction(anyTupl
 1	0
 0	1
 1	0
-1
-1
-1
+Tuple(UInt8, UInt8)	1	3
+Tuple(UInt8, UInt8)	2	1
+Tuple(UInt8, UInt8)	1	3
+Tuple(UInt8, UInt8)	2	1
+Array(Tuple(UInt8, UInt8))	1	3
+Array(Tuple(UInt8, UInt8))	2	1
+Array(Tuple(UInt8, UInt8))	1	3
+Array(Tuple(UInt8, UInt8))	2	1
+Map(String, Tuple(UInt8, UInt8))	1	3
+Map(String, Tuple(UInt8, UInt8))	2	1
+Array(Tuple(UInt8, UInt8))	1	3
+Array(Tuple(UInt8, UInt8))	2	1
+Array(Tuple(UInt8, UInt8))	1	3
+Array(Tuple(UInt8, UInt8))	2	1
 0	UInt16
 2	UInt16
 0	UInt16
