@@ -1,0 +1,63 @@
+--- rows
+first
+\N
+
+last
+--- authentication
+--- check_password
+first
+\N
+
+last
+--- check_password
+Access denied: wrong answer to the scramble
+--- switch_to_native
+first
+\N
+
+last
+--- switch_to_native
+Access denied: wrong answer to the second scramble
+--- switch_to_unknown
+Authentication plugin 'dialog' is not supported
+--- switch_to_clear_password
+Authentication plugin 'mysql_clear_password' is not supported
+--- denied
+Access denied for user 'denied'
+--- disconnect_in_auth
+Lost connection to server at 'reading authorization packet'
+--- the connection is used again
+--- reuse
+query 1 of the connection
+query 2 of the connection
+--- multi_result
+first result, query 1
+first result, query 2
+--- close_after_query
+query 1 of the connection
+query 1 of the connection
+--- failures in the middle of a result
+--- error_in_result
+Query execution was interrupted
+--- disconnect_in_result
+Lost connection to server during query
+--- malformed packets
+--- local_infile
+The server has requested a local file, which is not supported
+--- truncated_row
+Received malformed packet
+--- missing_value
+Received malformed packet
+--- too_many_columns
+Received malformed packet
+--- empty_packet
+Received malformed packet
+--- large packets
+20000000	1	0
+5	0	1
+16777211	1	0
+5	0	1
+20000000	1	0
+5	0	1
+--- what the server has seen
+local_infile: the client has closed the connection

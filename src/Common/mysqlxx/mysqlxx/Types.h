@@ -3,30 +3,8 @@
 #include <cstdint>
 #include <string>
 
-#ifndef _mysql_h
+#include <mysqlxx/Protocol.h>
 
-struct st_mysql;
-using MYSQL = st_mysql;
-
-struct st_mysql_res;
-using MYSQL_RES = st_mysql_res;
-
-using MYSQL_ROW = char**;
-
-struct st_mysql_field;
-using MYSQL_FIELD = st_mysql_field;
-
-enum struct enum_field_types { MYSQL_TYPE_DECIMAL, MYSQL_TYPE_TINY, /// NOLINT
-                        MYSQL_TYPE_SHORT, MYSQL_TYPE_LONG,
-                        MYSQL_TYPE_FLOAT, MYSQL_TYPE_DOUBLE,
-                        MYSQL_TYPE_NULL, MYSQL_TYPE_TIMESTAMP,
-                        MYSQL_TYPE_LONGLONG, MYSQL_TYPE_INT24,
-                        MYSQL_TYPE_DATE, MYSQL_TYPE_TIME,
-                        MYSQL_TYPE_DATETIME, MYSQL_TYPE_YEAR,
-                        MYSQL_TYPE_NEWDATE, MYSQL_TYPE_VARCHAR,
-                        MYSQL_TYPE_BIT };
-
-#endif
 
 namespace mysqlxx
 {
@@ -36,8 +14,19 @@ using Int64 = int64_t;
 using UInt32 = uint32_t;
 using Int32 = int32_t;
 
-using MYSQL_LENGTH = unsigned long; /// NOLINT
-using MYSQL_LENGTHS = MYSQL_LENGTH *;
-using MYSQL_FIELDS = MYSQL_FIELD *;
+/// A column of a result set.
+struct Field
+{
+    std::string name;
+    FieldType type = FieldType::Null;
+    /// A combination of `FieldFlag`.
+    uint16_t flags = 0;
+    /// The identifier of the collation.
+    uint16_t charset = 0;
+    /// The maximum length of a value.
+    uint32_t length = 0;
+    /// The number of digits after the decimal point.
+    uint8_t decimals = 0;
+};
 
 }

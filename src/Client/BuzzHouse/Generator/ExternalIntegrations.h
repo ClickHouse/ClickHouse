@@ -8,11 +8,7 @@
 #include <Client/BuzzHouse/Utils/BackgroundWorker.h>
 
 #if USE_MYSQL
-#if __has_include(<mysql.h>)
-#include <mysql.h>
-#else
-#include <mysql/mysql.h>
-#endif
+#include <mysqlxx/Connection.h>
 #endif
 
 #if USE_MONGODB
@@ -118,14 +114,13 @@ class MySQLIntegration : public ClickHouseIntegratedDatabase
 {
 #if defined USE_MYSQL && USE_MYSQL
 private:
-    static void closeMySQLConnection(MYSQL * mysql);
-    using MySQLUniqueKeyPtr = std::unique_ptr<MYSQL, decltype(&closeMySQLConnection)>;
+    using MySQLConnectionPtr = std::unique_ptr<mysqlxx::Connection>;
 
     const bool is_clickhouse;
-    MySQLUniqueKeyPtr mysql_connection;
+    MySQLConnectionPtr mysql_connection;
 
 public:
-    MySQLIntegration(FuzzConfig & fcc, const ServerCredentials & scc, const bool is_click, MySQLUniqueKeyPtr mcon)
+    MySQLIntegration(FuzzConfig & fcc, const ServerCredentials & scc, const bool is_click, MySQLConnectionPtr mcon)
         : ClickHouseIntegratedDatabase(fcc, scc)
         , is_clickhouse(is_click)
         , mysql_connection(std::move(mcon))
@@ -166,7 +161,7 @@ class PostgreSQLIntegration : public ClickHouseIntegratedDatabase
 {
 #if defined USE_LIBPQXX && USE_LIBPQXX
 private:
-    /// No custom deleter: unlike MYSQL* and sqlite3*, the destructor closes safely.
+    /// No custom deleter: unlike sqlite3*, the destructor closes safely.
     std::unique_ptr<pqxx::connection> postgres_connection;
 
     int sqlstateToInt(std::string_view sqlstate);

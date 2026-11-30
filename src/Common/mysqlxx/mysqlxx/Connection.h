@@ -1,64 +1,48 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include <boost/noncopyable.hpp>
 
-#include <Poco/Util/Application.h>
-
-
-#include <mysqlxx/Query.h>
 #include <mysqlxx/Exception.h>
+#include <mysqlxx/Query.h>
+#include <mysqlxx/SSLParams.h>
+#include <mysqlxx/Types.h>
 
 /// NOLINTBEGIN(modernize-macro-to-enum)
 #define MYSQLXX_DEFAULT_TIMEOUT 60
 #define MYSQLXX_DEFAULT_RW_TIMEOUT 1800
-
-/// Disable LOAD DATA LOCAL INFILE because it is insecure
-#define MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE false
-/// See https://dev.mysql.com/doc/c-api/5.7/en/c-api-auto-reconnect.html
 /// NOLINTEND(modernize-macro-to-enum)
+/// Whether a connection which the server has closed while it was idle is opened again by the next command.
 #define MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT true
 
 
 namespace mysqlxx
 {
 
-
-/** LibrarySingleton is used for appropriate initialisation and deinitialisation of MySQL library.
-  * Makes single thread-safe call of mysql_library_init().
-  * Usage:
-  *     LibrarySingleton::instance();
-  */
-class LibrarySingleton : private boost::noncopyable
-{
-public:
-    static auto & instance();
-
-private:
-    LibrarySingleton();
-    ~LibrarySingleton();
-};
+class PacketChannel;
+class PacketReader;
+class Transport;
 
 
-/** MySQL connection.
+/** A connection to a MySQL server: an implementation of the client side of the MySQL protocol.
+  *
+  * It connects over TCP or a Unix domain socket, encrypts the connection with TLS when the server supports it,
+  * authenticates with `mysql_native_password`, `caching_sha2_password` or `sha256_password`, optionally
+  * compresses the traffic with zlib, and runs queries with the text protocol, reading the result row by row.
+  *
   * Usage:
   *        mysqlxx::Connection connection("Test", "127.0.0.1", "root", "qwerty", 3306);
+  *        mysqlxx::UseQueryResult result = connection.query("SELECT 1").use();
   *
-  * Or with Poco library configuration:
-  *        mysqlxx::Connection connection("mysql_params");
-  *
-  * Or using socket:
+  * Or using a socket (it is used only if the server is `localhost` or empty):
   *        mysqlxx::Connection connection("Test", "localhost", "root", "qwerty", 0, "/path/to/socket/file.sock");
   *
-  * Or using custom certificate authority file:
-  *        mysqlxx::Connection connection("Test", "localhost", "root", "qwerty", 3306, "/path/to/ca/file.pem");
-  *
-  * Or using custom certificate and key file:
-  *        mysqlxx::Connection connection("Test", "localhost", "root", "qwerty", 3306, "", "/path/to/cert/file.pem", "/path/to/key/file.pem");
-  *
-  * Attention! It's strictly recommended to use connection in thread where it was created.
-  * In order to use connection in other thread, you should call MySQL C API function mysql_thread_init() before and
-  * mysql_thread_end() after working with it.
+  * A connection is used by one thread at a time.
   */
 class Connection final : private boost::noncopyable
 {
@@ -66,8 +50,6 @@ public:
     /// For delayed initialisation
     Connection();
 
-    /// Creates connection. Either port either socket should be specified.
-    /// If server is localhost and socket is not empty, than socket is used. Otherwise, server and port is used.
     Connection(
         const char * db,
         const char * server,
@@ -75,84 +57,28 @@ public:
         const char * password = nullptr,
         unsigned port = 0,
         const char * socket = "",
-        const char * ssl_ca = "",
-        const char * ssl_cert = "",
-        const char * ssl_key = "",
+        const SSLParams & ssl_params = {},
         unsigned timeout = MYSQLXX_DEFAULT_TIMEOUT,
         unsigned rw_timeout = MYSQLXX_DEFAULT_RW_TIMEOUT,
-        bool enable_local_infile = MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE,
         bool opt_reconnect = MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT,
-        bool enable_compression = false,
-        const char * ssl_key_passphrase = "");
-
-    /// Creates connection. Can be used if Poco::Util::Application is using.
-    /// All settings will be got from config_name section of configuration.
-    explicit Connection(const std::string & config_name);
+        bool enable_compression = false);
 
     ~Connection();
 
     /// Provides delayed initialization or reconnection with other settings.
-    void connect(const char * db,
+    /// Throws `ConnectionFailed`. While it runs, the cancellation of the query of the current thread ends the attempt.
+    void connect(
+        const char * db,
         const char * server,
         const char * user,
         const char * password,
         unsigned port,
         const char * socket,
-        const char* ssl_ca,
-        const char* ssl_cert,
-        const char* ssl_key,
+        const SSLParams & ssl_params = {},
         unsigned timeout = MYSQLXX_DEFAULT_TIMEOUT,
         unsigned rw_timeout = MYSQLXX_DEFAULT_RW_TIMEOUT,
-        bool enable_local_infile = MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE,
         bool opt_reconnect = MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT,
-        bool enable_compression = false,
-        const char * ssl_key_passphrase = "");
-
-    void connect(const std::string & config_name)
-    {
-        Poco::Util::LayeredConfiguration & cfg = Poco::Util::Application::instance().config();
-
-        std::string db = cfg.getString(config_name + ".db", "");
-        std::string server = cfg.getString(config_name + ".host");
-        std::string user = cfg.getString(config_name + ".user");
-        std::string password = cfg.getString(config_name + ".password");
-        unsigned port = cfg.getInt(config_name + ".port", 0);
-        std::string socket = cfg.getString(config_name + ".socket", "");
-        std::string ssl_ca = cfg.getString(config_name + ".ssl_ca", "");
-        std::string ssl_cert = cfg.getString(config_name + ".ssl_cert", "");
-        std::string ssl_key = cfg.getString(config_name + ".ssl_key", "");
-        std::string ssl_key_passphrase = cfg.getString(config_name + ".ssl_key_passphrase", "");
-        bool enable_local_infile = cfg.getBool(config_name + ".enable_local_infile", MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE);
-        bool opt_reconnect = cfg.getBool(config_name + ".opt_reconnect", MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT);
-        bool enable_compression = cfg.getBool(config_name + ".enable_compression", false);
-
-        unsigned timeout =
-            cfg.getInt(config_name + ".connect_timeout",
-                cfg.getInt("mysql_connect_timeout",
-                    MYSQLXX_DEFAULT_TIMEOUT));
-
-        unsigned rw_timeout =
-            cfg.getInt(config_name + ".rw_timeout",
-                cfg.getInt("mysql_rw_timeout",
-                    MYSQLXX_DEFAULT_RW_TIMEOUT));
-
-        connect(
-                db.c_str(),
-                server.c_str(),
-                user.c_str(),
-                password.c_str(),
-                port,
-                socket.c_str(),
-                ssl_ca.c_str(),
-                ssl_cert.c_str(),
-                ssl_key.c_str(),
-                timeout,
-                rw_timeout,
-                enable_local_infile,
-                opt_reconnect,
-                enable_compression,
-                ssl_key_passphrase.c_str());
-    }
+        bool enable_compression = false);
 
     /// If MySQL connection was established.
     [[nodiscard]] bool connected() const;
@@ -160,21 +86,102 @@ public:
     /// Disconnect from MySQL.
     void disconnect();
 
-    /// Tries to reconnect if connection was lost. Is true if connection is established after call.
+    /// Checks that the server answers. Tries to reconnect if connection was lost and reconnection is allowed.
+    /// Is true if connection is established after call.
     bool ping();
 
     /// Creates query. It can be set with query string or later.
     Query query(const std::string & str);
 
-    /// Get MySQL C API MYSQL object.
-    MYSQL * getDriver();
+    /// The identifier of the connection on the server, the one that `KILL QUERY` takes. It changes after a reconnection.
+    [[nodiscard]] uint64_t getConnectionID() const { return connection_id; }
 
-    uint64_t getDriverThreadID();
+    /// The value of the `AUTO_INCREMENT` column of the last `INSERT`.
+    [[nodiscard]] uint64_t getInsertID() const { return insert_id; }
+
+    /// Appends to a message of an error the query it belongs to and the address of the server.
+    [[nodiscard]] std::string describeError(const std::string & message, const std::string & query = "") const;
+
+    /// The rest is for `Query` and `UseQueryResult`.
+
+    /// Sends the query and reads the beginning of its result. Throws `Exception` with the error number
+    /// of the server or of the client.
+    void sendQuery(std::string_view query);
+
+    /// Whether the last query has returned a result set which is not read to its end yet.
+    [[nodiscard]] bool hasResult() const { return state == State::ReadingRows; }
+
+    /// The columns of the result set of the last query.
+    [[nodiscard]] const std::vector<Field> & getFields() const { return fields; }
+
+    /// Reads the next row of the result set. A value is a pointer into the memory of the connection, which is valid
+    /// until its next method is called, or null. Returns false if there are no more rows.
+    bool fetchRow(std::vector<const char *> & values, std::vector<size_t> & lengths);
+
+    /// Skips the rows which were not read, so that the connection can run the next query.
+    void skipResult() noexcept;
 
 private:
-    std::unique_ptr<MYSQL> driver;
-    bool is_initialized = false;
+    enum class State : uint8_t
+    {
+        /// Between commands.
+        Ready,
+        /// A command is sent and its response is not read yet.
+        ReadingResponse,
+        /// The rows of a result set are being read.
+        ReadingRows,
+    };
+
+    struct Parameters
+    {
+        std::string db;
+        std::string server;
+        std::string user;
+        std::string password;
+        unsigned port = 0;
+        std::string socket;
+        SSLParams ssl_params;
+        unsigned connect_timeout = MYSQLXX_DEFAULT_TIMEOUT;
+        unsigned rw_timeout = MYSQLXX_DEFAULT_RW_TIMEOUT;
+        bool opt_reconnect = MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT;
+        bool enable_compression = false;
+    };
+
+    /// Opens the connection with `parameters`: connects, authenticates and sets the character set.
+    void establish();
+    void authenticate(std::string method, std::string scramble);
+    [[nodiscard]] std::string makeAuthenticationResponse(std::string_view method, std::string_view scramble) const;
+    /// Opens the connection again if that is allowed, otherwise throws `Exception` saying that the server has gone away.
+    void reconnect();
+
+    void sendCommand(uint8_t command, std::string_view argument);
+    /// Reads a packet of the opening of a connection. `stage` is what the error says if the connection is lost.
+    std::string_view readPacketWhileConnecting(const char * stage);
+    /// Reads a packet of a response to a command. Throws if it is an error packet or if the connection is lost.
+    std::string_view readResponse();
+    void readQueryResponse();
+    void readOK(std::string_view packet);
+    void readEndOfData(std::string_view packet);
+    /// Reads and throws away the results which follow the one that has just ended, if there are any.
+    void skipMoreResults();
+    [[noreturn]] void throwServerError(std::string_view packet);
+    /// The connection cannot be used anymore: the stream is in an unknown state.
+    void abandon() noexcept;
+
+    Parameters parameters;
+
+    std::unique_ptr<Transport> transport;
+    std::unique_ptr<PacketChannel> channel;
+
+    /// True after a successful `connect` and until `disconnect`, even if the server has closed the connection since.
     bool is_connected = false;
+    bool is_establishing = false;
+    State state = State::Ready;
+
+    uint64_t connection_id = 0;
+    uint16_t server_status = 0;
+    uint64_t insert_id = 0;
+    std::vector<Field> fields;
 };
 
 

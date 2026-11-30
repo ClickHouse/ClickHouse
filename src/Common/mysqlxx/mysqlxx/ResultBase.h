@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include <mysqlxx/Types.h>
 
 namespace mysqlxx
@@ -18,30 +20,29 @@ class Query;
 class ResultBase
 {
 public:
-    ResultBase(MYSQL_RES * res_, Connection * conn_, const Query * query_);
+    ResultBase(Connection * conn_, const Query * query_);
 
     ResultBase(const ResultBase &) = delete;
     ResultBase & operator=(const ResultBase &) = delete;
-    ResultBase(ResultBase &&) = default;
-    ResultBase & operator=(ResultBase &&) = default;
+    ResultBase(ResultBase && other) noexcept;
+    ResultBase & operator=(ResultBase &&) = delete;
 
     Connection * getConnection() { return conn; }
-    MYSQL_FIELDS getFields() { return fields; }
-    [[nodiscard]] unsigned getNumFields() const { return num_fields; }
-    MYSQL_RES * getRes() { return res; }
+    [[nodiscard]] const std::vector<Field> & getFields() const { return fields; }
+    [[nodiscard]] unsigned getNumFields() const { return static_cast<unsigned>(fields.size()); }
     [[nodiscard]] const Query * getQuery() const { return query; }
 
-    [[nodiscard]] MYSQL_FIELD & getField(size_t n) const;
+    [[nodiscard]] const Field & getField(size_t n) const;
     [[nodiscard]] std::string getFieldName(size_t n) const;
 
+    /// Skips the rows which were not read: the connection cannot run the next query before that.
     virtual ~ResultBase();
 
 protected:
-    MYSQL_RES * res;
+    /// Null after the result was moved from.
     Connection * conn;
     const Query * query;
-    MYSQL_FIELDS fields;
-    unsigned num_fields;
+    std::vector<Field> fields;
 };
 
 }

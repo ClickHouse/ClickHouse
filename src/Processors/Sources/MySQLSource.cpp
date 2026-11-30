@@ -119,7 +119,7 @@ void MySQLWithFailoverSource::onStart()
         {
             mysqlxx::PoolWithFailover::Entry entry = pool->get();
             mysqlxx::Connection & mysql_conn = entry;
-            mysql_connection_id = mysql_conn.getDriverThreadID();
+            mysql_connection_id = mysql_conn.getConnectionID();
             LOG_TEST(log, "Get data from database");
             connection = std::make_unique<Connection>(entry, query_str);
             break;
@@ -196,8 +196,9 @@ void MySQLWithFailoverSource::onCancel() noexcept
         {
             /// May run on a thread of the cancelled query, which would otherwise refuse to acquire a connection.
             ThreadStatus::QueryCancellationBlocker cancellation_blocker;
-            auto cancel_connection = std::make_unique<Connection>(pool->get(), kill_query);
-            cancel_connection->query.execute();
+            /// The statement has no result set, so it is not run as a query of a source.
+            mysqlxx::PoolWithFailover::Entry cancel_entry = pool->get();
+            cancel_entry->query(kill_query).execute();
             LOG_DEBUG(log, "Successfully cancelled MySQL query with connection ID {}", connection_id);
         }
         catch (const mysqlxx::ConnectionFailed & e)
@@ -332,7 +333,7 @@ namespace
         }
     }
 
-    void insertValue(const IDataType & data_type, IColumn & column, const ValueType type, const mysqlxx::Value & value, size_t & read_bytes_size, enum enum_field_types mysql_type, UInt32 max_wkb_geometry_elements)
+    void insertValue(const IDataType & data_type, IColumn & column, const ValueType type, const mysqlxx::Value & value, size_t & read_bytes_size, mysqlxx::FieldType mysql_type, UInt32 max_wkb_geometry_elements)
     {
         switch (type)
         {
@@ -350,7 +351,7 @@ namespace
                 break;
             case ValueType::vtUInt64:
             {
-                if (mysql_type == enum_field_types::MYSQL_TYPE_BIT)
+                if (mysql_type == mysqlxx::FieldType::Bit)
                 {
                     const size_t n = value.size();
                     assert_cast<ColumnUInt64 &>(column).insertValue(parseMySQLBitValue({value.data(), n}));
@@ -377,7 +378,7 @@ namespace
                 break;
             case ValueType::vtInt64:
             {
-                if (mysql_type == enum_field_types::MYSQL_TYPE_TIME)
+                if (mysql_type == mysqlxx::FieldType::Time)
                 {
                     String time_str(value.data(), value.size());
                     bool negative = time_str.starts_with("-");
@@ -411,11 +412,11 @@ namespace
                 read_bytes_size += 8;
                 break;
             case ValueType::vtEnum8:
-                assert_cast<ColumnInt8 &>(column).insertValue(static_cast<Int8>(assert_cast<const DataTypeEnum<Int8> &>(data_type).castToValue(value.data()).safeGet<Int8>()));
+                assert_cast<ColumnInt8 &>(column).insertValue(static_cast<Int8>(assert_cast<const DataTypeEnum<Int8> &>(data_type).castToValue(value.getString()).safeGet<Int8>()));
                 read_bytes_size += assert_cast<ColumnInt8 &>(column).byteSize();
                 break;
             case ValueType::vtEnum16:
-                assert_cast<ColumnInt16 &>(column).insertValue(static_cast<Int16>(assert_cast<const DataTypeEnum<Int16> &>(data_type).castToValue(value.data()).safeGet<Int16>()));
+                assert_cast<ColumnInt16 &>(column).insertValue(static_cast<Int16>(assert_cast<const DataTypeEnum<Int16> &>(data_type).castToValue(value.getString()).safeGet<Int16>()));
                 read_bytes_size += assert_cast<ColumnInt16 &>(column).byteSize();
                 break;
             case ValueType::vtString:

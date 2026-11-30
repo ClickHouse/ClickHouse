@@ -91,11 +91,10 @@ std::string getPoolEntryName(const Poco::Util::AbstractConfiguration & config,
         const int connect_timeout
             = config.getInt(prefix + ".connect_timeout", config.getInt("mysql_connect_timeout", MYSQLXX_DEFAULT_TIMEOUT));
         const int rw_timeout = config.getInt(prefix + ".rw_timeout", config.getInt("mysql_rw_timeout", MYSQLXX_DEFAULT_RW_TIMEOUT));
-        const bool local_infile = get_bool_param(prefix, "enable_local_infile", MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE);
         const bool opt_reconnect = get_bool_param(prefix, "opt_reconnect", MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT);
 
         return "&connect_timeout=" + std::to_string(connect_timeout) + "&rw_timeout=" + std::to_string(rw_timeout)
-            + "&local_infile=" + (local_infile ? "1" : "0") + "&opt_reconnect=" + (opt_reconnect ? "1" : "0");
+            + "&opt_reconnect=" + (opt_reconnect ? "1" : "0");
     };
 
     if (config.has(config_name + ".replica"))

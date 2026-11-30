@@ -1,236 +1,196 @@
-#if __has_include(<mysql.h>)
-#include <mysql.h>
-#else
-#include <mysql/mysql.h>
-#endif
-
 #include <mysqlxx/Connection.h>
-#include <mysqlxx/Exception.h>
 
-#include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
+#include <mysqlxx/Authentication.h>
+#include <mysqlxx/PacketChannel.h>
+#include <mysqlxx/PacketReader.h>
+#include <mysqlxx/Protocol.h>
+#include <mysqlxx/Transport.h>
+
+#include <Common/config_version.h>
+#include <base/scope_guard.h>
+
+#include <fmt/format.h>
 
 #include <algorithm>
-#include <cerrno>
-#include <ctime>
-#include <poll.h>
+#include <unistd.h>
 
-static inline const char* ifNotEmpty(const char* s)
-{
-    return s && *s ? s : nullptr;
-}
-
-namespace
-{
-
-/// Installed as MARIADB_OPT_IO_WAIT: `timeout` is in milliseconds and <= 0 waits indefinitely;
-/// returns 1 when the socket is ready and a value below 1 on failure.
-int cancellationAwareIoWait(my_socket handle, my_bool is_read, int timeout) noexcept
-{
-    static constexpr int slice_ms = 200;
-
-    try
-    {
-        pollfd poll_fd{};
-        poll_fd.fd = handle;
-        poll_fd.events = is_read ? POLLIN : POLLOUT;
-
-        const bool bounded = timeout > 0;
-        timespec start{};
-        if (bounded)
-            clock_gettime(CLOCK_MONOTONIC, &start);
-
-        int remaining = timeout;
-        while (true)
-        {
-            const int rc = poll(&poll_fd, 1, bounded ? std::min(remaining, slice_ms) : slice_ms);
-
-            if (rc != 0 && !(rc == -1 && errno == EINTR))
-                return rc;
-
-            if (DB::CurrentThread::isInitialized() && DB::CurrentThread::get().isQueryCanceled())
-                return 0;
-
-            if (bounded)
-            {
-                timespec now{};
-                clock_gettime(CLOCK_MONOTONIC, &now);
-                const int64_t elapsed_ms
-                    = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
-                remaining = timeout - static_cast<int>(elapsed_ms);
-                if (remaining <= 0)
-                {
-                    errno = ETIMEDOUT;
-                    return 0;
-                }
-            }
-        }
-    }
-    /// Ok: called from the connector's C frames, so nothing may escape; 0 is the failure it already handles.
-    catch (...)
-    {
-        return 0;
-    }
-}
-
-struct ScopedCancellationAwareIoWait
-{
-    MYSQL * driver;
-
-    explicit ScopedCancellationAwareIoWait(MYSQL * driver_) : driver(driver_)
-    {
-        mysql_options(driver, MARIADB_OPT_IO_WAIT, reinterpret_cast<const void *>(&cancellationAwareIoWait));
-    }
-
-    /// A failed connect leaves `options.extension` null if reallocating it fails, and the
-    /// connector dereferences it unconditionally.
-    ~ScopedCancellationAwareIoWait()
-    {
-        if (driver->options.extension)
-            mysql_options(driver, MARIADB_OPT_IO_WAIT, nullptr);
-    }
-};
-
-}
 
 namespace mysqlxx
 {
 
-LibrarySingleton::LibrarySingleton()
+namespace
 {
-    if (mysql_library_init(0, nullptr, nullptr))
-        throw Exception("Cannot initialize MySQL library.");
+
+/// The largest number of columns of a result set the client agrees to read.
+/// MySQL and MariaDB limit a table to 4096 columns, a result set can be somewhat wider.
+constexpr uint64_t max_fields = 65535;
+
+const char * ifNotNull(const char * s)
+{
+    return s ? s : "";
 }
 
-LibrarySingleton::~LibrarySingleton()
+void writeInteger(std::string & out, uint64_t value, size_t size)
 {
-    mysql_library_end();
+    for (size_t i = 0; i < size; ++i)
+        out.push_back(static_cast<char>((value >> (8 * i)) & 0xFF));
 }
 
-auto & LibrarySingleton::instance()
+void writeLengthEncodedInteger(std::string & out, uint64_t value)
 {
-    static LibrarySingleton instance;
-    return instance;
+    if (value < 0xFB)
+    {
+        writeInteger(out, value, 1);
+    }
+    else if (value <= 0xFFFF)
+    {
+        out.push_back(static_cast<char>(0xFC));
+        writeInteger(out, value, 2);
+    }
+    else if (value <= 0xFFFFFF)
+    {
+        out.push_back(static_cast<char>(0xFD));
+        writeInteger(out, value, 3);
+    }
+    else
+    {
+        out.push_back(static_cast<char>(0xFE));
+        writeInteger(out, value, 8);
+    }
 }
+
+void writeLengthEncodedString(std::string & out, std::string_view value)
+{
+    writeLengthEncodedInteger(out, value.size());
+    out += value;
+}
+
+void writeNullTerminatedString(std::string & out, std::string_view value)
+{
+    out += value;
+    out.push_back('\0');
+}
+
+uint8_t marker(std::string_view packet)
+{
+    if (packet.empty())
+        PacketReader::throwMalformed();
+    return static_cast<uint8_t>(packet[0]);
+}
+
+/// The end of the columns or of the rows of a result set. A row can start with the same byte:
+/// then it is a string of at least 2^24 bytes, so the packet is much longer.
+bool isEndOfData(std::string_view packet)
+{
+    return marker(packet) == PacketMarker::END_OF_DATA && packet.size() < 9;
+}
+
+/// The scramble is followed by a zero byte, which is not a part of it.
+std::string toScramble(std::string_view data)
+{
+    return std::string(data.substr(0, std::min(data.size(), Authentication::SCRAMBLE_LENGTH)));
+}
+
+/// The server certificate is not checked against the name of a server on the same machine,
+/// like in the client libraries of MySQL and MariaDB.
+bool isLocalAddress(const std::string & host)
+{
+    return host == "127.0.0.1" || host == "::1";
+}
+
+/// What the client tells the server about itself. It is shown in `performance_schema.session_connect_attrs`.
+std::string makeConnectionAttributes(const std::string & server)
+{
+    std::string attributes;
+    auto add = [&](std::string_view name, std::string_view value)
+    {
+        writeLengthEncodedString(attributes, name);
+        writeLengthEncodedString(attributes, value);
+    };
+
+    add("_client_name", "ClickHouse");
+    add("_client_version", VERSION_STRING);
+    add("_pid", std::to_string(getpid()));
+    add("_server_host", server);
+
+    std::string res;
+    writeLengthEncodedString(res, attributes);
+    return res;
+}
+
+}
+
 
 Connection::Connection()
-    : driver(std::make_unique<MYSQL>())
+    : transport(std::make_unique<Transport>())
+    , channel(std::make_unique<PacketChannel>(*transport))
 {
-    /// MySQL library initialization.
-    LibrarySingleton::instance();
 }
 
 Connection::Connection(
-    const char* db,
-    const char* server,
-    const char* user,
-    const char* password,
-    unsigned port,
-    const char * socket,
-    const char* ssl_ca,
-    const char* ssl_cert,
-    const char* ssl_key,
-    unsigned timeout,
-    unsigned rw_timeout,
-    bool enable_local_infile,
-    bool opt_reconnect,
-    bool enable_compression,
-    const char * ssl_key_passphrase)
-    : Connection()
-{
-    connect(db, server, user, password, port, socket, ssl_ca, ssl_cert, ssl_key, timeout, rw_timeout, enable_local_infile, opt_reconnect, enable_compression, ssl_key_passphrase);
-}
-
-Connection::Connection(const std::string & config_name)
-    : Connection()
-{
-    connect(config_name);
-}
-
-Connection::~Connection()
-{
-    disconnect();
-    mysql_thread_end();
-}
-
-void Connection::connect(const char* db,
+    const char * db,
     const char * server,
     const char * user,
     const char * password,
     unsigned port,
     const char * socket,
-    const char * ssl_ca,
-    const char * ssl_cert,
-    const char * ssl_key,
+    const SSLParams & ssl_params,
     unsigned timeout,
     unsigned rw_timeout,
-    bool enable_local_infile,
     bool opt_reconnect,
-    bool enable_compression,
-    const char * ssl_key_passphrase)
+    bool enable_compression)
+    : Connection()
+{
+    connect(db, server, user, password, port, socket, ssl_params, timeout, rw_timeout, opt_reconnect, enable_compression);
+}
+
+Connection::~Connection()
+{
+    disconnect();
+}
+
+void Connection::connect(
+    const char * db,
+    const char * server,
+    const char * user,
+    const char * password,
+    unsigned port,
+    const char * socket,
+    const SSLParams & ssl_params,
+    unsigned timeout,
+    unsigned rw_timeout,
+    bool opt_reconnect,
+    bool enable_compression)
 {
     if (is_connected)
         disconnect();
 
-    if (!mysql_init(driver.get()))
-        throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
-    is_initialized = true;
+    parameters.db = ifNotNull(db);
+    parameters.server = ifNotNull(server);
+    parameters.user = ifNotNull(user);
+    parameters.password = ifNotNull(password);
+    parameters.port = port;
+    parameters.socket = ifNotNull(socket);
+    parameters.ssl_params = ssl_params;
+    parameters.connect_timeout = timeout;
+    parameters.rw_timeout = rw_timeout;
+    parameters.opt_reconnect = opt_reconnect;
+    parameters.enable_compression = enable_compression;
 
-    /// Set timeouts.
-    if (mysql_options(driver.get(), MYSQL_OPT_CONNECT_TIMEOUT, &timeout))
-        throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
+    if (!ssl_params.key_passphrase.empty() && ssl_params.key_path.empty() && ssl_params.key_pem.empty())
+        throw ConnectionFailed("ssl_key_passphrase is set but no client key was given", 0);
 
-    if (mysql_options(driver.get(), MYSQL_OPT_READ_TIMEOUT, &rw_timeout))
-        throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
+    transport->setCancellable(true);
+    SCOPE_EXIT(transport->setCancellable(false));
 
-    if (mysql_options(driver.get(), MYSQL_OPT_WRITE_TIMEOUT, &rw_timeout))
-        throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
-
-    /// Disable LOAD DATA LOCAL INFILE because it is insecure if necessary.
-    unsigned enable_local_infile_arg = static_cast<unsigned>(enable_local_infile);
-    if (mysql_options(driver.get(), MYSQL_OPT_LOCAL_INFILE, &enable_local_infile_arg))
-        throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
-
-    /// See C API Developer Guide: Automatic Reconnection Control
-    if (mysql_options(driver.get(), MYSQL_OPT_RECONNECT, reinterpret_cast<const char *>(&opt_reconnect)))
-        throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
-
-    /// Enable classic MySQL protocol compression if requested.
-    if (enable_compression && mysql_options(driver.get(), MYSQL_OPT_COMPRESS, nullptr))
-        throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
-
-    /// Specifies particular ssl key and certificate if it needs
-    if (mysql_ssl_set(driver.get(), ifNotEmpty(ssl_key), ifNotEmpty(ssl_cert), ifNotEmpty(ssl_ca), nullptr, nullptr))
-        throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
-
-    /// mariadb-connector-c hands this to OpenSSL when the private key is encrypted
-    /// (`BEGIN ENCRYPTED PRIVATE KEY`). Without it the client library cannot load such a key.
-    if (ifNotEmpty(ssl_key_passphrase))
+    try
     {
-        if (!ifNotEmpty(ssl_key))
-            throw ConnectionFailed("ssl_key_passphrase is set but no client key was given", 0);
-
-        if (mysql_options(driver.get(), MARIADB_OPT_TLS_PASSPHRASE, ssl_key_passphrase))
-            throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
+        establish();
     }
-
-    /// Without an explicit socket, use TCP to the given port: otherwise `localhost` goes to the library's default socket.
-    if (!ifNotEmpty(socket))
+    catch (const Exception & e)
     {
-        unsigned protocol = MYSQL_PROTOCOL_TCP;
-        if (mysql_options(driver.get(), MYSQL_OPT_PROTOCOL, &protocol))
-            throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
-    }
-
-    {
-        ScopedCancellationAwareIoWait io_wait_guard(driver.get());
-
-        if (!mysql_real_connect(driver.get(), server, user, password, db, port, ifNotEmpty(socket), driver->client_flag))
-            throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
-
-        /// Sets UTF-8 as default encoding. See https://mariadb.com/kb/en/mysql_set_character_set/
-        if (mysql_set_character_set(driver.get(), "utf8mb4"))
-            throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
+        abandon();
+        throw ConnectionFailed(describeError(e.message()), e.code());
     }
 
     is_connected = true;
@@ -243,16 +203,616 @@ bool Connection::connected() const
 
 void Connection::disconnect()
 {
-    if (!is_initialized)
+    if (!is_connected)
         return;
 
-    // If driver->free_me, then mysql_close will deallocate memory by calling 'free' function.
-    chassert(driver && !driver->free_me);
-    mysql_close(driver.get());
-    memset(driver.get(), 0, sizeof(*driver));
+    /// Tell the server that the client is leaving, so that it does not count the connection as aborted.
+    if (transport->isOpen() && state == State::Ready)
+    {
+        try
+        {
+            channel->startCommand();
+            const char command = static_cast<char>(Command::Quit);
+            channel->writePacket({&command, 1});
+            channel->flush();
+        }
+        catch (...) /// NOLINT(bugprone-empty-catch) Ok: the connection is closed anyway.
+        {
+        }
+    }
 
-    is_initialized = false;
+    abandon();
     is_connected = false;
+}
+
+void Connection::abandon() noexcept
+{
+    transport->close();
+    state = State::Ready;
+    server_status = 0;
+}
+
+std::string Connection::describeError(const std::string & message, const std::string & query) const
+{
+    return fmt::format(
+        "{}{} ({}:{})", message, query.empty() ? "" : " while executing query: '" + query + "'", parameters.server, parameters.port);
+}
+
+std::string_view Connection::readPacketWhileConnecting(const char * stage)
+{
+    try
+    {
+        return channel->readPacket();
+    }
+    catch (const TransportError & e)
+    {
+        if (e.code() == CR_SSL_CONNECTION_ERROR)
+            throw;
+        throw Exception(
+            fmt::format("Lost connection to server at '{}', system error: {} ({})", stage, e.system_error, e.message()), CR_SERVER_LOST);
+    }
+}
+
+void Connection::throwServerError(std::string_view packet)
+{
+    PacketReader reader(packet);
+    reader.skip(1);
+    const int code = reader.readUInt16();
+    /// The SQLSTATE is absent in the errors which the server sends before the handshake.
+    if (!reader.empty() && reader.peek() == '#')
+        reader.skip(std::min<size_t>(reader.available(), 6));
+    throw Exception(std::string(reader.readRest()), code);
+}
+
+void Connection::readOK(std::string_view packet)
+{
+    PacketReader reader(packet);
+    reader.skip(1);
+    reader.readLengthEncodedInteger(); /// The number of affected rows.
+    insert_id = reader.readLengthEncodedInteger();
+    server_status = reader.readUInt16();
+}
+
+void Connection::readEndOfData(std::string_view packet)
+{
+    PacketReader reader(packet);
+    reader.skip(1);
+    /// Servers older than 4.1 send the marker alone.
+    if (reader.available() >= 4)
+    {
+        reader.skip(2); /// The number of warnings.
+        server_status = reader.readUInt16();
+    }
+}
+
+std::string Connection::makeAuthenticationResponse(std::string_view method, std::string_view scramble) const
+{
+    if (method == Authentication::CACHING_SHA2_PASSWORD)
+        return Authentication::scrambleCachingSHA2Password(parameters.password, scramble);
+
+    if (method == Authentication::SHA256_PASSWORD)
+    {
+        /// The password itself is sent over an encrypted connection.
+        if (transport->isEncrypted())
+            return parameters.password + '\0';
+        if (parameters.password.empty())
+            return {};
+        /// Otherwise it is encrypted with the public key of the server: ask for it.
+        return std::string(1, '\x01');
+    }
+
+    return Authentication::scrambleNativePassword(parameters.password, scramble);
+}
+
+void Connection::authenticate(std::string method, std::string scramble)
+{
+    static constexpr auto stage = "reading authorization packet";
+
+    /// `caching_sha2_password` sends the password itself if nobody can read it on the way.
+    const bool is_secure = transport->isEncrypted() || transport->isUnixSocket();
+
+    while (true)
+    {
+        std::string_view packet = readPacketWhileConnecting(stage);
+
+        switch (marker(packet))
+        {
+            case PacketMarker::ERROR:
+                throwServerError(packet);
+
+            case PacketMarker::OK:
+                readOK(packet);
+                return;
+
+            case PacketMarker::END_OF_DATA:
+            {
+                /// The account uses another authentication method than the one the handshake was answered with.
+                if (packet.size() == 1)
+                    throw Exception(
+                        "Authentication plugin 'mysql_old_password' is not supported", CR_AUTH_PLUGIN_CANNOT_LOAD);
+
+                PacketReader reader(packet);
+                reader.skip(1);
+                method = reader.readNullTerminatedString();
+                scramble = toScramble(reader.readRest());
+
+                if (!Authentication::isSupported(method))
+                    throw Exception(
+                        fmt::format("Authentication plugin '{}' is not supported", method), CR_AUTH_PLUGIN_CANNOT_LOAD);
+
+                channel->writePacket(makeAuthenticationResponse(method, scramble));
+                channel->flush();
+                break;
+            }
+
+            case PacketMarker::AUTH_MORE_DATA:
+            {
+                const std::string_view data = packet.substr(1);
+
+                if (method == Authentication::CACHING_SHA2_PASSWORD)
+                {
+                    /// The server has the password in its cache and has checked the scramble against it.
+                    if (data == std::string_view("\x03", 1))
+                        break;
+
+                    /// It does not, so it needs the password itself.
+                    if (data != std::string_view("\x04", 1))
+                        throw Exception("Error in server handshake", CR_SERVER_HANDSHAKE_ERR);
+
+                    if (is_secure)
+                    {
+                        channel->writePacket(parameters.password, std::string_view("\0", 1));
+                    }
+                    else
+                    {
+                        channel->writePacket(std::string_view("\x02", 1));
+                        channel->flush();
+
+                        packet = readPacketWhileConnecting(stage);
+                        if (marker(packet) == PacketMarker::ERROR)
+                            throwServerError(packet);
+                        if (marker(packet) != PacketMarker::AUTH_MORE_DATA)
+                            throw Exception("Couldn't read RSA public key from server", CR_AUTH_PLUGIN_ERR);
+
+                        channel->writePacket(Authentication::encryptPassword(parameters.password, scramble, packet.substr(1)));
+                    }
+                    channel->flush();
+                }
+                else if (method == Authentication::SHA256_PASSWORD)
+                {
+                    /// The public key which was asked for.
+                    channel->writePacket(Authentication::encryptPassword(parameters.password, scramble, data));
+                    channel->flush();
+                }
+                else
+                    throw Exception("Error in server handshake", CR_SERVER_HANDSHAKE_ERR);
+                break;
+            }
+
+            default:
+                throw Exception("Error in server handshake", CR_SERVER_HANDSHAKE_ERR);
+        }
+    }
+}
+
+void Connection::establish()
+{
+    abandon();
+    channel->resetState();
+    fields.clear();
+    insert_id = 0;
+
+    /// A connection which breaks while it is being opened is not opened once more from inside.
+    is_establishing = true;
+    SCOPE_EXIT(is_establishing = false);
+
+    if (parameters.port > 65535)
+        throw Exception(fmt::format("Invalid port {}", parameters.port), CR_CONNECTION_ERROR);
+
+    /// Until the server has accepted the client, the timeout of the connection applies to every wait.
+    transport->setTimeout(parameters.connect_timeout);
+
+    const std::string host = parameters.server.empty() ? "localhost" : parameters.server;
+
+    /// Like in the client libraries of MySQL and MariaDB, the socket is for a server on the same machine.
+    const bool use_socket = !parameters.socket.empty() && host == "localhost";
+    if (use_socket)
+        transport->connectUnixSocket(parameters.socket);
+    else
+        transport->connectTCP(host, static_cast<uint16_t>(parameters.port));
+
+    /// The server starts with a handshake packet, or with an error if it does not accept the client at all.
+    std::string_view packet = readPacketWhileConnecting("handshake: reading initial communication packet");
+    if (marker(packet) == PacketMarker::ERROR)
+        throwServerError(packet);
+
+    PacketReader reader(packet);
+    const uint8_t protocol_version = reader.readUInt8();
+    if (protocol_version != 10)
+        throw Exception(
+            fmt::format("Protocol mismatch. Server Version = {} Client Version = 10", protocol_version), CR_VERSION_ERROR);
+
+    reader.readNullTerminatedString(); /// The version of the server.
+    connection_id = reader.readUInt32();
+    std::string scramble(reader.readBytes(8));
+    reader.skip(1);
+    uint32_t server_capabilities = reader.readUInt16();
+
+    std::string method(Authentication::NATIVE_PASSWORD);
+    if (!reader.empty())
+    {
+        reader.skip(1); /// The character set of the server.
+        server_status = reader.readUInt16();
+        server_capabilities |= static_cast<uint32_t>(reader.readUInt16()) << 16;
+        const uint8_t scramble_length = reader.readUInt8();
+        reader.skip(10);
+
+        if (server_capabilities & Capability::SECURE_CONNECTION)
+        {
+            const size_t rest_length = std::max<size_t>(13, scramble_length > 8 ? scramble_length - 8 : 0);
+            scramble += reader.readBytes(std::min(rest_length, reader.available()));
+        }
+        if (server_capabilities & Capability::PLUGIN_AUTH)
+            method = reader.readNullTerminatedString();
+    }
+    scramble = toScramble(scramble);
+
+    if (!(server_capabilities & Capability::PROTOCOL_41) || !(server_capabilities & Capability::SECURE_CONNECTION))
+        throw Exception("The server is too old: it does not support the protocol of MySQL 4.1", CR_VERSION_ERROR);
+
+    uint32_t capabilities = Capability::LONG_PASSWORD
+        | Capability::LONG_FLAG
+        | Capability::PROTOCOL_41
+        | Capability::TRANSACTIONS
+        | Capability::SECURE_CONNECTION
+        | Capability::MULTI_RESULTS
+        | Capability::PLUGIN_AUTH
+        | Capability::PLUGIN_AUTH_LENENC_CLIENT_DATA
+        | Capability::CONNECT_ATTRS
+        | Capability::SSL;
+    if (!parameters.db.empty())
+        capabilities |= Capability::CONNECT_WITH_DB;
+    if (parameters.enable_compression)
+        capabilities |= Capability::COMPRESS;
+    capabilities &= server_capabilities;
+
+    /// The connection is encrypted whenever the server can do that. If the client was given a certificate
+    /// authority or a certificate of its own, a server which cannot is not the one it was meant to talk to.
+    if (!(capabilities & Capability::SSL) && !parameters.ssl_params.empty())
+        throw Exception("TLS/SSL error: SSL is required, but the server does not support it", CR_SSL_CONNECTION_ERROR);
+
+    std::string response;
+    writeInteger(response, capabilities, 4);
+    writeInteger(response, PacketChannel::MAX_ALLOWED_PACKET, 4);
+    writeInteger(response, HANDSHAKE_COLLATION_UTF8MB4, 1);
+    response.append(23, '\0');
+
+    if (capabilities & Capability::SSL)
+    {
+        /// The beginning of the response, sent in the clear, asks the server to switch to TLS.
+        channel->writePacket(response);
+        try
+        {
+            channel->flush();
+        }
+        catch (const TransportError & e)
+        {
+            throw Exception(
+                fmt::format(
+                    "Lost connection to server at 'sending connection information to server', system error: {} ({})",
+                    e.system_error, e.message()),
+                CR_SERVER_LOST);
+        }
+
+        transport->startTLS(parameters.ssl_params, use_socket ? "" : host, !use_socket && !isLocalAddress(host));
+    }
+
+    /// The method the server has suggested may be unknown to the client. The server then asks to switch
+    /// to the method of the account, whatever the answer is.
+    if (!Authentication::isSupported(method))
+        method = Authentication::NATIVE_PASSWORD;
+
+    writeNullTerminatedString(response, parameters.user);
+
+    const std::string authentication_response = makeAuthenticationResponse(method, scramble);
+    if (capabilities & Capability::PLUGIN_AUTH_LENENC_CLIENT_DATA)
+    {
+        writeLengthEncodedString(response, authentication_response);
+    }
+    else
+    {
+        writeInteger(response, authentication_response.size(), 1);
+        response += authentication_response;
+    }
+
+    if (capabilities & Capability::CONNECT_WITH_DB)
+        writeNullTerminatedString(response, parameters.db);
+    if (capabilities & Capability::PLUGIN_AUTH)
+        writeNullTerminatedString(response, method);
+    if (capabilities & Capability::CONNECT_ATTRS)
+        response += makeConnectionAttributes(host);
+
+    channel->writePacket(response);
+    try
+    {
+        channel->flush();
+    }
+    catch (const TransportError & e)
+    {
+        if (e.code() == CR_SSL_CONNECTION_ERROR)
+            throw;
+        throw Exception(
+            fmt::format(
+                "Lost connection to server at 'sending authentication information', system error: {} ({})", e.system_error, e.message()),
+            CR_SERVER_LOST);
+    }
+
+    authenticate(std::move(method), std::move(scramble));
+
+    if (capabilities & Capability::COMPRESS)
+        channel->enableCompression();
+
+    /// The server has accepted the client: from now on a wait is as long as a query can be.
+    transport->setTimeout(parameters.rw_timeout);
+
+    /// The names and the values of the columns are in UTF-8, whatever the defaults of the server are.
+    sendQuery("SET NAMES utf8mb4");
+    skipResult();
+}
+
+void Connection::reconnect()
+{
+    /// A transaction is lost together with its connection: its remaining queries must not run outside of it.
+    if (!parameters.opt_reconnect || !is_connected || is_establishing || (server_status & ServerStatus::IN_TRANS))
+    {
+        /// Allow to reconnect the next time.
+        server_status &= ~ServerStatus::IN_TRANS;
+        throw Exception("Server has gone away", CR_SERVER_GONE_ERROR);
+    }
+
+    try
+    {
+        establish();
+    }
+    catch (...)
+    {
+        abandon();
+        throw;
+    }
+}
+
+void Connection::sendCommand(uint8_t command, std::string_view argument)
+{
+    /// The server sends nothing on its own, so if there is something to read, it is the end of the stream:
+    /// the server has closed the connection while it was idle.
+    if (parameters.opt_reconnect && transport->isOpen() && transport->hasPendingInput())
+        abandon();
+
+    if (!transport->isOpen())
+        reconnect();
+
+    if (state != State::Ready)
+        throw Exception("Commands out of sync; you can't run this command now", CR_COMMANDS_OUT_OF_SYNC);
+
+    const char command_byte = static_cast<char>(command);
+    auto send = [&]
+    {
+        channel->startCommand();
+        channel->writePacket({&command_byte, 1}, argument);
+        channel->flush();
+    };
+
+    try
+    {
+        send();
+    }
+    catch (const TransportError &)
+    {
+        /// The server could close the connection after it was checked. Nothing of the command has been processed.
+        abandon();
+        reconnect();
+
+        try
+        {
+            send();
+        }
+        catch (const TransportError &)
+        {
+            abandon();
+            throw Exception("Server has gone away", CR_SERVER_GONE_ERROR);
+        }
+    }
+    catch (...)
+    {
+        /// A part of the command could have been sent.
+        abandon();
+        throw;
+    }
+
+    state = State::ReadingResponse;
+}
+
+std::string_view Connection::readResponse()
+{
+    std::string_view packet;
+    try
+    {
+        packet = channel->readPacket();
+    }
+    catch (const TransportError & e)
+    {
+        abandon();
+        if (e.code() == CR_SSL_CONNECTION_ERROR)
+            throw;
+        throw Exception(fmt::format("Lost connection to server during query ({})", e.message()), CR_SERVER_LOST);
+    }
+    catch (...)
+    {
+        abandon();
+        throw;
+    }
+
+    if (marker(packet) == PacketMarker::ERROR)
+    {
+        /// The error ends the response.
+        state = State::Ready;
+        server_status &= ~ServerStatus::MORE_RESULTS_EXISTS;
+        throwServerError(packet);
+    }
+
+    return packet;
+}
+
+void Connection::readQueryResponse()
+{
+    fields.clear();
+
+    try
+    {
+        std::string_view packet = readResponse();
+
+        if (marker(packet) == PacketMarker::OK)
+        {
+            readOK(packet);
+            state = State::Ready;
+            return;
+        }
+
+        /// `LOAD DATA LOCAL INFILE`: the server asks for the contents of a file of the client. ClickHouse never sends
+        /// such a query, and it does not tell the server that it can answer such a request.
+        if (marker(packet) == PacketMarker::LOCAL_INFILE)
+            throw Exception("The server has requested a local file, which is not supported", CR_NOT_IMPLEMENTED);
+
+        PacketReader header(packet);
+        const uint64_t num_fields = header.readLengthEncodedInteger();
+        if (!num_fields || num_fields > max_fields)
+            PacketReader::throwMalformed();
+
+        fields.reserve(num_fields);
+        for (uint64_t i = 0; i < num_fields; ++i)
+        {
+            PacketReader reader(readResponse());
+            reader.readLengthEncodedString(); /// The catalog: always "def".
+            reader.readLengthEncodedString(); /// The database.
+            reader.readLengthEncodedString(); /// The alias of the table.
+            reader.readLengthEncodedString(); /// The table.
+
+            Field & field = fields.emplace_back();
+            field.name = reader.readLengthEncodedString();
+            reader.readLengthEncodedString(); /// The name of the column in the table.
+            reader.readLengthEncodedInteger(); /// The length of the fields below.
+            field.charset = reader.readUInt16();
+            field.length = reader.readUInt32();
+            field.type = static_cast<FieldType>(reader.readUInt8());
+            field.flags = reader.readUInt16();
+            field.decimals = reader.readUInt8();
+        }
+
+        packet = readResponse();
+        if (!isEndOfData(packet))
+            PacketReader::throwMalformed();
+    }
+    catch (...)
+    {
+        /// An error which the server has sent ends the response and leaves the connection usable.
+        /// After anything else the rest of the response is unknown.
+        if (state == State::ReadingResponse)
+            abandon();
+        throw;
+    }
+
+    state = State::ReadingRows;
+}
+
+void Connection::sendQuery(std::string_view query)
+{
+    sendCommand(static_cast<uint8_t>(Command::Query), query);
+    readQueryResponse();
+
+    /// A statement without a result set can be followed by more results as well: `CALL` of a procedure, for example.
+    if (state == State::Ready)
+        skipMoreResults();
+}
+
+bool Connection::fetchRow(std::vector<const char *> & values, std::vector<size_t> & lengths)
+{
+    if (state != State::ReadingRows)
+        return false;
+
+    const std::string_view packet = readResponse();
+
+    if (isEndOfData(packet))
+    {
+        readEndOfData(packet);
+        state = State::Ready;
+        skipMoreResults();
+        return false;
+    }
+
+    const size_t num_fields = fields.size();
+    values.resize(num_fields);
+    lengths.resize(num_fields);
+
+    try
+    {
+        PacketReader reader(packet);
+        for (size_t i = 0; i < num_fields; ++i)
+        {
+            const auto value = reader.readNullableLengthEncodedString();
+            values[i] = value ? value->data() : nullptr;
+            lengths[i] = value ? value->size() : 0;
+        }
+    }
+    catch (...)
+    {
+        abandon();
+        throw;
+    }
+
+    return true;
+}
+
+void Connection::skipMoreResults()
+{
+    while (state == State::Ready && (server_status & ServerStatus::MORE_RESULTS_EXISTS))
+    {
+        server_status &= ~ServerStatus::MORE_RESULTS_EXISTS;
+        state = State::ReadingResponse;
+        readQueryResponse();
+
+        while (state == State::ReadingRows)
+        {
+            const std::string_view packet = readResponse();
+            if (isEndOfData(packet))
+            {
+                readEndOfData(packet);
+                state = State::Ready;
+            }
+        }
+    }
+}
+
+void Connection::skipResult() noexcept
+{
+    try
+    {
+        while (state == State::ReadingRows)
+        {
+            const std::string_view packet = readResponse();
+            if (isEndOfData(packet))
+            {
+                readEndOfData(packet);
+                state = State::Ready;
+            }
+        }
+        skipMoreResults();
+    }
+    catch (...)
+    {
+        /// An error which the server has sent ends the result as well. After anything else the stream cannot be trusted.
+        if (state != State::Ready)
+            abandon();
+    }
 }
 
 bool Connection::ping()
@@ -260,25 +820,29 @@ bool Connection::ping()
     if (!is_connected)
         return false;
 
-    /// With MYSQL_OPT_RECONNECT set, a dropped link makes ma_simple_command reconnect via
-    /// mariadb_reconnect -> mysql_real_connect, so a ping can block like a connect.
-    ScopedCancellationAwareIoWait io_wait_guard(driver.get());
-    return !mysql_ping(driver.get());
+    /// If the server has closed the connection, the ping opens it again, so it can last as long as a connection attempt.
+    transport->setCancellable(true);
+    SCOPE_EXIT(transport->setCancellable(false));
+
+    try
+    {
+        sendCommand(static_cast<uint8_t>(Command::Ping), {});
+        readOK(readResponse());
+        state = State::Ready;
+        return true;
+    }
+    catch (const Exception &)
+    {
+        /// An error of the server has ended the response. Otherwise it will not come.
+        if (state == State::ReadingResponse)
+            abandon();
+        return false;
+    }
 }
 
 Query Connection::query(const std::string & str)
 {
     return Query(this, str);
-}
-
-MYSQL * Connection::getDriver()
-{
-    return driver.get();
-}
-
-uint64_t Connection::getDriverThreadID()
-{
-    return mysql_thread_id(driver.get());
 }
 
 }

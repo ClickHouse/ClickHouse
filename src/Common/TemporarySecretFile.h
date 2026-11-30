@@ -9,8 +9,7 @@ namespace DB
 /** Materializes the contents of a certificate or a private key into a private temporary file.
   *
   * Some client libraries can only load TLS credentials from the filesystem: `libpq` takes the
-  * `sslrootcert`/`sslcert`/`sslkey` paths, and mariadb-connector-c only has `MYSQL_OPT_SSL_CA`,
-  * `MYSQL_OPT_SSL_CERT` and `MYSQL_OPT_SSL_KEY`. To let a user provide credentials as literal PEM
+  * `sslrootcert`/`sslcert`/`sslkey` paths. To let a user provide credentials as literal PEM
   * contents (in a named collection or in a query) instead of a path to a server-local file, the
   * contents are written to a temporary file whose path is given to the client library.
   *

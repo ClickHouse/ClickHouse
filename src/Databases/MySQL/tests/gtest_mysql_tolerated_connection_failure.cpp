@@ -2,14 +2,6 @@
 
 #if USE_MYSQL
 
-#if __has_include(<mysql.h>)
-#include <errmsg.h>
-#include <mysqld_error.h>
-#else
-#include <mysql/errmsg.h>
-#include <mysql/mysqld_error.h>
-#endif
-
 #include <gtest/gtest.h>
 
 #include <stdexcept>
@@ -17,6 +9,7 @@
 #include <Common/Exception.h>
 #include <Databases/MySQL/DatabaseMySQL.h>
 #include <mysqlxx/Exception.h>
+#include <mysqlxx/Protocol.h>
 
 using DB::LogsLevel;
 using DB::mysqlToleratedConnectionFailureLogLevel;
@@ -52,7 +45,7 @@ namespace
 TEST(MySQLToleratedConnectionFailure, ConnectionFailedIsTolerated)
 {
     EXPECT_EQ(
-        classify([] { throw mysqlxx::ConnectionFailed("Can't connect to MySQL server on '127.0.0.1:1'", CR_CONN_HOST_ERROR); }),
+        classify([] { throw mysqlxx::ConnectionFailed("Can't connect to MySQL server on '127.0.0.1:1'", mysqlxx::CR_CONN_HOST_ERROR); }),
         LogsLevel::warning);
 }
 
@@ -65,15 +58,15 @@ TEST(MySQLToleratedConnectionFailure, RewrappedConnectionFailureIsTolerated)
 }
 
 /// The server accepted the socket and then went away mid-query - `mysqlxx::Query` turns
-/// `CR_SERVER_LOST` / `CR_SERVER_GONE_ERROR` into `ConnectionLost`, which is a sibling of
+/// `mysqlxx::CR_SERVER_LOST` / `mysqlxx::CR_SERVER_GONE_ERROR` into `ConnectionLost`, which is a sibling of
 /// `ConnectionFailed`, not a subclass, so it needs its own branch in the classifier.
 TEST(MySQLToleratedConnectionFailure, ConnectionLostIsTolerated)
 {
     EXPECT_EQ(
-        classify([] { throw mysqlxx::ConnectionLost("Lost connection to MySQL server during query", CR_SERVER_LOST); }),
+        classify([] { throw mysqlxx::ConnectionLost("Lost connection to MySQL server during query", mysqlxx::CR_SERVER_LOST); }),
         LogsLevel::warning);
     EXPECT_EQ(
-        classify([] { throw mysqlxx::ConnectionLost("MySQL server has gone away", CR_SERVER_GONE_ERROR); }),
+        classify([] { throw mysqlxx::ConnectionLost("MySQL server has gone away", mysqlxx::CR_SERVER_GONE_ERROR); }),
         LogsLevel::warning);
 }
 
@@ -82,7 +75,7 @@ TEST(MySQLToleratedConnectionFailure, ConnectionLostIsTolerated)
 TEST(MySQLToleratedConnectionFailure, OtherFailuresKeepError)
 {
     EXPECT_EQ(
-        classify([] { throw mysqlxx::BadQuery("SELECT command denied to user", ER_TABLEACCESS_DENIED_ERROR); }),
+        classify([] { throw mysqlxx::BadQuery("SELECT command denied to user", mysqlxx::ER_TABLEACCESS_DENIED_ERROR); }),
         LogsLevel::error);
     EXPECT_EQ(
         classify([] { throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Unexpected"); }),
