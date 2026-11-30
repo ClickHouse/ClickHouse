@@ -1,0 +1,14 @@
+--- without the setting of the definer, the view is read in full
+--- key conditions are applied inside the view
+2
+2
+2
+5
+2
+2
+--- and so are the key conditions of the row policy
+20
+--- other conditions are not
+--- the rows the view hides stay hidden
+0
+10

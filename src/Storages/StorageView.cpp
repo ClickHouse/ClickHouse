@@ -27,7 +27,11 @@
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/SelectQueryDescription.h>
 
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnSet.h>
 #include <Common/CurrentThread.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Interpreters/PreparedSets.h>
 #include <IO/WriteBufferFromString.h>
 #include <base/sort.h>
 
@@ -42,13 +46,16 @@
 
 #include <Core/Defines.h>
 #include <Core/Settings.h>
+#include <Core/SettingsEnums.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/Transforms/MaterializingTransform.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ISourceStep.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -81,6 +88,7 @@ namespace Setting
     extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsBool enable_positional_arguments;
+    extern const SettingsSQLSecurityViewIsolation sql_security_view_isolation;
 }
 
 namespace ErrorCodes
@@ -452,6 +460,110 @@ private:
     bool show_plan;
 };
 
+/// The conditions of `outer_filter` that a sealed view applies inside its own plan: the atoms `column = constant` and
+/// `column IN (constants)` of the top-level conjunction, where `column` is a copy of a column of the primary key or
+/// of the partition key of the `MergeTree` table at the bottom of `view_plan`. Such an atom cannot throw, and from
+/// the amount of data read the user learns only if the hidden rows have a key value that the user names.
+std::optional<ActionsDAG> buildKeyConditionForSealedView(const ActionsDAG * outer_filter, const QueryPlan & view_plan)
+{
+    if (!outer_filter || outer_filter->getOutputs().empty())
+        return {};
+
+    /// The expressions between the result of the view and the read, from the top.
+    VectorWithMemoryTracking<const ActionsDAG *> expressions;
+    const auto * node = view_plan.getRootNode();
+    while (node->children.size() == 1)
+    {
+        if (const auto * expression_step = typeid_cast<const ExpressionStep *>(node->step.get()))
+            expressions.push_back(&expression_step->getExpression());
+        else if (const auto * filter_step = typeid_cast<const FilterStep *>(node->step.get()))
+            expressions.push_back(&filter_step->getExpression());
+        else
+            return {};
+        node = node->children.front();
+    }
+
+    const auto * read_from_merge_tree = typeid_cast<const ReadFromMergeTree *>(node->step.get());
+    if (!read_from_merge_tree)
+        return {};
+
+    const auto table_metadata = read_from_merge_tree->getStorageMetadata();
+    NameSet key_columns;
+    for (auto & name : table_metadata->getColumnsRequiredForPrimaryKey())
+        key_columns.insert(std::move(name));
+    for (auto & name : table_metadata->getColumnsRequiredForPartitionKey())
+        key_columns.insert(std::move(name));
+
+    const auto & view_header = *view_plan.getCurrentHeader();
+    auto is_key_column = [&](const ActionsDAG::Node * input)
+    {
+        if (input->type != ActionsDAG::ActionType::INPUT)
+            return false;
+
+        const auto * view_column = view_header.findByName(input->result_name);
+        if (!view_column || !view_column->type->equals(*input->result_type))
+            return false;
+
+        /// Every step has to pass the column through, possibly under another name.
+        String name = input->result_name;
+        for (const auto * expression : expressions)
+        {
+            const auto * output = expression->tryFindInOutputs(name);
+            while (output && output->type == ActionsDAG::ActionType::ALIAS)
+                output = output->children.front();
+            if (!output || output->type != ActionsDAG::ActionType::INPUT)
+                return false;
+            name = output->result_name;
+        }
+        return key_columns.contains(name);
+    };
+
+    auto is_constant = [](const ActionsDAG::Node * constant)
+    {
+        return constant->type == ActionsDAG::ActionType::COLUMN && constant->column && isColumnConst(*constant->column);
+    };
+
+    /// A set of a subquery is filled while the query runs, so only a list of constants counts.
+    auto is_constant_set = [](const ActionsDAG::Node * set)
+    {
+        if (set->type != ActionsDAG::ActionType::COLUMN || !set->column)
+            return false;
+
+        const IColumn * column = set->column.get();
+        if (const auto * column_const = typeid_cast<const ColumnConst *>(column))
+            column = &column_const->getDataColumn();
+        const auto * column_set = typeid_cast<const ColumnSet *>(column);
+        return column_set && typeid_cast<const FutureSetFromTuple *>(column_set->getData().get());
+    };
+
+    ActionsDAG::NodeRawConstPtrs atoms;
+    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(outer_filter->getOutputs().front()))
+    {
+        if (atom->type != ActionsDAG::ActionType::FUNCTION || atom->children.size() != 2)
+            continue;
+
+        const auto * left = atom->children[0];
+        const auto * right = atom->children[1];
+        const auto function_name = atom->function_base->getName();
+
+        /// A comparison can throw for some pairs of types, e.g. on a string that is not a date.
+        if (function_name == "equals" && ((is_key_column(left) && is_constant(right)) || (is_constant(left) && is_key_column(right)))
+            && canBeMovedToTheFrontOfAndChain(atom))
+            atoms.push_back(atom);
+        else if (function_name == "in" && is_key_column(left) && is_constant_set(right))
+            atoms.push_back(atom);
+    }
+
+    auto condition = ActionsDAG::buildFilterActionsDAG(atoms);
+    if (!condition)
+        return {};
+
+    /// The query applies its whole filter to the result of the view again, so the columns stay.
+    for (const auto * input : condition->getInputs())
+        condition->getOutputs().push_back(input);
+    return condition;
+}
+
 /// Whether the query runs with the identity the query of the view runs with: its definer, with the definer's default roles
 /// and without a limit from the authentication method. Such a query can read whatever the view reads.
 bool runsAsDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context)
@@ -796,6 +908,18 @@ void StorageView::readImpl(
         query_plan = std::move(interpreter).extractQueryPlan();
         /// The plan owns the body's query context: its steps hold it only weakly, and the optimizer records projections into it.
         query_plan.addInterpreterContext(view_context);
+    }
+
+    if (sealed && view_context->getSettingsRef()[Setting::sql_security_view_isolation] == SQLSecurityViewIsolation::KEY_LOOKUP)
+    {
+        if (auto key_condition = buildKeyConditionForSealedView(query_info.filter_actions_dag.get(), query_plan))
+        {
+            String filter_column_name = key_condition->getOutputs().front()->result_name;
+            auto key_filter = std::make_unique<FilterStep>(
+                query_plan.getCurrentHeader(), std::move(*key_condition), std::move(filter_column_name), /*remove_filter_column_=*/ true);
+            key_filter->setStepDescription("Key conditions of the query that reads the view");
+            query_plan.addStep(std::move(key_filter));
+        }
     }
 
     /// And also convert to expected structure.
