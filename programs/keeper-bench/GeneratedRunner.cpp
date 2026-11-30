@@ -146,20 +146,7 @@ void GeneratedRunner::thread(std::vector<std::shared_ptr<Coordination::ZooKeeper
         }
 
         if (got_expired)
-        {
-            while (true)
-            {
-                try
-                {
-                    zookeepers = refreshConnections();
-                    break;
-                }
-                catch (...)
-                {
-                    std::cerr << DB::getCurrentExceptionMessage(true, true /*check embedded stack trace*/) << std::endl;
-                }
-            }
-        }
+            zookeepers = refreshConnections();
     };
 
     /// Collect the result of a completed in-flight request
@@ -454,13 +441,26 @@ std::vector<std::shared_ptr<Coordination::ZooKeeper>> GeneratedRunner::refreshCo
 {
     std::lock_guard lock(connection_mutex);
     const auto & connection_infos = connection_factory.connectionInfos();
-    for (size_t connection_idx = 0; connection_idx < connections.size(); ++connection_idx)
+    while (!shutdown)
     {
-        auto & connection = connections[connection_idx];
-        if (connection->isExpired())
+        try
         {
-            const auto & connection_info = connection_infos[connections_to_info_map[connection_idx]];
-            connection = connection_factory.getConnection(connection_info, connection_idx);
+            for (size_t connection_idx = 0; connection_idx < connections.size(); ++connection_idx)
+            {
+                auto & connection = connections[connection_idx];
+                if (connection->isExpired())
+                {
+                    const auto & connection_info = connection_infos[connections_to_info_map[connection_idx]];
+                    connection = connection_factory.getConnection(connection_info, connection_idx);
+                }
+            }
+            break;
+        }
+        catch (...)
+        {
+            std::cerr << DB::getCurrentExceptionMessage(true, true /*check embedded stack trace*/) << std::endl;
+            /// The mutex stays locked, so the other workers wait here instead of retrying too.
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
     }
     return connections;
