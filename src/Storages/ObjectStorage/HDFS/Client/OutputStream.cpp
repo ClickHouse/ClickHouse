@@ -885,7 +885,7 @@ private:
         }
         if (index >= data_units)
         {
-            skipped[index] = true;
+            skip(index, "the namenode allocated no datanode for it");
             return nullptr;
         }
         throw Exception(ErrorCodes::HDFS_ERROR, "The HDFS namenode allocated no datanode for the internal block {} of the block group {} of {}",
