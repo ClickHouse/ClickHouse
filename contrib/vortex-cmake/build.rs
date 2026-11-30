@@ -34,7 +34,7 @@ fn main() {
     let crate_dir = Path::new(&crate_dir);
     let header_path = crate_dir.join("include/vortex_ffi.h");
 
-    println!("cargo::rerun-if-changed=src/lib.rs");
+    println!("cargo::rerun-if-changed=src");
     println!("cargo::rerun-if-changed=cbindgen.toml");
     // An input as well: editing the header by hand has to bring the check back.
     println!("cargo::rerun-if-changed=include/vortex_ffi.h");

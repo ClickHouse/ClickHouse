@@ -15,7 +15,6 @@
 
 #include <array>
 #include <condition_variable>
-#include <Common/DequeWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -28,7 +27,8 @@ struct FFI_VortexReader;
 struct FFI_VortexScan;
 enum class FFI_VortexTaskQueue : int32_t;
 
-struct ArrowArray;
+struct FFI_VortexSplit;
+struct FFI_VortexColumnView;
 
 namespace DB::Vortex
 {
@@ -50,10 +50,10 @@ class ShutdownHelper;
 /// `contrib/vortex-cmake`. The bindings own no threads: a scan is split into tasks that wait in
 /// two queues, one for decoding and one for reads, and ClickHouse decides when and on which thread
 /// each of them runs. The library calls `onNotify` when it queues a task, driver tasks on the
-/// parsing and download pools run them in batches, and a decoded chunk arrives at `onChunk` on the
-/// thread that decoded it, so the conversion to ClickHouse columns is parallel too. `read` takes
-/// finished chunks from `delivered`; returning one lets the scan start another split, which is what
-/// keeps it from running far ahead of the query.
+/// parsing and download pools run them in batches, and a decoded split arrives at `onChunk` on the
+/// thread that decoded it, so the conversion to ClickHouse columns is parallel too. `onChunk`
+/// converts the split into blocks of at most `input_format_vortex_max_block_size` rows. `read` takes the converted splits from `delivered`; returning the last piece of a split lets
+/// the scan start another, which is what keeps it from running far ahead of the query.
 class VortexBlockInputFormat final : public IInputFormat
 {
 public:
@@ -82,11 +82,11 @@ public:
     /// this reader.
     void onNotify(FFI_VortexTaskQueue queue) noexcept;
 
-    /// Converts the Arrow array a split task decoded into a `Chunk` and puts it in the delivery
-    /// queue under `split_index`, where `read` picks it up. Runs on the thread that decoded the
-    /// split. A null `array` means the split matched no rows, so there is nothing to convert.
+    /// Converts all blocks of a decoded split, which is borrowed for the call, and queues them
+    /// for `read`.
+    /// A null `split` records an empty split for ordered delivery.
     /// Returns 0, or non-zero to make the library stop the scan.
-    int32_t onChunk(::ArrowArray * array, UInt64 split_index) noexcept;
+    int32_t onChunk(FFI_VortexSplit * split, UInt64 split_index) noexcept;
 
     /// Records the outcome of the scan and wakes `read` so that it stops waiting for more chunks.
     /// `error` is null when the scan read the file to the end.
@@ -105,14 +105,15 @@ private:
         ColumnPtr row_numbers;
     };
 
-    struct DeliveredChunk
+    /// The converted pieces of a split. A split that matched no rows has none.
+    struct DeliveredSplit
     {
         VectorWithMemoryTracking<DeliveredPiece> pieces;
-        /// There is nothing to return, but the index still has to be consumed to keep file order.
-        bool empty = false;
-        /// The scan counts this chunk against its in-flight limit until `read` releases it.
-        bool holds_permit = false;
+        size_t next_piece = 0;
     };
+
+    /// Converts one block of a split into pieces and appends them to `split`.
+    void exportBlock(const FFI_VortexColumnView & view, DeliveredSplit & split);
 
     static constexpr size_t NUM_QUEUES = 2;
 
@@ -133,7 +134,7 @@ private:
     /// row that read produces.
     std::shared_ptr<ChunkInfoRowNumbers> rowNumbersWithoutColumns(UInt64 first_delivered, size_t num_rows) const;
 
-    /// Returns the first of `pending_pieces`.
+    /// Returns the next piece of `pending_split`.
     Chunk takePendingPiece();
 
     /// Runs the queued tasks of `queue`, and of the other queue too when both share a thread pool,
@@ -186,16 +187,16 @@ private:
 
     std::mutex delivery_mutex;
     std::condition_variable delivery_cv;
-    /// Finished chunks waiting for `read`, keyed by the position of their split in the file.
-    MapWithMemoryTracking<UInt64, DeliveredChunk> delivered TSA_GUARDED_BY(delivery_mutex);
+    /// Converted splits waiting for `read`, keyed by their position in the file.
+    MapWithMemoryTracking<UInt64, DeliveredSplit> delivered TSA_GUARDED_BY(delivery_mutex);
     /// Which split `read` hands out next while "preserve_order" is true.
     UInt64 next_split_index TSA_GUARDED_BY(delivery_mutex) = 0;
     /// The scan reported that it reached the end. Stays false when it was cancelled instead.
     bool scan_finished TSA_GUARDED_BY(delivery_mutex) = false;
     /// Only the first failure is kept; `read` rethrows it.
     std::exception_ptr background_exception TSA_GUARDED_BY(delivery_mutex);
-    /// The pieces of the chunk `read` took last that it has not returned yet. Only `read` uses it.
-    DequeWithMemoryTracking<DeliveredPiece> pending_pieces;
+    /// Only `read` uses this split. It counts against the in-flight limit until its last piece.
+    std::optional<DeliveredSplit> pending_split;
 
     /// Atomic rather than guarded by `delivery_mutex`: the library reports new tasks from inside a
     /// running task, and that thread may already be holding the mutex.

@@ -306,6 +306,10 @@ When reading Vortex files, push translatable parts of WHERE conditions on top-le
 Return the rows of a Vortex file in file order. By default the row splits of a file are decoded in parallel (see `max_parsing_threads`) and returned as soon as they are ready, so the row order is not guaranteed; with this setting a slow split holds back the ones after it. Not recommended as row ordering is generally not guaranteed, and other parts of the query pipeline may break it.
 )", 0, \
         {"26.11", false, false, "New setting to return the rows of a Vortex file in file order; by default the file is decoded in parallel and the row order is not guaranteed."}) \
+    DECLARE(NonZeroUInt64, input_format_vortex_max_block_size, DEFAULT_BLOCK_SIZE, R"(
+The maximum number of rows in a block that the Vortex reader returns. The reader converts each split of the file into blocks of at most this many rows.
+)", 0, \
+        {"26.12", DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE, "New setting for the maximum number of rows in a block that the Vortex reader returns."}) \
     DECLARE(Bool, input_format_parquet_allow_missing_columns, true, R"(
 Allow missing columns while reading Parquet input formats
 )", 0, \

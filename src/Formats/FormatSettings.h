@@ -559,6 +559,7 @@ struct FormatSettings : FormatSettingsEnums
     {
         bool filter_push_down = true;
         bool preserve_order = false;
+        size_t max_block_size = DEFAULT_BLOCK_SIZE;
         bool output_string_as_string = true;
     } vortex{};
 

@@ -106,6 +106,21 @@ private:
 /// and their values decode as type defaults.
 using InvisibleRowsMask = NullMap;
 
+/// Checks or saturates day numbers for a date target. The input and output may be the same buffer.
+void readDate32Values(
+    std::span<const Int32> src, std::span<Int32> dst, const DataTypePtr & stripped_hint,
+    const FormatSettings & settings, const InvisibleRowsMask * invisible_rows);
+
+DataTypePtr resolveHint(
+    const DataTypePtr & parent_hint, const String & path, size_t list_depth,
+    const UnorderedMapWithMemoryTracking<String, DataTypePtr> * types);
+DataTypes structFieldHints(const DataTypePtr & hint, const ArrowType & type, bool case_insensitive);
+String structFieldPath(const String & path, const ArrowType & type, size_t i);
+/// Nullable structs retain their null maps when tuples are nullable or a tuple conversion is
+/// requested. The reader applies the destination nullability after converting visible rows.
+bool wrapsInNullable(const ArrowField & field, const IColumn & inner, const DataTypePtr & effective_hint, const FormatSettings & settings);
+DataTypePtr matchColumnNullability(const DataTypePtr & type, const ColumnPtr & column);
+
 /// The value width of a type whose values are reinterpreted verbatim from raw Arrow binary bytes (IPv6,
 /// big integers), or 0 for every other type — including UUID, whose Arrow layout is a byte-swapped
 /// fixed_size_binary handled only by the fixed-width converters. The single source of truth for the
@@ -372,9 +387,6 @@ private:
     /// `target_hint` from its parent: the use `collectDictionaryUses` records for the field.
     [[nodiscard]] DictionaryUse dictionaryUse(const DataTypePtr & target_hint, const String & path, size_t list_depth) const;
     [[nodiscard]] ColumnUInt8::Ptr buildNullMap(const Slice & validity, size_t rows, Int64 null_count) const;
-    /// Nullable structs retain their null maps when tuples are nullable or a tuple conversion is
-    /// requested. The reader applies the destination nullability after converting visible rows.
-    [[nodiscard]] bool wrapsInNullable(const ArrowField & field, const IColumn & inner, const DataTypePtr & effective_hint) const;
     /// Decodes a RunEndEncoded field (which has no buffers of its own) into a column of its values type, with each
     /// run's value repeated for its rows. The nulls are those of the values.
     ColumnPtr decodeRunEndEncoded(
@@ -417,15 +429,6 @@ private:
     /// A field name as the reader matches it against the header: lower-cased when column matching is
     /// case-insensitive. The keys of `keep_top_level_fields` use the same normalization.
     [[nodiscard]] String normalizedName(const String & name) const;
-    /// The dotted name of a struct child for the requested-type lookups (`resolveTargetHint`): the child's
-    /// name appended to its parent's path.
-    [[nodiscard]] String childPath(const String & path, const String & child_name) const;
-    /// The requested type hints of the fields of a struct and the path of its `i`-th field: by name, or by position (the path
-    /// then uses the 1-based element number, as for an unnamed `Tuple`) when the struct has `positional_fields`.
-    /// Positional paths keep equally named fields apart in the dictionary uses, which are keyed by path.
-    [[nodiscard]] DataTypes structFieldHints(const DataTypePtr & hint, const ArrowType & type) const;
-    [[nodiscard]] String structFieldPath(const String & path, const ArrowType & type, size_t i) const;
-
     const ArrowSchema & schema;
     const FormatSettings & settings;
     const DictionaryRegistry & registry;
