@@ -13,7 +13,7 @@
             "fr/clickstack/observability/overview",
             "fr/clickstack/observability/getting-started/index",
             {
-              "group": "Jeux de données d’exemple",
+              "group": "Sample datasets",
               "root": "fr/clickstack/observability/example-datasets/index",
               "pages": [
                 "fr/clickstack/observability/example-datasets/sample-data",
@@ -31,11 +31,11 @@
           ]
         },
         {
-          "group": "Fonctionnalités",
+          "group": "Features",
           "pages": [
             "fr/clickstack/observability/features/search",
             {
-              "group": "Tableaux de bord",
+              "group": "Dashboards",
               "pages": [
                 "fr/clickstack/observability/features/dashboards/overview",
                 "fr/clickstack/observability/features/dashboards/dashboard-templates",
@@ -63,14 +63,14 @@
                   "group": "2026",
                   "pages": [
                     {
-                      "group": "Novembre",
+                      "group": "November",
                       "pages": [
                         "fr/clickstack/observability/demo-days/2026/2026-11-20",
                         "fr/clickstack/observability/demo-days/2026/2026-11-12"
                       ]
                     },
                     {
-                      "group": "Octobre",
+                      "group": "October",
                       "pages": [
                         "fr/clickstack/observability/demo-days/2026/2026-10-22",
                         "fr/clickstack/observability/demo-days/2026/2026-10-15",
@@ -79,7 +79,7 @@
                       ]
                     },
                     {
-                      "group": "Septembre",
+                      "group": "September",
                       "pages": [
                         "fr/clickstack/observability/demo-days/2026/2026-09-24",
                         "fr/clickstack/observability/demo-days/2026/2026-09-17",
@@ -88,7 +88,7 @@
                       ]
                     },
                     {
-                      "group": "Août",
+                      "group": "August",
                       "pages": [
                         "fr/clickstack/observability/demo-days/2026/2026-08-28",
                         "fr/clickstack/observability/demo-days/2026/2026-08-21",
@@ -97,7 +97,7 @@
                       ]
                     },
                     {
-                      "group": "Juillet",
+                      "group": "July",
                       "pages": [
                         "fr/clickstack/observability/demo-days/2026/2026-07-31",
                         "fr/clickstack/observability/demo-days/2026/2026-07-24",
@@ -107,7 +107,7 @@
                       ]
                     },
                     {
-                      "group": "Juin",
+                      "group": "June",
                       "pages": [
                         "fr/clickstack/observability/demo-days/2026/2026-06-26",
                         "fr/clickstack/observability/demo-days/2026/2026-06-18",
@@ -116,7 +116,7 @@
                       ]
                     },
                     {
-                      "group": "Mai",
+                      "group": "May",
                       "pages": [
                         "fr/clickstack/observability/demo-days/2026/2026-05-29",
                         "fr/clickstack/observability/demo-days/2026/2026-05-22",
@@ -125,7 +125,7 @@
                       ]
                     },
                     {
-                      "group": "Avril",
+                      "group": "April",
                       "pages": [
                         "fr/clickstack/observability/demo-days/2026/2026-04-17",
                         "fr/clickstack/observability/demo-days/2026/2026-04-10",
@@ -152,13 +152,13 @@
           "pages": [
             {
               "expanded": true,
-              "group": "Ingestion de données",
+              "group": "Ingesting data",
               "pages": [
                 "fr/clickstack/observability/ingesting-data/overview",
                 "fr/clickstack/observability/ingesting-data/opentelemetry",
                 "fr/clickstack/observability/ingesting-data/vector",
                 {
-                  "group": "Intégrations",
+                  "group": "Integrations",
                   "pages": [
                     "fr/clickstack/observability/integration-examples/index",
                     "fr/clickstack/observability/integration-examples/nginx-logs",
@@ -168,7 +168,7 @@
                     "fr/clickstack/observability/integration-examples/cloudwatch",
                     "fr/clickstack/observability/integration-examples/aws-lambda",
                     {
-                      "group": "Journaux de l’hôte",
+                      "group": "Host logs",
                       "pages": [
                         "fr/clickstack/observability/integration-examples/host-logs",
                         "fr/clickstack/observability/integration-examples/host-logs/ec2"
@@ -189,7 +189,7 @@
                   ]
                 },
                 {
-                  "group": "SDK par langage",
+                  "group": "Language SDKs",
                   "pages": [
                     "fr/clickstack/observability/ingesting-data/sdks/index",
                     "fr/clickstack/observability/ingesting-data/sdks/instrument-with-ai",
@@ -211,11 +211,11 @@
             },
             {
               "expanded": true,
-              "group": "Guides de migration",
+              "group": "Migration guides",
               "pages": [
                 "fr/clickstack/observability/migration/index",
                 {
-                  "group": "Migration depuis Elastic",
+                  "group": "Migrating from Elastic",
                   "pages": [
                     "fr/clickstack/observability/migration/elastic/index",
                     "fr/clickstack/observability/migration/elastic/intro",
@@ -232,7 +232,7 @@
         },
         {
           "expanded": true,
-          "group": "Partenaires d’intégration",
+          "group": "Integration partners",
           "pages": [
             "fr/clickstack/observability/integration-partners/index",
             "fr/clickstack/observability/integration-partners/bindplane",
@@ -242,14 +242,14 @@
           ]
         },
         {
-          "group": "Autogéré",
+          "group": "Self-managed",
           "pages": [
             "fr/clickstack/self-configured/overview",
             "fr/clickstack/self-configured/getting-started/managed",
             "fr/clickstack/self-configured/architecture",
             "fr/clickstack/self-configured/deployment/managed",
             {
-              "group": "Configuration et schémas",
+              "group": "Configuration and schemas",
               "pages": [
                 "fr/clickstack/self-configured/ingesting-data/collector",
                 "fr/clickstack/self-configured/managing/config",
@@ -271,7 +271,7 @@
               ]
             },
             {
-              "group": "Référence pour la migration",
+              "group": "Migration reference",
               "pages": [
                 {
                   "group": "Elasticsearch",
@@ -285,10 +285,10 @@
           ]
         },
         {
-          "group": "Référence de l’API",
+          "group": "API reference",
           "pages": [
             {
-              "group": "Tableaux de bord",
+              "group": "Dashboards",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards",
@@ -299,7 +299,7 @@
               ]
             },
             {
-              "group": "Alertes",
+              "group": "Alerts",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/alerts",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/alerts",
@@ -329,7 +329,7 @@
               ]
             },
             {
-              "group": "Rôles",
+              "group": "Roles",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/roles",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/roles",
@@ -339,7 +339,7 @@
               ]
             },
             {
-              "group": "Recherches enregistrées",
+              "group": "Saved searches",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/saved-searches",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/saved-searches",
@@ -357,7 +357,7 @@
           }
         },
         {
-          "group": "Guides de prise en main",
+          "group": "Onboarding guides",
           "hidden": true,
           "pages": [
             "fr/clickstack/managed-onboarding/instrument-application-serverless",
@@ -397,7 +397,7 @@
             "fr/clickstack/overview",
             "fr/clickstack/getting-started/oss",
             {
-              "group": "Jeux de données d’exemple",
+              "group": "Sample datasets",
               "pages": [
                 "fr/clickstack/example-datasets/index",
                 "fr/clickstack/example-datasets/sample-data",
@@ -416,10 +416,10 @@
           ]
         },
         {
-          "group": "Fonctionnalités",
+          "group": "Features",
           "pages": [
             {
-              "group": "Déploiement",
+              "group": "Deployment",
               "pages": [
                 "fr/clickstack/deployment/oss",
                 "fr/clickstack/deployment/all-in-one",
@@ -438,7 +438,7 @@
                       ]
                     },
                     {
-                      "group": "v1.x (déconseillée)",
+                      "group": "v1.x (deprecated)",
                       "pages": [
                         "fr/clickstack/deployment/helm-v1",
                         "fr/clickstack/deployment/helm-configuration-v1",
@@ -456,7 +456,7 @@
             },
             "fr/clickstack/features/search",
             {
-              "group": "Tableaux de bord",
+              "group": "Dashboards",
               "pages": [
                 "fr/clickstack/features/dashboards/overview",
                 "fr/clickstack/features/dashboards/dashboard-templates",
@@ -481,14 +481,14 @@
                   "group": "2026",
                   "pages": [
                     {
-                      "group": "Novembre",
+                      "group": "November",
                       "pages": [
                         "fr/clickstack/demo-days/2026/2026-11-20",
                         "fr/clickstack/demo-days/2026/2026-11-12"
                       ]
                     },
                     {
-                      "group": "Octobre",
+                      "group": "October",
                       "pages": [
                         "fr/clickstack/demo-days/2026/2026-10-22",
                         "fr/clickstack/demo-days/2026/2026-10-15",
@@ -497,7 +497,7 @@
                       ]
                     },
                     {
-                      "group": "Septembre",
+                      "group": "September",
                       "pages": [
                         "fr/clickstack/demo-days/2026/2026-09-24",
                         "fr/clickstack/demo-days/2026/2026-09-17",
@@ -506,7 +506,7 @@
                       ]
                     },
                     {
-                      "group": "Août",
+                      "group": "August",
                       "pages": [
                         "fr/clickstack/demo-days/2026/2026-08-28",
                         "fr/clickstack/demo-days/2026/2026-08-21",
@@ -515,7 +515,7 @@
                       ]
                     },
                     {
-                      "group": "Juillet",
+                      "group": "July",
                       "pages": [
                         "fr/clickstack/demo-days/2026/2026-07-31",
                         "fr/clickstack/demo-days/2026/2026-07-24",
@@ -525,7 +525,7 @@
                       ]
                     },
                     {
-                      "group": "Juin",
+                      "group": "June",
                       "pages": [
                         "fr/clickstack/demo-days/2026/2026-06-26",
                         "fr/clickstack/demo-days/2026/2026-06-18",
@@ -534,7 +534,7 @@
                       ]
                     },
                     {
-                      "group": "Mai",
+                      "group": "May",
                       "pages": [
                         "fr/clickstack/demo-days/2026/2026-05-29",
                         "fr/clickstack/demo-days/2026/2026-05-22",
@@ -543,7 +543,7 @@
                       ]
                     },
                     {
-                      "group": "Avril",
+                      "group": "April",
                       "pages": [
                         "fr/clickstack/demo-days/2026/2026-04-17",
                         "fr/clickstack/demo-days/2026/2026-04-10",
@@ -574,7 +574,7 @@
           "pages": [
             {
               "expanded": true,
-              "group": "Ingestion de données",
+              "group": "Ingesting data",
               "pages": [
                 "fr/clickstack/ingesting-data/overview",
                 "fr/clickstack/ingesting-data/opentelemetry",
@@ -584,7 +584,7 @@
                 "fr/clickstack/ingesting-data/schema/map-vs-json",
                 "fr/clickstack/ingesting-data/trace-sampling",
                 {
-                  "group": "Intégrations",
+                  "group": "Integrations",
                   "pages": [
                     "fr/clickstack/integration-examples/index",
                     "fr/clickstack/integration-examples/nginx-logs",
@@ -594,7 +594,7 @@
                     "fr/clickstack/integration-examples/cloudwatch",
                     "fr/clickstack/integration-examples/aws-lambda",
                     {
-                      "group": "Journaux de l’hôte",
+                      "group": "Host logs",
                       "pages": [
                         "fr/clickstack/integration-examples/host-logs",
                         "fr/clickstack/integration-examples/host-logs/ec2"
@@ -616,7 +616,7 @@
                   ]
                 },
                 {
-                  "group": "SDK par langage",
+                  "group": "Language SDKs",
                   "pages": [
                     "fr/clickstack/ingesting-data/sdks/index",
                     "fr/clickstack/ingesting-data/sdks/browser",
@@ -637,11 +637,11 @@
             },
             {
               "expanded": true,
-              "group": "Guides de migration",
+              "group": "Migration guides",
               "pages": [
                 "fr/clickstack/migration/index",
                 {
-                  "group": "Migration depuis Elastic",
+                  "group": "Migrating from Elastic",
                   "pages": [
                     "fr/clickstack/migration/elastic/index",
                     "fr/clickstack/migration/elastic/intro",
@@ -660,7 +660,7 @@
         },
         {
           "expanded": true,
-          "group": "Partenaires d’intégration",
+          "group": "Integration partners",
           "pages": [
             "fr/clickstack/integration-partners/index",
             "fr/clickstack/integration-partners/bindplane",
@@ -671,7 +671,7 @@
         },
         {
           "expanded": true,
-          "group": "Référence de l’API",
+          "group": "API reference",
           "openapi": {
             "source": "https://raw.githubusercontent.com/hyperdxio/hyperdx/refs/heads/main/packages/api/openapi.json",
             "directory": "fr/clickstack/api-reference"

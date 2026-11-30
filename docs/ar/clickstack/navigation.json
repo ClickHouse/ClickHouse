@@ -8,12 +8,12 @@
         "ar/clickstack/observability/index",
         {
           "expanded": true,
-          "group": "المقدمة",
+          "group": "Introduction",
           "pages": [
             "ar/clickstack/observability/overview",
             "ar/clickstack/observability/getting-started/index",
             {
-              "group": "مجموعة بيانات نموذجية",
+              "group": "Sample datasets",
               "root": "ar/clickstack/observability/example-datasets/index",
               "pages": [
                 "ar/clickstack/observability/example-datasets/sample-data",
@@ -31,11 +31,11 @@
           ]
         },
         {
-          "group": "الميزات",
+          "group": "Features",
           "pages": [
             "ar/clickstack/observability/features/search",
             {
-              "group": "لوحات المعلومات",
+              "group": "Dashboards",
               "pages": [
                 "ar/clickstack/observability/features/dashboards/overview",
                 "ar/clickstack/observability/features/dashboards/dashboard-templates",
@@ -56,21 +56,21 @@
             "ar/clickstack/observability/mcp",
             "ar/clickstack/observability/url-parameters",
             {
-              "group": "Demo Days",
+              "group": "Demo days",
               "root": "ar/clickstack/observability/demo-days/index",
               "pages": [
                 {
                   "group": "2026",
                   "pages": [
                     {
-                      "group": "نوفمبر",
+                      "group": "November",
                       "pages": [
                         "ar/clickstack/observability/demo-days/2026/2026-11-20",
                         "ar/clickstack/observability/demo-days/2026/2026-11-12"
                       ]
                     },
                     {
-                      "group": "أكتوبر",
+                      "group": "October",
                       "pages": [
                         "ar/clickstack/observability/demo-days/2026/2026-10-22",
                         "ar/clickstack/observability/demo-days/2026/2026-10-15",
@@ -79,7 +79,7 @@
                       ]
                     },
                     {
-                      "group": "سبتمبر",
+                      "group": "September",
                       "pages": [
                         "ar/clickstack/observability/demo-days/2026/2026-09-24",
                         "ar/clickstack/observability/demo-days/2026/2026-09-17",
@@ -88,7 +88,7 @@
                       ]
                     },
                     {
-                      "group": "أغسطس",
+                      "group": "August",
                       "pages": [
                         "ar/clickstack/observability/demo-days/2026/2026-08-28",
                         "ar/clickstack/observability/demo-days/2026/2026-08-21",
@@ -97,7 +97,7 @@
                       ]
                     },
                     {
-                      "group": "يوليو",
+                      "group": "July",
                       "pages": [
                         "ar/clickstack/observability/demo-days/2026/2026-07-31",
                         "ar/clickstack/observability/demo-days/2026/2026-07-24",
@@ -107,7 +107,7 @@
                       ]
                     },
                     {
-                      "group": "يونيو",
+                      "group": "June",
                       "pages": [
                         "ar/clickstack/observability/demo-days/2026/2026-06-26",
                         "ar/clickstack/observability/demo-days/2026/2026-06-18",
@@ -116,7 +116,7 @@
                       ]
                     },
                     {
-                      "group": "مايو",
+                      "group": "May",
                       "pages": [
                         "ar/clickstack/observability/demo-days/2026/2026-05-29",
                         "ar/clickstack/observability/demo-days/2026/2026-05-22",
@@ -125,7 +125,7 @@
                       ]
                     },
                     {
-                      "group": "أبريل",
+                      "group": "April",
                       "pages": [
                         "ar/clickstack/observability/demo-days/2026/2026-04-17",
                         "ar/clickstack/observability/demo-days/2026/2026-04-10",
@@ -140,7 +140,7 @@
         },
         {
           "expanded": true,
-          "group": "الإدارة",
+          "group": "Administration",
           "pages": [
             "ar/clickstack/observability/managing/overview",
             "ar/clickstack/observability/managing/config",
@@ -148,17 +148,17 @@
           ]
         },
         {
-          "group": "أدلة إرشادية",
+          "group": "Guides",
           "pages": [
             {
               "expanded": true,
-              "group": "استيعاب البيانات",
+              "group": "Ingesting data",
               "pages": [
                 "ar/clickstack/observability/ingesting-data/overview",
                 "ar/clickstack/observability/ingesting-data/opentelemetry",
                 "ar/clickstack/observability/ingesting-data/vector",
                 {
-                  "group": "التكاملات",
+                  "group": "Integrations",
                   "pages": [
                     "ar/clickstack/observability/integration-examples/index",
                     "ar/clickstack/observability/integration-examples/nginx-logs",
@@ -168,7 +168,7 @@
                     "ar/clickstack/observability/integration-examples/cloudwatch",
                     "ar/clickstack/observability/integration-examples/aws-lambda",
                     {
-                      "group": "سجلات المضيف",
+                      "group": "Host logs",
                       "pages": [
                         "ar/clickstack/observability/integration-examples/host-logs",
                         "ar/clickstack/observability/integration-examples/host-logs/ec2"
@@ -189,7 +189,7 @@
                   ]
                 },
                 {
-                  "group": "حزم SDK للغات البرمجة",
+                  "group": "Language SDKs",
                   "pages": [
                     "ar/clickstack/observability/ingesting-data/sdks/index",
                     "ar/clickstack/observability/ingesting-data/sdks/instrument-with-ai",
@@ -211,11 +211,11 @@
             },
             {
               "expanded": true,
-              "group": "أدلة الترحيل",
+              "group": "Migration guides",
               "pages": [
                 "ar/clickstack/observability/migration/index",
                 {
-                  "group": "الترحيل من Elastic",
+                  "group": "Migrating from Elastic",
                   "pages": [
                     "ar/clickstack/observability/migration/elastic/index",
                     "ar/clickstack/observability/migration/elastic/intro",
@@ -232,7 +232,7 @@
         },
         {
           "expanded": true,
-          "group": "شركاء التكامل",
+          "group": "Integration partners",
           "pages": [
             "ar/clickstack/observability/integration-partners/index",
             "ar/clickstack/observability/integration-partners/bindplane",
@@ -242,14 +242,14 @@
           ]
         },
         {
-          "group": "مُدار ذاتيًا",
+          "group": "Self-managed",
           "pages": [
             "ar/clickstack/self-configured/overview",
             "ar/clickstack/self-configured/getting-started/managed",
             "ar/clickstack/self-configured/architecture",
             "ar/clickstack/self-configured/deployment/managed",
             {
-              "group": "الإعدادات والمخططات",
+              "group": "Configuration and schemas",
               "pages": [
                 "ar/clickstack/self-configured/ingesting-data/collector",
                 "ar/clickstack/self-configured/managing/config",
@@ -259,7 +259,7 @@
               ]
             },
             {
-              "group": "الإدارة",
+              "group": "Administration",
               "pages": [
                 "ar/clickstack/self-configured/managing/overview",
                 "ar/clickstack/self-configured/managing/estimating-resources",
@@ -271,7 +271,7 @@
               ]
             },
             {
-              "group": "مرجع الترحيل",
+              "group": "Migration reference",
               "pages": [
                 {
                   "group": "Elasticsearch",
@@ -285,10 +285,10 @@
           ]
         },
         {
-          "group": "مرجع API",
+          "group": "API reference",
           "pages": [
             {
-              "group": "لوحات المعلومات",
+              "group": "Dashboards",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards",
@@ -299,7 +299,7 @@
               ]
             },
             {
-              "group": "التنبيهات",
+              "group": "Alerts",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/alerts",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/alerts",
@@ -309,7 +309,7 @@
               ]
             },
             {
-              "group": "المصادر",
+              "group": "Sources",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/sources",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/sources",
@@ -319,7 +319,7 @@
               ]
             },
             {
-              "group": "خطافات الويب",
+              "group": "Webhooks",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/webhooks",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/webhooks",
@@ -329,7 +329,7 @@
               ]
             },
             {
-              "group": "الأدوار",
+              "group": "Roles",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/roles",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/roles",
@@ -339,7 +339,7 @@
               ]
             },
             {
-              "group": "عمليات بحث محفوظة",
+              "group": "Saved searches",
               "pages": [
                 "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/saved-searches",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/saved-searches",
@@ -357,7 +357,7 @@
           }
         },
         {
-          "group": "أدلة الإعداد الأولي",
+          "group": "Onboarding guides",
           "hidden": true,
           "pages": [
             "ar/clickstack/managed-onboarding/instrument-application-serverless",
@@ -392,12 +392,12 @@
         "ar/clickstack",
         {
           "expanded": true,
-          "group": "المقدمة",
+          "group": "Introduction",
           "pages": [
             "ar/clickstack/overview",
             "ar/clickstack/getting-started/oss",
             {
-              "group": "مجموعة بيانات نموذجية",
+              "group": "Sample datasets",
               "pages": [
                 "ar/clickstack/example-datasets/index",
                 "ar/clickstack/example-datasets/sample-data",
@@ -416,10 +416,10 @@
           ]
         },
         {
-          "group": "الميزات",
+          "group": "Features",
           "pages": [
             {
-              "group": "النشر",
+              "group": "Deployment",
               "pages": [
                 "ar/clickstack/deployment/oss",
                 "ar/clickstack/deployment/all-in-one",
@@ -438,7 +438,7 @@
                       ]
                     },
                     {
-                      "group": "v1.x (تم إهماله)",
+                      "group": "v1.x (deprecated)",
                       "pages": [
                         "ar/clickstack/deployment/helm-v1",
                         "ar/clickstack/deployment/helm-configuration-v1",
@@ -456,7 +456,7 @@
             },
             "ar/clickstack/features/search",
             {
-              "group": "لوحات المعلومات",
+              "group": "Dashboards",
               "pages": [
                 "ar/clickstack/features/dashboards/overview",
                 "ar/clickstack/features/dashboards/dashboard-templates",
@@ -474,21 +474,21 @@
             "ar/clickstack/mcp",
             "ar/clickstack/url-parameters",
             {
-              "group": "Demo Days",
+              "group": "Demo days",
               "pages": [
                 "ar/clickstack/demo-days/index",
                 {
                   "group": "2026",
                   "pages": [
                     {
-                      "group": "نوفمبر",
+                      "group": "November",
                       "pages": [
                         "ar/clickstack/demo-days/2026/2026-11-20",
                         "ar/clickstack/demo-days/2026/2026-11-12"
                       ]
                     },
                     {
-                      "group": "أكتوبر",
+                      "group": "October",
                       "pages": [
                         "ar/clickstack/demo-days/2026/2026-10-22",
                         "ar/clickstack/demo-days/2026/2026-10-15",
@@ -497,7 +497,7 @@
                       ]
                     },
                     {
-                      "group": "سبتمبر",
+                      "group": "September",
                       "pages": [
                         "ar/clickstack/demo-days/2026/2026-09-24",
                         "ar/clickstack/demo-days/2026/2026-09-17",
@@ -506,7 +506,7 @@
                       ]
                     },
                     {
-                      "group": "أغسطس",
+                      "group": "August",
                       "pages": [
                         "ar/clickstack/demo-days/2026/2026-08-28",
                         "ar/clickstack/demo-days/2026/2026-08-21",
@@ -515,7 +515,7 @@
                       ]
                     },
                     {
-                      "group": "يوليو",
+                      "group": "July",
                       "pages": [
                         "ar/clickstack/demo-days/2026/2026-07-31",
                         "ar/clickstack/demo-days/2026/2026-07-24",
@@ -525,7 +525,7 @@
                       ]
                     },
                     {
-                      "group": "يونيو",
+                      "group": "June",
                       "pages": [
                         "ar/clickstack/demo-days/2026/2026-06-26",
                         "ar/clickstack/demo-days/2026/2026-06-18",
@@ -534,7 +534,7 @@
                       ]
                     },
                     {
-                      "group": "مايو",
+                      "group": "May",
                       "pages": [
                         "ar/clickstack/demo-days/2026/2026-05-29",
                         "ar/clickstack/demo-days/2026/2026-05-22",
@@ -543,7 +543,7 @@
                       ]
                     },
                     {
-                      "group": "أبريل",
+                      "group": "April",
                       "pages": [
                         "ar/clickstack/demo-days/2026/2026-04-17",
                         "ar/clickstack/demo-days/2026/2026-04-10",
@@ -558,7 +558,7 @@
         },
         {
           "expanded": true,
-          "group": "الإدارة",
+          "group": "Administration",
           "pages": [
             "ar/clickstack/managing/overview",
             "ar/clickstack/managing/config",
@@ -570,11 +570,11 @@
           ]
         },
         {
-          "group": "أدلة إرشادية",
+          "group": "Guides",
           "pages": [
             {
               "expanded": true,
-              "group": "استيعاب البيانات",
+              "group": "Ingesting data",
               "pages": [
                 "ar/clickstack/ingesting-data/overview",
                 "ar/clickstack/ingesting-data/opentelemetry",
@@ -584,7 +584,7 @@
                 "ar/clickstack/ingesting-data/schema/map-vs-json",
                 "ar/clickstack/ingesting-data/trace-sampling",
                 {
-                  "group": "التكاملات",
+                  "group": "Integrations",
                   "pages": [
                     "ar/clickstack/integration-examples/index",
                     "ar/clickstack/integration-examples/nginx-logs",
@@ -594,7 +594,7 @@
                     "ar/clickstack/integration-examples/cloudwatch",
                     "ar/clickstack/integration-examples/aws-lambda",
                     {
-                      "group": "سجلات المضيف",
+                      "group": "Host logs",
                       "pages": [
                         "ar/clickstack/integration-examples/host-logs",
                         "ar/clickstack/integration-examples/host-logs/ec2"
@@ -616,7 +616,7 @@
                   ]
                 },
                 {
-                  "group": "حزم SDK للغات البرمجة",
+                  "group": "Language SDKs",
                   "pages": [
                     "ar/clickstack/ingesting-data/sdks/index",
                     "ar/clickstack/ingesting-data/sdks/browser",
@@ -637,11 +637,11 @@
             },
             {
               "expanded": true,
-              "group": "أدلة الترحيل",
+              "group": "Migration guides",
               "pages": [
                 "ar/clickstack/migration/index",
                 {
-                  "group": "الترحيل من Elastic",
+                  "group": "Migrating from Elastic",
                   "pages": [
                     "ar/clickstack/migration/elastic/index",
                     "ar/clickstack/migration/elastic/intro",
@@ -660,7 +660,7 @@
         },
         {
           "expanded": true,
-          "group": "شركاء التكامل",
+          "group": "Integration partners",
           "pages": [
             "ar/clickstack/integration-partners/index",
             "ar/clickstack/integration-partners/bindplane",
@@ -671,7 +671,7 @@
         },
         {
           "expanded": true,
-          "group": "مرجع API",
+          "group": "API reference",
           "openapi": {
             "source": "https://raw.githubusercontent.com/hyperdxio/hyperdx/refs/heads/main/packages/api/openapi.json",
             "directory": "ar/clickstack/api-reference"
