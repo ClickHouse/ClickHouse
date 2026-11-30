@@ -27,6 +27,11 @@ ThreadGroupPtr getCurrentThreadGroup()
     return current_thread->getThreadGroup();
 }
 
+bool hasThreadStatus()
+{
+    return current_thread != nullptr;
+}
+
 ThreadGroupSwitcher::ThreadGroupSwitcher(ThreadGroupPtr thread_group_, ThreadName thread_name, bool allow_existing_group) noexcept
     : thread_group(std::move(thread_group_))
 {
@@ -57,7 +62,9 @@ ThreadGroupSwitcher::ThreadGroupSwitcher(ThreadGroupPtr thread_group_, ThreadNam
         {
             try
             {
-                prev_thread_name = saveThreadName();
+                /// A fiber has no OS thread of its own: the name belongs to the scheduler thread it runs on.
+                if (!current_thread || current_thread->boundToOSThread())
+                    prev_thread_name = saveThreadName();
                 if (prev_thread_name)
                     setThreadName(thread_name);
             }
