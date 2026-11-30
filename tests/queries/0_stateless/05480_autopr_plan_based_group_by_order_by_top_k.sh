@@ -35,7 +35,8 @@ SET collect_hash_table_stats_during_aggregation = 0;
 SET group_by_top_k_optimization_observation_rows = 65536;
 -- A freeze threshold of 1 sends every new key to the backlogs of the adaptive aggregator, which the top-K boundary does not
 -- filter, so the aggregation output the statistics record grows and the priced queries are not switched.
-SET adaptive_aggregator_freeze_threshold = 16384;
+-- A table freezes when either bound is reached, so the byte bound is pinned too, and the thaw is left on.
+SET adaptive_aggregator_freeze_threshold = 16384, adaptive_aggregator_freeze_threshold_bytes = 4194304, adaptive_aggregator_disable_thaw = 0;
 -- The top-K boundary of a run can leave an entry in the query condition cache, so that the next run reads fewer rows,
 -- which looks like changed data and recollects the statistics instead of pricing.
 SET use_query_condition_cache = 0;
