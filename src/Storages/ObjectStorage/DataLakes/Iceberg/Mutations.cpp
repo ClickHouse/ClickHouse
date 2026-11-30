@@ -1,4 +1,7 @@
 #include <Formats/ColumnNameMaps.h>
+#include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/Resolve/QueryAnalyzer.h>
+#include <Analyzer/TableNode.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
@@ -16,6 +19,8 @@
 #include <Formats/FormatFactory.h>
 #include <IO/CompressionMethod.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTAlterQuery.h>
+#include <Planner/Utils.h>
 #include <Processors/Chunk.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -275,6 +280,21 @@ static void finishDeleteFileUpload(
     upload.write_buffer.reset();
 }
 
+/// The partition source column that the UPDATE assigns, if any: such an UPDATE may move a row to another partition.
+static std::optional<String> getAssignedPartitionColumn(const MutationCommand & command, const std::optional<ChunkPartitioner> & chunk_partitioner)
+{
+    if (!chunk_partitioner)
+        return std::nullopt;
+
+    const auto column_to_update = getColumnToUpdateExpression(*command.ast());
+    for (const auto & column : chunk_partitioner->getColumns())
+    {
+        if (column_to_update.contains(column))
+            return column;
+    }
+    return std::nullopt;
+}
+
 static std::optional<WriteDataFilesResult> writeDataFiles(
     const MutationCommands & commands,
     ContextPtr context,
@@ -290,6 +310,32 @@ static std::optional<WriteDataFilesResult> writeDataFiles(
     bool write_statistics)
 {
     chassert(commands.size() == 1);
+    const bool is_update = commands[0].type == MutationCommand::UPDATE;
+    const auto assigned_partition_column = is_update ? getAssignedPartitionColumn(commands[0], chunk_partitioner) : std::nullopt;
+    const bool separate_delete_pass = commands[0].type == MutationCommand::DELETE || assigned_partition_column.has_value();
+
+    if (assigned_partition_column)
+    {
+        /// Both passes below evaluate the condition, so it must select the same rows twice.
+        auto alter = commands[0].ast();
+        ASTPtr predicate(alter->predicate);
+        if (astContainsSubquery(predicate))
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Iceberg ALTER UPDATE of partition column {} does not support a condition that reads a table or a subquery",
+                backQuote(*assigned_partition_column));
+
+        /// Resolved, because the determinism of some functions depends on their arguments (`arrayReduce` on its aggregate).
+        auto condition = buildQueryTree(predicate->clone(), context);
+        auto table_node = std::make_shared<TableNode>(storage_ptr, TableLockHolder{}, storage_ptr->getStorageSnapshot(metadata, context));
+        QueryAnalyzer(/*only_analyze=*/ true).resolve(condition, table_node, context);
+        if (containsNonDeterministicFunction(condition))
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Iceberg ALTER UPDATE of partition column {} does not support a non-deterministic condition",
+                backQuote(*assigned_partition_column));
+    }
+
     DataFileWriteResultWithStats delete_files;
 
     DataFileWriteResultByPartitionKey update_data_result;
@@ -327,102 +373,72 @@ static std::optional<WriteDataFilesResult> writeDataFiles(
             remove_file(file.path);
     });
 
-    if (commands[0].type == MutationCommand::UPDATE || commands[0].type == MutationCommand::DELETE)
+    /// The deleted rows arrive in any order of data files and positions.
+    std::unordered_map<ChunkPartitioner::PartitionKey, DeletedPositionsByDataFile, ChunkPartitioner::PartitionKeyHasher> deleted_positions;
+    PaddedPODArray<UInt64> positions_buffer;
+    bool has_any_rows = false;
+
+    auto collect_deleted_positions = [&](
+        const ChunkPartitioner::PartitionKey & partition_key, const Chunk & partition_chunk, size_t col_data_filename_index, size_t col_position_index)
     {
-        MutationsInterpreter::Settings settings(true);
-        settings.return_all_columns = true;
-        settings.return_mutated_rows = true;
-
-        auto delete_commands = commands;
-        delete_commands[0].type = MutationCommand::DELETE;
-
-        /// The deleted positions are sorted before they are written, so this read needs no order.
-        auto interpreter = std::make_unique<MutationsInterpreter>(storage_ptr, metadata, delete_commands, context, settings);
-        auto pipeline = QueryPipelineBuilder::getPipeline(interpreter->execute());
-        PullingPipelineExecutor executor(pipeline);
-
-        auto header = interpreter->getUpdatedHeader();
-
-        /// The deleted rows arrive in any order of data files and positions.
-        std::unordered_map<ChunkPartitioner::PartitionKey, DeletedPositionsByDataFile, ChunkPartitioner::PartitionKeyHasher> deleted_positions;
-        PaddedPODArray<UInt64> positions_buffer;
-
-        Block block;
-        bool has_any_rows = false;
-        while (executor.pull(block))
+        /// The virtual column `_iceberg_metadata_file_path` may arrive as LowCardinality(String).
+        const IColumn & file_paths = *partition_chunk.getColumns()[col_data_filename_index];
+        ColumnPtr row_numbers = partition_chunk.getColumns()[col_position_index];
+        if (const ColumnNullable * nullable = typeid_cast<const ColumnNullable *>(row_numbers.get()))
         {
-            if (block.rows() == 0)
-                continue;
-
-            has_any_rows = true;
-            Chunk chunk(block.getColumns(), block.rows());
-            auto partition_result = getPartitionedChunks(chunk, chunk_partitioner);
-
-            size_t col_data_filename_index = block.getPositionByName(block_datafile_path);
-            size_t col_position_index = block.getPositionByName(block_row_number);
-
-            for (const auto & [partition_key, partition_chunk] : partition_result)
-            {
-                /// The virtual column `_iceberg_metadata_file_path` may arrive as LowCardinality(String).
-                const IColumn & file_paths = *partition_chunk.getColumns()[col_data_filename_index];
-                ColumnPtr row_numbers = partition_chunk.getColumns()[col_position_index];
-                if (const ColumnNullable * nullable = typeid_cast<const ColumnNullable *>(row_numbers.get()))
-                {
-                    const auto & null_map = nullable->getNullMapData();
-                    if (std::any_of(null_map.begin(), null_map.end(), [](UInt8 x) { return x != 0; }))
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected null _row_number");
-                    row_numbers = nullable->getNestedColumnPtr();
-                }
-
-                /// Row numbers are non-negative.
-                const size_t num_rows = partition_chunk.getNumRows();
-                const UInt64 * positions = nullptr;
-                if (const auto * row_numbers_int64 = typeid_cast<const ColumnInt64 *>(row_numbers.get()))
-                {
-                    positions = reinterpret_cast<const UInt64 *>(row_numbers_int64->getData().data());
-                }
-                else
-                {
-                    positions_buffer.resize(num_rows);
-                    for (size_t row = 0; row < num_rows; ++row)
-                        positions_buffer[row] = row_numbers->get64(row);
-                    positions = positions_buffer.data();
-                }
-
-                /// The rows of one data file come in runs.
-                const auto * low_cardinality_file_paths = typeid_cast<const ColumnLowCardinality *>(&file_paths);
-                auto & positions_by_data_file = deleted_positions[partition_key];
-                size_t run_begin = 0;
-                while (run_begin < num_rows)
-                {
-                    size_t run_end = run_begin + 1;
-                    if (isColumnConst(file_paths))
-                    {
-                        run_end = num_rows;
-                    }
-                    else if (low_cardinality_file_paths)
-                    {
-                        const IColumn & indexes = low_cardinality_file_paths->getIndexes();
-                        const UInt64 index = indexes.getUInt(run_begin);
-                        while (run_end < num_rows && indexes.getUInt(run_end) == index)
-                            ++run_end;
-                    }
-                    else
-                    {
-                        const std::string_view path = file_paths.getDataAt(run_begin);
-                        while (run_end < num_rows && file_paths.getDataAt(run_end) == path)
-                            ++run_end;
-                    }
-
-                    positions_by_data_file[String(file_paths.getDataAt(run_begin))].addMany(run_end - run_begin, positions + run_begin);
-                    run_begin = run_end;
-                }
-            }
+            const auto & null_map = nullable->getNullMapData();
+            if (std::any_of(null_map.begin(), null_map.end(), [](UInt8 x) { return x != 0; }))
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected null _row_number");
+            row_numbers = nullable->getNestedColumnPtr();
         }
 
-        if (!has_any_rows)
-            return std::nullopt;
+        /// Row numbers are non-negative.
+        const size_t num_rows = partition_chunk.getNumRows();
+        const UInt64 * positions = nullptr;
+        if (const auto * row_numbers_int64 = typeid_cast<const ColumnInt64 *>(row_numbers.get()))
+        {
+            positions = reinterpret_cast<const UInt64 *>(row_numbers_int64->getData().data());
+        }
+        else
+        {
+            positions_buffer.resize(num_rows);
+            for (size_t row = 0; row < num_rows; ++row)
+                positions_buffer[row] = row_numbers->get64(row);
+            positions = positions_buffer.data();
+        }
 
+        /// The rows of one data file come in runs.
+        const auto * low_cardinality_file_paths = typeid_cast<const ColumnLowCardinality *>(&file_paths);
+        auto & positions_by_data_file = deleted_positions[partition_key];
+        size_t run_begin = 0;
+        while (run_begin < num_rows)
+        {
+            size_t run_end = run_begin + 1;
+            if (isColumnConst(file_paths))
+            {
+                run_end = num_rows;
+            }
+            else if (low_cardinality_file_paths)
+            {
+                const IColumn & indexes = low_cardinality_file_paths->getIndexes();
+                const UInt64 index = indexes.getUInt(run_begin);
+                while (run_end < num_rows && indexes.getUInt(run_end) == index)
+                    ++run_end;
+            }
+            else
+            {
+                const std::string_view path = file_paths.getDataAt(run_begin);
+                while (run_end < num_rows && file_paths.getDataAt(run_end) == path)
+                    ++run_end;
+            }
+
+            positions_by_data_file[String(file_paths.getDataAt(run_begin))].addMany(run_end - run_begin, positions + run_begin);
+            run_begin = run_end;
+        }
+    };
+
+    auto write_position_delete_files = [&]()
+    {
         static constexpr size_t max_pending_uploads = 16;
         std::deque<PendingDeleteFileUpload> pending_uploads;
         try
@@ -453,9 +469,48 @@ static std::optional<WriteDataFilesResult> writeDataFiles(
                     upload.write_buffer->cancel();
             throw;
         }
+    };
+
+    if (separate_delete_pass)
+    {
+        MutationsInterpreter::Settings settings(true);
+        settings.return_all_columns = true;
+        settings.return_mutated_rows = true;
+
+        auto delete_commands = commands;
+        delete_commands[0].type = MutationCommand::DELETE;
+
+        /// The deleted positions are sorted before they are written, so this read needs no order.
+        auto interpreter = std::make_unique<MutationsInterpreter>(storage_ptr, metadata, delete_commands, context, settings);
+        auto pipeline = QueryPipelineBuilder::getPipeline(interpreter->execute());
+        PullingPipelineExecutor executor(pipeline);
+
+        auto header = interpreter->getUpdatedHeader();
+
+        Block block;
+        while (executor.pull(block))
+        {
+            if (block.rows() == 0)
+                continue;
+
+            has_any_rows = true;
+            Chunk chunk(block.getColumns(), block.rows());
+            auto partition_result = getPartitionedChunks(chunk, chunk_partitioner);
+
+            size_t col_data_filename_index = block.getPositionByName(block_datafile_path);
+            size_t col_position_index = block.getPositionByName(block_row_number);
+
+            for (const auto & [partition_key, partition_chunk] : partition_result)
+                collect_deleted_positions(partition_key, partition_chunk, col_data_filename_index, col_position_index);
+        }
+
+        if (!has_any_rows)
+            return std::nullopt;
+
+        write_position_delete_files();
     }
 
-    if (commands[0].type == MutationCommand::UPDATE)
+    if (is_update)
     {
         MutationsInterpreter::Settings settings(true);
         settings.return_all_columns = true;
@@ -481,14 +536,25 @@ static std::optional<WriteDataFilesResult> writeDataFiles(
             auto data_block = getNonVirtualColumns(block, /*remove_low_cardinality=*/ true);
             if (updated_rows_sketches)
                 updated_rows_sketches->update(data_block.getColumns());
-            Chunk chunk(data_block.getColumns(), data_block.rows());
+            const size_t num_data_columns = data_block.columns();
+            Columns chunk_columns = data_block.getColumns();
+            if (!separate_delete_pass)
+            {
+                has_any_rows = true;
+                chunk_columns.push_back(block.getByName(block_datafile_path).column);
+                chunk_columns.push_back(block.getByName(block_row_number).column);
+            }
+            Chunk chunk(std::move(chunk_columns), data_block.rows());
             auto partition_result = getPartitionedChunks(chunk, chunk_partitioner);
 
             for (const auto & [partition_key, partition_chunk] : partition_result)
             {
+                const auto & partition_columns = partition_chunk.getColumns();
+                Columns data_columns(partition_columns.begin(), partition_columns.begin() + num_data_columns);
+
                 /// Drive the write and stats from this partition's rows only; the full `chunk`
                 /// spans every partition and would duplicate rows into each per-partition file.
-                auto partition_block = data_block.cloneWithColumns(partition_chunk.getColumns());
+                auto partition_block = data_block.cloneWithColumns(data_columns);
 
                 if (!update_data_statistics.contains(partition_key))
                     update_data_statistics.emplace(partition_key, DataFileStatistics(data_schema->getArray(Iceberg::f_fields)));
@@ -516,8 +582,19 @@ static std::optional<WriteDataFilesResult> writeDataFiles(
 
                 update_data_result[partition_key].total_rows += partition_block.rows();
                 it->second->write(partition_block);
-                update_data_statistics.at(partition_key).update(partition_chunk);
+                update_data_statistics.at(partition_key).update(Chunk(data_columns, partition_block.rows()));
+
+                if (!separate_delete_pass)
+                    collect_deleted_positions(partition_key, partition_chunk, num_data_columns, num_data_columns + 1);
             }
+        }
+
+        if (!separate_delete_pass)
+        {
+            if (!has_any_rows)
+                return std::nullopt;
+
+            write_position_delete_files();
         }
 
         for (const auto & [partition_key, _] : update_data_result)
