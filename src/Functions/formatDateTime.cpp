@@ -73,17 +73,17 @@ enum class FormatSyntax : uint8_t
 constexpr size_t MAX_JODA_TIMEZONE_NAME_LENGTH = 32;
 
 template <typename DataType> struct InstructionValueTypeMap {};
-/// Integer arguments of fromUnixTimestamp / FROM_UNIXTIME are Unix times and must use DateLUTImpl::Time
-/// (Int64). Mapping narrower signed integers to UInt32 reinterpreted negatives as large positives, and
-/// mapping UInt64 to itself made values >= 2^63 look negative after the cast into Time; values still
-/// inside Int64 but past the LUT year range also skipped the out-of-LUT escape path. Date / DateTime
-/// column types keep their native storage widths.
+/// Integer arguments of fromUnixTimestamp / FROM_UNIXTIME:
+/// signed narrow types and UInt64 use DateLUTImpl::Time (Int64) so negatives keep their sign and
+/// UInt64 values >= 2^63 / past the LUT year range take the signed out-of-range path (with
+/// saturation above Int64::max). UInt8/UInt16/UInt32 stay on UInt32: their full range is already
+/// valid for that path. Date / DateTime column types keep their native storage widths.
 template <> struct InstructionValueTypeMap<DataTypeInt8>       { using InstructionValueType = Int64; };
-template <> struct InstructionValueTypeMap<DataTypeUInt8>      { using InstructionValueType = Int64; };
+template <> struct InstructionValueTypeMap<DataTypeUInt8>      { using InstructionValueType = UInt32; };
 template <> struct InstructionValueTypeMap<DataTypeInt16>      { using InstructionValueType = Int64; };
-template <> struct InstructionValueTypeMap<DataTypeUInt16>     { using InstructionValueType = Int64; };
+template <> struct InstructionValueTypeMap<DataTypeUInt16>     { using InstructionValueType = UInt32; };
 template <> struct InstructionValueTypeMap<DataTypeInt32>      { using InstructionValueType = Int64; };
-template <> struct InstructionValueTypeMap<DataTypeUInt32>     { using InstructionValueType = Int64; };
+template <> struct InstructionValueTypeMap<DataTypeUInt32>     { using InstructionValueType = UInt32; };
 template <> struct InstructionValueTypeMap<DataTypeInt64>      { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeUInt64>     { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeDate>       { using InstructionValueType = UInt16; };
@@ -1305,7 +1305,7 @@ public:
         {
             /// DateTime/DateTime64 --> insert instruction
             /// Other types cannot provide the requested data --> write out template
-            if constexpr (is_any_of<T, UInt32, Int64, UInt64>)
+            if constexpr (is_any_of<T, UInt32, Int64>)
             {
                 Instruction<T> instruction;
                 instruction.setMysqlFunc(std::move(func));
@@ -1811,7 +1811,7 @@ public:
         /// If the argument was DateTime, add instruction for printing. If it was date, just append default literal
         auto add_instruction = [&]([[maybe_unused]] typename Instruction<T>::FuncJoda && func, [[maybe_unused]] const String & default_literal)
         {
-            if constexpr (is_any_of<T, UInt32, Int64, UInt64>)
+            if constexpr (is_any_of<T, UInt32, Int64>)
             {
                 Instruction<T> instruction;
                 instruction.setJodaFunc(std::move(func));

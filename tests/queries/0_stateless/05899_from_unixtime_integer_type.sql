@@ -27,3 +27,7 @@ SELECT 'Joda syntax follows the same rules';
 SELECT fromUnixTimestampInJodaSyntax(toInt32(-1), 'yyyy-MM-dd HH:mm:ss', 'UTC');
 SELECT fromUnixTimestampInJodaSyntax(18446744073709551615, 'yyyy-MM-dd HH:mm:ss', 'UTC');
 SELECT fromUnixTimestampInJodaSyntax(toUInt64(10413792000), 'yyyy-MM-dd HH:mm:ss', 'UTC');
+
+SELECT 'UInt64 column mixes in-range and saturated rows';
+SELECT FROM_UNIXTIME(x, '%Y-%m-%d %R:%S', 'UTC')
+FROM (SELECT arrayJoin([toUInt64(0), toUInt64(18446744073709551615), toUInt64(5)]) AS x);
