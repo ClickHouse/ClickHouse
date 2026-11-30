@@ -48,6 +48,7 @@
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <IO/parseURI.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
 #include <IO/S3Settings.h>
@@ -202,7 +203,7 @@ GlueCatalog::GlueCatalog(
             credentials.SetAWSSecretKey("testing");
         }
 
-        Poco::URI uri(endpoint);
+        Poco::URI uri = DB::parseURI(endpoint);
         if (uri.getScheme() == "http")
             poco_config.scheme = Aws::Http::Scheme::HTTP;
     }
@@ -774,7 +775,7 @@ Poco::JSON::Object::Ptr GlueCatalog::getCurrentSchema(const Poco::JSON::Object::
 
     /// Format version 1 metadata may carry a single top-level `schema` instead.
     if (metadata_object->has(DB::Iceberg::f_schema))
-        return metadata_object->getObject(DB::Iceberg::f_schema);
+        return DB::Iceberg::parseTableSchemaV1Method(metadata_object).first;
 
     return nullptr;
 }

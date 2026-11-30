@@ -413,7 +413,8 @@ static CoreAnalysisResult buildExpressionCoreDAG(
 
     QueryAnalyzer analyzer(
         /* only_analyze */ true, /* positional_arguments_already_resolved */ false, /* replaced_storage */ nullptr,
-        /* view_source_in_subqueries */ view_source != nullptr, identifier_typo_hint_columns, typo_correction_columns);
+        /* view_source_in_subqueries */ view_source != nullptr,
+        /* allow_compound_table_identifier_qualification */ true, identifier_typo_hint_columns, typo_correction_columns);
 
     auto query_node = std::make_shared<QueryNode>(execution_context);
 
