@@ -1953,14 +1953,6 @@ bool QueryOracleChecker::checkNoREC(const ASTSelectQuery & select, const Context
     if (clauseDefinesAliasUsedElsewhere(select, select.where(), context->getQueryParameters()))
         return false;
 
-    /// The `countIf` rewrite drops the SELECT list. If the predicate or the
-    /// FROM clause (e.g. JOIN ON) references an alias defined there (the fuzzer produces e.g.
-    /// `SELECT indexOf([1025 AS x, ...], ...) ... WHERE x = 1`), the
-    /// reference silently rebinds to the table column in the rewritten
-    /// query — different semantics, false mismatch.
-    if (referencesSelectAlias(select, {select.where(), select.tables()}, context->getQueryParameters()))
-        return false;
-
     /// The rewrite also drops the WITH clause; an alias defined there can be
     /// referenced by the predicate even invisibly (through `*` expansion), so
     /// any WITH disqualifies the rewrite.
@@ -1990,6 +1982,11 @@ bool QueryOracleChecker::checkNoREC(const ASTSelectQuery & select, const Context
     auto new_select_list = make_intrusive<ASTExpressionList>();
     new_select_list->children.push_back(std::move(count_if));
     unopt_select.setExpression(ASTSelectQuery::Expression::SELECT, std::move(new_select_list));
+
+    /// The `countIf` rewrite drops the SELECT list, so a reference to an alias defined there (the fuzzer produces
+    /// e.g. `SELECT indexOf([1025 AS x, ...], ...) ... WHERE x = 1`) rebinds to the table column: a false mismatch.
+    if (referencesSelectAlias(select, unopt_select.children, context->getQueryParameters()))
+        return false;
 
     String unopt_sql = formatAST(unopt_ast);
     if (unopt_sql.size() > MAX_ORACLE_QUERY_LENGTH)
@@ -2438,14 +2435,6 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
         }
     }
 
-    /// The partition queries replace the SELECT list and keep these parts. WHERE is safe: the partitions cover every row.
-    {
-        ASTs kept_parts = {select.with(), select.tables(), select.groupBy()};
-        kept_parts.insert(kept_parts.end(), agg_data.aggregates.begin(), agg_data.aggregates.end());
-        if (referencesSelectAlias(select, kept_parts, context->getQueryParameters()))
-            return false;
-    }
-
     ASTPtr predicate = select.where()->clone();
 
     /// Build the reference query: remove WHERE, keep everything else.
@@ -2568,6 +2557,16 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
     }
 
     inner_select.setExpression(ASTSelectQuery::Expression::SELECT, std::move(new_inner_select_list));
+
+    /// The partition queries no longer define the SELECT aliases. WHERE is safe: the partitions cover every row.
+    {
+        ASTs kept_parts;
+        for (const auto & child : inner_select.children)
+            if (child != inner_select.where())
+                kept_parts.push_back(child);
+        if (referencesSelectAlias(select, kept_parts, context->getQueryParameters()))
+            return false;
+    }
 
     /// Build three partitioned inner queries.
     auto inner1 = inner_ast->clone();
