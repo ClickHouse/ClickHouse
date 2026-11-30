@@ -370,7 +370,7 @@ std::optional<DeletionVectorDescriptor> DeletionVectorColumns::get(size_t row) c
         throwNoDeletionVectorField("pathOrInlineDv");
     if (!size_in_bytes.has(row))
         throwNoDeletionVectorField("sizeInBytes");
-    /// The number of the rows of a data file without the rows of its deletion vector is known from `cardinality`.
+    /// All of the fields of a deletion vector are mandatory, except `offset`.
     if (!cardinality.has(row))
         throwNoDeletionVectorField("cardinality");
 
