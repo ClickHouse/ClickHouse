@@ -479,7 +479,8 @@ if [ "$FAST_TEST" == "1" ] && is_fast_build; then
 fi
 
 if [[ -n "$USE_DISTRIBUTED_PLAN" ]] && [[ "$USE_DISTRIBUTED_PLAN" -eq 1 ]]; then
-    ln -sf $SRC_PATH/users.d/distributed_plan.xml $DEST_SERVER_PATH/users.d/
+    # Merged after `limits.yaml`, whose `max_rows_to_group_by` stops every distributed aggregation.
+    ln -sf $SRC_PATH/users.d/distributed_plan.xml $DEST_SERVER_PATH/users.d/zz_distributed_plan.xml
 fi
 
 echo $USE_DISTRIBUTED_CACHE

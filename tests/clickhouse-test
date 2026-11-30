@@ -8937,11 +8937,6 @@ if __name__ == "__main__":
     if args.upgrade_check:
         args.client += " --fake-drop"
 
-    if args.no_distributed_plan:
-        # `users.d/limits.yaml` merges after `distributed_plan.xml`, and any GROUP BY limit stops
-        # the distributed plan. Tests of the limit set it themselves.
-        args.client_option = (args.client_option or []) + ["max_rows_to_group_by=0"]
-
     if args.client_option or args.secure:
         # Set options for client
         if "CLICKHOUSE_CLIENT_OPT" in os.environ:
