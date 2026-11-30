@@ -5,6 +5,9 @@
 # `COPY ... TO STDOUT` over the PostgreSQL protocol writes a `Bool` as `t`/`f`, the way PostgreSQL writes
 # a `boolean` in both the text and the CSV format, and not as `true`/`false`. The `postgresql` table
 # function pointed at this server reads its rows with such a `COPY` and accepts only that spelling.
+# Only the output of the `COPY` is written this way. `toString` and `CAST(... AS String)` of a `Bool` in the
+# copied query still give `true`/`false`, so the query returns the same strings, and the same rows for a
+# filter over such a string, as it does outside `COPY`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -25,6 +28,11 @@ PGPASSWORD=pgpass psql --host 127.0.0.1 --port "${CLICKHOUSE_PORT_POSTGRESQL}" "
     --no-psqlrc --no-align --tuples-only --quiet 2>&1 <<'EOF'
 COPY (SELECT id, b, n FROM copy_bool ORDER BY id) TO STDOUT;
 COPY (SELECT id, b, n FROM copy_bool ORDER BY id) TO STDOUT WITH (FORMAT csv);
+\echo --- only the output is written this way: the copied query gives the same strings and rows as outside COPY
+COPY (SELECT id, toString(b), CAST(n AS Nullable(String)) FROM copy_bool ORDER BY id) TO STDOUT;
+COPY (SELECT id, toString(b), CAST(n AS Nullable(String)) FROM copy_bool ORDER BY id) TO STDOUT WITH (FORMAT csv);
+COPY (SELECT id FROM copy_bool WHERE toString(b) = 'true' ORDER BY id) TO STDOUT;
+COPY (SELECT id FROM copy_bool WHERE CAST(b AS String) = 'false' ORDER BY id) TO STDOUT WITH (FORMAT csv);
 EOF
 
 ${CLICKHOUSE_CLIENT} -q "

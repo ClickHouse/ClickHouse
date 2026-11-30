@@ -1941,13 +1941,6 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
         if (copy_query->format == ASTCopyQuery::Formats::CSV)
             query_context->setSetting("format_csv_null_representation", copy_query->csv_null_marker);
 
-        /// PostgreSQL writes a `boolean` as `t`/`f` in both the text and the CSV format of `COPY ... TO`, and
-        /// that is what a client parses the column with - the emulated `pg_attribute` reports `Bool` as
-        /// `boolean`. ClickHouse's own `postgresql` table function reading from this server does not accept
-        /// the default `true`/`false`. The array elements below are written the same way.
-        query_context->setSetting("bool_true_representation", String("t"));
-        query_context->setSetting("bool_false_representation", String("f"));
-
         /// Lazily prepare the emulated `pg_catalog` views before running the copied query, exactly as
         /// `processQuery` does for ordinary queries. Otherwise `COPY (SELECT * FROM pg_namespace) TO STDOUT`
         /// on a fresh connection would fail with `UNKNOWN_TABLE` while a plain `SELECT * FROM pg_namespace`
@@ -2014,7 +2007,18 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
         message_transport->send(PostgreSQLProtocol::Messaging::CopyOutResponse(static_cast<Int32>(source_header.columns())));
         VectorWithMemoryTracking<char> result_buf;
         WriteBufferFromVectorImpl<decltype(result_buf)> output_buffer(result_buf);
-        auto format_ptr = FormatFactory::instance().getOutputFormat(getFormatName(*copy_query), output_buffer, output_header, query_context);
+        /// PostgreSQL writes a `boolean` as `t`/`f` in both the text and the CSV format of `COPY ... TO`, and
+        /// that is what a client parses the column with - the emulated `pg_attribute` reports `Bool` as
+        /// `boolean`. ClickHouse's own `postgresql` table function reading from this server does not accept
+        /// the default `true`/`false`. The array elements are written the same way (`array_settings`).
+        /// Only the output format is told so. Set on the query context, the two settings would also reach
+        /// the copied query, where `toString` and `CAST(... AS String)` of a `Bool` read them: the query
+        /// would return other strings, and other rows for a filter over such a string, than outside `COPY`.
+        auto format_settings = getFormatSettings(query_context);
+        format_settings.bool_true_representation = "t";
+        format_settings.bool_false_representation = "f";
+        auto format_ptr = FormatFactory::instance().getOutputFormat(
+            getFormatName(*copy_query), output_buffer, output_header, query_context, format_settings);
         auto executor = std::make_unique<PullingPipelineExecutor>(io.pipeline);
         Block block;
         UInt64 rows_count = 0;
