@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-msan
+# Random settings limits: index_granularity=(100, None)
+# Deduplication is per block; on object storage a table of tiny granules is read in many small blocks.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
