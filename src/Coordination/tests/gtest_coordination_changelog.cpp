@@ -30,6 +30,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <fstream>
 #include <future>
 #include <mutex>
 #include <stdexcept>
@@ -1330,6 +1331,54 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestStartNewLogAfterRead)
     EXPECT_TRUE(fs::exists("./logs/changelog_26_30.bin" + this->extension));
     EXPECT_TRUE(fs::exists("./logs/changelog_31_35.bin" + this->extension));
     EXPECT_TRUE(fs::exists("./logs/changelog_36_40.bin" + this->extension));
+}
+
+TEST_P(CoordinationTestWithCompression, ChangelogTestReuseEmptyLogWithOtherCompression)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    const DB::LogFileSettings settings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5};
+
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        for (size_t i = 0; i < 5; ++i)
+        {
+            auto entry = getLogEntry(std::to_string(i) + "_hello_world", i * 10);
+            changelog.append(entry);
+        }
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+    }
+    EXPECT_TRUE(fs::exists("./logs/changelog_1_5.bin" + this->extension));
+    EXPECT_FALSE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
+
+    /// An empty successor left by a rotation that ran with the other value of `compress_logs`.
+    const std::string other_extension = this->enable_compression ? "" : ".zstd";
+    const std::string stale_successor = "./logs/changelog_6_10.bin" + other_extension;
+    std::ofstream(stale_successor, std::ios::binary).close();
+    ASSERT_TRUE(fs::exists(stale_successor));
+
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        EXPECT_EQ(changelog.size(), 5);
+        auto entry = getLogEntry("acknowledged", 60);
+        changelog.append(entry);
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+        EXPECT_EQ(changelog.size(), 6);
+    }
+
+    /// The records are written in the encoding of the current setting, into a file whose extension matches it.
+    EXPECT_FALSE(fs::exists(stale_successor));
+    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
+
+    DB::KeeperLogStore changelog_reader(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog_reader.init(0, 0);
+    EXPECT_EQ(changelog_reader.size(), 6);
+    EXPECT_EQ(changelog_reader.last_entry()->get_term(), 60);
 }
 
 namespace

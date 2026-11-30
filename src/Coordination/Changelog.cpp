@@ -657,7 +657,7 @@ public:
 
         LOG_TRACE(log, "Starting new changelog {}", new_description->path);
         auto latest_log_disk = new_description->disk;
-        auto [it, inserted] = existing_changelogs.insert(std::make_pair(new_start_log_index, std::move(new_description)));
+        auto [it, inserted] = existing_changelogs.try_emplace(new_start_log_index, new_description);
 
         /// An existing changelog at this index is rewritten in place. It must be on the latest log disk:
         /// on another disk `sync` may not make the entries durable (an object storage disk publishes the
@@ -670,6 +670,23 @@ public:
                 it->second->path,
                 it->second->disk->getName(),
                 latest_log_disk->getName());
+
+        /// The writer encodes the records according to the current `compress_logs`, while a reader
+        /// decodes a changelog according to its extension. An existing changelog written with another
+        /// setting, e.g. an empty one left by a rotation before a restart with a changed setting, would
+        /// get records in the wrong encoding, which are unreadable after a restart. It is rewritten
+        /// anyway, so replace it with a changelog of the right encoding. The old file is removed first:
+        /// two changelogs with the same start index must not exist together.
+        if (!inserted && it->second->is_compressed != new_description->is_compressed)
+        {
+            LOG_INFO(
+                log,
+                "Replacing changelog {} with {} because its compression does not match the current setting",
+                it->second->path,
+                new_description->path);
+            it->second->disk->removeFileIfExists(it->second->path);
+            it->second = new_description;
+        }
 
         setFile(it->second, WriteMode::Rewrite);
     }
