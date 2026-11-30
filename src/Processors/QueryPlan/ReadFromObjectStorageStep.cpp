@@ -900,10 +900,10 @@ bool ReadFromObjectStorageStep::sortingKeyIsComputableFromSourceHeader() const
     if (!metadata->hasSortingKey())
         return false;
 
-    /// A computed key element named like a column is taken for that column: by the analysis of the key when it also
-    /// reads the column, and by the merge of the files, which finds the key columns by name.
+    /// A computed key element named like a column or subcolumn is taken for it: by the analysis of the key when it also
+    /// reads it, and by the merge of the files, which finds the key columns by name.
     for (const auto & key : metadata->getSortingKey().expression_list_ast->children)
-        if (!key->as<ASTIdentifier>() && metadata->getColumns().has(key->getColumnName()))
+        if (!key->as<ASTIdentifier>() && metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, key->getColumnName()))
             return false;
 
     /// The key expression is analyzed once against every storage column, and this header is a

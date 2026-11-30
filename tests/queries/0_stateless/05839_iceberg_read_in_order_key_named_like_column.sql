@@ -5,7 +5,7 @@
 -- Reading an Iceberg table in order must not take a column named like a sort key expression for the key.
 
 SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, use_iceberg_metadata_files_cache = 0, iceberg_delete_data_on_drop = 0, async_insert = 0;
--- Three files in two groups: the in-order read merges each group before the final merge.
+-- Three files, more than the threshold: the in-order read computes the key itself to merge the files.
 SET optimize_read_in_order = 1, max_threads = 4, read_in_order_two_level_merge_threshold = 2;
 
 CREATE TEMPORARY TABLE iceberg_path AS
@@ -39,3 +39,11 @@ INSERT INTO c VALUES ('c', 'b'), ('d', 'c');
 INSERT INTO c VALUES ('e', 'd');
 ALTER TABLE c RENAME COLUMN y TO `icebergTruncate(1, x)`;
 SELECT x, `icebergTruncate(1, x)` FROM c ORDER BY `icebergTruncate(1, x)` SETTINGS max_threads = 1, read_in_order_two_level_merge_threshold = 100;
+
+-- A subcolumn renamed to the name of the key was read as the key too.
+CREATE TABLE s (x Tuple(a String), y Tuple(`a)` String)) ENGINE = IcebergLocal((SELECT path || 's/' FROM iceberg_path), 'Parquet') ORDER BY icebergTruncate(1, x.a);
+INSERT INTO s VALUES (tuple('b'), tuple('a'));
+INSERT INTO s VALUES (tuple('a'), tuple('b'));
+INSERT INTO s VALUES (tuple('c'), tuple('q'));
+ALTER TABLE s RENAME COLUMN y TO `icebergTruncate(1, x`;
+SELECT x.a, `icebergTruncate(1, x.a)` FROM s ORDER BY icebergTruncate(1, x.a);
