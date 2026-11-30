@@ -811,7 +811,6 @@ void KeeperServer::startup(const Poco::Util::AbstractConfiguration & config, boo
     state_manager->loadLogStore(state_machine->last_commit_index(), coordination_settings[CoordinationSetting::reserved_log_items]);
 
     state_machine->setLogStore(state_manager->getLogStore().get());
-    state_machine->finishSnapshotRecovery();
 
     auto log_store = state_manager->load_log_store();
     last_log_idx_on_disk = log_store->next_slot() - 1;
@@ -846,6 +845,11 @@ void KeeperServer::startup(const Poco::Util::AbstractConfiguration & config, boo
             conflict->reason,
             conflict->subtree_root.empty() ? "" : fmt::format(" (removed subtree rooted at '{}')", conflict->subtree_root));
     }
+
+    /// Snapshot retention and moves run only once the loaded snapshot is accepted. Running them before the
+    /// orphan check above could retire the previous snapshot, and a refused startup would then leave the node
+    /// without the older local recovery point.
+    state_machine->finishSnapshotRecovery();
 
     if (state_machine->last_commit_index() >= last_log_idx_on_disk)
     {
