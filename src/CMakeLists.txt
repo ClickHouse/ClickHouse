@@ -234,7 +234,7 @@ add_headers_and_sources(dbms Storages/MergeTree/Streaming/Cursors)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadingPlan)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Subscription)
 
-if (TARGET ch_contrib::amqp_cpp)
+if (USE_RABBITMQ)
     add_headers_and_sources(dbms Storages/RabbitMQ)
 endif()
 
@@ -292,6 +292,8 @@ else()
 endif ()
 
 list(APPEND clickhouse_common_io_sources ${CONFIG_INCLUDE_PATH}/config_version.cpp)
+# Changes with every commit, see NO_LTO_COMPILE_OPTIONS.
+set_source_files_properties(${CONFIG_INCLUDE_PATH}/config_version.cpp PROPERTIES COMPILE_OPTIONS "${NO_LTO_COMPILE_OPTIONS}")
 
 if (NOT ENABLE_SSL)
     list (REMOVE_ITEM clickhouse_common_io_sources Common/OpenSSLHelpers.cpp)
@@ -904,10 +906,6 @@ endif()
 
 if (TARGET ch_contrib::snappy)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::snappy ch_contrib::crc32c)
-endif()
-
-if (TARGET ch_contrib::amqp_cpp)
-    target_link_libraries(dbms PUBLIC ch_contrib::amqp_cpp)
 endif()
 
 if (TARGET ch_contrib::sqlite)
