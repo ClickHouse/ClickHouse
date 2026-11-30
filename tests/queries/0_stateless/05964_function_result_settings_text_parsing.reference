@@ -7,5 +7,13 @@ json duplicated key expected	20
 json duplicated key	20
 float equals expected	4
 float equals	4
+null if expected	4
+null if	4
 json depth expected	10
 json depth	10
+json raw depth expected	1
+json raw depth	1
+json incomplete expected	1
+json incomplete	1
+hive text expected	1
+hive text	1

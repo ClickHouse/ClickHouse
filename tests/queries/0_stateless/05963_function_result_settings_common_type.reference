@@ -11,6 +11,8 @@ common type uses the index	1
 number uses the index	1
 empty uses the index	10
 least of three uses the index	1
+number as text uses the index	1
+integer comparison uses the index	1
 least of two uses the index	1
 format row input settings	0
 format row output settings	2

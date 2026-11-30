@@ -8,6 +8,10 @@ DROP TABLE IF EXISTS t_json_duplicated_key;
 DROP TABLE IF EXISTS t_float_equals;
 DROP TABLE IF EXISTS t_case_bool;
 DROP TABLE IF EXISTS t_json_depth;
+DROP TABLE IF EXISTS t_json_raw_depth;
+DROP TABLE IF EXISTS t_json_incomplete;
+DROP TABLE IF EXISTS t_hive_text;
+DROP TABLE IF EXISTS t_null_if;
 
 CREATE TABLE t_bool_equals (b Bool, INDEX idx equals(b, 'true') TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple()
     SETTINGS index_granularity = 1;
@@ -26,6 +30,20 @@ INSERT INTO t_case_bool SELECT toBool(number > 3), toUInt8(if(number > 3, 10, 20
 CREATE TABLE t_json_depth (s String) ENGINE = MergeTree ORDER BY (17 + toUInt64(isNull(accurateCastOrNull(s, 'JSON'))))
     SETTINGS index_granularity = 1;
 INSERT INTO t_json_depth SELECT concat(repeat('{"x":', 50), '0', repeat('}', 50)) FROM numbers(10);
+CREATE TABLE t_json_raw_depth (s String, INDEX idx JSONExtractRaw(s) TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS index_granularity = 1;
+INSERT INTO t_json_raw_depth VALUES ('[[[1]]]'), ('[2]');
+-- An array of `NULL` is inferred as an array of text or of nothing.
+CREATE TABLE t_json_incomplete (s String, INDEX idx dynamicType(JSONExtract(s, 'a', 'Dynamic')) TYPE minmax GRANULARITY 1)
+    ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_json_incomplete VALUES ('{"a":[null]}'), ('{"a":1}');
+-- `HiveText` writes with the delimiters of the `input_format_hive_text_*` settings.
+CREATE TABLE t_hive_text (a UInt8, b UInt8, INDEX idx formatRowNoNewline('HiveText', a, b) TYPE minmax GRANULARITY 1)
+    ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_hive_text VALUES (1, 2), (3, 4);
+-- `nullIf` compares its arguments with `equals`.
+CREATE TABLE t_null_if (v Float64) ENGINE = MergeTree ORDER BY (17 + toUInt64(isNull(nullIf(v, '1.6725')))) SETTINGS index_granularity = 1;
+INSERT INTO t_null_if SELECT reinterpretAsFloat64(toUInt64(4610211089549424067)) FROM numbers(4);
 
 SET bool_true_representation = 'false', bool_false_representation = 'true';
 SELECT 'bool equals expected', count() FROM t_bool_equals WHERE equals(b, 'true') SETTINGS use_skip_indexes = 0;
@@ -46,12 +64,28 @@ SET type_json_skip_duplicated_paths = 0, type_json_allow_duplicated_key_with_lit
 SET precise_float_parsing = 0;
 SELECT 'float equals expected', count() FROM t_float_equals WHERE (17 + equals(v, '1.6725')) = 17 SETTINGS use_primary_key = 0;
 SELECT 'float equals', count() FROM t_float_equals WHERE (17 + equals(v, '1.6725')) = 17;
+SELECT 'null if expected', count() FROM t_null_if WHERE (17 + toUInt64(isNull(nullIf(v, '1.6725')))) = 17 SETTINGS use_primary_key = 0;
+SELECT 'null if', count() FROM t_null_if WHERE (17 + toUInt64(isNull(nullIf(v, '1.6725')))) = 17;
 SET precise_float_parsing = 1;
 
 SET input_format_json_max_depth = 20;
 SELECT 'json depth expected', count() FROM t_json_depth WHERE (17 + toUInt64(isNull(accurateCastOrNull(s, 'JSON')))) = 18
 SETTINGS use_primary_key = 0;
 SELECT 'json depth', count() FROM t_json_depth WHERE (17 + toUInt64(isNull(accurateCastOrNull(s, 'JSON')))) = 18;
+SET input_format_json_max_depth = 1;
+SELECT 'json raw depth expected', count() FROM t_json_raw_depth WHERE JSONExtractRaw(s) = '' SETTINGS use_skip_indexes = 0;
+SELECT 'json raw depth', count() FROM t_json_raw_depth WHERE JSONExtractRaw(s) = '';
+SET input_format_json_max_depth = 1000;
+
+SET input_format_json_infer_incomplete_types_as_strings = 0;
+SELECT 'json incomplete expected', count() FROM t_json_incomplete WHERE dynamicType(JSONExtract(s, 'a', 'Dynamic')) = 'None'
+SETTINGS use_skip_indexes = 0;
+SELECT 'json incomplete', count() FROM t_json_incomplete WHERE dynamicType(JSONExtract(s, 'a', 'Dynamic')) = 'None';
+SET input_format_json_infer_incomplete_types_as_strings = 1;
+
+SET input_format_hive_text_fields_delimiter = '|';
+SELECT 'hive text expected', count() FROM t_hive_text WHERE formatRowNoNewline('HiveText', a, b) = '1|2' SETTINGS use_skip_indexes = 0;
+SELECT 'hive text', count() FROM t_hive_text WHERE formatRowNoNewline('HiveText', a, b) = '1|2';
 
 DROP TABLE t_bool_equals;
 DROP TABLE t_text_equals;
@@ -59,3 +93,7 @@ DROP TABLE t_json_duplicated_key;
 DROP TABLE t_float_equals;
 DROP TABLE t_case_bool;
 DROP TABLE t_json_depth;
+DROP TABLE t_json_raw_depth;
+DROP TABLE t_json_incomplete;
+DROP TABLE t_hive_text;
+DROP TABLE t_null_if;

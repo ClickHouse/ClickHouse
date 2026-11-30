@@ -69,6 +69,8 @@ namespace Setting
     extern const SettingsBool cast_keep_nullable;
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
     extern const SettingsBool least_greatest_legacy_null_behavior;
+    extern const SettingsBool validate_enum_literals_in_operators;
+    extern const SettingsBool use_variant_default_implementation_for_comparisons;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
 }
@@ -525,6 +527,35 @@ NullPresence getNullPresense(const ColumnsWithTypeAndName & args)
     return res;
 }
 
+namespace
+{
+
+/// Whether a value of `type` is written as text with one of `TEXT_WRITING_RESULT_SETTINGS`.
+bool isWrittenWithSetting(const FunctionResultSetting & setting, const IDataType & type)
+{
+    if (setting == FunctionResultSetting(Setting::date_time_output_format))
+        return isDateTime(type) || isDateTime64(type);
+    if (setting == FunctionResultSetting(Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands))
+        return isDateTime64(type);
+    if (setting == FunctionResultSetting(Setting::interval_output_format))
+        return isInterval(type);
+    if (setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros))
+        return isDecimal(type);
+    if (setting == FunctionResultSetting(Setting::output_format_always_write_decimal_point_in_float_and_decimal))
+        return isDecimal(type) || isFloat(type);
+    if (setting == FunctionResultSetting(Setting::output_format_float_precision))
+        return isFloat(type);
+    if (setting == FunctionResultSetting(Setting::output_format_trim_fixed_string))
+        return isFixedString(type);
+    /// The quotes of text are escaped in the values of composite types, e.g. `toString(['a'])`.
+    if (setting == FunctionResultSetting(Setting::output_format_values_escape_quote_with_quote))
+        return isStringOrFixedString(type) || isEnum(type) || type.getTypeId() == TypeIndex::AggregateFunction
+            || type.getCustomName() != nullptr;
+    return true;
+}
+
+}
+
 bool conversionResultDependsOnSetting(
     const FunctionResultSetting & setting, const DataTypePtr & from, const DataTypePtr & to, bool creates_result_type)
 {
@@ -574,9 +605,13 @@ bool conversionResultDependsOnSetting(
         return has_type(to, [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); });
     if (std::ranges::contains(parsing_settings, setting))
         return has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); });
-    /// A `String` is not written again, e.g. by `JSONExtractRaw` of text.
+    /// A `String` is not written again, e.g. by `JSONExtractRaw` of text. Each setting changes how values of some types are written.
     if (std::ranges::contains(writing_settings, setting))
-        return has_type(to, is_text) && !isString(removeNullable(removeLowCardinality(from)));
+    {
+        if (!has_type(to, is_text) || isString(removeNullable(removeLowCardinality(from))))
+            return false;
+        return has_type(from, [&](const IDataType & type) { return may_hold_any(type) || isWrittenWithSetting(setting, type); });
+    }
     if (std::ranges::contains(bool_settings, setting))
         return has_type(from, [&](const IDataType & type) { return is_text(type) || may_hold_any(type); }) || has_type(to, is_text);
     /// The result of `CAST` keeps the `Nullable` of the argument, and of the other conversions the `NULL` of a `Dynamic` or `Variant`.
@@ -639,6 +674,15 @@ bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, con
     auto is_text = [](const DataTypePtr & type) { return isStringOrFixedString(removeNullable(removeLowCardinality(type))); };
     if (is_text(left) && is_text(right))
         return false;
+
+    auto either_has = [&](auto && predicate) { return anyInTypeTree(*left, predicate) || anyInTypeTree(*right, predicate); };
+    auto may_hold_any = [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); };
+    if (setting == FunctionResultSetting(Setting::decimal_check_overflow))
+        return either_has([&](const IDataType & type) { return isDecimal(type) || may_hold_any(type); });
+    if (setting == FunctionResultSetting(Setting::validate_enum_literals_in_operators))
+        return either_has([&](const IDataType & type) { return isEnum(type) || may_hold_any(type); });
+    if (setting == FunctionResultSetting(Setting::use_variant_default_implementation_for_comparisons))
+        return either_has(may_hold_any);
 
     /// Text compared with a `Bool` is parsed with its spellings.
     if (setting == FunctionResultSetting(Setting::bool_true_representation)

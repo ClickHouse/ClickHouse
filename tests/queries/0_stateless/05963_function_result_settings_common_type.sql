@@ -12,6 +12,7 @@ DROP TABLE IF EXISTS t_to_number;
 DROP TABLE IF EXISTS t_empty_string;
 DROP TABLE IF EXISTS t_least_integers;
 DROP TABLE IF EXISTS t_least_two;
+DROP TABLE IF EXISTS t_number_text;
 
 CREATE TABLE t_array_lossy (a Int64, b Float64) ENGINE = MergeTree ORDER BY toString([a, b]) SETTINGS index_granularity = 1;
 INSERT INTO t_array_lossy SELECT 9007199254740993 + number * 2, 1.5 FROM numbers(10);
@@ -29,6 +30,8 @@ CREATE TABLE t_least_integers (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree 
 INSERT INTO t_least_integers SELECT number, number + 1, number + 2 FROM numbers(20);
 CREATE TABLE t_least_two (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY least(a, b) SETTINGS index_granularity = 1;
 INSERT INTO t_least_two SELECT number, number + 1 FROM numbers(20);
+CREATE TABLE t_number_text (n UInt64) ENGINE = MergeTree ORDER BY toString(n) SETTINGS index_granularity = 1;
+INSERT INTO t_number_text SELECT number FROM numbers(20);
 
 SELECT 'declared', name, result_settings FROM system.functions WHERE name IN ('array', 'if', 'map') ORDER BY name;
 
@@ -53,10 +56,14 @@ SELECT 'empty uses the index', count() FROM t_empty_string WHERE empty(s) = 1
 SETTINGS type_json_skip_null_typed_paths = 1, force_primary_key = 1;
 SELECT 'least of three uses the index', count() FROM t_least_integers WHERE least(a, b, c) = 5
 SETTINGS decimal_check_overflow = 0, least_greatest_legacy_null_behavior = 1, force_primary_key = 1;
+SELECT 'number as text uses the index', count() FROM t_number_text WHERE toString(n) = '5'
+SETTINGS date_time_output_format = 'iso', output_format_decimal_trailing_zeros = 1, force_primary_key = 1;
+SELECT 'integer comparison uses the index', count() FROM t_if_common_type WHERE if(x > 5, x, 0) = 7
+SETTINGS decimal_check_overflow = 0, validate_enum_literals_in_operators = 0, force_primary_key = 1;
 SELECT 'least of two uses the index', count() FROM t_least_two WHERE least(a, b) = 5
 SETTINGS least_greatest_legacy_null_behavior = 1, force_primary_key = 1;
--- `formatRow` only writes, so the settings of reading formats do not change its result.
-SELECT 'format row input settings', countIf(arrayExists(s -> s LIKE 'input_format_%' OR s = 'date_time_input_format', result_settings))
+-- `formatRow` only writes, so the settings of reading formats do not change its result, except the delimiters of `HiveText`.
+SELECT 'format row input settings', countIf(arrayExists(s -> (s LIKE 'input_format_%' AND s NOT LIKE 'input_format_hive_text_%') OR s = 'date_time_input_format', result_settings))
 FROM system.functions WHERE name IN ('formatRow', 'formatRowNoNewline');
 SELECT 'format row output settings', countIf(has(result_settings, 'format_csv_delimiter') AND has(result_settings, 'session_timezone'))
 FROM system.functions WHERE name IN ('formatRow', 'formatRowNoNewline');
@@ -69,3 +76,4 @@ DROP TABLE t_to_number;
 DROP TABLE t_empty_string;
 DROP TABLE t_least_integers;
 DROP TABLE t_least_two;
+DROP TABLE t_number_text;
