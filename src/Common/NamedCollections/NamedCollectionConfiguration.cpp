@@ -1,10 +1,10 @@
 #include <base/EnumReflection.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Common/Exception.h>
-#include <Common/FieldVisitorToString.h>
 #include <Common/NamedCollections/NamedCollectionConfiguration.h>
 #include <Common/SecretString.h>
 #include <Common/SettingsChanges.h>
+#include <Parsers/formatSettingValue.h>
 
 
 namespace DB
@@ -167,7 +167,7 @@ ConfigurationPtr createConfiguration(
     auto config = Configuration::createEmptyConfiguration(root_name);
     for (const auto & [name, value, _] : settings)
     {
-        Configuration::setConfigValue<String>(*config, name, convertFieldToString(value));
+        Configuration::setConfigValue<String>(*config, name, convertSettingValueToString(value));
         auto ovalue = overridability.find(name);
         if (ovalue != overridability.end())
             Configuration::setOverridable(*config, name, ovalue->second);

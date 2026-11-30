@@ -7,7 +7,7 @@
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <Parsers/formatSettingName.h>
-#include <Common/FieldVisitorToString.h>
+#include <Parsers/formatSettingValue.h>
 #include <Common/quoteString.h>
 
 #include <Poco/JSON/Object.h>
@@ -250,7 +250,7 @@ void ASTDictionarySettings::formatImpl(WriteBuffer & ostr,
             ostr << ", ";
 
         formatSettingName(it->name, ostr);
-        ostr << " = " << applyVisitor(FieldVisitorToString(), it->value);
+        ostr << " = " << formatSettingValue(it->value);
     }
     ostr << ")";
 }
