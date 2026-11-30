@@ -519,6 +519,9 @@ void EnabledQuota::usedForQuery(UInt64 normalized_query_hash, std::initializer_l
 std::shared_ptr<const QuotaQueryTargets> EnabledQuota::resolveQueryTargets(UInt64 normalized_query_hash) const
 {
     auto result = std::make_shared<QuotaQueryTargets>();
+    result->normalized_query_hash = normalized_query_hash;
+    /// Read before the set, so that a publication overlapping this resolution makes the targets outdated.
+    result->version = quotas_version.load();
     if (empty)
         return result;
     auto loaded = quotas.load();
@@ -534,7 +537,12 @@ std::shared_ptr<const QuotaQueryTargets> EnabledQuota::resolveQueryTargets(UInt6
 
 void EnabledQuota::usedForQuery(const QuotaQueryTargets & targets, std::initializer_list<std::pair<QuotaType, QuotaValue>> usages, bool check_exceeded) const
 {
-    if (targets.empty())
+    if (quotas_version.load() != targets.version)
+    {
+        usedForQuery(targets.normalized_query_hash, usages, check_exceeded);
+        return;
+    }
+    if (targets.targets.empty())
         return;
     auto current_time = std::chrono::system_clock::now();
     for (const auto & target : targets.targets)

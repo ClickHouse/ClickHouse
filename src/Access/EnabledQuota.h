@@ -252,21 +252,23 @@ private:
     const Params params;
     boost::atomic_shared_ptr<const Quotas> quotas; /// atomically changed by QuotaCache when quotas change
     std::atomic<bool> empty = false; /// Use a separate flag to avoid loading `quotas`, which is way more expensive than an atomic bool
+    std::atomic<UInt64> quotas_version = 0; /// Changed by QuotaCache before and after it publishes `quotas`; see `QuotaQueryTargets`.
     std::atomic<bool> has_profile_event_limits = false; /// Conservative hint: whether any governing quota defines a limit over a profile event; maintained by QuotaCache, see `hasProfileEventLimits`.
 };
 
 /// The intervals that the per-query counters of one query are accounted against, resolved once per query. Accounting
 /// through them avoids loading the published quota set on every progress update: the load takes a spinlock that all
 /// threads of the query share, and a contended load sleeps. A quota without intervals accounts nothing and is left out.
-/// A quota definition changed while the query runs applies from the next query.
+/// The targets are used only while the published set is the one they were resolved from: `QuotaCache` replaces the
+/// intervals on every change of a quota and copies their usage once, so accounting to the replaced ones would be lost.
+/// After a publication the accounting loads the set on every call again.
 class QuotaQueryTargets
 {
-public:
-    bool empty() const { return targets.empty(); }
-
 private:
     friend class EnabledQuota;
     VectorWithMemoryTracking<boost::shared_ptr<const EnabledQuota::Intervals>> targets;
+    UInt64 normalized_query_hash = 0;
+    UInt64 version = 0;
 };
 
 }
