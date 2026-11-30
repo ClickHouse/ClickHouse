@@ -5,6 +5,8 @@ function form
 1
 left-deep
 1
+ilike
+1
 two columns
 2
 mixed
@@ -45,3 +47,7 @@ result type
 3	1
 4	1
 5	1
+multiMatchAny
+1
+4
+4

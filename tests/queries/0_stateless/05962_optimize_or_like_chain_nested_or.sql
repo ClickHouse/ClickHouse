@@ -1,3 +1,5 @@
+-- Tags: no-fasttest
+-- no-fasttest: the `multiMatchAny` row needs Vectorscan
 -- Random settings limits: optimize_or_like_chain=(1, None)
 
 -- A nested `OR` of `LIKE`s is rewritten like the same flat chain: https://github.com/ClickHouse/ClickHouse/issues/135262
@@ -17,6 +19,9 @@ SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHE
 
 SELECT 'left-deep';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (((s LIKE '%1%' OR s LIKE '%2%') OR s LIKE '%3%') OR s LIKE '%4%')) WHERE explain ILIKE '%function_name: multiSearchAny,%';
+
+SELECT 'ilike';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE ((s ILIKE '%1%') OR (s ILIKE '%2%')) OR ((s ILIKE '%3%') OR (s ILIKE '%4%'))) WHERE explain ILIKE '%function_name: multiSearchAnyCaseInsensitiveUTF8,%';
 
 SELECT 'two columns';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR t LIKE '%1%') OR (s LIKE '%2%' OR t LIKE '%2%') OR (s LIKE '%3%' OR t LIKE '%3%') OR (s LIKE '%4%' OR t LIKE '%4%')) WHERE explain ILIKE '%function_name: multiSearchAny,%';
@@ -39,5 +44,11 @@ SELECT count() FROM (EXPLAIN QUERY TREE SELECT ((s LIKE '%1%') OR (s LIKE '%2%')
 SELECT 'result type';
 SELECT n, (toNullable(n) = 1 OR CAST(n % 2, 'Bool')) OR ((s LIKE '%1%' OR s LIKE '%2%') OR (s LIKE '%3%' OR s LIKE '%4%')) FROM t_or_like_nested WHERE n < 6 ORDER BY n;
 SELECT n, (toNullable(n) = 1 OR CAST(n % 2, 'Bool')) OR ((s LIKE '%1%' OR s LIKE '%2%') OR (s LIKE '%3%' OR s LIKE '%4%')) FROM t_or_like_nested WHERE n < 6 ORDER BY n SETTINGS optimize_or_like_chain = 0;
+
+SELECT 'multiMatchAny';
+SET allow_hyperscan = 1, max_hyperscan_regexp_length = 0, max_hyperscan_regexp_total_length = 0, optimize_or_like_chain_min_patterns = 4;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE ((s LIKE '1%0%') OR (s LIKE '2%0%')) OR ((s LIKE '3%0%') OR (s LIKE '4%0%'))) WHERE explain ILIKE '%function_name: multiMatchAny,%';
+SELECT count() FROM t_or_like_nested WHERE ((s LIKE '1%0%') OR (s LIKE '2%0%')) OR ((s LIKE '3%0%') OR (s LIKE '4%0%'));
+SELECT count() FROM t_or_like_nested WHERE ((s LIKE '1%0%') OR (s LIKE '2%0%')) OR ((s LIKE '3%0%') OR (s LIKE '4%0%')) SETTINGS optimize_or_like_chain = 0;
 
 DROP TABLE t_or_like_nested;
