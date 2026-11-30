@@ -1,5 +1,6 @@
 #include <Analyzer/Passes/ConvertOrLikeChainPass.h>
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <unordered_map>
@@ -87,6 +88,31 @@ bool isOrFunction(const QueryTreeNodePtr & node)
 {
     const auto * function_node = node->as<FunctionNode>();
     return function_node && function_node->getFunctionName() == "or";
+}
+
+/// A `like`/`ilike`/`match` call with a constant `String` pattern: a branch the pass groups by its first argument.
+bool isPatternBranch(const QueryTreeNodePtr & node)
+{
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node)
+        return false;
+
+    const auto & function_name = function_node->getFunctionName();
+    if (function_name != "like" && function_name != "ilike" && function_name != "match")
+        return false;
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    if (arguments.size() != 2)
+        return false;
+
+    const auto * pattern = arguments[1]->as<ConstantNode>();
+    if (!pattern || !isString(pattern->getResultType()))
+        return false;
+
+    /// Don't merge `f(x) LIKE 'a%' OR f(x) LIKE 'b%'` when `f` is non-deterministic
+    /// (e.g. `rand`). The structural hash treats both branches as equal, but at runtime
+    /// they evaluate independently, so collapsing them would change query results.
+    return !isExpressionNonDeterministic(arguments[0]);
 }
 
 /// Stores information about a single LIKE/ILIKE/match pattern
@@ -356,49 +382,17 @@ public:
 
         for (auto & argument : arguments)
         {
-            auto * argument_function = argument->as<FunctionNode>();
-            if (!argument_function)
+            if (!isPatternBranch(argument))
             {
                 slots.push_back({argument});
                 continue;
             }
 
-            const bool is_like  = argument_function->getFunctionName() == "like";
-            const bool is_ilike = argument_function->getFunctionName() == "ilike";
-            const bool is_match = argument_function->getFunctionName() == "match";
-
-            /// Not {i}like or match -> keep as-is.
-            if (!is_like && !is_ilike && !is_match)
-            {
-                slots.push_back({argument});
-                continue;
-            }
-
-            const auto & like_arguments = argument_function->getArguments().getNodes();
-            if (like_arguments.size() != 2)
-            {
-                slots.push_back({argument});
-                continue;
-            }
-
-            const auto & like_first_argument = like_arguments[0];
-            const auto * pattern = like_arguments[1]->as<ConstantNode>();
-            if (!pattern || !isString(pattern->getResultType()))
-            {
-                slots.push_back({argument});
-                continue;
-            }
-
-            /// Don't merge `f(x) LIKE 'a%' OR f(x) LIKE 'b%'` when `f` is non-deterministic
-            /// (e.g. `rand`). The structural hash treats both branches as equal, but at runtime
-            /// they evaluate independently — collapsing would change query results.
-            if (isExpressionNonDeterministic(like_first_argument))
-            {
-                slots.push_back({argument});
-                continue;
-            }
-
-            const String & pattern_str = pattern->getValue().safeGet<String>();
+            const auto & argument_function = argument->as<FunctionNode &>();
+            const bool is_ilike = argument_function.getFunctionName() == "ilike";
+            const bool is_match = argument_function.getFunctionName() == "match";
+            const auto & like_first_argument = argument_function.getArguments().getNodes()[0];
+            const String & pattern_str = argument_function.getArguments().getNodes()[1]->as<ConstantNode &>().getValue().safeGet<String>();
 
             PatternData data;
             data.is_case_insensitive = is_ilike;
@@ -669,13 +663,13 @@ private:
     bool canFlattenChain(const QueryTreeNodePtr & or_node) const
     {
         const auto & or_function = or_node->as<FunctionNode &>();
-        auto flattened = getFlattenedLogicalExpression(or_function, getContext());
-        if (!flattened)
+        if (!std::ranges::any_of(or_function.getArguments().getNodes(), isOrFunction))
             return true;
 
-        /// `or` is `Bool` only for a bare `Bool` argument, so lifting one out of a `Nullable` nested `or` changes the type.
-        /// `IDataType::equals` does not tell `Bool` from `UInt8`, the names do.
-        if (flattened->getResultType()->getName() != or_function.getResultType()->getName())
+        /// A chain with another branch gets no `indexHint`, so such a tree keeps its shape and its pattern groups keep theirs.
+        QueryTreeNodes branches;
+        collectFlattenedLogicalArguments(or_function, "or", branches);
+        if (!std::ranges::all_of(branches, isPatternBranch))
             return false;
 
         /// After `GROUP BY` a key is read from the aggregation result, so a tree that is or contains a key keeps its shape.

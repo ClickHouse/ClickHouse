@@ -240,9 +240,6 @@ void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const Stri
 /// Appends the arguments of `node`, lifting those of nested functions with the same name, recursively.
 void collectFlattenedLogicalArguments(const FunctionNode & node, const String & function_name, QueryTreeNodes & result);
 
-// Returns the flattened AND/OR node if the passed-in node can be flattened. Doesn't modify the passed-in node.
-std::shared_ptr<FunctionNode> getFlattenedLogicalExpression(const FunctionNode & node, const ContextPtr & context);
-
 /// Returns single source of expression node.
 /// First element of pair is source node, can be nullptr if there are no sources or multiple sources.
 /// Second element of pair is true if there is at most one source, false if there are multiple sources.

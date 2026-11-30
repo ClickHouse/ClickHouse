@@ -27,8 +27,7 @@ SELECT 'two columns';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR t LIKE '%1%') OR (s LIKE '%2%' OR t LIKE '%2%') OR (s LIKE '%3%' OR t LIKE '%3%') OR (s LIKE '%4%' OR t LIKE '%4%')) WHERE explain ILIKE '%function_name: multiSearchAny,%';
 
 SELECT 'mixed';
-SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR n = 0) OR (s LIKE '%2%' OR (s LIKE '%3%' OR s LIKE '%4%'))) WHERE explain ILIKE '%function_name: multiSearchAny,%';
-SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR n = 0) OR (s LIKE '%2%' OR (s LIKE '%3%' OR s LIKE '%4%'))) WHERE explain ILIKE '%function_name: indexHint,%';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR n = 0) WHERE explain ILIKE '%function_name: indexHint,%';
 
 SELECT 'results';
 SELECT count() FROM t_or_like_nested WHERE ((s LIKE '%1%') OR (s LIKE '%2%')) OR ((s LIKE '%3%') OR (s LIKE '%4%'));
@@ -39,6 +38,7 @@ SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR t LIKE '%1%') OR (s 
 SELECT 'group by keys';
 SELECT ((s LIKE '%1%') OR (s LIKE '%2%')) OR ((s LIKE '%3%') OR (s LIKE '%4%')) AS e, count() FROM t_or_like_nested GROUP BY (s LIKE '%1%') OR (s LIKE '%2%'), (s LIKE '%3%') OR (s LIKE '%4%') ORDER BY ALL;
 SELECT ((s LIKE '%1%') OR (s LIKE '%2%')) OR ((s LIKE '%3%') OR (s LIKE '%4%')) AS e, count() FROM t_or_like_nested GROUP BY s LIKE '%1%', s LIKE '%2%', s LIKE '%3%', s LIKE '%4%' ORDER BY ALL;
+SELECT ((s LIKE '%1%') OR (s LIKE '%2%')) OR ((s LIKE '%3%') OR (s LIKE '%4%')) AS e, count() FROM t_or_like_nested GROUP BY ROLLUP((s LIKE '%1%') OR (s LIKE '%2%'), (s LIKE '%3%') OR (s LIKE '%4%')) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT ((s LIKE '%1%') OR (s LIKE '%2%')) OR ((s LIKE '%3%') OR (s LIKE '%4%')) AS e FROM t_or_like_nested GROUP BY s) WHERE explain ILIKE '%function_name: multiSearchAny,%';
 
 SELECT 'result type';

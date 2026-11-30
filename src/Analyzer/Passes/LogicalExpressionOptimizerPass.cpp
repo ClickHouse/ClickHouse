@@ -212,6 +212,36 @@ static bool isImpliedIndexHint(const QueryTreeNodePtr & node)
     return index_hint && index_hint->isImplied();
 }
 
+// Returns the flattened AND/OR node if the passed-in node can be flattened. Doesn't modify the passed-in node.
+static std::shared_ptr<FunctionNode> getFlattenedLogicalExpression(const FunctionNode & node, const ContextPtr & context)
+{
+    const auto & function_name = node.getFunctionName();
+    if (function_name != "or" && function_name != "and")
+        return nullptr;
+
+    const auto & arguments = node.getArguments().getNodes();
+    bool flattened_anything = std::ranges::any_of(arguments, [&](const QueryTreeNodePtr & argument)
+    {
+        const auto * maybe_function = argument->as<FunctionNode>();
+        return maybe_function && maybe_function->getFunctionName() == function_name;
+    });
+
+    // Nothing has changed, let's no create a flattened node
+    if (!flattened_anything)
+        return {};
+
+    QueryTreeNodes new_arguments;
+    collectFlattenedLogicalArguments(node, function_name, new_arguments);
+
+    auto flattened = std::make_shared<FunctionNode>(function_name);
+
+    flattened->getArguments().getNodes() = std::move(new_arguments);
+
+    resolveOrdinaryFunctionNodeByName(*flattened, function_name, context);
+
+    return flattened;
+}
+
 /// Helper types and functions for comparison chain pruning in `tryOptimizeAndCompareNotEqualsChain`.
 
 /// Comparison pruning groups operands by structural equality of the compared expression. By the
