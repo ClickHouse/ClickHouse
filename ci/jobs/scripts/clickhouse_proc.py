@@ -1455,6 +1455,8 @@ fi
         command_args = self.LOGS_SAVER_CLIENT_OPTIONS
         # command_args += f" --config-file={self.ch_config_dir}/config.xml"
         command_args += " --only-system-tables --stacktrace"
+        # `clickhouse local` loads the server profile, and it cannot distribute a plan
+        command_args += " --make_distributed_plan=0"
         # we need disk definitions for S3 configurations, but it is OK to always use server config
 
         command_args += " --config-file=/etc/clickhouse-server/config.xml"
