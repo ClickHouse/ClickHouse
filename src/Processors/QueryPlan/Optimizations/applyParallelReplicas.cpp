@@ -244,9 +244,9 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
 
 /// The DAGs `ActionsDAG::serialize` writes inside a node, which are not reachable through its children: a lambda body
 /// (held by the function, or by a constant the lambda was folded into) and the predicate of `indexHint`.
-static std::vector<const ActionsDAG *> getNestedActionsDAGs(const ActionsDAG::Node & node)
+static VectorWithMemoryTracking<const ActionsDAG *> getNestedActionsDAGs(const ActionsDAG::Node & node)
 {
-    std::vector<const ActionsDAG *> nested;
+    VectorWithMemoryTracking<const ActionsDAG *> nested;
     if (const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get()))
         nested.push_back(&capture->getAcionsDAG());
     if (const auto * index_hint = FunctionIndexHint::tryGet(node.function_base))

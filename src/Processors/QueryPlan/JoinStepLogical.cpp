@@ -3183,7 +3183,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
 
     writeVarUInt(1, ctx.out);
     auto actions_dag = expression_actions.getActionsDAG();
-    const auto index_hint_actions = ctx.step_version >= 1 ? ActionsDAG::IndexHintActions::Write : ActionsDAG::IndexHintActions::Refuse;
+    const auto index_hint_actions = ctx.step_version >= 2 ? ActionsDAG::IndexHintActions::Write : ActionsDAG::IndexHintActions::Refuse;
     actions_dag->serialize(ctx.out, ctx.registry, index_hint_actions);
 
     join_operator.serialize(ctx.out, actions_dag.get(), ctx.step_version);
