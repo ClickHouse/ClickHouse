@@ -114,9 +114,6 @@ struct IObjectIterator
 {
     virtual ~IObjectIterator() = default;
     virtual ObjectInfoPtr next(size_t) = 0;
-    /// Returns the next object if it is available without waiting and without requests to the storage,
-    /// otherwise nothing. Nothing doesn't mean that the iterator is exhausted.
-    virtual ObjectInfoPtr nextIfReady(size_t) { return {}; }
     virtual size_t estimatedKeysCount() = 0;
     [[nodiscard]] virtual std::optional<UInt64> getSnapshotVersion() const { return std::nullopt; }
 
@@ -148,7 +145,6 @@ public:
         std::function<void(FileProgress)> file_progress_callback_ = {});
 
     ObjectInfoPtr next(size_t) override;
-    ObjectInfoPtr nextIfReady(size_t) override;
     size_t estimatedKeysCount() override { return iterator->estimatedKeysCount(); }
     [[nodiscard]] std::optional<UInt64> getSnapshotVersion() const override { return iterator->getSnapshotVersion(); }
 
@@ -164,8 +160,6 @@ public:
     }
 
 private:
-    bool acceptObject(const ObjectInfoPtr & object);
-
     const ObjectIterator iterator;
     const StorageObjectStorageConfigurationPtr configuration;
     const NamesAndTypesList virtual_columns;
@@ -193,16 +187,6 @@ public:
                 return peeked_objects[next_peeked_object++];
         }
         return iterator->next(id);
-    }
-
-    ObjectInfoPtr nextIfReady(size_t id) override
-    {
-        {
-            std::lock_guard lock(mutex);
-            if (next_peeked_object < peeked_objects.size())
-                return peeked_objects[next_peeked_object++];
-        }
-        return iterator->nextIfReady(id);
     }
 
     /// The peeked objects not handed out yet count too: a drained `iterator` can report 0, and a consumer
@@ -249,8 +233,6 @@ public:
         return object;
     }
 
-    ObjectInfoPtr nextIfReady(size_t id) override { return next(id); }
-
     size_t estimatedKeysCount() override { return 1; }
     [[nodiscard]] std::optional<UInt64> getSnapshotVersion() const override { return snapshot_source->getSnapshotVersion(); }
 
@@ -272,7 +254,6 @@ public:
         FormatFilterInfoPtr format_filter_info_ = nullptr);
 
     ObjectInfoPtr next(size_t) override;
-    ObjectInfoPtr nextIfReady(size_t) override;
     size_t estimatedKeysCount() override { return iterator->estimatedKeysCount(); }
     [[nodiscard]] std::optional<UInt64> getSnapshotVersion() const override { return iterator->getSnapshotVersion(); }
 

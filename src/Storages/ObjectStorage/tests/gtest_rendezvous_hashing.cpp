@@ -72,34 +72,6 @@ namespace
         const std::shared_future<void> released;
     };
 
-    class IteratorWithReadyObjects : public IObjectIterator
-    {
-    public:
-        IteratorWithReadyObjects(std::shared_ptr<IObjectIterator> iterator_, size_t ready_)
-            : iterator(std::move(iterator_)), ready(ready_)
-        {
-        }
-        ObjectInfoPtr next(size_t id) override
-        {
-            ++next_calls;
-            return iterator->next(id);
-        }
-        ObjectInfoPtr nextIfReady(size_t id) override
-        {
-            if (!ready)
-                return nullptr;
-            --ready;
-            return iterator->next(id);
-        }
-        size_t estimatedKeysCount() override { return iterator->estimatedKeysCount(); }
-
-        std::atomic<size_t> next_calls = 0;
-
-    private:
-        const std::shared_ptr<IObjectIterator> iterator;
-        std::atomic<size_t> ready;
-    };
-
     // Make path like '/path/file0'
     std::string makePath(size_t file_num)
     {
@@ -617,19 +589,9 @@ TEST(RendezvousHashing, DoesNotDeduplicateRepeatedArchiveEntryName)
             {"archive.zip::a", std::nullopt}, {"archive.zip::a", 1}, {"#1#archive.zip::a", std::nullopt}}));
 }
 
-TEST(RendezvousHashing, BatchHasOnlyReadyTasks)
-{
-    auto iterator = std::make_shared<IteratorWithReadyObjects>(makeIterator(), 3);
-    StorageObjectStorageStableTaskDistributor distributor(iterator, {"replica0"}, false);
-
-    ASSERT_EQ(distributor.getNextTasks(0, 10).size(), 4);
-    ASSERT_EQ(iterator->next_calls, 1);
-}
-
 TEST(RendezvousHashing, BatchStopsWhenStopWaiting)
 {
-    auto iterator = std::make_shared<IteratorWithReadyObjects>(makeIterator(), 10);
-    StorageObjectStorageStableTaskDistributor distributor(iterator, {"replica0"}, false);
+    StorageObjectStorageStableTaskDistributor distributor(makeIterator(), {"replica0"}, false);
 
     std::atomic_bool stop_waiting = true;
     ASSERT_EQ(distributor.getNextTasks(0, 10, &stop_waiting).size(), 1);

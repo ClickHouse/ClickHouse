@@ -88,7 +88,7 @@ ObjectInfos StorageObjectStorageStableTaskDistributor::getNextTasks(
 
         auto task = getPreQueuedFile(number_of_current_replica);
         if (!task)
-            task = getMatchingFileFromIterator(number_of_current_replica, /*only_ready=*/ true);
+            task = getMatchingFileFromIterator(number_of_current_replica);
         if (!task)
             break;
         tasks.push_back(std::move(task));
@@ -172,7 +172,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::takeQueuedFile(size_t r
     return {};
 }
 
-ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getMatchingFileFromIterator(size_t number_of_current_replica, bool only_ready)
+ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getMatchingFileFromIterator(size_t number_of_current_replica)
 {
     {
         std::lock_guard lock(mutex);
@@ -182,10 +182,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getMatchingFileFromIter
 
     while (true)
     {
-        ObjectInfoPtr object_info = only_ready ? iterator->nextIfReady(0) : iterator->next(0);
-
-        if (!object_info && only_ready)
-            break;
+        ObjectInfoPtr object_info = iterator->next(0);
 
         if (!object_info)
         {
