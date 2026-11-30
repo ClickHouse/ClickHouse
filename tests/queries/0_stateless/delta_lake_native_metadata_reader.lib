@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
 
-# Reads every Delta Lake table under a directory with the native reader of the transaction log
+# Reads the Delta Lake tables under a directory with the native reader of the transaction log
 # (`allow_experimental_delta_lake_native_metadata_reader`) and with delta-kernel-rs, and compares the results:
-# the schema with the number of rows, the data of the latest and of the first versions, and the change data feed.
+# the schema and the data of the latest version, the data of the first version, and the change data feed.
+#
+# Usage: compare_delta_lake_metadata_readers <directory> [<part> <parts>]
+# With `<part>` and `<parts>`, reads only every `<parts>`-th table, starting from the table number `<part>`:
+# a directory with many tables is checked by several tests.
 #
 # Prints the number of the tables, the number of the checks with the same result, the number of the checks
 # which fail with both readers (e.g. a table has no change data feed, or uses a feature that is not supported),
 # and every check with different results.
 function compare_delta_lake_metadata_readers()
 {
-    local root="$1"
+    local root="$1" part="${2:-0}" parts="${3:-1}"
 
-    local tables
     # The paths of the tables relative to the directory, `.` for a table in the directory itself.
-    tables=$(cd "$root" && find . -type d -name _delta_log -printf '%h\n' | LC_ALL=C sort)
+    local tables
+    tables=$(cd "$root" && find . -type d -name _delta_log -printf '%h\n' | LC_ALL=C sort \
+        | awk -v part="$part" -v parts="$parts" '(NR - 1) % parts == part')
 
     local queries=""
     local table
@@ -21,20 +26,31 @@ function compare_delta_lake_metadata_readers()
     do
         local source="deltaLakeLocal('$root/$table')"
         queries+="
-            SELECT '$table', 'schema', toTypeName(tuple(*)), count() FROM $source SETTINGS enable_named_columns_in_function_tuple = 1;
-            SELECT '$table', 'data', count(), sum(cityHash64(*)) FROM $source;
+            SELECT '$table', 'data', toTypeName(tuple(*)), count(), sum(cityHash64(*)) FROM $source SETTINGS enable_named_columns_in_function_tuple = 1;
             SELECT '$table', 'first version', count(), sum(cityHash64(*)) FROM $source SETTINGS delta_lake_snapshot_version = 0;
             SELECT '$table', 'changes', count(), sum(cityHash64(*)) FROM $source SETTINGS delta_lake_snapshot_start_version = 0;"
     done
 
-    # A query that fails prints nothing. All queries run in one launch, because a launch is slow in sanitizer builds.
-    local kernel native
-    kernel=$($CLICKHOUSE_LOCAL --ignore-error --allow_experimental_delta_lake_native_metadata_reader 0 2>/dev/null <<< "$queries")
-    native=$($CLICKHOUSE_LOCAL --ignore-error --allow_experimental_delta_lake_native_metadata_reader 1 2>/dev/null <<< "$queries")
+    # A query that fails prints nothing. All queries of a reader run in one launch, because a launch is slow
+    # in sanitizer builds, and the two readers run at the same time.
+    local kernel_output="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_kernel.tsv"
+    local native_output="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_native.tsv"
+    $CLICKHOUSE_LOCAL --ignore-error --allow_experimental_delta_lake_native_metadata_reader 0 > "$kernel_output" 2>/dev/null <<< "$queries" &
+    $CLICKHOUSE_LOCAL --ignore-error --allow_experimental_delta_lake_native_metadata_reader 1 > "$native_output" 2>/dev/null <<< "$queries" &
+    wait
 
-    awk -F '\t' -v tables="$(wc -w <<< "$tables")" '
-        FNR == NR { if ($0 != "") kernel[$1 FS $2] = $0; next }
-        $0 != "" { native[$1 FS $2] = $0 }
+    {
+        sed -e 's/^/kernel\t/' "$kernel_output"
+        sed -e 's/^/native\t/' "$native_output"
+    } | awk -F '\t' -v tables="$(wc -w <<< "$tables")" '
+        {
+            key = $2 FS $3
+            result = substr($0, length($1) + 2)
+            if ($1 == "kernel")
+                kernel[key] = result
+            else
+                native[key] = result
+        }
         END {
             same = 0
             different = 0
@@ -58,6 +74,8 @@ function compare_delta_lake_metadata_readers()
             }
             print "tables\t" tables
             print "same results\t" same
-            print "errors with both readers\t" tables * 4 - same - different
-        }' <(echo "$kernel") <(echo "$native") | LC_ALL=C sort
+            print "errors with both readers\t" tables * 3 - same - different
+        }' | LC_ALL=C sort
+
+    rm -f "$kernel_output" "$native_output"
 }
