@@ -656,7 +656,8 @@ public:
 
     /// Looks up the key of every row of `selector`. For each row, calls `on_row(i, ind, find_result, offset)` with the position `i`,
     /// the row `ind`, and the output offset. The loop keeps the offset so that it stays in a register. A row with a `NULL` key
-    /// or one the `ON`-section mask filters out gets a result that is not found; `fast_path` assumes there is none. `TYPE` is `type()`.
+    /// or one the `ON`-section mask filters out gets a result that is not found; `fast_path` assumes there is none.
+    /// Indexed numeric maps use `shared_fingerprint_probe` and dispatch the lookup on their physical type.
     template <Type TYPE, typename Maps, bool fast_path, typename OnRow>
     ALWAYS_INLINE void probe(
         const JoinOnKeyColumns & keys,
@@ -667,20 +668,17 @@ public:
     {
         if constexpr (TYPE == HashJoin::shared_fingerprint_probe && !std::is_same_v<Maps, HashJoin::MapsAsof>)
         {
-            if (key_type != TYPE)
-            {
-                forEachFingerprintHit<Maps, fast_path>(keys, selector, enable_prefetch, /*stop_at_hit=*/false,
-                    [&](size_t first_miss, size_t end, const NumericFindResult<Maps> * hit)
-                    {
-                        const NumericFindResult<Maps> missing;
-                        for (size_t i = first_miss; i < end; ++i)
-                            on_row(i, selector.first + i, missing, offset);
-                        if (hit)
-                            on_row(end, selector.first + end, *hit, offset);
-                        return true;
-                    });
-                return;
-            }
+            forEachFingerprintHit<Maps, fast_path>(keys, selector, enable_prefetch, /*stop_at_hit=*/false,
+                [&](size_t first_miss, size_t end, const NumericFindResult<Maps> * hit)
+                {
+                    const NumericFindResult<Maps> missing;
+                    for (size_t i = first_miss; i < end; ++i)
+                        on_row(i, selector.first + i, missing, offset);
+                    if (hit)
+                        on_row(end, selector.first + end, *hit, offset);
+                    return true;
+                });
+            return;
         }
 
         using Map = const JoinMapOf<TYPE, Maps>;
@@ -755,7 +753,7 @@ public:
     /// for all of `selector`. That is cheaper when a call visits few rows, as a join with a residual condition does, and costs
     /// two checks per row otherwise. A key getter that builds its keys ahead (the `hashed` and packed `String` keys) still gets
     /// the skip bytes of all of `selector`. `lazy_row_filter` excludes `fast_path`, which has nothing to check, and
-    /// `stops_at_first_match`, whose sampler reads the prepared bytes. `TYPE` is the `type()` of every table.
+    /// `stops_at_first_match`, whose sampler reads the prepared bytes. Multiple disjuncts have the same ordinary map type.
     template <
         Type TYPE,
         typename Maps,
@@ -778,29 +776,26 @@ public:
     {
         if constexpr (TYPE == HashJoin::shared_fingerprint_probe && lazy_row_filter && !std::is_same_v<Maps, HashJoin::MapsAsof>)
         {
-            if (tables.front()->key_type != TYPE)
-            {
-                chassert(tables.size() == 1 && keys.size() == 1);
-                size_t processed = 0;
-                if (offset >= max_offset)
-                    return processed;
-                tables.front()->forEachFingerprintHit<Maps, fast_path>(keys.front(), selector, enable_prefetch, /*stop_at_hit=*/true,
-                    [&](size_t first_miss, size_t end, const NumericFindResult<Maps> * hit)
-                    {
-                        for (size_t i = first_miss; i < end; ++i)
-                            on_row_end(i, false, offset);
-                        processed = end;
-                        if (hit)
-                        {
-                            RowState state;
-                            on_match(end, selector.first + end, *hit, true, state, offset);
-                            on_row_end(end, true, offset);
-                            ++processed;
-                        }
-                        return offset < max_offset;
-                    });
+            chassert(tables.size() == 1 && keys.size() == 1);
+            size_t processed = 0;
+            if (offset >= max_offset)
                 return processed;
-            }
+            tables.front()->forEachFingerprintHit<Maps, fast_path>(keys.front(), selector, enable_prefetch, /*stop_at_hit=*/true,
+                [&](size_t first_miss, size_t end, const NumericFindResult<Maps> * hit)
+                {
+                    for (size_t i = first_miss; i < end; ++i)
+                        on_row_end(i, false, offset);
+                    processed = end;
+                    if (hit)
+                    {
+                        RowState state;
+                        on_match(end, selector.first + end, *hit, true, state, offset);
+                        on_row_end(end, true, offset);
+                        ++processed;
+                    }
+                    return offset < max_offset;
+                });
+            return processed;
         }
 
         using Map = const JoinMapOf<TYPE, Maps>;

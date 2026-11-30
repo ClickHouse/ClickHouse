@@ -423,9 +423,8 @@ public:
         #undef M
     };
 
-    /// Numeric fingerprint maps share the ordinary 64-bit probe's result type. The block dispatch
-    /// uses this one specialization for emitting rows and preserves the physical type for lookups.
-    static constexpr Type shared_fingerprint_probe = Type::key64;
+    /// The indexed maps share one output loop. Ordinary maps retain their own probe specialization.
+    static constexpr Type shared_fingerprint_probe = Type::fingerprint_key64;
 
     /// Fingerprint indexes are prepared from completed numeric maps at the start of probing.
     template <typename F>
