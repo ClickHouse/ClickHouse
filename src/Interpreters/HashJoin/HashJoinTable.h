@@ -612,7 +612,7 @@ public:
     {
         size_t keys = 0;
         size_t capacity = 0;
-        bool canPrepare() const { return keys != 0 && capacity >= FingerprintHashTableDetails::group_width; }
+        [[nodiscard]] bool canPrepare() const { return keys != 0 && capacity >= FingerprintHashTableDetails::group_width; }
     };
     /// Report each ordinary bucket independently. A serial map has a single bucket.
     [[nodiscard]] bool canPrepareFingerprintIndex() const;

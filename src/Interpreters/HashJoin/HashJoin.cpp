@@ -83,7 +83,6 @@ namespace ProfileEvents
     extern const Event HashJoinAutoFingerprintCandidates;
     extern const Event HashJoinAutoFingerprintSelected;
     extern const Event HashJoinAutoFingerprintRejected;
-    extern const Event HashJoinAutoFingerprintDisabled;
     extern const Event HashJoinAutoFingerprintSampleRows;
     extern const Event HashJoinAutoFingerprintSampleHits;
     extern const Event HashJoinAutoFingerprintInitialSampleRows;
@@ -1597,26 +1596,26 @@ struct FingerprintProbeKeys
     JoinCommon::JoinMask mask;
     bool narrow;
 
-    bool eligible(size_t source_row) const
+    [[nodiscard]] bool eligible(size_t source_row) const
     {
         return (!nulls || !(*nulls)[source_row]) && !mask.isRowFiltered(source_row);
     }
 
-    UInt64 key(size_t source_row) const
+    [[nodiscard]] UInt64 key(size_t source_row) const
     {
         if (narrow)
             return unalignedLoad<UInt32>(data.data() + source_row * sizeof(UInt32));
         return unalignedLoad<UInt64>(data.data() + source_row * sizeof(UInt64));
     }
 
-    size_t bucket(UInt64 value) const
+    [[nodiscard]] size_t bucket(UInt64 value) const
     {
         using Router = HashJoin::JoinTwoLevelHashMap<UInt64, VoidMapped, HashCRC32<UInt64>>;
         const size_t hash = narrow ? HashCRC32<UInt32>{}(static_cast<UInt32>(value)) : HashCRC32<UInt64>{}(value);
         return Router::getBucketFromHash(hash);
     }
 
-    [[maybe_unused]] size_t countEligible(const ScatteredBlock & block) const
+    [[maybe_unused, nodiscard]] size_t countEligible(const ScatteredBlock & block) const
     {
         if (!nulls && mask.getKind() == JoinCommon::JoinMask::Kind::AllTrue)
             return block.rows();
@@ -1709,8 +1708,8 @@ FingerprintSample sampleFingerprintKeys(
 template <size_t SampleSize, typename Callback>
 void visitPartitionSamples(const ScatteredBlock & block, const FingerprintProbeKeys & keys, Callback && visit)
 {
-    std::array<UInt64, SampleSize> values;
-    std::array<UInt8, SampleSize> buckets;
+    std::array<UInt64, SampleSize> values; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the filled sample prefix is partitioned
+    std::array<UInt8, SampleSize> buckets; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the filled sample prefix is partitioned
     std::array<size_t, NUM_HASH_TABLE_BUCKETS + 1> offsets{};
     size_t eligible = 0;
     const size_t source = visitFingerprintSample(block, keys, SampleSize, [&](UInt64 key)
@@ -1777,7 +1776,10 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
 #else
     auto & table = *data->tables.front();
     if (from_storage_join || data.use_count() != 1 || !table.canPrepareFingerprintIndex())
-        return rejectAutoFingerprints("final map is empty, fixed, shared, or has an unsupported key or layout");
+    {
+        rejectAutoFingerprints("final map is empty, fixed, shared, or has an unsupported key or layout");
+        return;
+    }
 
     if (estimated_probe_rows)
         ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintProbeEstimate, *estimated_probe_rows);
@@ -1785,14 +1787,23 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
     /// This single-map probe scans the delivered block. NULL and masked rows skip lookup.
     /// A mixed expression can split the probe early, so its current block is not a lower bound.
     if (use_current_block && table_join->getMixedJoinExpression())
-        return rejectAutoFingerprints("mixed ON condition can stop before the end of the probe block");
+    {
+        rejectAutoFingerprints("mixed ON condition can stop before the end of the probe block");
+        return;
+    }
 
     if (build_layout.two_level)
-        return selectPartitionedFingerprints(block, use_current_block);
+    {
+        selectPartitionedFingerprints(block, use_current_block);
+        return;
+    }
 
     auto keys = fingerprintProbeKeys(block, *table_join, keyType());
     if (!keys)
-        return rejectAutoFingerprints("unsupported physical probe key");
+    {
+        rejectAutoFingerprints("unsupported physical probe key");
+        return;
+    }
 
     const UInt64 source_budget = use_current_block ? keys->countEligible(block) : *estimated_probe_rows;
     if (use_current_block)
@@ -1802,15 +1813,21 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCapacity, capacity);
     constexpr size_t sample_rows = AutoFingerprintPolicy::initial_sample_rows;
     if (AutoFingerprintPolicy::select(source_budget, build_keys, capacity, sample_rows, 0, sample_rows) != AutoFingerprintPolicy::Reason::Selected)
-        return rejectAutoFingerprints(use_current_block ? "current eligible probe block does not repay preparation" : "estimated probe budget does not repay preparation");
+    {
+        rejectAutoFingerprints(use_current_block ? "current eligible probe block does not repay preparation" : "estimated probe budget does not repay preparation");
+        return;
+    }
 
-    std::array<UInt64, sample_rows> buffer;
+    std::array<UInt64, sample_rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix before lookup
     const auto sample = sampleFingerprintKeys(block, *keys, table, buffer);
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleRows, sample.eligible);
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleHits, sample.hits);
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialDistinctKeys, sample.distinct);
     if (!sample.eligible || sample.distinct * 2 <= sample.eligible)
-        return rejectAutoFingerprints("few distinct eligible probe keys in sample");
+    {
+        rejectAutoFingerprints("few distinct eligible probe keys in sample");
+        return;
+    }
 
     /// Scale a planner estimate by sampled eligible rows, avoiding overflow in the product.
     const UInt64 eligible_budget = use_current_block ? source_budget
@@ -1820,9 +1837,15 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
         instance_log_id, eligible_budget, use_current_block ? "current block" : "estimated", build_keys, capacity,
         sample.hits, sample.eligible, sample.source, static_cast<unsigned>(reason));
     if (reason != AutoFingerprintPolicy::Reason::Selected)
-        return rejectAutoFingerprints("eligible probe budget or sample does not repay preparation");
+    {
+        rejectAutoFingerprints("eligible probe budget or sample does not repay preparation");
+        return;
+    }
     if (!fingerprintIndexFits(FingerprintHashTableDetails::indexBytes(capacity)))
-        return rejectAutoFingerprints("tag array exceeds remaining join or query memory");
+    {
+        rejectAutoFingerprints("tag array exceeds remaining join or query memory");
+        return;
+    }
 
     table.prepareFingerprintIndex(true, HashJoinTable::FingerprintBucketMask{1});
     fingerprint_decision.store("selected", std::memory_order_relaxed);
@@ -1837,9 +1860,15 @@ void HashJoin::selectPartitionedFingerprints(const ScatteredBlock & block, bool 
     auto & table = *data->tables.front();
     auto keys = fingerprintProbeKeys(block, *table_join, keyType());
     if (!keys)
-        return rejectAutoFingerprints("unsupported physical probe key");
+    {
+        rejectAutoFingerprints("unsupported physical probe key");
+        return;
+    }
     if (block.rows() < AutoFingerprintPolicy::initial_sample_rows)
-        return rejectAutoFingerprints("first probe block too short to sample its partitions");
+    {
+        rejectAutoFingerprints("first probe block too short to sample its partitions");
+        return;
+    }
     const auto geometry = table.fingerprintBuckets();
     std::array<size_t, NUM_HASH_TABLE_BUCKETS> local_budgets{};
     if (use_current_block)
@@ -1881,9 +1910,15 @@ void HashJoin::selectPartitionedFingerprints(const ScatteredBlock & block, bool 
         required += FingerprintHashTableDetails::indexBytes(capacity);
     });
     if (selected.none())
-        return rejectAutoFingerprints("no partition has enough distinct sampled misses and local probe work");
+    {
+        rejectAutoFingerprints("no partition has enough distinct sampled misses and local probe work");
+        return;
+    }
     if (!fingerprintIndexFits(required))
-        return rejectAutoFingerprints("selected partitions exceed remaining join or query memory");
+    {
+        rejectAutoFingerprints("selected partitions exceed remaining join or query memory");
+        return;
+    }
 
     table.prepareFingerprintIndex(true, selected, true);
     recomputeBucketBytes();
@@ -1930,7 +1965,10 @@ void HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
     if (!table.activeFingerprintBuckets())
         return;
     if (build_layout.two_level)
-        return monitorPartitionedFingerprints(block);
+    {
+        monitorPartitionedFingerprints(block);
+        return;
+    }
     auto keys = fingerprintProbeKeys(block, *table_join, keyType());
     if (!keys)
     {
@@ -1938,7 +1976,7 @@ void HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
         return;
     }
     constexpr size_t rows = AutoFingerprintPolicy::monitor_sample_rows;
-    std::array<UInt64, rows> buffer;
+    std::array<UInt64, rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix before lookup
     const auto sample = sampleFingerprintKeys(block, *keys, table, buffer);
     const bool frequent_hits = sample.eligible && sample.hits * rows >= AutoFingerprintPolicy::monitor_disable_hits * sample.eligible;
     const bool repeated_keys = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse && sample.eligible >= rows / 2
