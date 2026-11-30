@@ -137,15 +137,12 @@ struct ConditionGroup
 {
     ActionsDAG::NodeRawConstPtrs nodes;
     bool needs_filtered_input;
-    /// Reads the columns of the previous group, cannot throw and executes a function the previous groups do not: the step
-    /// in front of it keeps the block whole, and this step evaluates it in an AND with the filter of that step.
+    /// A step of its own only for cost: the step before it defers its filter, and this step's AND takes that filter first.
     bool split_for_cost = false;
 };
 
 using NodesInfo = std::unordered_map<const ActionsDAG::Node *, NodeInfo>;
 
-/// The functions of the condition that the AND of one step executes on every row (neither they nor their arguments are
-/// lazy, see NodeInfo::may_throw) and that no previous condition computes: a step of its own skips them on empty blocks.
 bool hasOwnEagerFunction(
     const ActionsDAG::Node * condition, const std::unordered_set<const ActionsDAG::Node *> & computed, const NodesInfo & info)
 {
@@ -159,8 +156,7 @@ bool hasOwnEagerFunction(
     });
 }
 
-/// The AND of one step may execute a later cheap condition before the heavy ones in front of it
-/// (`short_circuit_function_evaluation_reorder_arguments`), which separate steps would prevent.
+/// One step's AND may evaluate a later cheap condition first (`short_circuit_function_evaluation_reorder_arguments`).
 bool cheapConditionFollows(const ActionsDAG::NodeRawConstPtrs & nodes, size_t index, const NodesInfo & info)
 {
     const auto & current = info.at(nodes[index]);
@@ -185,7 +181,6 @@ void appendGroups(
     const NodesInfo & info,
     bool can_split_for_cost)
 {
-    /// The nodes the previous conditions compute, see hasOwnEagerFunction.
     ActionsDAG::NodeRawConstPtrs previous;
     for (const auto & group : groups)
         previous.insert(previous.end(), group.nodes.begin(), group.nodes.end());
@@ -624,7 +619,6 @@ bool tryBuildPrewhereSteps(
         fillRequiredColumns(node, nodes_info, index_read_tasks, force_lazy_execution);
     }
 
-    /// A condition gets a step of its own for its cost only where the reader can defer the filter in front of it.
     const bool can_split_for_cost = read_ahead_columns && (!force_short_circuit_execution || prewhere_info->need_filter);
 
     /// 3. Sort condition nodes by the number of columns used in them and the overall size of those columns
@@ -653,7 +647,6 @@ bool tryBuildPrewhereSteps(
     appendGroups(condition_groups, condition_nodes, nodes_info, can_split_for_cost);
     splitter.splitAliases(condition_groups, nodes_info, can_split_for_cost);
 
-    /// A condition split only for its cost may see the rows the step before it rejects, unless that can change its result.
     for (auto & group : condition_groups)
     {
         if (group.split_for_cost
@@ -701,7 +694,6 @@ bool tryBuildPrewhereSteps(
         const ActionsDAG::Node * original_node;
         /// Result condition node
         const ActionsDAG::Node * result_node;
-        /// The next step takes the filter of this one, see split_for_cost.
         bool filter_taken_by_next = false;
     };
     std::vector<Step> steps;
@@ -718,8 +710,6 @@ bool tryBuildPrewhereSteps(
 
         std::vector<const ActionsDAG::Node *> new_condition_nodes;
 
-        /// As in one step, the lazy part of the condition runs only on the rows the previous steps keep: the step takes the
-        /// filter of the previous step, which keeps it in the block, as the first argument of its AND.
         if (condition_groups[step_index].split_for_cost)
         {
             auto & previous = steps.back();

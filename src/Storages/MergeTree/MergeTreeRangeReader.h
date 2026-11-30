@@ -69,8 +69,7 @@ struct PrewhereExprStep
     /// a dynamic filter may run anywhere in the query-predicate chain, including before the first user step.
     bool is_synthesized_dynamic_filter = false;
 
-    /// The next step only evaluates another condition over the columns this step read: keep the block whole and the
-    /// combined filter, and drop the block only when no row passed.
+    /// Keep the block whole with the combined filter, unless no row passed or an earlier step already filtered the rows.
     bool defer_filter_to_next_step = false;
 };
 
@@ -386,7 +385,6 @@ public:
         /// Add current step filter to the result and then for each granule calculate the number of filtered rows at the end.
         /// Remove them and update filter.
         /// Apply the filter to the columns and update num_rows if required
-        /// With defer_filter, the filter is not applied unless no row passes or a previous step already filtered the rows.
         void optimize(const FilterWithCachedCount & current_filter, bool can_read_incomplete_granules_, bool must_apply_filter, bool defer_filter = false);
 
         /// Remove all rows from granules.
