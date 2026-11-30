@@ -470,11 +470,13 @@ bool FillingRow::shift(const FillingRow & next_original_row, bool& value_changed
         if (less(next_original_row[pos], row[pos], getDirection(pos)))
             return false;
 
-        /// No step reaches a non-finite value: put the cursor on it, `next` never steps from there.
+        /// No step reaches a non-finite value: put the cursor on it, `next` never steps from there. The later keys are
+        /// unset, so the cursor neither sorts after the row (as their `TO` would) nor fills them.
         if (next_original_row[pos].isNaN() || next_original_row[pos].isInf())
         {
             row[pos] = next_original_row[pos];
-            initUsingTo(/*from_pos=*/pos + 1);
+            for (size_t i = pos + 1; i < size(); ++i)
+                row[i] = Field{};
             value_changed = false;
             return false;
         }

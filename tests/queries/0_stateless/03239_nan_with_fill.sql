@@ -45,3 +45,9 @@ SELECT a, b FROM (SELECT arrayJoin([(nan, 0), (5., 0)]) AS t, t.1 AS a, t.2 AS b
 -- as in 03266_with_fill_staleness_cases.
 SELECT a, b FROM (SELECT arrayJoin([(0., 0), (inf, 0)]) AS t, t.1 AS a, t.2 AS b) ORDER BY a WITH FILL, b WITH FILL TO 3;
 SELECT a, b FROM (SELECT arrayJoin([(-inf, 0), (0., 0)]) AS t, t.1 AS a, t.2 AS b) ORDER BY a WITH FILL, b WITH FILL TO 3;
+
+-- Under STALENESS, a non-finite middle key does not generate the exclusive TO of the last key.
+SELECT a, b, c FROM (SELECT arrayJoin([(0, 0., 0), (0, inf, 0)]) AS t, t.1 AS a, t.2 AS b, t.3 AS c) ORDER BY a WITH FILL STALENESS 2, b WITH FILL, c WITH FILL TO 1;
+SELECT a, b, c FROM (SELECT arrayJoin([(0, 0., 0), (0, nan, 0)]) AS t, t.1 AS a, t.2 AS b, t.3 AS c) ORDER BY a WITH FILL STALENESS 2, b WITH FILL, c WITH FILL TO 1;
+SELECT a, b, c FROM (SELECT arrayJoin([(0, 0., 0), (0, -inf, 0)]) AS t, t.1 AS a, t.2 AS b, t.3 AS c) ORDER BY a WITH FILL STALENESS 2, b DESC WITH FILL, c WITH FILL TO 1;
+SELECT a, b, c FROM (SELECT arrayJoin([(0, 0., 0), (0, inf, 0), (1, 0., 0)]) AS t, t.1 AS a, t.2 AS b, t.3 AS c) ORDER BY a WITH FILL STALENESS 2, b WITH FILL, c WITH FILL TO 1;
