@@ -3,7 +3,11 @@
 #include <Columns/ColumnConst.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SipHash.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -15,9 +19,6 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <algorithm>
-#include <set>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -47,7 +48,7 @@ struct Edge
     const Node * atom;
 };
 
-using Edges = std::unordered_map<const Node *, std::vector<Edge>>;
+using Edges = UnorderedMapWithMemoryTracking<const Node *, VectorWithMemoryTracking<Edge>>;
 
 /// A comparison of an expression with a constant.
 struct Bound
@@ -104,7 +105,7 @@ bool isConstant(const Node & node)
 }
 
 /// Every use of the node in a row gives one value.
-bool hasOneValueInRow(const Node * node, std::unordered_map<const Node *, bool> & cache)
+bool hasOneValueInRow(const Node * node, UnorderedMapWithMemoryTracking<const Node *, bool> & cache)
 {
     if (auto it = cache.find(node); it != cache.end())
         return it->second;
@@ -198,7 +199,7 @@ class ComparisonChains
 public:
     explicit ComparisonChains(const ActionsDAG::NodeRawConstPtrs & atoms)
     {
-        std::unordered_map<const Node *, bool> one_value_cache;
+        UnorderedMapWithMemoryTracking<const Node *, bool> one_value_cache;
         for (const auto * atom : atoms)
         {
             atom = atom->getWithoutAlias();
@@ -237,9 +238,9 @@ public:
         }
     }
 
-    std::vector<DerivedBound> derive()
+    VectorWithMemoryTracking<DerivedBound> derive()
     {
-        std::vector<DerivedBound> result;
+        VectorWithMemoryTracking<DerivedBound> result;
         derive(upper_bounds, below, true, result);
         derive(lower_bounds, above, false, result);
         return result;
@@ -250,14 +251,14 @@ private:
     Edges below;
     /// The expressions that a key is not greater than.
     Edges above;
-    std::vector<Bound> upper_bounds;
-    std::vector<Bound> lower_bounds;
+    VectorWithMemoryTracking<Bound> upper_bounds;
+    VectorWithMemoryTracking<Bound> lower_bounds;
     /// Expression, constant, relation and `is_upper` of the bounds the filter has and of the derived ones.
     /// An equality counts as an upper bound.
-    std::set<std::tuple<const Node *, const Node *, Relation, bool>> known;
+    SetWithMemoryTracking<std::tuple<const Node *, const Node *, Relation, bool>> known;
     /// The same for the bounds that the analyzer derived within one conjunction and added as implied hints.
     /// A hint has its own DAG, so its expression and constant go by name.
-    std::set<std::tuple<Relation, bool, std::string_view, std::string_view>> hinted;
+    SetWithMemoryTracking<std::tuple<Relation, bool, std::string_view, std::string_view>> hinted;
 
     bool addHintedBounds(const Node & atom)
     {
@@ -336,7 +337,7 @@ private:
         return bound;
     }
 
-    void derive(std::vector<Bound> & bounds, const Edges & edges, bool is_upper, std::vector<DerivedBound> & result)
+    void derive(VectorWithMemoryTracking<Bound> & bounds, const Edges & edges, bool is_upper, VectorWithMemoryTracking<DerivedBound> & result)
     {
         /// The tightest bound first: an expression takes the first bound that comes to it, a later one follows from it.
         std::ranges::sort(bounds, [&](const Bound & lhs, const Bound & rhs)
@@ -360,8 +361,8 @@ private:
             const Node * atom;
         };
 
-        std::unordered_set<const Node *> bounded;
-        std::vector<Step> steps;
+        UnorderedSetWithMemoryTracking<const Node *> bounded;
+        VectorWithMemoryTracking<Step> steps;
         for (const auto & bound : bounds)
         {
             if (!bounded.insert(bound.expression).second)
@@ -425,7 +426,7 @@ bool isConjunction(const Node & node)
 
 /// Returns `node` with the derived bounds in the conjunctions below it, like in a branch of `OR`.
 /// A conjunction keeps its value with its bounds, so the result is equal to `node`.
-const Node * addBoundsToConjunctions(ActionsDAG & dag, const Node * node, std::unordered_map<const Node *, const Node *> & with_bounds)
+const Node * addBoundsToConjunctions(ActionsDAG & dag, const Node * node, UnorderedMapWithMemoryTracking<const Node *, const Node *> & with_bounds)
 {
     node = node->getWithoutAlias();
     if (node->type != ActionsDAG::ActionType::FUNCTION)
@@ -436,7 +437,7 @@ const Node * addBoundsToConjunctions(ActionsDAG & dag, const Node * node, std::u
     checkStackSize();
 
     auto children = isConjunction(*node) ? ActionsDAG::extractConjunctionAtoms(node) : node->children;
-    const auto bounds = isConjunction(*node) ? ComparisonChains(children).derive() : std::vector<DerivedBound>{};
+    const auto bounds = isConjunction(*node) ? ComparisonChains(children).derive() : VectorWithMemoryTracking<DerivedBound>{};
 
     bool changed = !bounds.empty();
     for (auto & child : children)
@@ -458,8 +459,8 @@ const Node * addBoundsToConjunctions(ActionsDAG & dag, const Node * node, std::u
 /// A chain has a comparison of two expressions. Most filters have none, and need no further work.
 bool hasComparisonOfExpressions(const ActionsDAG::NodeRawConstPtrs & filters)
 {
-    std::unordered_set<const Node *> visited;
-    std::vector<const Node *> nodes(filters.begin(), filters.end());
+    UnorderedSetWithMemoryTracking<const Node *> visited;
+    VectorWithMemoryTracking<const Node *> nodes(filters.begin(), filters.end());
     while (!nodes.empty())
     {
         const auto * node = nodes.back();
@@ -487,7 +488,7 @@ std::optional<ActionsDAG> deriveComparisonBounds(const ActionsDAG::NodeRawConstP
     dag->deduplicateSubtrees();
 
     /// The filters are in the index analysis already, so take only what is new.
-    std::unordered_map<const Node *, const Node *> with_bounds;
+    UnorderedMapWithMemoryTracking<const Node *, const Node *> with_bounds;
     const auto atoms = ActionsDAG::extractConjunctionAtoms(dag->getOutputs().front());
     ActionsDAG::NodeRawConstPtrs conjuncts;
     for (const auto * atom : atoms)
