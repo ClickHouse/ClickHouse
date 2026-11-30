@@ -1,8 +1,12 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ITokenizer.h>
@@ -57,6 +61,35 @@ TEST(MergeTreeIndexPotentialSubstreams, MinMaxCoversLegacyExtension)
         EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::Regular, "", ".idx"));
         EXPECT_EQ(potential.size(), 3);
     }
+}
+
+/// `minmax_index_store_null_flag` selects format v3 only for an index on one `Nullable` or `LowCardinality(Nullable)` column.
+TEST(MergeTreeIndexPotentialSubstreams, MinMaxNullFlagOnlyForOneNullableColumn)
+{
+    auto extension = [](const DataTypes & types, bool store_null_flag)
+    {
+        IndexDescription description;
+        description.name = "mm";
+        description.type = "minmax";
+        for (size_t i = 0; i < types.size(); ++i)
+            description.sample_block.insert({types[i]->createColumn(), types[i], "c" + std::to_string(i)});
+
+        MergeTreeSettings settings;
+        settings.set("minmax_index_store_null_flag", Field(store_null_flag));
+        const auto substreams = minmaxIndexCreator(nullptr, description, settings)->getSubstreams();
+        EXPECT_EQ(substreams.size(), 1);
+        return substreams.at(0).extension;
+    };
+
+    const DataTypePtr plain = std::make_shared<DataTypeUInt64>();
+    const DataTypePtr nullable = std::make_shared<DataTypeNullable>(plain);
+    const DataTypePtr lc_nullable = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+
+    EXPECT_EQ(extension({nullable}, true), ".idx3");
+    EXPECT_EQ(extension({lc_nullable}, true), ".idx3");
+    EXPECT_EQ(extension({nullable}, false), ".idx2");
+    EXPECT_EQ(extension({plain}, true), ".idx2");
+    EXPECT_EQ(extension({nullable, plain}, true), ".idx2");
 }
 
 TEST(MergeTreeIndexPotentialSubstreams, TextCoversPositionsWhenDefinitionHasNone)

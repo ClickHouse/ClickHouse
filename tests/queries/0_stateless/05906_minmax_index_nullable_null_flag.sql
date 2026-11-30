@@ -12,11 +12,11 @@ DROP TABLE IF EXISTS t_flag_1;
 
 CREATE TABLE t_flag_0 (k UInt64, a UInt64, b Nullable(UInt64), INDEX ia a TYPE minmax, INDEX ib b TYPE minmax)
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, minmax_index_store_null_flag = 0;
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, minmax_index_store_null_flag = 0;
 
 CREATE TABLE t_flag_1 (k UInt64, a UInt64, b Nullable(UInt64), INDEX ia a TYPE minmax, INDEX ib b TYPE minmax)
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, minmax_index_store_null_flag = 1;
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, minmax_index_store_null_flag = 1;
 
 -- Every granule has a NULL.
 INSERT INTO t_flag_0 SELECT number, number, if(number % 100 = 0, NULL, number) FROM numbers(100000);
@@ -106,10 +106,10 @@ DROP TABLE IF EXISTS t_flag_neg_0;
 DROP TABLE IF EXISTS t_flag_neg_1;
 CREATE TABLE t_flag_neg_0 (k UInt64, a UInt64, b Nullable(Int64), INDEX ia a TYPE minmax, INDEX ib b TYPE minmax)
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, minmax_index_store_null_flag = 0;
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, minmax_index_store_null_flag = 0;
 CREATE TABLE t_flag_neg_1 (k UInt64, a UInt64, b Nullable(Int64), INDEX ia a TYPE minmax, INDEX ib b TYPE minmax)
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, minmax_index_store_null_flag = 1;
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, minmax_index_store_null_flag = 1;
 INSERT INTO t_flag_neg_0 SELECT number, number, if(number % 100 = 0, NULL, toInt64(number)) FROM numbers(100000);
 INSERT INTO t_flag_neg_1 SELECT number, number, if(number % 100 = 0, NULL, toInt64(number)) FROM numbers(100000);
 OPTIMIZE TABLE t_flag_neg_0 FINAL;
@@ -144,10 +144,10 @@ DROP TABLE IF EXISTS t_flag_drop_s;
 DROP TABLE IF EXISTS t_flag_drop_p;
 CREATE TABLE t_flag_drop_s (k UInt64, b Nullable(UInt64), INDEX ib b TYPE minmax)
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, packed_skip_index_max_bytes = 0, minmax_index_store_null_flag = 1;
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, packed_skip_index_max_bytes = 0, minmax_index_store_null_flag = 1;
 CREATE TABLE t_flag_drop_p (k UInt64, b Nullable(UInt64), INDEX ib b TYPE minmax)
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, packed_skip_index_max_bytes = 1048576, minmax_index_store_null_flag = 1;
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, packed_skip_index_max_bytes = 1048576, minmax_index_store_null_flag = 1;
 INSERT INTO t_flag_drop_s SELECT number, if(number % 100 = 0, NULL, number) FROM numbers(10000);
 INSERT INTO t_flag_drop_p SELECT number, if(number % 100 = 0, NULL, number) FROM numbers(10000);
 ALTER TABLE t_flag_drop_s DROP INDEX ib;
@@ -164,10 +164,10 @@ DROP TABLE t_flag_drop_p;
 SELECT 'A two-column index keeps format v2';
 DROP TABLE IF EXISTS t_flag_two_0;
 DROP TABLE IF EXISTS t_flag_two_1;
-CREATE TABLE t_flag_two_0 (k UInt64, a UInt64, b Nullable(UInt64), INDEX iab (a, b) TYPE minmax)
+CREATE TABLE t_flag_two_0 (k UInt64, a UInt64, b Nullable(UInt64), INDEX iba (b, a) TYPE minmax)
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', minmax_index_store_null_flag = 0;
-CREATE TABLE t_flag_two_1 (k UInt64, a UInt64, b Nullable(UInt64), INDEX iab (a, b) TYPE minmax)
+CREATE TABLE t_flag_two_1 (k UInt64, a UInt64, b Nullable(UInt64), INDEX iba (b, a) TYPE minmax)
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', minmax_index_store_null_flag = 1;
 INSERT INTO t_flag_two_0 SELECT number, number, if(number % 100 = 0, NULL, number) FROM numbers(10000);
