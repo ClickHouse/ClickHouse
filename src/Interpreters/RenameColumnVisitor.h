@@ -22,6 +22,8 @@ struct RenameColumnData
     const ColumnsDescription * columns_after = nullptr;
     /// The parameters of the lambdas around the visited node. A reference to one of them is not renamed.
     Names lambda_parameters;
+    /// The aliases defined in the expression being visited. A renamed reference must not be bound to one of them either.
+    Names expression_aliases = {};
 
     void visit(ASTIdentifier & identifier, ASTPtr & ast) const;
 };

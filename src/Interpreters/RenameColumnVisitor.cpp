@@ -85,17 +85,22 @@ void RenameColumnData::visit(ASTIdentifier & identifier, ASTPtr & ast) const
     if (is_lambda_parameter(identifier.name()) || is_lambda_parameter(identifier.name_parts.front()))
         return;
 
-    /// The renamed reference must not be bound to a lambda parameter.
+    /// The renamed reference must not be bound to a lambda parameter or to an alias of the expression, by its full name or by
+    /// any of its dotted prefixes, as the first part of a partially quoted reference can be one.
     const auto check_not_captured = [&](const String & renamed_name)
     {
         if (!columns_after)
             return;
-        String first_part = rename_to.substr(0, rename_to.find('.'));
-        for (const auto & name : {renamed_name, rename_to, first_part})
-            if (is_lambda_parameter(name))
+        for (size_t end = renamed_name.find('.');; end = renamed_name.find('.', end + 1))
+        {
+            String name = renamed_name.substr(0, end);
+            if (is_lambda_parameter(name) || std::ranges::find(expression_aliases, name) != expression_aliases.end())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Cannot rename column {} to {}: {} is a lambda parameter where the column is used",
+                    "Cannot rename column {} to {}: {} is a lambda parameter or an alias where the column is used",
                     backQuote(column_name), backQuote(rename_to), backQuote(name));
+            if (end == String::npos)
+                break;
+        }
     };
 
     if (identifier_column_name == column_name)

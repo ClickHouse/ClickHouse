@@ -235,6 +235,34 @@ ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'basic';
 ALTER TABLE t_statistics RENAME COLUMN s TO r, ADD STATISTICS v TYPE basic;
 SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_statistics' ORDER BY name;
 
+-- A name that is a lambda parameter by its first quoted part captures the renamed reference too.
+CREATE TABLE t_lambda_quoted
+(
+    s Tuple(x Tuple(y UInt32)),
+    a Array(UInt32) ALIAS arrayMap(`r.x` -> `s.x`.y + `r.x`.y, [CAST(tuple(1), 'Tuple(y UInt32)')])
+)
+ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_lambda_quoted RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
+
+-- The new name is an alias defined in the expression.
+CREATE TABLE t_expression_alias
+(
+    s Tuple(x UInt32),
+    a UInt32 DEFAULT (CAST(tuple(100), 'Tuple(x UInt32)') AS r).x + s.x
+)
+ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_expression_alias RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
+
+-- A dynamic path of a JSON column can be the subcolumn of an independent column, so the rename is refused.
+CREATE TABLE t_json
+(
+    s JSON,
+    `s.x` Tuple(y UInt32),
+    a UInt32 ALIAS s.x.y
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
+ALTER TABLE t_json RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
+
 DROP TABLE t_rebind;
 DROP TABLE t_alias_owner;
 DROP TABLE t_nested;
@@ -248,3 +276,6 @@ DROP TABLE t_alias_physical;
 DROP TABLE t_alias_rebind;
 DROP TABLE t_lambda_dotted;
 DROP TABLE t_statistics;
+DROP TABLE t_lambda_quoted;
+DROP TABLE t_expression_alias;
+DROP TABLE t_json;

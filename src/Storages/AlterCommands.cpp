@@ -2304,10 +2304,20 @@ void checkRenameReferences(const StorageInMemoryMetadata & metadata, const Alter
     RenameColumnData rename_data{command.column_name, command.rename_to, &metadata.columns, &columns_after, {}};
     RenameColumnVisitor rename_visitor(rename_data);
 
+    auto collect_aliases = [](const ASTPtr & node, Names & aliases, const auto & self) -> void
+    {
+        if (String alias = node->tryGetAlias(); !alias.empty())
+            aliases.push_back(std::move(alias));
+        for (const auto & child : node->children)
+            self(child, aliases, self);
+    };
+
     auto check = [&](const ASTPtr & ast)
     {
         if (!ast)
             return;
+        rename_data.expression_aliases.clear();
+        collect_aliases(ast, rename_data.expression_aliases, collect_aliases);
         ASTPtr copy = ast->clone();
         rename_visitor.visit(copy);
     };
@@ -2825,6 +2835,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if ((!txn || txn->isInitialQuery()) && std::ranges::any_of(*this, [](const auto & command) { return command.type == AlterCommand::RENAME_COLUMN; }))
     {
         StorageInMemoryMetadata replayed_metadata = *metadata;
+        removeImplicitStatistics(replayed_metadata.columns);
         for (const auto & command : *this)
         {
             if (command.ignore)
