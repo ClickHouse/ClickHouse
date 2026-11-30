@@ -13,8 +13,6 @@
 #include <IO/WriteBufferFromString.h>
 
 #include <Common/FailPoint.h>
-#include <Common/CurrentThread.h>
-#include <Common/MemorySpillScheduler.h>
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/ThreadStatus.h>
 
@@ -78,11 +76,6 @@ ExecutingGraph::SpillState::SpillState(Nodes & nodes_, MemoryReservation * memor
     : nodes(nodes_)
     , memory_reservation(memory_reservation_)
 {
-    if (!memory_reservation)
-    {
-        if (auto group = CurrentThread::getGroup())
-            memory_spill_scheduler = group->memory_spill_scheduler;
-    }
 }
 
 ExecutingGraph::SpillState::~SpillState()
@@ -97,28 +90,21 @@ void ExecutingGraph::SpillState::detachSpillables()
             unregisterSpillables(node);
     spillable_owners.clear();
     memory_reservation = nullptr;
-    memory_spill_scheduler.reset();
 }
 
 void ExecutingGraph::SpillState::registerSpillables(Node & node)
 {
-    if (!memory_reservation && !memory_spill_scheduler)
+    if (!memory_reservation)
         return;
     auto components = node.processor()->getSpillables();
     node.registered_spillables.reserve(components.size());
     for (auto * spillable : components)
     {
         chassert(spillable);
-        if (memory_reservation)
-            memory_reservation->registerSpillable(spillable);
-        else
-            memory_spill_scheduler->registerSpillable(spillable);
+        memory_reservation->registerSpillable(spillable);
         node.registered_spillables.push_back(spillable);
-        if (memory_reservation)
-        {
-            std::lock_guard lock(spillables_mutex);
-            spillable_owners[spillable].push_back(&node);
-        }
+        std::lock_guard lock(spillables_mutex);
+        spillable_owners[spillable].push_back(&node);
     }
 }
 
@@ -129,10 +115,7 @@ void ExecutingGraph::SpillState::unregisterSpillables(Node & node)
     {
         auto * spillable = node.registered_spillables.back();
         node.registered_spillables.pop_back();
-        if (memory_reservation)
-            memory_reservation->unregisterSpillable(spillable, node.processor());
-        else
-            memory_spill_scheduler->unregisterSpillable(spillable);
+        memory_reservation->unregisterSpillable(spillable, node.processor());
 
         auto it = spillable_owners.find(spillable);
         if (it == spillable_owners.end())

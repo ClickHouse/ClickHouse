@@ -383,7 +383,7 @@ namespace
 
 /// Lance exports its schemas and batches with the Arrow crates of crates.io, whose release callbacks take
 /// `FFI_ArrowSchema *` and `FFI_ArrowArray *` without the Clang CFI type ids of the C structs: only the arrow-rs fork
-/// that the other crates of the Rust workspace use encodes them (see `contrib/rust-contrib-workspace/Cargo.toml`).
+/// that the other crates of the Rust workspace use encodes them (see `contrib/Cargo.toml`).
 /// Clang CFI (`cfi-icall`) therefore cannot check the calls of these callbacks, so every release of a schema or
 /// a batch exported by Lance goes through these two functions.
 __attribute__((no_sanitize("cfi-icall"))) void releaseExportedSchema(::ArrowSchema & schema) noexcept
