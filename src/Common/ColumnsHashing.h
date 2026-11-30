@@ -413,8 +413,9 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
 
     /// Calls `f(first_row, count)` once for every dictionary position that the rows [row_begin, row_end)
     /// reference, in the order of their first rows, with the number of those rows. Requires `canCountPositions`.
-    template <typename F>
-    void forEachPositionCount(size_t row_begin, size_t row_end, F && f)
+    /// With `skip_marked_rows`, the rows whose `skip_rows` byte is set are not counted.
+    template <bool skip_marked_rows = false, typename F>
+    void forEachPositionCount(size_t row_begin, size_t row_end, F && f, const UInt8 * skip_rows = nullptr)
     {
         const size_t dictionary_size = key_columns[0]->size();
         if (position_counts.size() < dictionary_size)
@@ -426,7 +427,7 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         counted_positions.clear();
         const auto count_rows = [&](const auto & indexes)
         {
-            for (size_t row = row_begin; row < row_end; ++row)
+            const auto count_row = [&](size_t row)
             {
                 const auto position = indexes[row];
                 if (position_counts[position]++ == 0)
@@ -434,6 +435,23 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
                     position_first_rows[position] = static_cast<UInt32>(row - row_begin);
                     counted_positions.push_back(static_cast<UInt32>(position));
                 }
+            };
+
+            size_t row = row_begin;
+            if constexpr (skip_marked_rows)
+            {
+                for (; row + 64 <= row_end; row += 64)
+                    for (UInt64 kept = ~bytes64MaskToBits64Mask(skip_rows + row); kept; kept &= kept - 1)
+                        count_row(row + std::countr_zero(kept));
+            }
+            for (; row < row_end; ++row)
+            {
+                if constexpr (skip_marked_rows)
+                {
+                    if (skip_rows[row])
+                        continue;
+                }
+                count_row(row);
             }
         };
 
