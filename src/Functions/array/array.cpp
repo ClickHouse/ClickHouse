@@ -384,14 +384,30 @@ private:
             return true;
         }
 
-        MutableColumnPtr concatenated = out_nested.cloneEmpty();
-        concatenated->reserve(source_elements);
-        VectorWithMemoryTracking<size_t> starts;
-        starts.reserve(arrays.size());
+        /// The elements are gathered from the only argument that has them, or from all of them concatenated.
+        size_t arrays_with_elements = 0;
+        const IColumn * source = nullptr;
         for (const auto * array : arrays)
         {
-            starts.push_back(concatenated->size());
-            concatenated->insertRangeFrom(array->getData(), 0, array->getData().size());
+            if (!array->getData().empty())
+            {
+                ++arrays_with_elements;
+                source = &array->getData();
+            }
+        }
+
+        MutableColumnPtr concatenated;
+        VectorWithMemoryTracking<size_t> starts(arrays.size());
+        if (arrays_with_elements > 1)
+        {
+            concatenated = out_nested.cloneEmpty();
+            concatenated->reserve(source_elements);
+            for (size_t k = 0; k < arrays.size(); ++k)
+            {
+                starts[k] = concatenated->size();
+                concatenated->insertRangeFrom(arrays[k]->getData(), 0, arrays[k]->getData().size());
+            }
+            source = concatenated.get();
         }
 
         auto indexes = ColumnUInt64::create(source_elements);
@@ -410,7 +426,12 @@ private:
             }
         }
 
-        out_nested.insertRangeFrom(*concatenated->index(*indexes, 0), 0, source_elements);
+        auto gathered = source->index(*indexes, 0);
+        concatenated.reset();
+        if (out_nested.empty())
+            out_array->getDataPtr() = std::move(gathered);
+        else
+            out_nested.insertRangeFrom(*gathered, 0, source_elements);
         return true;
     }
 
