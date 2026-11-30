@@ -309,10 +309,10 @@ InputStream::InputStream(ClientPtr client_, const String & path_)
         {
             ec_policy = located.ec_policy;
             checkErasureCodingPolicy(*ec_policy);
-            break;
         }
 
         /// The namenode does not know the length of the last block while it is being written, the datanodes do.
+        /// The same as in Hadoop, also for a block group, whose first internal block has the same id.
         being_written = !located.is_last_block_complete;
         if (!being_written || !located.last_block)
             break;
