@@ -523,6 +523,15 @@ NameSet getSupportedPrewhereColumnsForFormat(
         if (!column_in_storage || column_in_storage->default_desc.expression || exclude_map.contains(name_in_storage))
             continue;
 
+        /// The reader cannot read an element of a tuple inside an array (`l.x` of `l Array(Tuple(x ...))`)
+        /// together with the whole column, which the query can also read, so such a subcolumn stays in `WHERE`.
+        if (auto subcolumn_info = column_in_storage->type->tryGetSubcolumnInfo(column.getSubcolumnName()))
+        {
+            const auto & path = subcolumn_info->substreams_path;
+            if (std::any_of(path.begin(), path.end(), [](const auto & substream) { return substream.type == ISerialization::Substream::ArrayElements; }))
+                continue;
+        }
+
         NamesAndTypesList requested_column{column};
         filterTupleColumnsToRead(requested_column);
         const auto & readable_column = requested_column.front();
