@@ -798,6 +798,9 @@ pub struct FFI_VortexColumnView {
     pub rows: usize,
     pub value_bytes: usize,
     pub num_children: usize,
+    /// The ClickHouse type of the values that `vortex_ffi_column_write` writes, or null if the
+    /// column writes no values. A timestamp type has no time zone.
+    pub clickhouse_type: *const c_char,
 }
 
 /// Takes the next block of up to `max_rows` rows and sets `last` when no rows are left. The view

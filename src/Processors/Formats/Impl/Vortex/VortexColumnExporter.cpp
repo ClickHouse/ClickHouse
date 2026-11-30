@@ -5,7 +5,10 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <Processors/Formats/Impl/Vortex/VortexFFIHelpers.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
@@ -23,6 +26,24 @@ namespace
 {
 
 using namespace ArrowIPC;
+
+/// Makes sure that the exporter writes the values of the type of the column that receives them. The column type
+/// comes from the Arrow schema and the values from the Vortex type, so the two must agree. The exporter reports
+/// timestamps with no time zone, because the time zone does not change the stored values.
+void checkWrittenType(const FFI_VortexColumnView & view, const DataTypePtr & type, const String & path)
+{
+    if (!view.clickhouse_type)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Vortex writes no values into the {} column '{}'", type->getName(), path);
+
+    DataTypePtr expected = type;
+    if (const auto * date_time = typeid_cast<const DataTypeDateTime64 *>(type.get()))
+        expected = std::make_shared<DataTypeDateTime64>(date_time->getScale());
+
+    const auto written = DataTypeFactory::instance().get(view.clickhouse_type);
+    if (!written->equals(*expected))
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "Vortex writes {} values into the {} column '{}'", written->getName(), type->getName(), path);
+}
 
 struct ColumnExporter
 {
@@ -108,6 +129,8 @@ struct ColumnExporter
             case TypeKind::BinaryView:
             case TypeKind::Utf8View:
             {
+                checkWrittenType(view, std::make_shared<DataTypeString>(), path);
+
                 auto strings = ColumnString::create();
                 strings->getOffsets().resize(view.rows);
                 strings->getChars().resize(view.value_bytes);
@@ -121,7 +144,10 @@ struct ColumnExporter
             }
             default:
             {
-                auto fixed = fieldToCHType(field, settings, false, true)->createColumn();
+                const auto type = fieldToCHType(field, settings, false, true);
+                checkWrittenType(view, type, path);
+
+                auto fixed = type->createColumn();
                 auto data = fixed->insertRawUninitialized(view.rows);
                 write({reinterpret_cast<UInt8 *>(data.data()), data.size()}, {});
                 if (field.type.kind == TypeKind::Date && field.type.unit == flatbuf::DateUnit_DAY)

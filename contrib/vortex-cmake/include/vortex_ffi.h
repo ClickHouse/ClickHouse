@@ -158,6 +158,9 @@ struct FFI_VortexColumnView
     size_t rows;
     size_t value_bytes;
     size_t num_children;
+    /// The ClickHouse type of the values that `vortex_ffi_column_write` writes, or null if the
+    /// column writes no values. A timestamp type has no time zone.
+    const char *clickhouse_type;
 };
 
 /// Nothing here is required: zero-initialize to read every row of every column.

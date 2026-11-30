@@ -2,6 +2,7 @@
 //! while the host exports successive row ranges. Only the host allocates storage for the
 //! resulting columns.
 
+use std::ffi::CString;
 use std::mem::MaybeUninit;
 use std::ops::Range;
 
@@ -33,6 +34,10 @@ pub struct FFI_VortexColumn {
     pub(super) validity: Mask,
     visible: Mask,
     values: Values,
+    /// The ClickHouse type of the written values, if the column writes values. The host checks
+    /// it against the column it allocates. A timestamp has no time zone, because the time zone
+    /// does not change the values.
+    clickhouse_type: Option<CString>,
 }
 
 enum Values {
@@ -77,16 +82,25 @@ impl FFI_VortexColumn {
         let validity = array.validity()?.execute_mask(array.len(), ctx)?;
         let visible = &validity & parent_visible;
         let dtype = array.dtype();
-        let values = match dtype {
-            DType::Null => Values::Null,
-            DType::Bool(_) => Values::Bool(array.execute::<BoolArray>(ctx)?.to_bit_buffer()),
+        let (values, clickhouse_type) = match dtype {
+            DType::Null => (Values::Null, None),
+            DType::Bool(_) => (
+                Values::Bool(array.execute::<BoolArray>(ctx)?.to_bit_buffer()),
+                Some("Bool".to_string()),
+            ),
             DType::Primitive(ptype, _) => {
-                let array = if *ptype == PType::F16 {
-                    array.cast(DType::Primitive(PType::F32, dtype.nullability()))?
+                // ClickHouse has no 16-bit float.
+                let ptype = *ptype;
+                let (array, ptype) = if ptype == PType::F16 {
+                    let float = DType::Primitive(PType::F32, dtype.nullability());
+                    (array.cast(float)?, PType::F32)
                 } else {
-                    array
+                    (array, ptype)
                 };
-                Self::fixed(array, ctx)?
+                (
+                    Self::fixed(array, ctx)?,
+                    Some(primitive_type(ptype)?.to_string()),
+                )
             }
             DType::Extension(ext) if ext.is::<Uuid>() => {
                 let extension = array.execute::<ExtensionArray>(ctx)?;
@@ -99,26 +113,43 @@ impl FFI_VortexColumn {
                     .elements
                     .execute::<PrimitiveArray>(ctx)?
                     .into_buffer::<u8>();
-                Values::Uuid(bytes)
+                (Values::Uuid(bytes), Some("UUID".to_string()))
             }
             DType::Extension(ext) => match ext.metadata_opt::<AnyTemporal>() {
-                Some(TemporalMetadata::Date(TimeUnit::Days)) => Self::fixed(
-                    array.cast(DType::Primitive(PType::I32, dtype.nullability()))?,
-                    ctx,
-                )?,
+                Some(TemporalMetadata::Date(TimeUnit::Days)) => (
+                    Self::fixed(
+                        array.cast(DType::Primitive(PType::I32, dtype.nullability()))?,
+                        ctx,
+                    )?,
+                    Some("Date32".to_string()),
+                ),
                 Some(TemporalMetadata::Date(TimeUnit::Milliseconds)) => {
                     let millis = array
                         .cast(DType::Primitive(PType::I64, dtype.nullability()))?
                         .execute::<PrimitiveArray>(ctx)?;
-                    Values::DateMillis(millis.into_buffer::<i64>())
+                    (
+                        Values::DateMillis(millis.into_buffer::<i64>()),
+                        Some("DateTime".to_string()),
+                    )
                 }
-                Some(TemporalMetadata::Timestamp(..) | TemporalMetadata::Time(_)) => Self::fixed(
-                    array.cast(DType::Primitive(PType::I64, dtype.nullability()))?,
-                    ctx,
-                )?,
+                Some(TemporalMetadata::Timestamp(unit, _)) => (
+                    Self::fixed(
+                        array.cast(DType::Primitive(PType::I64, dtype.nullability()))?,
+                        ctx,
+                    )?,
+                    Some(format!("DateTime64({})", time_scale(*unit)?)),
+                ),
+                Some(TemporalMetadata::Time(unit)) => (
+                    Self::fixed(
+                        array.cast(DType::Primitive(PType::I64, dtype.nullability()))?,
+                        ctx,
+                    )?,
+                    Some(format!("Time64({})", time_scale(*unit)?)),
+                ),
                 _ => return Err(vortex_err!("Unsupported ClickHouse export type {dtype}")),
             },
-            DType::Decimal(_, _) => {
+            DType::Decimal(decimal, _) => {
+                let name = format!("Decimal({}, {})", decimal.precision(), decimal.scale());
                 let array = array.execute::<DecimalArray>(ctx)?;
                 let dst_width = match array.precision() {
                     0..=9 => 4,
@@ -126,11 +157,14 @@ impl FFI_VortexColumn {
                     19..=38 => 16,
                     _ => 32,
                 };
-                Values::Fixed {
-                    bytes: array.buffer_handle().clone().into_host_sync(),
-                    src_width: array.values_type().byte_width(),
-                    dst_width,
-                }
+                (
+                    Values::Fixed {
+                        bytes: array.buffer_handle().clone().into_host_sync(),
+                        src_width: array.values_type().byte_width(),
+                        dst_width,
+                    },
+                    Some(name),
+                )
             }
             DType::Binary(_) | DType::Utf8(_) => {
                 let array = array.execute::<VarBinViewArray>(ctx)?;
@@ -141,12 +175,15 @@ impl FFI_VortexColumn {
                             .ok_or_else(|| vortex_err!("Vortex string column is too large"))
                     },
                 )?;
-                Values::Strings { array, byte_len }
+                (
+                    Values::Strings { array, byte_len },
+                    Some("String".to_string()),
+                )
             }
-            DType::List(..) | DType::FixedSizeList(..) => Self::list(array, &visible, ctx)?,
+            DType::List(..) | DType::FixedSizeList(..) => (Self::list(array, &visible, ctx)?, None),
             DType::Map(..) => {
                 let entries = array.execute::<MapArray>(ctx)?.into_data_parts().entries;
-                Self::list(entries.into_array(), &visible, ctx)?
+                (Self::list(entries.into_array(), &visible, ctx)?, None)
             }
             DType::Struct(..) => {
                 let array = array.execute::<StructArray>(ctx)?;
@@ -154,7 +191,7 @@ impl FFI_VortexColumn {
                     .iter_unmasked_fields()
                     .map(|array| Self::new(array.clone(), &visible, ctx))
                     .collect::<VortexResult<_>>()?;
-                Values::Struct(children)
+                (Values::Struct(children), None)
             }
             _ => return Err(vortex_err!("Unsupported ClickHouse export type {dtype}")),
         };
@@ -162,6 +199,10 @@ impl FFI_VortexColumn {
             validity,
             visible,
             values,
+            clickhouse_type: clickhouse_type
+                .map(CString::new)
+                .transpose()
+                .map_err(|e| vortex_err!("Invalid ClickHouse type name: {e}"))?,
         })
     }
 
@@ -304,6 +345,10 @@ impl FFI_VortexColumn {
             rows,
             value_bytes,
             num_children: self.children().len(),
+            clickhouse_type: self
+                .clickhouse_type
+                .as_ref()
+                .map_or(std::ptr::null(), |name| name.as_ptr()),
         }
     }
 
@@ -452,4 +497,31 @@ impl FFI_VortexColumn {
         }
         Ok(())
     }
+}
+
+fn primitive_type(ptype: PType) -> VortexResult<&'static str> {
+    Ok(match ptype {
+        PType::U8 => "UInt8",
+        PType::U16 => "UInt16",
+        PType::U32 => "UInt32",
+        PType::U64 => "UInt64",
+        PType::I8 => "Int8",
+        PType::I16 => "Int16",
+        PType::I32 => "Int32",
+        PType::I64 => "Int64",
+        PType::F32 => "Float32",
+        PType::F64 => "Float64",
+        PType::F16 => return Err(vortex_err!("ClickHouse has no 16-bit float")),
+    })
+}
+
+/// The number of decimal digits of a time unit below one second.
+fn time_scale(unit: TimeUnit) -> VortexResult<u32> {
+    Ok(match unit {
+        TimeUnit::Seconds => 0,
+        TimeUnit::Milliseconds => 3,
+        TimeUnit::Microseconds => 6,
+        TimeUnit::Nanoseconds => 9,
+        TimeUnit::Days => return Err(vortex_err!("A time unit of days has no ClickHouse scale")),
+    })
 }
