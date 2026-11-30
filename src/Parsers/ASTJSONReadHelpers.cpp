@@ -4,6 +4,13 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTPartition.h>
+#include <Parsers/ASTProjectionSelectQuery.h>
+#include <Parsers/ASTQueryWithOutput.h>
+#include <Parsers/ASTSelectIntersectExceptQuery.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Common/checkStackSize.h>
 #include <IO/ReadHelpers.h>
 
 #include <algorithm>
@@ -15,6 +22,19 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+}
+
+bool isBareSelectQuery(const IAST * node)
+{
+    return node
+        && (node->as<ASTSelectQuery>() || node->as<ASTSelectWithUnionQuery>() || node->as<ASTSelectIntersectExceptQuery>()
+            || node->as<ASTProjectionSelectQuery>());
+}
+
+bool hasQueryOutputOptions(const IAST * node)
+{
+    const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(node);
+    return query_with_output && query_with_output->hasOutputOptions();
 }
 
 ASTPtr JSONObjectReader::readIdentifierChild(const char * key) const
@@ -59,6 +79,64 @@ ASTPtr JSONObjectReader::readSpecialFunctionChild(const char * key, const char *
     return child;
 }
 
+namespace
+{
+
+void rejectArgumentlessFunctions(const IAST & ast, const char * key)
+{
+    checkStackSize();
+
+    const auto * function = ast.as<ASTFunction>();
+    if (function && !function->arguments)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Function '{}' for key '{}' has no 'arguments' list during AST JSON deserialization, "
+            "which the SQL parser produces only outside an expression", function->name, key);
+
+    /// A nested query is walked too: `ParserSubquery` accepts only a SELECT, which has no such slot.
+    for (const auto & child : ast.children)
+    {
+        if (child)
+            rejectArgumentlessFunctions(*child, key);
+    }
+}
+
+}
+
+ASTPtr JSONObjectReader::readExpressionChild(const char * key) const
+{
+    ASTPtr child = readChild(key);
+    if (child)
+        rejectArgumentlessFunctions(*child, key);
+    return child;
+}
+
+ASTs JSONObjectReader::readExpressionChildren() const
+{
+    ASTs result = readChildren();
+    for (const auto & child : result)
+    {
+        if (child)
+            rejectArgumentlessFunctions(*child, "children");
+    }
+    return result;
+}
+
+ASTPtr JSONObjectReader::readFunctionChildWithExpressionArguments(const char * key) const
+{
+    ASTPtr child = readChildOfType<ASTFunction>(key);
+    if (child)
+    {
+        if (const auto & arguments = child->as<ASTFunction &>().arguments)
+            rejectArgumentlessFunctions(*arguments, key);
+    }
+    return child;
+}
+
+void JSONObjectReader::screenArgumentlessFunctions(const IAST & ast, const char * key)
+{
+    rejectArgumentlessFunctions(ast, key);
+}
+
 ASTPtr JSONObjectReader::readStringLiteralChild(const char * key) const
 {
     ASTPtr child = readChild(key);
@@ -71,45 +149,32 @@ ASTPtr JSONObjectReader::readStringLiteralChild(const char * key) const
     return child;
 }
 
+ASTPtr JSONObjectReader::readPartitionListChild(const char * key) const
+{
+    ASTPtr child = readChild(key);
+    if (!child)
+        return nullptr;
+
+    if (!child->as<ASTExpressionList>())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Expected a list of partitions for key '{}' during AST JSON deserialization", key);
+
+    /// A single-element `IN PARTITION` list is collapsed into the `partition` slot by the parser, so a
+    /// one-element (or empty) list here is a shape the SQL parser can never produce.
+    if (child->children.size() < 2)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'{}' (IN PARTITION) must contain at least two partitions during AST JSON deserialization", key);
+
+    for (const auto & partition : child->children)
+        if (!partition || !partition->as<ASTPartition>())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'{}' (IN PARTITION) must contain only partitions during AST JSON deserialization", key);
+
+    return child;
+}
+
 namespace
 {
-
-/// Compute the maximum bracket nesting depth of a `Field::restoreFromDump` payload.
-/// `restoreFromDump` recursively parses `Array_[...]`, `Tuple_(...)`, `Map_(...)` and
-/// `AggregateFunctionState_(...)` payloads; without a depth bound, a hostile JSON
-/// `value` string can drive unbounded recursion regardless of the JSON object depth.
-/// Quoted strings (single quotes, with backslash escapes) are skipped so that brackets
-/// inside string literals do not count.
-size_t computeFieldDumpNestingDepth(std::string_view dump)
-{
-    size_t depth = 0;
-    size_t max_depth = 0;
-    bool in_string = false;
-    bool escaped = false;
-    for (char c : dump)
-    {
-        if (in_string)
-        {
-            if (escaped)
-                escaped = false;
-            else if (c == '\\')
-                escaped = true;
-            else if (c == '\'')
-                in_string = false;
-            continue;
-        }
-        if (c == '\'')
-            in_string = true;
-        else if (c == '[' || c == '(')
-        {
-            ++depth;
-            max_depth = std::max(max_depth, depth);
-        }
-        else if ((c == ']' || c == ')') && depth > 0)
-            --depth;
-    }
-    return max_depth;
-}
 
 }
 
@@ -127,6 +192,9 @@ Field JSONObjectReader::readFieldFromObjectImpl(const Poco::JSON::Object & obj, 
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Structured Field value exceeds maximum AST depth limit ({}) during JSON AST deserialization",
             max_depth);
+
+    /// The limit above counts `Field` levels, which is not a stack budget at any value.
+    checkStackSize();
 
     /// Count every `Field` value (scalar or structured) against the element-count budget too, so a
     /// wide literal payload (e.g. one huge `Array`) cannot bypass `max_ast_elements` while adding no
@@ -296,15 +364,12 @@ Field JSONObjectReader::readFieldFromObjectImpl(const Poco::JSON::Object & obj, 
             "Expected a string 'value' (Field dump) for field type '{}' during AST JSON deserialization", field_type);
     String dump_str = obj.getValue<String>("value");
 
-    /// `Field::restoreFromDump` recursively parses nested `Array_`/`Tuple_`/`Map_` dumps
-    /// without an internal depth limit, so a hostile JSON payload could trigger unbounded
-    /// recursion even when the JSON object itself is shallow. Reject overly deep payloads
-    /// against the same depth bound used for AST node construction.
-    if (size_t max_depth = getJSONDeserializationMaxDepth();
-        computeFieldDumpNestingDepth(dump_str) > max_depth)
+    /// Every dump-encoded type is written by `FieldVisitorDump` as `<type name>_<payload>`, so a
+    /// payload of a different type (or plain garbage) is rejected here with `BAD_ARGUMENTS` instead
+    /// of by whichever text reader `Field::restoreFromDump` happens to pick for it.
+    if (!dump_str.starts_with(field_type) || dump_str.size() <= field_type.size() || dump_str[field_type.size()] != '_')
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Field dump payload exceeds maximum AST depth limit ({}) during JSON AST deserialization",
-            max_depth);
+            "Field 'value' dump must start with '{}_' for field type '{}' during AST JSON deserialization", field_type, field_type);
 
     Field result = Field::restoreFromDump(dump_str);
     /// `field_type` is `Field::getTypeName()` of the original value, and the dump string embeds

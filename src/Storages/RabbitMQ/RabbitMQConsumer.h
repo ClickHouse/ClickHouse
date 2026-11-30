@@ -3,40 +3,30 @@
 #include <Core/Names.h>
 #include <base/types.h>
 #include <IO/ReadBuffer.h>
-#include <Common/ConcurrentBoundedQueue.h>
+#include <Storages/RabbitMQ/RabbitMQConnection.h>
 
+#include <atomic>
 #include <functional>
+#include <optional>
 
-namespace Poco
-{
-class Logger;
-}
-
-namespace AMQP
-{
-class TcpChannel;
-}
 
 namespace DB
 {
 
-class RabbitMQHandler;
-class RabbitMQConnection;
-using ChannelPtr = std::unique_ptr<AMQP::TcpChannel>;
 static constexpr auto SANITY_TIMEOUT = 1000 * 60 * 10; /// 10min.
-using LoggerPtr = std::shared_ptr<Poco::Logger>;
 
+/// A consumer of the table's queues with its own connection and channel. Deliveries are read from the socket
+/// only while the consumer is used by a source, which owns the consumer while it reads.
+/// Only `stop` can be called concurrently with the other methods.
 class RabbitMQConsumer
 {
-
 public:
     RabbitMQConsumer(
-        RabbitMQHandler & event_handler_,
-        std::vector<String> & queues_,
+        const RabbitMQConfiguration & configuration_,
+        const std::vector<String> & queues_,
         size_t channel_id_base_,
         const String & channel_base_,
-        LoggerPtr log_,
-        uint32_t queue_size_);
+        LoggerPtr log_);
 
     struct CommitInfo
     {
@@ -62,8 +52,12 @@ public:
     /// or nullptr if there are no messages to process.
     ReadBufferPtr consume();
 
-    bool needChannelUpdate();
-    void updateChannel(RabbitMQConnection & connection);
+    /// Whether the connection or the channel failed, so `updateChannel` is needed to read and commit messages.
+    bool needChannelUpdate() const { return state != State::OK; }
+
+    /// Connects again and subscribes to the queues. Does not throw: if it fails, the consumer stays in the error state.
+    /// Deliveries of the previous channel can not be acknowledged anymore, and the broker delivers them again.
+    void updateChannel();
 
     void stop();
     bool isConsumerStopped() const { return stopped.load(); }
@@ -71,36 +65,38 @@ public:
     bool ackMessages(const CommitInfo & commit_info);
     bool nackMessages(const CommitInfo & commit_info, bool requeue = false);
 
-    bool hasPendingMessages() { return !received.empty(); }
+    /// Whether a message is available without waiting: received before or already in the socket.
+    bool hasPendingMessages();
 
-    void waitForMessages(std::optional<uint64_t> timeout_ms = std::nullopt, std::function<bool()> is_cancelled = {})
-    {
-        std::unique_lock lock(mutex);
-        if (!timeout_ms)
-            timeout_ms = SANITY_TIMEOUT;
-        cv.wait_for(lock, std::chrono::milliseconds(*timeout_ms),
-            [&]{ return !received.empty() || isConsumerStopped() || (is_cancelled && is_cancelled()); });
-    }
+    /// Whether the broker delivers nothing more until something is acknowledged: all deliveries of the prefetch window
+    /// (see `PREFETCH_COUNT`) are read and not settled yet. A block ends then, rather than waiting for more rows.
+    [[nodiscard]] bool isPrefetchWindowUsedUp() const;
 
-    /// Wake a source parked in `waitForMessages` so it can re-check its cancellation state.
-    void wakeUp();
+    /// Waits until a message is available, the timeout passes, the consumer is stopped, or `is_cancelled` returns true.
+    void waitForMessages(std::optional<uint64_t> timeout_ms = std::nullopt, std::function<bool()> is_cancelled = {});
 
+    /// Whether the connection is still usable, reading what is already in the socket to notice its closing by the broker.
+    /// Messages that are read from a connection which is closed already are delivered again by the broker, so a source checks
+    /// the connection before it lets its block be inserted, to avoid inserting them twice.
+    bool checkConnection();
+
+    /// Closes the connection, which cancels the subscriptions and returns unacknowledged messages to the queues.
     void closeConnections();
 
 private:
-    void subscribe();
-    bool isChannelUsable();
-    void updateCommitInfo(CommitInfo record);
+    /// Reads the next delivery into `pending`, waiting at most `timeout_ms`. Returns whether there is one.
+    bool receive(UInt64 timeout_ms);
 
-    ChannelPtr consumer_channel;
-    RabbitMQHandler & event_handler; /// Used concurrently, but is thread safe.
+    void setError(const String & what);
+
+    RabbitMQConnection connection;
 
     const std::vector<String> queues;
     const String channel_base;
     const size_t channel_id_base;
 
     LoggerPtr log;
-    std::atomic<bool> stopped;
+    std::atomic<bool> stopped = false;
 
     String channel_id;
     UInt64 channel_id_counter = 0;
@@ -108,20 +104,23 @@ private:
     enum class State : uint8_t
     {
         NONE,
-        INITIALIZING,
         OK,
         ERROR,
     };
-    std::atomic<State> state = State::NONE;
-    size_t subscriptions_num = 0;
+    State state = State::NONE;
 
-    ConcurrentBoundedQueue<MessageData> received;
+    std::optional<AMQP::Delivery> pending;
     MessageData current;
 
     UInt64 last_commited_delivery_tag = 0;
-
-    std::condition_variable cv;
-    std::mutex mutex;
+    /// The last empty message of the current channel: it yields no rows and is acknowledged with the next commit.
+    UInt64 last_skipped_delivery_tag = 0;
+    /// The last delivery of the current channel, to know when the prefetch window is used up.
+    UInt64 last_received_delivery_tag = 0;
+    /// The last message of the current channel that any reader consumed: an empty commit acknowledges what earlier readers
+    /// (e.g. direct `SELECT`s without `rabbitmq_commit_on_select`) left unacknowledged, as with the previous client.
+    /// Otherwise a full prefetch window of such messages would stop the deliveries for good.
+    UInt64 last_consumed_delivery_tag = 0;
 };
 
 }

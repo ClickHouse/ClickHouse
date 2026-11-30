@@ -4,6 +4,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# Disable force_primary_key_reverse_order: creates MergeTree with ORDER BY, ROLLUP behavior may differ with reversed keys
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
+
 function were_parallel_replicas_used ()
 {
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
@@ -31,7 +34,6 @@ $CLICKHOUSE_CLIENT \
   --enable_parallel_replicas 1 \
   --parallel_replicas_for_non_replicated_merge_tree 1 \
   --parallel_replicas_min_number_of_rows_per_replica 0 \
-  --parallel_replicas_only_with_analyzer 0 \
   --query "
   SELECT 1 FROM nested
   GROUP BY 1 WITH ROLLUP
@@ -70,7 +72,6 @@ $CLICKHOUSE_CLIENT \
   --enable_parallel_replicas 1 \
   --parallel_replicas_for_non_replicated_merge_tree 1 \
   --parallel_replicas_min_number_of_rows_per_replica 0 \
-  --parallel_replicas_only_with_analyzer 0 \
   --query "SELECT * FROM (SELECT year, month, day, count(*) FROM days GROUP BY year, month, day WITH ROLLUP) ORDER BY 1, 2, 3";
 
 were_parallel_replicas_used $query_id
