@@ -368,6 +368,33 @@ SELECT 'take last row', if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 
 WHERE explain LIKE '%Algorithm:%'
 SETTINGS join_any_take_last_row = 1;
 
+SELECT '-- join_use_nulls = 1: a key of the null-supplying side used above the join makes the join key toNullable(k), and the merge joins stay sharded';
+SELECT 'LEFT, right key', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted2.k) FROM sorted1 LEFT JOIN sorted2 ON sorted1.k = sorted2.k)
+SETTINGS join_use_nulls = 1;
+SELECT 'LEFT, right value', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted2.v) FROM sorted1 LEFT JOIN sorted2 ON sorted1.k = sorted2.k)
+SETTINGS join_use_nulls = 1;
+SELECT 'RIGHT, left key', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted1.k) FROM sorted1 RIGHT JOIN sorted2 ON sorted1.k = sorted2.k)
+SETTINGS join_use_nulls = 1;
+SELECT 'RIGHT, left value, right key', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted1.v) + sum(sorted2.k) FROM sorted1 RIGHT JOIN sorted2 ON sorted1.k = sorted2.k)
+SETTINGS join_use_nulls = 1;
+SELECT 'FULL, values', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted1.v) + sum(sorted2.v) FROM sorted1 FULL JOIN sorted2 ON sorted1.k = sorted2.k)
+SETTINGS join_use_nulls = 1;
+SELECT 'FULL, keys', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted1.k) + sum(sorted2.k) FROM sorted1 FULL JOIN sorted2 ON sorted1.k = sorted2.k)
+SETTINGS join_use_nulls = 1;
+SELECT 'LEFT chain, right keys', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN
+    SELECT sum(sorted2.k) + sum(sorted3.k) FROM sorted1 LEFT JOIN sorted2 ON sorted1.k = sorted2.k LEFT JOIN sorted3 ON sorted1.k = sorted3.k)
+SETTINGS join_use_nulls = 1;
+SELECT 'full_sorting_merge, right key', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted2.k) FROM sorted1 LEFT JOIN sorted2 ON sorted1.k = sorted2.k)
+SETTINGS join_use_nulls = 1, join_algorithm = 'full_sorting_merge';
+
 DROP TABLE IF EXISTS outer_a;
 DROP TABLE IF EXISTS outer_b;
 DROP TABLE IF EXISTS outer_c;
@@ -386,6 +413,7 @@ SET param__internal_join_table_stat_hints = '{
 }';
 
 SELECT '-- results equal those of the hash join, with join_use_nulls = 0 and 1';
+-- With join_use_nulls = 1 the default plans are merge joins sharded on toNullable(k), so that hash join is not sharded.
 SELECT if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 'hash join') FROM (EXPLAIN PLAN
     SELECT count() FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k)
 WHERE explain LIKE '%Algorithm:%';
@@ -405,7 +433,7 @@ FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 1;
 SELECT 'LEFT', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k
-SETTINGS join_use_nulls = 1, join_algorithm = 'hash';
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', query_plan_join_shard_by_pk_ranges = 0;
 SELECT 'RIGHT', 0, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a RIGHT JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 0;
@@ -417,7 +445,7 @@ FROM outer_a AS a RIGHT JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 1;
 SELECT 'RIGHT', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a RIGHT JOIN outer_b AS b ON a.k = b.k
-SETTINGS join_use_nulls = 1, join_algorithm = 'hash';
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', query_plan_join_shard_by_pk_ranges = 0;
 SELECT 'FULL', 0, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a FULL JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 0;
@@ -429,7 +457,7 @@ FROM outer_a AS a FULL JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 1;
 SELECT 'FULL', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a FULL JOIN outer_b AS b ON a.k = b.k
-SETTINGS join_use_nulls = 1, join_algorithm = 'hash';
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', query_plan_join_shard_by_pk_ranges = 0;
 SELECT 'ANY LEFT', 0, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a ANY LEFT JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 0;
@@ -441,7 +469,7 @@ FROM outer_a AS a ANY LEFT JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 1;
 SELECT 'ANY LEFT', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a ANY LEFT JOIN outer_b AS b ON a.k = b.k
-SETTINGS join_use_nulls = 1, join_algorithm = 'hash';
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', query_plan_join_shard_by_pk_ranges = 0;
 SELECT 'ANY RIGHT', 0, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a ANY RIGHT JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 0;
@@ -453,7 +481,7 @@ FROM outer_a AS a ANY RIGHT JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 1;
 SELECT 'ANY RIGHT', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a ANY RIGHT JOIN outer_b AS b ON a.k = b.k
-SETTINGS join_use_nulls = 1, join_algorithm = 'hash';
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', query_plan_join_shard_by_pk_ranges = 0;
 SELECT 'chain on a.k', 0, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL), sum(c.k), sum(c.v), countIf(c.k IS NULL)
 FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON a.k = c.k
 SETTINGS join_use_nulls = 0;
@@ -465,7 +493,7 @@ FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON 
 SETTINGS join_use_nulls = 1;
 SELECT 'chain on a.k', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL), sum(c.k), sum(c.v), countIf(c.k IS NULL)
 FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON a.k = c.k
-SETTINGS join_use_nulls = 1, join_algorithm = 'hash';
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', query_plan_join_shard_by_pk_ranges = 0;
 SELECT 'chain on b.k', 0, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL), sum(c.k), sum(c.v), countIf(c.k IS NULL)
 FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON b.k = c.k
 SETTINGS join_use_nulls = 0;
@@ -477,7 +505,7 @@ FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON 
 SETTINGS join_use_nulls = 1;
 SELECT 'chain on b.k', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL), sum(c.k), sum(c.v), countIf(c.k IS NULL)
 FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON b.k = c.k
-SETTINGS join_use_nulls = 1, join_algorithm = 'hash';
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', query_plan_join_shard_by_pk_ranges = 0;
 
 DROP TABLE outer_a;
 DROP TABLE outer_b;

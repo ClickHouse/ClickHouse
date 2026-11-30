@@ -108,6 +108,15 @@ unsorted	hash join
 narrow build	hash join
 parallel_hash	hash join
 take last row	hash join
+-- join_use_nulls = 1: a key of the null-supplying side used above the join makes the join key toNullable(k), and the merge joins stay sharded
+LEFT, right key	1	0	1
+LEFT, right value	1	0	1
+RIGHT, left key	1	0	1
+RIGHT, left value, right key	1	0	1
+FULL, values	1	0	1
+FULL, keys	1	0	1
+LEFT chain, right keys	2	0	2
+full_sorting_merge, right key	1	0	1
 -- results equal those of the hash join, with join_use_nulls = 0 and 1
 merge join
 2	0	2

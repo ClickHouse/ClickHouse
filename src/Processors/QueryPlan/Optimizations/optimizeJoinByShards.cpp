@@ -117,6 +117,16 @@ static bool updateDAG(const QueryPlan::Node & node, ActionsDAG & dag)
     return false;
 }
 
+/// `toNullable` keeps every value, and a primary key column the split reads is never `Nullable`
+/// (`isSafePrimaryDataKeyType`), so a `toNullable` key compares like its argument.
+static const ActionsDAG::Node * skipToNullable(const ActionsDAG::Node * node)
+{
+    while (node->type == ActionsDAG::ActionType::FUNCTION && node->children.size() == 1 && node->function_base
+        && node->function_base->getName() == "toNullable")
+        node = node->children.front();
+    return node;
+}
+
 /// This function finds the common prefix of PK for left and right tables,
 /// which is also used in JOIN equality condition.
 ///
@@ -207,8 +217,8 @@ static JoinStep::PrimaryKeySharding findCommonPrimaryKeyPrefixByJoinKey(
                 continue;
 
             /// Check if both keys any match the PK expression.
-            auto lhs_match = lhs_matches.find(it->second);
-            auto rhs_match = rhs_matches.find(jt->second);
+            auto lhs_match = lhs_matches.find(skipToNullable(it->second));
+            auto rhs_match = rhs_matches.find(skipToNullable(jt->second));
             if (lhs_match == lhs_matches.end() || rhs_match == rhs_matches.end())
                 continue;
 
@@ -484,10 +494,6 @@ void optimizeJoinByShards(QueryPlan::Node & root)
             {
                 // std::cerr << frame.results.front()->dag.dumpDAG() << std::endl;
                 // std::cerr << frame.results.back()->dag.dumpDAG() << std::endl;
-
-                /// Note: join_use_nulls is not supported.
-                /// This is because we append toNullable function.
-                /// We can remove this function from the DAG or mark is as identity later.
 
                 sharding = findCommonPrimaryKeyPrefixByJoinKey(
                     frame.results.front()->joins.sources.front(), frame.results.front()->dag,
