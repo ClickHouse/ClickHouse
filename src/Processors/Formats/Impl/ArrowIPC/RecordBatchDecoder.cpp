@@ -2513,38 +2513,6 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
     return result;
 }
 
-RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeExternalBatch(
-    const ExternalBatch & batch, const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_)
-{
-    if (batch.length < 0)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow record batch has a negative length {}", batch.length);
-
-    target_types = target_types_;
-    current_nodes = batch.nodes.data();
-    current_num_nodes = batch.nodes.size();
-    current_length = batch.length;
-    node_index = 0;
-    buffer_index = 0;
-    variadic_index = 0;
-    variadic_counts = batch.variadic_counts;
-    buffer_slices = batch.buffers;
-    total_buffer_bytes = 0;
-    for (const auto & slice : buffer_slices)
-        total_buffer_bytes += static_cast<size_t>(slice.length);
-
-    DecodedColumns result;
-    result.reserve(schema.fields.size());
-    for (const ArrowField & field : schema.fields)
-    {
-        expectNextNodeLength(static_cast<size_t>(batch.length), fmt::format("column '{}'", field.name));
-        result.push_back(
-            decodeBatchColumn(field, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*read_undeclared_nulls=*/true));
-    }
-
-    finishBatch();
-    return result;
-}
-
 DictionaryRegistry::Values RecordBatchDecoder::decodeDictionaryValues(
     const flatbuf::RecordBatch & batch, const PODArray<char> & body, const ArrowField & value_field, const DictionaryUse & use,
     const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_)
