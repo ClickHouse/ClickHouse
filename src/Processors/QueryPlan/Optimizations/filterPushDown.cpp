@@ -474,68 +474,171 @@ static VectorWithMemoryTracking<JoinActionRefPair> buildEquialentSetsForJoinStep
     return joining_keys;
 }
 
-/// The pushed-down filter computes a key and the JOIN computes it again, so the key must return the same
-/// value twice within one query, must not change the number of rows, and one more evaluation must not be observable.
-static bool canComputeJoinKeyTwice(const JoinActionRef & key)
+/// Whether everything `root` is computed from returns the same value twice within one query, does not change
+/// the number of rows, and can be evaluated once more without that being observable.
+static bool canComputeTwice(const ActionsDAG::Node * root)
 {
     static constexpr auto changes_between_evaluations = [](const IFunctionBase & function)
     { return function.isStateful() || !function.isDeterministicInScopeOfQuery() || function.hasObservableSideEffects(); };
 
-    const auto key_dag = JoinExpressionActions::getSubDAG(key);
-    for (const auto & node : key_dag.getNodes())
+    return allReachableNodes({root}, [](const ActionsDAG::Node * node)
     {
-        if (node.type == ActionsDAG::ActionType::FUNCTION)
+        if (node->type == ActionsDAG::ActionType::FUNCTION)
         {
-            if (changes_between_evaluations(*node.function_base))
+            if (changes_between_evaluations(*node->function_base))
                 return false;
         }
-        else if (node.type != ActionsDAG::ActionType::INPUT
-            && node.type != ActionsDAG::ActionType::COLUMN
-            && node.type != ActionsDAG::ActionType::ALIAS)
+        else if (node->type != ActionsDAG::ActionType::INPUT
+            && node->type != ActionsDAG::ActionType::COLUMN
+            && node->type != ActionsDAG::ActionType::ALIAS)
             return false;
 
-        if (ActionsDAG::hasUnsafeHiddenLambdaBody(node, changes_between_evaluations))
-            return false;
+        return !ActionsDAG::hasUnsafeHiddenLambdaBody(*node, changes_between_evaluations);
+    });
+}
+
+/// The pushed-down filter computes a key and the JOIN computes it again.
+static bool canComputeJoinKeyTwice(const JoinActionRef & key)
+{
+    return canComputeTwice(key.getNode());
+}
+
+/// A JOIN key can be a column that the step below the JOIN computes, such as `d` in `(SELECT toDate(ts) AS d, ...) AS l`,
+/// and the filter can compute it again from other columns of that side: `WHERE toDate(l.ts) = ...`.
+/// Adds such nodes of `filter_dag` to `result`, for the `keys` that are inputs of the JOIN from `side_node`.
+static void findJoinKeyDefinitionsInFilter(
+    const ActionsDAG & filter_dag,
+    const JoinStepLogical & join_step,
+    const QueryPlan::Node & side_node,
+    bool is_left_side,
+    const VectorWithMemoryTracking<JoinActionRef> & keys,
+    const NameSet & declined_names,
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> & result)
+{
+    if (keys.empty())
+        return;
+
+    const ActionsDAG * side_dag = nullptr;
+    if (const auto * expression_step = typeid_cast<const ExpressionStep *>(side_node.step.get()))
+        side_dag = &expression_step->getExpression();
+    else if (const auto * filter_step = typeid_cast<const FilterStep *>(side_node.step.get()))
+        side_dag = &filter_step->getExpression();
+    else
+        return;
+
+    /// A column of the side is the output of `side_dag` with its name only if that name is unique:
+    /// a column that the step does not read goes past `side_dag` under its own name.
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> side_header_names;
+    for (const auto & column : *side_node.step->getOutputHeader())
+        ++side_header_names[column.name];
+
+    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> side_outputs;
+    for (const auto * output : side_dag->getOutputs())
+        if (auto [it, inserted] = side_outputs.emplace(output->result_name, skipAliases(output)); !inserted)
+            it->second = nullptr;
+
+    auto find_side_column = [&](std::string_view name) -> const ActionsDAG::Node *
+    {
+        auto header_it = side_header_names.find(name);
+        auto output_it = side_outputs.find(name);
+        if (header_it == side_header_names.end() || header_it->second != 1 || output_it == side_outputs.end())
+            return nullptr;
+        return output_it->second;
+    };
+
+    /// The filter and the step below the JOIN both compute a definition, so it must return the same value twice.
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> definitions;
+    ActionsDAG::NodeRawConstPtrs definitions_list;
+    for (const auto & key : keys)
+    {
+        const auto * definition = find_side_column(skipAliases(key.getNode())->result_name);
+        if (!definition || definition->type != ActionsDAG::ActionType::FUNCTION)
+            continue;
+
+        if (declined_names.contains(key.getColumnName()) || !canComputeTwice(definition))
+            continue;
+
+        if (definitions.emplace(definition, key.getColumnName()).second)
+            definitions_list.push_back(definition);
     }
-    return true;
+
+    if (definitions_list.empty())
+        return;
+
+    /// The filter reads the output of the JOIN, so a column of the filter is a column of this side
+    /// only where the JOIN passes its input through under its own name.
+    MatchedTrees::InputNodes filter_inputs;
+    for (const auto & output : join_step.getOutputActions())
+    {
+        const auto * node = output.getNode();
+        const ActionsDAG::Node * side_column = nullptr;
+        if (node->type == ActionsDAG::ActionType::INPUT && (is_left_side ? output.fromLeft() : output.fromRight()))
+            side_column = find_side_column(node->result_name);
+
+        if (auto [it, inserted] = filter_inputs.emplace(node->result_name, side_column); !inserted)
+            it->second = nullptr;
+    }
+    std::erase_if(filter_inputs, [](const auto & input) { return !input.second; });
+
+    for (const auto & [filter_node, match] : matchTrees(definitions_list, filter_dag, filter_inputs))
+    {
+        /// A filter that reads the key itself is found by the name of its input.
+        if (!match.node || skipAliases(filter_node)->type == ActionsDAG::ActionType::INPUT)
+            continue;
+
+        if (auto it = definitions.find(match.node); it != definitions.end())
+            result.emplace(filter_node, it->second);
+    }
 }
 
 /// A JOIN key that is an expression, such as `toDate(l.ts)`, is not an input of the filter above the JOIN:
-/// the filter computes it again, so no input has the key's name. Returns the nodes of `filter_dag` that
-/// compute such a key from `key_names`, with the name of that key.
+/// the filter computes it again, so no input has the key's name. The same holds for a key that is a column
+/// of a subquery, if the filter computes the expression of that column and does not read the column.
+/// Returns the nodes of `filter_dag` that compute such a key from `key_names`, with the name of that key.
 static UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> findJoinKeyExpressionsInFilter(
     const ActionsDAG & filter_dag,
     const JoinStepLogical & join_step,
+    const QueryPlan::Node & join_node,
     const VectorWithMemoryTracking<JoinActionRefPair> & equivalent_expressions,
     const NameSet & key_names)
 {
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> key_nodes;
     ActionsDAG::NodeRawConstPtrs key_nodes_list;
+    VectorWithMemoryTracking<JoinActionRef> left_column_keys;
+    VectorWithMemoryTracking<JoinActionRef> right_column_keys;
     NameSet declined_names;
     for (const auto & [lhs, rhs] : equivalent_expressions)
     {
-        bool has_expression = false;
-        for (const auto & key : {lhs, rhs})
+        bool has_key = false;
+        for (const auto * key : {&lhs, &rhs})
         {
-            const auto * node = skipAliases(key.getNode());
-            if (node->type == ActionsDAG::ActionType::INPUT || !key_names.contains(key.getColumnName()))
+            if (!key_names.contains(key->getColumnName()))
                 continue;
 
-            has_expression = true;
-            if (key_nodes.emplace(node, key.getColumnName()).second)
+            has_key = true;
+            const auto * node = skipAliases(key->getNode());
+            if (node->type == ActionsDAG::ActionType::INPUT)
+                (key == &lhs ? left_column_keys : right_column_keys).push_back(*key);
+            else if (key_nodes.emplace(node, key->getColumnName()).second)
                 key_nodes_list.push_back(node);
         }
 
         /// The replacement of a key is looked up by the key's name, so a pair declines both of its names.
-        if (has_expression && (!canComputeJoinKeyTwice(lhs) || !canComputeJoinKeyTwice(rhs)))
+        if (has_key && (!canComputeJoinKeyTwice(lhs) || !canComputeJoinKeyTwice(rhs)))
         {
             declined_names.insert(lhs.getColumnName());
             declined_names.insert(rhs.getColumnName());
         }
     }
 
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> result;
+    findJoinKeyDefinitionsInFilter(
+        filter_dag, join_step, *join_node.children.front(), /*is_left_side=*/ true, left_column_keys, declined_names, result);
+    findJoinKeyDefinitionsInFilter(
+        filter_dag, join_step, *join_node.children.back(), /*is_left_side=*/ false, right_column_keys, declined_names, result);
+
     if (key_nodes_list.empty())
-        return {};
+        return result;
 
     /// The filter reads the output of the JOIN and a key reads its input, so a column of the filter
     /// is the column of the key only where the JOIN passes that input through under its own name.
@@ -565,7 +668,6 @@ static UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> findJoin
         });
     };
 
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> result;
     for (const auto & [filter_node, match] : matches)
     {
         if (!match.node || match.monotonicity)
@@ -1010,7 +1112,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
                 expression_key_names.insert(name);
 
         equivalent_expression_nodes = findJoinKeyExpressionsInFilter(
-            filter->getExpression(), *logical_join, equivalent_expressions, expression_key_names);
+            filter->getExpression(), *logical_join, *child_node, equivalent_expressions, expression_key_names);
     }
 
     const bool is_filter_column_const_before = isFilterColumnConst(*filter);

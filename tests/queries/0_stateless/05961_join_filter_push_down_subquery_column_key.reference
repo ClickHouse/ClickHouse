@@ -1,0 +1,40 @@
+A column of a subquery on both sides: the result, then the number of tables the predicate filters
+8	76	76
+2
+8	76	76
+2
+6	35	36
+2
+The other side gets its own key, which is a column or an expression
+3	15	18
+1	1
+1	11	6
+1	1
+1	11	6
+1	1
+The expression of the column reads another computed column of the subquery
+5	45	50
+1	1
+5	45	50
+1	1
+A subquery with its own filter
+3	18	21
+1	1
+A predicate on another expression, or one that also reads a column that is not a key, stays on its side
+2	9	11
+1
+4	24	28
+1
+A column that is not deterministic is not the same value in the predicate
+3	18	18
+1
+A function that writes the names of its arguments gives another value for a renamed column
+1	7	7
+1
+The side that join_use_nulls makes Nullable
+8	76	76
+2
+5	10	\N
+The primary key of both tables is used
+8	76	76
+2

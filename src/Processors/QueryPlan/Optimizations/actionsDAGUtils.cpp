@@ -44,28 +44,31 @@ static MatchedTrees::Matches matchTreesImpl(
     const ActionsDAG & outer_dag,
     bool check_monotonicity,
     size_t max_size_for_sets_from_tuple_to_compare,
-    const InputNameMap * outer_to_inner_input_names);
+    const InputNameMap * outer_to_inner_input_names,
+    const MatchedTrees::InputNodes * outer_input_nodes = nullptr);
 
 static bool constantsMatch(
     const IColumn & inner, const IDataType & inner_type, const IColumn & outer, const IDataType & outer_type, size_t max_set_size);
 
+static bool readsArgumentNames(const ActionsDAG & lambda_dag);
+
 /// `formatRow` and `formatRowNoNewline` write the names of their arguments into the result.
+static bool readsArgumentNames(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION)
+        return false;
+
+    const auto name = node.function_base->getName();
+    if (name == "formatRow" || name == "formatRowNoNewline")
+        return true;
+
+    const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get());
+    return capture && readsArgumentNames(capture->getActionsDAGForSemanticAnalysis());
+}
+
 static bool readsArgumentNames(const ActionsDAG & lambda_dag)
 {
-    for (const auto & node : lambda_dag.getNodes())
-    {
-        if (node.type != ActionsDAG::ActionType::FUNCTION)
-            continue;
-
-        const auto name = node.function_base->getName();
-        if (name == "formatRow" || name == "formatRowNoNewline")
-            return true;
-
-        const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get());
-        if (capture && readsArgumentNames(capture->getActionsDAGForSemanticAnalysis()))
-            return true;
-    }
-    return false;
+    return std::ranges::any_of(lambda_dag.getNodes(), [](const ActionsDAG::Node & node) { return readsArgumentNames(node); });
 }
 
 /// A lambda's name is only its signature; its body is in its own DAG.
@@ -211,6 +214,21 @@ MatchedTrees::Matches matchTrees(
         inner_dag, outer_dag, check_monotonicity, max_size_for_sets_from_tuple_to_compare, /*outer_to_inner_input_names=*/nullptr);
 }
 
+MatchedTrees::Matches matchTrees(
+    const ActionsDAG::NodeRawConstPtrs & inner_dag,
+    const ActionsDAG & outer_dag,
+    const MatchedTrees::InputNodes & outer_input_nodes,
+    size_t max_size_for_sets_from_tuple_to_compare)
+{
+    return matchTreesImpl(
+        inner_dag,
+        outer_dag,
+        /*check_monotonicity=*/false,
+        max_size_for_sets_from_tuple_to_compare,
+        /*outer_to_inner_input_names=*/nullptr,
+        &outer_input_nodes);
+}
+
 const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node)
 {
     while (node->type == ActionsDAG::ActionType::ALIAS)
@@ -223,7 +241,8 @@ static MatchedTrees::Matches matchTreesImpl(
     const ActionsDAG & outer_dag,
     bool check_monotonicity,
     size_t max_size_for_sets_from_tuple_to_compare,
-    const InputNameMap * outer_to_inner_input_names)
+    const InputNameMap * outer_to_inner_input_names,
+    const MatchedTrees::InputNodes * outer_input_nodes)
 {
     using Parents = SetWithMemoryTracking<const ActionsDAG::Node *>;
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, Parents> inner_parents;
@@ -306,7 +325,12 @@ static MatchedTrees::Matches matchTreesImpl(
             /// match.node will be set if match is found.
             auto & match = matches[frame.node];
 
-            if (frame.node->type == ActionsDAG::ActionType::INPUT)
+            if (frame.node->type == ActionsDAG::ActionType::INPUT && outer_input_nodes)
+            {
+                if (auto it = outer_input_nodes->find(frame.node->result_name); it != outer_input_nodes->end())
+                    match.node = skipAliases(it->second);
+            }
+            else if (frame.node->type == ActionsDAG::ActionType::INPUT)
             {
                 std::string_view inner_name = frame.node->result_name;
                 bool is_mapped_input = true;
@@ -343,7 +367,10 @@ static MatchedTrees::Matches matchTreesImpl(
                         found_all_children = false;
                 }
 
-                if (found_all_children && any_child)
+                /// The two DAGs name the same value differently here, so a function that reads these names does not match.
+                const bool reads_other_names = outer_input_nodes && readsArgumentNames(*frame.node);
+
+                if (found_all_children && any_child && !reads_other_names)
                 {
                     Parents container;
                     Parents * intersection = &inner_parents[any_child];

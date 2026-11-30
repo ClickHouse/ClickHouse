@@ -111,6 +111,9 @@ struct MatchedTrees
     };
 
     using Matches = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, Match>;
+
+    /// The name of an input of the outer DAG, and the node of the inner DAG that holds the value of that input.
+    using InputNodes = UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *>;
 };
 
 /// an alias has the value of its child
@@ -124,6 +127,16 @@ MatchedTrees::Matches matchTrees(
     const ActionsDAG::NodeRawConstPtrs & inner_dag,
     const ActionsDAG & outer_dag,
     bool check_monotonicity = true,
+    size_t max_size_for_sets_from_tuple_to_compare = 0);
+
+/// The same, for an outer DAG that reads the result of the inner DAG and not its inputs. An input of the outer DAG
+/// is mapped to the node that `outer_input_nodes` has for its name, which can be any node of the inner DAG,
+/// and to nothing if its name is not there. The names of the two DAGs are then unrelated, so a function that
+/// reads the names of its arguments is not mapped. Monotonicity is not checked.
+MatchedTrees::Matches matchTrees(
+    const ActionsDAG::NodeRawConstPtrs & inner_dag,
+    const ActionsDAG & outer_dag,
+    const MatchedTrees::InputNodes & outer_input_nodes,
     size_t max_size_for_sets_from_tuple_to_compare = 0);
 
 /// Update SortDescription (inplace) by applying ActionsDAG.
