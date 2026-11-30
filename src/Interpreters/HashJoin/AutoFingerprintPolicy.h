@@ -16,7 +16,12 @@ struct AutoFingerprintPolicy
     static constexpr size_t monitor_disable_hits = 20;
     /// Spread the sample over at least eight times its length to observe short key cycles.
     static constexpr size_t min_monitor_rows_for_reuse = 8 * monitor_sample_rows;
-    static constexpr size_t monitor_max_distinct_for_reuse = 112;
+
+    /// At least one eighth of the sampled eligible lookups repeat a key seen in this sample.
+    static bool hasFrequentKeyReuse(size_t distinct, size_t eligible)
+    {
+        return distinct * 8 <= eligible * 7;
+    }
 
     enum class Reason : uint8_t
     {

@@ -1670,6 +1670,16 @@ struct FingerprintSample
     size_t eligible;
     size_t hits;
     size_t distinct;
+
+    [[nodiscard]] const char * reuseRejection(bool cells_fit_in_l2) const
+    {
+        if (distinct * 2 <= eligible)
+            return "few distinct eligible probe keys in sample";
+        /// Repeated misses can reuse the ordinary cells in cache. Dispersed misses can still benefit on the same table.
+        if (cells_fit_in_l2 && AutoFingerprintPolicy::hasFrequentKeyReuse(distinct, eligible))
+            return "repeated probe keys on a cache-resident table";
+        return nullptr;
+    }
 };
 
 template <typename Callback>
@@ -1837,9 +1847,9 @@ void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & bl
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleRows, sample.eligible);
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleHits, sample.hits);
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialDistinctKeys, sample.distinct);
-    if (!sample.eligible || sample.distinct * 2 <= sample.eligible)
+    if (const char * reason = sample.reuseRejection(table.bufferBytes() <= getMinBytesForPrefetchInJoin()))
     {
-        rejectAutoFingerprints("few distinct eligible probe keys in sample");
+        rejectAutoFingerprints(reason);
         return;
     }
 
@@ -1902,6 +1912,8 @@ void HashJoin::selectPartitionedFingerprints(const ScatteredBlock & block, bool 
 
     HashJoinTable::FingerprintBucketMask selected;
     size_t required = HashJoinTable::fingerprint_bucket_monitor_bytes;
+    /// One probe stream can alternate among all buckets. Charge the combined cell buffers when checking cache fit.
+    const bool cells_fit_in_l2 = table.bufferBytes() <= getMinBytesForPrefetchInJoin();
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCapacity, table.bufferSizeInCells());
     visitPartitionSamples<AutoFingerprintPolicy::initial_sample_rows>(block, *keys, [&](size_t i, std::span<UInt64> values, size_t source)
     {
@@ -1916,7 +1928,7 @@ void HashJoin::selectPartitionedFingerprints(const ScatteredBlock & block, bool 
         ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleRows, sample.eligible);
         ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleHits, sample.hits);
         ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialDistinctKeys, sample.distinct);
-        if (sample.distinct * 2 <= sample.eligible)
+        if (sample.reuseRejection(cells_fit_in_l2))
             return;
         if (AutoFingerprintPolicy::select(budget, build_keys, capacity, sample.eligible, sample.hits, source) != AutoFingerprintPolicy::Reason::Selected)
             return;
@@ -1967,7 +1979,7 @@ void HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
         const auto sample = summarizeFingerprintKeys(table, values, source);
         const bool frequent_hits = table.frequentFingerprintBucketHits(i, sample.eligible, sample.hits);
         const bool repeated = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse && sample.eligible >= rows / 2
-            && sample.distinct * rows <= AutoFingerprintPolicy::monitor_max_distinct_for_reuse * sample.eligible;
+            && AutoFingerprintPolicy::hasFrequentKeyReuse(sample.distinct, sample.eligible);
         if (frequent_hits || repeated)
             disableFingerprintBucket(i);
     });
@@ -1994,7 +2006,7 @@ void HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
     const auto sample = sampleFingerprintKeys(block, *keys, table, buffer);
     const bool frequent_hits = table.frequentFingerprintBucketHits(0, sample.eligible, sample.hits);
     const bool repeated_keys = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse && sample.eligible >= rows / 2
-        && sample.distinct * rows <= AutoFingerprintPolicy::monitor_max_distinct_for_reuse * sample.eligible;
+        && AutoFingerprintPolicy::hasFrequentKeyReuse(sample.distinct, sample.eligible);
     if (frequent_hits || repeated_keys)
         disableFingerprintBucket(0);
 }
