@@ -1233,8 +1233,7 @@ void StorageDistributed::read(
     {
         StorageID remote_storage_id = StorageID{remote_database, remote_table};
 
-        /// A shard resolves the columns of its own table, `ALIAS` ones too, so a column it has with a type converting to the
-        /// declared one without reordering is cast to the declared type in the query it runs.
+        /// A shard resolves the columns of its own table, `ALIAS` ones too, in that table's types.
         DriftedColumnTypes drifted_columns;
         if (auto shard_table = tryGetLocalShardTable(local_context, getCluster()))
         {
@@ -1262,11 +1261,9 @@ void StorageDistributed::read(
         };
         header = get_header();
         shard_header = header;
-        /// The shards compute in the declared types; the result keeps the names of `header`, see the rename below.
         if (shard_table_expression && !drifted_columns.empty())
         {
-            /// Below `Complete`, `INTERPOLATE` and `LIMIT AFTER/UNTIL` pass every column to the initiator, the arguments of the
-            /// casts too; then the query is sent uncast.
+            /// Below `Complete`, `INTERPOLATE` and `LIMIT AFTER/UNTIL` also pass the arguments of the casts to the initiator.
             QueryTreeNodePtr uncast_query_tree;
             if (processed_stage != QueryProcessingStage::Complete)
                 uncast_query_tree = query_tree_distributed->clone();
