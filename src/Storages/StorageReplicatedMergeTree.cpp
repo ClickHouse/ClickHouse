@@ -10068,7 +10068,7 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
 
     const Stopwatch watch;
     ProfileEventsScope profile_events_scope;
-    const auto zookeeper = getZooKeeper();
+    const auto zookeeper = getZooKeeperAndAssertNotReadonly();
 
     const bool zero_copy_enabled = (*storage_settings_ptr)[MergeTreeSetting::allow_remote_fs_zero_copy_replication]
                 || (*src_data.getSettings())[MergeTreeSetting::allow_remote_fs_zero_copy_replication];
@@ -10440,9 +10440,9 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
     String partition_id = getPartitionIDFromQuery(partition, query_context);
 
     /// A range for log entry to remove parts from the source table (myself).
-    auto zookeeper = getZooKeeper();
+    auto zookeeper = getZooKeeperAndAssertNotReadonly();
     /// The destination may use another (auxiliary) ZooKeeper.
-    auto dest_zookeeper = dest_table_storage->getZooKeeper();
+    auto dest_zookeeper = dest_table_storage->getZooKeeperAndAssertNotReadonly();
     /// Retry if alter_partition_version changes
     for (size_t retry = 0; retry < 1000; ++retry)
     {
