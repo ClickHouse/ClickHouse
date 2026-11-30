@@ -89,6 +89,7 @@ namespace Setting
 extern const SettingsBool correlated_subqueries_substitute_equivalent_expressions;
 extern const SettingsBool correlated_subqueries_use_in_memory_buffer;
 extern const SettingsBool join_use_nulls;
+extern const SettingsBool make_distributed_plan;
 extern const SettingsBool use_variant_as_common_type;
 extern const SettingsDecorrelationJoinKind correlated_subqueries_default_join_kind;
 extern const SettingsMaxThreads max_threads;
@@ -417,6 +418,22 @@ bool referencedInputUsesInMemoryBuffer(const DecorrelationContext & context)
         || (top_level_context->hasQueryContext() && would_buffer(top_level_context->getQueryContext()->getSettingsRef()));
 }
 
+/// Whether the referenced outer input is certainly read once from an in-memory buffer by every reference, in either
+/// context. Otherwise a reference may clone and execute the outer plan again, which can produce different rows
+/// (`rand`) or fail for a source that cannot be cloned.
+bool referencedInputAlwaysUsesInMemoryBuffer(const DecorrelationContext & context)
+{
+    auto buffers = [](const Settings & settings_to_check)
+    {
+        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
+            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
+            && !settings_to_check[Setting::make_distributed_plan];
+    };
+    const auto top_level_context = context.planner_context->getQueryContext();
+    return buffers(top_level_context->getSettingsRef())
+        && (!top_level_context->hasQueryContext() || buffers(top_level_context->getQueryContext()->getSettingsRef()));
+}
+
 /// The distinct values of the correlated columns in the outer plan (the domain of the correlated subquery),
 /// read through a reference to the outer plan. Simulates the Duplicate Eliminating Join. Runs with the
 /// default-constructed step settings: internal unbounded limits, so that a user's `max_rows_in_distinct` /
@@ -574,8 +591,18 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
 /// number, which is 0, the default of its type, over an empty input (`quantiles` gives an array `[nan]`).
 bool countsToDefaultOverEmptyInput(const AggregateDescription & aggregate)
 {
+    if (!isNumber(aggregate.function->getResultType()))
+        return false;
     auto properties = AggregateFunctionFactory::instance().tryGetProperties(aggregate.function->getName(), NullsAction::EMPTY);
-    return properties && properties->returns_default_when_only_null && isNumber(aggregate.function->getResultType());
+    if (properties && properties->returns_default_when_only_null)
+        return true;
+
+    /// `uniqCombined*` (targets of `count_distinct_implementation`, also under combinators like `-If`) lack the
+    /// property, because it would change their result type for a Nullable argument, but also count 0 over an empty input.
+    auto base_function = aggregate.function;
+    while (base_function->getNestedFunction())
+        base_function = base_function->getNestedFunction();
+    return base_function->getName() == "uniqCombined" || base_function->getName() == "uniqCombined64";
 }
 
 /// For a scalar subquery the missing groups are added after the aggregation, so the domain join reads the groups
@@ -599,10 +626,13 @@ QueryPlan addMissingCorrelatedGroupsToAggregateResult(DecorrelationContext & con
 }
 
 /// Every correlated aggregate without keys must count: a missing row of any other one would change the input of an
-/// aggregate above it, which the restore would then evaluate over the wrong rows.
-bool canRestoreEmptyGroupsOfScalarSubquery(const CorrelatedPlanStepMap & correlated_plan_steps)
+/// aggregate above it, which the restore would then evaluate over the wrong rows. The restore joins the groups with the
+/// domain of the outer rows, so the outer input must be buffered: a clone of the outer plan could read other rows.
+bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
 {
-    for (const auto & [node, is_correlated] : correlated_plan_steps)
+    if (!referencedInputAlwaysUsesInMemoryBuffer(context))
+        return false;
+    for (const auto & [node, is_correlated] : context.correlated_plan_steps)
     {
         const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
         if (!is_correlated || !aggregating_step)
@@ -1912,7 +1942,7 @@ void buildQueryPlanForCorrelatedSubquery(
                 .scope_stack = { DecorrelationScope{} }
             };
 
-            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context.correlated_plan_steps);
+            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context);
             auto decorrelated_plan = decorrelateQueryPlan(context, context.correlated_query_plan.getRootNode());
             buildRenamingForScalarSubquery(decorrelated_plan, correlated_subquery);
 

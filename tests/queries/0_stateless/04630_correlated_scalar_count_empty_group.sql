@@ -25,6 +25,7 @@ FROM t04630_outer AS o
 ORDER BY o.k
 SETTINGS correlated_subqueries_default_join_kind = 'right';
 
+-- With `correlated_subqueries_default_join_kind = 'left'` the outer input is not buffered, so the empty group stays NULL.
 SELECT o.k, (SELECT count() FROM t04630_inner AS i WHERE i.k = o.k) AS c, (SELECT count() + 100 FROM t04630_inner AS i WHERE i.k = o.k) AS e
 FROM t04630_outer AS o
 ORDER BY o.k
@@ -72,6 +73,46 @@ SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT countIf(explain LIKE '%function_name: countIf,%'), countIf(explain LIKE '%column_name: v.null,%'), countIf(explain LIKE '%column_name: v,%')
 FROM (EXPLAIN QUERY TREE SELECT o.k, (SELECT count(i.v) FROM t04630_inner AS i WHERE i.k = o.k) FROM t04630_outer AS o
     SETTINGS optimize_functions_to_subcolumns = 1);
+
+-- `countDistinct` with a `count_distinct_implementation` that does not advertise the empty-input default.
+SELECT o.number, (SELECT countDistinct(i.number) FROM numbers(2, 1) AS i WHERE i.number = o.number) AS c
+FROM numbers(1, 2) AS o
+ORDER BY o.number
+SETTINGS count_distinct_implementation = 'uniqCombined';
+
+SELECT o.number,
+    (SELECT uniqCombined64(i.number) FROM numbers(2, 1) AS i WHERE i.number = o.number) AS c,
+    (SELECT countIfDistinct(i.number, i.number > 0) FROM numbers(2, 1) AS i WHERE i.number = o.number) AS ci
+FROM numbers(1, 2) AS o
+ORDER BY o.number
+SETTINGS count_distinct_implementation = 'uniqCombined64';
+
+-- Without the in-memory buffer the restore is not applied, because a clone of the outer plan could read other rows:
+-- the empty group stays NULL, a nonempty one keeps its count, and a source that cannot be cloned still works.
+SELECT count(), countIf(c = 1)
+FROM (SELECT o.k, (SELECT count() FROM numbers(100000) AS i WHERE i.number = o.k) AS c
+    FROM (SELECT rand64() % 100000 AS k FROM numbers(10)) AS o)
+SETTINGS correlated_subqueries_default_join_kind = 'left';
+
+SELECT count(), countIf(c = 1)
+FROM (SELECT o.k, (SELECT count() FROM numbers(100000) AS i WHERE i.number = o.k) AS c
+    FROM (SELECT rand64() % 100000 AS k FROM numbers(10)) AS o)
+SETTINGS correlated_subqueries_use_in_memory_buffer = 0;
+
+SELECT o.k, (SELECT count() FROM numbers(2) AS i WHERE i.number = o.k) AS c
+FROM values('k UInt64', (0), (1), (5)) AS o
+ORDER BY o.k
+SETTINGS correlated_subqueries_default_join_kind = 'left';
+
+SELECT o.k, (SELECT count() FROM numbers(2) AS i WHERE i.number = o.k) AS c
+FROM values('k UInt64', (0), (1), (5)) AS o
+ORDER BY o.k
+SETTINGS correlated_subqueries_use_in_memory_buffer = 0;
+
+-- With the default buffer, the same queries restore the empty group.
+SELECT o.k, (SELECT count() FROM numbers(2) AS i WHERE i.number = o.k) AS c
+FROM values('k UInt64', (0), (1), (5)) AS o
+ORDER BY o.k;
 
 DROP TABLE t04630_outer;
 DROP TABLE t04630_inner;
