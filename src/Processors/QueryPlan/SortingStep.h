@@ -134,6 +134,8 @@ public:
     void setPartialTopN() { is_partial_top_n = true; }
 
     [[nodiscard]] bool hasLimitByHint() const { return !limit_by_columns.empty(); }
+    [[nodiscard]] const Names & getLimitByColumns() const { return limit_by_columns; }
+    [[nodiscard]] bool isLimitByAlwaysReadTillEnd() const { return limit_by_always_read_till_end; }
 
     void convertToFinishSorting(SortDescription prefix_description, bool use_buffering_, bool apply_virtual_row_conversions_);
 

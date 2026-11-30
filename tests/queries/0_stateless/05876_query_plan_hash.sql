@@ -13,6 +13,8 @@ DROP TABLE IF EXISTS t_plan_hash_memory;
 DROP TABLE IF EXISTS t_plan_hash_memory_other;
 DROP TABLE IF EXISTS t_plan_hash_names;
 DROP TABLE IF EXISTS t_plan_hash_sides;
+DROP TABLE IF EXISTS t_plan_hash_count;
+DROP TABLE IF EXISTS t_plan_hash_count_other;
 
 CREATE TABLE t_plan_hash (k UInt64, a UInt32, b UInt32, s String, n UInt8, INDEX idx_b b TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
@@ -33,6 +35,11 @@ INSERT INTO t_plan_hash_names SELECT number, number, number, number, number FROM
 
 CREATE TABLE t_plan_hash_sides (k UInt64, x Int64, y Int64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_plan_hash_sides SELECT number, number % 9, number % 5 FROM numbers(100);
+
+CREATE TABLE t_plan_hash_count (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_plan_hash_count SELECT number FROM numbers(10);
+CREATE TABLE t_plan_hash_count_other (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_plan_hash_count_other SELECT number FROM numbers(10);
 
 SET log_query_plans = 1;
 
@@ -109,6 +116,22 @@ SETTINGS prefer_localhost_replica = 0, log_comment = 'same_remote_1' FORMAT Null
 SELECT max(x + 7) FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory)
 SETTINGS prefer_localhost_replica = 0, log_comment = 'same_remote_2' FORMAT Null;
 
+-- The alternatives of a `Variant` are typed by the literals.
+SELECT array(number, 5, 's') FROM numbers(2) SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_1' FORMAT Null;
+SELECT array(number, 500, 's') FROM numbers(2) SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_2' FORMAT Null;
+
+-- A materialized CTE is written to a temporary table named afresh each time the query runs.
+WITH c AS MATERIALIZED (SELECT number AS n FROM numbers(10)) SELECT max(n) FROM c UNION ALL SELECT min(n) FROM c
+SETTINGS enable_materialized_cte = 1, log_comment = 'same_materialized_cte_1' FORMAT Null;
+WITH c AS MATERIALIZED (SELECT number AS n FROM numbers(10)) SELECT max(n) FROM c UNION ALL SELECT min(n) FROM c
+SETTINGS enable_materialized_cte = 1, log_comment = 'same_materialized_cte_2' FORMAT Null;
+
+-- The bounds of `WITH FILL` and the literals of `INTERPOLATE`.
+SELECT number AS k, number AS v FROM numbers(2) ORDER BY k WITH FILL TO 5 INTERPOLATE (v AS v + 1)
+SETTINGS log_comment = 'same_interpolate_1' FORMAT Null;
+SELECT number AS k, number AS v FROM numbers(2) ORDER BY k WITH FILL TO 9 INTERPOLATE (v AS v + 7)
+SETTINGS log_comment = 'same_interpolate_2' FORMAT Null;
+
 -- Different plans: two hashes per group.
 
 SELECT count() FROM t_plan_hash WHERE a > 5 SETTINGS log_comment = 'different_column_1' FORMAT Null;
@@ -165,6 +188,32 @@ SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_table_1' 
 SELECT sum(x) FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory_other)
 SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_table_2' FORMAT Null;
 
+-- What the shards compute, which reaches the initiator only as columns named after it.
+SELECT sum(x) FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory)
+SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_column_1' FORMAT Null;
+SELECT sum(y) FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory)
+SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_column_2' FORMAT Null;
+SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory) WHERE x < 5
+SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_filter_1' FORMAT Null;
+SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory) WHERE x > 5
+SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_filter_2' FORMAT Null;
+
+-- A count answered from the metadata of the table, without reading it.
+SELECT count() FROM t_plan_hash_count SETTINGS optimize_trivial_count_query = 1, log_comment = 'different_trivial_count_1' FORMAT Null;
+SELECT count() FROM t_plan_hash_count_other SETTINGS optimize_trivial_count_query = 1, log_comment = 'different_trivial_count_2' FORMAT Null;
+
+-- The operation `INTERPOLATE` runs.
+SELECT number AS k, number AS v FROM numbers(2) ORDER BY k WITH FILL TO 5 INTERPOLATE (v AS v + 1)
+SETTINGS log_comment = 'different_interpolate_1' FORMAT Null;
+SELECT number AS k, number AS v FROM numbers(2) ORDER BY k WITH FILL TO 5 INTERPOLATE (v AS v * 2)
+SETTINGS log_comment = 'different_interpolate_2' FORMAT Null;
+
+-- `LIMIT BY` applied to each sorted stream, or only after the merge.
+SELECT number % 10 AS k, number FROM numbers_mt(100000) ORDER BY k, number LIMIT 2 BY k
+SETTINGS max_threads = 2, query_plan_push_limit_by_into_sort = 1, log_comment = 'different_limit_by_in_sort_1' FORMAT Null;
+SELECT number % 10 AS k, number FROM numbers_mt(100000) ORDER BY k, number LIMIT 2 BY k
+SETTINGS max_threads = 2, query_plan_push_limit_by_into_sort = 0, log_comment = 'different_limit_by_in_sort_2' FORMAT Null;
+
 -- The same query, with the optimizer choosing differently.
 SELECT k FROM t_plan_hash ORDER BY k LIMIT 3 SETTINGS optimize_read_in_order = 1, log_comment = 'different_read_in_order_1' FORMAT Null;
 SELECT k FROM t_plan_hash ORDER BY k LIMIT 3 SETTINGS optimize_read_in_order = 0, log_comment = 'different_read_in_order_2' FORMAT Null;
@@ -197,3 +246,5 @@ DROP TABLE t_plan_hash_memory;
 DROP TABLE t_plan_hash_memory_other;
 DROP TABLE t_plan_hash_names;
 DROP TABLE t_plan_hash_sides;
+DROP TABLE t_plan_hash_count;
+DROP TABLE t_plan_hash_count_other;

@@ -19,9 +19,11 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/WindowDescription.h>
@@ -30,6 +32,7 @@
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/InequalityJoinStep.h>
 #include <Processors/QueryPlan/IntersectOrExceptStep.h>
@@ -37,6 +40,7 @@
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
+#include <Parsers/queryNormalization.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
@@ -77,7 +81,14 @@ void hashString(std::string_view value, SipHash & hash)
 void hashStorageID(const StorageID & storage_id, SipHash & hash)
 {
     hashString(storage_id.database_name, hash);
-    hashString(storage_id.table_name, hash);
+
+    /// A temporary table the query creates for itself, such as the one a materialized CTE is written
+    /// to, is named `_tmp_<UUID>` afresh each time the query runs. What it holds is hashed with the
+    /// plan that fills it.
+    if (storage_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE && storage_id.table_name.starts_with("_tmp_"))
+        hashString("_tmp_", hash);
+    else
+        hashString(storage_id.table_name, hash);
 }
 
 /// The result type of a function, without the width of its numbers. A literal is typed by its value
@@ -122,6 +133,23 @@ void hashResultType(const IDataType & type, SipHash & hash)
         hash.update(tuple->getElements().size());
         for (const auto & element : tuple->getElements())
             hashResultType(*element, hash);
+    }
+    else if (const auto * variant = typeid_cast<const DataTypeVariant *>(&type))
+    {
+        /// The alternatives are ordered by their names, which carry the widths; hashed in an order
+        /// that does not depend on them.
+        hashString("Variant", hash);
+        VectorWithMemoryTracking<UInt128> alternatives;
+        for (const auto & alternative : variant->getVariants())
+        {
+            SipHash alternative_hash;
+            hashResultType(*alternative, alternative_hash);
+            alternatives.push_back(alternative_hash.get128());
+        }
+        std::ranges::sort(alternatives);
+        hash.update(alternatives.size());
+        for (const auto & alternative : alternatives)
+            hash.update(alternative);
     }
     else if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
     {
@@ -646,6 +674,31 @@ void hashReadFromMergeTree(const ReadFromMergeTree & read, SipHash & hash)
         hash.update(0);
 }
 
+/// The expressions of `INTERPOLATE`: their inputs are the columns of the step's input, under an
+/// alias, and their results replace columns of it.
+void hashInterpolate(const InterpolateDescription & interpolate, const Block * header, SipHash & hash)
+{
+    Block actions_header;
+    for (const auto * input : interpolate.actions.getInputs())
+        actions_header.insert({nullptr, input->result_type, input->result_name});
+    hashActionsDAG(interpolate.actions, &actions_header, hash);
+
+    /// Which column of the input each input of the expressions is.
+    for (const auto * input : interpolate.actions.getInputs())
+    {
+        const auto it = std::ranges::find_if(
+            interpolate.required_columns_map, [&](const auto & column) { return column.second.name == input->result_name; });
+        if (it != interpolate.required_columns_map.end())
+            hashColumn(it->first, header, hash);
+        else
+            hashColumn(input->result_name, header, hash);
+    }
+
+    hash.update(interpolate.result_columns_order.size());
+    for (const auto & result : interpolate.result_columns_order)
+        hashColumn(result, header, hash);
+}
+
 void hashOutputNames(const IQueryPlanStep & step, SipHash & hash)
 {
     const auto & output_header = step.getOutputHeader();
@@ -725,6 +778,26 @@ void hashStep(const IQueryPlanStep & step, SipHash & hash)
         hashSortDescription(sorting->getSortDescription(), header, hash);
         hashSortDescription(sorting->getPartitionByDescription(), header, hash);
         hash.update(sorting->isPartialTopN());
+
+        /// The `LIMIT BY` applied to each sorted stream; the number of rows per group is a literal.
+        hash.update(sorting->hasLimitByHint());
+        if (sorting->hasLimitByHint())
+        {
+            hashColumns(sorting->getLimitByColumns(), header, hash);
+            hash.update(sorting->isLimitByAlwaysReadTillEnd());
+        }
+    }
+    else if (const auto * filling = typeid_cast<const FillingStep *>(&step))
+    {
+        /// Which columns are filled; the bounds and the steps of `WITH FILL` are literals.
+        hashSortDescription(filling->getSortDescription(), header, hash);
+        if (const auto & interpolate = filling->getInterpolateDescription())
+        {
+            hash.update(1);
+            hashInterpolate(*interpolate, header, hash);
+        }
+        else
+            hash.update(0);
     }
     else if (const auto * limit = typeid_cast<const LimitStep *>(&step))
     {
@@ -830,7 +903,13 @@ void hashStep(const IQueryPlanStep & step, SipHash & hash)
         hashStorageID(read_from_remote->getMainTable(), hash);
         hash.update(read_from_remote->getShards().size());
         for (const auto & shard : read_from_remote->getShards())
+        {
             hashStorageID(shard.main_table, hash);
+            /// The query the shard runs, which is what the computed columns it sends are computed
+            /// by, hashed as `normalized_query_hash` is, with its literals and its generated names
+            /// erased.
+            hash.update(shard.query ? normalizedQueryHash(shard.query->formatWithSecretsOneLine(), /*keep_names=*/ false) : 0);
+        }
         hashOutputTypes(step, hash);
     }
     else if (input_headers.empty())
@@ -839,6 +918,13 @@ void hashStep(const IQueryPlanStep & step, SipHash & hash)
         /// columns it produces are what tells `sum(a)` from `sum(b)`, and they are named after
         /// columns of the table.
         hashOutputNames(step, hash);
+
+        if (const auto * prepared_source = dynamic_cast<const ReadFromPreparedSource *>(&step))
+        {
+            hash.update(prepared_source->getSourceTable().has_value());
+            if (const auto & source_table = prepared_source->getSourceTable())
+                hashStorageID(*source_table, hash);
+        }
     }
 }
 

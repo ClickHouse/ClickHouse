@@ -1848,6 +1848,9 @@ UseProjectionsResult optimizeUseAggregateProjections(
             fallbackToLocalProjectionReading(projection_reading);
     }
 
+    if (auto * prepared_source = typeid_cast<ReadFromPreparedSource *>(projection_reading.get()))
+        prepared_source->setSourceTable(reading->getMergeTreeData().getStorageID());
+
     /// `reading` is detached below without running initializePipeline(), so announce its empty read
     /// set here instead (issue #110518).
     if (short_circuited_with_prepared_source && !has_parent_parts && reading->isParallelReadingEnabled())
