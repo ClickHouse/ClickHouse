@@ -93,6 +93,7 @@ struct DataFilePlan
     Iceberg::IcebergPathFromMetadata patched_path;
     UInt64 new_records_count = 0;
     UInt64 new_bytes_count = 0;
+    Iceberg::PositionDeleteMatchKey match_key; /// positionDeleteMatchKey of the data file path
 };
 
 /// Compaction plan: all data files, the delete files applied to them, and prior metadata.
@@ -229,6 +230,7 @@ static Plan getPlan(
     /// next_row_id).
     if (initial_metadata_object->getValue<Int32>(Iceberg::f_format_version) != 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Compaction is supported only for format_version 2.");
+    persistent_table_components.schema_processor->registerMetadata(initial_metadata_object);
 
     auto current_schema_id = initial_metadata_object->getValue<Int64>(Iceberg::f_current_schema_id);
     auto schemas = initial_metadata_object->getArray(Iceberg::f_schemas);
@@ -246,7 +248,7 @@ static Plan getPlan(
 
     /// A snapshot's manifest list also lists the manifests of the earlier snapshots.
     std::vector<ProcessedManifestFileEntryPtr> all_positional_delete_files;
-    std::unordered_set<Iceberg::IcebergPathFromMetadata> seen_position_delete_files;
+    std::unordered_set<String> seen_position_delete_files;
     std::unordered_map<Iceberg::IcebergPathFromMetadata, std::shared_ptr<ManifestFilePlan>> manifest_files;
     for (const auto & snapshot : snapshots_info)
     {
@@ -268,7 +270,9 @@ static Plan getPlan(
             }
             manifest_files[manifest_file.manifest_file_path]->manifest_lists_path.push_back(snapshot.manifest_list_path);
             for (const auto & pos_delete_file : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
-                if (seen_position_delete_files.insert(pos_delete_file->parsed_entry->file_path_key).second)
+                if (seen_position_delete_files
+                        .insert(persistent_table_components.path_resolver.storageIdentity(pos_delete_file->parsed_entry->file_path_key))
+                        .second)
                     all_positional_delete_files.push_back(pos_delete_file);
 
             for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
@@ -296,7 +300,8 @@ static Plan getPlan(
                         .data_object_info = data_object_info,
                         .manifest_list = manifest_files[manifest_file.manifest_file_path],
                         .partition_specification = data_file->common_partition_specification,
-                        .patched_path = plan.generator.generateDataFileName()});
+                        .patched_path = plan.generator.generateDataFileName(),
+                        .match_key = persistent_table_components.path_resolver.positionDeleteMatchKey(data_file->parsed_entry->file_path_key)});
                     plan.path_to_data_file[data_file_path] = data_file_ptr;
                     plan.partitions[partition_index].push_back(data_file_ptr);
                 }
@@ -322,6 +327,8 @@ static Plan getPlan(
         /// so a data file outside them has no deleted rows recorded in this delete file.
         const auto & lower = delete_file->parsed_entry->lower_reference_data_file_path;
         const auto & upper = delete_file->parsed_entry->upper_reference_data_file_path;
+        const auto lower_key = lower ? persistent_table_components.path_resolver.positionDeleteMatchKey(*lower) : Iceberg::PositionDeleteMatchKey{};
+        const auto upper_key = upper ? persistent_table_components.path_resolver.positionDeleteMatchKey(*upper) : Iceberg::PositionDeleteMatchKey{};
         const auto & delete_file_specification = *delete_file->common_partition_specification;
 
         for (auto & data_file : plan.partitions[partition_index])
@@ -335,10 +342,9 @@ static Plan getPlan(
                 continue;
 
             const auto & data_file_path = data_file->data_object_info->info.data_object_file_path_key;
-            bool can_contain_data_file_deletes
-                = (!lower.has_value() || *lower <= data_file_path)
-                && (!upper.has_value() || *upper >= data_file_path);
-            if (!can_contain_data_file_deletes)
+            const auto scope = persistent_table_components.path_resolver.matchPositionDeleteBounds(
+                lower, lower_key, upper, upper_key, data_file_path, data_file->match_key);
+            if (scope == Iceberg::PositionDeleteScope::None)
                 continue;
 
             /// Compaction reads the data files under the current schema, which the ORC and Avro readers resolve by name, not by field id.
@@ -353,7 +359,9 @@ static Plan getPlan(
                     delete_file_format);
 
             data_file->data_object_info->addPositionDeleteFile(
-                delete_file, persistent_table_components.path_resolver.resolve(delete_file->parsed_entry->file_path_key));
+                delete_file,
+                persistent_table_components.path_resolver.resolve(delete_file->parsed_entry->file_path_key),
+                scope == Iceberg::PositionDeleteScope::ThisFile);
         }
     }
     plan.history = std::move(snapshots_info);
@@ -401,6 +409,7 @@ static void writeDataFiles(
                 sample_block,
                 data_file->data_object_info,
                 object_storage,
+                path_resolver,
                 iceberg_format_settings,
                 // todo make compaction using same FormatParserSharedResources
                 std::make_shared<FormatParserSharedResources>(context->getSettingsRef(), 1),
@@ -755,8 +764,12 @@ static bool writeConsolidatedManifestFile(
 
     // Collect live data files from the current snapshot only; iterating older snapshots would resurrect deleted files.
     size_t total_data_files = 0;
-    // Only data manifests are consolidated; delete-file manifests are carried forward unchanged so deleted rows do not reappear.
-    std::unordered_set<String> delete_manifest_paths;
+    /// Manifests that are carried forward unchanged:
+    /// - delete-file manifests (only data manifests are consolidated), so deleted rows do not reappear;
+    /// - data manifests whose schema has no `schema-id` and is not a schema of metadata.json (see
+    ///   `IcebergSchemaProcessor::addIcebergTableSchemaWithoutId`). A rewritten manifest needs the `schema-id` of its schema,
+    ///   and this schema has none, while writing the current schema instead would make the data files be read with wrong columns.
+    std::unordered_set<String> carried_forward_manifest_paths;
     /// The data manifests of the current snapshot, i.e. exactly the ones a rewrite would replace.
     std::vector<IcebergPathFromMetadata> data_manifest_paths;
 
@@ -767,16 +780,25 @@ static bool writeConsolidatedManifestFile(
     {
         if (manifest_file.content_type == ManifestFileContentType::DELETE)
         {
-            delete_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
+            carried_forward_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
             continue;
         }
-        data_manifest_paths.push_back(manifest_file.manifest_file_path);
         const Int32 source_partition_spec_id = manifest_file.partition_spec_id;
 
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_table_components, context, log, manifest_file, static_cast<Int32>(current_schema_id));
 
-        for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
+        const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
+        if (std::ranges::any_of(data_files, [](const auto & data_file) { return IcebergSchemaProcessor::isSchemaIdWithoutExternalIdentity(data_file->resolved_schema_id); }))
+        {
+            LOG_INFO(log, "Manifest file {} has a schema without `schema-id` that is not a schema of the table metadata; it is kept as is",
+                     manifest_file.manifest_file_path.serialize());
+            carried_forward_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
+            continue;
+        }
+        data_manifest_paths.push_back(manifest_file.manifest_file_path);
+
+        for (const auto & data_file : data_files)
         {
             const Int32 source_schema_id = data_file->resolved_schema_id;
             /// The dump carries a type tag, so `UInt64` and `Int64` partition values never collide.
@@ -1019,7 +1041,7 @@ static bool writeConsolidatedManifestFile(
             false,
             /* per_entry_content_types */ {},
             existing_entry_counts,
-            /* carry_forward_manifest_paths */ delete_manifest_paths,
+            /* carry_forward_manifest_paths */ carried_forward_manifest_paths,
             /* entry_partition_spec_ids */ entry_partition_spec_ids,
             /* entry_partition_summaries */ entry_partition_summaries);
         buffer_manifest_list->finalize();
@@ -1615,6 +1637,7 @@ void compactIcebergManifests(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "OPTIMIZE TABLE ... MANIFEST is not yet supported for Iceberg format-version 3: "
                 "row-lineage 'first_row_id' round-trip is not implemented");
+        persistent_table_components.schema_processor->registerMetadata(metadata_object);
 
         /// Cheap pre-check: read just the current manifest list to decide whether the table is above the configured threshold.
         if (!isCurrentManifestListAboveThreshold(
