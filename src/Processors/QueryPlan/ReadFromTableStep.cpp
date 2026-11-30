@@ -6,7 +6,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <algorithm>
-#include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -102,7 +102,7 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
     if (flags & FLAG_HAS_NODE_NAME_TO_INPUT_COLUMN)
     {
         writeVarUInt(node_name_to_input_node_column.size(), ctx.out);
-        std::vector<const std::pair<const std::string, ColumnWithTypeAndName> *> sorted_columns;
+        VectorWithMemoryTracking<const std::pair<const std::string, ColumnWithTypeAndName> *> sorted_columns;
         sorted_columns.reserve(node_name_to_input_node_column.size());
         for (const auto & column : node_name_to_input_node_column)
             sorted_columns.push_back(&column);
