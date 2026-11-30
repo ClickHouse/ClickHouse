@@ -14,6 +14,7 @@
 
 #include <Parsers/NullsAction.h>
 #include <Functions/IFunction.h>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -94,6 +95,8 @@ struct Settings;
   * Additional rules about identifier binding.
   * Bind for identifier to entity means that identifier first part match some node during analysis.
   * If other parts of identifier cannot be resolved in that node, exception must be thrown.
+  * A qualifier that matches a table expression is the exception: on a miss the lookup continues,
+  * and the error message names that table expression if nothing else resolves.
   *
   * Example:
   * CREATE TABLE test_table (id UInt64, compound_value Tuple(value UInt64)) ENGINE=TinyLog;
@@ -119,7 +122,11 @@ class QueryAnalyzer
 {
 public:
     explicit QueryAnalyzer(
-        bool only_analyze_, bool positional_arguments_already_resolved_ = false, StoragePtr replaced_storage_ = nullptr);
+        bool only_analyze_,
+        bool positional_arguments_already_resolved_ = false,
+        StoragePtr replaced_storage_ = nullptr,
+        bool view_source_in_subqueries_ = false,
+        bool allow_compound_table_identifier_qualification_ = true);
     ~QueryAnalyzer();
 
     void resolve(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
@@ -130,6 +137,8 @@ private:
     /// Utility functions
 
     IdentifierResolveScope & createIdentifierResolveScope(const QueryTreeNodePtr & scope_node, IdentifierResolveScope * parent_scope);
+
+    void applyRootScopeRestrictions(const QueryTreeNodePtr & node, IdentifierResolveScope & scope) const;
 
     static ProjectionName calculateFunctionProjectionName(const QueryTreeNodePtr & function_node,
         const ProjectionNames & parameters_projection_names,
@@ -156,13 +165,12 @@ private:
 
     static void mergeWindowWithParentWindow(const QueryTreeNodePtr & window_node, const QueryTreeNodePtr & parent_window_node, IdentifierResolveScope & scope);
 
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_list, const QueryTreeNodes & projection_nodes, IdentifierResolveScope & scope);
 
     static void convertLimitOffsetExpression(QueryTreeNodePtr & expression_node, const String & expression_description, IdentifierResolveScope & scope);
 
     static void validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope);
-
-    void validateJoinTableExpressionWithoutAlias(const QueryTreeNodePtr & join_node, const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope) const;
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
@@ -174,8 +182,12 @@ private:
 
     static void expandLimitByAll(QueryNode & query_tree_node_typed);
 
-    static std::string
-    rewriteAggregateFunctionNameIfNeeded(const std::string & aggregate_function_name, NullsAction action, const ContextPtr & context);
+    static std::string rewriteAggregateFunctionNameIfNeeded(
+        const std::string & aggregate_function_name,
+        NullsAction action,
+        const DataTypes & argument_types,
+        const Array & parameters,
+        const ContextPtr & context);
 
     static std::optional<JoinTableSide> getColumnSideFromJoinTree(const QueryTreeNodePtr & resolved_identifier, const JoinNode & join_node);
 
@@ -244,6 +256,22 @@ private:
     QueryTreeNodesWithNames resolveQualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
     QueryTreeNodesWithNames resolveUnqualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
+
+    /// A matched column before the column transformers replaced it.
+    struct MatchedColumnBeforeTransformers
+    {
+        QueryTreeNodePtr node;
+        /// The projection name of the matched column itself.
+        String name;
+        /// Whether the projection name of the transformed result depends on the name of the matched column.
+        bool projection_name_derived_from_column = true;
+    };
+
+    static void validateMatchedColumnsFromJoinCanBeQualified(
+        const QueryTreeNodePtr & matcher_node,
+        const std::vector<MatchedColumnBeforeTransformers> & matched_columns,
+        const ProjectionNames & matched_projection_names,
+        const IdentifierResolveScope & scope);
 
     /// `is_unchanged_matched_column` gets, per result column, whether it is a matched column under the name its resolution gave it.
     ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope, std::vector<bool> * is_unchanged_matched_column = nullptr);
@@ -341,7 +369,7 @@ private:
     };
     std::vector<ReplacedTableStorage> replaced_table_storages;
 
-    const ReplacedTableStorage * findReplacedTableStorage(const StoragePtr & replacement) const;
+    [[nodiscard]] const ReplacedTableStorage * findReplacedTableStorage(const StoragePtr & replacement) const;
 
     /** The name of the view a table expression was inlined from, see `inlineViewSubqueryIfNeeded`.
       * An inlined view keeps behaving as a table expression with that name, exactly as it does without
@@ -389,8 +417,10 @@ private:
     std::unordered_map<QueryTreeNodePtr, IdentifierResolveScope> node_to_scope_map;
 
     /// Deduplicates the built `FunctionBase` for non-deterministic functions (e.g. `randConstant`)
-    /// by tree hash, so syntactically-identical calls fold to the same constant. See `resolveFunction`.
-    std::map<IQueryTreeNode::Hash, FunctionBasePtr> functions_cache;
+    /// by tree hash, so syntactically-identical calls fold to the same constant. For server constants
+    /// the key also holds `Context::isDistributed` of the scope, because their bases capture it.
+    /// See `resolveFunction`.
+    std::map<std::pair<IQueryTreeNode::Hash, bool>, FunctionBasePtr> functions_cache;
 
     const bool only_analyze;
 
@@ -399,6 +429,10 @@ private:
 
     /// The view source that the interpreter swaps into the query tree after the analysis.
     const StoragePtr replaced_storage;
+    /// See `SelectQueryOptions`. Not passed to the analyzers of inlined views: the inner query of a view reads the table itself.
+    const bool view_source_in_subqueries;
+    /// False for stored SQL: table names in it are read as written.
+    const bool allow_compound_table_identifier_qualification;
 
     /// True while resolving a cloned AND/OR expression to infer its real result type and detect
     /// semantic carriers. Scalar subqueries are analyzed without execution, and the regular early
