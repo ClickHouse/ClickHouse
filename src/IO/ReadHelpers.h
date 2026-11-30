@@ -52,6 +52,7 @@ class PeekableReadBuffer;
 namespace ErrorCodes
 {
     extern const int CANNOT_PARSE_DATE;
+    extern const int CANNOT_PARSE_NUMBER;
     extern const int CANNOT_PARSE_BOOL;
     extern const int CANNOT_PARSE_DATETIME;
     extern const int CANNOT_PARSE_UUID;
@@ -2086,16 +2087,28 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
     auto finish = [&buf, &x] (UInt64 base, int power_of_two) mutable
     {
         ++buf.position();
+        UInt64 multiplier;
         if (buf.eof())
         {
-            x *= base; /// For decimal suffixes, such as k, M, G etc.
+            multiplier = base; /// For decimal suffixes, such as k, M, G etc.
         }
         else if (*buf.position() == 'i')
         {
-            x = (x << power_of_two); // NOLINT /// For binary suffixes, such as ki, Mi, Gi, etc.
+            multiplier = 1ULL << power_of_two; /// For binary suffixes, such as ki, Mi, Gi, etc.
             ++buf.position();
         }
-        return;
+        else
+            return;
+
+        if (x == 0)
+            return;
+
+        /// The multiplier can be wider than T (e.g. 'T' or 'Ti' for a 32-bit setting).
+        bool overflow = false;
+        if constexpr (sizeof(T) < sizeof(UInt64))
+            overflow = multiplier > static_cast<UInt64>(std::numeric_limits<T>::max());
+        if (overflow || common::mulOverflow(x, static_cast<T>(multiplier), x))
+            throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Overflow while parsing a number with a size suffix");
     };
 
     switch (*buf.position())
