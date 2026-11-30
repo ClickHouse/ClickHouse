@@ -122,6 +122,9 @@ private:
         if (ColumnPtr res = executeNumeric(converted_columns, result_type, input_rows_count))
             return res;
 
+        if (ColumnPtr res = executeWithOneNonConstColumn(converted_columns, result_type, input_rows_count))
+            return res;
+
         auto result_column = result_type->createColumn();
         result_column->reserve(input_rows_count);
 
@@ -186,6 +189,48 @@ private:
             result_column->insertFrom(*converted_columns[best_arg].column, best_row);
         }
 
+        return result_column;
+    }
+
+    /// One non-constant argument and constant ones. As in the per-row loop, the first of equal best arguments wins.
+    static ColumnPtr executeWithOneNonConstColumn(
+        const VectorWithMemoryTracking<ConvertedColumn> & columns, const DataTypePtr & result_type, size_t input_rows_count)
+    {
+        static constexpr int direction = kind == LeastGreatest::Least ? 1 : -1;
+
+        std::optional<size_t> non_const_arg;
+        std::optional<size_t> best_const_arg;
+        for (size_t arg = 0; arg < columns.size(); ++arg)
+        {
+            if (!columns[arg].is_const)
+            {
+                if (non_const_arg)
+                    return nullptr;
+                non_const_arg = arg;
+            }
+            else if (!best_const_arg
+                || columns[arg].column->compareAt(0, 0, *columns[*best_const_arg].column, direction) * direction < 0)
+            {
+                best_const_arg = arg;
+            }
+        }
+
+        if (!non_const_arg || !best_const_arg)
+            return nullptr;
+
+        const IColumn & column = *columns[*non_const_arg].column;
+        const IColumn & best_const = *columns[*best_const_arg].column;
+
+        PaddedPODArray<Int8> compare_results;
+        column.compareColumn(best_const, 0, nullptr, compare_results, direction, direction);
+
+        const bool column_wins_ties = *non_const_arg < *best_const_arg;
+        IColumn::Filter take_column(input_rows_count);
+        for (size_t row = 0; row < input_rows_count; ++row)
+            take_column[row] = compare_results[row] < 0 || (column_wins_ties && compare_results[row] == 0);
+
+        auto result_column = result_type->createColumn();
+        result_column->insertFromEither(column, false, best_const, true, take_column);
         return result_column;
     }
 
