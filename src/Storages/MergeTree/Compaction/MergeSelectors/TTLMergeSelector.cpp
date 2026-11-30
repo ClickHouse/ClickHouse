@@ -88,7 +88,13 @@ private:
 
 bool ITTLMergeSelector::needToPostponePartition(const std::string & partition_id) const
 {
-    const time_t last_merge_time = getLastTTLMergeTime(partitions_stats.at(partition_id));
+    /// The parts collector calculates the statistics from the same parts as the ranges.
+    const auto stats = partitions_stats.find(partition_id);
+    chassert(stats != partitions_stats.end());
+    if (stats == partitions_stats.end())
+        return false;
+
+    const time_t last_merge_time = getLastTTLMergeTime(stats->second);
     if (!last_merge_time)
         return false;
 
