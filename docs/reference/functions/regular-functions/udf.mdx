@@ -17,7 +17,7 @@ ClickHouse supports several types of user defined functions (UDFs):
 - [Experimental driver-based executable UDFs](#driver-based-executable-user-defined-functions) let an operator-supplied "driver" turn a code snippet supplied in `CREATE FUNCTION ... ENGINE = DriverName(...) AS '...'` into an executable UDF at function-creation time (for example, by compiling it). They build on executable UDFs and require server-side driver configuration.
 
 <Note>
-With the configuration installed by the packages, the server isolates itself from the filesystem of the host (see [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation)), and the default Docker image has no shell or interpreter. Executable UDFs that run scripts and driver-based UDFs need additional configuration. See [Executable UDFs with filesystem isolation](#filesystem-isolation).
+Executable UDFs that run scripts need an interpreter, which the default Docker image does not have. If the server isolates itself from the filesystem of the host (see [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation), disabled by default), they and driver-based UDFs need additional configuration. See [Executable UDFs with filesystem isolation](#filesystem-isolation).
 </Note>
 
 ## Executable User Defined Functions {#executable-user-defined-functions}
@@ -410,7 +410,13 @@ SELECT test_shell(number) FROM numbers(10);
 
 ## Executable UDFs with filesystem isolation {#filesystem-isolation}
 
-The server setting [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation) makes the server isolate itself from the filesystem of the host at startup. Only the paths that the server needs stay visible to it. The `config.xml` installed by the packages sets it to `best_effort`, so the isolation is applied wherever the kernel allows it.
+The server setting [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation) makes the server isolate itself from the filesystem of the host at startup. Only the paths that the server needs stay visible to it. It is disabled by default. To enable it, set it to `best_effort`, which applies the isolation wherever the kernel allows it, or to `enforce`, which does not let the server start otherwise:
+
+```xml title="/etc/clickhouse-server/config.d/filesystem_isolation.xml"
+<clickhouse>
+    <filesystem_isolation>best_effort</filesystem_isolation>
+</clickhouse>
+```
 
 The programs that the server starts run inside the same isolated filesystem. This covers executable UDFs, the [`executable`](/reference/functions/table-functions/executable) table function, the [`Executable` and `ExecutablePool`](/reference/engines/table-engines/special/executable) table engines, and the [`executable`](/reference/statements/create/dictionary/sources/executable-file) and [`executable_pool`](/reference/statements/create/dictionary/sources/executable-pool) dictionary sources. For these programs:
 
@@ -480,7 +486,7 @@ If none of this is possible, disable the isolation. The server then loses the pr
 
 The default `clickhouse/clickhouse-server` image (the tags without a suffix) is built `FROM scratch`. It contains only the statically linked `clickhouse` binary, its configuration, and a few system files. There is no shell, no C library, no Python, and no other program, so a script cannot run in this image, regardless of the isolation.
 
-The image uses the same `config.xml` as the packages, with `filesystem_isolation` set to `best_effort`. Container runtimes such as Docker do not let a process create a user namespace unless it has `CAP_SYS_ADMIN`. So, by default, the server in a container runs without the isolation and logs a warning with the reason. If the container has `CAP_SYS_ADMIN` (`--cap-add=SYS_ADMIN`) and its security profile allows creating namespaces and mounting filesystems, the server applies the isolation, and the programs need the paths from the previous section as well.
+The image uses the same `config.xml` as the packages, which does not enable `filesystem_isolation`. Container runtimes such as Docker do not let a process create a user namespace unless it has `CAP_SYS_ADMIN`. So, with `best_effort`, the server in a container runs without the isolation and logs a warning with the reason. If the container has `CAP_SYS_ADMIN` (`--cap-add=SYS_ADMIN`) and its security profile allows creating namespaces and mounting filesystems, the server applies the isolation, and the programs need the paths from the previous section as well.
 
 Choose one of these options to run executable UDFs in a container:
 
@@ -724,7 +730,7 @@ The originating query is persisted as an `ATTACH FUNCTION ...` statement in the 
 ### Limitations {#driver-limitations}
 
 - The feature is experimental and gated behind `allow_experimental_executable_udf_drivers`.
-- With [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation), which the `config.xml` of the packages enables, drivers need `dynamic_user_defined_executable_functions_path` declared as `<read_write_executable>`. See [Drivers and filesystem isolation](#drivers-and-filesystem-isolation).
+- With [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation) enabled, drivers need `dynamic_user_defined_executable_functions_path` declared as `<read_write_executable>`. See [Drivers and filesystem isolation](#drivers-and-filesystem-isolation).
 - Driver-based functions are not supported with replicated user-defined function storage (`ON CLUSTER` and `<user_defined_zookeeper_path>`), because only the originating query is replicated, not the generated artifacts.
 - `RESTORE` of a backed-up driver-based function persists the query but does not re-run the driver; the generated configuration is materialized later by restart recovery.
 
