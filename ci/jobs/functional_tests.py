@@ -262,6 +262,7 @@ DIAGNOSTICS_MODE_RUNNER_ARGUMENTS = (
     "--s3-storage",
     "--azure-blob-storage",
     "--encrypted-storage",
+    "--no-distributed-plan",
 )
 
 OPTIONS_TO_TEST_RUNNER_ARGUMENTS = {

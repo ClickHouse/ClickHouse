@@ -21,5 +21,6 @@ awk '
 TABLES=(nation region part supplier partsupp customer orders lineitem)
 
 for table in "${TABLES[@]}"; do
-    clickhouse-client --query "INSERT INTO tpch.${table} SELECT * FROM s3('${S3_BASE}/${table}.tbl', NOSIGN, CSV) SETTINGS format_csv_delimiter='|', input_format_defaults_for_omitted_fields=1, input_format_csv_empty_as_default=1"
+    # The distributed plan CI jobs have no local fallback in the server profile, and `s3` cannot be read remotely.
+    clickhouse-client --make_distributed_plan 0 --query "INSERT INTO tpch.${table} SELECT * FROM s3('${S3_BASE}/${table}.tbl', NOSIGN, CSV) SETTINGS format_csv_delimiter='|', input_format_defaults_for_omitted_fields=1, input_format_csv_empty_as_default=1"
 done

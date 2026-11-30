@@ -24,7 +24,8 @@ LOG_EXPORT_DATABASE=${LOG_EXPORT_DATABASE:-ci_logs_export}
 LOG_EXPORT_SERVER_PORT=${LOG_EXPORT_SERVER_PORT:-}
 # The export harness is plumbing, not a fuzz target: a server-side fuzzed CREATE is renamed
 # but keeps a materialized view's TO target, so a clone would keep feeding the real sender.
-LOCAL_ARGS=(--ast_fuzzer_runs 0)
+# The distributed plan CI jobs have no local fallback in the server profile, and these queries read system tables.
+LOCAL_ARGS=(--ast_fuzzer_runs 0 --make_distributed_plan 0)
 if [[ -n "$LOG_EXPORT_SERVER_PORT" ]]; then
     LOCAL_ARGS+=(--port "$LOG_EXPORT_SERVER_PORT")
 fi
