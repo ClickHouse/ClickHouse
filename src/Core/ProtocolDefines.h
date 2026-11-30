@@ -283,6 +283,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 /// First global query-plan version that writes the predicate of `indexHint`: version 1 of the steps that carry an
 /// `ActionsDAG` (version 2 of `Join`), and version 2 of `ReadFromMergeTree`. Also version 1 of `ReadFromTableStep`,
 /// `ReadFromTableFunctionStep` and `ReadFromSystemNumbersStep`, which carry the column identifiers of the read.
+/// A query containing `indexHint` is sent to an older peer as SQL.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_INDEX_HINT_ACTIONS = 22;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
