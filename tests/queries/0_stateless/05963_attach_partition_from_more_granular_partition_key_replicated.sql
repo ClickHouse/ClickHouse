@@ -117,10 +117,13 @@ DROP TABLE IF EXISTS t_weekly_r1;
 CREATE TABLE t_weekly_r1 (time DateTime('UTC'), id UInt64, value String)
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/05963/t_weekly', 'r1') PARTITION BY toMonday(time) ORDER BY id;
 
--- The week of 2026-03-30 is in two months.
+-- The week of 2026-03-30 is in two months, and the other weeks are in one.
 INSERT INTO t_weekly_r1 VALUES ('2026-03-31 12:00:00', 1, 'a'), ('2026-04-01 12:00:00', 2, 'b');
+INSERT INTO t_weekly_r1 VALUES ('2026-04-07 12:00:00', 3, 'c'), ('2026-04-14 12:00:00', 4, 'd'), ('2026-04-21 12:00:00', 5, 'e'), ('2026-05-05 12:00:00', 6, 'f');
 
 ALTER TABLE t_monthly_r1 ATTACH PARTITION '2026-03-30' FROM t_weekly_r1; -- { serverError BAD_ARGUMENTS }
+-- Nothing is attached if one of the partitions cannot be attached.
+ALTER TABLE t_monthly_r1 ATTACH PARTITION ALL FROM t_weekly_r1; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_weekly_r1 MOVE PARTITION '2026-03-30' TO TABLE t_monthly_r1; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_monthly_r1 REPLACE PARTITION 202601 FROM t_daily_r1; -- { serverError BAD_ARGUMENTS }
 

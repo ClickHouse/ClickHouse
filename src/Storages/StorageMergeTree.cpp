@@ -4334,6 +4334,12 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
     /// empty part covering the drop range, so the table could not be loaded after a restart.
     auto operation_data_parts_lock = lockOperationsWithParts();
 
+    /// The tables can be altered while the query waits above, so the structure is checked again,
+    /// with the metadata that the parts are cloned with. The partition key of a table does not change.
+    source_metadata_snapshot = source_table->getInMemoryMetadataPtr(local_context, false);
+    my_metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+    checkStructureAndGetMergeTreeData(source_table, source_metadata_snapshot, my_metadata_snapshot, /*allow_different_partition_key=*/ !replace);
+
     Stopwatch watch;
     ProfileEventsScope profile_events_scope;
 

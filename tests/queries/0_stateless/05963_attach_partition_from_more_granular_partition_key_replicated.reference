@@ -43,7 +43,7 @@ MOVE PARTITION TO TABLE
 20260201	24
 1
 The partition must belong to one partition of the destination table
-2
+6
 202601	48
 202602	24
 202603	24

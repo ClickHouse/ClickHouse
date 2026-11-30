@@ -35,9 +35,15 @@ namespace
 /// of floating-point numbers, calculates the bounds of every element of a `Tuple` separately,
 /// and does not calculate anything for the types like `Variant` and `Dynamic`.
 /// Moreover, equal bounds of such a type mean that the column has a single value.
+///
+/// A `Nullable` column is not accepted: the index of a part with NULL has an infinite bound, but a part that was written
+/// by an old version may not have it (see `MergeTreePartMinMaxIndex::update`), and such a part is not told from a part without NULL.
 bool isBoundedByMinMaxIndex(const DataTypePtr & type)
 {
-    const WhichDataType which(removeLowCardinalityAndNullable(type));
+    if (isNullableOrLowCardinalityNullable(type))
+        return false;
+
+    const WhichDataType which(removeLowCardinality(type));
     return which.isInteger()
         || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
         || which.isEnum()
@@ -140,12 +146,11 @@ std::optional<MergeTreePartition> tryGetPartitionOfAdoptedParts(
                 return {};
             }
 
-            /// A bound is infinite if the range is not known, or if the column has NULL: it is above all values.
+            /// A bound is infinite if the range is not known.
             const Range & part_range = index->hyperrectangle[position];
             if (part_range.left.isNull() || part_range.right.isNull())
             {
-                reason = fmt::format(
-                    "column {} has NULL in data part {}, or the data part has no min-max index for it", backQuote(column.name), part->name);
+                reason = fmt::format("data part {} has no min-max index for column {}", part->name, backQuote(column.name));
                 return {};
             }
 

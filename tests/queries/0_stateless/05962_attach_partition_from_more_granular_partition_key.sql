@@ -263,11 +263,12 @@ CREATE TABLE t_nullable_none (date Nullable(Date), x UInt64) ENGINE = MergeTree 
 
 INSERT INTO t_nullable VALUES ('2026-05-05', 1), (NULL, 2), ('2026-05-06', 3);
 
-ALTER TABLE t_nullable_month ATTACH PARTITION '2026-05-05' FROM t_nullable;
-ALTER TABLE t_nullable_month ATTACH PARTITION '2026-05-06' FROM t_nullable;
+-- The min-max index of a `Nullable` column is not used: a part that was written by an old version may not tell that it has NULL.
+ALTER TABLE t_nullable_month ATTACH PARTITION '2026-05-05' FROM t_nullable; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_nullable_month ATTACH PARTITION NULL FROM t_nullable; -- { serverError BAD_ARGUMENTS }
-SELECT _partition_id, count() FROM t_nullable_month GROUP BY _partition_id ORDER BY _partition_id;
+SELECT count() FROM t_nullable_month;
 
+-- A table without a partition key does not need it.
 ALTER TABLE t_nullable_none ATTACH PARTITION ALL FROM t_nullable;
 SELECT * FROM t_nullable_none ORDER BY x;
 

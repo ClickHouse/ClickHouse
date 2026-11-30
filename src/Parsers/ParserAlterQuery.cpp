@@ -2008,7 +2008,7 @@ ClickHouse does not read the data to find the partition of `table2`. It uses the
 - An expression of columns that have a single value in the partition of `table1`. It can have any functions. For example, `PARTITION BY date` in `table1` and `PARTITION BY toYYYYMM(date)` in `table2`, or `PARTITION BY (region, date)` in `table1` and `PARTITION BY cityHash64(region) % 16` in `table2`.
 - A column inside functions that are monotonic in the range of its values in the partition of `table1`, and that have the same value at both ends of the range. Examples of such functions are `toYYYYMM`, `toStartOfMonth`, `toDate` and `intDiv`. For example, `PARTITION BY toDate(time)` in `table1` and `PARTITION BY toYYYYMM(time)` in `table2`.
 
-Otherwise the query throws an exception, even if all rows of the partition belong to one partition of `table2`. In particular, the partition key of `table2` can use only the columns that the partition key of `table1` uses. These columns must be of an integer type, `Decimal`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, `Enum`, `String`, `FixedString`, `UUID`, `IPv4` or `IPv6`, possibly inside `Nullable` or `LowCardinality`, and must not have `NULL` in the partition.
+Otherwise the query throws an exception, even if all rows of the partition belong to one partition of `table2`. In particular, the partition key of `table2` can use only the columns that the partition key of `table1` uses. These columns must be of an integer type, `Decimal`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, `Enum`, `String`, `FixedString`, `UUID`, `IPv4` or `IPv6`, possibly inside `LowCardinality`. Columns of floating-point and `Nullable` types are not supported.
 
 ## REPLACE PARTITION {#replace-partition}
 

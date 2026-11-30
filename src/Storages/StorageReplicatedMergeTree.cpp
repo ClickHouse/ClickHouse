@@ -10108,6 +10108,19 @@ void StorageReplicatedMergeTree::replacePartitionFrom(
     if (partitions.empty())
         return;
 
+    /// With a different partition key, the partition of this table may be not found for a partition of the source table.
+    /// The partitions are attached one by one, so check all of them before anything is attached.
+    if (different_partition_key && partitions.size() > 1)
+    {
+        for (const auto & partition_id : partitions)
+        {
+            auto src_parts = src_data.getVisibleDataPartsVectorInPartition(query_context, partition_id);
+            std::erase_if(src_parts, [](const DataPartPtr & part) { return part->isEmpty(); });
+            if (!src_parts.empty())
+                (void)getPartitionOfAdoptedParts(src_parts, src_data, source_metadata_snapshot, *this, metadata_snapshot, query_context);
+        }
+    }
+
     const Stopwatch watch;
     ProfileEventsScope profile_events_scope;
     const auto zookeeper = getZooKeeper();
