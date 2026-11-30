@@ -899,7 +899,11 @@ void optimizeTreeSecondPass(
             if (frame.next_child == 0)
             {
                 if (optimizeVectorSearchWithQuantizedCodes(root, stack, query_plan, nodes, extra_settings, optimization_settings))
+                {
+                    /// The rewrite may split the plan for lazy materialization, which rebuilds its filters.
+                    lazy_materialization_applied = true;
                     break;
+                }
             }
 
             if (frame.next_child < frame.node->children.size())
