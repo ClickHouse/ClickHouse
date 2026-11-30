@@ -12,8 +12,6 @@ import runpy
 import subprocess
 import tempfile
 
-from enqueue_reviewed_prs import gh, graphql
-
 REPO = "ClickHouse/ClickHouse"
 BASE = "master"
 BRANCH = "robot/oss-changelog-sync"
@@ -32,8 +30,6 @@ OSS = "docs/resources/changelogs/oss"
 
 
 def command(*args):
-    if args[0] == "gh":
-        return gh(list(args[1:])).strip()
     return subprocess.check_output(args, text=True).strip()
 
 
@@ -123,7 +119,11 @@ def report_queue(pr, head, master):
         }
       }
     }"""
-    state = graphql(query, number=pr["number"])["repository"]["pullRequest"]
+    data = json.loads(command("gh", "api", "graphql", "-f", f"query={query}",
+                              "-F", f"number={pr['number']}"))
+    if data.get("errors"):
+        raise RuntimeError(data["errors"])
+    state = data["data"]["repository"]["pullRequest"]
     checks = json.loads(command("gh", "pr", "view", str(pr["number"]), "--repo", REPO,
                                 "--json", "headRefOid,statusCheckRollup"))
     if state["headRefOid"] != head or checks["headRefOid"] != head:
@@ -151,11 +151,16 @@ def main():
     head = None
     if pr:
         validate_pr(pr, bot_id)
-        git("fetch", "origin", BRANCH)
-        head = git("rev-parse", "FETCH_HEAD")
-        if head != pr["head"]["sha"]:
-            raise RuntimeError("PR head changed while fetching")
+        head = pr["head"]["sha"]
+        comparison = api(f"repos/{REPO}/compare/{master}...{head}")
+        # Fetch only these two histories far enough to reach their common base,
+        # rather than every branch and tag in the repository.
+        depth = max(comparison["ahead_by"], comparison["behind_by"]) + 2
+        git("fetch", "--no-tags", "--filter=blob:none", f"--depth={depth}",
+            "origin", master, head)
         base = git("merge-base", master, head)
+        if base != comparison["merge_base_commit"]["sha"]:
+            raise RuntimeError("Fetched history does not match the PR merge base")
         old_path, old_output = generated(base, generator)
         validate_diff(base, head, old_path, old_output)
         if old_path != path:
