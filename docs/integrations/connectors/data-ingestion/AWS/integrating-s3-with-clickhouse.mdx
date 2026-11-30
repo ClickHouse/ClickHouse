@@ -901,7 +901,9 @@ SETTINGS traverse_shadow_remote_data_paths = 1
 ```
 
 The setting [`traverse_shadow_remote_data_paths`](/reference/settings/session-settings/other#traverse_shadow_remote_data_paths) also counts the parts frozen with [`ALTER TABLE ... FREEZE`](/reference/statements/alter/partition#freeze-partition), which stay in the bucket until they are unfrozen, even after their table is dropped.
-A path much larger than `referenced` holds orphaned objects.
+The query does not count backups written with `BACKUP ... TO Disk('s3_disk', ...)`: they are copies of the parts, with objects of their own under the same path.
+Keep backups on a disk used only for them, as [BACKUP / RESTORE to disk](/concepts/features/backup-restore/local-disk#backuprestore-using-an-s3-disk) recommends.
+A path much larger than `referenced` can hold orphaned objects, or backups written to the same disk.
 A path smaller than `referenced` is missing objects that were deleted outside ClickHouse.
 
 ## Replicating a single shard across two AWS regions using S3 Object Storage {#s3-multi-region}
