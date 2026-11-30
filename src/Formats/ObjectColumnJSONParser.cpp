@@ -10,6 +10,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnVector.h>
+#include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDynamic.h>
@@ -30,9 +31,11 @@
 #include <IO/WriteHelpers.h>
 #include <IO/readFloatText.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 
 #include <algorithm>
+#include <charconv>
 
 
 namespace DB
@@ -297,22 +300,72 @@ ObjectColumnJSONParser::Element ObjectColumnJSONParser::makeValue(const IColumn 
         }
     };
 
-    auto set_float = [&](double value, Element::Kind finite_kind)
+    /// The parser reads the text of a whole number as an integer, see `set_big_int`, and of any other finite number as a `Double`.
+    auto set_float = [&]<typename T>(T stored)
     {
+        auto value = static_cast<double>(static_cast<std::conditional_t<std::is_same_v<T, Float64>, Float64, Float32>>(stored));
+        auto set_double = [&]
+        {
+            if constexpr (std::is_same_v<T, Float64>)
+            {
+                result.kind = Element::Kind::Double;
+                result.value.float64 = value;
+            }
+            else
+                set_column_value(Element::Kind::LazyDouble);
+        };
+
         if (!std::isfinite(value))
         {
             /// The text of a value that is not finite is a string.
             auto str = nonFiniteToString(value);
             result.kind = Element::Kind::String;
             result.value.string = {str.data(), str.size()};
+            return;
         }
-        else if (finite_kind == Element::Kind::Double)
+        if (std::trunc(value) != value)
         {
-            result.kind = Element::Kind::Double;
-            result.value.float64 = value;
+            set_double();
+            return;
         }
+        /// Below this limit the text of a whole float is its value.
+        if (std::abs(value) < (std::is_same_v<T, Float64> ? 0x1p53 : 0x1p24))
+        {
+            set_int(static_cast<Int64>(value));
+            return;
+        }
+
+        DoubleConverter<false>::BufferType buffer;
+        const char * text = buffer;
+        const char * text_end = text + writeFloatTextFastPath(stored, buffer, false);
+        bool negative = *text == '-';
+        if (!std::all_of(text + negative, text_end, isNumericASCII))
+        {
+            set_double();
+            return;
+        }
+        Int64 int_value = 0;
+        UInt64 uint_value = 0;
+        if (std::from_chars(text, text_end, int_value).ec == std::errc{})
+            set_int(int_value);
+        else if (!negative && std::from_chars(text, text_end, uint_value).ec == std::errc{})
+            set_uint(uint_value);
         else
-            set_column_value(finite_kind);
+            set_column_value(Element::Kind::LazyString);
+    };
+
+    /// The text of a decimal without a fraction is an integer.
+    auto set_decimal = [&]<typename T>(const ColumnDecimal<T> & column_decimal)
+    {
+        using NativeType = typename T::NativeType;
+        const NativeType & decimal = column_decimal.getData()[row].value;
+        NativeType multiplier = DecimalUtils::scaleMultiplier<NativeType>(column_decimal.getScale());
+        if (decimal % multiplier != 0)
+            set_column_value(Element::Kind::LazyDouble);
+        else if constexpr (is_big_int_v<NativeType>)
+            set_big_int(NativeType(decimal / multiplier));
+        else
+            set_int(static_cast<Int64>(decimal / multiplier));
     };
 
     switch (type.getTypeId())
@@ -428,19 +481,25 @@ ObjectColumnJSONParser::Element ObjectColumnJSONParser::makeValue(const IColumn 
             set_big_int(assert_cast<const ColumnInt256 &>(column).getData()[row]);
             return result;
         case TypeIndex::BFloat16:
-            set_float(static_cast<double>(static_cast<Float32>(assert_cast<const ColumnBFloat16 &>(column).getData()[row])), Element::Kind::LazyDouble);
+            set_float(assert_cast<const ColumnBFloat16 &>(column).getData()[row]);
             return result;
         case TypeIndex::Float32:
-            set_float(static_cast<double>(assert_cast<const ColumnFloat32 &>(column).getData()[row]), Element::Kind::LazyDouble);
+            set_float(assert_cast<const ColumnFloat32 &>(column).getData()[row]);
             return result;
         case TypeIndex::Float64:
-            set_float(assert_cast<const ColumnFloat64 &>(column).getData()[row], Element::Kind::Double);
+            set_float(assert_cast<const ColumnFloat64 &>(column).getData()[row]);
             return result;
         case TypeIndex::Decimal32:
+            set_decimal(assert_cast<const ColumnDecimal<Decimal32> &>(column));
+            return result;
         case TypeIndex::Decimal64:
+            set_decimal(assert_cast<const ColumnDecimal<Decimal64> &>(column));
+            return result;
         case TypeIndex::Decimal128:
+            set_decimal(assert_cast<const ColumnDecimal<Decimal128> &>(column));
+            return result;
         case TypeIndex::Decimal256:
-            set_column_value(Element::Kind::LazyDouble);
+            set_decimal(assert_cast<const ColumnDecimal<Decimal256> &>(column));
             return result;
         case TypeIndex::Date:
         case TypeIndex::Date32:
