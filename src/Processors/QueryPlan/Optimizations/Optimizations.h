@@ -366,15 +366,13 @@ void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, cons
 /// the order if the read has several streams that would have to be merged into one.
 void optimizeUniqExactInOrderLayers(QueryPlan::Node & node);
 /// `index_column_name`: the row index the main branch carries to the lazy read; each split of a plan needs its own.
-/// `accept_lazily_read_columns`: if set and false for the columns a read would move to the lazy read, the plan is kept.
 bool optimizeLazyMaterialization2(
     QueryPlan::Node & root,
     QueryPlan & query_plan,
     QueryPlan::Nodes & nodes,
     const QueryPlanOptimizationSettings & settings,
     size_t max_limit_for_lazy_materialization,
-    const String & index_column_name = "__global_row_index",
-    const std::function<bool(const Names &)> & accept_lazily_read_columns = {});
+    const String & index_column_name = "__global_row_index");
 
 /// Lazy materialization over joins, decided on one merged `ActionsDAG` for the whole subtree below the
 /// `LIMIT` rather than by splitting each step's expressions on its own. Enabled by

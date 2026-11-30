@@ -14,7 +14,6 @@ DROP TABLE IF EXISTS tab_compact;
 DROP TABLE IF EXISTS tab_name_taken;
 DROP TABLE IF EXISTS tab_tuple;
 
--- The columns are read lazily for the final rows only if the parts measure them as wide, which Compact parts do not.
 CREATE TABLE tab_wide (id UInt32, vec Array(Float32) CODEC(Quantized('rabitq', 64)), text String)
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 CREATE TABLE tab_compact (id UInt32, vec Array(Float32) CODEC(Quantized('rabitq', 64)), text String)
@@ -22,11 +21,8 @@ ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 128, min_bytes_for_w
 -- A column named like the row index of the lazy read of the final rows.
 CREATE TABLE tab_name_taken (id UInt32, __vector_search_row_index UInt32, vec Array(Float32) CODEC(Quantized('rabitq', 64)), text String)
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
--- A wide subcolumn (`t.s`) and a narrow one (`t.n`). With a non-basic map serialization the part cannot size subcolumns
--- without reading files, so it is not measured.
 CREATE TABLE tab_tuple (id UInt32, vec Array(Float32) CODEC(Quantized('rabitq', 64)), t Tuple(n UInt32, s String))
-ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-    map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 -- Three parts each.
 INSERT INTO tab_wide SELECT number, arrayMap(j -> toFloat32(sipHash64(number, j) % 2000 / 1000.0 - 1.0), range(64)), concat('row-', toString(number), '-', repeat('x', 100)) FROM numbers(0, 1500);
@@ -74,14 +70,9 @@ SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1
     SELECT id, __vector_search_row_index, left(text, 8) FROM tab_name_taken ORDER BY L2Distance(vec, (SELECT vec FROM tab_name_taken WHERE id = 123)) LIMIT 5)
 WHERE explain ILIKE '%Lazily read columns%';
 
-SELECT 'Wide subcolumn';
+SELECT 'Subcolumn';
 SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1
     SELECT id, left(t.s, 8) FROM tab_tuple ORDER BY L2Distance(vec, (SELECT vec FROM tab_tuple WHERE id = 123)) LIMIT 5)
-WHERE explain ILIKE '%Lazily read columns%';
-
-SELECT 'Narrow subcolumn';
-SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1
-    SELECT id, t.n FROM tab_tuple ORDER BY L2Distance(vec, (SELECT vec FROM tab_tuple WHERE id = 123)) LIMIT 5)
 WHERE explain ILIKE '%Lazily read columns%';
 
 SELECT 'Rows';

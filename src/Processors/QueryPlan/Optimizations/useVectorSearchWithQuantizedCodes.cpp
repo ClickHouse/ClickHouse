@@ -341,32 +341,7 @@ bool rewriteToShortlist(
 
     /// All checks passed - rewrite the plan.
 
-    /// 0. Move the wide returned columns to a lazy read above the final LIMIT (it costs a round of reads of its own).
-    auto are_wide_columns = [&](const Names & columns)
-    {
-        static constexpr size_t min_uncompressed_bytes_per_row = 64;
-
-        /// Compact parts do not know their column sizes from memory, so only the other parts are measured.
-        size_t rows = 0;
-        size_t bytes = 0;
-        for (const auto & part : read_step->getParts())
-        {
-            const auto sizes = part.data_part->getColumnAndSubcolumnSizes(columns, /*with_columns=*/ true, /*only_from_memory=*/ true);
-            if (!sizes)
-                continue;
-            size_t part_bytes = 0;
-            for (const auto & [name, size] : *sizes)
-                part_bytes += size.data_uncompressed;
-            if (part_bytes == 0)
-                continue;
-            rows += part.data_part->rows_count;
-            bytes += part_bytes;
-        }
-        if (rows == 0)
-            return false;
-        return bytes >= min_uncompressed_bytes_per_row * rows;
-    };
-
+    /// 0. Move the returned columns to a lazy read above the final LIMIT.
     auto headers_have_row_index_name = [&]
     {
         VectorWithMemoryTracking<const QueryPlan::Node *> split_nodes{limit_node, sorting_node, expression_node};
@@ -382,8 +357,7 @@ bool rewriteToShortlist(
         && context->getSettingsRef()[Setting::vector_search_lazy_materialization_after_rescoring]
         && !headers_have_row_index_name()
         && optimizeLazyMaterialization2(
-            *limit_node, query_plan, nodes, optimization_settings, max_limit_for_lazy_materialization, returned_columns_row_index_name,
-            are_wide_columns))
+            *limit_node, query_plan, nodes, optimization_settings, max_limit_for_lazy_materialization, returned_columns_row_index_name))
     {
         /// The main branch is the first input of `JoinLazyColumnsStep`, below the expressions over the lazily read columns.
         QueryPlan::Node * node = limit_node;

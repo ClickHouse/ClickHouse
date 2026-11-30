@@ -7,16 +7,16 @@ Lazily read columns: id, text, vec
 Wide parts, shortlist of LIMIT rows
 Lazily read columns: id, text, vec
 Wide parts, narrow returned columns
-Lazily read columns: id, vec
+Lazily read columns: vec
+Lazily read columns: id
 Compact parts
-Lazily read columns: id, text, vec
+Lazily read columns: vec
+Lazily read columns: id, text
 Name of the row index taken
 Lazily read columns: id, __vector_search_row_index, text, vec
-Wide subcolumn
+Subcolumn
 Lazily read columns: vec
 Lazily read columns: id, t.s
-Narrow subcolumn
-Lazily read columns: id, t.n, vec
 Rows
 123	row-123-	0
 3160	row-3160	4.824
