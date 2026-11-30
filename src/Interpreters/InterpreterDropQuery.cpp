@@ -28,6 +28,7 @@
 #include <Common/re2.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/ZooKeeper/KeeperException.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Databases/DatabaseReplicated.h>
@@ -721,7 +722,21 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                 tables_to_prepare.clear();
                 tables_to_prepare_early.clear();
                 tables_to_drop.clear();
-                database->stopReplication();
+                try
+                {
+                    database->stopReplication();
+                }
+                catch (Coordination::Exception & e)
+                {
+                    /// A DROP does not need replication stopped cleanly: the database is going away, and the
+                    /// ephemeral nodes it holds are released when the Keeper session expires. A DETACH keeps
+                    /// the database on disk to be reattached, so there the error still matters.
+                    if (!drop || !Coordination::isHardwareError(e.code))
+                        throw;
+                    tryLogCurrentException(
+                        getLogger("InterpreterDropQuery"),
+                        fmt::format("Failed to stop replication of database {} before dropping it", backQuoteIfNeed(database_name)));
+                }
                 collect_and_check_tables();
             }
 
@@ -984,7 +999,7 @@ void InterpreterDropQuery::extendQueryLogElemImpl(DB::QueryLogElement & elem, co
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Unexpected type for list of table names.");
 
             String query_database = identifier->getDatabaseName();
-            String query_table = identifier->shortName();
+            String query_table = identifier->getTableName();
             if (!query_database.empty() && query_table.empty())
             {
                 elem.query_databases.insert(backQuoteIfNeed(query_database));
