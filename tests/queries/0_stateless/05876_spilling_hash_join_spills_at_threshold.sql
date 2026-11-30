@@ -206,13 +206,15 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'spill\_at\_threshold\_%'
 ORDER BY event_time_microseconds;
 
--- What the join holds when it switches: below the threshold, and above 0.7 of it. The row lists of `duplicate keys spill`
--- are counted after each insert, so it can switch above the threshold. `new key after repeated blocks` switches on a block
--- larger than the threshold, holding the 1000 keys of its first block.
+-- What the join holds when it switches: below the threshold, and above 0.7 of it with one build slot (the serial layout,
+-- or one thread). Each concurrent build thread can lower it by a block it has in flight, so the other rows check above half.
+-- The row lists of `duplicate keys spill` are counted after each insert, so it can switch above the threshold.
+-- `new key after repeated blocks` switches on a block larger than the threshold, holding the 1000 keys of its first block.
 SELECT
     replaceOne(log_comment, 'spill_at_threshold_', '') AS query,
     ProfileEvents['JoinSpillingHashJoinBytesAtSwitch'] < toUInt64(Settings['max_bytes_before_external_join']) AS below_threshold,
-    ProfileEvents['JoinSpillingHashJoinBytesAtSwitch'] > toUInt64(Settings['max_bytes_before_external_join']) * 0.7 AS above_0_7
+    ProfileEvents['JoinSpillingHashJoinBytesAtSwitch'] > toUInt64(Settings['max_bytes_before_external_join'])
+        * if(Settings['hash_join_layout'] = 'serial' OR Settings['max_threads'] = '1', 0.7, 0.5) AS above_floor
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'spill\_at\_threshold\_%'
     AND ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] > 0
