@@ -51,6 +51,7 @@ struct GaloisField
     }
 
     UInt8 inverse(UInt8 a) const
+    /// The erasure coders of Hadoop, compatible with its parity; each class names its Hadoop counterpart.
     {
         return a == 0 ? 0 : exp[(255 - log[a]) % 255];
     }

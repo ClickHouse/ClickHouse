@@ -13,6 +13,7 @@
 #include <zlib.h>
 
 
+/// `Sender`, `PacketReceiver`, `PacketHeader` and `DFSPacket` in Hadoop, the messages of `datatransfer.proto`.
 namespace DB
 {
 
@@ -27,6 +28,7 @@ namespace HDFS
 {
 
 static constexpr size_t MAX_MESSAGE_SIZE = 10 * 1024 * 1024;
+/// The default of `dfs.data.transfer.max.packet.size`: `PacketReceiver.MAX_PACKET_SIZE` in Hadoop.
 static constexpr size_t MAX_PACKET_SIZE = 16 * 1024 * 1024;
 
 void connectSocket(Poco::Net::StreamSocket & socket, const Poco::Net::SocketAddress & address, Poco::Timespan timeout)
@@ -61,6 +63,7 @@ DataNodeConnection::~DataNodeConnection()
     out_buffer->cancel();
 }
 
+/// The same as `Sender.op` and `Sender.send` in Hadoop.
 String serializeDataTransferRequest(DataTransferOp op, std::string_view message)
 {
     String request(3, '\0');
@@ -84,6 +87,7 @@ void DataNodeConnection::sendMessage(std::string_view message)
     out_buffer->next();
 }
 
+/// The same as `PBHelperClient.vintPrefixed` in Hadoop.
 String DataNodeConnection::receiveMessage()
 {
     UInt64 size = 0;
@@ -95,6 +99,7 @@ String DataNodeConnection::receiveMessage()
     return message;
 }
 
+/// `BlockOpResponseProto` of `datatransfer.proto`.
 BlockOpResponse DataNodeConnection::receiveResponse()
 {
     BlockOpResponse response;
@@ -107,6 +112,7 @@ bool DataNodeConnection::hasDataToRead()
     return in_buffer->hasPendingData() || socket.poll(Poco::Timespan(0), Poco::Net::Socket::SELECT_READ);
 }
 
+/// The same as `DataTransferProtoUtil.checkBlockOpStatus` in Hadoop.
 void checkResponse(const BlockOpResponse & response, const DatanodeInfo & datanode, std::string_view operation)
 {
     if (response.status == DataTransferStatus::Success)
@@ -174,6 +180,7 @@ void verifyChecksums(ChecksumType type, UInt32 bytes_per_checksum, UInt64 offset
     });
 }
 
+/// The same as `PacketReceiver.doRead` in Hadoop.
 Packet readPacket(ReadBuffer & in)
 {
     UInt32 payload_length = 0;
@@ -199,6 +206,7 @@ Packet readPacket(ReadBuffer & in)
     return packet;
 }
 
+/// The same layout as `DFSPacket.writeTo` and `PacketHeader.putInBuffer` in Hadoop.
 String serializePacket(const PacketHeader & header, ChecksumType checksum_type, UInt32 bytes_per_checksum, std::string_view data)
 {
     String serialized_header;

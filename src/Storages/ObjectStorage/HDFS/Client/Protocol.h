@@ -17,6 +17,12 @@
 /// Only the messages and the fields that are used are represented. The parsers skip the unknown fields,
 /// so the client works with both Hadoop 2 and Hadoop 3. The serializers write all `required` fields,
 /// because the servers reject messages without them.
+///
+/// The messages are hand-written protobuf, see `ProtobufWireReader` and `ProtobufWireWriter` in IO/ProtobufWire.h.
+/// The field numbers and names come from the .proto files of Hadoop:
+/// https://github.com/apache/hadoop/tree/rel/release-3.4.1/hadoop-common-project/hadoop-common/src/main/proto
+/// https://github.com/apache/hadoop/tree/rel/release-3.4.1/hadoop-hdfs-project/hadoop-hdfs-client/src/main/proto
+/// Everything else (framing, retries, pipeline logic) follows the Java client, whose classes are named next to the code.
 
 namespace DB::HDFS
 {
@@ -72,7 +78,7 @@ void writeMessage(ProtobufWireWriter & writer, UInt32 field, F && serialize)
     writer.writeBytes(field, nested);
 }
 
-/// `TokenProto`: a delegation or block access token.
+/// `TokenProto`: a delegation or block access token. In `Security.proto`.
 struct Token
 {
     String identifier;
@@ -84,7 +90,7 @@ struct Token
     void serialize(ProtobufWireWriter & writer) const;
 };
 
-/// `ExtendedBlockProto`
+/// `ExtendedBlockProto` of `hdfs.proto`.
 struct ExtendedBlock
 {
     String pool_id;
@@ -96,7 +102,7 @@ struct ExtendedBlock
     void serialize(ProtobufWireWriter & writer) const;
 };
 
-/// `DatanodeIDProto` and the part of `DatanodeInfoProto` that is used.
+/// `DatanodeIDProto` and the part of `DatanodeInfoProto` that is used. In `hdfs.proto`.
 struct DatanodeInfo
 {
     String ip_address;
@@ -120,6 +126,7 @@ struct DatanodeInfo
 
 /// `LocatedBlockProto`. For erasure-coded files it describes a block group, with the index of
 /// the internal block on each location in `block_indices` and a token for each location in `block_tokens`.
+/// The message is in `hdfs.proto`.
 struct LocatedBlock
 {
     ExtendedBlock block;
@@ -135,6 +142,7 @@ struct LocatedBlock
 };
 
 /// `ErasureCodingPolicyProto`. The id 0 is the replication, the ids of the system policies are filled with their schemas.
+/// The message is in `hdfs.proto`.
 struct ErasureCodingPolicy
 {
     UInt32 id = 0;
@@ -149,7 +157,7 @@ struct ErasureCodingPolicy
     void parse(std::string_view data);
 };
 
-/// `LocatedBlocksProto`
+/// `LocatedBlocksProto` of `hdfs.proto`.
 struct LocatedBlocks
 {
     UInt64 file_length = 0;
@@ -164,9 +172,10 @@ struct LocatedBlocks
     void parse(std::string_view data);
 };
 
-/// `HdfsFileStatusProto`
+/// `HdfsFileStatusProto` of `hdfs.proto`.
 struct FileStatus
 {
+    /// `HdfsFileStatusProto.FileType`
     enum class Type : UInt8
     {
         Directory = 1,
@@ -196,7 +205,7 @@ struct FileStatus
     void parse(std::string_view data);
 };
 
-/// `ChecksumTypeProto`
+/// `ChecksumTypeProto` of `hdfs.proto`.
 enum class ChecksumType : UInt8
 {
     Null = 0,
@@ -204,7 +213,7 @@ enum class ChecksumType : UInt8
     CRC32C = 2,
 };
 
-/// `Status` of the data transfer protocol.
+/// `Status` of the data transfer protocol. In `datatransfer.proto`.
 enum class DataTransferStatus : UInt8
 {
     Success = 0,
@@ -219,7 +228,7 @@ enum class DataTransferStatus : UInt8
     InProgress = 12,
 };
 
-/// `BlockOpResponseProto`
+/// `BlockOpResponseProto` of `datatransfer.proto`.
 struct BlockOpResponse
 {
     DataTransferStatus status = DataTransferStatus::Error;
@@ -233,7 +242,7 @@ struct BlockOpResponse
     void parse(std::string_view data);
 };
 
-/// `PacketHeaderProto`
+/// `PacketHeaderProto` of `datatransfer.proto`.
 struct PacketHeader
 {
     Int64 offset_in_block = 0;
@@ -246,7 +255,7 @@ struct PacketHeader
     void serialize(ProtobufWireWriter & writer) const;
 };
 
-/// `PipelineAckProto`
+/// `PipelineAckProto` of `datatransfer.proto`.
 struct PipelineAck
 {
     Int64 seqno = 0;
@@ -255,7 +264,7 @@ struct PipelineAck
     void parse(std::string_view data);
 };
 
-/// The opcodes of the data transfer protocol.
+/// The opcodes of the data transfer protocol. The same as `Op` in Hadoop.
 enum class DataTransferOp : UInt8
 {
     WriteBlock = 80,
@@ -265,9 +274,10 @@ enum class DataTransferOp : UInt8
 };
 
 /// The version of the data transfer protocol, which is the first field of every request to a datanode.
+/// The same as `DataTransferProtocol.DATA_TRANSFER_VERSION` in Hadoop.
 constexpr UInt16 DATA_TRANSFER_VERSION = 28;
 
-/// `OpWriteBlockProto.BlockConstructionStage`
+/// `OpWriteBlockProto.BlockConstructionStage` of `datatransfer.proto`.
 enum class BlockConstructionStage : UInt8
 {
     PipelineSetupAppend = 0,
@@ -281,10 +291,10 @@ enum class BlockConstructionStage : UInt8
     TransferFinalized = 8,
 };
 
-/// Serializes `BaseHeaderProto` with the block and its token.
+/// Serializes `BaseHeaderProto` with the block and its token. In `datatransfer.proto`.
 void serializeBaseHeader(ProtobufWireWriter & writer, UInt32 field, const ExtendedBlock & block, const Token & token);
 
-/// Serializes `ClientOperationHeaderProto`.
+/// Serializes `ClientOperationHeaderProto`. In `datatransfer.proto`.
 void serializeClientOperationHeader(ProtobufWireWriter & writer, UInt32 field, const ExtendedBlock & block, const Token & token, const String & client_name);
 
 String toString(DataTransferStatus status);

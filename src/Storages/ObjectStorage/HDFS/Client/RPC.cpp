@@ -33,6 +33,8 @@
 #endif
 
 
+/// Hadoop IPC: `org.apache.hadoop.ipc.Client`, `ProtobufRpcEngine2` and `SaslRpcClient` in Hadoop.
+/// The messages: `RpcHeader.proto`, `IpcConnectionContext.proto`, `ProtobufRpcEngine2.proto` and `Security.proto`.
 namespace DB
 {
 
@@ -72,22 +74,24 @@ namespace
 {
 
 /// The magic bytes, the version of the protocol and the service class of the connection header.
+/// The same as `RpcConstants.HEADER`, `RpcConstants.CURRENT_VERSION` and `Server.AuthProtocol` in Hadoop.
 constexpr char RPC_HEADER_MAGIC[] = {'h', 'r', 'p', 'c'};
 constexpr UInt8 RPC_VERSION = 9;
 constexpr UInt8 AUTH_PROTOCOL_NONE = 0;
 constexpr UInt8 AUTH_PROTOCOL_SASL = 0xDF;
 
 /// The special call ids.
+/// The same as `RpcConstants.CONNECTION_CONTEXT_CALL_ID` and `Server.AuthProtocol.SASL` in Hadoop.
 constexpr Int32 CONNECTION_CONTEXT_CALL_ID = -3;
 constexpr Int32 SASL_CALL_ID = -33;
 
-/// `RpcKindProto.RPC_PROTOCOL_BUFFER`
+/// `RpcKindProto.RPC_PROTOCOL_BUFFER` of `RpcHeader.proto`.
 constexpr UInt64 RPC_PROTOCOL_BUFFER = 2;
 
 /// The limit of `ipc.maximum.response.length` in Hadoop.
 constexpr size_t MAX_RESPONSE_SIZE = 128 * 1024 * 1024;
 
-/// `RpcSaslProto.SaslState`
+/// `RpcSaslProto.SaslState` of `RpcHeader.proto`.
 enum class SaslState : UInt8
 {
     Success = 0,
@@ -100,6 +104,7 @@ enum class SaslState : UInt8
 
 /// `RpcSaslProto.SaslAuth`. The server compares the method chosen by the client with the offered ones as messages,
 /// so the optional fields are sent back as they were received, even if they are empty.
+/// The message is in `RpcHeader.proto`.
 struct SaslAuth
 {
     String method;
@@ -115,11 +120,11 @@ struct SaslAuth
         {
             switch (reader.field())
             {
-                case 1: method = reader.string(); break;
-                case 2: mechanism = reader.string(); break;
-                case 3: protocol = reader.string(); break;
-                case 4: server_id = reader.string(); break;
-                case 5: challenge = reader.string(); break;
+                case 1: method = reader.string(); break; /// method
+                case 2: mechanism = reader.string(); break; /// mechanism
+                case 3: protocol = reader.string(); break; /// protocol
+                case 4: server_id = reader.string(); break; /// serverId
+                case 5: challenge = reader.string(); break; /// challenge
                 default: reader.skip();
             }
         }
@@ -127,16 +132,16 @@ struct SaslAuth
 
     void serialize(ProtobufWireWriter & writer) const
     {
-        writer.writeBytes(1, method);
-        writer.writeBytes(2, mechanism);
+        writer.writeBytes(1, method); /// method
+        writer.writeBytes(2, mechanism); /// mechanism
         if (protocol)
-            writer.writeBytes(3, *protocol);
+            writer.writeBytes(3, *protocol); /// protocol
         if (server_id)
-            writer.writeBytes(4, *server_id);
+            writer.writeBytes(4, *server_id); /// serverId
     }
 };
 
-/// `RpcSaslProto`
+/// `RpcSaslProto` of `RpcHeader.proto`.
 struct SaslMessage
 {
     SaslState state = SaslState::Negotiate;
@@ -150,7 +155,7 @@ struct SaslMessage
         {
             switch (reader.field())
             {
-                case 2:
+                case 2: /// state
                 {
                     UInt64 value = reader.varint();
                     if (value > 5)
@@ -158,8 +163,8 @@ struct SaslMessage
                     state = static_cast<SaslState>(value);
                     break;
                 }
-                case 3: token = reader.string(); break;
-                case 4: auths.emplace_back().parse(reader.bytes()); break;
+                case 3: token = reader.string(); break; /// token
+                case 4: auths.emplace_back().parse(reader.bytes()); break; /// auths: SaslAuth
                 default: reader.skip();
             }
         }
@@ -169,11 +174,11 @@ struct SaslMessage
     {
         String result;
         ProtobufWireWriter writer(result);
-        writer.writeVarint(2, static_cast<UInt64>(state));
+        writer.writeVarint(2, static_cast<UInt64>(state)); /// state
         if (token)
-            writer.writeBytes(3, *token);
+            writer.writeBytes(3, *token); /// token
         for (const auto & auth : auths)
-            writeMessage(writer, 4, [&](ProtobufWireWriter & w) { auth.serialize(w); });
+            writeMessage(writer, 4, [&](ProtobufWireWriter & w) { auth.serialize(w); }); /// auths: SaslAuth
         return result;
     }
 };
@@ -189,21 +194,23 @@ String randomBytes(size_t size)
     return result;
 }
 
+/// The same as `ClientId.getClientId` in Hadoop: 16 random bytes.
 const String & getClientId()
 {
     static const String client_id = randomBytes(16);
     return client_id;
 }
 
+/// `RpcRequestHeaderProto` of `RpcHeader.proto`.
 String serializeRequestHeader(Int32 call_id, Int32 retry_count = -1)
 {
     String result;
     ProtobufWireWriter writer(result);
-    writer.writeVarint(1, RPC_PROTOCOL_BUFFER);
-    writer.writeVarint(2, 0); /// RPC_FINAL_PACKET
-    writer.writeSignedVarint(3, call_id);
-    writer.writeBytes(4, getClientId());
-    writer.writeSignedVarint(5, retry_count);
+    writer.writeVarint(1, RPC_PROTOCOL_BUFFER); /// rpcKind
+    writer.writeVarint(2, 0); /// rpcOp: RPC_FINAL_PACKET
+    writer.writeSignedVarint(3, call_id); /// callId
+    writer.writeBytes(4, getClientId()); /// clientId
+    writer.writeSignedVarint(5, retry_count); /// retryCount
     return result;
 }
 
@@ -220,6 +227,7 @@ public:
 
 /// `DIGEST-MD5` with the `auth` quality of protection: https://www.rfc-editor.org/rfc/rfc2831
 /// The user name and the password are the encoded identifier and password of a token, as in Hadoop.
+/// See `SaslRpcClient.SaslClientCallbackHandler` and `SaslRpcServer.encodeIdentifier` in Hadoop.
 class DigestMD5Mechanism : public SaslMechanism
 {
 public:
@@ -510,12 +518,14 @@ public:
     {
         reusable = false;
 
+        /// `RequestHeaderProto` of `ProtobufRpcEngine2.proto`.
         String request_header;
         ProtobufWireWriter writer(request_header);
-        writer.writeBytes(1, method);
-        writer.writeBytes(2, client.protocol);
+        writer.writeBytes(1, method); /// methodName
+        writer.writeBytes(2, client.protocol); /// declaringClassProtocolName
         writer.writeVarint(3, 1); /// clientProtocolVersion
 
+        /// The frame of `Client.Connection.sendRpcRequest` and `ProtobufRpcEngine2.RpcProtobufRequest` in Hadoop.
         String frame;
         ProtobufWireWriter::appendDelimited(frame, serializeRequestHeader(call_id, retry_count));
         ProtobufWireWriter::appendDelimited(frame, request_header);
@@ -566,6 +576,7 @@ private:
         out = std::make_unique<WriteBufferFromPocoSocket>(socket);
     }
 
+    /// The same order as in `Client.Connection.setupIOstreams` in Hadoop.
     void handshake()
     {
         if (client.credentials.use_kerberos || (client.token && !client.token->identifier.empty()))
@@ -586,6 +597,7 @@ private:
         sendConnectionContext(/* with_user= */ true);
     }
 
+    /// The same as `Client.Connection.writeConnectionHeader` in Hadoop.
     void sendConnectionHeader(UInt8 auth_protocol)
     {
         out->write(RPC_HEADER_MAGIC, sizeof(RPC_HEADER_MAGIC));
@@ -595,14 +607,16 @@ private:
         out->next();
     }
 
+    /// The same as `Client.Connection.writeConnectionContext` in Hadoop.
     void sendConnectionContext(bool with_user)
     {
-        /// `IpcConnectionContextProto`
+        /// `IpcConnectionContextProto` of `IpcConnectionContext.proto`.
         String context;
         ProtobufWireWriter writer(context);
+        /// `userInfo` is `UserInformationProto` with the field 1 `effectiveUser`.
         if (with_user)
-            writeMessage(writer, 2, [&](ProtobufWireWriter & w) { w.writeBytes(1, client.credentials.user); });
-        writer.writeBytes(3, client.protocol);
+            writeMessage(writer, 2, [&](ProtobufWireWriter & w) { w.writeBytes(1, client.credentials.user); }); /// userInfo
+        writer.writeBytes(3, client.protocol); /// protocol
 
         String frame;
         ProtobufWireWriter::appendDelimited(frame, serializeRequestHeader(CONNECTION_CONTEXT_CALL_ID));
@@ -610,6 +624,7 @@ private:
         sendFrame(frame);
     }
 
+    /// The same as `SaslRpcClient.sendSaslMessage` in Hadoop.
     void sendSasl(const SaslMessage & message)
     {
         String frame;
@@ -619,6 +634,7 @@ private:
     }
 
     /// Returns the method of the authentication: `TOKEN`, `KERBEROS`, or `SIMPLE` if the server allows it.
+    /// The same as `SaslRpcClient.saslConnect` in Hadoop.
     String authenticate()
     {
         const bool has_token = client.token && !client.token->identifier.empty();
@@ -639,6 +655,7 @@ private:
                 case SaslState::Negotiate:
                 {
                     /// The first method offered by the server that the client can use, the same as in Hadoop.
+                    /// See `SaslRpcClient.selectSaslClient`.
                     const SaslAuth * chosen = nullptr;
                     String offered;
                     for (const auto & auth : message.auths)
@@ -709,6 +726,7 @@ private:
         out->next();
     }
 
+    /// The same as `Client.Connection.receiveRpcResponse` and `Client.IpcStreams.readResponse` in Hadoop.
     Response receiveResponse()
     {
         UInt32 size = 0;
@@ -720,16 +738,17 @@ private:
 
         ProtobufWireReader rest(frame);
         Response response;
+        /// `RpcResponseHeaderProto` of `RpcHeader.proto`.
         MessageReader header(rest.readBytes());
         UInt64 status = 0;
         while (header.next())
         {
             switch (header.field())
             {
-                case 1: response.call_id = static_cast<Int32>(static_cast<UInt32>(header.varint())); break;
-                case 2: status = header.varint(); break;
-                case 4: response.exception_class = header.string(); break;
-                case 5: response.error_message = header.string(); break;
+                case 1: response.call_id = static_cast<Int32>(static_cast<UInt32>(header.varint())); break; /// callId
+                case 2: status = header.varint(); break; /// status
+                case 4: response.exception_class = header.string(); break; /// exceptionClassName
+                case 5: response.error_message = header.string(); break; /// errorMsg
                 default: header.skip();
             }
         }
@@ -784,6 +803,7 @@ String RPCClient::getAddress() const
     return fmt::format("{}:{}", host, port);
 }
 
+/// The same as `Client.nextCallId` in Hadoop.
 Int32 nextRPCCallId()
 {
     static std::atomic<UInt32> counter = 0;

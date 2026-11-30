@@ -20,6 +20,8 @@
 #include <boost/algorithm/string/replace.hpp>
 
 
+/// `BlockReaderFactory`, `BlockReaderRemote`, `BlockReaderLocal` and `BlockReaderLocalLegacy` in Hadoop.
+/// The messages are of `datatransfer.proto` and `ClientDatanodeProtocol.proto`.
 namespace DB
 {
 
@@ -63,7 +65,7 @@ String describe(const ExtendedBlock & block, const DatanodeInfo & datanode)
     return fmt::format("block {}_{} on {}", block.block_id, block.generation_stamp, datanode.toString());
 }
 
-/// Reads a block over the network with `OP_READ_BLOCK`.
+/// Reads a block over the network with `OP_READ_BLOCK`. The same as `BlockReaderRemote` in Hadoop.
 class RemoteBlockReader : public BlockReader
 {
 public:
@@ -74,11 +76,12 @@ public:
         , position(offset)
         , end(offset + length)
     {
+        /// `OpReadBlockProto` of `datatransfer.proto`, the same as `Sender.readBlock` in Hadoop.
         String request;
         ProtobufWireWriter writer(request);
-        serializeClientOperationHeader(writer, 1, block, token, context.client_name);
-        writer.writeVarint(2, offset);
-        writer.writeVarint(3, length);
+        serializeClientOperationHeader(writer, 1, block, token, context.client_name); /// header
+        writer.writeVarint(2, offset); /// offset
+        writer.writeVarint(3, length); /// len
         connection.sendRequest(DataTransferOp::ReadBlock, request);
 
         BlockOpResponse response = connection.receiveResponse();
@@ -113,6 +116,7 @@ public:
     }
 
 private:
+    /// The same as `BlockReaderRemote.readNextPacket` in Hadoop.
     void nextPacket()
     {
         if (packet.header.last_packet_in_block)
@@ -133,6 +137,7 @@ private:
 
     /// After the requested range, the datanode sends an empty last packet, and the client confirms
     /// that the data was received and its checksums were verified.
+    /// The same as `BlockReaderRemote.readTrailingEmptyPacket` and `BlockReaderRemote.sendReadResult` in Hadoop.
     void finish()
     {
         if (finished)
@@ -145,9 +150,10 @@ private:
             packet_pos = packet.data.size();
         }
 
+        /// `ClientReadStatusProto` of `datatransfer.proto`.
         String status;
         ProtobufWireWriter writer(status);
-        writer.writeVarint(1, static_cast<UInt64>(checksum_type == ChecksumType::Null ? DataTransferStatus::Success : DataTransferStatus::ChecksumOk));
+        writer.writeVarint(1, static_cast<UInt64>(checksum_type == ChecksumType::Null ? DataTransferStatus::Success : DataTransferStatus::ChecksumOk)); /// status
         connection.sendMessage(status);
     }
 
@@ -180,6 +186,7 @@ private:
 };
 
 /// Reads a block from the files of the datanode: the data file and the meta file with a header and the checksums.
+/// The same as `BlockReaderLocal` in Hadoop.
 class LocalBlockReader : public BlockReader
 {
 public:
@@ -191,6 +198,7 @@ public:
         , end(offset + length)
     {
         /// The header of the meta file: the version (2 bytes), the checksum type (1 byte) and the bytes per checksum (4 bytes).
+        /// The same as `BlockMetadataHeader` in Hadoop.
         char header[7];
         if (preadFull(meta_fd.get(), header, sizeof(header), 0) != sizeof(header))
             throw Exception(ErrorCodes::INCORRECT_DATA, "The meta file of {} is shorter than its header", description);
@@ -289,6 +297,7 @@ private:
 
 
 /// `REQUEST_SHORT_CIRCUIT_FDS`: the datanode sends the open data and meta files of the block over the Unix domain socket.
+/// The same as `BlockReaderFactory.requestFileDescriptors` in Hadoop.
 std::pair<FileDescriptor, FileDescriptor> requestShortCircuitFds(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
 {
     const String path = boost::replace_all_copy(context.settings->domain_socket_path, "_PORT", std::to_string(datanode.xfer_port));
@@ -296,9 +305,10 @@ std::pair<FileDescriptor, FileDescriptor> requestShortCircuitFds(const BlockRead
     socket.setReceiveTimeout(context.settings->input_read_timeout);
     socket.setSendTimeout(context.settings->input_write_timeout);
 
+    /// `OpRequestShortCircuitAccessProto` of `datatransfer.proto`, as `Sender.requestShortCircuitFds` in Hadoop.
     String message;
     ProtobufWireWriter writer(message);
-    serializeBaseHeader(writer, 1, block, token);
+    serializeBaseHeader(writer, 1, block, token); /// header: BaseHeaderProto
     writer.writeVarint(2, 1); /// maxVersion
     const String request = serializeDataTransferRequest(DataTransferOp::RequestShortCircuitFds, message);
     for (size_t sent = 0; sent < request.size();)
@@ -380,25 +390,28 @@ std::pair<FileDescriptor, FileDescriptor> requestShortCircuitFds(const BlockRead
 }
 
 /// `getBlockLocalPathInfo`: the datanode returns the paths of the files of the block.
+/// The same as `BlockReaderLocalLegacy` in Hadoop.
 std::pair<FileDescriptor, FileDescriptor> openLocalBlockFiles(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
 {
     auto rpc = createDatanodeRPCClient(context, datanode, token, /* use_ip= */ true);
 
+    /// `GetBlockLocalPathInfoRequestProto` of `ClientDatanodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writeMessage(writer, 1, [&](ProtobufWireWriter & w) { block.serialize(w); });
-    writeMessage(writer, 2, [&](ProtobufWireWriter & w) { token.serialize(w); });
+    writeMessage(writer, 1, [&](ProtobufWireWriter & w) { block.serialize(w); }); /// block: ExtendedBlockProto
+    writeMessage(writer, 2, [&](ProtobufWireWriter & w) { token.serialize(w); }); /// token: TokenProto
 
     String data_path;
     String meta_path;
     const String response = rpc->call("getBlockLocalPathInfo", request, true);
+    /// `GetBlockLocalPathInfoResponseProto` of `ClientDatanodeProtocol.proto`.
     MessageReader reader(response);
     while (reader.next())
     {
         switch (reader.field())
         {
-            case 2: data_path = reader.string(); break;
-            case 3: meta_path = reader.string(); break;
+            case 2: data_path = reader.string(); break; /// localPath
+            case 3: meta_path = reader.string(); break; /// localMetaPath
             default: reader.skip();
         }
     }
@@ -423,6 +436,7 @@ bool isLocalDatanode(const DatanodeInfo & datanode)
 }
 
 
+/// The same choice of the reader as in `BlockReaderFactory.build` in Hadoop.
 BlockReaderPtr openBlockReader(
     const BlockReaderContext & context,
     const DatanodeInfo & datanode,
@@ -457,10 +471,12 @@ UInt64 getReplicaVisibleLength(const BlockReaderContext & context, const Datanod
 {
     auto rpc = createDatanodeRPCClient(context, datanode, token, /* use_ip= */ false);
 
+    /// `GetReplicaVisibleLengthRequestProto` of `ClientDatanodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writeMessage(writer, 1, [&](ProtobufWireWriter & w) { block.serialize(w); });
+    writeMessage(writer, 1, [&](ProtobufWireWriter & w) { block.serialize(w); }); /// block: ExtendedBlockProto
     /// The field is `uint64`, but the datanode sends -1 for a replica that is being recovered.
+    /// The field 1 is `length` of `GetReplicaVisibleLengthResponseProto`.
     const auto length = static_cast<Int64>(getVarintField(rpc->call("getReplicaVisibleLength", request, true), 1).value_or(0));
     if (length < 0)
         throw Exception(ErrorCodes::HDFS_ERROR, "HDFS datanode {} does not know the length of the replica of the block {}, which is being recovered",

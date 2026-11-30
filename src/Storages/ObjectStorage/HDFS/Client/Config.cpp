@@ -12,6 +12,7 @@
 #include <limits>
 
 
+/// The keys and the defaults are of libhdfs3, the namenode HA is read as by `DFSUtilClient` in Hadoop.
 namespace DB
 {
 
@@ -173,6 +174,7 @@ ClientSettings::ClientSettings(const Configuration & config_)
     /// `dfs.client.log.severity`.
 }
 
+/// The same as `DFSUtilClient.getNameNodeIds` and `DFSUtilClient.getAddressesForNameserviceId` in Hadoop.
 VectorWithMemoryTracking<String> ClientSettings::getNameNodesOfNameService(const String & name) const
 {
     VectorWithMemoryTracking<String> result;

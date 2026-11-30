@@ -5,6 +5,8 @@
 #include <fmt/format.h>
 
 
+/// The messages of `hdfs.proto` and `datatransfer.proto`, and `TokenProto` of `Security.proto`.
+/// In Hadoop, they are converted from and to the Java classes by `PBHelperClient`.
 namespace DB
 {
 
@@ -90,6 +92,7 @@ std::optional<UInt64> getVarintField(std::string_view data, UInt32 field)
     return result;
 }
 
+/// `TokenProto` of `Security.proto`.
 void Token::parse(std::string_view data)
 {
     MessageReader reader(data);
@@ -97,10 +100,10 @@ void Token::parse(std::string_view data)
     {
         switch (reader.field())
         {
-            case 1: identifier = reader.string(); break;
-            case 2: password = reader.string(); break;
-            case 3: kind = reader.string(); break;
-            case 4: service = reader.string(); break;
+            case 1: identifier = reader.string(); break; /// identifier
+            case 2: password = reader.string(); break; /// password
+            case 3: kind = reader.string(); break; /// kind
+            case 4: service = reader.string(); break; /// service
             default: reader.skip();
         }
     }
@@ -108,13 +111,14 @@ void Token::parse(std::string_view data)
 
 void Token::serialize(ProtobufWireWriter & writer) const
 {
-    writer.writeBytes(1, identifier);
-    writer.writeBytes(2, password);
-    writer.writeBytes(3, kind);
-    writer.writeBytes(4, service);
+    writer.writeBytes(1, identifier); /// identifier
+    writer.writeBytes(2, password); /// password
+    writer.writeBytes(3, kind); /// kind
+    writer.writeBytes(4, service); /// service
 }
 
 
+/// `ExtendedBlockProto` of `hdfs.proto`.
 void ExtendedBlock::parse(std::string_view data)
 {
     MessageReader reader(data);
@@ -122,10 +126,10 @@ void ExtendedBlock::parse(std::string_view data)
     {
         switch (reader.field())
         {
-            case 1: pool_id = reader.string(); break;
-            case 2: block_id = reader.varint(); break;
-            case 3: generation_stamp = reader.varint(); break;
-            case 4: num_bytes = reader.varint(); break;
+            case 1: pool_id = reader.string(); break; /// poolId
+            case 2: block_id = reader.varint(); break; /// blockId
+            case 3: generation_stamp = reader.varint(); break; /// generationStamp
+            case 4: num_bytes = reader.varint(); break; /// numBytes
             default: reader.skip();
         }
     }
@@ -133,13 +137,14 @@ void ExtendedBlock::parse(std::string_view data)
 
 void ExtendedBlock::serialize(ProtobufWireWriter & writer) const
 {
-    writer.writeBytes(1, pool_id);
-    writer.writeVarint(2, block_id);
-    writer.writeVarint(3, generation_stamp);
-    writer.writeVarint(4, num_bytes);
+    writer.writeBytes(1, pool_id); /// poolId
+    writer.writeVarint(2, block_id); /// blockId
+    writer.writeVarint(3, generation_stamp); /// generationStamp
+    writer.writeVarint(4, num_bytes); /// numBytes
 }
 
 
+/// `DatanodeInfoProto` of `hdfs.proto`.
 void DatanodeInfo::parse(std::string_view data)
 {
     MessageReader reader(data);
@@ -147,47 +152,49 @@ void DatanodeInfo::parse(std::string_view data)
     {
         switch (reader.field())
         {
-            case 1:
+            case 1: /// id: DatanodeIDProto
             {
                 MessageReader id(reader.bytes());
                 while (id.next())
                 {
                     switch (id.field())
                     {
-                        case 1: ip_address = id.string(); break;
-                        case 2: host_name = id.string(); break;
-                        case 3: datanode_uuid = id.string(); break;
-                        case 4: xfer_port = static_cast<UInt32>(id.varint()); break;
-                        case 5: info_port = static_cast<UInt32>(id.varint()); break;
-                        case 6: ipc_port = static_cast<UInt32>(id.varint()); break;
-                        case 7: info_secure_port = static_cast<UInt32>(id.varint()); break;
+                        case 1: ip_address = id.string(); break; /// ipAddr
+                        case 2: host_name = id.string(); break; /// hostName
+                        case 3: datanode_uuid = id.string(); break; /// datanodeUuid
+                        case 4: xfer_port = static_cast<UInt32>(id.varint()); break; /// xferPort
+                        case 5: info_port = static_cast<UInt32>(id.varint()); break; /// infoPort
+                        case 6: ipc_port = static_cast<UInt32>(id.varint()); break; /// ipcPort
+                        case 7: info_secure_port = static_cast<UInt32>(id.varint()); break; /// infoSecurePort
                         default: id.skip();
                     }
                 }
                 break;
             }
-            case 8: location = reader.string(); break;
+            case 8: location = reader.string(); break; /// location
             default: reader.skip();
         }
     }
 }
 
+/// `DatanodeIDProto` of `hdfs.proto`.
 void DatanodeInfo::serializeID(ProtobufWireWriter & writer) const
 {
-    writer.writeBytes(1, ip_address);
-    writer.writeBytes(2, host_name);
-    writer.writeBytes(3, datanode_uuid);
-    writer.writeVarint(4, xfer_port);
-    writer.writeVarint(5, info_port);
-    writer.writeVarint(6, ipc_port);
-    writer.writeVarint(7, info_secure_port);
+    writer.writeBytes(1, ip_address); /// ipAddr
+    writer.writeBytes(2, host_name); /// hostName
+    writer.writeBytes(3, datanode_uuid); /// datanodeUuid
+    writer.writeVarint(4, xfer_port); /// xferPort
+    writer.writeVarint(5, info_port); /// infoPort
+    writer.writeVarint(6, ipc_port); /// ipcPort
+    writer.writeVarint(7, info_secure_port); /// infoSecurePort
 }
 
+/// `DatanodeInfoProto` of `hdfs.proto`.
 void DatanodeInfo::serialize(ProtobufWireWriter & writer) const
 {
-    writeMessage(writer, 1, [&](ProtobufWireWriter & w) { serializeID(w); });
+    writeMessage(writer, 1, [&](ProtobufWireWriter & w) { serializeID(w); }); /// id: DatanodeIDProto
     if (!location.empty())
-        writer.writeBytes(8, location);
+        writer.writeBytes(8, location); /// location
 }
 
 String DatanodeInfo::toString() const
@@ -196,6 +203,7 @@ String DatanodeInfo::toString() const
 }
 
 
+/// `LocatedBlockProto` of `hdfs.proto`.
 void LocatedBlock::parse(std::string_view data)
 {
     MessageReader reader(data);
@@ -203,19 +211,19 @@ void LocatedBlock::parse(std::string_view data)
     {
         switch (reader.field())
         {
-            case 1: block.parse(reader.bytes()); break;
-            case 2: offset = reader.varint(); break;
-            case 3: locations.emplace_back().parse(reader.bytes()); break;
-            case 4: corrupt = reader.boolean(); break;
-            case 5: token.parse(reader.bytes()); break;
-            case 8: storage_ids.push_back(reader.string()); break;
-            case 9:
+            case 1: block.parse(reader.bytes()); break; /// b: ExtendedBlockProto
+            case 2: offset = reader.varint(); break; /// offset
+            case 3: locations.emplace_back().parse(reader.bytes()); break; /// locs: DatanodeInfoProto
+            case 4: corrupt = reader.boolean(); break; /// corrupt
+            case 5: token.parse(reader.bytes()); break; /// blockToken: TokenProto
+            case 8: storage_ids.push_back(reader.string()); break; /// storageIDs
+            case 9: /// blockIndices
             {
                 std::string_view indices = reader.bytes();
                 block_indices.assign(indices.begin(), indices.end());
                 break;
             }
-            case 10: block_tokens.emplace_back().parse(reader.bytes()); break;
+            case 10: block_tokens.emplace_back().parse(reader.bytes()); break; /// blockTokens: TokenProto
             default: reader.skip();
         }
     }
@@ -246,6 +254,7 @@ constexpr SystemErasureCodingPolicy SYSTEM_EC_POLICIES[] =
 
 }
 
+/// `ErasureCodingPolicyProto` of `hdfs.proto`.
 void ErasureCodingPolicy::parse(std::string_view data)
 {
     MessageReader reader(data);
@@ -253,24 +262,24 @@ void ErasureCodingPolicy::parse(std::string_view data)
     {
         switch (reader.field())
         {
-            case 1: name = reader.string(); break;
-            case 2:
+            case 1: name = reader.string(); break; /// name
+            case 2: /// schema: ECSchemaProto
             {
                 MessageReader schema(reader.bytes());
                 while (schema.next())
                 {
                     switch (schema.field())
                     {
-                        case 1: codec = schema.string(); break;
-                        case 2: data_units = static_cast<UInt32>(schema.varint()); break;
-                        case 3: parity_units = static_cast<UInt32>(schema.varint()); break;
+                        case 1: codec = schema.string(); break; /// codecName
+                        case 2: data_units = static_cast<UInt32>(schema.varint()); break; /// dataUnits
+                        case 3: parity_units = static_cast<UInt32>(schema.varint()); break; /// parityUnits
                         default: schema.skip();
                     }
                 }
                 break;
             }
-            case 3: cell_size = static_cast<UInt32>(reader.varint()); break;
-            case 4: id = static_cast<UInt32>(reader.varint()); break;
+            case 3: cell_size = static_cast<UInt32>(reader.varint()); break; /// cellSize
+            case 4: id = static_cast<UInt32>(reader.varint()); break; /// id
             default: reader.skip();
         }
     }
@@ -286,7 +295,7 @@ void ErasureCodingPolicy::parse(std::string_view data)
             codec = policy.codec;
             data_units = policy.data_units;
             parity_units = policy.parity_units;
-            cell_size = 1024 * 1024;
+            cell_size = 1024 * 1024; /// `SystemErasureCodingPolicies.DEFAULT_CELLSIZE`
             return;
         }
     }
@@ -294,6 +303,7 @@ void ErasureCodingPolicy::parse(std::string_view data)
 }
 
 
+/// `LocatedBlocksProto` of `hdfs.proto`.
 void LocatedBlocks::parse(std::string_view data)
 {
     MessageReader reader(data);
@@ -301,19 +311,20 @@ void LocatedBlocks::parse(std::string_view data)
     {
         switch (reader.field())
         {
-            case 1: file_length = reader.varint(); break;
-            case 2: blocks.emplace_back().parse(reader.bytes()); break;
-            case 3: under_construction = reader.boolean(); break;
-            case 4: last_block.emplace().parse(reader.bytes()); break;
-            case 5: is_last_block_complete = reader.boolean(); break;
-            case 6: encrypted = true; reader.skip(); break;
-            case 7: ec_policy.emplace().parse(reader.bytes()); break;
+            case 1: file_length = reader.varint(); break; /// fileLength
+            case 2: blocks.emplace_back().parse(reader.bytes()); break; /// blocks: LocatedBlockProto
+            case 3: under_construction = reader.boolean(); break; /// underConstruction
+            case 4: last_block.emplace().parse(reader.bytes()); break; /// lastBlock: LocatedBlockProto
+            case 5: is_last_block_complete = reader.boolean(); break; /// isLastBlockComplete
+            case 6: encrypted = true; reader.skip(); break; /// fileEncryptionInfo
+            case 7: ec_policy.emplace().parse(reader.bytes()); break; /// ecPolicy: ErasureCodingPolicyProto
             default: reader.skip();
         }
     }
 }
 
 
+/// `HdfsFileStatusProto` of `hdfs.proto`.
 void FileStatus::parse(std::string_view data)
 {
     MessageReader reader(data);
@@ -321,7 +332,7 @@ void FileStatus::parse(std::string_view data)
     {
         switch (reader.field())
         {
-            case 1:
+            case 1: /// fileType
             {
                 UInt64 value = reader.varint();
                 if (value < 1 || value > 3)
@@ -329,35 +340,36 @@ void FileStatus::parse(std::string_view data)
                 type = static_cast<Type>(value);
                 break;
             }
-            case 2: path = reader.string(); break;
-            case 3: length = reader.varint(); break;
-            case 4:
+            case 2: path = reader.string(); break; /// path
+            case 3: length = reader.varint(); break; /// length
+            case 4: /// permission: FsPermissionProto of `acl.proto`
             {
                 MessageReader perm(reader.bytes());
                 while (perm.next())
                 {
-                    if (perm.field() == 1)
+                    if (perm.field() == 1) /// perm
                         permission = static_cast<UInt32>(perm.varint());
                     else
                         perm.skip();
                 }
                 break;
             }
-            case 5: owner = reader.string(); break;
-            case 6: group = reader.string(); break;
-            case 7: modification_time = reader.varint(); break;
-            case 8: access_time = reader.varint(); break;
-            case 10: replication = static_cast<UInt32>(reader.varint()); break;
-            case 11: block_size = reader.varint(); break;
-            case 13: file_id = reader.varint(); break;
-            case 15: encrypted = true; reader.skip(); break;
-            case 17: ec_policy.emplace().parse(reader.bytes()); break;
+            case 5: owner = reader.string(); break; /// owner
+            case 6: group = reader.string(); break; /// group
+            case 7: modification_time = reader.varint(); break; /// modification_time
+            case 8: access_time = reader.varint(); break; /// access_time
+            case 10: replication = static_cast<UInt32>(reader.varint()); break; /// block_replication
+            case 11: block_size = reader.varint(); break; /// blocksize
+            case 13: file_id = reader.varint(); break; /// fileId
+            case 15: encrypted = true; reader.skip(); break; /// fileEncryptionInfo
+            case 17: ec_policy.emplace().parse(reader.bytes()); break; /// ecPolicy: ErasureCodingPolicyProto
             default: reader.skip();
         }
     }
 }
 
 
+/// `ChecksumTypeProto` of `hdfs.proto`.
 static ChecksumType parseChecksumType(UInt64 value)
 {
     if (value > 2)
@@ -365,6 +377,7 @@ static ChecksumType parseChecksumType(UInt64 value)
     return static_cast<ChecksumType>(value);
 }
 
+/// `Status` of `datatransfer.proto`.
 static DataTransferStatus parseStatus(UInt64 value)
 {
     /// Unknown statuses are errors.
@@ -373,6 +386,7 @@ static DataTransferStatus parseStatus(UInt64 value)
     return static_cast<DataTransferStatus>(value);
 }
 
+/// `BlockOpResponseProto` of `datatransfer.proto`.
 void BlockOpResponse::parse(std::string_view data)
 {
     MessageReader reader(data);
@@ -380,42 +394,43 @@ void BlockOpResponse::parse(std::string_view data)
     {
         switch (reader.field())
         {
-            case 1: status = parseStatus(reader.varint()); break;
-            case 2: first_bad_link = reader.string(); break;
-            case 4:
+            case 1: status = parseStatus(reader.varint()); break; /// status
+            case 2: first_bad_link = reader.string(); break; /// firstBadLink
+            case 4: /// readOpChecksumInfo: ReadOpChecksumInfoProto
             {
                 MessageReader info(reader.bytes());
                 while (info.next())
                 {
                     switch (info.field())
                     {
-                        case 1:
+                        case 1: /// checksum: ChecksumProto
                         {
                             MessageReader checksum(info.bytes());
                             while (checksum.next())
                             {
                                 switch (checksum.field())
                                 {
-                                    case 1: checksum_type = parseChecksumType(checksum.varint()); break;
-                                    case 2: bytes_per_checksum = static_cast<UInt32>(checksum.varint()); break;
+                                    case 1: checksum_type = parseChecksumType(checksum.varint()); break; /// type
+                                    case 2: bytes_per_checksum = static_cast<UInt32>(checksum.varint()); break; /// bytesPerChecksum
                                     default: checksum.skip();
                                 }
                             }
                             break;
                         }
-                        case 2: chunk_offset = info.varint(); break;
+                        case 2: chunk_offset = info.varint(); break; /// chunkOffset
                         default: info.skip();
                     }
                 }
                 break;
             }
-            case 5: message = reader.string(); break;
+            case 5: message = reader.string(); break; /// message
             default: reader.skip();
         }
     }
 }
 
 
+/// `PacketHeaderProto` of `datatransfer.proto`.
 void PacketHeader::parse(std::string_view data)
 {
     MessageReader reader(data);
@@ -423,11 +438,11 @@ void PacketHeader::parse(std::string_view data)
     {
         switch (reader.field())
         {
-            case 1: offset_in_block = static_cast<Int64>(reader.fixed64()); break;
-            case 2: seqno = static_cast<Int64>(reader.fixed64()); break;
-            case 3: last_packet_in_block = reader.boolean(); break;
-            case 4: data_length = static_cast<Int32>(reader.fixed32()); break;
-            case 5: sync_block = reader.boolean(); break;
+            case 1: offset_in_block = static_cast<Int64>(reader.fixed64()); break; /// offsetInBlock
+            case 2: seqno = static_cast<Int64>(reader.fixed64()); break; /// seqno
+            case 3: last_packet_in_block = reader.boolean(); break; /// lastPacketInBlock
+            case 4: data_length = static_cast<Int32>(reader.fixed32()); break; /// dataLen
+            case 5: sync_block = reader.boolean(); break; /// syncBlock
             default: reader.skip();
         }
     }
@@ -435,15 +450,16 @@ void PacketHeader::parse(std::string_view data)
 
 void PacketHeader::serialize(ProtobufWireWriter & writer) const
 {
-    writer.writeFixed64(1, static_cast<UInt64>(offset_in_block));
-    writer.writeFixed64(2, static_cast<UInt64>(seqno));
-    writer.writeVarint(3, last_packet_in_block);
-    writer.writeFixed32(4, static_cast<UInt32>(data_length));
+    writer.writeFixed64(1, static_cast<UInt64>(offset_in_block)); /// offsetInBlock
+    writer.writeFixed64(2, static_cast<UInt64>(seqno)); /// seqno
+    writer.writeVarint(3, last_packet_in_block); /// lastPacketInBlock
+    writer.writeFixed32(4, static_cast<UInt32>(data_length)); /// dataLen
     if (sync_block)
-        writer.writeVarint(5, 1);
+        writer.writeVarint(5, 1); /// syncBlock
 }
 
 
+/// `PipelineAckProto` of `datatransfer.proto`.
 void PipelineAck::parse(std::string_view data)
 {
     MessageReader reader(data);
@@ -451,8 +467,8 @@ void PipelineAck::parse(std::string_view data)
     {
         switch (reader.field())
         {
-            case 1: seqno = reader.signedVarint(); break;
-            case 2:
+            case 1: seqno = reader.signedVarint(); break; /// seqno
+            case 2: /// reply
             {
                 VectorWithMemoryTracking<UInt64> values;
                 reader.repeatedVarint(values);
@@ -466,21 +482,23 @@ void PipelineAck::parse(std::string_view data)
 }
 
 
+/// `BaseHeaderProto` of `datatransfer.proto`.
 void serializeBaseHeader(ProtobufWireWriter & writer, UInt32 field, const ExtendedBlock & block, const Token & token)
 {
     writeMessage(writer, field, [&](ProtobufWireWriter & w)
     {
-        writeMessage(w, 1, [&](ProtobufWireWriter & b) { block.serialize(b); });
-        writeMessage(w, 2, [&](ProtobufWireWriter & t) { token.serialize(t); });
+        writeMessage(w, 1, [&](ProtobufWireWriter & b) { block.serialize(b); }); /// block: ExtendedBlockProto
+        writeMessage(w, 2, [&](ProtobufWireWriter & t) { token.serialize(t); }); /// token: TokenProto
     });
 }
 
+/// `ClientOperationHeaderProto` of `datatransfer.proto`.
 void serializeClientOperationHeader(ProtobufWireWriter & writer, UInt32 field, const ExtendedBlock & block, const Token & token, const String & client_name)
 {
     writeMessage(writer, field, [&](ProtobufWireWriter & w)
     {
-        serializeBaseHeader(w, 1, block, token);
-        w.writeBytes(2, client_name);
+        serializeBaseHeader(w, 1, block, token); /// baseHeader: BaseHeaderProto
+        w.writeBytes(2, client_name); /// clientName
     });
 }
 

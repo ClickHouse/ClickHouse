@@ -10,6 +10,7 @@ namespace DB::HDFS
 {
 
 /// The flags of `CreateRequestProto.createFlag` and `AppendRequestProto.flag`.
+/// `CreateFlagProto` of `ClientNamenodeProtocol.proto`.
 enum CreateFlag : UInt32
 {
     CREATE_FLAG_CREATE = 0x01,

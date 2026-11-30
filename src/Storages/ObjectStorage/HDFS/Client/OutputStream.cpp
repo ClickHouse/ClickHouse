@@ -9,6 +9,7 @@
 #include <base/sleep.h>
 
 
+/// The write pipeline: `DataStreamer`, `DFSOutputStream` and `DFSStripedOutputStream` in Hadoop, `datatransfer.proto`.
 namespace DB
 {
 
@@ -47,6 +48,7 @@ struct PipelineContext
 /// every datanode forwards them to the next one, and the acknowledgements go back.
 /// If a datanode fails, it is removed from the pipeline (and replaced, as `output.replace-datanode-on-failure`),
 /// the namenode gives the block a new generation stamp, and the unacknowledged packets are sent again.
+/// The same as `DataStreamer` in Hadoop.
 class Pipeline
 {
 public:
@@ -150,7 +152,7 @@ public:
         if (!connection || stage != BlockConstructionStage::DataStreaming || std::chrono::steady_clock::now() - last_sent < interval)
             return;
         PacketHeader header;
-        header.seqno = -1;
+        header.seqno = -1; /// `DFSPacket.HEART_BEAT_SEQNO`
         const String packet = serializePacket(header, checksum_type, bytes_per_checksum, {});
         connection->out().write(packet.data(), packet.size());
         connection->out().next();
@@ -186,6 +188,7 @@ private:
     void init()
     {
         bytes_per_checksum = settings.chunk_size;
+        /// The same as `DFSOutputStream.computePacketChunkSize` in Hadoop.
         chunks_per_packet = std::max<size_t>(1, (settings.packet_size - MAX_PACKET_HEADER_SIZE) / (bytes_per_checksum + checksumSize(checksum_type)));
         if (nodes.empty())
             throw Exception(ErrorCodes::HDFS_ERROR, "The HDFS namenode returned the block {} of {} without datanodes", block.block_id, context.path);
@@ -199,6 +202,7 @@ private:
     }
 
     /// Sets the pipeline up with `OP_WRITE_BLOCK` to the first datanode. If it fails, `bad_index` is the datanode to remove.
+    /// The same as `DataStreamer.createBlockOutputStream` in Hadoop.
     void connect(UInt64 latest_generation_stamp)
     {
         connection.reset();
@@ -212,20 +216,21 @@ private:
             /// The same as in Hadoop: the size of a block, for the datanode to choose a volume with enough space.
             header_block.num_bytes = context.block_size;
 
+            /// `OpWriteBlockProto` of `datatransfer.proto`, the same as `Sender.writeBlock` in Hadoop.
             String request;
             ProtobufWireWriter writer(request);
-            serializeClientOperationHeader(writer, 1, header_block, token, context.client.getClientName());
+            serializeClientOperationHeader(writer, 1, header_block, token, context.client.getClientName()); /// header
             for (size_t i = 1; i < nodes.size(); ++i)
-                writeMessage(writer, 2, [&](ProtobufWireWriter & w) { nodes[i].serialize(w); });
-            writer.writeVarint(4, static_cast<UInt64>(stage));
-            writer.writeVarint(5, nodes.size());
-            writer.writeVarint(6, bytes_acked);
-            writer.writeVarint(7, bytes_sent);
-            writer.writeVarint(8, latest_generation_stamp);
-            writeMessage(writer, 9, [&](ProtobufWireWriter & w)
+                writeMessage(writer, 2, [&](ProtobufWireWriter & w) { nodes[i].serialize(w); }); /// targets
+            writer.writeVarint(4, static_cast<UInt64>(stage)); /// stage
+            writer.writeVarint(5, nodes.size()); /// pipelineSize
+            writer.writeVarint(6, bytes_acked); /// minBytesRcvd
+            writer.writeVarint(7, bytes_sent); /// maxBytesRcvd
+            writer.writeVarint(8, latest_generation_stamp); /// latestGenerationStamp
+            writeMessage(writer, 9, [&](ProtobufWireWriter & w) /// requestedChecksum: ChecksumProto
             {
-                w.writeVarint(1, static_cast<UInt64>(checksum_type));
-                w.writeVarint(2, bytes_per_checksum);
+                w.writeVarint(1, static_cast<UInt64>(checksum_type)); /// type
+                w.writeVarint(2, bytes_per_checksum); /// bytesPerChecksum
             });
             new_connection->sendRequest(DataTransferOp::WriteBlock, request);
 
@@ -252,6 +257,7 @@ private:
     }
 
     /// The namenode confirms the new generation stamp of the block and the new datanodes of the pipeline.
+    /// The same as `DataStreamer.updatePipeline` in Hadoop.
     void commitNewGenerationStamp(const LocatedBlock & updated)
     {
         ExtendedBlock old_block = block;
@@ -303,12 +309,13 @@ private:
         last_sent = std::chrono::steady_clock::now();
     }
 
+    /// The same as `DataStreamer.ResponseProcessor.run` in Hadoop.
     void receiveAck()
     {
         PipelineAck ack;
         ack.parse(connection->receiveMessage());
         /// A heartbeat.
-        if (ack.seqno == -1)
+        if (ack.seqno == -1) /// `DFSPacket.HEART_BEAT_SEQNO`
             return;
 
         /// The status of every datanode of the pipeline, in their order.
@@ -352,6 +359,7 @@ private:
             && (bytes_acked > 0 || appended) && replication >= 3 && (nodes.size() <= replication / 2 || appended || flushed);
     }
 
+    /// The same as `BlockConstructionStage.getRecoveryStage` in Hadoop.
     BlockConstructionStage recoveryStage() const
     {
         switch (stage)
@@ -363,6 +371,7 @@ private:
     }
 
     /// Called in a `catch` block: the current exception is the reason.
+    /// The same as `DataStreamer.setupPipelineForAppendOrRecovery` in Hadoop.
     void recover()
     {
         if (!context.recover)
@@ -432,6 +441,7 @@ private:
     }
 
     /// Adds a new datanode to the pipeline, and copies the replica to it from another datanode.
+    /// See `DataStreamer.addDatanode2ExistingPipeline` and `DataStreamer.transfer` in Hadoop.
     void addDatanode()
     {
         ExtendedBlock current = block;
@@ -457,10 +467,11 @@ private:
         {
             DataNodeConnection transfer(source, settings.use_datanode_hostname,
                 settings.output_connect_timeout, settings.output_read_timeout, settings.output_write_timeout);
+            /// `OpTransferBlockProto` of `datatransfer.proto`, the same as `Sender.transferBlock` in Hadoop.
             String request;
             ProtobufWireWriter writer(request);
-            serializeClientOperationHeader(writer, 1, current, result.token, context.client.getClientName());
-            writeMessage(writer, 2, [&](ProtobufWireWriter & w) { nodes[*new_index].serialize(w); });
+            serializeClientOperationHeader(writer, 1, current, result.token, context.client.getClientName()); /// header
+            writeMessage(writer, 2, [&](ProtobufWireWriter & w) { nodes[*new_index].serialize(w); }); /// targets
             transfer.sendRequest(DataTransferOp::TransferBlock, request);
             checkResponse(transfer.receiveResponse(), source, "transfer the " + describe() + " to " + nodes[*new_index].toString());
         }
@@ -590,6 +601,7 @@ protected:
         return PipelineContext{*client, path, file_id, replication, block_size, next_seqno, recover};
     }
 
+    /// See `DFSOutputStream.addBlock` in Hadoop.
     LocatedBlock addBlock(const VectorWithMemoryTracking<DatanodeInfo> & excluded)
     {
         /// The namenode does not allocate a new block until the previous one has the minimal number of replicas.
@@ -613,6 +625,7 @@ protected:
 
     /// The namenode completes the file when its last block has the minimal number of replicas,
     /// which the datanodes report right after they receive it.
+    /// See `DFSOutputStream.completeFile` in Hadoop.
     void complete()
     {
         Stopwatch watch;
@@ -647,6 +660,7 @@ protected:
 };
 
 
+/// The same as `DFSOutputStream` in Hadoop.
 class ReplicatedOutputStream : public OutputStreamBase
 {
 public:
@@ -710,6 +724,7 @@ public:
     }
 
 private:
+    /// The same as `DataStreamer.setupPipelineForCreate` in Hadoop.
     void openBlock()
     {
         VectorWithMemoryTracking<DatanodeInfo> excluded;
@@ -747,6 +762,7 @@ private:
 /// If up to `parity_units` internal blocks of a group fail, for example, because their datanodes are down, the write
 /// continues without them, and the namenode reconstructs them later. A failed internal block is not recovered,
 /// so its datanode keeps a replica that is being written, which the namenode ignores for a completed block group.
+/// See `DFSStripedOutputStream` in Hadoop.
 class StripedOutputStream : public OutputStreamBase
 {
 public:
@@ -814,6 +830,7 @@ public:
     }
 
 private:
+    /// See `DFSStripedOutputStream.allocateNewBlock` in Hadoop.
     void allocateGroup()
     {
         group = addBlock({});
@@ -836,6 +853,7 @@ private:
         {
             if (group->block_indices[i] != index)
                 continue;
+            /// The same as `StripedBlockUtil.constructInternalBlock` in Hadoop.
             LocatedBlock internal;
             internal.block = group->block;
             internal.block.block_id = group->block.block_id + index;
@@ -898,6 +916,7 @@ private:
     }
 
     /// Computes the parity of the stripe from its data cells, which are padded with zeros to the size of the first one.
+    /// See `DFSStripedOutputStream.writeParityCells` in Hadoop.
     void writeParity()
     {
         const size_t size = cells[0].size();

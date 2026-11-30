@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 
+/// `DFSClient`, `DFSInputStream`, `DFSStripedInputStream` and `LeaseRenewer` in Hadoop.
 namespace DB
 {
 
@@ -36,8 +37,10 @@ namespace
 {
 
 /// The interval of the renewal of the leases: the soft limit of a lease is one minute.
+/// The same as `LeaseRenewer.renewal` in Hadoop: `HdfsConstants.LEASE_SOFTLIMIT_PERIOD / 2`.
 constexpr auto LEASE_RENEWAL_INTERVAL = std::chrono::seconds(30);
 
+/// Similar to `DFSClient.clientName` in Hadoop.
 String generateClientName()
 {
     return fmt::format("DFSClient_ClickHouse_{:016x}_{}", thread_local_rng(), getpid());
@@ -120,6 +123,7 @@ void Client::unregisterOutputStream(OutputStream & stream)
     output_streams.erase(&stream);
 }
 
+/// See `LeaseRenewer.run` in Hadoop. The heartbeats of the pipelines are sent by `DataStreamer.run` there.
 void Client::renewLeases()
 {
     setThreadName(ThreadName::HDFS_LEASE_RENEWER);
@@ -281,6 +285,7 @@ struct InputStream::ReadState
 };
 
 
+/// See `DFSInputStream.openInfo` in Hadoop.
 InputStream::InputStream(ClientPtr client_, const String & path_)
     : client(std::move(client_))
     , path(path_)
@@ -322,7 +327,7 @@ InputStream::InputStream(ClientPtr client_, const String & path_)
             if (e.code() != ErrorCodes::ALL_CONNECTION_TRIES_FAILED || attempt + 1 >= settings.read_block_info_attempts)
                 throw;
             LOG_INFO(log, "Cannot get the length of the last block of the HDFS file {}, retrying: {}", path, e.message());
-            sleepForSeconds(4);
+            sleepForSeconds(4); /// The default of `dfs.client.retry.interval-ms.get-last-block-length` in Hadoop.
         }
     }
 
@@ -331,6 +336,7 @@ InputStream::InputStream(ClientPtr client_, const String & path_)
 
 InputStream::~InputStream() = default;
 
+/// The same as `DFSInputStream.readBlockLength` in Hadoop.
 UInt64 InputStream::readLastBlockLength(const LocatedBlock & block) const
 {
     if (block.locations.empty())
@@ -475,6 +481,7 @@ size_t InputStream::readInBlock(ReadState & state, char * to, size_t size, UInt6
     }
 }
 
+/// See `DFSInputStream.blockSeekTo` and `DFSInputStream.fetchBlockByteRange` in Hadoop.
 size_t InputStream::readReplicated(ReadState & state, const LocatedBlock & block, char * to, size_t size, UInt64 offset_in_block) const
 {
     size = std::min<UInt64>(size, block.block.num_bytes - offset_in_block);
@@ -535,6 +542,7 @@ size_t InputStream::readReplicated(ReadState & state, const LocatedBlock & block
         block.block.block_id, path, block.locations.size(), errors);
 }
 
+/// See `DFSStripedInputStream`, `StatefulStripeReader` and `PositionStripeReader` in Hadoop.
 size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, char * to, size_t size, UInt64 offset_in_group) const
 {
     const ErasureCodingPolicy & policy = *ec_policy;
@@ -567,7 +575,7 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
         unit.present = true;
         unit.datanode = group.locations[i];
         unit.block = group.block;
-        unit.block.block_id = group.block.block_id + index;
+        unit.block.block_id = group.block.block_id + index; /// `StripedBlockUtil.constructInternalBlock`
         unit.block.num_bytes = getInternalBlockLength(group_length, cell_size, data_units, index);
         unit.token = i < group.block_tokens.size() ? group.block_tokens[i] : group.token;
     }

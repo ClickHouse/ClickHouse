@@ -7,6 +7,8 @@
 #include <random>
 
 
+/// `ClientNamenodeProtocol.proto`: `ClientNamenodeProtocolTranslatorPB` in Hadoop. The failover is the same as
+/// `RetryInvocationHandler` with `ConfiguredFailoverProxyProvider` and `RetryPolicies.FailoverOnNetworkExceptionRetry`.
 namespace DB
 {
 
@@ -43,6 +45,7 @@ String NameNode::call(const String & method, std::string_view request, bool idem
 
     /// The same call on another namenode has the same id, so a call that is not idempotent is not executed twice
     /// if the first namenode executed it, but the connection broke before the response.
+    /// The same as `RetryInvocationHandler.invoke` in Hadoop.
     const Int32 call_id = nextRPCCallId();
     for (size_t attempt = 0;; ++attempt)
     {
@@ -81,6 +84,7 @@ String NameNode::call(const String & method, std::string_view request, bool idem
     }
 }
 
+/// The same as `ConfiguredFailoverProxyProvider.incrementProxyIndex` in Hadoop.
 void NameNode::failOver(size_t index)
 {
     /// Another thread may have failed over already.
@@ -92,26 +96,32 @@ void NameNode::failOver(size_t index)
 namespace
 {
 
+/// `FsPermissionProto` of `acl.proto`.
 void writePermission(ProtobufWireWriter & writer, UInt32 field, UInt32 permission)
 {
-    writeMessage(writer, field, [&](ProtobufWireWriter & w) { w.writeVarint(1, permission); });
+    writeMessage(writer, field, [&](ProtobufWireWriter & w) { w.writeVarint(1, permission); }); /// perm
 }
 
+/// `ExtendedBlockProto` of `hdfs.proto`.
 void writeBlock(ProtobufWireWriter & writer, UInt32 field, const ExtendedBlock & block)
 {
     writeMessage(writer, field, [&](ProtobufWireWriter & w) { block.serialize(w); });
 }
 
+/// `DatanodeInfoProto` of `hdfs.proto`.
 void writeDatanode(ProtobufWireWriter & writer, UInt32 field, const DatanodeInfo & datanode)
 {
     writeMessage(writer, field, [&](ProtobufWireWriter & w) { datanode.serialize(w); });
 }
 
+/// The field 1 is `result` of `MkdirsResponseProto`, `DeleteResponseProto` and `CompleteResponseProto`.
 bool getBoolResult(std::string_view response)
 {
     return getVarintField(response, 1).value_or(0) != 0;
 }
 
+/// The field 1 is `block` of `AddBlockResponseProto`, `GetAdditionalDatanodeResponseProto`
+/// and `UpdateBlockForPipelineResponseProto`.
 LocatedBlock parseBlockResponse(const String & response, const String & method)
 {
     auto field = getField(response, 1);
@@ -127,12 +137,13 @@ LocatedBlock parseBlockResponse(const String & response, const String & method)
 
 std::optional<FileStatus> NameNode::getFileInfo(const String & path)
 {
+    /// `GetFileInfoRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, path);
+    writer.writeBytes(1, path); /// src
 
     const String response = call("getFileInfo", request, true);
-    auto field = getField(response, 1);
+    auto field = getField(response, 1); /// GetFileInfoResponseProto.fs
     if (!field)
         return {};
     FileStatus status;
@@ -142,14 +153,15 @@ std::optional<FileStatus> NameNode::getFileInfo(const String & path)
 
 LocatedBlocks NameNode::getBlockLocations(const String & path, UInt64 offset, UInt64 length)
 {
+    /// `GetBlockLocationsRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, path);
-    writer.writeVarint(2, offset);
-    writer.writeVarint(3, length);
+    writer.writeBytes(1, path); /// src
+    writer.writeVarint(2, offset); /// offset
+    writer.writeVarint(3, length); /// length
 
     const String response = call("getBlockLocations", request, true);
-    auto field = getField(response, 1);
+    auto field = getField(response, 1); /// GetBlockLocationsResponseProto.locations
     if (!field)
         throw RemoteException("java.io.FileNotFoundException", fmt::format("File does not exist: {}", path), "HDFS getBlockLocations");
     LocatedBlocks blocks;
@@ -163,26 +175,28 @@ VectorWithMemoryTracking<FileStatus> NameNode::getListing(const String & path)
     String start_after;
     while (true)
     {
+        /// `GetListingRequestProto` of `ClientNamenodeProtocol.proto`.
         String request;
         ProtobufWireWriter writer(request);
-        writer.writeBytes(1, path);
-        writer.writeBytes(2, start_after);
+        writer.writeBytes(1, path); /// src
+        writer.writeBytes(2, start_after); /// startAfter
         writer.writeVarint(3, false); /// needLocation
 
         const String response = call("getListing", request, true);
-        auto listing = getField(response, 1);
+        auto listing = getField(response, 1); /// GetListingResponseProto.dirList
         if (!listing)
             throw RemoteException("java.io.FileNotFoundException", fmt::format("File {} does not exist", path), "HDFS getListing");
 
         UInt64 remaining = 0;
         size_t received = 0;
+        /// `DirectoryListingProto` of `hdfs.proto`.
         MessageReader reader(*listing);
         while (reader.next())
         {
             switch (reader.field())
             {
-                case 1: result.emplace_back().parse(reader.bytes()); ++received; break;
-                case 2: remaining = reader.varint(); break;
+                case 1: result.emplace_back().parse(reader.bytes()); ++received; break; /// partialListing
+                case 2: remaining = reader.varint(); break; /// remainingEntries
                 default: reader.skip();
             }
         }
@@ -195,37 +209,40 @@ VectorWithMemoryTracking<FileStatus> NameNode::getListing(const String & path)
 
 bool NameNode::mkdirs(const String & path, UInt32 permission, bool create_parent)
 {
+    /// `MkdirsRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, path);
-    writePermission(writer, 2, permission);
-    writer.writeVarint(3, create_parent);
+    writer.writeBytes(1, path); /// src
+    writePermission(writer, 2, permission); /// masked
+    writer.writeVarint(3, create_parent); /// createParent
     return getBoolResult(call("mkdirs", request, true));
 }
 
 bool NameNode::remove(const String & path, bool recursive)
 {
+    /// `DeleteRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, path);
-    writer.writeVarint(2, recursive);
+    writer.writeBytes(1, path); /// src
+    writer.writeVarint(2, recursive); /// recursive
     return getBoolResult(call("delete", request, false));
 }
 
 FileStatus NameNode::create(const String & path, UInt32 permission, const String & client_name, UInt32 flags, bool create_parent, UInt32 replication, UInt64 block_size)
 {
+    /// `CreateRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, path);
-    writePermission(writer, 2, permission);
-    writer.writeBytes(3, client_name);
-    writer.writeVarint(4, flags);
-    writer.writeVarint(5, create_parent);
-    writer.writeVarint(6, replication);
-    writer.writeVarint(7, block_size);
+    writer.writeBytes(1, path); /// src
+    writePermission(writer, 2, permission); /// masked
+    writer.writeBytes(3, client_name); /// clientName
+    writer.writeVarint(4, flags); /// createFlag
+    writer.writeVarint(5, create_parent); /// createParent
+    writer.writeVarint(6, replication); /// replication
+    writer.writeVarint(7, block_size); /// blockSize
 
     const String response = call("create", request, false);
-    auto field = getField(response, 1);
+    auto field = getField(response, 1); /// CreateResponseProto.fs
     if (!field)
         throw Exception(ErrorCodes::INCORRECT_DATA, "The response of HDFS create has no file status for {}", path);
     FileStatus status;
@@ -235,22 +252,24 @@ FileStatus NameNode::create(const String & path, UInt32 permission, const String
 
 AppendResult NameNode::append(const String & path, const String & client_name, UInt32 flags)
 {
+    /// `AppendRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, path);
-    writer.writeBytes(2, client_name);
-    writer.writeVarint(3, flags);
+    writer.writeBytes(1, path); /// src
+    writer.writeBytes(2, client_name); /// clientName
+    writer.writeVarint(3, flags); /// flag
 
     String response = call("append", request, false);
     AppendResult result;
     bool has_status = false;
+    /// `AppendResponseProto` of `ClientNamenodeProtocol.proto`.
     MessageReader reader(response);
     while (reader.next())
     {
         switch (reader.field())
         {
-            case 1: result.last_block.emplace().parse(reader.bytes()); break;
-            case 2: result.status.parse(reader.bytes()); has_status = true; break;
+            case 1: result.last_block.emplace().parse(reader.bytes()); break; /// block
+            case 2: result.status.parse(reader.bytes()); has_status = true; break; /// stat
             default: reader.skip();
         }
     }
@@ -268,102 +287,110 @@ AppendResult NameNode::append(const String & path, const String & client_name, U
 LocatedBlock NameNode::addBlock(const String & path, const String & client_name, const std::optional<ExtendedBlock> & previous,
     const VectorWithMemoryTracking<DatanodeInfo> & excluded, UInt64 file_id)
 {
+    /// `AddBlockRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, path);
-    writer.writeBytes(2, client_name);
+    writer.writeBytes(1, path); /// src
+    writer.writeBytes(2, client_name); /// clientName
     if (previous)
-        writeBlock(writer, 3, *previous);
+        writeBlock(writer, 3, *previous); /// previous
     for (const auto & datanode : excluded)
-        writeDatanode(writer, 4, datanode);
-    writer.writeVarint(5, file_id);
+        writeDatanode(writer, 4, datanode); /// excludeNodes
+    writer.writeVarint(5, file_id); /// fileId
     return parseBlockResponse(call("addBlock", request, true), "addBlock");
 }
 
 void NameNode::abandonBlock(const ExtendedBlock & block, const String & path, const String & client_name, UInt64 file_id)
 {
+    /// `AbandonBlockRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writeBlock(writer, 1, block);
-    writer.writeBytes(2, path);
-    writer.writeBytes(3, client_name);
-    writer.writeVarint(4, file_id);
+    writeBlock(writer, 1, block); /// b
+    writer.writeBytes(2, path); /// src
+    writer.writeBytes(3, client_name); /// holder
+    writer.writeVarint(4, file_id); /// fileId
     call("abandonBlock", request, true);
 }
 
 bool NameNode::complete(const String & path, const String & client_name, const std::optional<ExtendedBlock> & last, UInt64 file_id)
 {
+    /// `CompleteRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, path);
-    writer.writeBytes(2, client_name);
+    writer.writeBytes(1, path); /// src
+    writer.writeBytes(2, client_name); /// clientName
     if (last)
-        writeBlock(writer, 3, *last);
-    writer.writeVarint(4, file_id);
+        writeBlock(writer, 3, *last); /// last
+    writer.writeVarint(4, file_id); /// fileId
     return getBoolResult(call("complete", request, true));
 }
 
 void NameNode::fsync(const String & path, const String & client_name, UInt64 file_id, Int64 last_block_length)
 {
+    /// `FsyncRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, path);
-    writer.writeBytes(2, client_name);
-    writer.writeSignedVarint(3, last_block_length);
+    writer.writeBytes(1, path); /// src
+    writer.writeBytes(2, client_name); /// client
+    writer.writeSignedVarint(3, last_block_length); /// lastBlockLength
     /// `fileId` is field 4 in Hadoop 2.7 and later, older versions skip it.
-    writer.writeVarint(4, file_id);
+    writer.writeVarint(4, file_id); /// fileId
     call("fsync", request, true);
 }
 
 void NameNode::renewLease(const String & client_name)
 {
+    /// `RenewLeaseRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, client_name);
+    writer.writeBytes(1, client_name); /// clientName
     call("renewLease", request, true);
 }
 
 LocatedBlock NameNode::getAdditionalDatanode(const String & path, const ExtendedBlock & block, const VectorWithMemoryTracking<DatanodeInfo> & existing,
     const VectorWithMemoryTracking<String> & existing_storage_ids, const VectorWithMemoryTracking<DatanodeInfo> & excluded, const String & client_name, UInt64 file_id)
 {
+    /// `GetAdditionalDatanodeRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, path);
-    writeBlock(writer, 2, block);
+    writer.writeBytes(1, path); /// src
+    writeBlock(writer, 2, block); /// blk
     for (const auto & datanode : existing)
-        writeDatanode(writer, 3, datanode);
+        writeDatanode(writer, 3, datanode); /// existings
     for (const auto & datanode : excluded)
-        writeDatanode(writer, 4, datanode);
+        writeDatanode(writer, 4, datanode); /// excludes
     writer.writeVarint(5, 1); /// numAdditionalNodes
-    writer.writeBytes(6, client_name);
+    writer.writeBytes(6, client_name); /// clientName
     for (const auto & storage_id : existing_storage_ids)
-        writer.writeBytes(7, storage_id);
+        writer.writeBytes(7, storage_id); /// existingStorageUuids
     /// `fileId` is field 8 in Hadoop 2.7 and later.
-    writer.writeVarint(8, file_id);
+    writer.writeVarint(8, file_id); /// fileId
     return parseBlockResponse(call("getAdditionalDatanode", request, true), "getAdditionalDatanode");
 }
 
 LocatedBlock NameNode::updateBlockForPipeline(const ExtendedBlock & block, const String & client_name)
 {
+    /// `UpdateBlockForPipelineRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writeBlock(writer, 1, block);
-    writer.writeBytes(2, client_name);
+    writeBlock(writer, 1, block); /// block
+    writer.writeBytes(2, client_name); /// clientName
     return parseBlockResponse(call("updateBlockForPipeline", request, true), "updateBlockForPipeline");
 }
 
 void NameNode::updatePipeline(const String & client_name, const ExtendedBlock & old_block, const ExtendedBlock & new_block,
     const VectorWithMemoryTracking<DatanodeInfo> & new_nodes, const VectorWithMemoryTracking<String> & storage_ids)
 {
+    /// `UpdatePipelineRequestProto` of `ClientNamenodeProtocol.proto`.
     String request;
     ProtobufWireWriter writer(request);
-    writer.writeBytes(1, client_name);
-    writeBlock(writer, 2, old_block);
-    writeBlock(writer, 3, new_block);
+    writer.writeBytes(1, client_name); /// clientName
+    writeBlock(writer, 2, old_block); /// oldBlock
+    writeBlock(writer, 3, new_block); /// newBlock
     for (const auto & datanode : new_nodes)
-        writeMessage(writer, 4, [&](ProtobufWireWriter & w) { datanode.serializeID(w); });
+        writeMessage(writer, 4, [&](ProtobufWireWriter & w) { datanode.serializeID(w); }); /// newNodes: DatanodeIDProto
     for (const auto & storage_id : storage_ids)
-        writer.writeBytes(5, storage_id);
+        writer.writeBytes(5, storage_id); /// storageIDs
     call("updatePipeline", request, false);
 }
 
