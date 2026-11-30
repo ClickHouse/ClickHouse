@@ -452,7 +452,9 @@ void normalizeCentroids(Float * centroids, size_t num_centroids, size_t dim)
 }
 
 /// Transpose row-major centroids into the column-major layout `assignRows` wants, and their squared norms.
-void transposeCentroids(const Float * row_major, size_t num_centroids, size_t dim, Float * centroids_transposed, Float * centroid_sq_norms)
+/// Under `spherical` the centroids are unit length and the norms stay 0: next to 1, `2 * dot` of a small point rounds away.
+void transposeCentroids(
+    const Float * row_major, size_t num_centroids, size_t dim, bool spherical, Float * centroids_transposed, Float * centroid_sq_norms)
 {
     for (size_t cluster = 0; cluster < num_centroids; ++cluster)
     {
@@ -463,7 +465,7 @@ void transposeCentroids(const Float * row_major, size_t num_centroids, size_t di
             centroids_transposed[coord * num_centroids + cluster] = centroid[coord];
             sq_norm += static_cast<double>(centroid[coord]) * static_cast<double>(centroid[coord]);
         }
-        centroid_sq_norms[cluster] = static_cast<Float>(sq_norm);
+        centroid_sq_norms[cluster] = spherical ? 0.0f : static_cast<Float>(sq_norm);
     }
 }
 
@@ -554,7 +556,7 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
     {
         throwIfKilled();
 
-        transposeCentroids(centroids.data(), num_centroids, dim, centroids_transposed.data(), centroid_sq_norms.data());
+        transposeCentroids(centroids.data(), num_centroids, dim, params.spherical, centroids_transposed.data(), centroid_sq_norms.data());
 
         std::fill(changed_flags.begin(), changed_flags.end(), 0);
         parallelRanges(num_points, num_threads, [&](size_t begin, size_t end, size_t thread)
@@ -763,7 +765,7 @@ void processTask(
 
     VectorWithMemoryTracking<Float> centroids_transposed(dim * branching);
     VectorWithMemoryTracking<Float> centroid_sq_norms(branching);
-    transposeCentroids(node_centroids.data(), branching, dim, centroids_transposed.data(), centroid_sq_norms.data());
+    transposeCentroids(node_centroids.data(), branching, dim, params.spherical, centroids_transposed.data(), centroid_sq_norms.data());
 
     VectorWithMemoryTracking<UInt32> assignment(num_points);
     VectorWithMemoryTracking<Float> best_score(num_points);
