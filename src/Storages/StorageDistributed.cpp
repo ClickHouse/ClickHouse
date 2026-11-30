@@ -1366,6 +1366,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
 {
     const auto & settings = local_context->getSettingsRef();
     auto new_query = boost::dynamic_pointer_cast<ASTInsertQuery>(query.clone());
+    /// Set when the source below is named by the configured database and table, not by the user.
+    bool source_table_name_is_generated = false;
 
     const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
     select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
@@ -1383,7 +1385,10 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
         new_select_query->addTableFunction(table_function);
     }
     else
+    {
         new_select_query->replaceDatabaseAndTable(src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
+        source_table_name_is_generated = true;
+    }
 
     new_query->setOrReplace(new_query->select, select_with_union_query);
 
@@ -1437,6 +1442,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     QueryPipeline pipeline;
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
+    /// Read the generated name as written, not also as a table path of the current database.
+    if (source_table_name_is_generated)
+        query_context->setAllowCompoundTableIdentifierQualification(false);
     query_context->setSetting("enable_parallel_replicas", Field{0}); // TODO: allow parallel inserts with PR for distributed tables
 
     /// Strip the initiator-only settings (query-shaping/result-serialisation and the HTTP/path-only
@@ -2155,6 +2163,11 @@ ClusterPtr StorageDistributed::getCluster() const
     return owned_cluster ? owned_cluster : getContext()->getCluster(cluster_name);
 }
 
+ClusterPtr StorageDistributed::tryGetCluster() const
+{
+    return owned_cluster ? owned_cluster : getContext()->tryGetCluster(cluster_name);
+}
+
 ClusterPtr StorageDistributed::getOptimizedCluster(
     ContextPtr local_context,
     const StorageSnapshotPtr & storage_snapshot,
@@ -2511,6 +2524,12 @@ void findRemoteFunctionSecretArguments(FunctionSecretArgumentsFinder & finder)
     /// remote('addresses_expr', db.table, 'user' [, 'password'] [, sharding_key])
     /// remote('addresses_expr', 'db', 'table', 'user' [, 'password'] [, sharding_key])
     /// remote('addresses_expr', table_function(), 'user' [, 'password'] [, sharding_key])
+
+    /// remote('addresses_expr', table_function(...)), remote(named_collection, database = table_function(...))
+    finder.maskUnknownTableFunction(1);
+    for (std::string_view key : {"database", "db"})
+        for (ssize_t i = finder.findNamedArgument(nullptr, key, 1); i >= 0; i = finder.findNamedArgument(nullptr, key, static_cast<size_t>(i) + 1))
+            finder.maskUnknownTableFunction(static_cast<size_t>(i), /*argument_is_named=*/ true);
 
     /// But we should check the number of arguments first because we don't need to do any replacements in case of
     /// remote('addresses_expr', db.table)
