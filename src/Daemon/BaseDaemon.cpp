@@ -251,6 +251,21 @@ void BaseDaemon::closeFDs()
 
 void BaseDaemon::initialize(Application & self)
 {
+    try
+    {
+        initializeImpl(self);
+    }
+    catch (...)
+    {
+        /// With `--daemon`, the process that was started shows what the daemon writes to stderr until the initialization
+        /// is done, but stderr may be already redirected to a log file at this point.
+        reportErrorToDaemonLauncher(getCurrentExceptionMessage(false));
+        throw;
+    }
+}
+
+void BaseDaemon::initializeImpl(Application & self)
+{
     closeFDs();
     ServerApplication::initialize(self);
 
@@ -390,6 +405,9 @@ void BaseDaemon::initialize(Application & self)
                 chassert(!err || errno == EINTR);
             }
         }
+
+        /// With `--daemon`, to show an error in the rest of the initialization to the user.
+        preserveStderrForDaemonLauncher();
 
         /// musl defines `stderr` and `stdout` as recursive macros `(stderr)` / `(stdout)`,
         /// which trigger `-Wdisabled-macro-expansion` when used as function arguments.
@@ -720,8 +738,10 @@ void BaseDaemon::setupWatchdog()
         notify_sync.close();
 
         /// With `--daemon`, the child process tells the process that was started when it has initialized,
-        /// and the watchdog, which stays in the background, must not hold the terminal of the user.
-        detachFromDaemonLauncher(false);
+        /// and the watchdog, which stays in the background, must not hold the terminal of the user. It keeps the socket
+        /// that the process that was started waits on: if the child dies before it has initialized and the watchdog
+        /// restarts it, the new child tells it instead.
+        releaseDaemonLauncherStreams();
 
         /// Change short thread name and process name.
         DB::setThreadName(ThreadName::CLICKHOUSE_WATCH);

@@ -189,6 +189,8 @@ namespace
 	{
 		/// The socket that the launcher waits on.
 		int fd = -1;
+		/// A copy of the original stderr, see preserveStderrForDaemonLauncher().
+		int originalStderrFd = -1;
 		bool detached = true;
 		/// The original stdout and stderr, which are replaced by /dev/null when detaching.
 		bool replaceStdout = false;
@@ -218,6 +220,44 @@ namespace
 		close(nullFd);
 		if (rc < 0)
 			throw SystemException("cannot attach the standard stream to /dev/null");
+	}
+
+	/// Makes sure that stdin, stdout and stderr are open, attaching the closed ones to /dev/null, so that no descriptor
+	/// opened later (such as the socket that the launcher waits on) takes the number of a standard stream, and gets
+	/// overwritten when that stream is redirected, or receives what is written to it.
+	void openClosedStandardStreams()
+	{
+		for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; ++fd)
+		{
+			if (fcntl(fd, F_GETFD) != -1 || errno != EBADF)
+				continue;
+			/// The lowest free descriptor: the closed streams with smaller numbers are already open.
+			int nullFd = open("/dev/null", O_RDWR);
+			if (nullFd < 0)
+				throw SystemException("cannot open /dev/null");
+			if (nullFd != fd)
+			{
+				int rc = dup2(nullFd, fd);
+				close(nullFd);
+				if (rc < 0)
+					throw SystemException("cannot attach the standard stream to /dev/null");
+			}
+		}
+	}
+
+	void releaseStreams(DaemonLauncherState & state)
+	{
+		fflush(stdout);
+		fflush(stderr);
+		if (state.replaceStdout)
+			replaceOriginalStreamByDevNull(STDOUT_FILENO, state.originalStdout);
+		if (state.replaceStderr)
+			replaceOriginalStreamByDevNull(STDERR_FILENO, state.originalStderr);
+		if (state.originalStderrFd >= 0)
+		{
+			close(state.originalStderrFd);
+			state.originalStderrFd = -1;
+		}
 	}
 
 	/// The process that was started: waits until the daemon initializes, and exits with its status.
@@ -264,6 +304,8 @@ namespace
 void ServerApplication::beDaemon()
 {
 #if !defined(POCO_NO_FORK_EXEC)
+	openClosedStandardStreams();
+
 	/// A socket, not a pipe: a write to it can be done without SIGPIPE if the launcher has gone.
 	int fds[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
@@ -326,12 +368,7 @@ void ServerApplication::detachFromDaemonLauncher(bool initialized)
 		return;
 	state.detached = true;
 
-	fflush(stdout);
-	fflush(stderr);
-	if (state.replaceStdout)
-		replaceOriginalStreamByDevNull(STDOUT_FILENO, state.originalStdout);
-	if (state.replaceStderr)
-		replaceOriginalStreamByDevNull(STDERR_FILENO, state.originalStderr);
+	releaseStreams(state);
 
 	if (state.fd >= 0)
 	{
@@ -351,6 +388,53 @@ void ServerApplication::detachFromDaemonLauncher(bool initialized)
 		}
 		close(state.fd);
 		state.fd = -1;
+	}
+}
+
+
+void ServerApplication::releaseDaemonLauncherStreams()
+{
+	DaemonLauncherState & state = daemonLauncherState;
+	if (state.detached)
+		return;
+	releaseStreams(state);
+}
+
+
+void ServerApplication::preserveStderrForDaemonLauncher()
+{
+	DaemonLauncherState & state = daemonLauncherState;
+	if (state.detached || state.originalStderrFd >= 0)
+		return;
+	/// Not 0, 1 or 2, which are the standard streams.
+	state.originalStderrFd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+	if (state.originalStderrFd < 0)
+		throw SystemException("cannot duplicate stderr for the daemon launcher");
+}
+
+
+void ServerApplication::reportErrorToDaemonLauncher(const std::string & message)
+{
+	DaemonLauncherState & state = daemonLauncherState;
+	if (state.detached || state.originalStderrFd < 0)
+		return;
+	struct stat current;
+	/// stderr is still the original one, so the error is already shown there.
+	if (fstat(STDERR_FILENO, &current) == 0 && current.st_dev == state.originalStderr.st_dev && current.st_ino == state.originalStderr.st_ino)
+		return;
+	std::string text = message + "\n";
+	const char * data = text.data();
+	size_t size = text.size();
+	while (size > 0)
+	{
+		ssize_t res = write(state.originalStderrFd, data, size);
+		if (res < 0 && errno == EINTR)
+			continue;
+		/// Nothing else can be done with an error while reporting an error.
+		if (res <= 0)
+			break;
+		data += res;
+		size -= static_cast<size_t>(res);
 	}
 }
 

@@ -166,7 +166,23 @@ namespace Util
         /// stays in the background does not hold a terminal or a pipe of the caller.
         /// Does nothing without --daemon, or when called again.
         /// Must be called in every process that inherited this state and stays alive in the
-        /// background, but is not the one that initializes, such as a watchdog.
+        /// background, but is not the one that initializes, such as a supervisor (see also releaseDaemonLauncherStreams()).
+
+        static void releaseDaemonLauncherStreams();
+        /// Like detachFromDaemonLauncher(false), but keeps the descriptor that the launcher waits on, so that
+        /// a process that this one forks later can still tell the launcher that it has initialized.
+        /// Must be called instead of detachFromDaemonLauncher() in a process that stays in the background
+        /// and may fork the one that initializes again, such as a watchdog that restarts the server:
+        /// the launcher waits until a child has initialized or this process has exited.
+
+        static void preserveStderrForDaemonLauncher();
+        /// Keeps a copy of the original stderr, before the application redirects stderr (for example, to a log file),
+        /// so that reportErrorToDaemonLauncher() can still show an error to the user.
+        /// Does nothing without --daemon, after detaching, or when called again.
+
+        static void reportErrorToDaemonLauncher(const std::string & message);
+        /// Writes the message to the original stderr kept by preserveStderrForDaemonLauncher(), if any.
+        /// The application calls it when the initialization fails after it has redirected stderr.
 
         static int getDaemonLauncherDescriptor();
         /// The descriptor that detachFromDaemonLauncher() writes to, or -1. A process that
