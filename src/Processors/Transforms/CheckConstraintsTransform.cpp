@@ -32,8 +32,8 @@ CheckConstraintsTransform::CheckConstraintsTransform(
     : ExceptionKeepingTransform(header, header)
     , table_id(table_id_)
     , constraints_to_check(constraints_.filterConstraints(ConstraintsDescription::ConstraintType::CHECK))
+    , context(context_)
     , expressions(constraints_.getExpressions(context_, header->getNamesAndTypesList(), table_id_))
-    , context(std::move(context_))
 {
 }
 

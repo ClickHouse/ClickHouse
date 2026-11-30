@@ -219,7 +219,13 @@ ConstraintsExpressions ConstraintsDescription::getExpressions(
             auto expression = buildQueryTree(expression_list, context);
 
             auto fake_table_expression = std::make_shared<TableNode>(fake_storage, context);
-            QueryAnalyzer analyzer(/*only_analyze_=*/ false);
+            /// Constraints are stored SQL: read table names in them as written.
+            QueryAnalyzer analyzer(
+                /*only_analyze_=*/ false,
+                /*positional_arguments_already_resolved_=*/ false,
+                /*replaced_storage_=*/ nullptr,
+                /*view_source_in_subqueries_=*/ false,
+                /*allow_compound_table_identifier_qualification_=*/ false);
             analyzer.resolve(expression, fake_table_expression, context);
             /// The planner tells a column from a lambda argument of the same name by the alias of its table.
             fake_table_expression->setAlias("__table1");
@@ -378,9 +384,17 @@ ConstraintsDescription::QueryTreeData ConstraintsDescription::getQueryTreeData(c
     QueryTreeData data;
     std::vector<Analyzer::CNFAtomicFormula> atomic_constraints_data;
 
-    QueryAnalysisPass pass(table_node);
+    /// Constraints are stored SQL: read table names in them as written.
+    QueryAnalysisPass pass(
+        table_node,
+        /*only_analyze_=*/ false,
+        /*replaced_storage_=*/ nullptr,
+        /*view_source_in_subqueries_=*/ false,
+        /*allow_compound_table_identifier_qualification_=*/ false);
 
-    for (const auto & constraint : filterConstraintsForOptimization())
+    const auto constraints_for_optimization = filterConstraintsForOptimization();
+
+    for (const auto & constraint : constraints_for_optimization)
     {
         auto expr = constraint->as<ASTConstraintDeclaration>()->expr->ptr();
         // Wrap the scalar expression with a function call "equals(SELECT..., 1)".
