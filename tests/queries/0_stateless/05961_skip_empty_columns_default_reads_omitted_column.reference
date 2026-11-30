@@ -1,0 +1,47 @@
+Compact
+0
+1	1
+2	1
+1
+1
+1
+2
+1
+2
+1	2
+2	2
+1	2
+2	2
+1	1
+2	1
+1	0	1
+2	0	1
+1	1
+2	1
+Wide
+0
+1	1
+Two parts, one stores x
+2	1
+1	1
+2	31
+Current DEFAULT of x reads another column
+0
+1	0
+1	1
+Pending RENAME of x
+0
+1
+1	1
+Pending type change of x
+0
+1
+1	0!
+Nullable subcolumn
+0
+1	1
+1	\N	1
+Nested leaf of a wide part, its current DEFAULT reads another column
+0
+1
+1
