@@ -1,4 +1,5 @@
 #include <Storages/IStorage.h>
+#include <Common/AsyncTaskExecutor.h>
 
 #include <Disks/IStoragePolicy.h>
 #include <Common/CurrentThread.h>
@@ -23,6 +24,7 @@
 #include <Planner/collectSelectedColumnsFromTable.h>
 
 #include <algorithm>
+#include <Databases/IDatabase.h>
 
 
 namespace DB
@@ -40,6 +42,7 @@ namespace ErrorCodes
 {
     extern const int TABLE_IS_DROPPED;
     extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int DEADLOCK_AVOIDED;
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_RESTORE_TABLE;
@@ -253,7 +256,7 @@ void IStorage::read(
     /// `initializePipeline` and read `BuildQueryPipelineSettings::max_threads`, which is this same helper
     /// applied to the same settings.
     const auto & settings = context->getSettingsRef();
-    const size_t max_threads_execute_query = isRemote() && !settings[Setting::async_socket_for_remote]
+    const size_t max_threads_execute_query = isRemote() && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote])
         ? settings[Setting::max_distributed_connections]
         : getEffectiveMaxThreads(*context);
     const size_t resize_to = std::min(num_streams, max_threads_execute_query);
@@ -412,6 +415,12 @@ bool IStorage::hasUniqueKey() const
     return metadata.get()->hasUniqueKey();
 }
 
+void IStorage::deleteByUniqueKey(const ASTPtr &, ContextPtr)
+{
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "DELETE on a UNIQUE KEY table is not supported by engine {}", getName());
+}
+
 VectorWithMemoryTracking<String> IStorage::getAllRegisteredNames() const
 {
     VectorWithMemoryTracking<String> result;
@@ -434,7 +443,8 @@ NameDependencies IStorage::getDependentViewsByColumn(ContextPtr context) const
         if (view_metadata->select.inner_query)
         {
             const auto & select_query = view_metadata->select.inner_query;
-            auto interpreter = InterpreterSelectQueryAnalyzer(select_query, context, SelectQueryOptions{}.noModify());
+            auto interpreter = InterpreterSelectQueryAnalyzer(
+                select_query, context, SelectQueryOptions{}.noModify().allowCompoundTableIdentifierQualification(false));
             auto query_tree = interpreter.getQueryTree();
             Names required_columns = collectSelectedColumnsFromTable(query_tree, current_storage_id, context);
 

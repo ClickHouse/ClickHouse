@@ -73,7 +73,7 @@ namespace RabbitMQSetting
     extern const RabbitMQSettingsUInt64 rabbitmq_max_block_size;
     extern const RabbitMQSettingsUInt64 rabbitmq_max_idle_producer_connections;
     extern const RabbitMQSettingsUInt64 rabbitmq_max_rows_per_message;
-    extern const RabbitMQSettingsUInt64 rabbitmq_num_consumers;
+    extern const RabbitMQSettingsNonZeroUInt64 rabbitmq_num_consumers;
     extern const RabbitMQSettingsUInt64 rabbitmq_num_queues;
     extern const RabbitMQSettingsSecretString rabbitmq_password;
     extern const RabbitMQSettingsBool rabbitmq_persistent;
@@ -452,6 +452,14 @@ void StorageRabbitMQ::startLoop()
     chassert(initialized);
     connection->getHandler().updateLoopState(Loop::RUN);
     looping_task->activateAndSchedule();
+}
+
+bool StorageRabbitMQ::restoreConnection(std::lock_guard<std::mutex> & /* loop_lock */)
+{
+    /// The looping task runs the event loop of the connection: it has to finish before the connection is replaced.
+    stopLoop();
+    looping_task->deactivate();
+    return connection->reconnect();
 }
 
 
@@ -946,13 +954,8 @@ void StorageRabbitMQ::read(
     auto sample_block = storage_snapshot->getSampleBlockForColumns(column_names);
     auto modified_context = addSettings(local_context);
 
-    if (!connection->isConnected())
-    {
-        if (connection->getHandler().loopRunning())
-            deactivateTask(looping_task, false, true);
-        if (!connection->reconnect())
-            throw Exception(ErrorCodes::CANNOT_CONNECT_RABBITMQ, "No connection to {}", connection->connectionInfoForLog());
-    }
+    if (!connection->getHandler().connectionRunning() && !restoreConnection(lock))
+        throw Exception(ErrorCodes::CANNOT_CONNECT_RABBITMQ, "No connection to {}", connection->connectionInfoForLog());
 
     Pipes pipes;
     pipes.reserve(num_created_consumers);
@@ -981,7 +984,7 @@ void StorageRabbitMQ::read(
         pipes.back().addTransform(std::move(converting_transform));
     }
 
-    if (!connection->getHandler().loopRunning() && connection->isConnected())
+    if (!connection->getHandler().loopRunning() && connection->getHandler().connectionRunning())
         startLoop();
 
     LOG_DEBUG(log, "Starting reading {} streams", pipes.size());
@@ -1060,7 +1063,9 @@ void StorageRabbitMQ::publisherCleanupFunc()
 
 void StorageRabbitMQ::scheduleStreamingTasksImpl()
 {
-    streaming_task->schedule();
+    /// Until the setup is done `connectionFunc` keeps retrying it and schedules the streaming task once it succeeds.
+    if (initialized)
+        streaming_task->schedule();
 }
 
 
@@ -1337,7 +1342,11 @@ void StorageRabbitMQ::threadFunc()
             auto table_id = getStorageID();
 
             const size_t num_views = DatabaseCatalog::instance().getDependentViews(table_id).size();
-            const bool rabbit_connected = connection->isConnected() || connection->reconnect();
+            const bool rabbit_connected = [&]
+            {
+                std::lock_guard lock(loop_mutex);
+                return connection->getHandler().connectionRunning() || restoreConnection(lock);
+            }();
             const UInt64 cycle_epoch = stream_control.currentCancelEpoch();
             const bool deps_ready = num_views == 0 || hasDependencies(table_id);
             /// True only when this cycle is the one out-of-order cycle a `SYSTEM REFRESH` grants to a
@@ -1660,6 +1669,17 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         if (!(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_format].changed)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "You must specify `rabbitmq_format` setting");
 
+        /// The consumer semaphore takes an `int`. A bigger value can wrap to a valid one, so it is rejected only for a new definition,
+        /// to keep existing tables loadable.
+        const bool is_fresh_definition = isFreshTableDefinition(args.mode, args.query.attach_short_syntax);
+        const UInt64 num_consumers = (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_num_consumers].value;
+        if (is_fresh_definition && num_consumers > std::numeric_limits<int>::max())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Setting `rabbitmq_num_consumers` can not be bigger than {}, got {}",
+                std::numeric_limits<int>::max(),
+                num_consumers);
+
         return std::make_shared<StorageRabbitMQ>(args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
     };
 
@@ -1668,7 +1688,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         creator_fn,
         SecretArgumentsSpec{
             /// RabbitMQ(named_collection, rabbitmq_address = '...', rabbitmq_password = '...')
-            .secret_settings = RabbitMQ::SETTINGS_TO_HIDE,
+            .secret_settings = RabbitMQ::settingsToHide(),
             .settings_as_arguments = true,
             .custom = [](FunctionSecretArgumentsFinder & finder) { finder.maskPositionalsAfterCollectionName(); },
         },
@@ -1823,7 +1843,7 @@ Setting `rabbitmq_queue_base` may be used for the following cases:
 - to be able to restore reading from certain durable queues when not all messages were successfully consumed. To resume consumption from one specific queue - set its name in `rabbitmq_queue_base` setting and do not specify `rabbitmq_num_consumers` and `rabbitmq_num_queues` (defaults to 1). To resume consumption from all queues, which were declared for a specific table - just specify the same settings: `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`. By default, queue names will be unique to tables.
 - to reuse queues as they are declared durable and not auto-deleted. (Can be deleted via any of RabbitMQ CLI tools.)
 
-To improve performance, received messages are grouped into blocks the size of [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size). If the block wasn't formed within [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms) milliseconds, the data will be flushed to the table regardless of the completeness of the block.
+To improve performance, received messages are grouped into blocks the size of [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size). If the block wasn't formed within [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms) milliseconds, the data will be flushed to the table regardless of the completeness of the block. The broker sends each consumer at most 65535 unacknowledged messages per queue (fewer with several queues), so a block also ends when that many messages were read and none are pending.
 
 If `rabbitmq_num_consumers` and/or `rabbitmq_num_queues` settings are specified along with `rabbitmq_exchange_type`, then:
 
