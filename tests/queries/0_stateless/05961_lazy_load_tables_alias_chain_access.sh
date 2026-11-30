@@ -39,7 +39,8 @@ $CLICKHOUSE_CLIENT -q "ATTACH DATABASE \`$DB\`"
 
 function run_as_user()
 {
-    echo "$1: $($CLICKHOUSE_CLIENT --user "$USER" -q "$1" < /dev/null 2>&1 | grep -o -m1 -E 'ACCESS_DENIED|UNKNOWN_TABLE')"
+    # The database name is not printed: it differs between runs.
+    echo "${1//\`$DB\`/db}: $($CLICKHOUSE_CLIENT --user "$USER" -q "$1" < /dev/null 2>&1 | grep -o -m1 -E 'ACCESS_DENIED|UNKNOWN_TABLE')"
 }
 
 echo "without the right on the intermediate alias"

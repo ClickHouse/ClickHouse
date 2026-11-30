@@ -1,15 +1,15 @@
 without the right on the intermediate alias
-SELECT * FROM `test_x_lazy`.a: ACCESS_DENIED
-EXPLAIN QUERY TREE SELECT * FROM `test_x_lazy`.a: ACCESS_DENIED
-INSERT INTO `test_x_lazy`.a VALUES (2): ACCESS_DENIED
+SELECT * FROM db.a: ACCESS_DENIED
+EXPLAIN QUERY TREE SELECT * FROM db.a: ACCESS_DENIED
+INSERT INTO db.a VALUES (2): ACCESS_DENIED
 t	0
 a broken chain
-SELECT * FROM `test_x_lazy`.broken: ACCESS_DENIED
-INSERT INTO `test_x_lazy`.broken VALUES (2): ACCESS_DENIED
+SELECT * FROM db.broken: ACCESS_DENIED
+INSERT INTO db.broken VALUES (2): ACCESS_DENIED
 with the right on every table of the chain
 1
 2
 t	1
 a broken chain, with the right on the missing table
-SELECT * FROM `test_x_lazy`.broken: UNKNOWN_TABLE
-INSERT INTO `test_x_lazy`.broken VALUES (2): UNKNOWN_TABLE
+SELECT * FROM db.broken: UNKNOWN_TABLE
+INSERT INTO db.broken VALUES (2): UNKNOWN_TABLE
