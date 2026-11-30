@@ -204,7 +204,7 @@ public:
             state.heaps = rhs_state.heaps;
             state.k_per_step = rhs_state.k_per_step;
             if (rhs_state.keys)
-                state.keys = rhs_state.keys->clone();
+                state.keys = rhs_state.keys->cloneResized(rhs_state.keys->size());
             state.initialized = true;
             return;
         }
