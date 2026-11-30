@@ -23,13 +23,13 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/RadixSort.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
 #include <limits>
 #include <mutex>
-#include <unordered_map>
 
 
 namespace DB
@@ -489,7 +489,7 @@ void StoredColumnsIndex::resolveEmitColumns(
                 emit_column->emit_rows += block.selector.size();
             };
             /// A shared dictionary is one dictionary for all the blocks pointing to it.
-            std::unordered_map<const IColumnUnique *, size_t> dictionary_indexes;
+            UnorderedMapWithMemoryTracking<const IColumnUnique *, size_t> dictionary_indexes;
             auto on_dictionary = [&](const IColumnUnique & dictionary, size_t indexes) { dictionary_indexes[&dictionary] += indexes; };
             /// Sized on the first replicated block; most columns never have one and skip it.
             VectorWithMemoryTracking<GatherRowRemap> remap;
