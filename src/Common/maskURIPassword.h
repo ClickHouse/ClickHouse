@@ -71,10 +71,11 @@ inline bool maskURIPassword(std::string * uri)
 }
 
 /** Mask the values of the query parameters that carry credentials in a presigned URL, so that
-  * `...?X-Amz-Signature=abc&foo=1` becomes `...?X-Amz-Signature=[HIDDEN]&foo=1`. Every occurrence
-  * is masked. Returns whether anything was masked.
+  * `...?X-Amz-Signature=abc&foo=1` becomes `...?X-Amz-Signature=[HIDDEN]&foo=1`, and of the
+  * `connection_string` parameter of an ODBC/JDBC bridge request. Every occurrence is masked.
+  * Returns whether anything was masked.
   *
-  * Mirrors the regular expression
+  * Apart from `connection_string`, mirrors the regular expression
   * `([?&](?:AWSAccessKeyId|Signature|Expires|GoogleAccessId|X-Amz-[A-Za-z0-9\-]*|X-Goog-[A-Za-z0-9\-]*)=)[^&#]*`
   * that `FunctionSecretArgumentsFinder` applies to a presigned URL, and the parameter set mirrors
   * `BackupInfo::removeCredentialsFromS3URL`. Matching is case-sensitive, as in the expression.
@@ -86,6 +87,9 @@ inline bool maskPresignedURLParameters(std::string & url)
 
     auto is_secret_parameter = [](std::string_view name)
     {
+        if (name == "connection_string")
+            return true;
+
         for (auto exact : exact_names)
             if (name == exact)
                 return true;
