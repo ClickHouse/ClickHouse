@@ -59,7 +59,8 @@ HTTPSessionPtr makeHTTPSession(
     const ConnectionTimeouts & timeouts,
     const ProxyConfiguration & proxy_configuration,
     UInt64 * connect_time,
-    HTTPConnectionTransport transport
+    HTTPConnectionTransport transport,
+    std::optional<std::chrono::steady_clock::time_point> deadline
 #if USE_SSL
     , Poco::Net::Context::Ptr client_tls_context
 #endif
@@ -70,7 +71,7 @@ HTTPSessionPtr makeHTTPSession(
         , client_tls_context
 #endif
     );
-    return connection_pool->getConnection(timeouts, connect_time);
+    return connection_pool->getConnection(timeouts, connect_time, deadline);
 }
 
 bool isRedirect(const Poco::Net::HTTPResponse::HTTPStatus status)
