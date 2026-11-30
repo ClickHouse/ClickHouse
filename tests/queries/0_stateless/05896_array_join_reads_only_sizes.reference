@@ -1,0 +1,49 @@
+-- count
+4
+arr.size0
+-- alias
+4
+arr.size0
+-- LEFT ARRAY JOIN
+5
+arr.size0
+-- another column of the row
+1
+1
+1
+3
+1
+1
+1
+2
+3
+arr.size0
+-- Map
+3
+m.size0
+-- Nested
+3
+nst.x.size0
+-- two ARRAY JOINs
+5
+arr.size0
+m.size0
+-- the query uses the element
+10
+arr
+-- the query uses the array
+22
+arr
+-- not a table column
+4
+6
+-- remote
+8
+-- Merge
+4
+-- FINAL
+1
+-- the array is the sorting key
+4
+-- more than 10^9 elements in a block
+2000050000

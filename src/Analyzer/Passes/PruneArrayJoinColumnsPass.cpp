@@ -5,12 +5,16 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/TableNode.h>
+#include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 
 #include <Functions/FunctionFactory.h>
 
@@ -279,6 +283,40 @@ private:
     const std::unordered_set<const IQueryTreeNode *> & definition_nodes;
 };
 
+/// No element of `ARRAY JOIN arr` is used: it becomes `ARRAY JOIN arrayWithConstant(length(arr), ())`,
+/// and `FunctionToSubcolumnsPass` then reads `arr.size0` instead of `arr`.
+bool keepOnlyArraySizes(ColumnNode & column_node, const ContextPtr & context)
+{
+    /// the arrays of `nested()` have equal sizes
+    auto array = column_node.getExpression();
+    if (auto * function_node = array->as<FunctionNode>(); function_node && function_node->getFunctionName() == "nested")
+    {
+        const auto & arguments = function_node->getArguments().getNodes();
+        if (arguments.size() < 2)
+            return false;
+        array = arguments[1];
+    }
+
+    /// only a table column has a sizes subcolumn
+    const auto * table_column = array->as<ColumnNode>();
+    auto source = table_column ? table_column->getColumnSourceOrNull() : nullptr;
+    if (!source || (!source->as<TableNode>() && !source->as<TableFunctionNode>()))
+        return false;
+
+    auto length = std::make_shared<FunctionNode>("length");
+    length->getArguments().getNodes() = {std::move(array)};
+    resolveOrdinaryFunctionNodeByName(*length, "length", context);
+
+    auto unit_type = std::make_shared<DataTypeTuple>(DataTypes{});
+    auto units = std::make_shared<FunctionNode>("arrayWithConstant");
+    units->getArguments().getNodes() = {std::move(length), std::make_shared<ConstantNode>(Tuple{}, unit_type)};
+    resolveOrdinaryFunctionNodeByName(*units, "arrayWithConstant", context);
+
+    column_node.getExpression() = std::move(units);
+    column_node.setColumnType(std::move(unit_type));
+    return true;
+}
+
 /// Prune unused subcolumn arguments from a nested() function and build an index remap
 /// so that numeric tupleElement indices can be updated to reflect the new positions.
 void pruneNestedFunctionArguments(
@@ -470,6 +508,9 @@ void PruneArrayJoinColumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextP
                 continue;
 
             auto & expr_usage = expr_it->second;
+            if (!expr_usage.isUsed() && keepOnlyArraySizes(*column_node, context))
+                continue;
+
             if (expr_usage.fully_used || !expr_usage.hasNested())
                 continue;
 

@@ -1,0 +1,79 @@
+-- no element of the ARRAY JOIN is used: the query must read only the sizes of the array.
+
+SET enable_parallel_replicas = 0;
+SET serialize_query_plan = 0;
+SET optimize_functions_to_subcolumns = 1;
+
+DROP TABLE IF EXISTS t_sizes;
+CREATE TABLE t_sizes (id UInt64, arr Array(UInt64), m Map(String, UInt64), nst Nested(x UInt64, y String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sizes VALUES (1, [1, 2, 3], {'a': 1}, [1, 2], ['a', 'b']), (2, [], {}, [], []), (3, [4], {'b': 2, 'c': 3}, [3], ['c']);
+
+SELECT '-- count';
+SELECT count() FROM t_sizes ARRAY JOIN arr;
+SELECT extract(explain, 'arr[.\\w]*') FROM (EXPLAIN header = 1 SELECT count() FROM t_sizes ARRAY JOIN arr) WHERE match(explain, '^\\W*(Header: )?arr\\b');
+
+SELECT '-- alias';
+SELECT count() FROM t_sizes ARRAY JOIN arr AS x;
+SELECT extract(explain, 'arr[.\\w]*') FROM (EXPLAIN header = 1 SELECT count() FROM t_sizes ARRAY JOIN arr AS x) WHERE match(explain, '^\\W*(Header: )?arr\\b');
+
+SELECT '-- LEFT ARRAY JOIN';
+SELECT count() FROM t_sizes LEFT ARRAY JOIN arr;
+SELECT extract(explain, 'arr[.\\w]*') FROM (EXPLAIN header = 1 SELECT count() FROM t_sizes LEFT ARRAY JOIN arr) WHERE match(explain, '^\\W*(Header: )?arr\\b');
+
+SELECT '-- another column of the row';
+SELECT id FROM t_sizes ARRAY JOIN arr ORDER BY id;
+SELECT id FROM t_sizes LEFT ARRAY JOIN arr ORDER BY id;
+SELECT extract(explain, 'arr[.\\w]*') FROM (EXPLAIN header = 1 SELECT id FROM t_sizes ARRAY JOIN arr) WHERE match(explain, '^\\W*(Header: )?arr\\b');
+
+SELECT '-- Map';
+SELECT count() FROM t_sizes ARRAY JOIN m AS kv;
+SELECT extract(explain, 'm[.\\w]*') FROM (EXPLAIN header = 1 SELECT count() FROM t_sizes ARRAY JOIN m AS kv) WHERE match(explain, '^\\W*(Header: )?m\\b');
+
+SELECT '-- Nested';
+SELECT count() FROM t_sizes ARRAY JOIN nst;
+SELECT extract(explain, 'nst[.\\w]*') FROM (EXPLAIN header = 1 SELECT count() FROM t_sizes ARRAY JOIN nst) WHERE match(explain, '^\\W*(Header: )?nst\\b');
+
+SELECT '-- two ARRAY JOINs';
+SELECT count() FROM t_sizes ARRAY JOIN arr AS x ARRAY JOIN m AS kv;
+SELECT extract(explain, '(?:arr|m)[.\\w]*') FROM (EXPLAIN header = 1 SELECT count() FROM t_sizes ARRAY JOIN arr AS x ARRAY JOIN m AS kv) WHERE match(explain, '^\\W*(Header: )?(arr|m)\\b') ORDER BY 1;
+
+SELECT '-- the query uses the element';
+SELECT sum(x) FROM t_sizes ARRAY JOIN arr AS x;
+SELECT extract(explain, 'arr[.\\w]*') FROM (EXPLAIN header = 1 SELECT sum(x) FROM t_sizes ARRAY JOIN arr AS x) WHERE match(explain, '^\\W*(Header: )?arr\\b');
+
+SELECT '-- the query uses the array';
+SELECT sum(arraySum(arr)) FROM t_sizes ARRAY JOIN arr AS x;
+SELECT extract(explain, 'arr[.\\w]*') FROM (EXPLAIN header = 1 SELECT sum(arraySum(arr)) FROM t_sizes ARRAY JOIN arr AS x) WHERE match(explain, '^\\W*(Header: )?arr\\b');
+
+SELECT '-- not a table column';
+SELECT count() FROM (SELECT arr FROM t_sizes) ARRAY JOIN arr;
+SELECT count() FROM t_sizes ARRAY JOIN range(id) AS x;
+
+SELECT '-- remote';
+SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_sizes) ARRAY JOIN arr;
+
+SELECT '-- Merge';
+SELECT count() FROM merge(currentDatabase(), '^t_sizes$') ARRAY JOIN arr;
+
+DROP TABLE t_sizes;
+
+SELECT '-- FINAL';
+DROP TABLE IF EXISTS t_sizes_final;
+CREATE TABLE t_sizes_final (id UInt64, arr Array(UInt64)) ENGINE = ReplacingMergeTree ORDER BY id;
+SYSTEM STOP MERGES t_sizes_final;
+INSERT INTO t_sizes_final VALUES (1, [1, 2, 3]);
+INSERT INTO t_sizes_final VALUES (1, [4]);
+SELECT count() FROM t_sizes_final FINAL ARRAY JOIN arr;
+DROP TABLE t_sizes_final;
+
+SELECT '-- the array is the sorting key';
+DROP TABLE IF EXISTS t_sizes_key;
+CREATE TABLE t_sizes_key (arr Array(UInt64)) ENGINE = MergeTree ORDER BY arr;
+INSERT INTO t_sizes_key VALUES ([1, 2, 3]), ([]), ([4]);
+SELECT count() FROM t_sizes_key ARRAY JOIN arr;
+DROP TABLE t_sizes_key;
+
+SELECT '-- more than 10^9 elements in a block';
+SELECT sum(length(arrayWithConstant(20000 + number % 2, ()))) FROM numbers(100000) SETTINGS max_block_size = 100000;
+SELECT sum(length(arrayWithConstant(20000 + number % 2, 1))) FROM numbers(100000) SETTINGS max_block_size = 100000; -- { serverError TOO_LARGE_ARRAY_SIZE }
+SELECT arrayWithConstant(materialize(9223372036854775807), ()) FROM numbers(3) SETTINGS max_block_size = 10 FORMAT Null; -- { serverError TOO_LARGE_ARRAY_SIZE }
