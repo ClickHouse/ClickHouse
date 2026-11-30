@@ -6,6 +6,7 @@
 
 #include <Disks/IO/IOUringReader.h>
 
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <string_view>
@@ -40,11 +41,13 @@ TEST(IOUringReader, ShortReadIsResumedAfterReadBytes)
     auto future = reader.submit(request);
 
     int available = 0;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     do
     {
         std::this_thread::yield();
         ASSERT_EQ(ioctl(fds[0], FIONREAD, &available), 0);
-    } while (available > 0);
+    } while (available > 0 && std::chrono::steady_clock::now() < deadline);
+    ASSERT_EQ(available, 0);
 
     ASSERT_EQ(write(fds[1], "IJKLMNOP", 8), 8);
     close(fds[1]);
