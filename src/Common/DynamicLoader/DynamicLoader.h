@@ -62,6 +62,11 @@ public:
     /// The counterpart of dlopen: map the library at `path`, load its dependencies, relocate, run its
     /// initializers, and return an opaque handle. Repeated opens of the same object share one instance.
     ///
+    /// `open` and `close` must not be called from code of a loaded library that runs inside another `open` or
+    /// `close` (an initializer or a finalizer, directly or through a provided host symbol): such a nested call
+    /// would see objects that are not fully initialized yet, or tear down objects the outer call is still using.
+    /// A nested call throws instead.
+    ///
     /// "The same object" means the same file: every dependency is first resolved to a canonical path through
     /// the search path of the object that refers to it, and only then deduplicated. Two different files that
     /// merely share a name (or a DT_SONAME) are two different objects.
@@ -99,6 +104,13 @@ private:
     /// Loaded objects, deduplicated by resolved real path. Every object here went through a successful `open`,
     /// so it is fully linked: its dependencies are loaded, it is relocated, and its initializers have run.
     std::map<std::string, std::unique_ptr<LoadedLibrary>> libraries_by_real_path;
+
+    /// Set while `open`, `close`, or the destructor runs code that may call back into the loader (initializers
+    /// and finalizers). Nested `open` and `close` calls are rejected while it is set.
+    bool is_busy = false;
+
+    /// Mark the loader busy; throw if it is busy already. The caller resets `is_busy` when it is done.
+    void enter(const char * operation);
 
     /// Resolve a needed library name to an absolute path using run paths, options, and system directories.
     [[nodiscard]] std::string findLibrary(const std::string & name, const std::vector<std::string> & run_paths) const;

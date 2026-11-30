@@ -2,6 +2,7 @@
 #include <Common/DynamicLoader/ThreadLocalStorage.h>
 
 #include <Common/Exception.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <cstring>
@@ -162,8 +163,21 @@ DynamicLoader::DynamicLoader(Options options_)
     }
 }
 
+void DynamicLoader::enter(const char * operation)
+{
+    if (is_busy)
+        throw Exception(ErrorCodes::CANNOT_DLOPEN,
+            "Cannot {} a shared library from an initializer or a finalizer of another one: nested calls are not supported",
+            operation);
+    is_busy = true;
+}
+
+
 DynamicLoader::~DynamicLoader()
 {
+    /// A finalizer calling back into the loader at this point gets an exception from the nested call.
+    is_busy = true;
+
     /// Release every remaining object, the same way `close` does: dependents before their dependencies.
     std::vector<LoadedLibrary *> remaining;
     remaining.reserve(libraries_by_real_path.size());
@@ -333,6 +347,9 @@ LoadedLibrary * DynamicLoader::loadAndLink(const std::string & path, std::vector
 
 LoadedLibrary * DynamicLoader::open(const std::string & path)
 {
+    enter("open");
+    SCOPE_EXIT(is_busy = false);
+
     /// Everything this call maps. If the call fails at any step (a missing dependency, an undefined symbol, an
     /// unsupported relocation, a throwing initializer), these objects are unloaded again. Otherwise a half-built
     /// object would stay cached, and a retry would take it for a fully linked one.
@@ -390,6 +407,9 @@ void DynamicLoader::close(LoadedLibrary * library)
 {
     if (library == nullptr)
         return;
+
+    enter("close");
+    SCOPE_EXIT(is_busy = false);
 
     if (library->referenceCount() == 0)
         throw Exception(ErrorCodes::CANNOT_DLSYM, "Closing a library '{}' that is not open", library->path());

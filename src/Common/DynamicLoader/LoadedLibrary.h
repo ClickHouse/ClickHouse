@@ -181,7 +181,7 @@ private:
     size_t reference_count = 0;
 
     /// Helpers used by mapAndParse().
-    void mapSegments(int file_descriptor, const ProgramHeader * program_headers, size_t program_header_count);
+    void mapSegments(int file_descriptor, uint64_t file_size, const ProgramHeader * program_headers, size_t program_header_count);
     void parseDynamicSection(const DynamicEntry * dynamic_section);
     void buildVersionIndex(
         const void * version_definitions, uint16_t definitions_count,

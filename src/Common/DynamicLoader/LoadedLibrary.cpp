@@ -63,12 +63,14 @@ namespace
         return protection;
     }
 
-    /// The GNU hash of a symbol name (the "djb2" hash: h = h * 33 + c).
+    /// The GNU hash of a symbol name (the "djb2" hash: h = h * 33 + c, modulo 2^32).
+    /// The wrap-around is part of the definition, so compute in 64 bits and truncate explicitly
+    /// instead of relying on (well-defined, but sanitizer-reported) unsigned 32-bit overflow.
     uint32_t computeGNUHash(const char * name)
     {
         uint32_t hash = 5381;
         for (const auto * pointer = reinterpret_cast<const unsigned char *>(name); *pointer; ++pointer)
-            hash = hash * 33 + *pointer;
+            hash = static_cast<uint32_t>(static_cast<uint64_t>(hash) * 33 + *pointer);
         return hash;
     }
 
@@ -173,7 +175,7 @@ void LoadedLibrary::mapAndParse()
         throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "Cannot read program headers of '{}'", file_path);
 
     /// Map the loadable segments into memory.
-    mapSegments(file_descriptor, program_headers.data(), program_headers.size());
+    mapSegments(file_descriptor, static_cast<uint64_t>(file_status.st_size), program_headers.data(), program_headers.size());
 
     /// Locate the dynamic section, the thread-local template, and the read-only-relocations region.
     const DynamicEntry * dynamic_section = nullptr;
@@ -214,7 +216,8 @@ void LoadedLibrary::mapAndParse()
 }
 
 
-void LoadedLibrary::mapSegments(int file_descriptor, const ProgramHeader * program_headers, size_t program_header_count)
+void LoadedLibrary::mapSegments(
+    int file_descriptor, uint64_t file_size, const ProgramHeader * program_headers, size_t program_header_count)
 {
     /// Find the address span covered by all PT_LOAD segments.
     bool any_load = false;
@@ -225,6 +228,28 @@ void LoadedLibrary::mapSegments(int file_descriptor, const ProgramHeader * progr
         const ProgramHeader & segment = program_headers[i];
         if (segment.type != static_cast<uint32_t>(SegmentType::Load))
             continue;
+
+        /// The headers come from an untrusted file. Reject every impossible layout before the first mapping:
+        /// the file-backed part of each segment is mapped with `MAP_FIXED`, which silently replaces whatever
+        /// is mapped there, so it must stay within the reservation computed from the memory sizes below.
+        if (segment.file_size > segment.memory_size)
+            throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                "Shared object '{}' has a loadable segment larger in the file ({} bytes) than in memory ({} bytes)",
+                file_path, segment.file_size, segment.memory_size);
+        if (segment.file_offset % pageSize() != segment.virtual_address % pageSize())
+            throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                "Shared object '{}' has a loadable segment whose file offset {} and address {} are not congruent modulo the page size",
+                file_path, segment.file_offset, segment.virtual_address);
+        /// Leave room for rounding up to a page and for adding the load bias.
+        constexpr uint64_t max_address = 1ULL << 48;
+        if (segment.virtual_address > max_address || segment.memory_size > max_address - segment.virtual_address)
+            throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                "Shared object '{}' has a loadable segment with an out-of-range address {} or size {}",
+                file_path, segment.virtual_address, segment.memory_size);
+        if (segment.file_offset > file_size || segment.file_size > file_size - segment.file_offset)
+            throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                "Shared object '{}' has a loadable segment at offset {} of {} bytes, past the end of the file ({} bytes)",
+                file_path, segment.file_offset, segment.file_size, file_size);
 
         uint64_t segment_begin = roundDownToPage(segment.virtual_address);
         uint64_t segment_end = roundUpToPage(segment.virtual_address + segment.memory_size);

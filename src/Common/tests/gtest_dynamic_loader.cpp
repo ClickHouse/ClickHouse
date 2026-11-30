@@ -472,3 +472,118 @@ TEST(DynamicLoader, DependentsAreFinalizedBeforeDependencies)
         EXPECT_EQ(recorded_events, expected_events);
     }
 }
+
+
+namespace
+{
+
+DynamicLoader * reentrant_loader = nullptr;
+std::string reentrant_path;
+
+/// Called from an initializer: try to open a library through the loader that is running the initializer.
+void hostReenter()
+{
+    try
+    {
+        reentrant_loader->open(reentrant_path);
+        recorded_events.push_back(1);
+    }
+    catch (const DB::Exception &)
+    {
+        recorded_events.push_back(-1);
+    }
+}
+
+}
+
+/// An initializer that calls back into the loader must not observe, or tear down, objects of the `open` in
+/// progress: the nested call is rejected, and the outer `open` completes normally.
+TEST(DynamicLoader, NestedOpenFromInitializerIsRejected)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_reentrant";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string dependency_source = "int dependency_value(void) { return 7; }";
+    if (!compileSharedObject(compiler, directory, "reentrant_dependency", dependency_source, "-Wl,-soname,reentrant_dependency.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const std::string plugin_source = R"(
+        extern void host_reenter(void);
+        extern int dependency_value(void);
+        __attribute__((constructor)) static void initialize(void) { host_reenter(); }
+        int plugin_value(void) { return dependency_value(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "reentrant_plugin", plugin_source,
+            {}, (directory / "reentrant_dependency.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    recorded_events.clear();
+    DynamicLoader loader;
+    reentrant_loader = &loader;
+    reentrant_path = (directory / "reentrant_dependency.so").string();
+    SCOPE_EXIT({ reentrant_loader = nullptr; });
+    loader.provideSymbol("host_reenter", reinterpret_cast<void *>(&hostReenter));
+    loader.addSearchPath(directory.string());
+
+    LoadedLibrary * library = loader.open((directory / "reentrant_plugin.so").string());
+    EXPECT_EQ(recorded_events, (std::vector<int>{-1}));
+
+    auto plugin_value = loader.getSymbol<int (*)()>(library, "plugin_value");
+    ASSERT_NE(plugin_value, nullptr);
+    EXPECT_EQ(plugin_value(), 7);
+
+    /// Outside of an initializer, the loader is usable again.
+    LoadedLibrary * dependency = loader.open(reentrant_path);
+    loader.close(dependency);
+    loader.close(library);
+}
+
+
+/// A loadable segment that claims more bytes in the file than in memory would be mapped with `MAP_FIXED` past
+/// the reserved address range. Such a file is rejected before anything is mapped.
+TEST(DynamicLoader, MalformedLoadSegmentIsRejected)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_malformed";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    if (!compileSharedObject(compiler, directory, "malformed", "int value(void) { return 1; }"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    /// Patch the first PT_LOAD header in place: make its file size exceed its memory size.
+    const fs::path path = directory / "malformed.so";
+    {
+        std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+        DB::DynamicLinker::ElfHeader header{};
+        stream.read(reinterpret_cast<char *>(&header), sizeof(header));
+        ASSERT_TRUE(stream.good());
+        bool patched = false;
+        for (size_t i = 0; i < header.program_header_count && !patched; ++i)
+        {
+            const auto offset = static_cast<std::streamoff>(header.program_header_offset + i * sizeof(DB::DynamicLinker::ProgramHeader));
+            DB::DynamicLinker::ProgramHeader segment{};
+            stream.seekg(offset);
+            stream.read(reinterpret_cast<char *>(&segment), sizeof(segment));
+            ASSERT_TRUE(stream.good());
+            if (segment.type != static_cast<uint32_t>(DB::DynamicLinker::SegmentType::Load))
+                continue;
+            segment.file_size = segment.memory_size + 16 * 4096;
+            stream.seekp(offset);
+            stream.write(reinterpret_cast<const char *>(&segment), sizeof(segment));
+            patched = true;
+        }
+        ASSERT_TRUE(patched);
+    }
+
+    DynamicLoader loader;
+    EXPECT_THROW(loader.open(path.string()), DB::Exception);
+}
