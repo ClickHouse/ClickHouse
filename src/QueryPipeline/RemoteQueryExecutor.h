@@ -5,6 +5,7 @@
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/UniqueLock.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/LegacyHeaderNames.h>
 #include <Core/SettingsEnums.h>
 #include <Core/UUID.h>
@@ -292,14 +293,14 @@ private:
         GetPriorityForLoadBalancing::Func priority_func = {});
 
     /// Name to read per header entry for a packet from a pre-26.5 peer, else nullptr.
-    const Names * getLegacySourceNames(const Packet & packet);
+    const VectorWithMemoryTracking<String> * getLegacySourceNames(const Packet & packet);
 
     SharedHeader header;
     Block totals;
     Block extremes;
 
     LegacyHeaderNames legacy_header_names;
-    std::optional<Names> legacy_source_names;
+    std::optional<VectorWithMemoryTracking<String>> legacy_source_names;
 
     std::function<std::unique_ptr<IConnections>(AsyncCallback)> create_connections;
     std::unique_ptr<IConnections> connections;

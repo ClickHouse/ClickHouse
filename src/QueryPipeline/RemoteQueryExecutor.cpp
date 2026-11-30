@@ -418,11 +418,11 @@ RemoteQueryExecutor::~RemoteQueryExecutor()
 
 /// Name to read for each `header` entry in a block from a pre-26.5 peer. An entry with no legacy spelling
 /// keeps its name: a planner-generated column such as `__grouping_set` is spelled alike by both versions.
-static Names buildLegacySourceNames(const Block & header, const LegacyHeaderNames & legacy_names)
+static VectorWithMemoryTracking<String> buildLegacySourceNames(const Block & header, const LegacyHeaderNames & legacy_names)
 {
-    Names source_names;
+    VectorWithMemoryTracking<String> source_names;
     source_names.reserve(header.columns());
-    NameToNameMap source_to_entry_name;
+    UnorderedMapWithMemoryTracking<String, String> source_to_entry_name;
 
     for (const auto & elem : header)
     {
@@ -449,7 +449,7 @@ static Names buildLegacySourceNames(const Block & header, const LegacyHeaderName
   *  we will adapt it to expected structure.
   * `source_names`, if given, holds the name to read for each header entry instead of its own name.
   */
-static Block adaptBlockStructure(Block block, const Block & header, const Names * source_names = nullptr)
+static Block adaptBlockStructure(Block block, const Block & header, const VectorWithMemoryTracking<String> * source_names = nullptr)
 {
     /// Columns may be moved out of `block` below, so compute the number of rows up front.
     /// The block can have rows and no columns: the columns synthesized below are sized from that number.
@@ -1027,7 +1027,7 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::readAsync()
 #endif
 }
 
-const Names * RemoteQueryExecutor::getLegacySourceNames(const Packet & packet)
+const VectorWithMemoryTracking<String> * RemoteQueryExecutor::getLegacySourceNames(const Packet & packet)
 {
     if (legacy_header_names.empty()
         || packet.origin_version == VersionNumber{}

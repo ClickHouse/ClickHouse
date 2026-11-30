@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
 
@@ -63,7 +64,7 @@ public:
 
 private:
     /// A name mapped to itself is Unchanged; an empty optional is Ambiguous.
-    std::unordered_map<String, std::optional<String>> current_to_legacy;
+    UnorderedMapWithMemoryTracking<String, std::optional<String>> current_to_legacy;
 };
 
 class GlobalPlannerContext

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Names.h>
 
 #include <Interpreters/Context_fwd.h>
@@ -92,7 +93,7 @@ RenderedColumnIdentifier renderColumnNodeIdentifier(const QueryTreeNodePtr & col
   * `unrenderable_identifier_nodes`, which must always be passed with the same `node_to_name`.
   */
 using QueryTreeNodeToName = std::unordered_map<QueryTreeNodePtr, String>;
-using QueryTreeNodeSet = std::unordered_set<QueryTreeNodePtr>;
+using QueryTreeNodeSet = UnorderedSetWithMemoryTracking<QueryTreeNodePtr>;
 String calculateActionNodeName(const QueryTreeNodePtr & node,
     const PlannerContext & planner_context,
     QueryTreeNodeToName & node_to_name,

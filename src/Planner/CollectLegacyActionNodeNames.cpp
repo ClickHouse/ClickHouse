@@ -2,6 +2,7 @@
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ClientInfo.h>
@@ -144,7 +145,7 @@ void renameOutgoingHeaderForLegacyUpstream(
         return;
 
     auto renamed = header.getColumnsWithTypeAndName();
-    NameToNameMap outgoing_to_current_name;
+    UnorderedMapWithMemoryTracking<String, String> outgoing_to_current_name;
     for (auto & column : renamed)
     {
         auto it = legacy_names.current_to_legacy.find(column.name);
