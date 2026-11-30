@@ -40,10 +40,12 @@ struct TLSLoopbackPair
 {
     EphemeralCert cert;
     Poco::Net::SecureServerSocket listener{Poco::Net::SocketAddress("127.0.0.1", 0), 1, cert.makeContext(Poco::Net::Context::SERVER_USE)};
-    Poco::Net::SecureStreamSocket client{cert.makeContext(Poco::Net::Context::CLIENT_USE)};
+    Poco::Net::SecureStreamSocket client;
     Poco::Net::StreamSocket server;
 
-    TLSLoopbackPair()
+    /// `max_version` limits the protocol of the client, for example to `TLS1_2_VERSION`; 0 is no limit.
+    explicit TLSLoopbackPair(int max_version = 0)
+        : client(makeClientContext(cert, max_version))
     {
         const Poco::Timespan timeout(5, 0);
 
@@ -74,6 +76,14 @@ struct TLSLoopbackPair
         }
         if (server_exception)
             std::rethrow_exception(server_exception);
+    }
+
+    static Poco::Net::Context::Ptr makeClientContext(EphemeralCert & certificate, int max_version)
+    {
+        auto context = certificate.makeContext(Poco::Net::Context::CLIENT_USE);
+        if (max_version != 0)
+            SSL_CTX_set_max_proto_version(context->sslContext(), max_version);
+        return context;
     }
 
     Poco::Net::SocketImpl & socket() { return *client.impl(); }
@@ -434,6 +444,107 @@ TEST(TLSSendReceiveNow, ReceiveThrottlerErrorKeepsTheConnection)
 
     ASSERT_EQ(pair.receiveSome(buffer, static_cast<int>(sizeof(buffer))), 3);
     EXPECT_EQ(std::string(buffer, 3), "abc");
+}
+
+
+/// A TLS 1.2 connection whose server renegotiates with a full handshake, and a client `sendNow` that
+/// wants to read: the server can finish the handshake only after the `Finished` of the client. The
+/// server thread then receives `expected` bytes and answers "done".
+struct RenegotiationDuringSend
+{
+    static constexpr int body_size = 16 * 1024;
+
+    TLSLoopbackPair pair{TLS1_2_VERSION};
+    const std::string body = std::string(body_size, 'x');
+    std::string received;
+    std::exception_ptr server_exception;
+    std::jthread server_thread;
+
+    explicit RenegotiationDuringSend(size_t expected)
+    {
+        server_thread = std::jthread([this, expected]
+        {
+            try
+            {
+                SSL * server_ssl = static_cast<Poco::Net::SecureStreamSocketImpl *>(pair.server.impl())->ssl();
+                SSL_set_options(server_ssl, SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION);
+                if (SSL_renegotiate(server_ssl) != 1 || SSL_do_handshake(server_ssl) != 1)
+                    throw Poco::Net::NetException("The server could not start a renegotiation");
+                std::string buffer(64 * 1024, '\0');
+                while (received.size() < expected)
+                {
+                    const int length = pair.server.receiveBytes(buffer.data(), static_cast<int>(buffer.size()));
+                    if (length <= 0)
+                        throw Poco::Net::NetException("The body ended early");
+                    received.append(buffer.data(), static_cast<size_t>(length));
+                }
+                pair.server.sendBytes("done", 4);
+            }
+            catch (...)
+            {
+                server_exception = std::current_exception();
+            }
+        });
+    }
+
+    /// Reads until the client is in the handshake, or out of it again. No data comes meanwhile.
+    void readUntilInHandshakeIs(bool in_handshake)
+    {
+        while ((SSL_in_init(pair.ssl()) != 0) != in_handshake)
+        {
+            Poco::Timespan timeout(5, 0);
+            ASSERT_NE(pair.socket().waitForSendOrReceive(timeout, select_read), 0);
+            char buffer[16];
+            ASSERT_EQ(pair.socket().receiveNow(buffer, static_cast<int>(sizeof(buffer))), 0);
+        }
+    }
+
+    void finish()
+    {
+        char answer[16];
+        ASSERT_EQ(pair.receiveSome(answer, static_cast<int>(sizeof(answer))), 4);
+        server_thread.join();
+        if (server_exception)
+            std::rethrow_exception(server_exception);
+    }
+};
+
+
+/// A read finishes the renegotiation while a `sendNow` waits for it. Then the send waits for the
+/// socket to be writable again, not for more data: the server waits for the body.
+TEST(TLSSendReceiveNow, SendIsReadyAfterAReadFinishesTheRenegotiation)
+{
+    RenegotiationDuringSend renegotiation(RenegotiationDuringSend::body_size);
+    auto & pair = renegotiation.pair;
+    ASSERT_EQ(SSL_version(pair.ssl()), TLS1_2_VERSION);
+    ASSERT_NO_FATAL_FAILURE(renegotiation.readUntilInHandshakeIs(true));
+    ASSERT_EQ(pair.socket().sendNow(renegotiation.body.data(), RenegotiationDuringSend::body_size), 0);
+    ASSERT_NO_FATAL_FAILURE(renegotiation.readUntilInHandshakeIs(false));
+
+    Poco::Timespan timeout(1, 0);
+    EXPECT_EQ(pair.socket().waitForSendOrReceive(timeout, select_read | select_write), select_write);
+    ASSERT_EQ(pair.socket().sendNow(renegotiation.body.data(), RenegotiationDuringSend::body_size), RenegotiationDuringSend::body_size);
+
+    ASSERT_NO_FATAL_FAILURE(renegotiation.finish());
+    EXPECT_EQ(renegotiation.received, renegotiation.body);
+}
+
+
+/// A blocking send finishes the write that `sendNow` left for the renegotiation. Then `sendNow`
+/// takes any data again.
+TEST(TLSSendReceiveNow, BlockingSendEndsTheWriteThatWaitedForTheRenegotiation)
+{
+    RenegotiationDuringSend renegotiation(RenegotiationDuringSend::body_size + 1);
+    auto & pair = renegotiation.pair;
+    ASSERT_EQ(SSL_version(pair.ssl()), TLS1_2_VERSION);
+    ASSERT_NO_FATAL_FAILURE(renegotiation.readUntilInHandshakeIs(true));
+    ASSERT_EQ(pair.socket().sendNow(renegotiation.body.data(), RenegotiationDuringSend::body_size), 0);
+
+    ASSERT_EQ(pair.client.sendBytes(renegotiation.body.data(), RenegotiationDuringSend::body_size), RenegotiationDuringSend::body_size);
+    ASSERT_EQ(pair.socket().sendNow("y", 1), 1);
+
+    ASSERT_NO_FATAL_FAILURE(renegotiation.finish());
+    EXPECT_EQ(renegotiation.received, renegotiation.body + "y");
 }
 
 
