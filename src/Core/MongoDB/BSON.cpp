@@ -912,12 +912,12 @@ String DocumentView::toJSON(bool is_array) const
 }
 
 
-Document::Document(String && data_) : bytes(std::move(data_)), length(bytes.size())
+Document::Document(StringWithMemoryTracking && data_) : bytes(std::move(data_)), length(bytes.size())
 {
     checkDocument(data());
 }
 
-Document::Document(String && buffer, size_t offset_, size_t length_) : bytes(std::move(buffer)), offset(offset_), length(length_)
+Document::Document(StringWithMemoryTracking && buffer, size_t offset_, size_t length_) : bytes(std::move(buffer)), offset(offset_), length(length_)
 {
     if (offset > bytes.size() || length > bytes.size() - offset)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed BSON document: it does not fit into its buffer");

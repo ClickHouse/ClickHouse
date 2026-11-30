@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/StringWithMemoryTracking.h>
 #include <Formats/BSONTypes.h>
 #include <base/types.h>
 
@@ -208,6 +209,8 @@ private:
 };
 
 /// An owned document or array.
+/// A document can be as large as a server likes to send, so its memory is allocated with the allocator that
+/// throws when a memory limit is exceeded, unlike the allocator of `String`, which only counts the memory.
 class Document
 {
 public:
@@ -215,10 +218,10 @@ public:
     Document() = default;
 
     /// Takes the encoded document. Checks the length and the terminator.
-    explicit Document(String && data_);
+    explicit Document(StringWithMemoryTracking && data_);
 
     /// Takes a buffer that holds the encoded document at the given position, to avoid copying it out of a message.
-    Document(String && buffer, size_t offset_, size_t length_);
+    Document(StringWithMemoryTracking && buffer, size_t offset_, size_t length_);
 
     Document(const Document &) = default;
     Document & operator=(const Document &) = default;
@@ -238,7 +241,7 @@ public:
     [[nodiscard]] String toJSON(bool is_array = false) const { return view().toJSON(is_array); }
 
 private:
-    String bytes;
+    StringWithMemoryTracking bytes;
     size_t offset = 0;
     /// Zero stands for the empty document, which needs no storage.
     size_t length = 0;
@@ -284,7 +287,7 @@ private:
     void addLittleEndian(T value);
 
     /// The length prefix (filled in `build`) and the elements, without the terminator.
-    String bytes;
+    StringWithMemoryTracking bytes;
 };
 
 /// Appends elements to an array. `build` returns the array and leaves the builder empty.

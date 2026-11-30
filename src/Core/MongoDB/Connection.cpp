@@ -6,6 +6,7 @@
 #include <Common/Exception.h>
 #include <Common/NetException.h>
 #include <Common/Stopwatch.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/config_version.h>
 #include <Common/logger_useful.h>
 #include <IO/ReadBufferFromPocoSocket.h>
@@ -757,7 +758,9 @@ BSON::Document Connection::receiveReply(Int32 request_id)
     if (response_to != request_id)
         throw_malformed(fmt::format("the message responds to the request {} instead of {}", response_to, request_id));
 
-    String payload(static_cast<size_t>(message_size) - message_header_size, '\0');
+    /// The size is what the server has announced, up to the limit that it has advertised itself.
+    /// The buffer is allocated with the allocator that refuses to exceed the memory limit of the query.
+    StringWithMemoryTracking payload(static_cast<size_t>(message_size) - message_header_size, '\0');
     in->readStrict(payload.data(), payload.size());
 
     if (operation == op_compressed)
@@ -774,7 +777,7 @@ BSON::Document Connection::receiveReply(Int32 request_id)
         if (uncompressed_size < 0 || uncompressed_size > description.max_message_size)
             throw_malformed(fmt::format("the size {} of a message before compression is out of bounds", uncompressed_size));
 
-        String uncompressed(static_cast<size_t>(uncompressed_size), '\0');
+        StringWithMemoryTracking uncompressed(static_cast<size_t>(uncompressed_size), '\0');
         if (compressor_id == compressor_id_noop)
         {
             if (compressed.size() != uncompressed.size())

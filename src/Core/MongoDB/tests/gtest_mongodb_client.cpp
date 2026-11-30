@@ -228,6 +228,8 @@ TEST(MongoDBURI, Parse)
         EXPECT_EQ(uri.read_tag_sets[0], (MongoDB::TagSet{{"dc", "east"}, {"rack", "1"}}));
         EXPECT_TRUE(uri.read_tag_sets[1].empty());
         EXPECT_EQ(uri.max_staleness_seconds, 120);
+        EXPECT_EQ(uri.heartbeat_frequency_ms, 60000);
+        EXPECT_EQ(MongoDB::URI("mongodb://h/db?heartbeatFrequencyMS=10000").heartbeat_frequency_ms, 10000);
         EXPECT_EQ(uri.connect_timeout_ms, 100);
         /// Zero stands for the default.
         EXPECT_EQ(uri.socket_timeout_ms, 300000);
@@ -291,6 +293,7 @@ TEST(MongoDBURI, Parse)
              "mongodb://h/db?tls",
              "mongodb://h/db?tls=maybe",
              "mongodb://h/db?connectTimeoutMS=abc",
+             "mongodb://h/db?heartbeatFrequencyMS=100",
              "mongodb://h/db?replicaSet=",
              "mongodb://h/db?ssl=true&tls=false",
              "mongodb://h/db?tlsInsecure=true&tlsAllowInvalidCertificates=true",

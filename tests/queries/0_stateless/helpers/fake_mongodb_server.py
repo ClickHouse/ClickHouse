@@ -419,7 +419,8 @@ class Handler(socketserver.StreamRequestHandler):
             reply["primary"] = hosts[0]
             reply["me"] = hosts[0] if is_primary else hosts[1]
             reply["tags"] = {"role": self.role}
-            reply["lastWrite"] = {"lastWriteDate": DateTime(1577836800000)}
+            # The secondary lags behind the primary by 100 seconds.
+            reply["lastWrite"] = {"lastWriteDate": DateTime(1577836800000 - (0 if is_primary else 100000))}
         elif topology == "sharded":
             reply["msg"] = "isdbgrid"
 
@@ -540,6 +541,11 @@ class Handler(socketserver.StreamRequestHandler):
             return None
         if collection == "negative_size":
             self.wfile.write(struct.pack("<iiii", -1, request_id + 1, request_id, OP_MSG))
+            self.wfile.flush()
+            return None
+        if collection == "large_announced_message":
+            # A size that the server is allowed to announce, without the message itself.
+            self.wfile.write(struct.pack("<iiii", 40000000, request_id + 1, request_id, OP_MSG))
             self.wfile.flush()
             return None
         if collection == "truncated_message":

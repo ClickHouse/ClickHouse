@@ -94,6 +94,9 @@ struct URI
     std::vector<TagSet> read_tag_sets;
     /// -1 means no limit.
     Int32 max_staleness_seconds = -1;
+    /// How old the knowledge about a server is assumed to be when its staleness is estimated.
+    /// The default is the one of the official driver for a client without monitoring threads.
+    Int32 heartbeat_frequency_ms = 60000;
     String read_concern_level;
 
     Int32 local_threshold_ms = 15;

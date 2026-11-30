@@ -596,8 +596,12 @@ URI::URI(const String & connection_string_) : connection_string(connection_strin
                     throwInvalid(R"(unsupported value for "{}")", name);
                 }
 
-                if (name == "heartbeatfrequencyms" && parsed < min_heartbeat_frequency_ms)
-                    throwInvalid(R"(invalid "{}" of {}: must be at least {})", name, parsed, min_heartbeat_frequency_ms);
+                if (name == "heartbeatfrequencyms")
+                {
+                    if (parsed < min_heartbeat_frequency_ms)
+                        throwInvalid(R"(invalid "{}" of {}: must be at least {})", name, parsed, min_heartbeat_frequency_ms);
+                    heartbeat_frequency_ms = parsed;
+                }
                 if (name == "zlibcompressionlevel" && (parsed < -1 || parsed > 9))
                     throwInvalid(R"(invalid "{}" of {}: must be between -1 and 9)", name, parsed);
 

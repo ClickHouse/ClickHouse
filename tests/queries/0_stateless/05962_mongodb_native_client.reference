@@ -137,12 +137,21 @@ NOT_IMPLEMENTED
 --- A replica set: no secondary has the tag, so the primary is used
 10
 {"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondaryPreferred", "tags": [{"role": "nothing"}]}, "$db": "db"}}
+--- A replica set: the secondary is too stale (the lag of 100 seconds plus the heartbeat interval of 60 seconds)
+10
+{"server": "primary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "120"}}, "$db": "db"}}
+--- A replica set: the secondary is fresh enough for a larger bound or a shorter heartbeat interval
+10
+{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "200"}}, "$db": "db"}}
+10
+{"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "secondaryPreferred", "maxStalenessSeconds": {"$numberLong": "120"}}, "$db": "db"}}
 --- A replica set: a direct connection to the secondary
 10
 {"server": "secondary", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1}, "$readPreference": {"mode": "primaryPreferred"}, "$db": "db"}}
 --- A replica set: no suitable server
 ALL_CONNECTION_TRIES_FAILED
 ALL_CONNECTION_TRIES_FAILED
+BAD_ARGUMENTS
 BAD_ARGUMENTS
 --- A sharded cluster: the router gets the read preference
 10
@@ -174,4 +183,7 @@ unknown_operation: MONGODB_ERROR
 no_body: MONGODB_ERROR
 unknown_collection: MONGODB_ERROR
 empty_batches: 0
+--- The memory for a reply is under the memory limit of the query: 40 MB are refused before they are read
+MEMORY_LIMIT_EXCEEDED
+CANNOT_READ_ALL_DATA
 the server is alive

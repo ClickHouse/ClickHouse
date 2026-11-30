@@ -49,6 +49,7 @@ constexpr UInt64 min_heartbeat_frequency_ms = 500;
 
 /// A smaller bound on the staleness cannot be checked reliably: an idle primary writes once in ten seconds.
 constexpr Int32 smallest_max_staleness_seconds = 90;
+constexpr Int32 idle_write_period_ms = 10000;
 
 /// The code of the server for a collection that does not exist.
 constexpr Int64 error_code_namespace_not_found = 26;
@@ -100,7 +101,11 @@ void filterByTags(std::vector<Connection *> & servers, const std::vector<TagSet>
 
 /// Removes the secondaries that lag behind the primary (or behind the freshest secondary, if there is no primary)
 /// for longer than allowed.
-void filterByStaleness(std::vector<Connection *> & secondaries, const Connection * primary, Int64 max_staleness_ms)
+///
+/// The estimate includes the heartbeat interval, as the server selection specification prescribes: this is how
+/// old the knowledge about a server is allowed to be. Here the servers are asked right before the choice, so the
+/// term only makes the choice more cautious, which is what the official driver did as well.
+void filterByStaleness(std::vector<Connection *> & secondaries, const Connection * primary, Int64 max_staleness_ms, Int64 heartbeat_frequency_ms)
 {
     std::erase_if(secondaries, [](const Connection * secondary) { return !secondary->getDescription().last_write_date; });
 
@@ -114,7 +119,8 @@ void filterByStaleness(std::vector<Connection *> & secondaries, const Connection
             /// The dates are bounded when the reply is parsed, so the arithmetic does not overflow.
             const Int64 asked_later_ms
                 = std::chrono::duration_cast<std::chrono::milliseconds>(description.update_time - primary_description.update_time).count();
-            const Int64 staleness_ms = asked_later_ms + (*primary_description.last_write_date - *description.last_write_date);
+            const Int64 staleness_ms
+                = asked_later_ms + (*primary_description.last_write_date - *description.last_write_date) + heartbeat_frequency_ms;
             return staleness_ms > max_staleness_ms;
         });
     }
@@ -126,7 +132,7 @@ void filterByStaleness(std::vector<Connection *> & secondaries, const Connection
 
         std::erase_if(secondaries, [&](const Connection * secondary)
         {
-            return freshest_write_date - *secondary->getDescription().last_write_date > max_staleness_ms;
+            return freshest_write_date - *secondary->getDescription().last_write_date + heartbeat_frequency_ms > max_staleness_ms;
         });
     }
 }
@@ -174,11 +180,21 @@ void Client::connect()
                 "A host name in the MongoDB connection string contains '@': the user name or the password "
                 "has unescaped characters, percent-encode them according to RFC 3986");
 
-    if (uri->max_staleness_seconds != -1 && uri->max_staleness_seconds < smallest_max_staleness_seconds)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "The option maxStalenessSeconds of the MongoDB connection string is {}, it must be at least {} seconds",
-            uri->max_staleness_seconds, smallest_max_staleness_seconds);
+    if (uri->max_staleness_seconds != -1)
+    {
+        if (uri->max_staleness_seconds < smallest_max_staleness_seconds)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The option maxStalenessSeconds of the MongoDB connection string is {}, it must be at least {} seconds",
+                uri->max_staleness_seconds, smallest_max_staleness_seconds);
+
+        if (static_cast<Int64>(uri->max_staleness_seconds) * 1000 < static_cast<Int64>(uri->heartbeat_frequency_ms) + idle_write_period_ms)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The option maxStalenessSeconds of the MongoDB connection string is {}, it must be at least "
+                "heartbeatFrequencyMS ({}) plus the idle write period of a server ({} ms)",
+                uri->max_staleness_seconds, uri->heartbeat_frequency_ms, idle_write_period_ms);
+    }
 
     Stopwatch watch;
     String errors;
@@ -374,7 +390,7 @@ std::unique_ptr<Connection> Client::trySelectServer(String & errors, const Stopw
         suitable.push_back(secondary.get());
 
     if (uri->max_staleness_seconds > 0)
-        filterByStaleness(suitable, primary.get(), static_cast<Int64>(uri->max_staleness_seconds) * 1000);
+        filterByStaleness(suitable, primary.get(), static_cast<Int64>(uri->max_staleness_seconds) * 1000, uri->heartbeat_frequency_ms);
 
     if (mode == ReadMode::Nearest && primary)
         suitable.push_back(primary.get());

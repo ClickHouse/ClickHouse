@@ -49,7 +49,7 @@ show_log()
 error_of()
 {
     $CLICKHOUSE_CLIENT -q "$1" 2>&1 \
-        | grep -o -m1 -E 'MONGODB_CANNOT_AUTHENTICATE|MONGODB_ERROR|ALL_CONNECTION_TRIES_FAILED|INCORRECT_DATA|VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE|CANNOT_READ_ALL_DATA|ATTEMPT_TO_READ_AFTER_EOF|NOT_IMPLEMENTED|BAD_ARGUMENTS|TYPE_MISMATCH|TOO_DEEP_RECURSION' \
+        | grep -o -m1 -E 'MEMORY_LIMIT_EXCEEDED|MONGODB_CANNOT_AUTHENTICATE|MONGODB_ERROR|ALL_CONNECTION_TRIES_FAILED|INCORRECT_DATA|VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE|CANNOT_READ_ALL_DATA|ATTEMPT_TO_READ_AFTER_EOF|NOT_IMPLEMENTED|BAD_ARGUMENTS|TYPE_MISMATCH|TOO_DEEP_RECURSION' \
         || echo 'no error'
 }
 
@@ -150,6 +150,14 @@ show_log replica_set '"find"'
 echo '--- A replica set: no secondary has the tag, so the primary is used'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondaryPreferred&readPreferenceTags=role:nothing', 'numbers', 'x Int32')"
 show_log replica_set '"find"'
+echo '--- A replica set: the secondary is too stale (the lag of 100 seconds plus the heartbeat interval of 60 seconds)'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondaryPreferred&maxStalenessSeconds=120', 'numbers', 'x Int32')"
+show_log replica_set '"find"'
+echo '--- A replica set: the secondary is fresh enough for a larger bound or a shorter heartbeat interval'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondaryPreferred&maxStalenessSeconds=200', 'numbers', 'x Int32')"
+show_log replica_set '"find"'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondaryPreferred&maxStalenessSeconds=120&heartbeatFrequencyMS=10000', 'numbers', 'x Int32')"
+show_log replica_set '"find"'
 echo '--- A replica set: a direct connection to the secondary'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db', 'numbers', 'x Int32')"
 show_log replica_set '"find"'
@@ -157,6 +165,7 @@ echo '--- A replica set: no suitable server'
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=other', 'numbers', 'x Int32')"
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondary&readPreferenceTags=role:primary', 'numbers', 'x Int32')"
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&directConnection=true&readPreference=secondary&maxStalenessSeconds=10', 'numbers', 'x Int32')"
+error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${SECONDARY}/db?replicaSet=rs&readPreference=secondary&maxStalenessSeconds=90&heartbeatFrequencyMS=85000', 'numbers', 'x Int32')"
 
 
 start_deployment sharded --topology sharded
@@ -192,4 +201,8 @@ do
     echo "$collection: $(error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', '${collection}', '', '', 'x String')")"
 done
 echo "empty_batches: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('127.0.0.1:${PORT}', 'db', 'empty_batches', '', '', 'x String')")"
+
+echo '--- The memory for a reply is under the memory limit of the query: 40 MB are refused before they are read'
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'large_announced_message', '', '', 'x String') SETTINGS max_memory_usage = 10000000"
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'large_announced_message', '', '', 'x String') SETTINGS max_memory_usage = 1000000000"
 $CLICKHOUSE_CLIENT -q "SELECT 'the server is alive'"
