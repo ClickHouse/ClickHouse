@@ -1442,49 +1442,42 @@ public:
         const auto & low_cardinality_type = assert_cast<const DataTypeLowCardinality &>(*result_type);
         const auto & dictionary_type = low_cardinality_type.getDictionaryType();
 
-        /// First, 0 in the rows of the `then` branch and 1 in the rows of the `else` branch.
+        /// First, whether each row takes the `then` branch.
         auto indexes = ColumnUInt8::create(input_rows_count);
         UInt8 * __restrict res = indexes->getData().data();
         const UInt8 * __restrict cond = cond_data_col->getData().data();
-        size_t else_rows = 0;
         if (cond_null_map)
         {
             const UInt8 * __restrict null_map = cond_null_map->data();
             for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                res[i] = !(cond[i] && !null_map[i]);
-                else_rows += res[i];
-            }
+                res[i] = (cond[i] != 0) & (null_map[i] == 0);
         }
         else
         {
             for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                res[i] = !cond[i];
-                else_rows += res[i];
-            }
+                res[i] = cond[i] != 0;
         }
 
-        /// The dictionary holds only the branches that are chosen by some row: a function that takes the result
-        /// is executed over the whole dictionary, and it must not get (and possibly throw on) the other branch.
-        const bool has_then = else_rows < input_rows_count;
-        const bool has_else = else_rows > 0;
+        /// The dictionary holds only the branches that some row takes (see `LowCardinalityOfKnownValues`).
+        const bool has_then = input_rows_count && memchr(res, 1, input_rows_count) != nullptr;
+        const bool has_else = input_rows_count && memchr(res, 0, input_rows_count) != nullptr;
 
         auto values = dictionary_type->createColumn();
-        for (const auto * arg : {&arg_then, &arg_else})
+        for (const auto & [arg, is_taken] : {std::pair{&arg_then, has_then}, std::pair{&arg_else, has_else}})
         {
-            if (arg == &arg_then ? !has_then : !has_else)
+            if (!is_taken)
                 continue;
             auto value = castColumn(*arg, dictionary_type);
             values->insertFrom(assert_cast<const ColumnConst &>(*value).getDataColumn(), 0);
         }
         LowCardinalityOfKnownValues known_values(low_cardinality_type, *values);
         /// The dictionary has at most four values: the default value, NULL and the two branches.
-        const UInt8 then_index = has_then ? static_cast<UInt8>(known_values.positions[0]) : 0;
-        const UInt8 else_index = has_else ? static_cast<UInt8>(known_values.positions[has_then ? 1 : 0]) : 0;
+        size_t num_taken = 0;
+        const UInt8 then_index = has_then ? static_cast<UInt8>(known_values.positions[num_taken++]) : 0;
+        const UInt8 else_index = has_else ? static_cast<UInt8>(known_values.positions[num_taken]) : 0;
 
         for (size_t i = 0; i < input_rows_count; ++i)
-            res[i] = res[i] ? else_index : then_index;
+            res[i] = res[i] ? then_index : else_index;
 
         return ColumnLowCardinality::create(MutableColumnPtr(std::move(known_values.dictionary)), MutableColumnPtr(std::move(indexes)), /*is_shared=*/false);
     }
