@@ -349,6 +349,7 @@ TTLTransform::TTLTransform(
             return;
 
         auto [default_expression, default_column_name] = build_default_expr(name);
+        auto physical_column = storage_columns.tryGetPhysical(name);
         auto algorithm = std::make_unique<TTLColumnAlgorithm>(
             getExpressions(description, subqueries_for_sets, context),
             description,
@@ -359,7 +360,7 @@ TTLTransform::TTLTransform(
             default_expression,
             default_column_name,
             isCompactPart(data_part),
-            shares_nested_offsets(storage_columns.getPhysical(name)));
+            physical_column && shares_nested_offsets(*physical_column));
 
         if (algorithm->isMinTTLExpired())
         {

@@ -31,6 +31,7 @@ namespace DB
 {
 class AsynchronousMetrics;
 class ProtocolServerAdapter;
+class TCPServerThreadPool;
 
 class Server : public BaseDaemon, public IServer
 {
@@ -89,6 +90,9 @@ private:
         UInt16 port,
         [[maybe_unused]] bool secure = false) const;
 
+    /// `default_session_user` receives the override of the setting that the handlers of the stack are created with, and
+    /// `authenticates_users` whether they authenticate users by the credentials of the client
+    /// (see `ProtocolServerAdapter::authenticatesUsers`).
     std::unique_ptr<TCPProtocolStackFactory> buildProtocolStackFromConfig(
         const Poco::Util::AbstractConfiguration & config,
         const ServerSettings & server_settings,
@@ -96,7 +100,9 @@ private:
         Poco::Net::HTTPServerParams::Ptr http_params,
         AsynchronousMetrics & async_metrics,
         bool & is_secure,
-        ServerType::Type & protocol_type);
+        ServerType::Type & protocol_type,
+        std::optional<String> & default_session_user,
+        bool & authenticates_users);
 
     using CreateServerFunc = std::function<ProtocolServerAdapter(UInt16)>;
     void createServer(
@@ -113,7 +119,7 @@ private:
         const ServerSettings & server_settings,
         const Strings & listen_hosts,
         bool listen_try,
-        Poco::ThreadPool & server_pool,
+        TCPServerThreadPool & server_pool,
         AsynchronousMetrics & async_metrics,
         std::vector<ProtocolServerAdapter> & servers,
         bool start_servers = false,
@@ -125,7 +131,7 @@ private:
         const ServerSettings & server_settings,
         const Strings & interserver_listen_hosts,
         bool listen_try,
-        Poco::ThreadPool & server_pool,
+        TCPServerThreadPool & server_pool,
         AsynchronousMetrics & async_metrics,
         std::vector<ProtocolServerAdapter> & servers,
         bool start_servers = false,
@@ -134,7 +140,7 @@ private:
     void updateServers(
         Poco::Util::AbstractConfiguration & config,
         const ServerSettings & server_settings,
-        Poco::ThreadPool & server_pool,
+        TCPServerThreadPool & server_pool,
         AsynchronousMetrics & async_metrics,
         std::vector<ProtocolServerAdapter> & servers,
         std::vector<ProtocolServerAdapter> & servers_to_start_before_tables);
