@@ -111,8 +111,10 @@ public:
         /// The first `data_units` available units, and the rows of the encoding matrix for them.
         VectorWithMemoryTracking<size_t> valid;
         for (size_t i = 0; i < inputs.size() && valid.size() < data_units; ++i)
+        {
             if (inputs[i])
                 valid.push_back(i);
+        }
         if (valid.size() < data_units)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Not enough units to decode: {} of {}", valid.size(), data_units);
 

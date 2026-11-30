@@ -385,8 +385,10 @@ void InputStream::setBlocks(LocatedBlocks located) const
             located.blocks.push_back(*located.last_block);
     }
     for (auto & block : located.blocks)
+    {
         if (last_block_being_written && block.block.block_id == last_block_being_written->first)
             block.block.num_bytes = last_block_being_written->second;
+    }
     blocks = std::move(located.blocks);
 }
 
@@ -396,8 +398,10 @@ LocatedBlock InputStream::findBlock(UInt64 offset, bool refresh) const
     auto find = [&]() -> const LocatedBlock *
     {
         for (const auto & block : blocks)
+        {
             if (block.offset <= offset && offset < block.offset + block.block.num_bytes)
                 return &block;
+        }
         return nullptr;
     };
 

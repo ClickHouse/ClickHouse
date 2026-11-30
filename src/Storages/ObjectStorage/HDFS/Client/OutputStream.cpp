@@ -93,6 +93,7 @@ public:
         try
         {
             LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
+            token = updated.token;
             connect(updated.block.generation_stamp);
             commitNewGenerationStamp(updated);
         }
@@ -233,9 +234,11 @@ private:
             {
                 /// The address `ip:port` of the datanode that the pipeline could not reach.
                 for (size_t i = 0; i < nodes.size() && !response.first_bad_link.empty(); ++i)
+                {
                     if (response.first_bad_link == fmt::format("{}:{}", nodes[i].ip_address, nodes[i].xfer_port)
                         || response.first_bad_link == fmt::format("{}:{}", nodes[i].host_name, nodes[i].xfer_port))
                         bad_index = i;
+                }
                 checkResponse(response, nodes[bad_index.value_or(0)], "set up the pipeline of the " + describe());
             }
             connection = std::move(new_connection);
@@ -257,7 +260,6 @@ private:
         new_block.generation_stamp = updated.block.generation_stamp;
         context.client.getNameNode().updatePipeline(context.client.getClientName(), old_block, new_block, nodes, storage_ids);
         block = new_block;
-        token = updated.token;
     }
 
     void sendPacket(bool last, bool sync_block = false)
@@ -399,9 +401,10 @@ private:
 
             try
             {
-
                 stage = recoveryStage();
                 LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
+                /// The same as in Hadoop: the old token may have expired.
+                token = updated.token;
                 connect(updated.block.generation_stamp);
                 commitNewGenerationStamp(updated);
                 stage = original_stage;
@@ -438,8 +441,10 @@ private:
 
         std::optional<size_t> new_index;
         for (size_t i = 0; i < result.locations.size(); ++i)
+        {
             if (std::find(nodes.begin(), nodes.end(), result.locations[i]) == nodes.end())
                 new_index = i;
+        }
         if (!new_index || result.locations.size() < 2)
             throw Exception(ErrorCodes::HDFS_ERROR, "The HDFS namenode returned no new datanode for the pipeline of the {}", describe());
 
@@ -795,8 +800,10 @@ public:
     void sendHeartbeatsImpl(std::chrono::milliseconds interval) override
     {
         for (auto & pipeline : pipelines)
+        {
             if (pipeline)
                 pipeline->sendHeartbeatIfIdle(interval);
+        }
     }
 
     void closeImpl() override
