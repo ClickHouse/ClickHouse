@@ -159,7 +159,7 @@ Both ports can be enabled at the same time. The cluster metadata returned to a c
 
 ## Consumer groups {#consumer-groups}
 
-The server is the coordinator of consumer groups of the classic Kafka protocol (`JoinGroup`, `SyncGroup`, `Heartbeat`, `LeaveGroup`). The state of the groups is in memory, so all the members of a group must connect to the same server. The committed offsets are stored in the table `kafka_protocol.offsets_table`, which is created as a `ReplacingMergeTree` table on the first commit. You can create it in advance with another engine, for example `ReplicatedReplacingMergeTree`, with the same structure:
+The server is the coordinator of consumer groups of the classic Kafka protocol (`JoinGroup`, `SyncGroup`, `Heartbeat`, `LeaveGroup`). The state of the groups is in memory, so all the members of a group must connect to the same server. The committed offsets are stored in the table `kafka_protocol.offsets_table`, which is created by the server as a `ReplacingMergeTree` table on the first commit (the user who commits does not need the `CREATE TABLE` privilege). You can create it in advance with another engine, for example `ReplicatedReplacingMergeTree`, with the same structure:
 
 ```sql
 CREATE TABLE __consumer_offsets

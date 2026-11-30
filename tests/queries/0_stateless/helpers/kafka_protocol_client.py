@@ -272,6 +272,16 @@ class Client:
         response.int32()  # partition
         return response.int16()
 
+    def create_topic(self, topic, num_partitions=1, configs=None, validate_only=False):
+        """Returns (error, error message)."""
+        configs = array([string(name) + string(value) for name, value in (configs or {}).items()])
+        body = array([string(topic) + struct.pack(">ih", num_partitions, -1) + array([]) + configs])
+        response = self.request(19, 2, body + struct.pack(">ib", 30000, validate_only))
+        response.int32()  # throttle time
+        assert response.int32() == 1
+        response.string()
+        return response.int16(), response.string()
+
     def join_group(self, group, member_id="", instance_id=None, session_timeout_ms=30000, protocols=None):
         """Returns (error, generation, leader, member id)."""
         protocols = protocols or [("range", b"metadata")]

@@ -4,6 +4,7 @@
 #include <Common/quoteString.h>
 #include <Core/Block.h>
 #include <Core/UUID.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <IO/WriteHelpers.h>
 
@@ -584,11 +585,18 @@ void commitOffsets(const String & group_id, const std::vector<CommittedOffset> &
         return;
 
     auto context = make_context();
+    /// The grants of the user on the table of committed offsets are checked before (`INSERT` is needed to commit),
+    /// so the table is created by the server rather than by the user, who does not need the right to create tables.
     if (!offsetsTableExists(settings, context))
+    {
+        auto internal_context = Context::createCopy(context->getGlobalContext());
+        internal_context->makeQueryContext();
+        internal_context->setCurrentQueryId({});
         runQuery(fmt::format(
             "CREATE TABLE IF NOT EXISTS {} (group_id String, topic String, partition Int32, committed_offset Int64, metadata String, commit_time DateTime64(6)) "
             "ENGINE = ReplacingMergeTree(commit_time) ORDER BY (group_id, topic, partition)",
-            offsetsTableName(settings)), context);
+            offsetsTableName(settings)), internal_context);
+    }
 
     String query = fmt::format("INSERT INTO {} (group_id, topic, partition, committed_offset, metadata, commit_time) VALUES ", offsetsTableName(settings));
     for (size_t i = 0; i < offsets.size(); ++i)

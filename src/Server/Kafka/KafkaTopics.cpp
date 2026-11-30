@@ -163,6 +163,29 @@ TopicResolution makeTopic(
     topic->timestamp_type = get_type("timestamp");
     topic->headers_type = get_type("headers");
 
+    /// The columns with the key, the timestamp and the headers of the records are not a part of the messages,
+    /// so a table where they have other types is not a topic, rather than a topic that fails on every read or write.
+    auto is_string = [](const DataTypePtr & type) { return isString(removeNullable(removeLowCardinality(type))); };
+    if (topic->key_type && !is_string(topic->key_type))
+        return fail(fmt::format("The column `key` of the table {} must be `String` or `Nullable(String)` to be a Kafka topic, but it is `{}`",
+            table_id.getNameForLogs(), topic->key_type->getName()));
+
+    if (topic->timestamp_type)
+    {
+        const auto type = removeNullable(topic->timestamp_type);
+        if (!isDateTime(type) && !isDateTime64(type))
+            return fail(fmt::format("The column `timestamp` of the table {} must be `DateTime64` or `DateTime` to be a Kafka topic, but it is `{}`",
+                table_id.getNameForLogs(), topic->timestamp_type->getName()));
+    }
+
+    if (topic->headers_type)
+    {
+        const auto * map_type = typeid_cast<const DataTypeMap *>(topic->headers_type.get());
+        if (!map_type || !isString(removeLowCardinality(map_type->getKeyType())) || !isString(removeLowCardinality(map_type->getValueType())))
+            return fail(fmt::format("The column `headers` of the table {} must be `Map(String, String)` to be a Kafka topic, but it is `{}`",
+                table_id.getNameForLogs(), topic->headers_type->getName()));
+    }
+
     const auto & partition_key = metadata->getPartitionKey();
     if (!partition_key.column_names.empty())
     {
@@ -630,7 +653,7 @@ bool readPartitions(
                 record.value = String(values.getNestedColumn().getDataAt(row));
 
             size_t record_bytes = 16 + (record.key ? record.key->size() : 0) + (record.value ? record.value->size() : 0);
-            for (size_t j = headers_offsets[row - 1]; j < headers_offsets[row]; ++j)
+            for (size_t j = headers_offsets[static_cast<ssize_t>(row) - 1]; j < headers_offsets[row]; ++j)
             {
                 record.headers.emplace_back(String(header_keys.getDataAt(j)), String(header_values.getDataAt(j)));
                 record_bytes += 2 + record.headers.back().first.size() + record.headers.back().second->size();
@@ -1024,7 +1047,7 @@ void createTopic(
             if (!tryParse(retention_ms, *config_value))
                 throw Error(ErrorCode::INVALID_CONFIG, ErrorCodes::BAD_ARGUMENTS, "Invalid value of `retention.ms`: {}", *config_value);
             if (retention_ms > 0)
-                ttl = fmt::format(" TTL toDateTime(timestamp) + toIntervalSecond({})", (retention_ms + 999) / 1000);
+                ttl = fmt::format(" TTL toDateTime(timestamp) + toIntervalSecond({})", 1 + (retention_ms - 1) / 1000);
         }
     }
 
