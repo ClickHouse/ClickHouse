@@ -629,7 +629,7 @@ public:
 
             /// The heap the aggregation would get under `ORDER BY ... LIMIT`, before the fragment is serialized, so that the
             /// replicas run it too.
-            if (auto * limit_node = stack.size() >= frames_to_step_above_parent ? limitAbove(stack.size() - frames_to_step_above_parent) : nullptr)
+            if (auto * limit_node = stack.size() >= 3 ? limitAbove(stack.size() - 3) : nullptr)
                 applyOrderedGroupByTopKToSplit(limit_node, parent_node, *partial_aggregation_step, nodes, extra_settings);
 
             /// Add gather
@@ -726,10 +726,6 @@ public:
     }
 
 private:
-    /// In `visitBottomUpImpl`, the stack ends with the frame of the split (`current_node`) and that of the step the split is
-    /// raised over (`parent_node`), so the step right above `parent_node` is this many frames from the end.
-    static constexpr size_t frames_to_step_above_parent = 3;
-
     /// The `Limit` of `GROUP BY ... ORDER BY ... LIMIT`: the node of the frame `index`, or of one of the two frames above it,
     /// with the sort and the expression in between.
     [[nodiscard]] QueryPlan::Node * limitAbove(size_t index) const
