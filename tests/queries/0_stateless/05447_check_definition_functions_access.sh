@@ -19,6 +19,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE USER $user;
     GRANT CREATE TABLE, CREATE VIEW, DROP TABLE, DROP VIEW, ALTER, SELECT, INSERT ON $db.* TO $user;
     GRANT CLUSTER, REMOTE ON *.* TO $user;
+    GRANT TABLE ENGINE ON MergeTree, TABLE ENGINE ON ReplicatedMergeTree, TABLE ENGINE ON Distributed TO $user;
     CREATE TABLE $db.src (s String) ENGINE = MergeTree ORDER BY demangle(s);
     CREATE TABLE $db.dst (s String, d DateTime) ENGINE = MergeTree ORDER BY s;
 "
