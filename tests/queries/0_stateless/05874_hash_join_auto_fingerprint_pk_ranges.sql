@@ -23,6 +23,12 @@ INSERT INTO fp_range_probe SELECT number * 2 + 1 FROM numbers(1600000);
 INSERT INTO fp_range_build SELECT number * 20, number FROM numbers(160000);
 
 SET query_plan_join_shard_by_pk_ranges = 0;
+-- Without join-order estimation the selector has only the current probe block.
+SELECT count(), sum(b.v) FROM fp_range_probe AS p ALL INNER JOIN fp_range_build AS b USING (k)
+SETTINGS log_comment = '05874_no_cached_estimate';
+
+-- The ordinary join optimizer now analyzes both inputs. It still keeps the same build side.
+SET query_plan_optimize_join_order_limit = 1;
 SELECT count(), sum(b.v) FROM fp_range_probe AS p ALL INNER JOIN fp_range_build AS b USING (k)
 SETTINGS log_comment = '05874_unsharded';
 
@@ -34,12 +40,20 @@ SETTINGS log_comment = '05874_sharded';
 
 SYSTEM FLUSH LOGS query_log;
 
+WITH (SELECT lower(value) IN ('aarch64', 'arm64') FROM system.build_options WHERE name = 'SYSTEM_PROCESSOR') AS is_arm
+SELECT
+    ProfileEvents['HashJoinAutoFingerprintProbeEstimate'] = 0,
+    (ProfileEvents['HashJoinAutoFingerprintBlockBudget'] > 0) = is_arm
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05874_no_cached_estimate'
+ORDER BY event_time_microseconds DESC LIMIT 1;
+
 -- The ordinary join has a probe estimate on Arm. Every executed range clone must reject
 -- the global estimate, even when it would pass the work budget against the smaller build.
 WITH (SELECT lower(value) IN ('aarch64', 'arm64') FROM system.build_options WHERE name = 'SYSTEM_PROCESSOR') AS is_arm
 SELECT
     ProfileEvents['HashJoinAutoFingerprintRejected'] = 1,
-    (ProfileEvents['HashJoinAutoFingerprintProbeEstimate'] > 0) = is_arm
+    ProfileEvents['HashJoinAutoFingerprintProbeEstimate'] = if(is_arm, 1600000, 0)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05874_unsharded'
 ORDER BY event_time_microseconds DESC LIMIT 1;
