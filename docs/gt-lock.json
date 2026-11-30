@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-11-30T16:24:57.638Z",
+          "updatedAt": "2026-11-30T16:48:17.335Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "zh": {
-          "updatedAt": "2026-11-30T16:24:57.804Z",
+          "updatedAt": "2026-11-30T16:48:17.492Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "fr": {
-          "updatedAt": "2026-11-30T16:24:57.969Z",
+          "updatedAt": "2026-11-30T16:48:17.648Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "ar": {
-          "updatedAt": "2026-11-30T16:24:57.883Z",
+          "updatedAt": "2026-11-30T16:48:17.570Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "ko": {
-          "updatedAt": "2026-11-30T16:24:57.546Z",
+          "updatedAt": "2026-11-30T16:48:17.252Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "ru": {
-          "updatedAt": "2026-11-30T16:24:57.719Z",
+          "updatedAt": "2026-11-30T16:48:17.413Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "es": {
-          "updatedAt": "2026-11-30T16:24:57.380Z",
+          "updatedAt": "2026-11-30T16:48:17.094Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "ja": {
-          "updatedAt": "2026-11-30T16:24:57.461Z",
+          "updatedAt": "2026-11-30T16:48:17.175Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         }
@@ -32510,47 +32510,47 @@
     },
     {
       "fileId": "6fee57324177420524644e021be72d712bea90d6dd9988bd4eaf090bf7f397cd",
-      "versionId": "05ee36ebcf5dfe00db29d120ee65098a48b1d35831663b5dd3364b14b1cd4e55",
+      "versionId": "84f8424ec0d90d5b96a660711c66b5ffe7516c73c962818dbdbfad404e1a0a15",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.814Z",
-          "fileName": "es/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
-          "postProcessHash": "7cd27bf28218ac5c350c4b809c461f830c5bb08ede44aeb2866ed013ea2c0880"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.814Z",
-          "fileName": "zh/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
-          "postProcessHash": "b0e79bd18113bfe8b2d795300f21152c861e113a77b2fc683e46f848a5e67b8f"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:07.815Z",
-          "fileName": "ar/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
-          "postProcessHash": "21753e65aa818aa85cb4d907e4bae400398f4fd43d13e5f38a8600f88cded80a"
-        },
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:07.815Z",
-          "fileName": "fr/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
-          "postProcessHash": "1ada7879310ab651583dd9030f22b4332270068d9cecf6a975b9a0fa2cb46926"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:10.465Z",
-          "fileName": "ja/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
-          "postProcessHash": "61369877fe9c36a709d4402ebb395ccb3240d68ac5e80e59ff17f4bbcd43746b"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:10.530Z",
-          "fileName": "ru/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
-          "postProcessHash": "d950dfc5992e4cffcccb0734f1ad1da8bd5e742cd92efb31a74b3f53cae7745c"
+        "ko": {
+          "updatedAt": "2026-11-30T16:48:20.700Z",
+          "fileName": "ko/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
+          "postProcessHash": "37509f0ebe557f061b4a3014544ba04ccafaa5cc8180e9e955cc74a27a74355d"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:10.565Z",
+          "updatedAt": "2026-11-30T16:48:20.700Z",
           "fileName": "pt-BR/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
-          "postProcessHash": "1a3a39b7a8233abd1a91cfa3ceeaaa6da8416e05c5c90963b6f6652de7a9bd0a"
+          "postProcessHash": "250b961ccdb6af3006469d9e2c09c3eef67641623b4fa50a19fd888600a013c7"
         },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:10.587Z",
-          "fileName": "ko/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
-          "postProcessHash": "df5512e9b905b0c66c1399fc86d284667b0b8bcce2d5a1374acc3b4365b60f8b"
+        "es": {
+          "updatedAt": "2026-11-30T16:48:20.701Z",
+          "fileName": "es/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
+          "postProcessHash": "21fe2e1471c0f8c81c36bb7e234cceb799ec4795f7a6881b255659ffda945d93"
+        },
+        "ar": {
+          "updatedAt": "2026-11-30T16:48:20.701Z",
+          "fileName": "ar/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
+          "postProcessHash": "473caa3ad80d3cee0251fbe5a7dafd8da622a25fd6fa9bd87e0aec238376033d"
+        },
+        "fr": {
+          "updatedAt": "2026-11-30T16:48:20.701Z",
+          "fileName": "fr/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
+          "postProcessHash": "11308e8b728f444ed0e0cc4af49b9057c02977d053b31d1a4b94902ac1c36720"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T16:48:20.702Z",
+          "fileName": "ru/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
+          "postProcessHash": "a4c9fd87846a999da7eb3c77f21cb199203e4fe62a8cc4773af805c54c5124ba"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T16:48:20.702Z",
+          "fileName": "zh/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
+          "postProcessHash": "1b0a9fb3fba852527ef48a7f9f2401ad46a1b1262287cfe54083c0867fcdb2f4"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T16:48:20.702Z",
+          "fileName": "ja/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx",
+          "postProcessHash": "881211d12eda43d0180c78b3a724602b4278b6959548137fbcb8a738e9db0597"
         }
       },
       "fileName": "concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx"
