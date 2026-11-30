@@ -98,6 +98,14 @@ SELECT id, toString(JSONMergePatch(c, CAST('{"m":{"y":2},"u":{"a":9,"b":"q"},"k"
     r = toString(JSONMergePatch(c, '{"m":{"y":2},"u":{"a":9,"b":"q"},"k":5}'))
 FROM t_map ORDER BY id;
 
+SELECT toString(JSONMergePatch(CAST('{"u":{"a":1,"b":"z"}}', 'JSON(u Nullable(Tuple(a UInt8, b String)))'), '{"u":{"q":1}}'));
+SELECT toString(JSONMergePatch(CAST('{"u":{"a":1,"t":{"c":2}}}', 'JSON(u Tuple(a UInt8, t Nullable(Tuple(c UInt8, d String))))'), '{"u":{"t":{"q":1}}}'));
+SELECT toString(JSONMergePatch(CAST('{"u":{"a":1,"t":{"c":2}}}', 'JSON(u Tuple(a UInt8, t Tuple(c UInt8, d String)))'), '{"u":{"t":{"q":1}}}'::JSON));
+SELECT toString(JSONMergePatch(c, p::JSON)) AS r, r = toString(JSONMergePatch(c, p))
+FROM (SELECT CAST('{"u":{"a.b":1,"c":2}}', 'JSON(u Tuple(`a.b` UInt8, c UInt8))') AS c, '{"u":{"a.b":9}}' AS p) SETTINGS json_type_escape_dots_in_keys = 1;
+SELECT toString(JSONMergePatch(c, p::JSON)) AS r, r = toString(JSONMergePatch(c, p))
+FROM (SELECT CAST('{"m":{"x.y":{"a":1,"b":2}}}', 'JSON(m Map(String, Tuple(a UInt8, b UInt8)))') AS c, '{"m":{"x.y":{"a":9}}}' AS p) SETTINGS json_type_escape_dots_in_keys = 1;
+
 SELECT 'objects on JSON, Dynamic and Variant typed paths';
 SELECT p, JSONMergePatch(c, p) AS r, toString(r) = toString(CAST(JSONMergePatch(c::String, p), toTypeName(c)))
 FROM (SELECT CAST('{"j":{"x":1,"p":{"q":1}},"a":{"x":1,"y":{"z":2}},"v":{"x":1},"n":{"x":{"a":1}},"u":{"a":1,"t":{"c":2,"d":"w"}}}',

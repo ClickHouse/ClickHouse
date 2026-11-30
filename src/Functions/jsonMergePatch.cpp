@@ -17,6 +17,7 @@
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionsConversion.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <IO/ReadBufferFromString.h>
@@ -55,21 +56,6 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int TOO_DEEP_RECURSION;
 }
-
-struct FunctionConvertSettings;
-using FunctionConvertSettingsPtr = std::shared_ptr<const FunctionConvertSettings>;
-
-FunctionConvertSettingsPtr createFunctionConvertSettings(
-    const ContextPtr & context,
-    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior);
-
-FunctionBasePtr createFunctionBaseCast(
-    const FunctionConvertSettingsPtr & settings,
-    const char * name,
-    const ColumnsWithTypeAndName & arguments,
-    const DataTypePtr & return_type,
-    std::optional<CastDiagnostic> diagnostic,
-    CastType cast_type);
 
 namespace
 {
@@ -230,7 +216,27 @@ namespace
     class JSONPatchPaths
     {
     public:
-        JSONPatchPaths(const ColumnObject & patch_, const PatchShape * parent_) : patch(patch_), parent(parent_) {}
+        JSONPatchPaths(const ColumnObject & patch_, const PatchShape * parent_, bool escape_dots_in_keys_)
+            : patch(patch_), parent(parent_), escape_dots_in_keys(escape_dots_in_keys_)
+        {
+        }
+
+        /// The path of the member `name` of the object at `path`.
+        [[nodiscard]] StringWithMemoryTracking memberPath(std::string_view path, std::string_view name) const
+        {
+            StringWithMemoryTracking result(path.data(), path.size());
+            result += '.';
+            if (escape_dots_in_keys)
+            {
+                const String escaped = escapeDotInJSONKey(String(name));
+                result.append(escaped.data(), escaped.size());
+            }
+            else
+            {
+                result.append(name.data(), name.size());
+            }
+            return result;
+        }
 
         template <typename F>
         void forEach(size_t row, F && f) const
@@ -282,6 +288,7 @@ namespace
 
         const ColumnObject & patch;
         const PatchShape * parent;
+        const bool escape_dots_in_keys;
     };
 
     bool PatchShape::isSet(std::string_view name) const
@@ -290,10 +297,7 @@ namespace
             return std::any_of(node->MemberBegin(), node->MemberEnd(), [&](const auto & member) { return memberName(member) == name; });
         if (!paths || paths->sets(row, path, /* exactly = */ true))
             return true;
-        StringWithMemoryTracking member_path = path;
-        member_path += '.';
-        member_path += name;
-        return paths->sets(row, member_path, /* exactly = */ false);
+        return paths->sets(row, paths->memberPath(path, name), /* exactly = */ false);
     }
 
     PatchShape PatchShape::member(std::string_view name) const
@@ -309,10 +313,7 @@ namespace
         }
         if (!paths || paths->sets(row, path, /* exactly = */ true))
             return {};
-        PatchShape result = ofPaths(paths, path, row);
-        result.path += '.';
-        result.path += name;
-        return result;
+        return ofPaths(paths, paths->memberPath(path, name), row);
     }
 
     PatchShape PatchShape::memberAt(size_t index, std::optional<std::string_view> name) const
@@ -437,7 +438,7 @@ namespace
             const auto * patches_const = typeid_cast<const ColumnConst *>(patches_column.get());
             const ColumnPtr patches_data = dropNoOpTuplePaths(patches_const ? patches_const->getDataColumnPtr() : patches_column);
             const bool patch_is_const = patches_const != nullptr;
-            const JSONPatchPaths paths(assert_cast<const ColumnObject &>(*patches_data), parent);
+            const JSONPatchPaths paths(assert_cast<const ColumnObject &>(*patches_data), parent, escape_dots_in_keys);
 
             VectorWithMemoryTracking<PatchOps> ops(patch_is_const ? 1 : rows);
             bool changes_anything = false;
@@ -941,7 +942,7 @@ namespace
                 }
                 else if (const auto * path_type = findTypedValuePath(path))
                 {
-                    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(path_type->get());
+                    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(*path_type).get());
                     if (tuple_type && tuple_type->hasExplicitNames() && pruneTupleObject(value, *tuple_type, ops.pruned))
                     {
                         ops.pruned = true;
@@ -983,7 +984,7 @@ namespace
             {
                 if (const auto position = tuple_type.tryGetPositionByName(memberName(*it)))
                 {
-                    const auto * element_type = typeid_cast<const DataTypeTuple *>(tuple_type.getElement(*position).get());
+                    const auto * element_type = typeid_cast<const DataTypeTuple *>(removeNullable(tuple_type.getElement(*position)).get());
                     if (element_type && element_type->hasExplicitNames() && it->value.IsObject() && pruneTupleObject(it->value, *element_type, pruned))
                     {
                         pruned = true;
@@ -1006,22 +1007,31 @@ namespace
                 auto typed = typed_paths.find(String(path.substr(0, dot)));
                 if (typed == typed_paths.end())
                     continue;
-
-                const auto * tuple_type = typeid_cast<const DataTypeTuple *>(typed->second.get());
-                for (std::string_view rest = path.substr(dot + 1); tuple_type && tuple_type->hasExplicitNames();)
-                {
-                    const size_t next = rest.find('.');
-                    const auto position = tuple_type->tryGetPositionByName(rest.substr(0, next));
-                    if (!position)
-                        return true;
-                    if (next == std::string_view::npos)
-                        break;
-                    tuple_type = typeid_cast<const DataTypeTuple *>(tuple_type->getElement(*position).get());
-                    rest.remove_prefix(next + 1);
-                }
-                return false;
+                const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(typed->second).get());
+                if (tuple_type && tuple_type->hasExplicitNames() && namesNoElement(*tuple_type, path.substr(dot + 1)))
+                    return true;
             }
             return false;
+        }
+
+        /// Whether the path `rest` below a value of the named `Tuple` names no element at some level. An element name
+        /// may contain dots unless they are escaped.
+        [[nodiscard]] bool namesNoElement(const DataTypeTuple & tuple_type, std::string_view rest) const
+        {
+            for (size_t end = rest.find('.');; end = rest.find('.', end + 1))
+            {
+                const auto name = rest.substr(0, end);
+                const auto position = tuple_type.tryGetPositionByName(escape_dots_in_keys ? unescapeDotInJSONKey(String(name)) : String(name));
+                if (position)
+                {
+                    const auto * element_type = typeid_cast<const DataTypeTuple *>(removeNullable(tuple_type.getElement(*position)).get());
+                    if (end == std::string_view::npos || !element_type || !element_type->hasExplicitNames()
+                        || !namesNoElement(*element_type, rest.substr(end + 1)))
+                        return false;
+                }
+                if (end == std::string_view::npos || escape_dots_in_keys)
+                    return true;
+            }
         }
 
         /// Removes from a patch of the `JSON` type the dynamic paths and the paths in the shared data that name no element
@@ -1425,8 +1435,12 @@ namespace
 
         [[nodiscard]] String getName() const override { return name; }
 
-        /// The captured settings decide how a patch is parsed into the `JSON` type, see `IFunctionBase::updateHash`.
-        void updateHash(SipHash & hash) const override { hash.update(format_settings_hash); }
+        /// The captured settings decide how a patch is converted to the `JSON` type, see `IFunctionBase::updateHash`.
+        void updateHash(SipHash & hash) const override
+        {
+            hash.update(format_settings_hash);
+            convert_settings->updateHash(hash);
+        }
 
         [[nodiscard]] bool isVariadic() const override { return true; }
         [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
