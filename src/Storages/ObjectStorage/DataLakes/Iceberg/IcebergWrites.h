@@ -117,8 +117,10 @@ private:
     void cancelBuffers();
     /// Best-effort removal of the written data files, manifests, and statistics; never throws.
     void removeDataFilesAndManifests();
-    /// Writes a manifest of `entries` for `snapshot` and appends it to `written_manifests`.
-    void writeManifest(std::vector<Iceberg::ManifestEntry> entries, const Poco::JSON::Object::Ptr & snapshot);
+    /// Appends an empty manifest to `written_manifests`.
+    Iceberg::Manifest & createManifest();
+    /// Writes `manifest` for `snapshot`.
+    void writeManifest(Iceberg::Manifest & manifest, const Poco::JSON::Object::Ptr & snapshot);
     /// Reads the latest committed metadata: on the first chunk to write the data files with it,
     /// after a commit lost to a concurrent commit to make it the base of the next attempt.
     void readLatestMetadata();
