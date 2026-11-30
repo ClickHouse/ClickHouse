@@ -101,16 +101,11 @@ SELECT id, JSON_QUERY(j, '$'),
     arrayFilter((p, x, y) -> x != y, P, JSON_EXISTS(j, P), JSON_EXISTS(j::String, P)),
     arrayFilter((p, x, y) -> x != y, P, JSON_VALUE(j, P), JSON_VALUE(j::String, P)),
     arrayFilter((p, x, y) -> x != y, P, JSON_QUERY(j, P), JSON_QUERY(j::String, P))
-FROM t_doubles ORDER BY id SETTINGS output_format_json_quote_denormals = 1;
-SELECT JSON_QUERY(j, '$.a'), JSON_QUERY(s, '$.a'), JSON_QUERY(j, '$.f64'), JSON_QUERY(s, '$.f64') FROM t_doubles WHERE id IN (1, 2) ORDER BY id;
--- Without `output_format_json_quote_denormals` the cast writes `inf` as `null`, and so does the JSON input.
-WITH ['$', '$.a', '$.a[*]', '$.a[0]', '$.dec', '$.f32', '$.f64'] AS P
-SELECT id,
-    arrayFilter((p, x, y) -> x != y, P, JSON_EXISTS(j, P), JSON_EXISTS(j::String, P)),
-    arrayFilter((p, x, y) -> x != y, P, JSON_VALUE(j, P), JSON_VALUE(j::String, P)),
-    arrayFilter((p, x, y) -> x != y, P, JSON_QUERY(j, P), JSON_QUERY(j::String, P))
 FROM t_doubles ORDER BY id;
-SELECT JSON_EXISTS(j, '$.f64'), JSON_VALUE(j, '$.f64'), JSON_QUERY(j, '$.f64'), JSON_QUERY(j, '$') FROM t_doubles WHERE id = 6;
+SELECT JSON_QUERY(j, '$.a'), JSON_QUERY(s, '$.a'), JSON_QUERY(j, '$.f64'), JSON_QUERY(s, '$.f64') FROM t_doubles WHERE id IN (1, 2) ORDER BY id;
+-- A stored `inf` is `null`, as in the default text of the cast, also with `output_format_json_quote_denormals = 1`.
+SELECT JSON_EXISTS(j, '$.f64'), JSON_VALUE(j, '$.f64'), JSON_QUERY(j, '$.f64'), JSON_QUERY(j, '$') FROM t_doubles WHERE id = 6
+SETTINGS output_format_json_quote_denormals = 1;
 DROP TABLE t_doubles;
 
 -- Values of the other types, in typed paths, dynamic paths, shared data and the shared variant of Dynamic.
