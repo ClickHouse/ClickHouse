@@ -18,6 +18,8 @@ detach	['0','2','4']
 detach	['1','3']
 detach	8
 limit	['1','2']
+limit attach	1001
+limit attach	1002
 patches	1
 patches	0	0	100
 patches	2	2	102

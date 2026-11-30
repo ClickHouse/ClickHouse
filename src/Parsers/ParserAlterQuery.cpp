@@ -1979,7 +1979,7 @@ SELECT DISTINCT _partition_id, _partition_value FROM mt WHERE _partition_value.1
 
 The partitions are determined by the parts that are visible on the server executing the query, before any command of the `ALTER` query is executed. For example, in `ALTER TABLE mt ATTACH PARTITION 3, DROP PARTITION WHERE _partition_value.1 = 3` the attached partition is not dropped. In a replicated table, these are the parts of the local replica. With `ON CLUSTER`, the predicate is evaluated on each server for its local partitions. If no partition matches, the query does nothing.
 
-All the matched partitions are checked against [max_partition_size_to_drop](/reference/settings/session-settings/max#max_partition_size_to_drop) before any of them is dropped. As with several `DROP PARTITION` commands in a single `ALTER` query, the partitions are dropped one by one, not atomically.
+All the matched partitions are checked against [max_partition_size_to_drop](/reference/settings/session-settings/max#max_partition_size_to_drop) before any of them is dropped. A partition that grows after the check, for example by an `ATTACH PARTITION` earlier in the same `ALTER` query, is checked again before it is dropped. As with several `DROP PARTITION` commands in a single `ALTER` query, the partitions are dropped one by one, not atomically.
 
 ## DROP DETACHED PARTITION\|PART {#drop-detached-partitionpart}
 

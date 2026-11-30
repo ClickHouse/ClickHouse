@@ -10466,11 +10466,8 @@ void MergeTreeData::checkAlterPartitionIsPossible(
     }
 }
 
-void MergeTreeData::checkPartitionCanBeDropped(const ASTPtr & partition, ContextPtr local_context)
+UInt64 MergeTreeData::getPartitionSizeToDrop(const ASTPtr & partition, ContextPtr local_context) const
 {
-    if (!supportsReplication() && isStaticStorage())
-        return;
-
     DataPartsVector parts_to_remove;
     const auto * partition_ast = partition->as<ASTPartition>();
     if (partition_ast && partition_ast->all)
@@ -10485,6 +10482,15 @@ void MergeTreeData::checkPartitionCanBeDropped(const ASTPtr & partition, Context
     for (const auto & part : parts_to_remove)
         partition_size += part->getBytesOnDisk();
 
+    return partition_size;
+}
+
+UInt64 MergeTreeData::checkPartitionCanBeDropped(const ASTPtr & partition, ContextPtr local_context)
+{
+    if (!supportsReplication() && isStaticStorage())
+        return 0;
+
+    UInt64 partition_size = getPartitionSizeToDrop(partition, local_context);
     auto table_id = getStorageID();
 
     const auto & query_settings = local_context->getSettingsRef();
@@ -10492,10 +10498,11 @@ void MergeTreeData::checkPartitionCanBeDropped(const ASTPtr & partition, Context
     {
         getContext()->checkPartitionCanBeDropped(
             table_id.database_name, table_id.table_name, partition_size, query_settings[Setting::max_partition_size_to_drop]);
-        return;
+        return partition_size;
     }
 
     getContext()->checkPartitionCanBeDropped(table_id.database_name, table_id.table_name, partition_size);
+    return partition_size;
 }
 
 void MergeTreeData::checkPartCanBeDropped(const String & part_name, ContextPtr local_context)
@@ -10768,17 +10775,18 @@ Pipe MergeTreeData::alterPartition(
 
     /// `DROP PARTITION WHERE` is a shorthand for a `DROP PARTITION ID` command for each partition the predicate
     /// is true for. All the predicates are evaluated, and all the matched partitions are checked, before the
-    /// first command is executed. The size of a matched partition is not checked again when it is dropped:
-    /// a successful check consumes the `force_drop_table` flag file, which allows a single drop.
+    /// first command is executed. A matched partition is checked again when it is dropped only if it has grown
+    /// since, e.g. by an `ATTACH PARTITION` earlier in the same `ALTER`: a successful check consumes the
+    /// `force_drop_table` flag file, which allows a single drop, and it covers only the data it has seen.
     PartitionCommands expanded_commands;
-    VectorWithMemoryTracking<UInt8> drop_size_checked;
+    VectorWithMemoryTracking<std::optional<UInt64>> checked_drop_sizes;
     for (const PartitionCommand & command : commands)
     {
         const auto * partition_ast = command.partition ? command.partition->as<ASTPartition>() : nullptr;
         if (command.type != PartitionCommand::DROP_PARTITION || command.part || !partition_ast || !partition_ast->predicate)
         {
             expanded_commands.push_back(command);
-            drop_size_checked.push_back(false);
+            checked_drop_sizes.push_back(std::nullopt);
             continue;
         }
 
@@ -10789,9 +10797,9 @@ Pipe MergeTreeData::alterPartition(
 
             PartitionCommand expanded_command = command;
             expanded_command.partition = std::move(partition_id_ast);
-            checkPartitionCanBeDropped(expanded_command.partition, query_context);
+            UInt64 checked_size = checkPartitionCanBeDropped(expanded_command.partition, query_context);
             expanded_commands.push_back(std::move(expanded_command));
-            drop_size_checked.push_back(true);
+            checked_drop_sizes.push_back(checked_size);
         }
     }
 
@@ -10812,7 +10820,8 @@ Pipe MergeTreeData::alterPartition(
                 }
                 else
                 {
-                    if (!drop_size_checked[command_index])
+                    const auto & checked_size = checked_drop_sizes[command_index];
+                    if (!checked_size || getPartitionSizeToDrop(command.partition, query_context) > *checked_size)
                         checkPartitionCanBeDropped(command.partition, query_context);
                     dropPartition(command.partition, command.detach, query_context);
                 }
