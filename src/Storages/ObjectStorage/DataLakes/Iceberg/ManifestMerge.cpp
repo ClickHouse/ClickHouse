@@ -27,11 +27,6 @@ namespace DB::Setting
     extern const SettingsUInt64 iceberg_insert_manifest_target_size_bytes;
 }
 
-namespace DB::ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
-
 namespace DB::Iceberg
 {
 
