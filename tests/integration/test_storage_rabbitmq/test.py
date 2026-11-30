@@ -4347,6 +4347,10 @@ def test_rabbitmq_backlog_larger_than_received_queue(rabbitmq_cluster, db, uniqu
     channel.queue_declare(queue=unique, durable=True)
     for i in range(num_messages):
         channel.basic_publish(exchange="", routing_key=unique, body=json.dumps({"key": i}))
+    # Without publisher confirms the last messages may still be on their way into the queue.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while channel.queue_declare(queue=unique, passive=True).method.message_count < num_messages and time.monotonic() < deadline:
+        time.sleep(0.1)
     assert num_messages == channel.queue_declare(queue=unique, passive=True).method.message_count
     connection.close()
 
