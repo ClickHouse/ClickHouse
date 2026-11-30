@@ -86,7 +86,7 @@ void validatePathProperties(const Poco::JSON::Object & metadata)
 void validateNamespaceLocation(const IcebergRESTCatalogWarehouse & warehouse, const std::map<String, String> & properties)
 {
     if (const auto it = properties.find("location"); it != properties.end())
-        warehouse.validateLocation(it->second);
+        warehouse.validateCustomLocation(it->second);
 }
 
 /// Codec suffix inside a metadata file name: `v1-<uuid>.gz.metadata.json`. The spec spells gzip as `gz`.
@@ -101,18 +101,14 @@ String firstMetadataLocation(const String & location, const String & uuid, Compr
     return fmt::format("{}/metadata/v1-{}{}.metadata.json", location, uuid, getMetadataCompressionSuffix(compression_method));
 }
 
-/// `<namespace location or warehouse base>/<namespace path>/<name>-<uuid>`.
+/// `<namespace location or warehouse base>/__clickhouse_tables/<uuid>`.
+/// Names are not in the path, so a namespace or table name cannot point inside the directory of another table.
 String tableLocation(
-    const IcebergRESTCatalogWarehouse & warehouse,
-    const IcebergNamespaceName & ns,
-    const std::map<String, String> & namespace_properties,
-    const String & name,
-    const String & uuid)
+    const IcebergRESTCatalogWarehouse & warehouse, const std::map<String, String> & namespace_properties, const String & uuid)
 {
-    /// The uuid suffix keeps a dropped and recreated table away from the old files.
     if (const auto it = namespace_properties.find("location"); it != namespace_properties.end())
-        return fmt::format("{}/{}-{}", stripTrailingSlashes(it->second), name, uuid);
-    return fmt::format("{}/{}/{}-{}", warehouse.base_location, fmt::join(ns, "/"), name, uuid);
+        return catalogTableLocation(it->second, uuid);
+    return catalogTableLocation(warehouse.base_location, uuid);
 }
 
 IcebergNamespaceName splitNamespace(const String & value)
@@ -806,12 +802,12 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
             if (!json->get("location").isString())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "'location' must be a string");
             location = stripTrailingSlashes(json->getValue<String>("location"));
-            request.warehouse.validateLocation(location);
+            request.warehouse.validateCustomLocation(location);
         }
         /// Otherwise the catalog builds it from the namespace location or the warehouse base location.
         else
         {
-            location = tableLocation(request.warehouse, ns, *namespace_properties, name, uuid);
+            location = tableLocation(request.warehouse, *namespace_properties, uuid);
         }
 
         std::map<String, String> properties;
@@ -1001,9 +997,12 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
         compression_method = getMetadataCompressionMethod(*metadata);
         pointer.uuid = getString(*metadata, Iceberg::f_table_uuid);
 
-        /// The client sends the location. It may be one the client picked at stage time, so the catalog cannot rebuild it.
-        /// The overlap check at registration keeps it away from other tables.
-        request.warehouse.validateLocation(location);
+        /// Client sends location back. It is the directory that catalog assigned to this uuid at stage time, or a custom location.
+        /// Only this table can use the first. Overlap check at registration covers the second.
+        if (isCatalogTableLocation(location, pointer.uuid))
+            request.warehouse.validateLocation(location);
+        else
+            request.warehouse.validateCustomLocation(location);
 
         /// The table uuid is the same on each retry. A fresh file name lets a retry succeed after a failed attempt left a file behind.
         pointer.metadata_location = firstMetadataLocation(location, toString(UUIDHelpers::generateV4()), compression_method);

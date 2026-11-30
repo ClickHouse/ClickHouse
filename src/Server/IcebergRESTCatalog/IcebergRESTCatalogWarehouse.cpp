@@ -61,6 +61,14 @@ S3Location parseS3Location(const String & location)
     return S3Location{.bucket = location.substr(S3_SCHEME.size(), slash - S3_SCHEME.size()), .key = location.substr(slash + 1)};
 }
 
+bool hasReservedComponent(const String & location)
+{
+    for (const auto part : std::views::split(parseS3Location(location).key, '/'))
+        if (std::string_view(part.begin(), part.end()) == RESERVED_TABLES_DIRECTORY)
+            return true;
+    return false;
+}
+
 /// S3 client of the warehouse. It accesses the bucket with the warehouse credential.
 /// The endpoint comes from `url_scheme_mappers` in the server config, AWS by default.
 ObjectStoragePtr createObjectStorage([[maybe_unused]] ContextPtr context, [[maybe_unused]] const IcebergRESTCatalogWarehouseDefinition & definition)
@@ -147,6 +155,16 @@ void IcebergRESTCatalogWarehouse::validateLocation(const S3Location & location) 
                 location.bucket,
                 location.key);
     }
+}
+
+void IcebergRESTCatalogWarehouse::validateCustomLocation(const String & location) const
+{
+    validateLocation(location);
+
+    /// TODO: a base location with reserved component makes each custom location invalid. Reject such a warehouse at creation?
+    if (hasReservedComponent(location))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Location {} contains reserved path component '{}'", location, RESERVED_TABLES_DIRECTORY);
 }
 
 String IcebergRESTCatalogWarehouse::objectKey(const String & location) const
@@ -250,6 +268,20 @@ String stripTrailingSlashes(String location)
     while (location.ends_with('/'))
         location.pop_back();
     return location;
+}
+
+String catalogTableLocation(const String & parent, const String & uuid)
+{
+    return fmt::format("{}/{}/{}", stripTrailingSlashes(parent), RESERVED_TABLES_DIRECTORY, uuid);
+}
+
+bool isCatalogTableLocation(const String & location, const String & uuid)
+{
+    const auto suffix = fmt::format("/{}/{}", RESERVED_TABLES_DIRECTORY, uuid);
+    if (uuid.empty() || !location.ends_with(suffix))
+        return false;
+    /// A reserved component in parent would put this directory inside the directory of another table.
+    return !hasReservedComponent(location.substr(0, location.size() - suffix.size()));
 }
 
 IcebergRESTCatalogWarehousePtr createIcebergRESTCatalogWarehouse(
