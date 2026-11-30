@@ -24,14 +24,15 @@ INSERT INTO r SELECT number % 125, concat('v', toString(number)) FROM numbers(25
 
 SELECT '-- The left read must be in order';
 
-SELECT groupArray(trim(explain)) FROM (
+-- With a randomized `force_primary_key_reverse_order = 1` the sorting key is descending and the same read is `InReverseOrder`.
+SELECT groupArray(replaceOne(trim(explain), 'InReverseOrder', 'InOrder')) FROM (
     EXPLAIN PLAN actions = 1
     SELECT l.k, r.v FROM l INNER JOIN r ON l.j = r.j
     ORDER BY l.k LIMIT 3
 ) WHERE explain LIKE '%ReadType%' OR explain LIKE '%Algorithm%';
 
 -- No LIMIT: for a LEFT JOIN it would be pushed below the join with its own sorting, which reads in order anyway.
-SELECT groupArray(trim(explain)) FROM (
+SELECT groupArray(replaceOne(trim(explain), 'InReverseOrder', 'InOrder')) FROM (
     EXPLAIN PLAN actions = 1
     SELECT l.k, r.v FROM l LEFT JOIN r ON l.j = r.j
     ORDER BY l.k
