@@ -926,7 +926,9 @@ bool isSensitiveProperty(std::string_view name)
         return res;
     }();
     /// The endpoint URL can contain credentials in its userinfo or query string.
-    return sensitive_properties.contains(name) || name.contains("password") || name.contains("secret") || name == "sasl.oauthbearer.token.endpoint.url";
+    /// `sasl.jaas.config` can contain credentials even though librdkafka rejects the property.
+    return sensitive_properties.contains(name) || name.contains("password") || name.contains("secret")
+        || name == "sasl.jaas.config" || name == "sasl.oauthbearer.token.endpoint.url";
 }
 
 /// Log all properties of a Kafka client configuration, replacing the values of sensitive

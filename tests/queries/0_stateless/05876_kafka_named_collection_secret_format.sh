@@ -11,6 +11,7 @@ CREATE TABLE t (x UInt8) ENGINE = Kafka(c,
     `kafka.consumer.sasl.oauthbearer.client.credentials.client.secret` = 'secret2',
     `kafka.producer.sasl_oauthbearer_assertion_private_key_passphrase` = concat('secret', '3'),
     `kafka.sasl_oauthbearer_token_endpoint_url` = 'https://issuer.example/token?key=secret4',
+    `kafka.sasl_jaas_config` = 'LoginModule required username="alice" password="jaas_canary";',
     `kafka.client_id` = 'visible')
 SQL
 )"
