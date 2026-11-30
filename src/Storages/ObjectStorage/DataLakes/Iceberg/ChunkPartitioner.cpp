@@ -163,18 +163,22 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
         result_columns.push_back({std::move(partition_key), chunk.cloneEmptyColumns()});
     }
 
+    if (partitions_count == 1)
+    {
+        /// The whole chunk is one partition: share its columns instead of copying them.
+        Columns columns = chunk.getColumns();
+        for (auto & column : columns)
+            if (!column->isFinalized())
+                column = column->cloneFinalized();
+        result.emplace_back(std::move(result_columns[0].first), Chunk(std::move(columns), chunk.getNumRows()));
+        return result;
+    }
+
     for (size_t col = 0; col < chunk.getNumColumns(); ++col)
     {
-        if (partitions_count > 1)
-        {
-            auto scattered = chunk.getColumns()[col]->scatter(partitions_count, selector);
-            for (size_t i = 0; i < partitions_count; ++i)
-                result_columns[i].second[col] = std::move(scattered[i]);
-        }
-        else
-        {
-            result_columns[0].second[col] = chunk.getColumns()[col]->cloneFinalized();
-        }
+        auto scattered = chunk.getColumns()[col]->scatter(partitions_count, selector);
+        for (size_t i = 0; i < partitions_count; ++i)
+            result_columns[i].second[col] = std::move(scattered[i]);
     }
 
     result.reserve(result_columns.size());
