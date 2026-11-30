@@ -25,7 +25,10 @@ namespace DB
 /// `'__table1.'` string constant, a lambda argument named `__table1.` - and is left untouched. Pass `nullptr` where
 /// the query tree is not available and normalizing such text cannot cause harm on its own, e.g. for a hash that also
 /// mixes in each node's type and each constant's value, which keep two such names apart regardless.
-String normalizeGeneratedTableQualifiers(const String & name, const std::unordered_set<String> * genuine_tails = nullptr);
+///
+/// `qualifier` replaces `__tableN` (pass a table alias to name the column as that table's).
+String normalizeGeneratedTableQualifiers(
+    const String & name, const std::unordered_set<String> * genuine_tails = nullptr, std::string_view qualifier = "__table");
 
 /// Write a column name that a query plan step carries into a build-independent cache key.
 ///

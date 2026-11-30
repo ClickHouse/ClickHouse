@@ -32,7 +32,7 @@ size_t skipQuotedSpan(const String & name, size_t at)
 
 }
 
-String normalizeGeneratedTableQualifiers(const String & name, const std::unordered_set<String> * genuine_tails)
+String normalizeGeneratedTableQualifiers(const String & name, const std::unordered_set<String> * genuine_tails, std::string_view qualifier)
 {
     static constexpr std::string_view prefix = "__table";
     String result;
@@ -73,8 +73,8 @@ String normalizeGeneratedTableQualifiers(const String & name, const std::unorder
                     && (!genuine_tails || genuine_tails->contains(name.substr(tail_begin, tail_end - tail_begin)));
                 if (tail_is_genuine)
                 {
-                    /// Genuine qualifier `__table<digits>.<tail>`: copy `__table` and the `.`, dropping the digits.
-                    result.append(prefix);
+                    /// Genuine qualifier `__table<digits>.<tail>`: replace `__table<digits>` with `qualifier`.
+                    result.append(qualifier);
                     result.push_back('.');
                     pos = digit_end + 1;
                     continue;

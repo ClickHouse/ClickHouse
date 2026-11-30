@@ -1,0 +1,88 @@
+-- { echoOn }
+
+SELECT * FROM (SELECT id, b, count() OVER () AS c FROM merge(currentDatabase(), '^t_(r|dist_s)$')) ORDER BY id;
+1	5	3
+10	0	3
+11	0	3
+SELECT * FROM (SELECT id, b, count() OVER () AS c FROM t_m) ORDER BY id;
+1	5	3
+10	0	3
+11	0	3
+WITH q AS (SELECT id, b, count() OVER () AS c FROM t_m) SELECT * FROM q ORDER BY id;
+1	5	3
+10	0	3
+11	0	3
+SELECT * FROM v_window ORDER BY id;
+1	5	3
+10	0	3
+11	0	3
+SELECT * FROM (SELECT k AS id, 0 AS b, 0 AS c FROM t_x WHERE 0 UNION ALL SELECT id, b, count() OVER () AS c FROM t_m) ORDER BY id;
+1	5	3
+10	0	3
+11	0	3
+SELECT * FROM (SELECT * FROM (SELECT id, b, count() OVER () AS c FROM t_m)) ORDER BY id;
+1	5	3
+10	0	3
+11	0	3
+SELECT * FROM (SELECT id, b, row_number() OVER (ORDER BY id) AS c FROM t_m) ORDER BY id;
+1	5	1
+10	0	2
+11	0	3
+SELECT * FROM (SELECT id, b + 1 AS y, sum(id) OVER () AS c FROM t_m) ORDER BY id;
+1	6	22
+10	1	22
+11	1	22
+SELECT * FROM (SELECT id, b FROM t_m ORDER BY id) ORDER BY id;
+1	5
+10	0
+11	0
+SELECT * FROM (SELECT id, b FROM t_m ORDER BY id LIMIT 1 BY id) ORDER BY id;
+1	5
+10	0
+11	0
+SELECT x.k, s.b, s.c FROM t_x AS x INNER JOIN (SELECT id, b, count() OVER () AS c FROM t_m) AS s ON x.k = s.id ORDER BY x.k;
+1	5	3
+10	0	3
+SELECT * FROM (SELECT id, b, count() OVER () AS c FROM merge(currentDatabase(), '^t_(r|ms)$')) ORDER BY id;
+1	5	3
+10	0	3
+11	0	3
+SELECT * FROM (SELECT (SELECT max(k) FROM t_x) AS mk, id, b, count() OVER () AS c FROM t_m) ORDER BY id;
+10	1	5	3
+10	10	0	3
+10	11	0	3
+SELECT * FROM (SELECT id AS `__table1.x`, b, count() OVER () AS c FROM t_m) ORDER BY 1;
+1	5	3
+10	0	3
+11	0	3
+SELECT * FROM (SELECT id, n.null AS x, n, count() OVER () AS c FROM t_m) ORDER BY id;
+1	1	\N	3
+10	0	1	3
+11	0	2	3
+SELECT * FROM (SELECT id, `x.y`, count() OVER () AS c FROM merge(currentDatabase(), '^t_(r|dist_s)$')) ORDER BY id;
+1	7	3
+10	0	3
+11	0	3
+-- Right before the fix too.
+SELECT id, b, count() OVER () AS c FROM t_m ORDER BY id;
+1	5	3
+10	0	3
+11	0	3
+SELECT * FROM (SELECT id, n, count() OVER () AS c FROM t_m) ORDER BY id;
+1	\N	3
+10	1	3
+11	2	3
+SELECT * FROM (SELECT id, sum(b) AS s FROM t_m GROUP BY id) ORDER BY id;
+1	5
+10	0
+11	0
+SELECT * FROM (SELECT id, _table = 't_r' AS from_r, count() OVER () AS c FROM t_m) ORDER BY id;
+1	1	3
+10	0	3
+11	0	3
+SELECT k FROM t_x WHERE k IN (SELECT id FROM (SELECT id, b, count() OVER () AS c FROM t_m)) ORDER BY k;
+1
+10
+SELECT * FROM (SELECT id AS `__table1.id`, id + 1 AS `__table1.y`, count() OVER () AS c FROM merge(currentDatabase(), '^t_dist_s$')) ORDER BY 1;
+10	11	2
+11	12	2
