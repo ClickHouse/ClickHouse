@@ -51,6 +51,10 @@ enum Values {
     Strings {
         array: VarBinViewArray,
         byte_len: usize,
+        /// The lengths of the shortest and the longest visible value, or `usize::MAX` and 0 if no
+        /// value is visible.
+        min_len: usize,
+        max_len: usize,
     },
     List {
         ends: Buffer<u64>,
@@ -168,15 +172,24 @@ impl FFI_VortexColumn {
             }
             DType::Binary(_) | DType::Utf8(_) => {
                 let array = array.execute::<VarBinViewArray>(ctx)?;
-                let byte_len = array.views().iter().zip(visible.iter()).try_fold(
-                    0usize,
-                    |len, (view, valid)| {
-                        len.checked_add(if valid { view.len() as usize } else { 0 })
-                            .ok_or_else(|| vortex_err!("Vortex string column is too large"))
-                    },
-                )?;
+                let (mut byte_len, mut min_len, mut max_len) = (0usize, usize::MAX, 0);
+                for (view, valid) in array.views().iter().zip(visible.iter()) {
+                    if valid {
+                        let len = view.len() as usize;
+                        byte_len = byte_len
+                            .checked_add(len)
+                            .ok_or_else(|| vortex_err!("Vortex string column is too large"))?;
+                        min_len = min_len.min(len);
+                        max_len = max_len.max(len);
+                    }
+                }
                 (
-                    Values::Strings { array, byte_len },
+                    Values::Strings {
+                        array,
+                        byte_len,
+                        min_len,
+                        max_len,
+                    },
                     Some("String".to_string()),
                 )
             }
@@ -324,7 +337,9 @@ impl FFI_VortexColumn {
             Values::Bool(_) => rows,
             Values::Uuid(_) => rows * 16,
             Values::DateMillis(_) => rows * size_of::<u32>(),
-            Values::Strings { array, byte_len } => {
+            Values::Strings {
+                array, byte_len, ..
+            } => {
                 if rows == self.validity.len() {
                     *byte_len
                 } else {
@@ -362,6 +377,17 @@ impl FFI_VortexColumn {
         };
 
         self.children()[index].view(child_range)
+    }
+
+    /// Whether every visible value is `width` bytes long. The column holds the whole split, so the
+    /// answer is the same for every block of the split.
+    pub(super) fn values_have_width(&self, width: usize) -> bool {
+        match self.values {
+            Values::Strings {
+                min_len, max_len, ..
+            } => min_len >= width && max_len <= width,
+            _ => false,
+        }
     }
 
     pub(super) fn write(
