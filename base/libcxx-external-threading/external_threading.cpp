@@ -2,6 +2,7 @@
 #include <StdMutex.h>
 #include <StdMutexHooks.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <ctime>
@@ -146,7 +147,7 @@ void __libcpp_thread_sleep_for(const chrono::nanoseconds & ns)
         /// Wait until the deadline according to CLOCK_MONOTONIC: Silk sleep counts TSC cycles and may end slightly earlier.
         do
         {
-            silk::FiberScheduler::sleep(nanosecondsUntil(deadline));
+            silk::FiberScheduler::sleep(std::min(nanosecondsUntil(deadline), MAX_FIBER_TIMEOUT));
         } while (silk::getTimeNanoseconds() < deadline);
         return;
     }

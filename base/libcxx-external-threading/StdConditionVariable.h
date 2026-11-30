@@ -4,6 +4,7 @@
 
 #include <silk/fibers/future.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -213,16 +214,14 @@ private:
     {
         if (waiter.silk_aware_wait)
         {
-            /// Silk sleep counts the timeout in 64-bit TSC cycles, which overflow for timeouts of about a century, so we treat anything near that as no timeout.
-            constexpr uint64_t max_fiber_timeout = 1'000'000'000ULL * 1'000'000'000;
-            if (deadline == UINT64_MAX || nanosecondsUntil(deadline) >= max_fiber_timeout)
+            if (deadline == UINT64_MAX)
                 return waiter.future.wait();
 
             /// Wait until the deadline according to CLOCK_MONOTONIC: Silk sleep counts TSC cycles and may end slightly earlier.
             int result = 0;
             do
             {
-                result = silk::FiberFuture::waitWithTimeout(&waiter.future, nanosecondsUntil(deadline));
+                result = silk::FiberFuture::waitWithTimeout(&waiter.future, std::min(nanosecondsUntil(deadline), MAX_FIBER_TIMEOUT));
             } while (result == ETIMEDOUT && silk::getTimeNanoseconds() < deadline);
             return result;
         }

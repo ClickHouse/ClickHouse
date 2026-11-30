@@ -60,6 +60,9 @@ inline uint64_t nanosecondsUntil(uint64_t deadline)
     return deadline > now ? deadline - now : 0;
 }
 
+/// Silk sleep counts the timeout in 64-bit TSC cycles, which overflow for timeouts of about a century, so we wait at most this long at a time.
+inline constexpr uint64_t MAX_FIBER_TIMEOUT = 1ULL << 60;
+
 class Mutex
 {
 public:
