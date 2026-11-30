@@ -411,9 +411,8 @@ def test_shuffle_hash_join(started_cluster, exchange_kind):
                           Expression ((WHERE + Change column names to column identifiers))
                             ReadFromMergeTree (default.big)
                         ShuffleExchange (by hash([plus(__table2.id, 1_UInt8)]))
-                          Expression (Calculate right join keys)
-                            Expression (Change column names to column identifiers)
-                              ReadFromMergeTree (default.big)
+                          Expression ((Calculate right join keys + Change column names to column identifiers))
+                            ReadFromMergeTree (default.big)
         """,
     )
     assert distributed == baseline
@@ -499,9 +498,8 @@ def test_distributed_sort(started_cluster, exchange_kind):
                 GatherExchange (sorted by (__table1.id DESC, __table1.group_key ASC))
                   Limit (local top-N)
                     Sorting (Sorting for ORDER BY)
-                      Expression ((Before ORDER BY + Projection))
-                        Expression ((WHERE + Change column names to column identifiers))
-                          ReadFromMergeTree (default.big)
+                      Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
+                        ReadFromMergeTree (default.big)
         """,
     )
     assert distributed == baseline
