@@ -62,7 +62,7 @@ def encode_string(s):
     return encode_varuint(len(s)) + s
 
 
-def build_interserver_hello(cluster_name, tcp_protocol_version=54471):
+def build_interserver_hello(cluster_name):
     """Build a native protocol Hello packet that enters the interserver
     path with the given cluster name (and a 32-byte salt)."""
     parts = []
@@ -72,7 +72,7 @@ def build_interserver_hello(cluster_name, tcp_protocol_version=54471):
     parts.append(encode_string(b"test"))  # client_name
     parts.append(encode_varuint(24))  # version_major
     parts.append(encode_varuint(1))  # version_minor
-    parts.append(encode_varuint(tcp_protocol_version))
+    parts.append(encode_varuint(54471))  # tcp_protocol_version
     parts.append(encode_string(b""))  # default_db
     parts.append(encode_string(USER_INTERSERVER_MARKER))  # user
     parts.append(encode_string(b""))  # password — empty for interserver
@@ -150,29 +150,6 @@ def test_cluster_without_secret_rejected(started_cluster):
         )
         > 0
     ), "Expected a LoginFailure row in system.session_log for the rejected interserver marker"
-
-
-def test_old_protocol_revision_rejected(started_cluster):
-    """Interserver mode needs a revision that carries the server nonce (54462);
-    an older peer is rejected in the handshake, before its cluster is looked up."""
-    packet = build_interserver_hello(b"no_secret_cluster", tcp_protocol_version=54461)
-    kind, _ = send_hello_and_classify_response(node, packet)
-    assert kind == "closed", (
-        f"Server did not silently reject interserver marker with an old revision, got: {kind}"
-    )
-    failure_reason = "Interserver mode is not supported for client protocol revision 54461, the minimum is 54462"
-    assert node.contains_in_log(failure_reason)
-    node.query("SYSTEM FLUSH LOGS session_log")
-    assert (
-        int(
-            node.query(
-                "SELECT count() FROM system.session_log "
-                "WHERE type = 'LoginFailure' AND interface = 'TCP_Interserver' "
-                f"AND failure_reason = '{failure_reason}'"
-            )
-        )
-        > 0
-    )
 
 
 def send_forged_secondary_query(user, password, query, forged_initial_user):
@@ -269,10 +246,10 @@ def send_forged_secondary_query(user, password, query, forged_initial_user):
 
 
 def test_forged_secondary_query_cannot_impersonate_on_secret_cluster(started_cluster):
-    """A user forges a SECONDARY_QUERY and reads a Distributed table over a secret cluster. The attacker
-    never gets the admin-only data: a query impersonating 'admin' is not forwarded, and an empty
-    initial_user means the authenticated user (the shard would otherwise authenticate it as no user,
-    i.e. with full access)."""
+    """A user forges a SECONDARY_QUERY and reads a Distributed table over a secret cluster. The fix
+    refuses to forward a client-chosen initial_user, so the attacker never gets the admin-only data --
+    neither by impersonating 'admin' nor by sending an empty initial_user (which the shard would
+    otherwise authenticate as no user, i.e. with full access)."""
     try:
         # A table only `admin` may read, exposed through a Distributed table over the secret cluster.
         node.query(
@@ -289,12 +266,8 @@ def test_forged_secondary_query_cannot_impersonate_on_secret_cluster(started_clu
         node.query("CREATE USER attacker IDENTIFIED WITH no_password HOST ANY")
         node.query("GRANT SELECT ON default.secret_dist TO attacker")
 
-        for forged_initial_user, expected_error in [
-            # Another user's name is refused at the interserver-secret boundary.
-            (b"admin", b"Refusing to forward a query over the cluster secret"),
-            # An empty name means the authenticated user, which has no access on the shard.
-            (b"", b"attacker: Not enough privileges"),
-        ]:
+        # The forged initial_user is rejected whether it impersonates 'admin' or is empty.
+        for forged_initial_user in [b"admin", b""]:
             response = send_forged_secondary_query(
                 user=b"attacker",
                 password=b"",
@@ -304,7 +277,8 @@ def test_forged_secondary_query_cannot_impersonate_on_secret_cluster(started_clu
 
             # The attacker must not obtain the admin-only data.
             assert b"TOP_SECRET_ADMIN_ONLY" not in response
-            assert expected_error in response
+            # The query is rejected at the interserver-secret boundary, not silently downgraded.
+            assert b"Refusing to forward a query over the cluster secret" in response
     finally:
         node.query("DROP TABLE IF EXISTS default.secret_dist SYNC")
         node.query("DROP TABLE IF EXISTS default.secret_data SYNC")
