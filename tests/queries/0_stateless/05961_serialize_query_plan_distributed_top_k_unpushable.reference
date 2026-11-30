@@ -1,0 +1,24 @@
+-- SHUFFLE LIMIT
+1
+5
+-- IN over a subquery
+1
+499
+499
+498
+498
+497
+-- IN over a subquery in a lambda
+1
+499
+499
+498
+498
+497
+-- A literal IN set is pushed to the shards
+0
+1
+1
+2
+2
+3

@@ -69,6 +69,7 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/UnionNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
@@ -690,6 +691,9 @@ namespace
 /// The `arrayJoin` function puts an `ArrayJoinStep` between the read and the sorting, which the plan-level
 /// read cannot push to the shards: every source array would be sent to the initiator to be expanded and
 /// sorted there, while the legacy path sorts and limits the expanded rows on each shard.
+/// A subquery, or an `IN` over a subquery or a table, gives a step that the plan-level read does not push to
+/// the shards either (it pushes only literal `IN` sets, see `dagReferencesOnlyInlineSets`): the filter, and
+/// the sorting and the limit above it, would run on the initiator over every row of every shard.
 bool queryTreeContainsFunctionsForLegacyPath(const QueryTreeNodePtr & root)
 {
     if (!root)
@@ -701,10 +705,17 @@ bool queryTreeContainsFunctionsForLegacyPath(const QueryTreeNodePtr & root)
         const auto * node = stack.back();
         stack.pop_back();
 
+        if (node != root.get() && (node->as<QueryNode>() || node->as<UnionNode>()))
+            return true;
+
         if (const auto * function_node = node->as<FunctionNode>())
         {
             const auto & name = function_node->getFunctionName();
             if (name == "shardNum" || name == "shardCount" || name == "arrayJoin")
+                return true;
+
+            const auto & arguments = function_node->getArguments().getNodes();
+            if (isNameOfInFunction(name) && arguments.size() == 2 && !arguments[1]->as<ConstantNode>())
                 return true;
         }
 
@@ -729,6 +740,11 @@ bool queryTreeIsPlainRead(const QueryTreeNodePtr & root)
         return false;
 
     if (query_node->hasGroupBy() || query_node->isGroupByAll() || query_node->hasWindow())
+        return false;
+
+    /// The legacy path shuffles and limits on each shard. The plan-level read pushes a limit to the shards only
+    /// over a sorting, so `SHUFFLE LIMIT` would shuffle every row of every shard on the initiator.
+    if (query_node->isShuffle())
         return false;
 
     /// The legacy path also applies DISTINCT and LIMIT BY on each shard before sending the rows,
