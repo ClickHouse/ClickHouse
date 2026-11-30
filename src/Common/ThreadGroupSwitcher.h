@@ -3,6 +3,7 @@
 /// Convenience header that provides ThreadGroupSwitcher and getCurrentThreadGroup
 /// without pulling in the full CurrentThread.h (which includes ThreadStatus.h).
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -53,6 +54,13 @@ private:
 };
 
 
+/// A job of a thread pool with its name: the pool names the span of the job in the trace after it.
+struct NamedJob
+{
+    ThreadName name;
+    std::function<void()> function;
+};
+
 /// A pool job that runs `f` attached to the thread group of the scheduling thread, like
 ///   pool->scheduleOrThrow(attachedJob(ThreadName::X, [captures] { ... }));
 /// `f` is destroyed attached as well, so what it captured is released by the query it belongs to, also when the job is
@@ -77,13 +85,13 @@ auto attachedJob(ThreadName thread_name, F && f)
         }
     };
     auto job_state = std::allocate_shared<State>(ServerOwnedAllocator<State>{}, getCurrentThreadGroup(), std::forward<F>(f), thread_name);
-    return makeServerOwnedJob([state = std::move(job_state)]
+    return NamedJob{thread_name, makeServerOwnedJob([state = std::move(job_state)]
     {
         ThreadGroupSwitcher switcher(std::move(state->thread_group), state->thread_name);
         auto local = std::move(*state->f);
         state->f.reset();
         local();
-    });
+    })};
 }
 
 }

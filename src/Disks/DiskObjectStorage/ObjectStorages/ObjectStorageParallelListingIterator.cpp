@@ -208,7 +208,7 @@ void ObjectStorageParallelListingIterator::maybeSpawnWorkers(std::unique_lock<st
     size_t covered = idle_workers;
     while (covered < ranges_to_list.size() && scheduled_workers < num_threads)
     {
-        pool.scheduleOrThrowOnError([this] { worker(); });
+        pool.scheduleOrThrowOnError(NamedJob{ThreadName::S3_LIST_POOL, [this] { worker(); }});
         ++scheduled_workers;
         ++covered;
     }
@@ -382,8 +382,6 @@ void ObjectStorageParallelListingIterator::worker()
     /// Inherit the owning query's thread group (if any) so listing memory is accounted to the query and
     /// in-flight listing requests observe its cancellation, like the serial listing path.
     ThreadGroupSwitcher thread_group_switcher(thread_group, ThreadName::S3_LIST_POOL);
-    /// Set the name explicitly as well: the switcher sets no name when there is no thread group (tests).
-    setThreadName(ThreadName::S3_LIST_POOL);
 
     /// This worker's private depth-first frontier. Ranges it discovers are pushed here and walked deepest
     /// first; only the shallowest are donated to the shared queue (see `donateLocked`). This is what keeps

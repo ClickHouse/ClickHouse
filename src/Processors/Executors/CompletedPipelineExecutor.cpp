@@ -33,13 +33,10 @@ struct CompletedPipelineExecutor::Data
     }
 };
 
-static void threadFunction(
-    CompletedPipelineExecutor::Data & data, ThreadGroupPtr thread_group, size_t num_threads, bool concurrency_control)
+static void threadFunction(CompletedPipelineExecutor::Data & data, size_t num_threads, bool concurrency_control)
 {
     try
     {
-        ThreadGroupSwitcher switcher(thread_group, ThreadName::COMPLETED_PIPELINE_EXECUTOR);
-
         data.executor->execute(num_threads, concurrency_control);
     }
     catch (...)
@@ -86,13 +83,12 @@ void CompletedPipelineExecutor::execute()
         auto func = [
             data_ptr = data.get(),
             num_threads = pipeline.getNumThreads(),
-            thread_group = CurrentThread::getGroup(),
             concurrency_control = pipeline.getConcurrencyControl()]
         {
-            threadFunction(*data_ptr, thread_group, num_threads, concurrency_control);
+            threadFunction(*data_ptr, num_threads, concurrency_control);
         };
 
-        data->thread = ThreadFromGlobalPool(ThreadName::COMPLETED_PIPELINE_EXECUTOR, std::move(func));
+        data->thread = ThreadFromGlobalPool(attachedJob(ThreadName::COMPLETED_PIPELINE_EXECUTOR, std::move(func)));
 
         while (!data->is_finished)
         {

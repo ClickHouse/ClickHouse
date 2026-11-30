@@ -889,7 +889,7 @@ void DatabaseOnDisk::iterateMetadataFiles(const IteratingFunction & process_meta
     {
         std::span batch{it, std::min(std::next(it, batch_size), metadata_files.end())};
         pool.scheduleOrThrow(
-            ThreadName::DATABASE_ON_DISK,
+            NamedJob{ThreadName::DATABASE_ON_DISK,
             [batch, &process_metadata_file, &process_tmp_drop_metadata_file]() mutable
             {
                 DB::setThreadName(ThreadName::DATABASE_ON_DISK);
@@ -898,7 +898,7 @@ void DatabaseOnDisk::iterateMetadataFiles(const IteratingFunction & process_meta
                         process_metadata_file(file.first);
                     else
                         process_tmp_drop_metadata_file(file.first);
-            },
+            }},
             Priority{},
             getContext()->getSettingsRef()[Setting::lock_acquire_timeout].totalMicroseconds());
     }

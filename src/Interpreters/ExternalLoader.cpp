@@ -1049,7 +1049,10 @@ private:
             ThreadFromGlobalPool thread;
             try
             {
-                thread = ThreadFromGlobalPool{ThreadName::EXTERNAL_LOADER, &LoadingDispatcher::doLoading, this, info.name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, true, CurrentThread::getGroup()};
+                thread = ThreadFromGlobalPool{NamedJob{ThreadName::EXTERNAL_LOADER, [this, name = info.name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, thread_group = CurrentThread::getGroup()]
+                {
+                    doLoading(name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, true, thread_group);
+                }}};
             }
             catch (...)
             {

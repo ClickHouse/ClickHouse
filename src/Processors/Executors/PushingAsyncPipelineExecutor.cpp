@@ -97,13 +97,10 @@ struct PushingAsyncPipelineExecutor::Data
     }
 };
 
-static void threadFunction(
-    PushingAsyncPipelineExecutor::Data & data, ThreadGroupPtr thread_group, size_t num_threads, bool concurrency_control)
+static void threadFunction(PushingAsyncPipelineExecutor::Data & data, size_t num_threads, bool concurrency_control)
 {
     try
     {
-        ThreadGroupSwitcher switcher(thread_group, ThreadName::PUSHING_ASYNC_EXECUTOR);
-
         data.executor->execute(num_threads, concurrency_control);
     }
     catch (...)
@@ -163,12 +160,12 @@ void PushingAsyncPipelineExecutor::start()
     data->executor->setStepProfiler(pipeline.getStepProfiler());
     data->source = pushing_source.get();
 
-    auto func = [&, thread_group = CurrentThread::getGroup()]()
+    auto func = [&]()
     {
-        threadFunction(*data, thread_group, pipeline.getNumThreads(), pipeline.getConcurrencyControl());
+        threadFunction(*data, pipeline.getNumThreads(), pipeline.getConcurrencyControl());
     };
 
-    data->thread = ThreadFromGlobalPool(ThreadName::PUSHING_ASYNC_EXECUTOR, std::move(func));
+    data->thread = ThreadFromGlobalPool(attachedJob(ThreadName::PUSHING_ASYNC_EXECUTOR, std::move(func)));
 }
 
 [[noreturn]] static void throwOnUnexpectedPipelineFinish(const IProcessor & pushing_source)

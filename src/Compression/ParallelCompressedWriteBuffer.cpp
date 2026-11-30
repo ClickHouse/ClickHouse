@@ -52,12 +52,10 @@ void ParallelCompressedWriteBuffer::nextImpl()
     current_buffer->sequence_num = current_sequence_num;
     ++current_sequence_num;
     current_buffer->uncompressed_size = offset();
-    pool.scheduleOrThrowOnError(ThreadName::PARALLEL_COMPRESSORS_POOL, [this, my_current_buffer = current_buffer, thread_group = CurrentThread::getGroup()]
+    pool.scheduleOrThrowOnError(attachedJob(ThreadName::PARALLEL_COMPRESSORS_POOL, [this, my_current_buffer = current_buffer]
     {
-        ThreadGroupSwitcher switcher(thread_group, ThreadName::PARALLEL_COMPRESSORS_POOL);
-
         compress(my_current_buffer);
-    });
+    }));
 
     BufferPair * previous_buffer = &*current_buffer;
     ++current_buffer;

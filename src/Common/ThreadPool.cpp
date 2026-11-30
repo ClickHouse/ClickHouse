@@ -696,37 +696,37 @@ void ThreadPoolImpl<Thread>::startNewThreadsNoLock()
 template <typename Thread>
 void ThreadPoolImpl<Thread>::scheduleOrThrowOnError(Job job, Priority priority)
 {
-    scheduleOrThrowOnError(DB::ThreadName::UNKNOWN, std::move(job), priority);
+    scheduleImpl<void>(DB::ThreadName::UNKNOWN, std::move(job), priority, std::nullopt);
 }
 
 template <typename Thread>
-void ThreadPoolImpl<Thread>::scheduleOrThrowOnError(DB::ThreadName name, Job job, Priority priority)
+void ThreadPoolImpl<Thread>::scheduleOrThrowOnError(DB::NamedJob job, Priority priority)
 {
-    scheduleImpl<void>(name, std::move(job), priority, std::nullopt);
+    scheduleImpl<void>(job.name, std::move(job.function), priority, std::nullopt);
 }
 
 template <typename Thread>
 bool ThreadPoolImpl<Thread>::trySchedule(Job job, Priority priority, Int64 wait_microseconds) noexcept
 {
-    return trySchedule(DB::ThreadName::UNKNOWN, std::move(job), priority, wait_microseconds);
+    return scheduleImpl<bool>(DB::ThreadName::UNKNOWN, std::move(job), priority, wait_microseconds);
 }
 
 template <typename Thread>
-bool ThreadPoolImpl<Thread>::trySchedule(DB::ThreadName name, Job job, Priority priority, Int64 wait_microseconds) noexcept
+bool ThreadPoolImpl<Thread>::trySchedule(DB::NamedJob job, Priority priority, Int64 wait_microseconds) noexcept
 {
-    return scheduleImpl<bool>(name, std::move(job), priority, wait_microseconds);
+    return scheduleImpl<bool>(job.name, std::move(job.function), priority, wait_microseconds);
 }
 
 template <typename Thread>
 void ThreadPoolImpl<Thread>::scheduleOrThrow(Job job, Priority priority, Int64 wait_microseconds, bool propagate_opentelemetry_tracing_context)
 {
-    scheduleOrThrow(DB::ThreadName::UNKNOWN, std::move(job), priority, wait_microseconds, propagate_opentelemetry_tracing_context);
+    scheduleImpl<void>(DB::ThreadName::UNKNOWN, std::move(job), priority, wait_microseconds, propagate_opentelemetry_tracing_context);
 }
 
 template <typename Thread>
-void ThreadPoolImpl<Thread>::scheduleOrThrow(DB::ThreadName name, Job job, Priority priority, Int64 wait_microseconds, bool propagate_opentelemetry_tracing_context)
+void ThreadPoolImpl<Thread>::scheduleOrThrow(DB::NamedJob job, Priority priority, Int64 wait_microseconds, bool propagate_opentelemetry_tracing_context)
 {
-    scheduleImpl<void>(name, std::move(job), priority, wait_microseconds, propagate_opentelemetry_tracing_context);
+    scheduleImpl<void>(job.name, std::move(job.function), priority, wait_microseconds, propagate_opentelemetry_tracing_context);
 }
 
 template <typename Thread>
@@ -1371,8 +1371,7 @@ void startThreadFromGlobalPool(
     /// - If scheduleOrThrow throws, the ThreadFromGlobalPoolImpl destructor won't be called.
     /// - `this` cannot be passed in the lambda since after detach() it is no longer valid.
     GlobalThreadPool::instance().scheduleOrThrow(
-        name,
-        [my_state = std::move(state),
+        DB::NamedJob{name, [my_state = std::move(state),
          my_func = std::move(func),
          global_profiler_real_time_period_ns,
          global_profiler_cpu_time_period_ns,
@@ -1396,7 +1395,7 @@ void startThreadFromGlobalPool(
                 thread_status.initGlobalProfiler(global_profiler_real_time_period_ns, global_profiler_cpu_time_period_ns);
 
             function();
-        },
+        }},
         {},
         0,
         propagate_opentelemetry_context);

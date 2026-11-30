@@ -759,10 +759,8 @@ void PipelineExecutor::spawnThreads(AcquiredSlotPtr slot)
         const size_t remaining_capacity = tasks.upscale(thread_num);
 
         /// Start new thread
-        pool->scheduleOrThrowOnError(ThreadName::QUERY_ASYNC_EXECUTOR, [this, thread_num, thread_group = CurrentThread::getGroup(), my_slot = std::move(slot)]
+        pool->scheduleOrThrowOnError(attachedJob(ThreadName::QUERY_ASYNC_EXECUTOR, [this, thread_num, my_slot = std::move(slot)]
         {
-            ThreadGroupSwitcher switcher(thread_group, ThreadName::QUERY_ASYNC_EXECUTOR);
-
             try
             {
                 executeSingleThread(thread_num, WorkloadResources(my_slot.get(), process_list_element));
@@ -773,7 +771,7 @@ void PipelineExecutor::spawnThreads(AcquiredSlotPtr slot)
                 tasks.getThreadContext(thread_num).setException(std::current_exception());
                 cancelWithException(std::current_exception());
             }
-        });
+        }));
 
         slot.reset(); // To make tidy build happy (bugprone-use-after-move)
 
