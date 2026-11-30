@@ -56,6 +56,7 @@ for name in feb_29_leap feb_29_2000; do
 done
 
 echo "--- UTF-16 worksheet"
+# A single thread, so that `rowNumberInAllBlocks` numbers the blocks in the order they are read.
 for name in many many_utf16le many_utf16be; do
-    $CLICKHOUSE_LOCAL -q "SELECT count(), sum(s = concat('row ', toString(rowNumberInAllBlocks()), ' 😀é')) FROM file('$WORK_DIR/$name.xlsx', XLSX)"
+    $CLICKHOUSE_LOCAL -q "SELECT count(), sum(s = concat('row ', toString(rowNumberInAllBlocks()), ' 😀é')) FROM file('$WORK_DIR/$name.xlsx', XLSX) SETTINGS max_threads = 1"
 done
