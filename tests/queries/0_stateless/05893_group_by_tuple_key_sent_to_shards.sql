@@ -13,3 +13,5 @@ SELECT if(1, tuple(a), tuple(0)) AS k, count() FROM remote('127.0.0.1,localhost'
 SELECT (number % 2, number % 3) AS bc, count() FROM remote('127.0.0.1,localhost', numbers(6)) GROUP BY tuple(bc) WITH CUBE ORDER BY ALL;
 
 SELECT ((number % 2, number % 3), number % 4) AS x, count() FROM remote('127.0.0.1,localhost', numbers(12)) GROUP BY tuple(x) WITH ROLLUP ORDER BY ALL;
+
+SELECT if(1, tuple(a), tuple(0)) AS k, count() FROM remote('127.0.0.1,localhost', view(SELECT number % 3 AS a FROM numbers(10))) GROUP BY k WITH ROLLUP ORDER BY ALL;
