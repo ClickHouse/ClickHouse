@@ -35,9 +35,9 @@
 #include <fmt/format.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
-#include <Poco/JSON/Stringifier.h>
 #include <Poco/String.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/FieldVisitorDump.h>
 #include <Common/Logger.h>
 
@@ -50,7 +50,6 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
     extern const int NOT_IMPLEMENTED;
-    extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace DB::Setting
@@ -58,6 +57,13 @@ namespace DB::Setting
     extern const SettingsUInt64 iceberg_manifest_min_count_to_compact;
     extern const SettingsBool iceberg_insert_single_manifest_for_all_partitions;
     extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
+}
+
+namespace DB::FailPoints
+{
+    extern const char iceberg_compaction_lose_metadata_commit_request[];
+    extern const char iceberg_compaction_lose_metadata_commit_response[];
+    extern const char iceberg_compaction_pause_before_commit_reconciliation[];
 }
 
 namespace DB::DataLakeStorageSetting
@@ -795,6 +801,9 @@ static bool writeConsolidatedManifestFile(
     const bool write_statistics = shouldWriteIcebergTableStatisticsNdv(context, catalog);
     std::optional<String> statistics_file_path;
 
+    /// Set by `commitMetadataFile` while the new snapshot may be visible to readers, so the new files must stay.
+    bool commit_outcome_unknown = false;
+
     /// Cleanup for both commit conflict and exceptions; paths are tracked before writeObject so partially-created objects are removed (removeObjectIfExists tolerates missing objects).
     auto cleanup = [&]()
     {
@@ -959,60 +968,58 @@ static bool writeConsolidatedManifestFile(
                 /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, metadata_object, new_snapshot.snapshot, generator,
                 path_resolver, object_storage, context);
 
-        // Commit: write metadata file with If-None-Match + ETag-based CAS version hint; returns false if another writer claimed this version, so the caller retries.
+        /// The shared commit protocol of the Iceberg writers: it keeps `commit_outcome_unknown` set while the new
+        /// snapshot may be visible, through the metadata file and version hint in storage or through the catalog.
+        /// It returns false only if a concurrent commit won, so that nothing references the files of this attempt.
+        const auto read_latest_metadata = [&]
         {
-            std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            Poco::JSON::Stringifier::stringify(metadata_object, oss, 4);
-            std::string json_representation = removeEscapedSlashes(oss.str());
+            const auto latest = getLatestMetadataFileAndVersionWithCatalog(
+                object_storage,
+                catalog,
+                table_id.getTableName(),
+                persistent_table_components.table_path,
+                data_lake_settings,
+                persistent_table_components.metadata_cache,
+                context,
+                log.get(),
+                persistent_table_components.table_uuid,
+                persistent_table_components.metadata_compression_method,
+                /* ignore_metadata_pointer_overrides */ true);
+            return getMetadataJSONObject(
+                latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
+        };
 
-            auto hint_path = generator.generateVersionHint();
-            LOG_INFO(log, "Committing metadata file: {}",
-                     path_resolver.resolve(generated_metadata_info.path));
-
-            /// A transactional catalog is the source of truth for the current metadata; for it the storage-side
-            /// version hint is irrelevant, so only write the metadata file + version hint when no such catalog owns the table.
-            const bool catalog_writes_metadata_file = catalog && catalog->isTransactional();
-            if (!catalog_writes_metadata_file
-                && !writeMetadataFileAndVersionHint(
-                    path_resolver,
-                    generated_metadata_info,
-                    json_representation,
-                    hint_path,
-                    object_storage,
-                    context,
-                    data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint]))
-            {
-                LOG_INFO(log, "Metadata commit conflict detected, cleaning up temporary files");
-                cleanup();
-                return false;
-            }
-
-            /// Advance the catalog pointer to the new metadata so catalog-based readers see the compacted snapshot.
-            if (catalog)
-            {
-                auto catalog_filename = path_resolver.resolveForCatalog(generated_metadata_info.path);
-                const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
-                if (!catalog->updateMetadata(namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot.snapshot, metadata_object))
-                {
-                    LOG_INFO(log, "Metadata commit conflict detected via catalog, cleaning up temporary files");
-                    if (!catalog_writes_metadata_file)
-                        removeRejectedMetadataFile(path_resolver, generated_metadata_info, object_storage);
-                    cleanup();
-                    return false;
-                }
-            }
-        }
-    }
-    catch (const Exception & e)
-    {
-        /// The snapshot may already reference these files even though the commit was not confirmed.
-        if (e.code() != ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN)
+        if (!commitMetadataFile(
+                path_resolver,
+                generated_metadata_info,
+                generator.generateVersionHint(),
+                metadata_object,
+                new_snapshot.snapshot,
+                base_catalog_metadata_location,
+                catalog,
+                table_id,
+                data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint],
+                read_latest_metadata,
+                {.lose_request = FailPoints::iceberg_compaction_lose_metadata_commit_request,
+                 .lose_response = FailPoints::iceberg_compaction_lose_metadata_commit_response,
+                 .pause_before_reconciliation = FailPoints::iceberg_compaction_pause_before_commit_reconciliation},
+                "manifest compaction",
+                commit_outcome_unknown,
+                object_storage,
+                context,
+                log))
+        {
+            LOG_INFO(log, "Metadata commit conflict detected, cleaning up temporary files");
             cleanup();
-        throw;
+            return false;
+        }
     }
     catch (...)
     {
-        cleanup();
+        /// The snapshot may already reference these files even though the commit was not confirmed: an orphaned
+        /// file is harmless, a deleted live one makes the table unreadable.
+        if (!commit_outcome_unknown)
+            cleanup();
         throw;
     }
 
