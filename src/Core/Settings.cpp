@@ -6290,6 +6290,10 @@ Enables filtering out rows deleted with lightweight DELETE. If disabled, a query
 Rewrite aggregate functions that semantically equals to count() as count().
 )", 0, \
         {"21.3", false, true, "Rewrite aggregate functions that semantically equals to count() as count() by default"}) \
+    DECLARE(Bool, optimize_redundant_distinct_in_aggregate_functions, true, R"(
+Remove `DISTINCT` from aggregate functions whose result does not depend on duplicates, for example `min(DISTINCT x)` is rewritten as `min(x)`. Applies to `min`, `max`, `any`, the `uniq` family (except `uniqUpTo`), `groupUniqArray`, `groupBitOr`, `groupBitAnd` and `groupBitmap`. It is not applied to `LowCardinality` arguments and to secondary queries of distributed queries.
+)", 0, \
+        {"26.12", false, true, "New setting to remove DISTINCT from aggregate functions that ignore identical values, without building a set of distinct values."}) \
     DECLARE(Bool, optimize_injective_functions_inside_uniq, true, R"(
 Delete injective functions of one argument inside uniq*() functions.
 )", 0) \
