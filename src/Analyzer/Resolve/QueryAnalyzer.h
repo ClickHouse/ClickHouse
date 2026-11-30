@@ -232,7 +232,8 @@ private:
       * It is resolved in copies of the scopes with a dedicated analyzer, without executing scalar subqueries, so that
       * asking for the type leaves no trace in the query.
       * Returns nullptr if the alias gives the lookup no expression, which includes an alias that cannot be resolved,
-      * and std::nullopt if the type cannot be determined: the alias does not resolve to an expression.
+      * and std::nullopt if the type cannot be determined: the alias does not resolve to an expression, or it fails to
+      * resolve after a scalar subquery in it was resolved without execution.
       */
     std::optional<DataTypePtr> tryGetTypeOfOuterExpressionAlias(
         const IdentifierResolveScope & lookup_scope, const IdentifierResolveScope & alias_scope, const std::string & alias_name);
@@ -446,6 +447,11 @@ private:
     /// Set during early short-circuit type inference when a scalar subquery needs runtime
     /// cardinality or value information. The optimization must then fall back to normal analysis.
     bool early_short_circuit_type_inference_failed = false;
+
+    /// Set during early short-circuit type inference when a scalar subquery is resolved without execution, so its
+    /// value is not known to the expressions that use it. Their failure to resolve is then inconclusive,
+    /// see `tryGetTypeOfOuterExpressionAlias`.
+    bool scalar_subquery_value_is_unknown = false;
 
     /// True while arguments of a table function are resolved. Table functions are resolved
     /// into storages even in only-analyze mode (the storage is required to infer the query

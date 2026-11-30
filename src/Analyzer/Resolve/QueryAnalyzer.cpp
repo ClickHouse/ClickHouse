@@ -1650,7 +1650,8 @@ std::optional<DataTypePtr> QueryAnalyzer::tryGetTypeOfOuterExpressionAlias(
     if (!probe_alias_scope)
         return std::nullopt;
 
-    QueryAnalyzer probe_analyzer(only_analyze, positional_arguments_already_resolved, replaced_storage, view_source_in_subqueries);
+    QueryAnalyzer probe_analyzer(
+        only_analyze, positional_arguments_already_resolved, replaced_storage, view_source_in_subqueries, allow_compound_table_identifier_qualification);
     /// Scalar subqueries are analyzed, but not executed.
     probe_analyzer.early_short_circuit_type_inference_in_process = true;
     probe_analyzer.subquery_counter = subquery_counter;
@@ -1682,8 +1683,15 @@ std::optional<DataTypePtr> QueryAnalyzer::tryGetTypeOfOuterExpressionAlias(
             || e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
             throw;
 
-        /// An alias that cannot be resolved gives the lookup no expression to read. If the query uses the alias,
-        /// the error is reported where it is used; if it does not, the alias must not make the query fail.
+        /// The resolution aside does not execute scalar subqueries, so an expression that needs their values, such as
+        /// `CAST(x, (SELECT 'Tuple(val UInt64)'))`, does not resolve there, although the regular resolution of the query
+        /// does. Such a failure does not establish that the alias gives the lookup no expression: the type is unknown,
+        /// and the alias counts as a reading. If the alias is really invalid, the regular resolution reports the error.
+        if (probe_analyzer.scalar_subquery_value_is_unknown)
+            return std::nullopt;
+
+        /// Otherwise, an alias that cannot be resolved gives the lookup no expression to read. If the query uses the
+        /// alias, the error is reported where it is used; if it does not, the alias must not make the query fail.
         return DataTypePtr{};
     }
 

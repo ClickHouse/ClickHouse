@@ -1228,9 +1228,10 @@ bool IdentifierResolver::tableNameIsHiddenByAlias(
           * parent lookup would resolve it once the name is hidden, so the answer does not depend on the order in
           * which the enclosing query resolves its expressions. It is resolved aside, in copies of the scopes, see
           * `QueryAnalyzer::tryGetTypeOfOuterExpressionAlias`: the query may not use the alias at all, so asking for
-          * its type must not evaluate a scalar subquery, register a correlated column or count as a use of the alias,
-          * and an alias that cannot be resolved gives the identifier no reading. Only an alias that does not resolve
-          * to an expression counts regardless of whether it has the rest.
+          * its type must not evaluate a scalar subquery, register a correlated column or count as a use of the alias.
+          * An alias that cannot be resolved gives the identifier no reading, unless the failure can come from a scalar
+          * subquery that is not executed there, e.g. because the type of the alias depends on its value. Such an alias,
+          * and an alias that does not resolve to an expression, counts regardless of whether it has the rest.
           */
         if (inner_scope->scope_node->getNodeType() == QueryTreeNodeType::QUERY
             && !inner_scope->context->getSettingsRef()[Setting::enable_global_with_statement])

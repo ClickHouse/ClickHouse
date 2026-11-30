@@ -120,6 +120,9 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             && !table_function_arguments_in_resolve_process
             && !parameterized_view_arguments_in_resolve_process);
 
+    if (early_short_circuit_type_inference_in_process)
+        scalar_subquery_value_is_unknown = true;
+
     if (early_short_circuit_type_inference_in_process && (execute_for_exists || !query_node))
     {
         /// Type-only analysis cannot validate scalar cardinality or determine the runtime value
