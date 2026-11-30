@@ -18,49 +18,67 @@ constexpr size_t min_needles_for_lookup = 4;
 /// Hashing a longer string can cost more than the comparisons that the set saves.
 constexpr size_t max_needle_size = 256;
 
-/// Without the set a row may be settled by one comparison, so the set must pay off over enough rows.
-bool needleSetPaysOff(const ColumnString & needle_column, const GenericArraySlice & needles, size_t rows)
+/// Work in `ConstArrayLookup` units, measured on x86 with 36-byte strings. A lookup takes 1000 when the element is as long as a
+/// needle and far less when the length bitset rejects it, so it is estimated between 1 and `min_needles_for_lookup` comparisons.
+constexpr size_t string_compare_work = 150;
+constexpr size_t string_lookup_work = 400;
+constexpr size_t string_build_work = 1400;
+
+enum class NeedleSearch
 {
+    Compare,
+    Lookup,
+    SearchThenLookup,
+};
+
+/// Without the set a row may be settled by one comparison, so the set is built before the first row only when it pays off over
+/// enough rows. The rows of a smaller block are compared until the set would have been cheaper.
+NeedleSearch chooseNeedleSearch(const ColumnString & needle_column, const GenericArraySlice & needles, size_t rows)
+{
+    if (needles.size < min_needles_for_lookup)
+        return NeedleSearch::Compare;
     size_t min_rows = 4 * needles.size;
-    if (needles.size < min_needles_for_lookup || min_rows > rows)
-        return false;
+    if (min_rows > rows)
+        return NeedleSearch::SearchThenLookup;
 
     for (size_t i = needles.begin; i < needles.begin + needles.size; ++i)
     {
         const size_t needle_size = needle_column.getDataAt(i).size();
+        if (needle_size > max_needle_size)
+            return NeedleSearch::Compare;
         min_rows += needle_size / 8;
-        if (needle_size > max_needle_size || min_rows > rows)
-            return false;
+        if (min_rows > rows)
+            return NeedleSearch::SearchThenLookup;
     }
-    return true;
+    return NeedleSearch::Lookup;
+}
+
+bool rowHasNeedle(const ColumnString & haystack, size_t begin, size_t end, std::string_view needle)
+{
+    for (size_t j = begin; j < end; ++j)
+    {
+        const std::string_view element = haystack.getDataAt(j);
+        if (memequalSmallAllowOverflow15(element.data(), element.size(), needle.data(), needle.size()))
+            return true;
+    }
+    return false;
 }
 
 void hasAnyStringByComparison(const ColumnString & haystack, const ColumnArray::Offsets & offsets,
-    const ColumnString & needle_column, const GenericArraySlice & needles, UInt8 * result, size_t size)
+    const ColumnString & needle_column, const GenericArraySlice & needles, UInt8 * result, size_t from_row, size_t size)
 {
-    size_t prev_offset = 0;
-    for (size_t row = 0; row < size; ++row)
+    size_t prev_offset = offsets[static_cast<ssize_t>(from_row) - 1];
+    for (size_t row = from_row; row < size; ++row)
     {
         UInt8 found = 0;
         for (size_t i = needles.begin; i < needles.begin + needles.size && !found; ++i)
-        {
-            const std::string_view needle = needle_column.getDataAt(i);
-            for (size_t j = prev_offset; j < offsets[row]; ++j)
-            {
-                const std::string_view element = haystack.getDataAt(j);
-                if (memequalSmallAllowOverflow15(element.data(), element.size(), needle.data(), needle.size()))
-                {
-                    found = 1;
-                    break;
-                }
-            }
-        }
+            found = rowHasNeedle(haystack, prev_offset, offsets[row], needle_column.getDataAt(i));
         result[row] = found;
         prev_offset = offsets[row];
     }
 }
 
-/// Looks every element up in a hash set of the needles, or compares it with each one when the set would not pay off.
+/// Looks the elements up in a hash set of the needles or compares them with each one, as `chooseNeedleSearch` decides.
 /// Returns false to leave columns other than String to the generic path.
 bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericArraySource & second, UInt8 * result, size_t size)
 {
@@ -70,38 +88,83 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
         return false;
 
     const GenericArraySlice needles = second.getWhole();
-    if (!needleSetPaysOff(*needle_column, needles, size))
+    const NeedleSearch needle_search = chooseNeedleSearch(*needle_column, needles, size);
+    if (needle_search == NeedleSearch::Compare)
     {
-        hasAnyStringByComparison(*haystack, first.offsets, *needle_column, needles, result, size);
+        hasAnyStringByComparison(*haystack, first.offsets, *needle_column, needles, result, 0, size);
+        return true;
+    }
+    const size_t needles_end = needles.begin + needles.size;
+
+    auto lookup_rows = [&](size_t from_row, auto && try_search, auto && add_lookup_work)
+    {
+        HashSet<std::string_view> needle_set;
+        std::bitset<max_needle_size + 1> needle_lengths;
+        for (size_t i = needles.begin; i < needles_end; ++i)
+        {
+            const std::string_view needle = needle_column->getDataAt(i);
+            if (needle.size() > max_needle_size)
+            {
+                hasAnyStringByComparison(*haystack, first.offsets, *needle_column, needles, result, from_row, size);
+                return;
+            }
+            needle_lengths[needle.size()] = true;
+            needle_set.insert(needle);
+        }
+
+        const auto & offsets = first.offsets;
+        for (size_t row = from_row; row < size; ++row)
+        {
+            if (try_search(row))
+                continue;
+            const size_t begin = offsets[static_cast<ssize_t>(row) - 1];
+            size_t j = begin;
+            UInt8 found = 0;
+            for (; j < offsets[row] && !found; ++j)
+            {
+                const std::string_view element = haystack->getDataAt(j);
+                found = element.size() <= max_needle_size && needle_lengths[element.size()] && needle_set.has(element);
+            }
+            add_lookup_work(string_lookup_work * (j - begin));
+            result[row] = found;
+        }
+    };
+
+    if (needle_search == NeedleSearch::Lookup)
+    {
+        lookup_rows(0, [](size_t) { return false; }, [](size_t) {});
         return true;
     }
 
-    HashSet<std::string_view> needle_set;
-    std::bitset<max_needle_size + 1> needle_lengths;
-    for (size_t i = needles.begin; i < needles.begin + needles.size; ++i)
+    const std::string_view first_needle = needle_column->getDataAt(needles.begin);
+    auto search_row = [&](size_t row, size_t begin, size_t end, ConstArrayLookup::Work & work) ALWAYS_INLINE
     {
-        const std::string_view needle = needle_column->getDataAt(i);
-        needle_lengths[needle.size()] = true;
-        needle_set.insert(needle);
-    }
-
-    const auto & offsets = first.offsets;
-    size_t prev_offset = 0;
-    for (size_t row = 0; row < size; ++row)
-    {
-        UInt8 found = 0;
-        for (size_t j = prev_offset; j < offsets[row]; ++j)
+        /// The first needle often settles the row. Such a row is not counted, so that it costs what a plain comparison does.
+        UInt8 found = rowHasNeedle(*haystack, begin, end, first_needle);
+        if (!found && begin != end)
         {
-            const std::string_view element = haystack->getDataAt(j);
-            if (element.size() <= max_needle_size && needle_lengths[element.size()] && needle_set.has(element))
-            {
-                found = 1;
-                break;
-            }
+            const size_t needle_work = (end - begin) * string_compare_work;
+            work.table += (end - begin) * string_lookup_work;
+            work.search += needle_work;
+            if (work.exceeded())
+                return false;
+            /// The number of needles searched before the work is exceeded is computed once for the row.
+            const size_t allowed_work = work.allowed() - work.search;
+            const size_t searched_end = (needles.size - 1) * needle_work <= allowed_work
+                ? needles_end
+                : std::min(needles_end, needles.begin + 1 + allowed_work / needle_work + 1);
+            size_t i = needles.begin + 1;
+            for (; i < searched_end && !found; ++i)
+                found = rowHasNeedle(*haystack, begin, end, needle_column->getDataAt(i));
+            work.search += (i - needles.begin - 1) * needle_work;
+            if (!found && searched_end < needles_end)
+                return false;
         }
         result[row] = found;
-        prev_offset = offsets[row];
-    }
+        return true;
+    };
+
+    ConstArrayLookup::searchThenLookup(first.offsets, size, string_build_work * needles.size, search_row, lookup_rows);
     return true;
 }
 
