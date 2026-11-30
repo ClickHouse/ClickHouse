@@ -693,8 +693,9 @@ void AdaptiveAggregationSession::SpilledPartition::readBack(const std::function<
 bool Aggregator::adaptiveTopKPruningFreesStaging(AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive) const
 {
     /// Only a lone `count()` weighs the pruning against a thaw: its records combine the repeats of a key in a
-    /// batch, so staging costs little where the merge frees most of them unread. The records of the other
-    /// aggregates do not combine, so they thaw on the evidence alone.
+    /// batch, so staging costs little where the merge frees most of them unread, and its table keeps the count
+    /// of each key in the cell, where `adaptiveLocalTopKCount` reads the local top. The other aggregates thaw
+    /// on the evidence alone, a row selection too, although its records combine as well.
     if (!is_simple_count || !params.adaptiveTopKPrunes())
         return false;
     chassert(adaptive.count_bins.isAllocated());
