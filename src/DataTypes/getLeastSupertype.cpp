@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <optional>
 #include <set>
 #include <unordered_set>
 
@@ -6,6 +7,7 @@
 #include <IO/Operators.h>
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <DataTypes/getLeastSupertype.h>
 
@@ -274,6 +276,131 @@ DataTypePtr findSmallestIntervalSuperType(const DataTypes &types, TypeIndexSet &
 
     return smallest_type;
 }
+
+/// `Point`, `Ring`, `LineString` and the other alternatives of `Geometry`.
+const std::unordered_set<String> & getGeometryTypeNames()
+{
+    static const std::unordered_set<String> names = []
+    {
+        std::unordered_set<String> result;
+        const auto geometry = DataTypeFactory::instance().get("Geometry");
+        for (const auto & alternative : assert_cast<const DataTypeVariant &>(*geometry).getVariants())
+            result.insert(alternative->getName());
+        return result;
+    }();
+    return names;
+}
+
+enum class GeometryNamesConflict : uint8_t
+{
+    None,
+    Here,
+    Nested,
+};
+
+/// `types` are `equals`, which ignores custom names: `Ring`, `LineString` and `MultiPoint` are all `Array(Point)`.
+/// Finds two different geometry types at the same position, either `types` themselves or types nested in them.
+template <typename Types>
+GeometryNamesConflict findGeometryNamesConflict(const Types & types)
+{
+    checkStackSize();
+
+    std::optional<String> geometry_name;
+    for (const auto & type : types)
+    {
+        const auto * custom_name = type->getCustomName();
+        if (!custom_name)
+            continue;
+
+        String name = custom_name->getName();
+        if (!getGeometryTypeNames().contains(name))
+            continue;
+
+        if (!geometry_name)
+            geometry_name = std::move(name);
+        else if (name != *geometry_name)
+            return GeometryNamesConflict::Here;
+    }
+
+    const size_t num_children = types[0]->getNumberOfChildren();
+    if (num_children == 0)
+        return GeometryNamesConflict::None;
+
+    VectorWithMemoryTracking<const IDataType *> children(types.size());
+    for (size_t child = 0; child < num_children; ++child)
+    {
+        for (size_t i = 0; i < types.size(); ++i)
+            children[i] = types[i]->getChild(child).get();
+
+        if (findGeometryNamesConflict(children) != GeometryNamesConflict::None)
+            return GeometryNamesConflict::Nested;
+    }
+
+    return GeometryNamesConflict::None;
+}
+
+/// Different geometry types with the same layout have no common type, but `Geometry` holds all of them and NULL.
+DataTypePtr tryGetGeometryVariant(const DataTypes & types)
+{
+    const IDataType * first = nullptr;
+    String first_name;
+    bool have_different_names = false;
+    for (const auto & type : types)
+    {
+        if (type->onlyNull())
+            continue;
+
+        const auto * custom_name = type->getCustomName();
+        if (!custom_name)
+            return nullptr;
+
+        String name = custom_name->getName();
+        if (!getGeometryTypeNames().contains(name))
+            return nullptr;
+
+        if (!first)
+        {
+            first = type.get();
+            first_name = std::move(name);
+        }
+        else if (!type->equals(*first))
+            return nullptr;
+        else if (name != first_name)
+            have_different_names = true;
+    }
+
+    if (!have_different_names)
+        return nullptr;
+
+    static const DataTypePtr geometry = DataTypeFactory::instance().get("Geometry");
+    return geometry;
+}
+
+/// `Geometry` holds every geometry type and NULL, so it is their common type with it.
+DataTypePtr tryGetGeometryCommonType(const DataTypes & types)
+{
+    DataTypePtr geometry;
+    for (const auto & type : types)
+    {
+        if (type->onlyNull())
+            continue;
+
+        const auto * custom_name = type->getCustomName();
+        if (!custom_name)
+            return nullptr;
+
+        String name = custom_name->getName();
+        if (name == "Geometry")
+        {
+            if (!geometry)
+                geometry = type;
+        }
+        else if (!getGeometryTypeNames().contains(name))
+            return nullptr;
+    }
+    return geometry;
+}
+
 }
 
 template <LeastSupertypeOnError on_error>
@@ -388,8 +515,21 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
         }
 
         if (all_equal)
-            return types[0];
+        {
+            const auto conflict = findGeometryNamesConflict(types);
+            if (conflict == GeometryNamesConflict::None)
+                return types[0];
+            if (conflict == GeometryNamesConflict::Here)
+                return throwOrReturn<on_error>(
+                    types,
+                    "because they are different geometry types, cast them to Geometry or to one of them",
+                    ErrorCodes::NO_COMMON_TYPE);
+            /// A conflict in nested types is found by the rules below, which recurse into them.
+        }
     }
+
+    if (auto geometry = tryGetGeometryCommonType(types))
+        return geometry;
 
     /// If one of the types is Dynamic, the supertype is Dynamic
     {
@@ -938,6 +1078,9 @@ DataTypePtr getLeastSupertype<LeastSupertypeOnError::Variant>(const DataTypes & 
     auto common_type = getLeastSupertype<LeastSupertypeOnError::Null>(types);
     if (common_type)
         return common_type;
+
+    if (auto geometry = tryGetGeometryVariant(types))
+        return geometry;
 
     /// Create Variant with provided arguments as variants.
     DataTypes variants;

@@ -110,7 +110,9 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
                         if (custom_name && custom_name->getName() == "Geometry")
                             continue;
 
-                        if (auto supertype = tryGetLeastSupertype(DataTypes{variants[i], variants[j]}))
+                        /// `equals` types are similar even without a common type, e.g. `Ring` and `LineString`.
+                        auto supertype = variants[i]->equals(*variants[j]) ? variants[i] : tryGetLeastSupertype(DataTypes{variants[i], variants[j]});
+                        if (supertype)
                         {
                             throw Exception(
                                 ErrorCodes::ILLEGAL_COLUMN,

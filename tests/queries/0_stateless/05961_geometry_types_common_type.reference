@@ -1,0 +1,118 @@
+issue #135260
+ring_first	Geometry	[(1,1),(2,0)]
+line_first	Geometry	[(1,1),(2,0)]
+materialized	Geometry	[(1,1),(2,0)]
+if
+0	Geometry	POLYGON((0 0,1 1))
+1	Geometry	LINESTRING(2 2,3 3)
+0	Geometry	LINESTRING(2 2,3 3)
+1	Geometry	POLYGON((0 0,1 1))
+multiIf
+0	Geometry	POLYGON((0 0,1 1))
+1	Geometry	LINESTRING(2 2,3 3)
+2	Geometry	MULTIPOINT((4 4),(5 5))
+0	Geometry	MULTIPOINT((4 4),(5 5))
+1	Geometry	LINESTRING(2 2,3 3)
+2	Geometry	POLYGON((0 0,1 1))
+CASE
+0	Geometry	POLYGON((0 0,1 1))
+1	Geometry	LINESTRING(2 2,3 3)
+0	Geometry	LINESTRING(2 2,3 3)
+1	Geometry	POLYGON((0 0,1 1))
+0	Geometry	POLYGON((0 0,1 1))
+1	Geometry	LINESTRING(2 2,3 3)
+0	Geometry	LINESTRING(2 2,3 3)
+1	Geometry	POLYGON((0 0,1 1))
+array
+Array(Geometry)	['POLYGON((0 0,1 1))','LINESTRING(2 2,3 3)']
+Array(Geometry)	['LINESTRING(2 2,3 3)','POLYGON((0 0,1 1))']
+Polygon and MultiLineString
+1	Geometry	POLYGON((0 0,1 0,1 1,0 0))
+2	Geometry	MULTILINESTRING((2 2,3 3))
+1	Geometry	POLYGON((0 0,1 0,1 1,0 0))
+2	Geometry	MULTILINESTRING((2 2,3 3))
+same geometry type
+1	Ring	POLYGON((0 0,1 1))
+2	Ring	POLYGON((2 2,3 3))
+nested
+Variant(Array(LineString), Array(Ring))	Array(LineString)
+Variant(Array(LineString), Array(Ring))	Array(Ring)
+Variant(Array(LineString), Array(Ring))	Array(LineString)
+Variant(Array(LineString), Array(Ring))	Array(Ring)
+nested in Tuple and Map
+Variant(Tuple(LineString), Tuple(Ring))	Tuple(LineString)
+Variant(Tuple(LineString), Tuple(Ring))	Tuple(Ring)
+Variant(Tuple(LineString), Tuple(Ring))	Tuple(LineString)
+Variant(Tuple(LineString), Tuple(Ring))	Tuple(Ring)
+Variant(Map(String, LineString), Map(String, Ring))	Map(String, LineString)
+Variant(Map(String, LineString), Map(String, Ring))	Map(String, Ring)
+Variant(Map(String, LineString), Map(String, Ring))	Map(String, LineString)
+Variant(Map(String, LineString), Map(String, Ring))	Map(String, Ring)
+no common type
+JOIN USING, recursive CTE and has
+constants of a Variant or Dynamic in UNION
+1	LineString
+2	Ring
+1	LineString
+2	Ring
+1	UInt8
+2	UInt16
+2
+Geometry	1
+Geometry	1
+1
+2
+Variant alternatives
+Variant(Array(LineString), Array(Ring), String)	Array(LineString)
+Variant(Array(LineString), Array(Ring), String)	Array(Ring)
+Variant(Array(LineString), Array(Ring), String)	Array(LineString)
+Variant(Array(LineString), Array(Ring), String)	Array(Ring)
+JSON typed paths
+JSON	Array(Array(Nullable(Int64)))
+JSON	Array(Array(Nullable(Int64)))
+JSON	Array(Array(Nullable(Int64)))
+JSON	Array(Array(Nullable(Int64)))
+JSON(b UInt16)
+JSON(b UInt16)
+JSON(b UInt16)
+JSON(b UInt16)
+JSON
+JSON
+Geometry with its alternatives
+0	Geometry	POLYGON((0 0,1 1))
+1	Geometry	LINESTRING(2 2,3 3)
+2	Geometry	POLYGON((4 4,5 5))
+0	Geometry	POLYGON((4 4,5 5))
+1	Geometry	LINESTRING(2 2,3 3)
+2	Geometry	POLYGON((0 0,1 1))
+Geometry
+Geometry
+Geometry
+Geometry
+1	0
+Geometry	LineString
+Geometry	Ring
+Geometry	Ring
+0	Ring
+1	LineString
+CAST into arrays of Geometry
+1	Array(Geometry)	['Ring']
+2	Array(Geometry)	['LineString']
+1	Array(Geometry)	['Ring']
+2	Array(Geometry)	['LineString']
+0	Array(Geometry)	['Ring']
+1	Array(Geometry)	['LineString']
+0	Array(Geometry)	['Ring','LineString']
+1	Array(Geometry)	['Ring']
+Array(Array(Geometry))	[['Ring'],['LineString']]
+['Ring','LineString']
+['LineString']	['Polygon']	['MultiPolygon']
+[[1,2]]	Array(Variant(Array(String), Array(UInt64)))	['Array(UInt64)']
+[[1]]	Array(Variant(Array(UInt64), String))	['Array(UInt64)']
+1	Array(Geometry)	['Ring']
+2	Array(Geometry)	['LineString']
+different layouts and NULL
+Variant(LineString, Point, Ring)
+0	Geometry	Ring
+1	Geometry	LineString
+2	Geometry	None

@@ -964,26 +964,35 @@ struct DimensionsRange
     size_t max;
 };
 
-DimensionsRange getNumberOfDimensionsForCast(const IDataType & type)
+DimensionsRange getNumberOfDimensionsForCast(const IDataType & type, bool is_target)
 {
     if (const auto * type_array = typeid_cast<const DataTypeArray *>(&type))
     {
-        const DimensionsRange nested = getNumberOfDimensionsForCast(*type_array->getNestedType());
+        const DimensionsRange nested = getNumberOfDimensionsForCast(*type_array->getNestedType(), is_target);
         return {nested.min + 1, nested.max + 1};
     }
     if (typeid_cast<const DataTypeMap *>(&type))
         return {0, 1};
+    /// A `Variant` cast into stores the value whole as one of its alternatives, or parses a `String` into it.
+    if (const auto * type_variant = typeid_cast<const DataTypeVariant *>(&type); type_variant && is_target)
+    {
+        size_t max = 0;
+        for (const auto & alternative : type_variant->getVariants())
+            max = std::max(max, getNumberOfDimensionsForCast(*alternative, is_target).max);
+        return {0, max};
+    }
     return {0, 0};
 }
 
 /// The nesting depths have to be reconcilable under some spelling of the `Map`s the two types
-/// contain. This rejects a genuine depth mismatch, such as `Array(String)` to `Array(Array(String))`,
+/// contain and some alternative of a target `Variant`.
+/// This rejects a genuine depth mismatch, such as `Array(String)` to `Array(Array(String))`,
 /// before an element wrapper does something unexpected with it (`CAST` from a `String` parses it).
 /// Anything else is left to the element wrappers, which name the types that cannot be converted.
 bool canHaveSameNumberOfDimensions(const IDataType & from, const IDataType & to)
 {
-    const DimensionsRange from_dimensions = getNumberOfDimensionsForCast(from);
-    const DimensionsRange to_dimensions = getNumberOfDimensionsForCast(to);
+    const DimensionsRange from_dimensions = getNumberOfDimensionsForCast(from, /* is_target */ false);
+    const DimensionsRange to_dimensions = getNumberOfDimensionsForCast(to, /* is_target */ true);
     return from_dimensions.min <= to_dimensions.max && to_dimensions.min <= from_dimensions.max;
 }
 

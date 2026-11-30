@@ -5,6 +5,7 @@
 #include <Columns/ColumnConst.h>
 #include <Common/assert_cast.h>
 #include <Core/Field.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
 
 
@@ -24,6 +25,25 @@ static bool containsAggregateStateColumn(const IColumn & column)
     bool found = false;
     column.forEachSubcolumn([&](const auto & subcolumn) { found = found || containsAggregateStateColumn(*subcolumn); });
     return found;
+}
+
+/// A `Field` of a `Variant` or `Dynamic` value lacks the alternative and the type, and `compareAt` misses aggregate states: compare both.
+static bool compareConstantsAsColumns(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & nested) { return isVariant(nested) || isDynamic(nested) || isObject(nested); });
+}
+
+static bool sameConstantColumns(const ColumnWithTypeAndName & a, const ColumnWithTypeAndName & b)
+{
+    const auto & a_const = assert_cast<const ColumnConst &>(*a.column);
+    const auto & b_const = assert_cast<const ColumnConst &>(*b.column);
+    const auto & a_data = a_const.getDataColumn();
+    if (containsAggregateStateColumn(a_data))
+        return false;
+
+    return a.type->getName() == b.type->getName()
+        && a_data.compareAt(0, 0, b_const.getDataColumn(), /*nan_direction_hint=*/1) == 0
+        && a_const.getField() == b_const.getField();
 }
 
 static bool sameConstants(const IColumn & a, const IColumn & b)
@@ -59,13 +79,15 @@ ColumnsWithTypeAndName reconcileConstness(
             continue;
         }
 
-        const Field value = assert_cast<const ColumnConst &>(*common[col].column).getField();
+        const bool compare_as_columns = compareConstantsAsColumns(*common[col].type);
+        const Field value = compare_as_columns ? Field{} : assert_cast<const ColumnConst &>(*common[col].column).getField();
         bool keep_const = true;
         for (size_t sibling = 0; sibling < num_siblings; ++sibling)
         {
             const auto * branch = lookup(sibling, col, common[col].name);
             if (!branch || !branch->column || !isColumnConst(*branch->column)
-                || assert_cast<const ColumnConst &>(*branch->column).getField() != value)
+                || (compare_as_columns ? !sameConstantColumns(common[col], *branch)
+                                       : assert_cast<const ColumnConst &>(*branch->column).getField() != value))
             {
                 keep_const = false;
                 break;
@@ -105,16 +127,21 @@ ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const C
 
     /// Create supertype column saving constness if possible.
 
+    const bool compare_as_columns = compareConstantsAsColumns(*result.type);
     bool save_constness = false;
     if (columns.size() == num_const)
     {
         save_constness = true;
-        for (size_t i = 1; i < columns.size(); ++i)
+        for (size_t i = compare_as_columns ? 0 : 1; i < columns.size(); ++i)
         {
             const ColumnWithTypeAndName & first = *columns[0];
             const ColumnWithTypeAndName & other = *columns[i];
 
-            if (!sameConstants(*first.column, *other.column))
+            /// Such a constant is not rebuilt from a `Field`, so every source must have exactly the result type.
+            const bool same = compare_as_columns
+                ? other.type->getName() == result.type->getName() && sameConstantColumns(first, other)
+                : sameConstants(*first.column, *other.column);
+            if (!same)
             {
                 save_constness = false;
                 break;
@@ -122,7 +149,9 @@ ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const C
         }
     }
 
-    if (save_constness)
+    if (save_constness && compare_as_columns)
+        result.column = ColumnConst::create(assert_cast<const ColumnConst &>(*columns[0]->column).getDataColumnPtr(), 0);
+    else if (save_constness)
         result.column = result.type->createColumnConst(0, assert_cast<const ColumnConst &>(*columns[0]->column).getField());
     else
         result.column = result.type->createColumn();
