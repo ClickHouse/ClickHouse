@@ -217,7 +217,8 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
                     res_columns[13]->insertDefault();
 
                 ///* 14 */ {"is_leader", std::make_shared<DataTypeUInt8>(), "Is this zookeeper leader."},
-                /// ClickHouse Keeper reports a leader without voting followers, like an observer, as `standalone`; only the leader reports `zk_synced_followers`.
+                /// ClickHouse Keeper reports a leader with no responding voting followers, like an observer, as `standalone`.
+                /// Only the leader reports `zk_synced_followers`.
                 if (const auto it = mntr_responses_map.find("zk_server_state"); it != mntr_responses_map.end())
                     res_columns[14]->insert(it->second == "leader" || mntr_responses_map.contains("zk_synced_followers"));
                 else
