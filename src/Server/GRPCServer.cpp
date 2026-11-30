@@ -76,6 +76,7 @@ namespace Setting
     extern const SettingsString input_format;
     extern const SettingsString output_format;
     extern const SettingsUInt64 interactive_delay;
+    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsLogsLevel send_logs_level;
     extern const SettingsString send_logs_source_regexp;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
@@ -658,6 +659,12 @@ namespace
             changed.wait(lock, [this, wanted_value]() { return value == wanted_value; });
         }
 
+        bool waitFor(bool wanted_value, std::chrono::milliseconds timeout) const
+        {
+            std::unique_lock lock{mutex};
+            return changed.wait_for(lock, timeout, [this, wanted_value]() { return value == wanted_value; });
+        }
+
     private:
         bool value;
         mutable std::mutex mutex;
@@ -779,10 +786,11 @@ namespace
                     addLogsToResult(*logs_queue, unsent_logs);
                 GRPCResult result;
                 result.mutable_exception()->set_name("FatalError");
-                sending.wait(false);
+                if (!waitWrittenOrCancelLocked())
+                    return;
                 startWriteLocked(result, /* final= */ true);
                 /// A fatal signal terminates the process when this returns.
-                sending.wait(false);
+                waitWrittenOrCancelLocked();
             }
             catch (const std::exception &) // NOLINT(bugprone-empty-catch)
             {
@@ -823,11 +831,25 @@ namespace
             sending.set(false);
         }
 
+        /// `mutex` must be locked. Returns false if the client did not read the pending write in time and the call was canceled.
+        bool waitWrittenOrCancelLocked()
+        {
+            if (sending.waitFor(false, fatal_error_write_timeout))
+                return true;
+            /// The pending write completes with `ok = false`.
+            responder->cancel();
+            sending.wait(false);
+            return false;
+        }
+
         /// The faulting thread can be the call thread, stopped in the signal handler while it holds `mutex`.
         static constexpr auto fatal_error_lock_timeout = std::chrono::seconds(1);
 
+        /// For each write, well below the 300 s that the faulting thread waits for the fatal error to be handled.
+        static constexpr auto fatal_error_write_timeout = std::chrono::seconds(10);
+
         /// Guards `responder`, `finished`, `logs_queue` and `unsent_logs`. Held only for short operations, never while waiting
-        /// for the client, except by `sendFatalError`.
+        /// for the client, except by `sendFatalError`, for at most `fatal_error_write_timeout` per write.
         mutable std::timed_mutex mutex;
         std::unique_ptr<BaseResponder> responder;
         bool finished = false;
@@ -1489,7 +1511,9 @@ namespace
         {
             write_buffer = wrapWriteBufferWithCompressionMethod(
                 std::move(write_buffer), output_compression_method, output_compression_level,
-                /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
+                /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
+                DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+                query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
             compressing_write_buffer = write_buffer.get();
         }
 
@@ -1577,6 +1601,9 @@ namespace
     void Call::finishQuery()
     {
         finalize = true;
+        /// A cancelled call is finished as a success, and an executor that never started has not cancelled the pipeline.
+        if (cancelled)
+            io.pipeline.cancel();
         io.onFinish();
         addProgressToResult();
         query_scope->logPeakMemoryUsage();
@@ -1813,7 +1840,9 @@ namespace
         std::unique_ptr<WriteBuffer> buf = std::make_unique<WriteBufferFromVector<PODArray<char>>>(memory);
         buf = wrapWriteBufferWithCompressionMethod(
             std::move(buf), output_compression_method, output_compression_level,
-            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
+            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
+            DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+            query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
         auto format = query_context->getOutputFormat(output_format, *buf, totals);
         format->write(materializeBlock(totals));
         format->finalize();
@@ -1833,7 +1862,9 @@ namespace
         std::unique_ptr<WriteBuffer> buf = std::make_unique<WriteBufferFromVector<PODArray<char>>>(memory);
         buf = wrapWriteBufferWithCompressionMethod(
             std::move(buf), output_compression_method, output_compression_level,
-            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
+            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
+            DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+            query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
         auto format = query_context->getOutputFormat(output_format, *buf, extremes);
         format->write(materializeBlock(extremes));
         format->finalize();

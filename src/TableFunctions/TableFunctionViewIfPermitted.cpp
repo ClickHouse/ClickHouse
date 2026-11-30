@@ -27,6 +27,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int ACCESS_DENIED;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -50,6 +51,7 @@ public:
         else_table_function->checkSourceAccess(context, /*is_insert_query=*/ false);
         else_table_function->checkEngineAccess(context);
         else_table_function->checkSourceObjectAccess(context, /*for_structure=*/ true);
+        else_table_function->checkCreateTemporaryTableAccess(context, /*is_insert_query=*/ false);
     }
 
     /// The branch this function chooses depends on the current user, and a persisted table has no
@@ -119,11 +121,24 @@ StoragePtr TableFunctionViewIfPermitted::executeImpl(
 
     if (isPermitted(context, columns))
     {
-        storage = std::make_shared<StorageView>(StorageID(getDatabaseName(), table_name), create, columns, "");
+        storage = std::make_shared<StorageView>(
+            StorageID(getDatabaseName(), table_name), create, columns, "", /* is_parameterized_view_ = */ false,
+            /* query_is_table_function_argument_ = */ true);
     }
     else
     {
-        storage = else_table_function->execute(else_ast, context, table_name);
+        /// The query names this function, so a `*Cluster` storage of the `ELSE` function could not rewrite it for the replicas.
+        if (!is_insert_query && else_table_function->isClusterFunction())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Table function '{}' does not support reading from a cluster table function '{}' after 'ELSE'",
+                getName(),
+                else_table_function->getName());
+
+        ContextMutablePtr else_context = Context::createCopy(context);
+        else_context->setSetting("parallel_replicas_for_cluster_engines", false);
+        storage = else_table_function->execute(
+            else_ast, else_context, table_name, /*cached_columns_=*/ {}, /*use_global_context=*/ false, is_insert_query);
     }
 
     storage->startup();
@@ -137,7 +152,9 @@ bool TableFunctionViewIfPermitted::isPermitted(const ContextPtr & context, const
     try
     {
         /// Will throw ACCESS_DENIED if the current user is not allowed to execute the SELECT query.
-        sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(create.children[0], context);
+        /// The query argument is a part of the calling query, not a stored definition.
+        sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(
+            create.children[0], context, SelectQueryOptions().allowCompoundTableIdentifierQualification());
     }
     catch (Exception & e)
     {
