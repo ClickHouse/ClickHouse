@@ -69,9 +69,11 @@ public:
             if (unlikely(estimated_size > max_array_size_in_columns_bytes))
                 throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Array size {} with element size {} bytes is too large: while executing function {}", array_size, element_size, getName());
 
-            offset += array_size;
+            if (unlikely(common::addOverflow(offset, static_cast<ColumnArray::Offset>(array_size), offset)))
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size {} while executing function {}", array_size, getName());
 
-            if (unlikely(offset > max_arrays_size_in_columns))
+            /// a value of zero bytes takes no memory
+            if (unlikely(element_size != 0 && offset > max_arrays_size_in_columns))
                 throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size {} (will generate at least {} elements) while executing function {}", array_size, offset, getName());
 
             offsets.push_back(offset);
