@@ -34,7 +34,7 @@ namespace DB::ErrorCodes
     extern const int CANNOT_OPEN_FILE;
     extern const int FILE_ALREADY_EXISTS;
     extern const int READONLY;
-    extern const int UNKNOWN_STATUS_OF_INSERT;
+    extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace DB::FileCacheSetting
@@ -535,7 +535,7 @@ TEST(IcebergCommitPropagation, VersionHintAppearingMidCommitKeepsThePublishedMet
     }
     catch (const Exception & e)
     {
-        EXPECT_EQ(e.code(), ErrorCodes::UNKNOWN_STATUS_OF_INSERT) << e.message();
+        EXPECT_EQ(e.code(), ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN) << e.message();
         EXPECT_TRUE(Iceberg::isUnknownCommitStatus());
     }
 
@@ -557,7 +557,7 @@ TEST(IcebergCommitPropagation, FailedHintExistenceCheckAfterPublicationKeepsTheP
     /// The hint is absent before the commit, the metadata file is published, and then the existence
     /// check of the hint fails as any request can. The snapshot is visible to listing-based readers, so
     /// the failure must not look like a failed commit: the callers remove the data files and the
-    /// manifests of the commit on every exception except `UNKNOWN_STATUS_OF_INSERT`.
+    /// manifests of the commit on every exception except `ICEBERG_COMMIT_STATE_UNKNOWN`.
     CommitOverExistingVersionHint commit("\"abc\"", CommitOverExistingVersionHint::Race::Absent);
     commit.object_storage->exists_fails_after_publication = true;
 
@@ -568,7 +568,7 @@ TEST(IcebergCommitPropagation, FailedHintExistenceCheckAfterPublicationKeepsTheP
     }
     catch (const Exception & e)
     {
-        EXPECT_EQ(e.code(), ErrorCodes::UNKNOWN_STATUS_OF_INSERT) << e.message();
+        EXPECT_EQ(e.code(), ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN) << e.message();
     }
 
     const auto & writes = commit.writes();
@@ -593,7 +593,7 @@ TEST(IcebergCommitPropagation, FailedHintReadAfterPublicationKeepsThePublishedFi
     }
     catch (const Exception & e)
     {
-        EXPECT_EQ(e.code(), ErrorCodes::UNKNOWN_STATUS_OF_INSERT) << e.message();
+        EXPECT_EQ(e.code(), ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN) << e.message();
     }
 
     const auto & writes = commit.writes();
