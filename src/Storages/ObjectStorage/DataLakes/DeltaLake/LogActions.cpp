@@ -143,7 +143,7 @@ ActionsReader::ActionsReader(
     const LoggerPtr & log)
 {
     DB::RelativePathWithMetadata object(file.path, file.metadata);
-    const auto format_name = file.is_json ? "JSONEachRow" : "Parquet";
+    const String format_name = file.is_json ? "JSONEachRow" : "Parquet";
 
     auto read_settings = context->getReadSettings();
     read_settings.remote_fs_settings.random_access = DB::FormatFactory::instance().checkIfFormatIsRandomAccessInput(format_name, context);

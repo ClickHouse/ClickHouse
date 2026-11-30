@@ -37,7 +37,7 @@ constexpr std::string_view Z85_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzA
 
 std::array<Int8, 256> makeZ85DecodeTable()
 {
-    std::array<Int8, 256> table;
+    std::array<Int8, 256> table{};
     table.fill(-1);
     for (size_t i = 0; i < Z85_ALPHABET.size(); ++i)
         table[static_cast<UInt8>(Z85_ALPHABET[i])] = static_cast<Int8>(i);
