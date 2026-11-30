@@ -282,17 +282,20 @@ size_t ReplicatedMergeTreeSink::checkQuorumPrecondition(const ZooKeeperWithFault
                 * If the quorum is reached, then the node is deleted.
                 */
 
+            /// A parallel auto-quorum insert on a single replica can follow an interrupted sequential insert.
+            /// Help finish its already-satisfied quorum without serializing parallel writes behind pending quorums.
+            const bool recover_shared_quorum = !quorum_parallel || (!required_quorum_size && replicas_number == 1);
             String quorum_status;
-            if (!quorum_parallel && zookeeper->tryGet(quorum_info.status_path, quorum_status))
+            if (recover_shared_quorum && zookeeper->tryGet(quorum_info.status_path, quorum_status))
             {
                 ReplicatedMergeTreeQuorumEntry quorum_entry(quorum_status);
                 /// An interrupted single-replica insert may have committed its part but not finalized
                 /// its already-satisfied quorum. Complete it before admitting another insert.
                 if (quorum_entry.replicas.size() >= quorum_entry.required_number_of_replicas)
-                    storage.updateQuorum(quorum_entry.part_name, false);
+                    storage.updateQuorum(quorum_entry.part_name, /* is_parallel */ false, /* only_if_satisfied */ true);
 
-                /// Re-read after finalization: another insert may have created a new pending quorum.
-                if (zookeeper->tryGet(quorum_info.status_path, quorum_status))
+                /// Re-read after finalization: another sequential insert may have created a new pending quorum.
+                if (!quorum_parallel && zookeeper->tryGet(quorum_info.status_path, quorum_status))
                     throw Exception(
                         ErrorCodes::UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE,
                         "Quorum for previous write has not been satisfied yet. Status: {}",
@@ -1381,7 +1384,7 @@ void ReplicatedMergeTreeSink::waitForQuorum(
         /// a deduplicated insert can wait for a part that this replica has not fetched yet.
         if (quorum_entry.replicas.size() >= quorum_entry.required_number_of_replicas)
         {
-            storage.updateQuorum(part_name, quorum_parallel);
+            storage.updateQuorum(part_name, quorum_parallel, /* only_if_satisfied */ true);
             continue;
         }
 

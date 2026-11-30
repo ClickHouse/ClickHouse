@@ -815,8 +815,8 @@ private:
     std::unordered_set<String> currently_fetching_parts;
     mutable std::mutex currently_fetching_parts_mutex;
 
-    /// With the quorum being tracked, add a replica to the quorum for the part.
-    void updateQuorum(const String & part_name, bool is_parallel);
+    /// Add a replica acknowledgment, or only finalize a quorum whose stored acknowledgments already satisfy it.
+    void updateQuorum(const String & part_name, bool is_parallel, bool only_if_satisfied = false);
 
     /// Deletes info from quorum/last_part node for particular partition_id.
     void cleanLastPartNode(const String & partition_id);

@@ -5504,7 +5504,7 @@ bool StorageReplicatedMergeTree::findReplicaHavingCoveringPart(
 
 /** If a quorum is tracked for a part, update information about it in ZK.
   */
-void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_parallel)
+void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_parallel, bool only_if_satisfied)
 {
     if (is_parallel && format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Parallel quorum inserts are not compatible with the deprecated syntax of *MergeTree engines");
@@ -5545,7 +5545,14 @@ void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_
             break;
         }
 
-        quorum_entry.replicas.insert(replica_name);
+        if (only_if_satisfied)
+        {
+            /// Check the current entry, not the earlier snapshot seen by the caller.
+            if (quorum_entry.replicas.size() < quorum_entry.required_number_of_replicas)
+                break;
+        }
+        else
+            quorum_entry.replicas.insert(replica_name);
 
         if (quorum_entry.replicas.size() >= quorum_entry.required_number_of_replicas)
         {
