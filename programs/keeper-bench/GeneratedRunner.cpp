@@ -310,10 +310,11 @@ void GeneratedRunner::runBenchmark()
 
     try
     {
+        /// A started worker can already replace expired sessions in `connections` (under `connection_mutex`).
+        const auto initial_connections = connections;
         for (size_t i = 0; i < concurrency; ++i)
         {
-            auto thread_connections = connections;
-            pool->scheduleOrThrowOnError([this, i, my_connections = std::move(thread_connections)]() mutable
+            pool->scheduleOrThrowOnError([this, i, my_connections = initial_connections]() mutable
             {
                 try
                 {
