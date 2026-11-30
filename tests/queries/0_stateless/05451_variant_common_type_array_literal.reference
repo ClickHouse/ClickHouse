@@ -2,3 +2,6 @@
 [1,'ClickHouse',['Another','Array']]	[1,NULL,NULL]	[NULL,'ClickHouse',NULL]	[[],[],['Another','Array']]
 [1,'ClickHouse']	Array(Variant(String, UInt8))
 [1,'ClickHouse']	Array(Variant(String, UInt8))
+[1,'ClickHouse',256]	Array(Variant(String, UInt16, UInt8))	[1,NULL,NULL]	[NULL,NULL,256]	[NULL,'ClickHouse',NULL]
+[-1,'ClickHouse',256]	Array(Variant(Int8, String, UInt16))	[-1,NULL,NULL]	[NULL,NULL,256]	[NULL,'ClickHouse',NULL]
+[1,'ClickHouse',[2,'ClickHouse',300]]	[1,NULL,NULL]	[NULL,'ClickHouse',NULL]	[[],[],[2,'ClickHouse',300]]
