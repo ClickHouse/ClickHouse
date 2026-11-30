@@ -127,8 +127,7 @@ MergeTreeReadTask::MergeTreeReadTask(
             reader->setReadRangesRegistry(registry);
         /// A replica reading the same granules reads their patches too, so the patch is split between the replicas as the
         /// read is if the reads of different ranges take different granules of it. Otherwise every replica reads it all.
-        /// Once the counting has stopped, the patch readers count nothing whatever their registry.
-        if (!readers.patches.empty() && !registry->stopped())
+        if (!readers.patches.empty())
         {
             if (!info->patches_split_with_read)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The ranges the query reads from part {} with patches are unknown", info->data_part_info->getPartName());
