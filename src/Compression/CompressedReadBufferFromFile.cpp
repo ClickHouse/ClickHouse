@@ -96,9 +96,12 @@ void CompressedReadBufferFromFile::decodePendingFSSTBlock()
     const auto & encoded = fsst_block.encoded;
     FSST::decodeBlock(encoded.table, encoded.codes, encoded.codes_size, working_buffer.begin(), size_decompressed, encoded.error_code);
 
-    /// The data before the position was consumed by the reader of the encoded block and accounted in `bytes`
-    /// by `finishFSSTBlock`, but `next` will account the whole block when it is read to the end.
-    bytes -= fsst_block.start_offset;
+    /// A part of the data before the position was consumed by the reader of the encoded block and accounted in `bytes`
+    /// by `finishFSSTBlock`, but `next` will account the whole block up to the position where it is read.
+    /// The data skipped by `seek` was never accounted.
+    chassert(bytes >= fsst_block_bytes_accounted);
+    bytes -= fsst_block_bytes_accounted;
+    fsst_block_bytes_accounted = 0;
     nextimpl_working_buffer_offset = fsst_block.start_offset;
 }
 
@@ -142,6 +145,8 @@ const FSSTBlock * CompressedReadBufferFromFile::readFSSTBlock()
             const auto & encoded = fsst_block.encoded;
             FSST::skip(encoded.table, encoded.codes, encoded.codes_size, fsst_block.start_cursor, fsst_block.start_offset, encoded.error_code);
             nextimpl_working_buffer_offset = 0;
+            /// The data before `start_offset` is skipped by `seek`, so it is not accounted in `bytes`.
+            fsst_block_bytes_accounted = 0;
             has_pending_fsst_block = true;
             ProfileEvents::increment(ProfileEvents::CompressedReadBufferFSSTBlocksWithoutDecoding);
             return &fsst_block;
@@ -168,6 +173,7 @@ void CompressedReadBufferFromFile::finishFSSTBlock(size_t end_offset, const FSST
     chassert(has_pending_fsst_block && end_offset >= fsst_block.start_offset && end_offset <= fsst_block.decoded_size);
 
     bytes += end_offset - fsst_block.start_offset;
+    fsst_block_bytes_accounted += end_offset - fsst_block.start_offset;
     fsst_block.start_offset = end_offset;
     fsst_block.start_cursor = end_cursor;
 

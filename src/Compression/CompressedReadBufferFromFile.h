@@ -52,6 +52,9 @@ private:
     /// See `readFSSTBlock`.
     FSSTBlock fsst_block;
     bool has_pending_fsst_block = false;
+    /// The number of bytes of the pending block that were consumed by the reader of the encoded block and added to `bytes`
+    /// by `finishFSSTBlock`. It is not `FSSTBlock::start_offset`, which also includes the data skipped by `seek`.
+    size_t fsst_block_bytes_accounted = 0;
     /// The codes of `fsst_block`, if they are not in the memory of `compressed_in`, which can be reused by the next read.
     PODArray<char> fsst_codes_buffer;
 
