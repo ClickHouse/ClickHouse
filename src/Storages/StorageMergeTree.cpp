@@ -3964,6 +3964,8 @@ void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, Conte
 
 void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr query_context, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::truncate");
+
     assertNotReadonly();
 
     {

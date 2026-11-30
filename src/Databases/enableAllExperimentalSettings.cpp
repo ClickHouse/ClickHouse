@@ -12,6 +12,7 @@ const std::vector<std::string> & allExperimentalSettingNames()
     {
         std::vector<std::string> result =
         {
+        "enable_table_namespaces",
         "allow_experimental_funnel_functions",
         "allow_experimental_nlp_functions",
         "allow_fuzz_query_functions",

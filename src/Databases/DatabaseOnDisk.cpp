@@ -428,7 +428,7 @@ std::pair<String, StoragePtr> createTableFromAST(
         checkArgumentsLoadPassively(ast_create_query.as_table_function->as<ASTFunction>(), ast_create_query, context);
         const auto & factory = TableFunctionFactory::instance();
         auto table_function_ast = ast_create_query.as_table_function->ptr();
-        auto table_function = factory.get(table_function_ast, context, /* is_replayed_definition = */ true);
+        auto table_function = factory.get(table_function_ast, context, /* is_replayed_definition = */ true, /* creates_table = */ true);
         ColumnsDescription columns;
         if (ast_create_query.columns_list && ast_create_query.columns_list->columns)
             columns = InterpreterCreateQuery::getColumnsDescription(*ast_create_query.columns_list, context, mode);
