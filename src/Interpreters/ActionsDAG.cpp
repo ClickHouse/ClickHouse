@@ -487,6 +487,11 @@ void ActionsDAG::Node::updateOwnHash(
             }
         }
     }
+    else if (const auto * function_capture = typeid_cast<const FunctionCapture *>(function_base.get()))
+    {
+        /// The name of the body is in the exact hash, but not the settings its functions captured, see `IFunctionBase::updateHash`.
+        function_capture->getAcionsDAG().updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values);
+    }
 
     hash_state.update(is_function_compiled);
     hash_state.update(is_deterministic_constant);
