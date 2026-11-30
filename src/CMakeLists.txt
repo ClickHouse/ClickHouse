@@ -951,7 +951,6 @@ endif()
 
 if (ENABLE_NLP)
     target_link_libraries(dbms PUBLIC ch_contrib::wnb)
-    target_link_libraries(dbms PUBLIC ch_contrib::lemmagen)
 endif()
 
 if (TARGET ch_contrib::ulid)

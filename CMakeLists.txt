@@ -381,8 +381,26 @@ if (ENABLE_BUILD_PATH_MAPPING)
     # Fix DW_AT_comp_dir to "." regardless of the build directory location, then strip the source
     # directory prefix from all file paths (trailing slash ensures the separator is stripped too,
     # leaving bare relative paths like "src/Foo.cpp" that the symbolizer resolves to "./src/Foo.cpp").
-    set (COMPILER_FLAGS "${COMPILER_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/=")
-    set (CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/=")
+    # Then strip the build directory prefix (later maps take precedence), so that files generated in the build directory
+    # have the same paths wherever it is, such as "src/Common/config_version.cpp".
+    set (COMPILER_FLAGS "${COMPILER_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/= -ffile-prefix-map=${CMAKE_BINARY_DIR}/=")
+    set (CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/= -ffile-prefix-map=${CMAKE_BINARY_DIR}/=")
+
+    # `-ffile-prefix-map` does not apply to the paths of the source file and of the headers that Clang writes into the
+    # module, which go into the hashes of ThinLTO, so the compiler gets them relative to the build directory, the paths in
+    # the source directory through the link `.clickhouse-source` (see the script): the same wherever the build directory is.
+    file (REMOVE "${CMAKE_BINARY_DIR}/.clickhouse-source")
+    file (CREATE_LINK "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/.clickhouse-source" SYMBOLIC)
+    set (RELATIVE_SOURCE_PATH_LAUNCHER "${PROJECT_SOURCE_DIR}/cmake/relative_source_path.sh")
+    if (NOT USING_DUMMY_LAUNCHERS AND NOT CMAKE_CXX_COMPILER_LAUNCHER MATCHES "/cmake/relative_source_path.sh")
+        set (CMAKE_CXX_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_CXX_COMPILER_LAUNCHER})
+        set (CMAKE_C_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_C_COMPILER_LAUNCHER})
+        # The heavy build check (ENABLE_CHECK_HEAVY_BUILDS, on in CI) is already on and restores the launcher it saved
+        # when it is switched off for the contrib libraries (`disable_heavy_build_check_if_needed`).
+        if (USING_HEAVY_BUILD_CHECK_LAUNCHER)
+            set (HEAVY_BUILD_CHECK_ORIGINAL_CMAKE_CXX_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${HEAVY_BUILD_CHECK_ORIGINAL_CMAKE_CXX_COMPILER_LAUNCHER})
+        endif ()
+    endif ()
 endif ()
 
 option (ENABLE_BUILD_PROFILING "Enable profiling of build time" OFF)
@@ -1121,14 +1139,22 @@ if (NATIVE_BUILD_TARGETS
 
     disable_dummy_launchers_if_needed()
 
+    # The nested build adds the launcher for relative source paths itself, after its compiler cache.
+    set (NATIVE_C_COMPILER_LAUNCHER ${CMAKE_C_COMPILER_LAUNCHER})
+    set (NATIVE_CXX_COMPILER_LAUNCHER ${CMAKE_CXX_COMPILER_LAUNCHER})
+    if (RELATIVE_SOURCE_PATH_LAUNCHER)
+        list (REMOVE_ITEM NATIVE_C_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}")
+        list (REMOVE_ITEM NATIVE_CXX_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}")
+    endif ()
+
     execute_process(
         COMMAND ${CMAKE_COMMAND}
             "-G${CMAKE_GENERATOR}"
             "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
             "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
             "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
-            "-DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
-            "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
+            "-DCMAKE_C_COMPILER_LAUNCHER=${NATIVE_C_COMPILER_LAUNCHER}"
+            "-DCMAKE_CXX_COMPILER_LAUNCHER=${NATIVE_CXX_COMPILER_LAUNCHER}"
             "-DCMAKE_BUILD_TYPE=Release"
             # Avoid overriding .cargo/config.toml with native toolchain.
             "-DENABLE_RUST=OFF"
