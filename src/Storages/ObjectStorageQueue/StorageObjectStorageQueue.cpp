@@ -529,6 +529,10 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     for (size_t i = 0; i < task_count; ++i)
     {
         auto task = getContext()->getSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, i]{ threadFunc(i); });
+        /// The task is activated in `startup`. Until then `SYSTEM START`/`SYSTEM REFRESH` must not run it:
+        /// if the table is created but `startup` throws or is never called, the storage is destroyed
+        /// without `shutdown`, and a running task would use the members already destroyed.
+        task->deactivate();
         streaming_tasks.emplace_back(std::move(task));
     }
     streaming_task_refresh_epochs.resize(task_count, 0);
@@ -537,6 +541,16 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         streaming_task_reschedule_intervals_ms.resize(task_count, polling_min_timeout_ms);
     }
     max_files_override.reset();
+}
+
+StorageObjectStorageQueue::~StorageObjectStorageQueue()
+{
+    /// Normally `shutdown` has already deactivated the streaming tasks. But a storage can be destroyed
+    /// without `shutdown` (e.g. when `CREATE TABLE` fails after `startup`), and the holders in
+    /// `streaming_tasks` would deactivate the tasks only after the members used by `threadFunc`
+    /// (declared after them) are destroyed. Deactivate them first, waiting for a running task to finish.
+    for (auto & task : streaming_tasks)
+        task->deactivate();
 }
 
 void StorageObjectStorageQueue::startup()
