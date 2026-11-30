@@ -11,6 +11,8 @@
 
 #include <Common/likePatternToRegexp.h>
 #include <Common/isValidUTF8.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Field.h>
 
@@ -647,8 +649,8 @@ private:
         return parent && parent->getFunctionName() == "or" && parent->getArgumentsNode().get() == visit_stack.back();
     }
 
-    /// A nested `or` tree is grouped as one chain only when its branches are distinct (a repeated one is computed once) patterns
-    /// of one left-hand side (the group keeps their order), and no `or` in it is rewritten by itself (the group could lose that).
+    /// A nested `or` tree is grouped as one chain only when its branches have distinct patterns (a repeated branch is computed once)
+    /// and one left-hand side (the group keeps their order), and no `or` in it is rewritten by itself (the group could lose that).
     [[nodiscard]] bool canFlattenChain(const QueryTreeNodePtr & or_node) const
     {
         const auto & or_function = or_node->as<FunctionNode &>();
@@ -657,28 +659,30 @@ private:
 
         QueryTreeNodes branches;
         collectFlattenedLogicalArguments(or_function, "or", branches);
-        QueryTreeNodePtrWithHashIgnoreAliasesSet distinct_branches;
-        QueryTreeNodePtrWithHashSet left_hand_sides;
+        const IQueryTreeNode * left_hand_side = nullptr;
+        UnorderedSetWithMemoryTracking<std::string_view> patterns;
         for (const auto & branch : branches)
         {
             /// A chain with another branch gets no `indexHint`.
-            if (!isPatternBranch(branch) || !distinct_branches.emplace(branch).second)
+            if (!isPatternBranch(branch))
                 return false;
 
             const auto & branch_function = branch->as<FunctionNode &>();
             const auto & arguments = branch_function.getArguments().getNodes();
-            left_hand_sides.emplace(arguments[0]);
+            if (!left_hand_side)
+                left_hand_side = arguments[0].get();
+            else if (!arguments[0]->isEqual(*left_hand_side))
+                return false;
 
             /// `LIKE '%%'` matches an empty string, its empty `multiSearchAny` needle does not.
-            if (branch_function.getFunctionName() != "match" && arguments[1]->as<ConstantNode &>().getValue().safeGet<String>() == "%%")
+            const auto pattern = arguments[1]->as<ConstantNode &>().getDataAt();
+            if ((branch_function.getFunctionName() != "match" && pattern == "%%") || !patterns.insert(pattern).second)
                 return false;
         }
-        if (left_hand_sides.size() != 1)
-            return false;
 
         /// After `GROUP BY` a key is read from the aggregation result, so a tree that is or contains a key keeps its shape.
         const auto & keys = group_by_keys_stack.back();
-        QueryTreeNodes nodes{or_node};
+        VectorWithMemoryTracking<QueryTreeNodePtr> nodes{or_node};
         while (!nodes.empty())
         {
             auto current = std::move(nodes.back());
@@ -706,9 +710,9 @@ private:
     const FunctionOverloadResolverPtr and_function_resolver;
     std::unordered_set<const FunctionNode *> processed_nodes;
     std::vector<Rewrite> rewrites;
-    std::unordered_set<const IQueryTreeNode *> rewritten_nodes;
-    std::vector<const IQueryTreeNode *> visit_stack;
-    std::vector<QueryTreeNodes> group_by_keys_stack;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> rewritten_nodes;
+    VectorWithMemoryTracking<const IQueryTreeNode *> visit_stack;
+    VectorWithMemoryTracking<QueryTreeNodes> group_by_keys_stack;
 };
 
 }
