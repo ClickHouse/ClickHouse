@@ -15,7 +15,7 @@ TABLE="t_${CLICKHOUSE_DATABASE}_min_max"
 TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
 trap 'rm -rf "${TABLE_PATH}" 2>/dev/null' EXIT
 
-CLIENT="${CLICKHOUSE_CLIENT} --enable_analyzer=1 --allow_insert_into_iceberg=1 --session_timezone=UTC"
+CLIENT="${CLICKHOUSE_CLIENT} --enable_analyzer=1 --allow_insert_into_iceberg=1 --session_timezone=UTC --optimize_trivial_count_query=1"
 IS_CLOUD=$(${CLICKHOUSE_CLIENT} --query "SELECT value FROM system.build_options WHERE name = 'CLICKHOUSE_CLOUD'")
 
 # Background Iceberg compaction would rewrite the manifests, so it is pinned off for the table.
