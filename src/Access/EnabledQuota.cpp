@@ -510,21 +510,55 @@ void EnabledQuota::usedForQuery(UInt64 normalized_query_hash, std::initializer_l
     for (const auto & quota : *loaded)
     {
         auto target = resolveTargetIntervals(*quota, normalized_query_hash);
-        if (!target)
-            continue;
+        if (target)
+            usedForTarget(*target, usages, current_time, check_exceeded);
+    }
+}
 
-        /// Account every counter first and check for overflow only afterwards: the usages of one call
-        /// describe the same chunk of work (e.g. `WRITTEN_ROWS` and `WRITTEN_BYTES` of one inserted
-        /// block), so if the first counter throws before the rest are added, the other counters
-        /// underreport the attempted usage and stop being independent of each other.
+
+std::shared_ptr<const QuotaQueryTargets> EnabledQuota::resolveQueryTargets(UInt64 normalized_query_hash) const
+{
+    auto result = std::make_shared<QuotaQueryTargets>();
+    if (empty)
+        return result;
+    auto loaded = quotas.load();
+    for (const auto & quota : *loaded)
+    {
+        auto target = resolveTargetIntervals(*quota, normalized_query_hash);
+        if (target && !target->intervals.empty())
+            result->targets.push_back(std::move(target));
+    }
+    return result;
+}
+
+
+void EnabledQuota::usedForQuery(const QuotaQueryTargets & targets, std::initializer_list<std::pair<QuotaType, QuotaValue>> usages, bool check_exceeded) const
+{
+    if (targets.empty())
+        return;
+    auto current_time = std::chrono::system_clock::now();
+    for (const auto & target : targets.targets)
+        usedForTarget(*target, usages, current_time, check_exceeded);
+}
+
+
+void EnabledQuota::usedForTarget(
+    const Intervals & target,
+    std::initializer_list<std::pair<QuotaType, QuotaValue>> usages,
+    std::chrono::system_clock::time_point current_time,
+    bool check_exceeded) const
+{
+    /// Account every counter first and check for overflow only afterwards: the usages of one call
+    /// describe the same chunk of work (e.g. `WRITTEN_ROWS` and `WRITTEN_BYTES` of one inserted
+    /// block), so if the first counter throws before the rest are added, the other counters
+    /// underreport the attempted usage and stop being independent of each other.
+    for (const auto & usage : usages)
+        Impl::used(getUserName(), target, usage.first, usage.second, current_time, /* check_exceeded = */ false);
+
+    if (check_exceeded)
+    {
         for (const auto & usage : usages)
-            Impl::used(getUserName(), *target, usage.first, usage.second, current_time, /* check_exceeded = */ false);
-
-        if (check_exceeded)
-        {
-            for (const auto & usage : usages)
-                Impl::checkExceeded(getUserName(), *target, usage.first, current_time);
-        }
+            Impl::checkExceeded(getUserName(), target, usage.first, current_time);
     }
 }
 

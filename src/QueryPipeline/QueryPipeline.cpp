@@ -1039,8 +1039,7 @@ std::unique_ptr<ReadProgressCallback> QueryPipeline::getReadProgressCallback() c
     auto callback = std::make_unique<ReadProgressCallback>();
 
     callback->setProgressCallback(progress_callback);
-    callback->setQuota(quota);
-    callback->setNormalizedQueryHash(normalized_query_hash);
+    callback->setQuota(quota, normalized_query_hash);
     callback->setProcessListElement(process_list_element);
 
     if (!update_profile_events)

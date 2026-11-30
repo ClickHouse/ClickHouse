@@ -3,6 +3,7 @@
 #include <Access/Common/QuotaDefs.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/UUID.h>
 #include <Poco/Net/IPAddress.h>
 #include <boost/container/flat_set.hpp>
@@ -21,6 +22,7 @@
 namespace DB
 {
 struct QuotaUsage;
+class QuotaQueryTargets;
 
 
 /// Instances of `EnabledQuota` are used to track resource consumption.
@@ -70,6 +72,12 @@ public:
     /// on every progress/result chunk. All the counters are accounted before any of them is checked, so
     /// an overflow of one counter does not leave the others underreported for the same chunk of work.
     void usedForQuery(UInt64 normalized_query_hash, std::initializer_list<std::pair<QuotaType, QuotaValue>> usages, bool check_exceeded = true) const;
+
+    /// Resolves once the intervals that the per-query counters of one query are accounted against (see
+    /// `QuotaQueryTargets`).
+    std::shared_ptr<const QuotaQueryTargets> resolveQueryTargets(UInt64 normalized_query_hash) const;
+    /// Same as the `usedForQuery` above, against the intervals resolved by `resolveQueryTargets`.
+    void usedForQuery(const QuotaQueryTargets & targets, std::initializer_list<std::pair<QuotaType, QuotaValue>> usages, bool check_exceeded = true) const;
 
     /// Returns whether any of the governing quotas defines a limit over a profile event.
     /// This is a single atomic flag maintained by `QuotaCache`, so the check is cheap; callers
@@ -123,6 +131,7 @@ public:
 
 private:
     friend class QuotaCache;
+    friend class QuotaQueryTargets;
     explicit EnabledQuota(const Params & params_);
     EnabledQuota() {} /// NOLINT
 
@@ -193,6 +202,12 @@ private:
     /// Used when the quota is keyed by `NORMALIZED_QUERY_HASH`.
     using IntervalResolver = std::function<boost::shared_ptr<const Intervals>(const String & key)>;
 
+    void usedForTarget(
+        const Intervals & target,
+        std::initializer_list<std::pair<QuotaType, QuotaValue>> usages,
+        std::chrono::system_clock::time_point current_time,
+        bool check_exceeded) const;
+
     /// Tracks consumption of a single quota governing this user/context. A user/context may be
     /// governed by several quotas at once (e.g. one keyed by IP address and another by normalized
     /// query hash); each of them is represented by a `SingleQuota` and all of them are enforced.
@@ -238,6 +253,20 @@ private:
     boost::atomic_shared_ptr<const Quotas> quotas; /// atomically changed by QuotaCache when quotas change
     std::atomic<bool> empty = false; /// Use a separate flag to avoid loading `quotas`, which is way more expensive than an atomic bool
     std::atomic<bool> has_profile_event_limits = false; /// Conservative hint: whether any governing quota defines a limit over a profile event; maintained by QuotaCache, see `hasProfileEventLimits`.
+};
+
+/// The intervals that the per-query counters of one query are accounted against, resolved once per query. Accounting
+/// through them avoids loading the published quota set on every progress update: the load takes a spinlock that all
+/// threads of the query share, and a contended load sleeps. A quota without intervals accounts nothing and is left out.
+/// A quota definition changed while the query runs applies from the next query.
+class QuotaQueryTargets
+{
+public:
+    bool empty() const { return targets.empty(); }
+
+private:
+    friend class EnabledQuota;
+    VectorWithMemoryTracking<boost::shared_ptr<const EnabledQuota::Intervals>> targets;
 };
 
 }
