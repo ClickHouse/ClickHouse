@@ -27,19 +27,6 @@ namespace ErrorCodes
 namespace
 {
 
-ITransformingStep::Traits expressionTraits()
-{
-    return ITransformingStep::Traits{
-        {
-            .returns_single_stream = false,
-            .preserves_number_of_streams = true,
-            .preserves_sorting = true,
-        },
-        {
-            .preserves_number_of_rows = true,
-        }};
-}
-
 Block withValues(const Block & input, const std::vector<GPUExpressionStep::Expression> & expressions)
 {
     Block output = input;
@@ -103,7 +90,7 @@ private:
 }
 
 GPUExpressionStep::GPUExpressionStep(SharedHeader input_header_, std::vector<Expression> expressions_)
-    : ITransformingStep(input_header_, std::make_shared<const Block>(withValues(*input_header_, expressions_)), expressionTraits())
+    : ITransformingStep(input_header_, std::make_shared<const Block>(withValues(*input_header_, expressions_)), gpuStepTraits(/*per_stream=*/true, /*preserves_number_of_rows=*/true))
     , expressions(std::move(expressions_))
 {
     for (const auto & expression : expressions)

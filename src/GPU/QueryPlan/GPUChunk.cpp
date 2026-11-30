@@ -129,6 +129,16 @@ std::vector<GPU::GPUExpressionInput> GPUExpressionLaunches::inputsOn(const GPUCh
     return inputs;
 }
 
+ITransformingStep::Traits gpuStepTraits(bool per_stream, bool preserves_number_of_rows)
+{
+    ITransformingStep::Traits traits;
+    traits.data_stream_traits.returns_single_stream = false;
+    traits.data_stream_traits.preserves_number_of_streams = per_stream;
+    traits.data_stream_traits.preserves_sorting = per_stream;
+    traits.transform_traits.preserves_number_of_rows = preserves_number_of_rows;
+    return traits;
+}
+
 SharedHeader gpuPortHeader()
 {
     static const SharedHeader header = std::make_shared<const Block>();

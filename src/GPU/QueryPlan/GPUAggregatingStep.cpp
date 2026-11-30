@@ -45,19 +45,6 @@ namespace
 /// device leaves it to the others, and few, as each keeps groups of its own.
 constexpr size_t max_lanes = 8;
 
-ITransformingStep::Traits aggregatingTraits()
-{
-    return ITransformingStep::Traits{
-        {
-            .returns_single_stream = false,
-            .preserves_number_of_streams = false,
-            .preserves_sorting = false,
-        },
-        {
-            .preserves_number_of_rows = false,
-        }};
-}
-
 /// What the processors of the step share: the columns of the input it groups by and aggregates, as the device takes them.
 struct AggregationState
 {
@@ -292,7 +279,7 @@ GPUAggregatingStep::GPUAggregatingStep(
     Names keys_,
     std::vector<Aggregate> aggregates_,
     std::optional<Columns> result_over_no_rows_)
-    : ITransformingStep(std::move(input_header_), std::move(output_header_), aggregatingTraits())
+    : ITransformingStep(std::move(input_header_), std::move(output_header_), gpuStepTraits(/*per_stream=*/false, /*preserves_number_of_rows=*/false))
     , keys(std::move(keys_))
     , aggregates(std::move(aggregates_))
     , result_over_no_rows(std::move(result_over_no_rows_))
