@@ -17,3 +17,8 @@ INSERT with rewrite_in_to_join
 7	7	0	2	1
 8	1	1	1	1
 9	2	1	2	1
+subquery with a nested tuple GROUP BY key
+1	3
+1	1
+3	1
+6	1

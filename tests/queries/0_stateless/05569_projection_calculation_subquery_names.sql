@@ -87,3 +87,24 @@ DROP TABLE t_subquery_global;
 DROP TABLE t_subquery_normal;
 DROP TABLE t_subquery_join;
 DROP TABLE t_subquery_src;
+
+SELECT 'subquery with a nested tuple GROUP BY key';
+DROP TABLE IF EXISTS t_subquery_rollup_src;
+DROP TABLE IF EXISTS t_subquery_rollup;
+CREATE TABLE t_subquery_rollup_src (n UInt64) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_subquery_rollup_src SELECT number FROM numbers(6);
+-- The subquery is an ordinary query: it unwraps the nested tuple like the same subquery outside the projection.
+CREATE TABLE t_subquery_rollup
+(
+    a UInt32,
+    b UInt32,
+    PROJECTION p (SELECT count() GROUP BY b IN (SELECT count() FROM t_subquery_rollup_src GROUP BY ((n % 2, n % 3), n % 4) WITH ROLLUP))
+)
+ENGINE = MergeTree ORDER BY a;
+
+INSERT INTO t_subquery_rollup VALUES (1, 3), (2, 6), (3, 1);
+SELECT COLUMNS('^in\\('), COLUMNS('^count') APPLY finalizeAggregation
+FROM mergeTreeProjection(currentDatabase(), t_subquery_rollup, p) ORDER BY ALL;
+SELECT b, b IN (SELECT count() FROM t_subquery_rollup_src GROUP BY ((n % 2, n % 3), n % 4) WITH ROLLUP) FROM t_subquery_rollup ORDER BY b;
+DROP TABLE t_subquery_rollup;
+DROP TABLE t_subquery_rollup_src;

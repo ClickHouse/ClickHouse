@@ -61,7 +61,7 @@ public:
     void enterImpl(QueryTreeNodePtr & node)
     {
         if (const auto * query_node = node->as<QueryNode>())
-            skip_query_folding.push_back(ifConstantConditionFoldingMergesGroupingKeys(*query_node, getContext()));
+            skip_query_folding.push_back(ifConstantConditionFoldingChangesGroupingKeys(*query_node, getContext()));
     }
 
     /// After the arguments, so that a chain collapses in one visit and visiting a shared node again is a no-op.
@@ -134,10 +134,30 @@ private:
 
 /// ROLLUP, CUBE and GROUPING SETS take their grouping sets from the distinct keys, so folding may make two keys
 /// equal only if they are in the same grouping sets; a ROLLUP or CUBE key is told apart by its position.
-bool ifConstantConditionFoldingMergesGroupingKeys(const QueryNode & query_node, const ContextPtr & context)
+/// A key must not fold into a `tuple` call: the analysis of the printed query would split it into its elements.
+bool ifConstantConditionFoldingChangesGroupingKeys(const QueryNode & query_node, const ContextPtr & context)
 {
+    auto is_tuple_call = [](const QueryTreeNodePtr & node)
+    {
+        const auto * function_node = node->as<FunctionNode>();
+        return function_node && function_node->getFunctionName() == "tuple";
+    };
+
     if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets())
+    {
+        for (const auto & key : query_node.getGroupBy().getNodes())
+        {
+            const auto * function_node = key->as<FunctionNode>();
+            if (!function_node || (function_node->getFunctionName() != "if" && function_node->getFunctionName() != "multiIf"))
+                continue;
+
+            auto folded_key = key->clone();
+            IfConstantConditionVisitor(context).visit(folded_key);
+            if (is_tuple_call(folded_key))
+                return true;
+        }
         return false;
+    }
 
     QueryTreeNodePtrWithHashMap<std::vector<size_t>> key_grouping_sets;
     auto add_key = [&](const QueryTreeNodePtr & key, size_t grouping_set)
@@ -166,6 +186,8 @@ bool ifConstantConditionFoldingMergesGroupingKeys(const QueryNode & query_node, 
     {
         auto folded_key = key.node->clone();
         IfConstantConditionVisitor(context).visit(folded_key);
+        if (is_tuple_call(folded_key))
+            return true;
         auto [it, inserted] = folded_key_grouping_sets.emplace(std::move(folded_key), &grouping_sets);
         if (!inserted && *it->second != grouping_sets)
             return true;

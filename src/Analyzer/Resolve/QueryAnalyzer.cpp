@@ -403,13 +403,15 @@ QueryAnalyzer::QueryAnalyzer(
     bool positional_arguments_already_resolved_,
     StoragePtr replaced_storage_,
     bool view_source_in_subqueries_,
-    bool allow_compound_table_identifier_qualification_)
+    bool allow_compound_table_identifier_qualification_,
+    bool keep_root_group_by_keys_as_written_)
     : identifier_resolver(node_to_projection_name)
     , only_analyze(only_analyze_)
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
     , replaced_storage(std::move(replaced_storage_))
     , view_source_in_subqueries(view_source_in_subqueries_)
     , allow_compound_table_identifier_qualification(allow_compound_table_identifier_qualification_)
+    , keep_root_group_by_keys_as_written(keep_root_group_by_keys_as_written_)
 {}
 
 QueryAnalyzer::~QueryAnalyzer() = default;
@@ -428,6 +430,7 @@ void QueryAnalyzer::applyRootScopeRestrictions(const QueryTreeNodePtr & node, Id
 
 void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context)
 {
+    root_node = node.get();
     IdentifierResolveScope & scope = createIdentifierResolveScope(node, /*parent_scope=*/ nullptr);
 
     applyRootScopeRestrictions(node, scope);
@@ -5084,24 +5087,29 @@ void QueryAnalyzer::validateSortingKeyType(const DataTypePtr & sorting_key_type,
 namespace
 {
 
+void expandTupleKey(const QueryTreeNodePtr & key, QueryTreeNodes & expanded_keys)
+{
+    const auto * function = key->as<FunctionNode>();
+    /// a `tuple` that the query does not write is folded into a constant when its arguments are constants
+    if (const auto * constant = key->as<ConstantNode>(); constant && constant->hasSourceExpression() && !constant->getSourceExpression()->hasOriginalAST())
+        function = constant->getSourceExpression()->as<FunctionNode>();
+
+    if (function == nullptr || function->getFunctionName() != "tuple")
+    {
+        expanded_keys.push_back(key);
+        return;
+    }
+
+    for (const auto & argument : function->getArguments())
+        expandTupleKey(argument, expanded_keys);
+}
+
 void expandTuplesInList(QueryTreeNodes & key_list)
 {
     QueryTreeNodes expanded_keys;
     expanded_keys.reserve(key_list.size());
-    for (auto const & key : key_list)
-    {
-        const auto * function = key->as<FunctionNode>();
-        /// a `tuple` that the query does not write is folded into a constant when its arguments are constants
-        if (const auto * constant = key->as<ConstantNode>(); constant && constant->hasSourceExpression() && !constant->getSourceExpression()->hasOriginalAST())
-            function = constant->getSourceExpression()->as<FunctionNode>();
-
-        if (function != nullptr && function->getFunctionName() == "tuple")
-        {
-            std::copy(function->getArguments().begin(), function->getArguments().end(), std::back_inserter(expanded_keys));
-        }
-        else
-            expanded_keys.push_back(key);
-    }
+    for (const auto & key : key_list)
+        expandTupleKey(key, expanded_keys);
     key_list = std::move(expanded_keys);
 }
 
@@ -5242,6 +5250,7 @@ void registerCollapsedGroupByKeyColumns(const QueryTreeNodes & group_by_keys, Id
 void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types)
 {
     QueryTreeNodes nullable_group_by_keys;
+    const bool expand_tuples = !keep_root_group_by_keys_as_written || &query_node_typed != root_node;
 
     if (query_node_typed.isGroupByWithGroupingSets())
     {
@@ -5254,7 +5263,8 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
             // Remove redundant calls to `tuple` function. It simplifies checking if expression is an aggregation key.
             // It's required to support queries like: SELECT number FROM numbers(3) GROUP BY (number, number % 2)
             auto & group_by_list = grouping_sets_keys_list_node->as<ListNode &>().getNodes();
-            expandTuplesInList(group_by_list);
+            if (expand_tuples)
+                expandTuplesInList(group_by_list);
         }
 
         for (const auto & grouping_set : query_node_typed.getGroupBy().getNodes())
@@ -5279,7 +5289,8 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
         // Remove redundant calls to `tuple` function. It simplifies checking if expression is an aggregation key.
         // It's required to support queries like: SELECT number FROM numbers(3) GROUP BY (number, number % 2)
         auto & group_by_list = query_node_typed.getGroupBy().getNodes();
-        expandTuplesInList(group_by_list);
+        if (expand_tuples)
+            expandTuplesInList(group_by_list);
 
         for (const auto & group_by_elem : query_node_typed.getGroupBy().getNodes())
         {
@@ -5295,7 +5306,7 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
     {
         registerNullableGroupByKeys(nullable_group_by_keys, scope);
         /// Only if `IfConstantConditionPass` folds the keys of this query, so that the collapsed columns exist after aggregation.
-        if (!ifConstantConditionFoldingMergesGroupingKeys(query_node_typed, scope.context))
+        if (!ifConstantConditionFoldingChangesGroupingKeys(query_node_typed, scope.context))
             registerCollapsedGroupByKeyColumns(nullable_group_by_keys, scope);
     }
 
@@ -8420,7 +8431,8 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// `GROUP BY` rejects, would be silently accepted. See https://github.com/ClickHouse/ClickHouse/issues/83433.
     if (was_group_by_all)
     {
-        expandTuplesInList(query_node_typed.getGroupBy().getNodes());
+        if (!keep_root_group_by_keys_as_written || &query_node_typed != root_node)
+            expandTuplesInList(query_node_typed.getGroupBy().getNodes());
 
         /// Only the acceptance check is optional; the tuple expansion above is not.
         if (scope.context->getSettingsRef()[Setting::validate_group_by_all_key_types])

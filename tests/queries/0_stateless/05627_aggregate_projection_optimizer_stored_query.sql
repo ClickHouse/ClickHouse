@@ -24,7 +24,7 @@ SET optimize_use_projections = 1, force_optimize_projection = 1;
 
 SELECT a % 2 AS k, sum(a % 2), sum(a), count(), any(a % 2) RESPECT NULLS, quantile(0.5)(a), uniqExact(b) FROM t_projection_stored_query GROUP BY k ORDER BY k SETTINGS force_optimize_projection_name = 'p_alias';
 SELECT al AS k, sum(al), sum(a) FROM t_projection_stored_query GROUP BY k ORDER BY k SETTINGS force_optimize_projection_name = 'p_alias';
-SELECT (b, c) AS k, sum(a) FROM t_projection_stored_query GROUP BY tuple(k) ORDER BY k SETTINGS force_optimize_projection_name = 'p_tuple', optimize_injective_functions_in_group_by = 0;
+SELECT identity((b, c)) AS k, sum(a) FROM t_projection_stored_query GROUP BY k ORDER BY k SETTINGS force_optimize_projection_name = 'p_tuple', optimize_injective_functions_in_group_by = 0;
 SELECT b, c, sum(a) FROM t_projection_stored_query GROUP BY b, c ORDER BY b, c SETTINGS force_optimize_projection_name = 'p_keys';
 SELECT a IN (1, 2) AS k, sum(a) FROM t_projection_stored_query GROUP BY k ORDER BY k SETTINGS force_optimize_projection_name = 'p_expressions';
 SELECT a + 1 AS k, sum(a) FROM t_projection_stored_query GROUP BY k ORDER BY k SETTINGS force_optimize_projection_name = 'p_expressions';
@@ -57,6 +57,18 @@ SETTINGS materialize_projections_on_insert = 1;
 INSERT INTO t_projection_stored_query_in VALUES (1, 10), (2, 10), (3, 30);
 SELECT b, sum(a) FROM t_projection_stored_query_in GROUP BY b ORDER BY b SETTINGS allow_correlated_subqueries = 1, rewrite_in_to_join = 1;
 DROP TABLE t_projection_stored_query_in;
+
+-- a projection grouped by a nested tuple stores the whole tuple as one key
+DROP TABLE IF EXISTS t_projection_stored_query_nested;
+CREATE TABLE t_projection_stored_query_nested (a UInt32, b String, c UInt8, d UInt8, PROJECTION p (SELECT sum(a) GROUP BY ((b, c), d)))
+ENGINE = MergeTree ORDER BY a
+SETTINGS materialize_projections_on_insert = 1;
+INSERT INTO t_projection_stored_query_nested VALUES (1, 'x', 1, 1), (2, 'x', 2, 1), (3, 'y', 1, 2), (4, 'x', 1, 1);
+SELECT name, column FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_projection_stored_query_nested' AND active
+ORDER BY name, column_position;
+SELECT identity(((b, c), d)) AS k, sum(a) FROM t_projection_stored_query_nested GROUP BY k ORDER BY k SETTINGS force_optimize_projection_name = 'p', optimize_injective_functions_in_group_by = 0;
+DROP TABLE t_projection_stored_query_nested;
 
 -- the settings below change the function of the query, so the stored states do not fit it
 SET force_optimize_projection = 0;
