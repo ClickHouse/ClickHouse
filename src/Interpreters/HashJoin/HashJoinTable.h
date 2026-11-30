@@ -822,7 +822,7 @@ private:
     template <typename Maps>
     struct NumericHit
     {
-        size_t row;
+        size_t row = 0;
         NumericFindResult<Maps> result;
     };
 
