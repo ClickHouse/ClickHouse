@@ -75,8 +75,10 @@ TokenizerFactory::Creator withFieldArguments(FieldsCreator fields_creator)
     {
         FieldVector fields;
         fields.reserve(args.size());
+
         for (const auto & arg : args)
             fields.push_back(getFieldFromIndexArgumentAST(arg));
+
         return creator(fields);
     };
 }
@@ -452,8 +454,7 @@ static void registerTokenizers(TokenizerFactory & factory)
             *target = get_strings(value, key_name);
         }
 
-        return std::make_unique<RegexpMaskedTokenizer>(
-            std::move(base), masks.value_or(TokenMasks::getBuiltinMaskNames()), custom_masks.value_or(std::vector<String>{}));
+        return std::make_unique<RegexpMaskedTokenizer>(std::move(base), masks.value_or(TokenMasks::getBuiltinMaskNames()), custom_masks.value_or(std::vector<String>{}));
     };
 
     factory.registerTokenizer(RegexpMaskedTokenizer::getName(), ITokenizer::Type::RegexpMasked, regexp_masked_creator);

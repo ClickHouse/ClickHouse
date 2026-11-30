@@ -749,21 +749,11 @@ struct TokenSpan
     bool masked;
 };
 
-/// The tokens of a base tokenizer (`splitByNonAlpha` or `splitByString` with single-byte separators), with every match
-/// of a mask (a regular expression for an IP address, a UUID, a timestamp, ...) merged into one token. See `TokenMasks`
-/// for the masks.
-///
-/// The input is scanned left to right. A separator byte of the base tokenizer is skipped. At any other position,
-/// a base-token start, the masks are tried anchored there, and the longest match that ends where a base token ends (it
-/// does not end with a separator, and a separator or the end of the input follows) is one token. Without such a match,
-/// the base token is emitted.
-///
-/// So tokens are never adjacent, a token begins and ends with a base token and consists of whole base tokens and the
-/// separators between them, the text between two tokens consists of separators, and a masked token is exactly a match
-/// of a mask. The tokens of a piece of text cut at a token boundary do not depend on the text around it: the piece has
-/// the same base-token ends before the cut. A match that may end at a separator would break this: in `50%x` it does not
-/// end at `%`, but in the piece `50%` cut before `x` it would. Multi-byte separators are not supported: they can
-/// overlap, so a match ending inside a run of them would resplit the run. Separators must be ASCII, see `TokenMasks`.
+/// The tokens of a base tokenizer (`splitByNonAlpha` or `splitByString` with single-byte ASCII separators), with every
+/// match of a mask (see `TokenMasks`) merged into one token. At each base-token start, the longest mask match that ends
+/// where a base token ends (not with a separator, and before a separator or the end of the input) is one token; without
+/// one, the base token is. So a masked token is exactly a mask match of whole base tokens, and the tokens of a piece of
+/// text cut between tokens do not depend on the text around it.
 struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokenizer>
 {
     /// `base_` must satisfy `isSupportedBase`. The arguments of `TokenMasks` are checked there.
