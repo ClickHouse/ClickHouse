@@ -307,7 +307,7 @@ public:
         };
         std::vector<PerKeyData> per_key_data;
         QueryTreeNodePtrWithHashMap<size_t> key_to_index;
-        /// References to one identifier share a node, and the tree hash of a column includes its whole source.
+        /// References to one identifier may share a node, and the tree hash of a column includes its whole source.
         UnorderedMapWithMemoryTracking<QueryTreeNodePtr, QueryTreeNodePtrWithHash> keys;
 
         for (auto & argument : function_node->getArguments())
