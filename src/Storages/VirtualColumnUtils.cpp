@@ -623,6 +623,12 @@ void addRequestedFileLikeStorageVirtualsToChunk(
             else
                 chunk.addColumn(virtual_column.type->createColumnConstWithDefaultValue(chunk.getNumRows())->convertToFullColumnIfConst());
         }
+        else if (virtual_column.name == "_headers" && virtual_values.http_response_headers)
+        {
+            /// Added here, in its place among the requested virtual columns, and not by the caller after the other ones:
+            /// the columns of the chunk must go in the order of the header of the source, which is the requested order.
+            chunk.addColumn(virtual_column.type->createColumnConst(chunk.getNumRows(), *virtual_values.http_response_headers)->convertToFullColumnIfConst());
+        }
         else if (auto it = hive_map.find(virtual_column.getNameInStorage()); it != hive_map.end())
         {
             chunk.addColumn(
@@ -686,25 +692,6 @@ bool isDeterministic(const ActionsDAG::Node * node)
     }
 
     /// For a `COLUMN` node this also rejects a constant folded from a non-deterministic expression (`now`).
-    if (!node->isDeterministic())
-        return false;
-
-    return allNodeFunctions(*node, [](const IFunctionBase & function) { return function.isDeterministic(); });
-}
-
-bool isDeterministicAllowingTopKFilter(const ActionsDAG::Node * node)
-{
-    for (const auto * child : node->children)
-    {
-        if (!isDeterministicAllowingTopKFilter(child))
-            return false;
-    }
-
-    if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "__topKFilter")
-        return true;
-
-    /// Same checks as `isDeterministic`, including the walk into a constant-folded lambda carrier: only a
-    /// top-level `__topKFilter` call is allowed, never a non-deterministic function hidden in a lambda body.
     if (!node->isDeterministic())
         return false;
 

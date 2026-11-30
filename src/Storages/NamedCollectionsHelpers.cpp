@@ -190,9 +190,9 @@ namespace
         return false;
     }
 
-    /// Throws if `key` replaces a stored key that is `NOT OVERRIDABLE`, unless a replayed definition replaces a stored `'auto'`.
+    /// Throws if `key` replaces a stored key that is `NOT OVERRIDABLE`.
     /// Returns whether `key` replaces a stored key that requires the privilege `SHOW NAMED COLLECTIONS SECRETS`.
-    bool checkOverrideLockAndFindStoredKey(const NamedCollection & collection, const std::string & key, bool is_replayed_definition)
+    bool checkOverrideLockAndFindStoredKey(const NamedCollection & collection, const std::string & key)
     {
         bool overrides_stored_key = false;
         const auto normalized_key = normalizeKey(key);
@@ -201,15 +201,12 @@ namespace
             if (!areEquivalentKeys(normalized_key, normalizeKey(stored_key)))
                 continue;
 
-            /// ClickHouse appends the inferred `format` and `structure` to the arguments and parses them again.
-            /// Replacing the stored value `'auto'` neither hides a stored value nor redirects credentials, so it is not an override.
-            const bool replaces_auto = (stored_key == "format" || stored_key == "structure")
-                && collection.getOrDefault<String>(stored_key, "") == "auto";
-
-            if (!collection.isOverridable(stored_key, /* default_value= */ true) && !(replaces_auto && is_replayed_definition))
+            if (!collection.isOverridable(stored_key, /* default_value= */ true))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Override not allowed for '{}'", stored_key);
 
-            if (replaces_auto)
+            /// ClickHouse appends the inferred `format` and `structure` to the arguments and parses them again.
+            /// Replacing the stored value `'auto'` neither hides a stored value nor redirects credentials, so it is not an override.
+            if ((stored_key == "format" || stored_key == "structure") && collection.getOrDefault<String>(stored_key, "") == "auto")
                 continue;
 
             overrides_stored_key = true;
@@ -220,14 +217,14 @@ namespace
 
 void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key)
 {
-    checkOverrideLockAndFindStoredKey(collection, key, /* is_replayed_definition= */ false);
+    checkOverrideLockAndFindStoredKey(collection, key);
 }
 
-void checkNamedCollectionOverride(const NamedCollection & collection, const std::string & key, ContextPtr context, bool is_replayed_definition)
+void checkNamedCollectionOverride(const NamedCollection & collection, const std::string & key, ContextPtr context)
 {
     if (!context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Checking an override of named collection key '{}' requires a context", key);
-    if (checkOverrideLockAndFindStoredKey(collection, key, is_replayed_definition))
+    if (checkOverrideLockAndFindStoredKey(collection, key))
         context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection.getName());
 }
 
@@ -287,8 +284,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     bool throw_unknown_collection,
     VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> * complex_args,
     const StorageID * dependent_table_id,
-    const ASTSetQuery * settings,
-    bool is_replayed_definition)
+    const ASTSetQuery * settings)
 {
     if (asts.empty())
         return nullptr;
@@ -337,7 +333,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
             checkNamedCollectionOverride(*collection, function->name, context);
             continue;
         }
-        checkNamedCollectionOverride(*collection, value_override->first, context, is_replayed_definition);
+        checkNamedCollectionOverride(*collection, value_override->first, context);
 
         if (const ASTPtr * value = std::get_if<ASTPtr>(&value_override->second))
         {
