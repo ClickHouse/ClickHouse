@@ -2,13 +2,45 @@
 slug: /whats-new/changelog/cloud
 sidebarTitle: '2026'
 title: '云服务更新日志 - 2026'
-description: 'ClickHouse Cloud 更新日志，介绍每个 ClickHouse Cloud 发行版中的新增内容'
+description: 'ClickHouse 云服务更新日志，介绍每个 ClickHouse Cloud 版本的新增内容'
 doc_type: 'changelog'
 keywords: ['更新日志', '发行说明', '更新', '新功能', 'Cloud 变更']
 rss: true
 ---
 
-除本 ClickHouse Cloud 更新日志外，另请参阅 [Cloud 兼容性](/zh/products/cloud/guides/cloud-compatibility) 页面。
+除本 ClickHouse 云服务更新日志外，另请参阅 [Cloud 兼容性](/zh/products/cloud/guides/cloud-compatibility)页面。
+
+<Update label="2026-11-30">
+  本周，从 ClickHouse 到 Power BI 的数据通路更加快捷，ClickHouse 智能体也迎来全面更新。基于 Arrow Flight SQL 构建的全新 Power BI 连接器现已进入公开预览阶段，数据从 ClickHouse 到 Power BI 全程保持列式格式。ClickHouse 智能体新增了 ClickHouse 原生接口，可更轻松地在 Cloud 产品和组织之间切换，支持直接在对话中回答智能体提出的问题，更清晰地呈现并行智能体任务，并带来更流畅的日常聊天体验。
+
+  ## 集成 {#2026-11-30-integrations}
+
+  ### 基于 Arrow Flight SQL 的 Power BI 连接器 (公开预览) {#power-bi-connector-on-arrow-flight-sql}
+
+  基于 ADBC / Arrow Flight SQL 构建的全新 Power BI 连接器现已进入公开预览阶段。它取代了基于行的 ODBC 路径，使大规模导入和刷新全程保持列式格式。此外，它无需网关，并让您能够更灵活地控制其生成的 SQL。连接前，必须先为您的 ClickHouse Cloud 服务启用 TLS 的 Arrow Flight SQL。请参阅[发布博客](https://clickhouse.com/blog/power-bi-arrow-flight-connector-public-preview)开始使用。
+
+  ## 控制台 / UI {#2026-11-30-console-ui}
+
+  ### 在 ClickHouse 智能体中更轻松地切换 Cloud 产品和组织 {#easier-switching-between-cloud-products-and-organizations-in-clickhouse-agents}
+
+  全新的应用切换器将 ClickHouse 智能体与 ClickHouse Cloud 的其他部分打通，在 Agents 和 Databases 之间切换时会保留当前组织。组织切换现在也更加流畅、可靠。正在运行的智能体任务会固定在其启动时所在的组织中，数据库活动的标签也更加清晰。
+
+  ## 新功能 {#2026-11-30-new-features}
+
+  ### 直接在对话中回答智能体的问题 {#answer-agent-questions-directly-in-the-conversation}
+
+  当智能体需要进一步确认时，其问题现在会直接显示在聊天中。您可以通过选项卡片或自由输入文本进行回复。在长时间运行的智能体任务中，停止、恢复、引导以及消息排队等操作也更加可靠。
+
+  ### 集中跟踪并行智能体任务 {#follow-parallel-agent-work-from-one-place}
+
+  子智能体运行时现在会显示更清晰的实时活动，并分别以流式方式输出各自的工作内容，其对话也更易于打开。全新的 Session 侧栏会将当前聊天中的子智能体和其他后台任务汇集到同一视图中。
+
+  ## 改进 {#2026-11-30-improvements}
+
+  ### ClickHouse 智能体带来更流畅的日常聊天体验 {#smoother-everyday-chat-experience-in-clickhouse-agents}
+
+  已保存草稿的恢复更加可靠，Read Aloud 也能更快开始流式播放。从右到左的布局现已覆盖更多接口，对话的加载和渲染也更加高效。
+</Update>
 
 <Update label="2026-11-23">
   本周发布的更新加强了对生产数据库的保护，改进了安全事件的沟通机制，并新增了一种 Claude 用量账单方式。

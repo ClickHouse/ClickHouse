@@ -2,13 +2,45 @@
 slug: /whats-new/changelog/cloud
 sidebarTitle: '2026'
 title: 'Cloud 변경 로그 - 2026'
-description: '각 ClickHouse Cloud 릴리스의 새로운 기능을 설명하는 ClickHouse Cloud 변경 로그'
+description: '각 ClickHouse Cloud 릴리스의 새로운 내용을 설명하는 ClickHouse Cloud 변경 로그'
 doc_type: 'changelog'
-keywords: ['변경 로그', '릴리스 노트', '업데이트', '새로운 기능', 'Cloud 변경 사항']
+keywords: ['changelog', 'release notes', 'updates', 'new features', 'cloud changes']
 rss: true
 ---
 
-이 ClickHouse Cloud 변경 로그와 함께 [Cloud 호환성](/ko/products/cloud/guides/cloud-compatibility) 페이지도 참조하십시오.
+이 ClickHouse Cloud 변경 로그와 함께 [Cloud 호환성](/ko/products/cloud/guides/cloud-compatibility) 페이지도 참고하십시오.
+
+<Update label="2026-11-30">
+  이번 주에는 ClickHouse에서 Power BI로 더 빠르게 연결되는 경로가 추가되고 ClickHouse Agents가 전반적으로 개선되었습니다. Arrow Flight SQL 기반의 새로운 Power BI 커넥터가 공개 미리 보기로 제공되며, ClickHouse에서 Power BI까지 데이터를 열 지향 형식 그대로 유지합니다. ClickHouse Agents에는 ClickHouse 네이티브 인터페이스, Cloud 제품 및 조직 간의 간편한 전환, 에이전트 질문에 대한 인라인 답변, 병렬 에이전트 작업에 대한 향상된 가시성, 더 매끄러운 일상 채팅 경험이 추가되었습니다.
+
+  ## 통합 {#2026-11-30-integrations}
+
+  ### Arrow Flight SQL 기반 Power BI 커넥터(공개 미리 보기) {#power-bi-connector-on-arrow-flight-sql}
+
+  ADBC / Arrow Flight SQL 기반의 새로운 Power BI 커넥터가 공개 미리 보기로 제공됩니다. 이 커넥터는 행 기반 ODBC 경로를 대체하므로, 대용량 가져오기와 갱신 과정 전체에서 데이터가 열 지향 형식으로 유지됩니다. 또한 게이트웨이가 필요 없으며, 생성되는 SQL을 더 세밀하게 제어할 수 있습니다. 연결하려면 먼저 ClickHouse Cloud 서비스에서 TLS를 사용하는 Arrow Flight SQL을 활성화해야 합니다. 시작하려면 [출시 블로그](https://clickhouse.com/blog/power-bi-arrow-flight-connector-public-preview)를 참고하십시오.
+
+  ## 콘솔 / UI {#2026-11-30-console-ui}
+
+  ### ClickHouse Agents에서 Cloud 제품 및 조직 간 간편한 전환 {#easier-switching-between-cloud-products-and-organizations-in-clickhouse-agents}
+
+  새로운 앱 전환기가 ClickHouse Agents를 ClickHouse Cloud의 다른 영역과 연결하며, Agents와 Databases 사이를 이동해도 현재 조직이 유지됩니다. 조직 변경도 이제 더 매끄럽고 안정적입니다. 실행 중인 에이전트 작업은 시작된 조직에 고정되며, 데이터베이스 활동에는 더 명확한 레이블이 표시됩니다.
+
+  ## 새로운 기능 {#2026-11-30-new-features}
+
+  ### 대화에서 에이전트 질문에 바로 답변 {#answer-agent-questions-directly-in-the-conversation}
+
+  에이전트가 추가 설명을 요청하면 이제 질문이 채팅에 인라인으로 표시됩니다. 선택 카드 또는 자유 텍스트로 답변할 수 있습니다. 장기 실행 에이전트 작업 중의 메시지 중지, 재개, 방향 조정, 대기열 추가도 더 안정적으로 동작합니다.
+
+  ### 한곳에서 병렬 에이전트 작업 확인 {#follow-parallel-agent-work-from-one-place}
+
+  이제 하위 에이전트 실행의 실시간 활동이 더 명확하게 표시되고, 각 작업이 개별적으로 스트리밍되며, 해당 대화도 더 쉽게 열 수 있습니다. 새로운 Session 레일은 현재 채팅의 하위 에이전트와 기타 백그라운드 작업을 하나의 뷰에 모아 보여줍니다.
+
+  ## 개선 사항 {#2026-11-30-improvements}
+
+  ### ClickHouse Agents의 더 매끄러운 일상 채팅 경험 {#smoother-everyday-chat-experience-in-clickhouse-agents}
+
+  저장된 초안이 더 안정적으로 복원되며, Read Aloud의 스트리밍이 더 빨리 시작됩니다. 오른쪽에서 왼쪽으로 쓰는(RTL) 레이아웃이 이제 인터페이스의 더 많은 영역에서 지원되며, 대화를 불러오고 렌더링하는 속도도 더 효율적으로 개선되었습니다.
+</Update>
 
 <Update label="2026-11-23">
   이번 주 릴리스에서는 프로덕션 데이터베이스 보호 장치가 강화되고, 보안 사고 발생 시의 커뮤니케이션이 개선되었으며, Claude 사용량 청구를 위한 새로운 옵션이 추가되었습니다.

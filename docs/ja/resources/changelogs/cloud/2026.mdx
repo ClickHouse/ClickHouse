@@ -2,13 +2,45 @@
 slug: /whats-new/changelog/cloud
 sidebarTitle: '2026'
 title: 'クラウドの変更履歴 - 2026'
-description: '各 ClickHouse Cloud リリースの新機能について説明する ClickHouse Cloud の変更ログ'
+description: '各 ClickHouse Cloud リリースの新機能について説明する ClickHouse クラウドの変更履歴'
 doc_type: 'changelog'
 keywords: ['変更ログ', 'リリースノート', '更新', '新機能', 'クラウドの変更']
 rss: true
 ---
 
-この ClickHouse Cloud の変更ログに加えて、[Cloud Compatibility](/ja/products/cloud/guides/cloud-compatibility) ページも参照してください。
+この ClickHouse クラウドの変更履歴に加えて、[Cloud Compatibility](/ja/products/cloud/guides/cloud-compatibility) ページも参照してください。
+
+<Update label="2026-11-30">
+  今週は、ClickHouse から Power BI へのより高速な連携と、ClickHouse Agents の大幅な刷新をお届けします。Arrow Flight SQL 上に構築された新しい Power BI コネクタがパブリックプレビューとして利用可能になり、ClickHouse から Power BI に至るまでデータを列指向のまま扱えるようになりました。ClickHouse Agents には、ClickHouse ネイティブのインターフェイス、Cloud 製品間および組織間の切り替えの簡素化、エージェントからの質問へのインライン回答、並列で動作するエージェントの作業状況の可視化、日常的なチャット操作の快適性向上といった改善が加わりました。
+
+  ## インテグレーション {#2026-11-30-integrations}
+
+  ### Arrow Flight SQL ベースの Power BI コネクタ (パブリックプレビュー) {#power-bi-connector-on-arrow-flight-sql}
+
+  ADBC / Arrow Flight SQL 上に構築された新しい Power BI コネクタがパブリックプレビューとして利用可能になりました。従来の行ベースの ODBC 経路に代わるもので、大規模なインポートやリフレッシュをエンドツーエンドで列指向のまま処理できます。また、ゲートウェイが不要になり、生成される SQL をより細かく制御できるようになります。接続するには、事前に ClickHouse Cloud サービスで TLS ありの Arrow Flight SQL を有効にしておく必要があります。利用を開始するには、[ローンチブログ](https://clickhouse.com/blog/power-bi-arrow-flight-connector-public-preview)を参照してください。
+
+  ## コンソール / UI {#2026-11-30-console-ui}
+
+  ### ClickHouse Agents で Cloud 製品間・組織間の切り替えが容易に {#easier-switching-between-cloud-products-and-organizations-in-clickhouse-agents}
+
+  新しいアプリスイッチャーにより、ClickHouse Agents と ClickHouse Cloud のその他の機能がつながり、Agents と Databases の間を移動しても現在の組織が保持されるようになりました。組織の切り替えもよりスムーズかつ確実になりました。実行中のエージェントは開始時の組織に固定され、データベースのアクティビティにはより分かりやすいラベルが表示されます。
+
+  ## 新機能 {#2026-11-30-new-features}
+
+  ### 会話内でエージェントの質問に直接回答 {#answer-agent-questions-directly-in-the-conversation}
+
+  エージェントが確認を必要とする場合、その質問がチャット内にインラインで表示されるようになりました。選択肢カードまたは自由記述で回答できます。また、長時間実行されるエージェント作業中に、メッセージの停止、再開、軌道修正、キューへの追加をより確実に行えるようになりました。
+
+  ### 並列エージェントの作業を 1 か所で追跡 {#follow-parallel-agent-work-from-one-place}
+
+  サブエージェントの実行状況がリアルタイムでより分かりやすく表示されるようになり、各作業は個別にストリーミングされ、その会話も開きやすくなりました。新しい Session レールでは、現在のチャットのサブエージェントやその他のバックグラウンド作業を 1 つのビューにまとめて確認できます。
+
+  ## 改善 {#2026-11-30-improvements}
+
+  ### ClickHouse Agents の日常的なチャット操作がより快適に {#smoother-everyday-chat-experience-in-clickhouse-agents}
+
+  保存された下書きがより確実に復元されるようになり、Read Aloud のストリーミング開始も早くなりました。右から左に記述する言語のレイアウトがインターフェイスのより多くの箇所で正しく表示されるようになり、会話の読み込みと描画も効率化されました。
+</Update>
 
 <Update label="2026-11-23">
   今週のリリースでは、本番データベースの保護機能が強化され、セキュリティインシデント発生時の連絡体制が改善されたほか、Claude の利用料金の請求方法に新しいオプションが追加されました。

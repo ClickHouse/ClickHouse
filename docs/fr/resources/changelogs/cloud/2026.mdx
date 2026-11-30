@@ -4,11 +4,43 @@ sidebarTitle: '2026'
 title: 'Journal des modifications du Cloud - 2026'
 description: 'Journal des modifications de ClickHouse Cloud décrivant les nouveautés de chaque version de ClickHouse Cloud'
 doc_type: 'changelog'
-keywords: ['journal des modifications', 'notes de version', 'mises à jour', 'nouvelles fonctionnalités', 'changements du cloud']
+keywords: ['journal des modifications', 'notes de version', 'mises à jour', 'nouvelles fonctionnalités', 'modifications du cloud']
 rss: true
 ---
 
 En complément de ce journal des modifications de ClickHouse Cloud, consultez la page [Compatibilité Cloud](/fr/products/cloud/guides/cloud-compatibility).
+
+<Update label="2026-11-30">
+  Cette semaine apporte une voie plus rapide de ClickHouse vers Power BI ainsi qu&#39;une refonte en profondeur de ClickHouse Agents. Le nouveau connector Power BI, basé sur Arrow Flight SQL, est désormais en préversion publique et conserve les données en colonnes de ClickHouse jusque dans Power BI. ClickHouse Agents bénéficie d&#39;une interface native ClickHouse, d&#39;un basculement simplifié entre les produits Cloud et les organisations, de réponses intégrées aux questions des agents, d&#39;une meilleure visibilité sur le travail parallèle des agents et d&#39;une expérience de conversation au quotidien plus fluide.
+
+  ## Intégrations {#2026-11-30-integrations}
+
+  ### Connector Power BI basé sur Arrow Flight SQL (préversion publique) {#power-bi-connector-on-arrow-flight-sql}
+
+  Un nouveau connector Power BI basé sur ADBC / Arrow Flight SQL est désormais disponible en préversion publique. Il remplace la voie ODBC orientée lignes, de sorte que les importations et les rafraîchissements volumineux restent en colonnes de bout en bout. Il supprime également le besoin d&#39;une passerelle et vous offre davantage de contrôle sur le SQL qu&#39;il génère. Arrow Flight SQL avec TLS doit être activé sur votre service ClickHouse Cloud pour que vous puissiez vous connecter. Consultez l&#39;[article de lancement](https://clickhouse.com/blog/power-bi-arrow-flight-connector-public-preview) pour faire vos premiers pas.
+
+  ## Console / UI {#2026-11-30-console-ui}
+
+  ### Basculement simplifié entre les produits Cloud et les organisations dans ClickHouse Agents {#easier-switching-between-cloud-products-and-organizations-in-clickhouse-agents}
+
+  Un nouveau sélecteur d&#39;applications relie ClickHouse Agents au reste de ClickHouse Cloud et conserve votre organisation actuelle lorsque vous passez d&#39;Agents à Databases. Le changement d&#39;organisation est désormais plus fluide et plus fiable. Les exécutions d&#39;agents en cours restent rattachées à l&#39;organisation dans laquelle elles ont démarré, et l&#39;activité des bases de données est signalée par des libellés plus clairs.
+
+  ## Nouvelles fonctionnalités {#2026-11-30-new-features}
+
+  ### Répondre aux questions des agents directement dans la conversation {#answer-agent-questions-directly-in-the-conversation}
+
+  Lorsqu&#39;un agent a besoin de précisions, ses questions s&#39;affichent désormais directement dans la conversation. Vous pouvez répondre à l&#39;aide de cartes de choix ou en texte libre. L&#39;arrêt, la reprise, le guidage et la mise en file d&#39;attente des messages sont également plus fiables pendant les tâches d&#39;agent long-running.
+
+  ### Suivre le travail parallèle des agents depuis un seul endroit {#follow-parallel-agent-work-from-one-place}
+
+  Les exécutions des sous-agents affichent désormais une activité en direct plus claire, diffusent leur travail séparément et permettent d&#39;ouvrir plus facilement leurs conversations. Un nouveau panneau Session regroupe dans une vue unique les sous-agents et les autres tâches en arrière-plan de la conversation en cours.
+
+  ## Améliorations {#2026-11-30-improvements}
+
+  ### Une expérience de conversation au quotidien plus fluide dans ClickHouse Agents {#smoother-everyday-chat-experience-in-clickhouse-agents}
+
+  Les brouillons enregistrés sont restaurés de manière plus fiable, et la lecture à voix haute (Read Aloud) démarre plus rapidement. Les mises en page de droite à gauche sont désormais prises en charge dans une plus grande partie de l&#39;interface, et les conversations se chargent et s&#39;affichent plus efficacement.
+</Update>
 
 <Update label="2026-11-23">
   Les versions de cette semaine renforcent les garde-fous pour les bases de données de production, améliorent la communication en cas d’incident de sécurité et ajoutent une nouvelle option de facturation de l’utilisation de Claude.

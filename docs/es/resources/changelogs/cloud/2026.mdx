@@ -4,16 +4,48 @@ sidebarTitle: '2026'
 title: 'Registro de cambios de Cloud - 2026'
 description: 'Registro de cambios de ClickHouse Cloud con descripciones de las novedades de cada versión de ClickHouse Cloud'
 doc_type: 'changelog'
-keywords: ['registro de cambios', 'notas de la versión', 'actualizaciones', 'nuevas funcionalidades', 'cambios en cloud']
+keywords: ['registro de cambios', 'notas de la versión', 'actualizaciones', 'nuevas funcionalidades', 'cambios en Cloud']
 rss: true
 ---
 
 Además de este registro de cambios de ClickHouse Cloud, consulte la página [Compatibilidad de Cloud](/es/products/cloud/guides/cloud-compatibility).
 
+<Update label="2026-11-30">
+  Esta semana llega una vía más rápida para llevar datos de ClickHouse a Power BI y una amplia renovación de ClickHouse Agents. El nuevo connector de Power BI, basado en Arrow Flight SQL, ya está disponible en versión preliminar pública y mantiene los datos en formato columnar desde ClickHouse hasta Power BI. ClickHouse Agents incorpora una interfaz nativa de ClickHouse, un cambio más sencillo entre productos de Cloud y organizaciones, respuestas en línea a las preguntas del agente, mayor visibilidad del trabajo de agentes en paralelo y una experiencia de chat cotidiana más fluida.
+
+  ## Integraciones {#2026-11-30-integrations}
+
+  ### Connector de Power BI basado en Arrow Flight SQL (versión preliminar pública) {#power-bi-connector-on-arrow-flight-sql}
+
+  Ya está disponible en versión preliminar pública un nuevo connector de Power BI basado en ADBC / Arrow Flight SQL. Sustituye a la vía ODBC basada en filas, de modo que las importaciones y actualizaciones de gran volumen se mantienen en formato columnar de extremo a extremo. Además, elimina la necesidad de una puerta de enlace y le ofrece más control sobre el SQL que genera. Para poder conectarse, debe habilitar Arrow Flight SQL con TLS en su servicio de ClickHouse Cloud. Consulte el [blog de lanzamiento](https://clickhouse.com/blog/power-bi-arrow-flight-connector-public-preview) para empezar.
+
+  ## Consola / Interfaz de usuario {#2026-11-30-console-ui}
+
+  ### Cambio más sencillo entre productos de Cloud y organizaciones en ClickHouse Agents {#easier-switching-between-cloud-products-and-organizations-in-clickhouse-agents}
+
+  Un nuevo selector de aplicaciones conecta ClickHouse Agents con el resto de ClickHouse Cloud y conserva su organización actual al pasar de Agents a Databases y viceversa. Cambiar de organización ahora es más fluido y fiable. Las ejecuciones de agentes activas permanecen vinculadas a la organización en la que se iniciaron, y la actividad de las bases de datos muestra etiquetas más claras.
+
+  ## Nuevas características {#2026-11-30-new-features}
+
+  ### Responda a las preguntas del agente directamente en la conversación {#answer-agent-questions-directly-in-the-conversation}
+
+  Cuando un agente necesita aclaraciones, sus preguntas aparecen ahora en línea en el chat. Puede responder mediante tarjetas de opciones o texto libre. Además, detener, reanudar, redirigir y poner mensajes en cola es más fiable durante las tareas de agentes de ejecución prolongada.
+
+  ### Siga el trabajo de agentes en paralelo desde un solo lugar {#follow-parallel-agent-work-from-one-place}
+
+  Las ejecuciones de subagentes muestran ahora una actividad en tiempo real más clara, transmiten su trabajo por separado y permiten abrir sus conversaciones con mayor facilidad. Un nuevo panel Session reúne en una sola vista los subagentes y demás tareas en segundo plano del chat actual.
+
+  ## Mejoras {#2026-11-30-improvements}
+
+  ### Una experiencia de chat cotidiana más fluida en ClickHouse Agents {#smoother-everyday-chat-experience-in-clickhouse-agents}
+
+  Los borradores guardados se restauran de forma más fiable y Read Aloud empieza a reproducirse antes. Los diseños de derecha a izquierda funcionan ahora en más partes de la interfaz, y las conversaciones se cargan y renderizan de forma más eficiente.
+</Update>
+
 <Update label="2026-11-23">
   Las versiones de esta semana refuerzan las salvaguardas para las bases de datos de producción, mejoran la comunicación de incidentes de seguridad y añaden una nueva opción para facturar el uso de Claude.
 
-  ## Nuevas funcionalidades {#2026-11-23-new-features}
+  ## Nuevas características {#2026-11-23-new-features}
 
   ### Protección contra eliminación para Managed Postgres {#deletion-protection-for-managed-postgres}
 

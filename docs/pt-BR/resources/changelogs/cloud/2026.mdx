@@ -4,11 +4,43 @@ sidebarTitle: '2026'
 title: 'Histórico de alterações do Cloud - 2026'
 description: 'Registro de alterações do ClickHouse Cloud com descrições das novidades de cada lançamento do ClickHouse Cloud'
 doc_type: 'changelog'
-keywords: ['registro de alterações', 'notas de lançamento', 'atualizações', 'Novos Recursos', 'mudanças no cloud']
+keywords: ['registro de alterações', 'notas de versão', 'atualizações', 'novos recursos', 'mudanças no cloud']
 rss: true
 ---
 
-Além deste registro de alterações do ClickHouse Cloud, consulte também a página [Compatibilidade do Cloud](/pt-BR/products/cloud/guides/cloud-compatibility).
+Além deste registro de alterações do ClickHouse Cloud, consulte a página [Compatibilidade do Cloud](/pt-BR/products/cloud/guides/cloud-compatibility).
+
+<Update label="2026-11-30">
+  Esta semana traz um caminho mais rápido do ClickHouse para o Power BI e uma ampla renovação do ClickHouse Agents. O novo connector do Power BI, baseado no Arrow Flight SQL, já está em versão prévia pública e mantém os dados em formato colunar desde o ClickHouse até o Power BI. O ClickHouse Agents ganha uma interface nativa do ClickHouse, alternância mais fácil entre produtos Cloud e organizações, respostas em linha às perguntas do agente, mais visibilidade sobre o trabalho de agentes em paralelo e uma experiência de conversa mais fluida no dia a dia.
+
+  ## Integrações {#2026-11-30-integrations}
+
+  ### Connector do Power BI baseado em Arrow Flight SQL (versão prévia pública) {#power-bi-connector-on-arrow-flight-sql}
+
+  Um novo connector do Power BI baseado em ADBC / Arrow Flight SQL já está em versão prévia pública. Ele substitui o caminho ODBC baseado em linhas, de modo que importações e atualizações volumosas permanecem colunares de ponta a ponta. Ele também dispensa o uso de um Gateway e oferece mais controle sobre o SQL gerado. O Arrow Flight SQL com TLS precisa estar habilitado no seu Serviço do ClickHouse Cloud para que você possa se conectar. Consulte o [blog de lançamento](https://clickhouse.com/blog/power-bi-arrow-flight-connector-public-preview) para começar.
+
+  ## Console / UI {#2026-11-30-console-ui}
+
+  ### Alternância mais fácil entre produtos Cloud e organizações no ClickHouse Agents {#easier-switching-between-cloud-products-and-organizations-in-clickhouse-agents}
+
+  Um novo seletor de aplicativos integra o ClickHouse Agents ao restante do ClickHouse Cloud e mantém sua organização atual quando você alterna entre Agents e Databases. A troca de organizações agora é mais fluida e confiável. As execuções ativas de agentes permanecem vinculadas à organização em que foram iniciadas, e a atividade de banco de dados ganhou rótulos mais claros.
+
+  ## Novos recursos {#2026-11-30-new-features}
+
+  ### Responda às perguntas do agente diretamente na conversa {#answer-agent-questions-directly-in-the-conversation}
+
+  Quando um agente precisa de esclarecimentos, suas perguntas agora aparecem em linha na conversa. Você pode responder usando cartões de opções ou texto livre. Interromper, retomar, redirecionar e enfileirar mensagens também ficou mais confiável durante trabalhos de agentes de longa duração.
+
+  ### Acompanhe o trabalho de agentes em paralelo em um só lugar {#follow-parallel-agent-work-from-one-place}
+
+  As execuções de subagentes agora exibem a atividade em tempo real com mais clareza, transmitem seu trabalho separadamente e facilitam a abertura de suas conversas. Um novo painel Session reúne subagentes e outros trabalhos em segundo plano da conversa atual em uma única visualização.
+
+  ## Melhorias {#2026-11-30-improvements}
+
+  ### Uma experiência de conversa mais fluida no dia a dia do ClickHouse Agents {#smoother-everyday-chat-experience-in-clickhouse-agents}
+
+  Rascunhos salvos são restaurados de forma mais confiável, e o Read Aloud começa a transmitir mais rápido. Layouts da direita para a esquerda agora funcionam em mais partes da interface, e as conversas são carregadas e renderizadas com mais eficiência.
+</Update>
 
 <Update label="2026-11-23">
   Os lançamentos desta semana reforçam as proteções para bancos de dados de produção, aprimoram a comunicação sobre incidentes de segurança e adicionam uma nova opção de faturamento para o uso do Claude.
