@@ -28,7 +28,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FILE="$CURDIR/data_parquet/04695_variant_nested_per_row_metadata.parquet"
 TYPE='json JSON(max_dynamic_paths=0, arr Array(JSON(max_dynamic_paths=0)))'
 
-$CLICKHOUSE_LOCAL --enable_json_type 1 --input_format_parquet_use_native_reader_v3 1 --query "
+$CLICKHOUSE_LOCAL --query "
 SELECT json FROM file('$FILE', Parquet, '$TYPE');
 SELECT json FROM file('$FILE', Parquet, 'json String');
 SELECT json.arr FROM file('$FILE', Parquet, '$TYPE');
