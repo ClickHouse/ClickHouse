@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <limits>
 #include <thread>
 #include <Storages/MaterializedView/RefreshTask.h>
 
@@ -13,6 +15,7 @@
 
 #include <Core/Streaming/CursorTree.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/InterpreterSystemQuery.h>
@@ -25,6 +28,7 @@
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageProxy.h>
 #include <base/EnumReflection.h>
 #include <base/scope_guard.h>
 #include <Common/CurrentMetrics.h>
@@ -70,6 +74,7 @@ namespace ServerSetting
 namespace RefreshSetting
 {
     extern const RefreshSettingsBool all_replicas;
+    extern const RefreshSettingsUInt64 refresh_coordination_jitter_ms;
     extern const RefreshSettingsInt64 refresh_retries;
     extern const RefreshSettingsUInt64 refresh_retry_initial_backoff_ms;
     extern const RefreshSettingsUInt64 refresh_retry_max_backoff_ms;
@@ -138,6 +143,20 @@ namespace FailPoints
 namespace
 {
 
+/// Draw a random number for RANDOMIZE FOR. The range matches what addRandomSpread expects.
+Int64 drawRandomness()
+{
+    return std::uniform_int_distribution<Int64>(Int64(-1e9), Int64(1e9))(thread_local_rng);
+}
+
+/// Draw the delay before trying to start a coordinated refresh, see `refresh_coordination_jitter_ms`.
+/// Capped at a day so that steady_clock arithmetic can't overflow.
+std::chrono::milliseconds drawCoordinationJitter(UInt64 max_ms)
+{
+    max_ms = std::min<UInt64>(max_ms, 24 * 3600 * 1000);
+    return std::chrono::milliseconds(std::uniform_int_distribution<UInt64>(0, max_ms)(thread_local_rng));
+}
+
 /// Whether the Keeper this view is coordinated through is missing a feature flag that coordination
 /// requires (MULTI_READ, CREATE_IF_NOT_EXISTS). readZnodesIfNeeded uses multi-read on the
 /// scheduling thread, where a throw aborts the whole server, so this must be detected up front and
@@ -181,7 +200,13 @@ RefreshTask::RefreshTask(
     if (strategy.settings != nullptr)
         refresh_settings.applyChanges(strategy.settings->changes);
 
-    coordination.root_znode.randomize();
+    /// The first znode write has to carry a random offset for replicas running older versions.
+    coordination.root_znode.randomness_obsolete = drawRandomness();
+
+    /// randomness_drawn_for_timeslot and last_completed_timeslot are both zero until the first
+    /// successful refresh, so the redraw keyed on that timeslot doesn't happen before then.
+    scheduling.randomness = drawRandomness();
+
     if (empty)
     {
         /// To skip initial refresh, set the initial scheduling-related state as if this view was just refreshed.
@@ -208,56 +233,39 @@ RefreshTask::RefreshTask(
         coordination.path = macros->expand(server_settings[ServerSetting::default_replica_path], info);
         coordination.replica_name = context->getMacros()->expand(server_settings[ServerSetting::default_replica_name], info);
 
-        auto zookeeper = context->getZooKeeper();
-        String replica_path = coordination.path + "/replicas/" + coordination.replica_name;
-        bool replica_path_existed = zookeeper->exists(replica_path);
-
-        /// Coordination needs these Keeper feature flags on every path: readZnodesIfNeeded uses
-        /// multi-read on the scheduling thread, where a throw aborts the whole server.
-        /// (It would be possible to avoid using these features, if needed.)
-        bool feature_flags_missing = coordinationFeatureFlagsMissing(*zookeeper);
-        /// The flags are read once per Keeper connection, when the connection is established. Right
-        /// after a (re)start the freshly-attached view may read them before the connection settles
-        /// on the current Keeper, so this up-front check is not authoritative: doScheduling
-        /// re-checks before touching Keeper and stops the view gracefully if they turn out missing.
-        fiu_do_on(FailPoints::refresh_mv_skip_attach_feature_flag_check, { feature_flags_missing = false; });
-        if (feature_flags_missing)
+        try
         {
-            /// Fresh CREATE rejects. ATTACH/restore must not throw (it would fail server startup),
-            /// so enter a permanent non-resumable "coordination unavailable" state instead.
-            if (!attach && !is_restore_from_backup)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Keeper server doesn't have all feature flags required by refreshable MV: MULTI_READ, CREATE_IF_NOT_EXISTS");
+            auto zookeeper = context->getZooKeeper();
 
-            markCoordinationUnavailable();
-            return;
+            /// Coordination needs these Keeper feature flags on every path: readZnodesIfNeeded uses
+            /// multi-read on the scheduling thread, where a throw aborts the whole server.
+            /// (It would be possible to avoid using these features, if needed.)
+            bool feature_flags_missing = coordinationFeatureFlagsMissing(*zookeeper);
+            /// The flags are read once per Keeper connection, when the connection is established. Right
+            /// after a (re)start the freshly-attached view may read them before the connection settles
+            /// on the current Keeper, so this up-front check is not authoritative: doScheduling
+            /// re-checks before touching Keeper and stops the view gracefully if they turn out missing.
+            fiu_do_on(FailPoints::refresh_mv_skip_attach_feature_flag_check, { feature_flags_missing = false; });
+            if (feature_flags_missing)
+            {
+                /// Fresh CREATE rejects. ATTACH/restore must not throw (it would fail server startup),
+                /// so enter a permanent non-resumable "coordination unavailable" state instead.
+                if (!attach && !is_restore_from_backup)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Keeper server doesn't have all feature flags required by refreshable MV: MULTI_READ, CREATE_IF_NOT_EXISTS");
+
+                markCoordinationUnavailable();
+                return;
+            }
+
+            createCoordinationZnodesIfNeeded(*zookeeper, coordination.root_znode.toString(), is_restore_from_backup);
         }
-
-        /// Create znodes even if it's ATTACH query. This seems weird, possibly incorrect, but
-        /// currently both DatabaseReplicated and DatabaseShared seem to require this behavior.
-        if (!replica_path_existed)
+        catch (const Coordination::Exception & e)
         {
-            zookeeper->createAncestors(coordination.path);
-            Coordination::Requests ops;
-            ops.emplace_back(zkutil::makeCreateRequest(coordination.path, coordination.root_znode.toString(), zkutil::CreateMode::Persistent, /*ignore_if_exists*/ true));
-            ops.emplace_back(zkutil::makeCreateRequest(coordination.path + "/replicas", "", zkutil::CreateMode::Persistent, true));
-            ops.emplace_back(zkutil::makeCreateRequest(replica_path, "", zkutil::CreateMode::Persistent));
-
-            /// When restoring multiple tables from backup (e.g. a RESTORE DATABASE), the restored
-            /// refreshable materialized views shouldn't start refreshing on any replica until all
-            /// tables and their data is restored on all replicas. Otherwise things break:
-            ///  * Refresh may EXCHANGE+DROP a table before its data is restored. The restore will
-            ///    then fail when trying to write to a dropped table.
-            ///  * Refresh may see empty source table before they're restored, producing empty
-            ///    refresh result.
-            ///
-            /// Note that with replicated catalog a replicated database may be restored
-            /// by a RESTORE running on just one replica, so one replica needs to be able to unpause
-            /// refreshes on all replicas. This is the only reason why "paused" znode is a thing,
-            /// otherwise we could just use stop_requested.
-            if (is_restore_from_backup)
-                ops.emplace_back(zkutil::makeCreateRequest(coordination.path + "/paused", "restored from backup", zkutil::CreateMode::Persistent, /*ignore_if_exists*/ true));
-
-            zookeeper->multi(ops);
+            /// Server startup must not depend on Keeper being reachable; `doScheduling` retries.
+            if (!attach || is_restore_from_backup || !Coordination::isHardwareError(e.code))
+                throw;
+            LOG_WARNING(getLogger(), "Keeper is unavailable, will set up refresh coordination when it is reachable: {}", e.message());
+            coordination.znodes_setup_pending = true;
         }
 
         if (server_settings[ServerSetting::disable_insertion_and_mutation])
@@ -280,6 +288,38 @@ void RefreshTask::markCoordinationUnavailable()
     coordination.unavailable = true;
     scheduling.stop_requested = true;
     scheduling.unexpected_error = "Keeper server doesn't have all feature flags required by refreshable materialized view: MULTI_READ, CREATE_IF_NOT_EXISTS. The view is stopped.";
+}
+
+void RefreshTask::createCoordinationZnodesIfNeeded(zkutil::ZooKeeper & zookeeper, const String & root_znode_data, bool is_restore_from_backup) const
+{
+    String replica_path = coordination.path + "/replicas/" + coordination.replica_name;
+    if (zookeeper.exists(replica_path))
+        return;
+
+    /// Create znodes even if it's ATTACH query. This seems weird, possibly incorrect, but
+    /// currently both DatabaseReplicated and DatabaseShared seem to require this behavior.
+    zookeeper.createAncestors(coordination.path);
+    Coordination::Requests ops;
+    ops.emplace_back(zkutil::makeCreateRequest(coordination.path, root_znode_data, zkutil::CreateMode::Persistent, /*ignore_if_exists*/ true));
+    ops.emplace_back(zkutil::makeCreateRequest(coordination.path + "/replicas", "", zkutil::CreateMode::Persistent, true));
+    ops.emplace_back(zkutil::makeCreateRequest(replica_path, "", zkutil::CreateMode::Persistent));
+
+    /// When restoring multiple tables from backup (e.g. a RESTORE DATABASE), the restored
+    /// refreshable materialized views shouldn't start refreshing on any replica until all
+    /// tables and their data is restored on all replicas. Otherwise things break:
+    ///  * Refresh may EXCHANGE+DROP a table before its data is restored. The restore will
+    ///    then fail when trying to write to a dropped table.
+    ///  * Refresh may see empty source table before they're restored, producing empty
+    ///    refresh result.
+    ///
+    /// Note that with replicated catalog a replicated database may be restored
+    /// by a RESTORE running on just one replica, so one replica needs to be able to unpause
+    /// refreshes on all replicas. This is the only reason why "paused" znode is a thing,
+    /// otherwise we could just use stop_requested.
+    if (is_restore_from_backup)
+        ops.emplace_back(zkutil::makeCreateRequest(coordination.path + "/paused", "restored from backup", zkutil::CreateMode::Persistent, /*ignore_if_exists*/ true));
+
+    zookeeper.multi(ops);
 }
 
 void RefreshTask::createLogger(const StorageID & storage_id)
@@ -329,13 +369,29 @@ bool RefreshTask::canCreateOrDropOtherTables() const
 
 void RefreshTask::startup()
 {
-    if (start_paused || view->getContext()->getSettingsRef()[Setting::stop_refreshable_materialized_views_on_startup])
-        scheduling.stop_requested = true;
-    auto inner_table_id = isAppend() ? std::nullopt : std::make_optional(view->getTargetTableId());
-    view->getContext()->getRefreshSet().emplace(view->getStorageID(), inner_table_id, initial_dependencies, shared_from_this());
+    ContextMutablePtr context;
+    StorageID view_id = StorageID::createEmpty();
+    {
+        std::lock_guard guard(mutex);
 
-    std::lock_guard guard(mutex);
-    scheduleRefresh(guard);
+        /// shutdown() is allowed to run before or during startup() (see its declaration) and nulls `view`.
+        if (!view)
+            return;
+
+        if (start_paused || view->getContext()->getSettingsRef()[Setting::stop_refreshable_materialized_views_on_startup])
+            scheduling.stop_requested = true;
+        context = view->getContext();
+        view_id = view->getStorageID();
+        auto inner_table_id = isAppend() ? std::nullopt : std::make_optional(view->getTargetTableId());
+
+        /// `set_handle` is not thread safe and shutdown() resets it under `mutex`.
+        context->getRefreshSet().emplace(view_id, inner_table_id, initial_dependencies, shared_from_this());
+
+        scheduleRefresh(guard);
+    }
+
+    /// Outside `mutex`: notifying a dependent view locks that view's own task mutex.
+    context->getRefreshSet().notifyDependents(view_id);
 }
 
 void RefreshTask::finalizeRestoreFromBackup()
@@ -507,6 +563,8 @@ void RefreshTask::alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy
         refresh_settings = {};
         if (new_strategy.settings != nullptr)
             refresh_settings.applyChanges(new_strategy.settings->changes);
+        /// Redraw a pending `refresh_coordination_jitter_ms` delay with the new settings.
+        scheduling.jitter_drawn_for_version = -1;
 
         if (view)
             view_storage_id = view->getStorageID();
@@ -634,7 +692,7 @@ void RefreshTask::run()
         /// stays owed across a Keeper session loss or restart. One per replica, so repeats coalesce; any replica may run it.
         auto component_guard = Coordination::setCurrentComponent("RefreshTask::run");
         String path = coordination.path + "/" + requestZnodeName();
-        auto code = context->getZooKeeper()->tryCreate(path, coordination.replica_name, zkutil::CreateMode::Persistent);
+        auto code = context->getZooKeeper()->tryCreate(path, "1", zkutil::CreateMode::Persistent);
         if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNODEEXISTS)
             throw Coordination::Exception::fromPath(code, path);
     }
@@ -716,17 +774,16 @@ void RefreshTask::wait(const ContextPtr & context)
         if (!view)
             /// Table was dropped, or server shutdown. Stop waiting.
             return true;
+        if (coordination.root_znode.last_success_end_time > seen_success_end_time)
+            /// Refresh completed. Another one may have started already, or be about to start after
+            /// its `refresh_coordination_jitter_ms` delay; don't wait for it.
+            return true;
         if (state == RefreshState::Scheduling)
             /// We're not sure whether refresh is running. Keep waiting.
             return false;
         if (state == RefreshState::Running || state == RefreshState::RunningOnAnotherReplica)
-        {
-            if (coordination.root_znode.last_success_end_time > seen_success_end_time)
-                /// Refresh completed, and immediately another one started.
-                return true;
             /// Wait for refresh to complete.
             return false;
-        }
         /// No refresh running.
         return true;
     });
@@ -1026,6 +1083,15 @@ void RefreshTask::doScheduling(bool is_shutdown)
                 setState(RefreshState::Disabled, lock);
                 return;
             }
+
+            if (coordination.znodes_setup_pending)
+            {
+                String root_znode_data = coordination.root_znode.toString();
+                lock.unlock();
+                createCoordinationZnodesIfNeeded(*zookeeper, root_znode_data, /*is_restore_from_backup=*/ false);
+                lock.lock();
+                coordination.znodes_setup_pending = false;
+            }
         }
         readZnodesIfNeeded(zookeeper, lock);
         chassert(lock.owns_lock());
@@ -1248,6 +1314,29 @@ void RefreshTask::doScheduling(bool is_shutdown)
             return;
         }
 
+        /// Wait a random delay before racing the other replicas to start the refresh, otherwise the
+        /// replica with the lowest latency to the Keeper leader would win nearly every time.
+        if (coordination.coordinated && !out_of_schedule)
+        {
+            auto now = std::chrono::steady_clock::now();
+            if (scheduling.jitter_drawn_for_version != coordination.root_znode.version)
+            {
+                scheduling.jitter_drawn_for_version = coordination.root_znode.version;
+                scheduling.jitter_deadline = now + drawCoordinationJitter(refresh_settings[RefreshSetting::refresh_coordination_jitter_ms]);
+            }
+            if (now < scheduling.jitter_deadline)
+            {
+                auto delay = std::chrono::ceil<std::chrono::milliseconds>(scheduling.jitter_deadline - now);
+                /// Not later than the takeover check above, as this timer overwrites the one set there.
+                if (takeover_deadline != std::chrono::system_clock::time_point::max())
+                    delay = std::min(delay, std::chrono::ceil<std::chrono::milliseconds>(takeover_deadline - start_time));
+                scheduling_task->scheduleAfter(delay.count());
+                /// Not Scheduled: the refresh is due, so SYSTEM WAIT VIEW should keep waiting for it.
+                setState(RefreshState::Scheduling, lock);
+                return;
+            }
+        }
+
         /// The time to start next refresh is now!
 
         /// Write to keeper.
@@ -1375,7 +1464,14 @@ void RefreshTask::executeRefresh()
         znode.last_success_dependencies = std::move(execution.dependencies);
         znode.previous_attempt_error = "";
         znode.attempt_number = 0;
-        znode.randomize();
+        znode.randomness_obsolete = drawRandomness();
+    }
+    else if (retriesExhausted(znode))
+    {
+        /// `determineNextRefreshTime` will skip to the next scheduled refresh as if this one succeeded.
+        /// Consume the dependency refreshes this attempt ran after, as a success would. Otherwise they
+        /// still look new, and a view without REFRESH EVERY starts another refresh right away, forever.
+        znode.last_success_dependencies = std::move(execution.dependencies);
     }
     execution.znode = znode;
 
@@ -1424,7 +1520,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
             /// truth on resume; otherwise resume from the cursor in the Keeper coordination znode.
             stream_cursor = execution.znode.cursor;
             StoragePtr target_table = view->getTargetTable();
-            if (auto * object_storage = dynamic_cast<StorageObjectStorage *>(target_table.get());
+            if (auto * object_storage = castStorage<StorageObjectStorage>(target_table, DeferredTable::Load).get();
                 object_storage && object_storage->isTransactionalRefreshTarget())
             {
                 cursor_persisted_by_target = true;
@@ -1478,7 +1574,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
             });
 
             /// Carry the refresh query's normalized hash so that `NORMALIZED_QUERY_HASH` quotas account
-            /// the refresh write (`WRITTEN_BYTES` pre-check and `CountingTransform`) to the refresh
+            /// the refresh write (`WRITTEN_ROWS`/`WRITTEN_BYTES` pre-check and `CountingTransform`) to the refresh
             /// pattern's bucket instead of the shared hash-0 bucket.
             refresh_context->setNormalizedQueryHash(normalized_query_hash);
             refresh_context->setProgressCallback([this](const Progress & prog)
@@ -1693,6 +1789,21 @@ void RefreshTask::syncDependenciesForRefresh(const std::vector<StorageID> & deps
     }
 }
 
+/// The retry instant is widened s -> ms -> us -> ns, so it must fit every unit. 9e11 s (year ~30489)
+/// also keeps CalendarTimeInterval::floor within std::chrono::year, which holds a short.
+static constexpr std::chrono::seconds::rep max_last_attempt_seconds = 900'000'000'000;
+static constexpr std::chrono::milliseconds::rep max_delay_ms = 3'000'000'000'000;
+static constexpr std::chrono::milliseconds::rep max_when_ms = max_last_attempt_seconds * 1000 + max_delay_ms;
+static_assert(max_when_ms <= std::numeric_limits<std::chrono::milliseconds::rep>::max() / 1000);
+static_assert(max_when_ms * 1000 <= std::numeric_limits<std::chrono::system_clock::rep>::max());
+static_assert(max_delay_ms * 1'000'000 <= std::numeric_limits<std::chrono::nanoseconds::rep>::max());
+
+bool RefreshTask::retriesExhausted(const CoordinationZnode & znode) const
+{
+    Int64 retries = refresh_settings[RefreshSetting::refresh_retries];
+    return retries >= 0 && znode.attempt_number > retries;
+}
+
 static std::chrono::milliseconds backoff(Int64 retry_idx, const RefreshSettings & refresh_settings)
 {
     UInt64 delay_ms = 0;
@@ -1702,7 +1813,8 @@ static std::chrono::milliseconds backoff(Int64 retry_idx, const RefreshSettings 
         delay_ms = refresh_settings[RefreshSetting::refresh_retry_initial_backoff_ms] * multiplier;
     else
         delay_ms = refresh_settings[RefreshSetting::refresh_retry_max_backoff_ms];
-    return std::chrono::milliseconds(delay_ms);
+    /// Either branch can return an arbitrary setting value; clamp while it is still unsigned.
+    return std::chrono::milliseconds(std::min(delay_ms, UInt64(max_delay_ms)));
 }
 
 std::tuple<std::chrono::system_clock::time_point, bool /*waiting_for_dependencies*/, RefreshTask::CoordinationZnode>
@@ -1710,7 +1822,10 @@ RefreshTask::determineNextRefreshTime(std::chrono::system_clock::time_point now,
 {
     chassert(lock.owns_lock());
     auto znode = coordination.root_znode;
-    if (refresh_settings[RefreshSetting::refresh_retries] >= 0 && znode.attempt_number > refresh_settings[RefreshSetting::refresh_retries])
+    /// last_attempt_time comes from Keeper unvalidated.
+    znode.last_attempt_time = std::chrono::sys_seconds(std::chrono::seconds(std::clamp(
+        znode.last_attempt_time.time_since_epoch().count(), -max_last_attempt_seconds, max_last_attempt_seconds)));
+    if (retriesExhausted(znode))
     {
         /// Skip to the next scheduled refresh, as if a refresh succeeded.
         znode.last_completed_timeslot = refresh_schedule.timeslotForCompletedRefresh(znode.last_completed_timeslot, znode.last_attempt_time, znode.last_attempt_time, false);
@@ -1797,7 +1912,14 @@ RefreshTask::determineNextRefreshTime(std::chrono::system_clock::time_point now,
     if (when == std::chrono::system_clock::time_point::max())
         waiting_for_dependencies = true;
     else
-        when = refresh_schedule.addRandomSpread(when, znode.randomness);
+    {
+        if (znode.last_completed_timeslot != scheduling.randomness_drawn_for_timeslot)
+        {
+            scheduling.randomness_drawn_for_timeslot = znode.last_completed_timeslot;
+            scheduling.randomness = drawRandomness();
+        }
+        when = refresh_schedule.addRandomSpread(when, scheduling.randomness);
+    }
 
     znode.previous_attempt_error = "";
     if (!znode.last_attempt_succeeded && znode.last_attempt_time.time_since_epoch().count() != 0)
@@ -2235,11 +2357,6 @@ void RefreshTask::AllDependenciesInfo::readText(ReadBuffer & in)
     skipWhitespaceIfAny(in, /*one_line=*/ true);
 }
 
-void RefreshTask::CoordinationZnode::randomize()
-{
-    randomness = std::uniform_int_distribution<Int64>(Int64(-1e9), Int64(1e9))(thread_local_rng);
-}
-
 String RefreshTask::CoordinationZnode::toString() const
 {
     /// "format version" should be incremented when making incompatible change, to make older
@@ -2267,7 +2384,7 @@ String RefreshTask::CoordinationZnode::toString() const
         << "last_attempt_succeeded: " << last_attempt_succeeded << "\n"
         << "previous_attempt_error: " << escape << previous_attempt_error << "\n"
         << "attempt_number: " << attempt_number << "\n"
-        << "randomness: " << randomness << "\n"
+        << "randomness: " << randomness_obsolete << "\n"
         << "refresh_running: " << refresh_running << "\n"
         << "last_success_end_time_ns: " << Int64(last_success_end_time.time_since_epoch().count()) << "\n";
 
@@ -2366,7 +2483,7 @@ void RefreshTask::CoordinationZnode::parse(const String & data, bool running_zno
     required_field("last_attempt_succeeded", last_attempt_succeeded);
     required_field("previous_attempt_error", previous_attempt_error);
     required_field("attempt_number", attempt_number);
-    required_field("randomness", randomness);
+    required_field("randomness", randomness_obsolete);
 
     refresh_running = running_znode_exists;
     optional_field("refresh_running", refresh_running);
