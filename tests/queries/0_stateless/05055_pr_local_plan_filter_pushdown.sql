@@ -11,6 +11,8 @@
 -- Pin to default: CI randomizes parallel_replicas_filter_pushdown off, which changes the pushed-down
 -- read condition this test asserts.
 SET parallel_replicas_filter_pushdown = 1;
+-- Disable force_primary_key_reverse_order: the test checks `Read type: InOrder`, which becomes `InReverseOrder` with a reversed sorting key
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_pr_local_pd;
 DROP TABLE IF EXISTS t_pr_local_pd_lambda_key;

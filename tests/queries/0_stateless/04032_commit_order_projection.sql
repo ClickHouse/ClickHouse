@@ -6,8 +6,8 @@ SET explain_query_plan_default = 'legacy';
 -- would take that projection for them too regardless of cost, and both sections would then print
 -- the same commit order. The cost-based choice the index-lookup EXPLAIN relies on is unaffected.
 SET prefer_optimize_projection = 0;
-
-
+-- Commit order projection tracks physical insertion order via _block_number/_block_offset which changes under reversed key.
+SET force_primary_key_reverse_order = 0;
 drop table if exists mt_with_commit_order sync;
 
 CREATE TABLE mt_with_commit_order(

@@ -5,6 +5,9 @@
 -- below, so pin the adaptive aggregator settings that the randomizer changes to their defaults.
 SET adaptive_aggregator_freeze_threshold = 16384, adaptive_aggregator_freeze_threshold_bytes = 4194304, adaptive_aggregator_disable_thaw = 0;
 
+-- Disable force_primary_key_reverse_order: the reference pins granule skipping by the primary key, which depends on the sorting key direction
+SET force_primary_key_reverse_order = 0;
+
 -- `GROUP BY key [ORDER BY key] LIMIT n` publishes the boundary of the aggregation's top-K heap to
 -- the `MergeTree` reading step (`enable_group_by_top_k_dynamic_filtering`): rows whose key lies
 -- beyond the boundary are dropped by a PREWHERE before the other columns are read, and granules

@@ -10,6 +10,10 @@ SET allow_suspicious_variant_types = 1;
 -- The index analysis needs the exact values of the runtime filter, whose set is bounded by both settings below
 -- (a local set also by the bloom filter size), so pin them against the settings randomization.
 SET join_runtime_filter_exact_values_limit = 10000, join_runtime_bloom_filter_bytes = 524288;
+-- Disable force_primary_key_reverse_order: the check of `RuntimeFilterRowsPassed` for the `ANTI JOIN` relies on the rows with the bytes 0 and 1 being in the first block
+-- of `probe_bool_set`. The runtime filter passes almost all rows, so it is disabled as poorly performing after the first block, and with a descending key
+-- (and the probe side read in several blocks, as on s3) the only rows it rejects are in a block it skips.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS probe_u8;
 DROP TABLE IF EXISTS probe_u8_si;

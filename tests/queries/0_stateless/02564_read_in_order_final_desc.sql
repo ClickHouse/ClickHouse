@@ -1,3 +1,6 @@
+-- Disable force_primary_key_reverse_order: Tests read-in-order optimization sensitive to sort direction
+SET force_primary_key_reverse_order = 0;
+
 SET explain_query_plan_default = 'legacy';
 SET optimize_read_in_order = 1;
 -- Pin the non-lazy FINAL plan: query_plan_optimize_lazy_final rewrites FINAL into
