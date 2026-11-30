@@ -96,7 +96,9 @@ run_case()
     local done=0
     while (( SECONDS < deadline ))
     do
-        done=$(timeout --foreground -k 1 "$((deadline - SECONDS))" $CLICKHOUSE_CLIENT --max_execution_time 10 --query "
+        local mutation_remaining=$((deadline - SECONDS))
+        (( mutation_remaining > 0 )) || break
+        done=$(timeout --foreground -k 1 "$mutation_remaining" $CLICKHOUSE_CLIENT --max_execution_time 10 --query "
             SELECT count() = 2 AND countIf(is_done) = 2
             FROM system.mutations
             WHERE database = currentDatabase() AND table = '${table}'
@@ -130,7 +132,9 @@ run_case()
         local logged=0
         while (( SECONDS < deadline ))
         do
-            logged=$(timeout --foreground -k 1 "$((deadline - SECONDS))" $CLICKHOUSE_CLIENT --max_execution_time 10 --multiquery --query "
+            local remaining=$((deadline - SECONDS))
+            (( remaining > 0 )) || break
+            logged=$(timeout --foreground -k 1 "$remaining" $CLICKHOUSE_CLIENT --max_execution_time 60 --multiquery --query "
                 SYSTEM FLUSH LOGS part_log;
                 SELECT count() >= 2 ${log_filter}
             ")

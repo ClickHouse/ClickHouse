@@ -50,7 +50,8 @@ logged=0
 while (( SECONDS < poll_deadline ))
 do
     poll_seconds=$((poll_deadline - SECONDS))
-    logged=$(timeout --foreground -k 1 "$poll_seconds" $CLICKHOUSE_CLIENT --max_execution_time 10 --multiquery --query "
+    (( poll_seconds > 0 )) || break
+    logged=$(timeout --foreground -k 1 "$poll_seconds" $CLICKHOUSE_CLIENT --max_execution_time 60 --multiquery --query "
         SYSTEM FLUSH LOGS part_log;
         SELECT count() > 0
         FROM system.part_log
@@ -74,7 +75,7 @@ then
     exit 1
 fi
 
-$CLICKHOUSE_CLIENT --max_execution_time 10 --query "
+$CLICKHOUSE_CLIENT --max_execution_time 60 --query "
     SELECT 'barrier', count() > 0 AND sum(ProfileEvents['RowMaskActionBatches']) = 0
     FROM system.part_log
     WHERE event_date >= yesterday() AND event_time >= now() - 600

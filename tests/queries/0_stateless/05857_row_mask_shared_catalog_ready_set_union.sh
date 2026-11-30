@@ -73,7 +73,7 @@ do
         'SYSTEM FLUSH LOGS ON CLUSTER test_cluster_shared_catalog part_log' >/dev/null
     poll_seconds=$((poll_deadline - SECONDS))
     (( poll_seconds > 0 )) || break
-    both_logged=$(timeout --foreground -k 1 "$poll_seconds" $CLICKHOUSE_CLIENT --max_execution_time 10 --query "
+    both_logged=$(timeout --foreground -k 1 "$poll_seconds" $CLICKHOUSE_CLIENT --max_execution_time 60 --query "
         SELECT countIf(table = 'test_05857_off') > 0 AND countIf(table = 'test_05857_on') > 0
         FROM clusterAllReplicas('test_cluster_shared_catalog', system.part_log)
         WHERE event_date >= yesterday()

@@ -128,7 +128,7 @@ run_case()
     do
         local remaining=$((deadline - SECONDS))
         (( remaining > 0 )) || break
-        logged=$(timeout --foreground -k 1 "$remaining" $CLICKHOUSE_CLIENT --max_execution_time 10 --multiquery --query "
+        logged=$(timeout --foreground -k 1 "$remaining" $CLICKHOUSE_CLIENT --max_execution_time 60 --multiquery --query "
             SYSTEM FLUSH LOGS part_log;
             SELECT count() > 0 ${log_filter}
         ")

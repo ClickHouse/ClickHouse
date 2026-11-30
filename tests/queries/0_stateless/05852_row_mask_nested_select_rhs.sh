@@ -133,9 +133,12 @@ run_case()
     "
     local deadline=$((SECONDS + 60))
     local logged=0
+    local poll_seconds
     while (( SECONDS < deadline ))
     do
-        logged=$(timeout --foreground -k 1 12 $CLICKHOUSE_CLIENT --max_execution_time 10 --multiquery --query "
+        poll_seconds=$((deadline - SECONDS))
+        (( poll_seconds > 0 )) || break
+        logged=$(timeout --foreground -k 1 "$poll_seconds" $CLICKHOUSE_CLIENT --max_execution_time 60 --multiquery --query "
             SYSTEM FLUSH LOGS part_log;
             SELECT arraySort(arrayDistinct(arrayFlatten(groupArray(mutation_ids)))) = ${queued_ids}
             ${log_filter}

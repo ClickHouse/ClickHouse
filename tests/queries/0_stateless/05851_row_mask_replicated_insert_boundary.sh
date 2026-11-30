@@ -214,7 +214,9 @@ run_case()
     local logged=0
     while (( SECONDS < deadline ))
     do
-        logged=$($CLICKHOUSE_CLIENT --max_execution_time 10 --multiquery --query "
+        local remaining=$((deadline - SECONDS))
+        (( remaining > 0 )) || break
+        logged=$(timeout --foreground -k 1 "$remaining" $CLICKHOUSE_CLIENT --max_execution_time 60 --multiquery --query "
             SYSTEM FLUSH LOGS part_log;
             SELECT countIf(rows = 4 AND arraySort(mutation_ids) = ${mutation_ids}) >= 1
                 AND countIf(rows = 3 AND arraySort(mutation_ids) = [arrayElement(${mutation_ids}, 2)]) >= 1

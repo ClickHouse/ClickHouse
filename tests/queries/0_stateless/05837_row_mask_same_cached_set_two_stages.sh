@@ -72,7 +72,7 @@ run_case()
         timeout --foreground -k 1 "$poll_seconds" $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS part_log" >/dev/null
         poll_seconds=$((deadline - SECONDS))
         (( poll_seconds > 0 )) || break
-        logged=$(timeout --foreground -k 1 "$poll_seconds" $CLICKHOUSE_CLIENT --max_execution_time 10 --query "
+        logged=$(timeout --foreground -k 1 "$poll_seconds" $CLICKHOUSE_CLIENT --max_execution_time 60 --query "
             SELECT count() > 0 ${log_filter}
         ")
         [[ "$logged" == 1 ]] && break
