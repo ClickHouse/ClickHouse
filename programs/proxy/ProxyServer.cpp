@@ -21,6 +21,7 @@
 #include <base/errnoToString.h>
 
 #include <algorithm>
+#include <memory>
 #include <cerrno>
 #include <sched.h>
 #include <sys/socket.h>
@@ -127,23 +128,37 @@ void onHandlerFinished(silk::FiberFuture * future) noexcept
 }
 
 /// Spawn a connection handler. It is registered until its fiber completes, so that the server can end it and wait for it.
-void spawnConnection(int fd, const FrontendContext * ctx, ConnectionRegistry * connections)
+/// Called from the `noexcept` accept loop: a failure to admit the connection drops only this connection.
+void spawnConnection(int fd, const FrontendContext * ctx, ConnectionRegistry * connections) noexcept
 {
-    auto * future = new HandlerFuture;
-    future->connections = connections;
-    future->fd = fd;
-    connections->add(fd);
-    int run_result = silk::FiberScheduler::run(connectionFiber, HandlerParams{fd, ctx}, future);
+    std::unique_ptr<HandlerFuture> future;
+    try
+    {
+        future = std::make_unique<HandlerFuture>();
+        future->connections = connections;
+        future->fd = fd;
+        connections->add(fd);
+    }
+    catch (...)
+    {
+        [[maybe_unused]] int err = ::close(fd);
+        LOG_WARNING(ctx->log, "Cannot admit a new connection; dropping it: {}", getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+        return;
+    }
+
+    int run_result = silk::FiberScheduler::run(connectionFiber, HandlerParams{fd, ctx}, future.get());
     if (run_result != 0)
     {
         LOG_WARNING(ctx->log, "Cannot allocate a fiber for a new connection; dropping it");
         connections->remove(fd);
-        delete future;
         [[maybe_unused]] int err = ::close(fd);
         return;
     }
-    if (!future->subscribe(onHandlerFinished))
-        onHandlerFinished(future);    /// The handler already finished; clean up now.
+
+    /// From now on the future is owned by `onHandlerFinished`.
+    auto * handler = future.release();
+    if (!handler->subscribe(onHandlerFinished))
+        onHandlerFinished(handler);    /// The handler already finished; clean up now.
 }
 
 /// Errors that persist until some resource is released. Retrying them without a pause busy-spins a scheduler thread.
