@@ -11,6 +11,8 @@ SET optimize_use_implicit_projections = 0;
 SET enable_parallel_replicas = 0;
 SET use_query_condition_cache = 0;
 SET use_skip_indexes_on_data_read = 1;
+-- A throwing `max_rows_to_read` (set by the test profile) makes index analysis prune instead of the read.
+SET max_rows_to_read = 0, max_rows_to_read_leaf = 0;
 
 DROP TABLE IF EXISTS t_lc_on_read;
 CREATE TABLE t_lc_on_read (id UInt64, s LowCardinality(String)) ENGINE = MergeTree ORDER BY id
