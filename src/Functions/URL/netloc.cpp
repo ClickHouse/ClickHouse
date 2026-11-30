@@ -80,7 +80,7 @@ struct ExtractNetloc
                 case '/':
                 case '?':
                 case '#':
-                    return std::string_view(start_of_host, pos - start_of_host);
+                    return std::string_view(start_of_host, std::min(pos, hostname_end) - start_of_host);
                 case '@': /// foo:bar@example.ru
                     has_identification = true;
                     hostname_end = end;
