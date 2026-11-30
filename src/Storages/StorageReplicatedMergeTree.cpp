@@ -10619,7 +10619,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
                 for (const auto & dst_part : dst_parts)
                     dest_table_storage->lockSharedData(*dst_part, false, /*hardlinked_files*/ {});
 
-                /// Only after the size checks of the destination above, so that a rejected query keeps the deduplication blocks of the partition.
+                /// Only after the destination's size checks above, so that a rejected query keeps the partition's deduplication blocks.
                 clearBlocksInPartition(*zookeeper, drop_range.getPartitionId(), drop_range.min_block, drop_range.max_block);
 
                 Coordination::Error code = dest_zookeeper->tryMulti(ops, op_results);
