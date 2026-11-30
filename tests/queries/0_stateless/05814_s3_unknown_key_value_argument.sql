@@ -13,6 +13,8 @@ SELECT * FROM icebergS3('http://localhost:11111/test/05814_no_such_table/', foo_
 CREATE TABLE t_05814_engine (a UInt8, b UInt8, c UInt8) ENGINE = S3('http://localhost:11111/test/a.tsv', 'TSV', foo_bar = 'x'); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_05814_as AS s3('http://localhost:11111/test/a.tsv', 'TSV', 'a UInt8, b UInt8, c UInt8', foo_bar = 'x'); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_05814_queue (a String) ENGINE = S3Queue('http://localhost:11111/test/05814_queue/*', 'CSV', foo_bar = 'x') SETTINGS mode = 'unordered'; -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM (SELECT * FROM loop(s3('http://localhost:11111/test/a.tsv', 'TSV', 'a UInt8, b UInt8, c UInt8', foo_bar = 'x')) LIMIT 1); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM viewIfPermitted(SELECT 1 AS a, 2 AS b, 3 AS c ELSE s3('http://localhost:11111/test/a.tsv', 'TSV', 'a UInt8, b UInt8, c UInt8', foo_bar = 'x')); -- { serverError BAD_ARGUMENTS }
 
 -- Every key the parser reads is still accepted.
 SELECT count() FROM s3('http://localhost:11111/test/a.tsv', format = 'TSV', structure = 'a UInt8, b UInt8, c UInt8', compression_method = 'none', no_sign = 1, storage_class_name = 'STANDARD');
