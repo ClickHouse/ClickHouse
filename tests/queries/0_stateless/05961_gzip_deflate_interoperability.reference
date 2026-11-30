@@ -1,0 +1,65 @@
+Reading what the reference implementation has written
+level_0.gz: OK
+level_1.gz: OK
+level_2.gz: OK
+level_6.gz: OK
+level_9.gz: OK
+level_0.deflate: OK
+level_1.deflate: OK
+level_2.deflate: OK
+level_6.deflate: OK
+level_9.deflate: OK
+filtered.gz: OK
+huffman_only.gz: OK
+rle.gz: OK
+fixed.gz: OK
+fixed.deflate: OK
+window_512.gz: OK
+window_512.deflate: OK
+window_4096.deflate: OK
+mem_level_1.gz: OK
+mem_level_9.gz: OK
+sync_flushes.gz: OK
+full_flushes.gz: OK
+sync_flushes.deflate: OK
+header_fields.gz: OK
+header_name.gz: OK
+header_crc.gz: OK
+concatenated.gz: OK
+concatenated.deflate: OK
+empty.gz: OK
+empty.deflate: OK
+Reading damaged files
+truncated.gz: CANNOT_DECOMPRESS 
+truncated_trailer.gz: CANNOT_DECOMPRESS 
+damaged.gz: CANNOT_DECOMPRESS 
+wrong_crc.gz: CANNOT_DECOMPRESS 
+wrong_size.gz: CANNOT_DECOMPRESS 
+not_gzip.gz: CANNOT_DECOMPRESS 
+garbage_after.gz: CANNOT_DECOMPRESS 
+reserved_flag.gz: CANNOT_DECOMPRESS 
+wrong_header_crc.gz: CANNOT_DECOMPRESS 
+truncated.deflate: CANNOT_DECOMPRESS 
+wrong_adler.deflate: CANNOT_DECOMPRESS 
+not_zlib.deflate: CANNOT_DECOMPRESS 
+preset_dictionary.deflate: CANNOT_DECOMPRESS 
+Writing with all the levels, and the reference implementation reads it
+level 0: OK OK
+level 1: OK OK
+level 2: OK OK
+level 3: OK OK
+level 4: OK OK
+level 5: OK OK
+level 6: OK OK
+level 7: OK OK
+level 8: OK OK
+level 9: OK OK
+level 10: OK OK
+level 11: OK OK
+level 12: OK OK
+parallel, level 1: OK
+parallel, level 3: OK
+parallel, level 6: OK
+parallel, level 9: OK
+the level 0 does not compress: True
+higher levels compress better: True

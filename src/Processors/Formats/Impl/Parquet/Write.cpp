@@ -2,7 +2,6 @@
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
 #include <Processors/Formats/Impl/Parquet/ALPEncoding.h>
 #include <lz4.h>
-#include <zlib.h>
 #include <variant>
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
@@ -17,7 +16,8 @@
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnObject.h>
 #include <IO/WriteHelpers.h>
-#include <IO/Libdeflate.h>
+#include <IO/Deflate/Checksums.h>
+#include <IO/DeflateOneShot.h>
 #include <Common/WKB.h>
 #include <Common/config_version.h>
 #include <base/arithmeticOverflow.h>
@@ -1018,22 +1018,19 @@ void compressAppend(char * source, size_t size, PODArray<char> & out, Compressio
         }
 #endif
 
-#if USE_LIBDEFLATE
-        /// One-shot libdeflate for gzip: the page is already fully in memory, and libdeflate is faster
-        /// and compresses better than the streaming zlib path. Levels outside libdeflate's [1, 12]
-        /// range (e.g. level 0 = store) keep using the streaming path below.
+        /// The page is already fully in memory, so it is compressed at once: it is faster and compresses better
+        /// than the compression by parts in a buffer. The levels outside of [1, 12] go through the buffer below.
         case CompressionMethod::Gzip: {
             if (level >= 1 && level <= 12)
             {
-                const size_t max_dest_size = Libdeflate::compressBound(method, level, size);
+                const size_t max_dest_size = DeflateOneShot::compressBound(method, size);
                 out.resize(offset + max_dest_size);
-                size_t compressed_size = Libdeflate::compress(method, level, source, size, out.data() + offset, max_dest_size);
+                size_t compressed_size = DeflateOneShot::compress(method, level, source, size, out.data() + offset, max_dest_size);
                 out.resize(offset + compressed_size);
                 return;
             }
             [[fallthrough]];
         }
-#endif
 
         default:
         {
@@ -1947,7 +1944,7 @@ void writeColumnImpl(
 
         if (options.write_checksums)
         {
-            uint32_t crc = static_cast<uint32_t>(crc32_z(0, reinterpret_cast<const Bytef *>(compressed.data()), compressed.size()));
+            uint32_t crc = Deflate::crc32(0, compressed.data(), compressed.size());
             header.__set_crc(crc);
         }
 
@@ -2047,7 +2044,7 @@ void writeColumnImpl(
 
             if (options.write_checksums)
             {
-                uint32_t crc = static_cast<uint32_t>(crc32_z(0, reinterpret_cast<const Bytef *>(compressed.data()), compressed.size()));
+                uint32_t crc = Deflate::crc32(0, compressed.data(), compressed.size());
                 header.__set_crc(crc);
             }
 

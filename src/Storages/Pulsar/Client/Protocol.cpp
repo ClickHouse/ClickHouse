@@ -6,12 +6,12 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
+#include <IO/Deflate/Deflate.h>
 #include <base/unaligned.h>
 
 #include <crc32c/crc32c.h>
 #include <lz4.h>
 #include <snappy.h>
-#include <zlib.h>
 #include <zstd.h>
 
 #include <fmt/format.h>
@@ -136,45 +136,42 @@ bool decompress(Int32 codec, std::string_view in, char * out, size_t size)
         }
         case PulsarProto::ZLIB:
         {
-            if (in.size() > std::numeric_limits<uInt>::max())
+            /// The header of zlib: the method is DEFLATE, the window is not larger than 32 KiB, the check bits,
+            /// and no preset dictionary.
+            static constexpr size_t header_size = 2;
+            static constexpr size_t trailer_size = 4;
+            if (in.size() < header_size)
                 return false;
-            z_stream stream{};
-            int res = inflateInit(&stream);
-            if (res == Z_MEM_ERROR)
-                throw std::bad_alloc();
-            if (res != Z_OK)
+            const UInt8 cmf = static_cast<UInt8>(in[0]);
+            const UInt8 flags = static_cast<UInt8>(in[1]);
+            if ((cmf & 0x0F) != 8 || (cmf >> 4) > 7 || ((static_cast<UInt32>(cmf) << 8) | flags) % 31 != 0 || (flags & 0x20))
                 return false;
-            stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(in.data()));
-            stream.avail_in = static_cast<uInt>(in.size());
-            stream.next_out = reinterpret_cast<Bytef *>(out);
-            stream.avail_out = static_cast<uInt>(size);
 
-            /// Block by block, so that `data_type` tells where the input ended. One byte past the size catches longer output.
-            Bytef extra = 0;
-            int data_type = 0;
-            while (true)
+            const UInt8 * const body = reinterpret_cast<const UInt8 *>(in.data()) + header_size;
+            const size_t body_size = in.size() - header_size;
+
+            Deflate::Decompressor decompressor;
+            size_t in_used = 0;
+            size_t out_used = 0;
+            const Deflate::DecompressStatus status = decompressor.decompress(
+                body, body_size, false, reinterpret_cast<UInt8 *>(out), size, 0, in_used, out_used);
+
+            if (status == Deflate::DecompressStatus::Success)
             {
-                if (stream.avail_out == 0 && stream.total_out == size)
-                {
-                    stream.next_out = &extra;
-                    stream.avail_out = 1;
-                }
-                res = inflate(&stream, Z_BLOCK);
-                if (res != Z_OK || stream.total_out > size)
-                    break;
-                data_type = stream.data_type;
+                /// The stream is complete: Adler-32 of the data follows.
+                return out_used == size
+                    && body_size - in_used >= trailer_size
+                    && unalignedLoadBigEndian<UInt32>(body + in_used) == Deflate::adler32(1, out, out_used);
             }
-            const uLong total_out = stream.total_out;
-            const uInt remaining_in = stream.avail_in;
-            inflateEnd(&stream);
-            if (res == Z_MEM_ERROR)
-                throw std::bad_alloc();
 
-            /// The Java client ends the stream with a sync flush, without the final block and the checksum: accept it
-            /// when all input is consumed at a block boundary (128) outside of the final block (64), as the C++ client does.
-            const bool complete = res == Z_STREAM_END
-                || (res == Z_BUF_ERROR && remaining_in == 0 && (data_type & 128) != 0 && (data_type & 64) == 0);
-            return complete && total_out == size;
+            /// The Java client ends the stream with a sync flush, without the final block and the checksum:
+            /// accept it when all input is consumed at a boundary of blocks, and the last block was not seen,
+            /// as the C++ client does. Otherwise the data is invalid, truncated, or longer than `size`.
+            return status == Deflate::DecompressStatus::NeedInput
+                && out_used == size
+                && in_used == body_size
+                && decompressor.isAtBlockBoundary()
+                && !decompressor.isInLastBlock();
         }
         case PulsarProto::SNAPPY:
         {

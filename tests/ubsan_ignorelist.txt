@@ -45,3 +45,9 @@ src:*/widechar_width/*
 # attributes and one more chance to miss a sibling.
 src:*/Client/BuzzHouse/Utils/HugeInt.cpp
 src:*/Client/BuzzHouse/Utils/UHugeInt.cpp
+
+# The implementation of DEFLATE, zlib and gzip: the hash functions and the 16-bit positions of the
+# match finders, the buffer of bits of the decoder (the count of bits is updated by subtracting
+# a whole table entry), CRC-32 and Adler-32 - all of it is arithmetic modulo 2^16, 2^32 or 2^64
+# by construction, in almost every function of the library.
+src:*/IO/Deflate/*

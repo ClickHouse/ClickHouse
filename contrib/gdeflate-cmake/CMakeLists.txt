@@ -4,9 +4,9 @@
 # Upstream: https://github.com/NVIDIA/libdeflate (branch `gdeflate`), a fork of libdeflate; ClickHouse builds its fork
 # https://github.com/ClickHouse/libdeflate (branch `gdeflate`), which bounds every read and write by its buffer.
 #
-# Only the parts of the fork that GDeflate needs are built. The fork exports the same symbols as libdeflate, which
-# ClickHouse also links (contrib/libdeflate-cmake), so each of them is renamed by a header that every translation
-# unit of the fork includes first, and that `include/gdeflate.h` includes for ClickHouse.
+# Only the parts of the fork that GDeflate needs are built. The fork exports the same symbols as libdeflate,
+# so each of them is renamed by a header that every translation unit of the fork includes first, and that
+# `include/gdeflate.h` includes for ClickHouse: a program that also links the original libdeflate keeps working.
 
 set(LIBRARY_DIR "${ClickHouse_SOURCE_DIR}/contrib/gdeflate")
 

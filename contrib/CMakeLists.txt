@@ -63,7 +63,16 @@ if (USE_MUSL)
     add_contrib (libucontext-cmake libucontext)
 endif()
 add_contrib (abseil-cpp-cmake abseil-cpp)
-add_contrib (zlib-ng-cmake zlib-ng)
+
+# zlib is not a third-party library: DEFLATE and the zlib and gzip formats are implemented in `src/IO/Deflate`,
+# which also provides the C API of zlib (`zlib.h`) for the third-party libraries.
+add_library (_zlib INTERFACE)
+target_link_libraries (_zlib INTERFACE clickhouse_deflate)
+target_include_directories (_zlib SYSTEM BEFORE INTERFACE "${ClickHouse_SOURCE_DIR}/src/IO/Deflate/compat")
+# `minizip-ng` includes `zlib-ng.h` instead of `zlib.h` unless this is defined.
+target_compile_definitions (_zlib INTERFACE ZLIB_COMPAT)
+add_library (ch_contrib::zlib ALIAS _zlib)
+
 add_contrib (google-protobuf-cmake google-protobuf)
 add_contrib (grpc-cmake grpc)
 # Declared here rather than in `arrow-cmake`, because `flatbuffers-cmake` below builds `flatc` only
@@ -104,7 +113,6 @@ add_contrib (libcpuid-cmake libcpuid)
 add_contrib (libdivide-cmake)
 add_contrib (libmetrohash)
 add_contrib (lz4-cmake lz4)
-add_contrib (libdeflate-cmake libdeflate)
 add_contrib (gdeflate-cmake gdeflate)
 add_contrib (murmurhash)
 add_contrib (replxx-cmake replxx)

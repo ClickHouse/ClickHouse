@@ -14,7 +14,7 @@
 #include <Processors/Chunk.h>
 
 #include <roaring/roaring64map.hh>
-#include <zlib.h>
+#include <IO/Deflate/Checksums.h>
 
 namespace DB
 {
@@ -46,8 +46,7 @@ String serializeDeletionVectorBlob(roaring::Roaring64Map & positions)
     buf.write(vector_bytes.data(), vector_bytes.size());
 
     const std::string_view written = buf.stringView();
-    const auto crc = static_cast<UInt32>(crc32_z(
-        0L, reinterpret_cast<const unsigned char *>(written.data() + sizeof(UInt32)), written.size() - sizeof(UInt32)));
+    const UInt32 crc = Deflate::crc32(0, written.data() + sizeof(UInt32), written.size() - sizeof(UInt32));
     writeBinaryBigEndian(crc, buf);
     return buf.str();
 }
