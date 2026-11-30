@@ -3,6 +3,7 @@
 #include <Common/StackTrace.h>
 #include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadOutsideGlobalPool.h>
 #include <Common/ThreadStatus.h>
 #include <Common/setThreadName.h>
 #include <Common/Exception.h>
@@ -11,6 +12,7 @@
 #include <Common/noexcept_scope.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
+#include <Common/ServerOwnedMemory.h>
 #include <base/scope_guard.h>
 
 #include <map>
@@ -457,6 +459,29 @@ public:
     }
 };
 
+
+namespace
+{
+
+/// What the callable captured may be the query's, the rest was allocated as the server's.
+void releaseJob(std::optional<JobWithPriority> & job_data)
+{
+    job_data->job = {};
+    ServerOwnedMemoryScope server_owned;
+    job_data.reset();
+}
+
+/// The same for a job handed to its worker directly, whose storage is allocated as the server's too.
+void releaseInitialJob(std::unique_ptr<JobWithPriority> & job_data)
+{
+    if (!job_data)
+        return;
+    job_data->job = {};
+    ServerOwnedMemoryScope server_owned;
+    job_data.reset();
+}
+
+}
 
 template <typename Thread>
 ThreadPoolImpl<Thread>::ThreadPoolImpl(Metric metric_threads_, Metric metric_active_threads_, Metric metric_scheduled_jobs_)
@@ -973,10 +998,14 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
 
         try
         {
-            if (thread_job_needs_worker)
+            /// A worker frees what the job holds besides the callable after detaching, so it is the server's. The callable
+            /// is moved in after, so that it stays the caller's when this throws; if the queue does, it is released like
+            /// on the worker.
+            std::optional<JobWithPriority> job_with_priority;
+            SCOPE_EXIT({ if (job_with_priority) releaseJob(job_with_priority); });
             {
-                auto initial_job = std::make_unique<JobWithPriority>(
-                    std::move(job),
+                ServerOwnedMemoryScope server_owned;
+                job_with_priority.emplace(Job{},
                     priority,
                     metric_scheduled_jobs,
                     /// Tracing context on this thread is used as parent context for the sub-thread that runs the job
@@ -987,6 +1016,18 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
                     DB::Exception::enable_job_stack_trace,
                     std::move(available_threads_decrement),
                     std::move(thread_job_slot));
+            }
+            job_with_priority->job = std::move(job);
+
+            if (thread_job_needs_worker)
+            {
+                /// Freed by the worker under `ServerOwnedMemoryScope` too, see `releaseInitialJob`.
+                std::unique_ptr<JobWithPriority> initial_job;
+                {
+                    ServerOwnedMemoryScope server_owned;
+                    initial_job = std::make_unique<JobWithPriority>(std::move(*job_with_priority));
+                }
+                releaseJob(job_with_priority);
 
                 ++scheduled_jobs;
                 if (adding_new_thread)
@@ -1003,18 +1044,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
             }
             else
             {
-                jobs.emplace(
-                    std::move(job),
-                    priority,
-                    metric_scheduled_jobs,
-                    /// Tracing context on this thread is used as parent context for the sub-thread that runs the job
-                    propagate_opentelemetry_tracing_context ? DB::OpenTelemetry::CurrentContext() : DB::OpenTelemetry::TracingContextOnThread(),
-                    /// Not for pool worker threads (created without propagation), which outlive the scheduling scope
-                    propagate_opentelemetry_tracing_context && DB::ThreadStatus::QueryCancellationBlocker::isActive(),
-                    /// capture_frame_pointers
-                    DB::Exception::enable_job_stack_trace,
-                    std::move(available_threads_decrement),
-                    std::move(thread_job_slot));
+                jobs.emplace(std::move(*job_with_priority));
                 ++scheduled_jobs;
                 queued_jobs_count.fetch_add(1, std::memory_order_seq_cst);
 
@@ -1436,7 +1466,8 @@ ThreadPoolImpl<Thread>::ThreadFromThreadPool::ThreadFromThreadPool(ThreadPoolImp
 {
     Stopwatch watch2;
 
-    if constexpr (std::is_same_v<Thread, GlobalThreadType>)
+    /// The threads of the global pool and of a pool outside of it (`ThreadOutsideGlobalPool`) are OS threads.
+    if constexpr (std::is_base_of_v<GlobalThreadType, Thread>)
     {
         thread = Thread(&ThreadFromThreadPool::worker, this);
     }
@@ -1543,6 +1574,9 @@ ThreadPoolImpl<Thread>::ThreadFromThreadPool::~ThreadFromThreadPool()
     thread_state.store(ThreadState::Destructing, std::memory_order_relaxed);
 
     join();
+
+    /// A worker that never ran does not take its job.
+    releaseInitialJob(initial_job);
 
     /// Diagnostic only: matched with `addLocalThreadPoolWorker` in the constructor.
     /// Placed after `join()` so that a hung join (the actual leaker symptom we care
@@ -1759,7 +1793,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
             if (initial_job)
             {
                 job_data.emplace(std::move(*initial_job));
-                initial_job.reset();
+                releaseInitialJob(initial_job);
                 ProfileEvents::increment(
                     std::is_same_v<Thread, GlobalThreadType> ? ProfileEvents::GlobalThreadPoolJobWaitTimeMicroseconds : ProfileEvents::LocalThreadPoolJobWaitTimeMicroseconds,
                     job_data->elapsedMicroseconds());
@@ -1801,7 +1835,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                 {
                     ALLOW_ALLOCATIONS_IN_SCOPE;
                     /// job can contain packaged_task which can set exception during destruction
-                    job_data.reset();
+                    releaseJob(job_data);
                 }
                 job_is_done = true;
                 continue;
@@ -1880,7 +1914,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
 
             /// job should be reset before decrementing scheduled_jobs to
             /// ensure that the Job destroyed before wait() returns.
-            job_data.reset();
+            releaseJob(job_data);
         }
         catch (...)
         {
@@ -1897,7 +1931,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
 
             /// job should be reset before decrementing scheduled_jobs to
             /// ensure that the Job destroyed before wait() returns.
-            job_data.reset();
+            releaseJob(job_data);
         }
 
         DB::Exception::clearThreadFramePointers();
@@ -1909,6 +1943,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
 template class ThreadPoolImpl<GlobalThreadType>;
 template class ThreadPoolImpl<ThreadFromGlobalPoolImpl<false, true>>;
 template class ThreadPoolImpl<ThreadFromGlobalPoolImpl<false, false>>;
+template class ThreadPoolImpl<ThreadOutsideGlobalPool>;
 template class ThreadFromGlobalPoolImpl<true, true>;
 template class ThreadFromGlobalPoolImpl<true, false>;
 template class ThreadFromGlobalPoolImpl<false, false>;

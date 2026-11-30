@@ -71,11 +71,10 @@ void KeeperReadThreadPool::execute(size_t count, const CoordinationSettings & co
             /// before, or when `parallel_read_threads` was increased), and the next call may take the inline
             /// path below. The worker must not take the last batch for a new one: that batch has no requests
             /// left, and `busy_threads` does not count this worker.
-            pool->scheduleOrThrowOnError([this, start_batch_idx = batch_idx, thread_group = CurrentThread::getGroup()]
+            pool->scheduleOrThrowOnError(attachedJob(ThreadName::KEEPER_READ, [this, start_batch_idx = batch_idx]
                 {
-                    ThreadGroupSwitcher switcher(thread_group, ThreadName::KEEPER_READ);
                     threadFunction(start_batch_idx);
-                });
+                }));
         }
         catch (...)
         {
