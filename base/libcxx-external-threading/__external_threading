@@ -77,8 +77,7 @@ struct __libcpp_mutex_t {
 struct __libcpp_recursive_mutex_t {
   __libcpp_mutex_t __mutex;
   uint32_t __count;
-  uint64_t __owner_fiber;
-  uint64_t __owner_thread;
+  __libcpp_thread_id __owner;
 };
 
 struct __clickhouse_condvar_waiter;
