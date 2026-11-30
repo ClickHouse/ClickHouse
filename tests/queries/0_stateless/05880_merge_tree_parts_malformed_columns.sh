@@ -11,75 +11,74 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-DISK_ROOT="${CLICKHOUSE_DISKS_FILES}/mtp_malformed_${CLICKHOUSE_DATABASE}"
+BASE_ROOT="${CLICKHOUSE_DISKS_FILES}/mtp_malformed_${CLICKHOUSE_DATABASE}"
+SOURCE_ROOT="${BASE_ROOT}/source"
+READER_ROOT="${BASE_ROOT}/reader"
+INDEX_GRANULARITY_BYTES=10485760
 
-function create_table()
-{
-    ${CLICKHOUSE_CLIENT} --query "
-        DROP TABLE IF EXISTS mtp_malformed_$1 SYNC;
-        CREATE TABLE mtp_malformed_$1 (id Int64) ENGINE = MergeTree ORDER BY id
-        SETTINGS disk = disk(type = local, path = '${DISK_ROOT}/$1/'),
-            index_granularity = 512,
-            index_granularity_bytes = 10485760,
-            min_rows_for_wide_part = $2,
-            min_bytes_for_wide_part = $2;
-        INSERT INTO mtp_malformed_$1 SELECT number FROM numbers(1000);"
-}
+rm -rf "${BASE_ROOT}"
+mkdir -p "${SOURCE_ROOT}" "${READER_ROOT}"
 
-function part_path()
-{
-    ${CLICKHOUSE_CLIENT} --format TSVRaw --query "
-        SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 'mtp_malformed_$1' AND active"
-}
+# The source parts are written by `clickhouse-local` into a directory of the test itself, and every
+# malformed variant is a copy of them, so that the test does not touch any part of the server.
+SOURCE_PARTS=$(${CLICKHOUSE_LOCAL} --path "${SOURCE_ROOT}" --query "
+    CREATE TABLE mtp_malformed_compact (id Int64) ENGINE = MergeTree ORDER BY id
+    SETTINGS index_granularity = 512, index_granularity_bytes = ${INDEX_GRANULARITY_BYTES},
+        min_rows_for_wide_part = 1000000000, min_bytes_for_wide_part = 1000000000;
+    INSERT INTO mtp_malformed_compact SELECT number FROM numbers(1000);
+    CREATE TABLE mtp_malformed_wide (id Int64) ENGINE = MergeTree ORDER BY id
+    SETTINGS index_granularity = 512, index_granularity_bytes = ${INDEX_GRANULARITY_BYTES},
+        min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0;
+    INSERT INTO mtp_malformed_wide SELECT number FROM numbers(1000);
+    SELECT replaceOne(table, 'mtp_malformed_', ''), part_type, path, marks FROM system.parts
+    WHERE database = currentDatabase() AND table LIKE 'mtp_malformed_%' AND active ORDER BY table")
 
-# Arguments: table, the query to run over the part.
+# Arguments: kind (compact or wide), variant directory, the query to run over the part.
 function read_part()
 {
-    local description
-    description=$(${CLICKHOUSE_CLIENT} --format TSVRaw --query "
-        SELECT part_type || '(path = ''' || replaceOne(path, '${DISK_ROOT}/', '')
-            || ''', marks_count = ' || toString(marks)
-            || ', ranges = [(0, ' || toString(marks - 1) || ')]'
-            || ', has_lightweight_delete = 0)'
-        FROM system.parts WHERE database = currentDatabase() AND table = 'mtp_malformed_$1' AND active")
+    local part_type marks
+    part_type=$(echo "${SOURCE_PARTS}" | awk -v kind="$1" '$1 == kind { print $2 }')
+    marks=$(echo "${SOURCE_PARTS}" | awk -v kind="$1" '$1 == kind { print $4 }')
 
     ${CLICKHOUSE_CLIENT} --query "
-        SELECT $2 FROM mergeTreeParts(
+        SELECT $3 FROM mergeTreeParts(
             structure('id Int64'),
-            parts(${description}),
-            disk(type = local, path = '${DISK_ROOT}/'),
-            table_settings(index_granularity_bytes = 10485760))" 2>&1 | grep -o -m1 -E 'CORRUPTED_DATA|^[0-9]+$'
+            parts(${part_type}(path = '$2/all_1_1_0/', marks_count = ${marks}, ranges = [(0, $((marks - 1)))], has_lightweight_delete = 0)),
+            disk(type = local, path = '${READER_ROOT}/'),
+            table_settings(index_granularity_bytes = ${INDEX_GRANULARITY_BYTES}))" 2>&1 | grep -o -m1 -E 'CORRUPTED_DATA|^[0-9]+$'
 }
 
-create_table compact 1000000000
-create_table wide 0
+# Arguments: kind, variant directory. Prints the directory of the new copy of the part.
+function copy_part()
+{
+    local source_path
+    source_path=$(echo "${SOURCE_PARTS}" | awk -v kind="$1" '$1 == kind { print $3 }')
+    mkdir -p "${READER_ROOT}/$2"
+    cp -r "${source_path%/}" "${READER_ROOT}/$2/all_1_1_0"
+    echo "${READER_ROOT}/$2/all_1_1_0"
+}
 
 echo "--- intact parts"
-read_part compact "count()"
-read_part compact "sum(id)"
-read_part wide "count()"
-read_part wide "sum(id)"
+for kind in compact wide
+do
+    copy_part ${kind} "${kind}_intact" > /dev/null
+    read_part ${kind} "${kind}_intact" "count()"
+    read_part ${kind} "${kind}_intact" "sum(id)"
+done
 
 for kind in compact wide
 do
-    path=$(part_path ${kind})
-    cp "${path}columns.txt" "${path}columns.txt.bak"
-
     echo "--- ${kind}: columns.txt without columns"
-    printf 'columns format version: 1\n0 columns:\n' > "${path}columns.txt"
-    read_part ${kind} "count()"
-    read_part ${kind} "sum(id)"
+    part=$(copy_part ${kind} "${kind}_no_columns")
+    printf 'columns format version: 1\n0 columns:\n' > "${part}/columns.txt"
+    read_part ${kind} "${kind}_no_columns" "count()"
+    read_part ${kind} "${kind}_no_columns" "sum(id)"
 
     echo "--- ${kind}: columns.txt with other columns than columns_substreams.txt"
-    printf 'columns format version: 1\n2 columns:\n`id` Int64\n`extra` Int64\n' > "${path}columns.txt"
-    read_part ${kind} "count()"
-    read_part ${kind} "sum(id)"
-
-    mv "${path}columns.txt.bak" "${path}columns.txt"
+    part=$(copy_part ${kind} "${kind}_other_columns")
+    printf 'columns format version: 1\n2 columns:\n`id` Int64\n`extra` Int64\n' > "${part}/columns.txt"
+    read_part ${kind} "${kind}_other_columns" "count()"
+    read_part ${kind} "${kind}_other_columns" "sum(id)"
 done
 
-echo "--- restored parts"
-read_part compact "sum(id)"
-read_part wide "sum(id)"
-
-${CLICKHOUSE_CLIENT} --query "DROP TABLE mtp_malformed_compact SYNC; DROP TABLE mtp_malformed_wide SYNC"
+rm -rf "${BASE_ROOT}"
