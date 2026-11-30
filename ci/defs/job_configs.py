@@ -1,4 +1,7 @@
+import os
+
 from praktika import Job
+from praktika.settings import Settings
 from praktika.utils import Utils
 
 from ci.defs.functional_test_selection import targeted_variants
@@ -103,8 +106,28 @@ integration_dind_env = dind_containment_env(LIMITED_MEM)
 # different runs (and missed the cache). Whole GiB is stable across such hosts.
 BINARY_DOCKER_MEM = Utils.physical_memory() // 1024**3 * 1024**3
 
+# Only a pull request against the default branch of the public repository runs
+# without host networking; every other context keeps it. Read the trigger from the
+# environment directly: this module is imported during workflow discovery, before the
+# praktika environment is resolvable.
+HOST_NETWORK = (
+    ""
+    if (
+        os.getenv("GITHUB_REPOSITORY") == "ClickHouse/ClickHouse"
+        and os.getenv("GITHUB_BASE_REF") == Settings.MAIN_BRANCH
+    )
+    else "+--network=host"
+)
+
+# Pre-hook (runs on the host, which has AWS access) that fetches the CI Logs cluster
+# credentials and writes them into the checkout, so a job whose container has no AWS
+# access can still configure its system-log export. See fetch_ci_logs_credentials.py.
+CI_LOGS_CREDENTIALS_HOOK = (
+    "python3 ./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py"
+)
+
 BINARY_DOCKER_COMMAND = (
-    "clickhouse/binary-builder+--network=host"
+    f"clickhouse/binary-builder{HOST_NETWORK}"
     f"+--memory={BINARY_DOCKER_MEM * 95 // 100}"
     f"+--memory-reservation={BINARY_DOCKER_MEM * 9 // 10}"
     f"+--volume=.:/ClickHouse"
@@ -133,6 +156,7 @@ build_digest_config = Job.CacheDigestConfig(
         "./programs",
         "./ci/jobs/build_clickhouse.py",
         "./ci/jobs/scripts/relocation_headroom.py",
+        "./ci/jobs/scripts/qemu_smoke.py",
         "./ci/jobs/scripts/job_hooks/build_profile_hook.py",
         "./ci/jobs/scripts/log_cluster.py",
         "./utils/prepare-time-trace/prepare-time-trace.sh",
@@ -215,6 +239,7 @@ common_build_job_config = Job.Config(
 )
 
 common_ft_job_config = Job.Config(
+    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
     name=JobNames.STATELESS,
     runs_on=[],  # from parametrize
     command='python3 ./ci/jobs/functional_tests.py --options "{PARAMETER}"',
@@ -277,6 +302,7 @@ common_unit_test_job_config = Job.Config(
 )
 
 common_stress_job_config = Job.Config(
+    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
     name=JobNames.STRESS,
     runs_on=[],  # from parametrize()
     command="python3 ./ci/jobs/stress_job.py",
@@ -387,15 +413,10 @@ class JobConfigs:
         name=JobNames.FAST_TEST,
         runs_on=RunnerLabels.ARM_LARGE,
         command="python3 ./ci/jobs/fast_test.py",
-        run_in_docker="clickhouse/fasttest+--volume=./ci/tmp/var/lib/clickhouse:/var/lib/clickhouse+--volume=./ci/tmp/etc/clickhouse-client:/etc/clickhouse-client+--volume=./ci/tmp/etc/clickhouse-server:/etc/clickhouse-server+--volume=./ci/tmp/var/log:/var/log+--volume=.:/ClickHouse",
+        run_in_docker=f"clickhouse/fasttest{HOST_NETWORK}+--volume=./ci/tmp/var/lib/clickhouse:/var/lib/clickhouse+--volume=./ci/tmp/etc/clickhouse-client:/etc/clickhouse-client+--volume=./ci/tmp/etc/clickhouse-server:/etc/clickhouse-server+--volume=./ci/tmp/var/log:/var/log+--volume=.:/ClickHouse",
         digest_config=fast_test_digest_config,
         result_name_for_cidb="Tests",
         needs_submodules=True,
-    )
-    # The merge queue writes the sccache bucket and needs the EC2 metadata endpoint for credentials
-    fast_test_mq = fast_test.copy()
-    fast_test_mq.run_in_docker = fast_test.run_in_docker.replace(
-        "fasttest+", "fasttest+--network=host+", 1
     )
     darwin_fast_test_jobs = Job.Config(
         name="Fast test",
@@ -493,6 +514,7 @@ class JobConfigs:
             provides=[
                 ArtifactNames.CH_AMD_MSAN,
                 ArtifactNames.UNITTEST_AMD_MSAN,
+                ArtifactNames.WYRD_UNITTEST_AMD_MSAN,
             ],
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
@@ -506,6 +528,7 @@ class JobConfigs:
             provides=[
                 ArtifactNames.CH_ARM_DEBUG,
                 ArtifactNames.UNITTEST_ARM_DEBUG,
+                ArtifactNames.WYRD_UNITTEST_ARM_DEBUG,
             ],
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
@@ -514,6 +537,7 @@ class JobConfigs:
             provides=[
                 ArtifactNames.CH_ARM_ASAN_UBSAN,
                 ArtifactNames.UNITTEST_ARM_ASAN_UBSAN,
+                ArtifactNames.WYRD_UNITTEST_ARM_ASAN_UBSAN,
             ],
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
@@ -522,6 +546,7 @@ class JobConfigs:
             provides=[
                 ArtifactNames.CH_ARM_TSAN,
                 ArtifactNames.UNITTEST_ARM_TSAN,
+                ArtifactNames.WYRD_UNITTEST_ARM_TSAN,
             ],
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
@@ -1036,7 +1061,7 @@ class JobConfigs:
         runs_on=None,  # set per ParamSet
         command="python3 ./ci/jobs/functional_tests.py --options BugfixValidation",
         # some tests can be flaky due to very slow disks - use tmpfs for temporary ClickHouse files
-        run_in_docker="clickhouse/stateless-test+--network=host+--privileged+--cgroupns=host+root+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777",
+        run_in_docker="clickhouse/stateless-test+--privileged+--cgroupns=host+root+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777",
         # No digest_config: the Bugfix Validation verdict is intentionally NOT
         # cacheable. Its inputs are not captured by any set of repository files -
         # it depends on (1) the PR's source fix and (2) the master-HEAD binary
@@ -1062,19 +1087,6 @@ class JobConfigs:
             parameter="functional tests, aarch64",
             runs_on=RunnerLabels.FUNC_TESTER_ARM,
         ),
-    )
-    lightweight_functional_tests_job = Job.Config(
-        name="Quick functional tests",
-        command="python3 ./ci/jobs/clickhouse_light.py --path ./ci/tmp/clickhouse",
-        digest_config=Job.CacheDigestConfig(
-            include_paths=[
-                "./ci/jobs/clickhouse_light.py",
-                "./ci/jobs/scripts/server_cleanup.py",
-                "./ci/jobs/queries",
-            ],
-        ),
-        requires=[ArtifactNames.CH_AMD_DEBUG],
-        runs_on=RunnerLabels.AMD_SMALL,
     )
     functional_tests_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
@@ -1360,7 +1372,7 @@ class JobConfigs:
     # Builds the "before" unit_tests_dbms (merge-base + only the PR's unit-test file
     # changes) in-job, so it needs the binary-builder image and submodules. It does NOT
     # require the PR's UNITTEST_ARM_ASAN_UBSAN artifact: the "touched tests pass on the
-    # PR binary" side is delegated to the regular `Unit tests (asan_ubsan)` job (see the
+    # PR binary" side is delegated to the regular `Unit tests (arm_asan_ubsan)` job (see the
     # module docstring), so this job is not gated behind `build_arm_asan_ubsan` and
     # builds the "before" binary in parallel with the build matrix — matching the early
     # start of the functional/integration bugfix validators.
@@ -1404,6 +1416,7 @@ class JobConfigs:
     _fuzzer_command = (
         "python3 ./ci/jobs/unit_tests_job.py --gtest_filter=FunctionsStress.*"
     )
+    _wyrd_command = "python3 ./ci/jobs/unit_tests_job.py --binary=unit_tests_wyrd"
     # The sanitizer builds define `SANITIZER` and `DEBUG_OR_SANITIZER_BUILD`, so the suites
     # under `#if !defined(SANITIZER)` (`DateLUTImpl`, `AllocationInterceptors`) are compiled
     # only into a plain build. `Build (arm_debug)` already builds `unit_tests_dbms`
@@ -1418,38 +1431,62 @@ class JobConfigs:
             requires=[ArtifactNames.UNITTEST_ARM_DEBUG],
         ),
         Job.ParamSet(
-            parameter="asan_ubsan",
+            parameter="arm_asan_ubsan",
             runs_on=RunnerLabels.ARM_LARGE,
             requires=[ArtifactNames.UNITTEST_ARM_ASAN_UBSAN],
         ),
         Job.ParamSet(
-            parameter="tsan",
+            parameter="arm_tsan",
             runs_on=RunnerLabels.ARM_LARGE,
             requires=[ArtifactNames.UNITTEST_ARM_TSAN],
         ),
         # aarch64 MSan reports uninitialized values in fiber code that x86-64 MSan finds clean.
         Job.ParamSet(
-            parameter="msan",
+            parameter="amd_msan",
             runs_on=RunnerLabels.AMD_LARGE,
             requires=[ArtifactNames.UNITTEST_AMD_MSAN],
         ),
         Job.ParamSet(
-            parameter="asan_ubsan, function_prop_fuzzer",
+            parameter="arm_asan_ubsan, function_prop_fuzzer",
             runs_on=RunnerLabels.ARM_LARGE,
             requires=[ArtifactNames.UNITTEST_ARM_ASAN_UBSAN],
             command=_fuzzer_command,
         ),
         Job.ParamSet(
-            parameter="tsan, function_prop_fuzzer",
+            parameter="arm_tsan, function_prop_fuzzer",
             runs_on=RunnerLabels.ARM_LARGE,
             requires=[ArtifactNames.UNITTEST_ARM_TSAN],
             command=_fuzzer_command,
         ),
         Job.ParamSet(
-            parameter="msan, function_prop_fuzzer",
+            parameter="amd_msan, function_prop_fuzzer",
             runs_on=RunnerLabels.AMD_LARGE,
             requires=[ArtifactNames.UNITTEST_AMD_MSAN],
             command=_fuzzer_command,
+        ),
+        Job.ParamSet(
+            parameter="arm_debug, wyrd",
+            runs_on=RunnerLabels.ARM_LARGE,
+            requires=[ArtifactNames.WYRD_UNITTEST_ARM_DEBUG],
+            command=_wyrd_command,
+        ),
+        Job.ParamSet(
+            parameter="arm_asan_ubsan, wyrd",
+            runs_on=RunnerLabels.ARM_LARGE,
+            requires=[ArtifactNames.WYRD_UNITTEST_ARM_ASAN_UBSAN],
+            command=_wyrd_command,
+        ),
+        Job.ParamSet(
+            parameter="arm_tsan, wyrd",
+            runs_on=RunnerLabels.ARM_LARGE,
+            requires=[ArtifactNames.WYRD_UNITTEST_ARM_TSAN],
+            command=_wyrd_command,
+        ),
+        Job.ParamSet(
+            parameter="amd_msan, wyrd",
+            runs_on=RunnerLabels.AMD_LARGE,
+            requires=[ArtifactNames.WYRD_UNITTEST_AMD_MSAN],
+            command=_wyrd_command,
         ),
     )
     stress_test_jobs = common_stress_job_config.parametrize(
@@ -1518,6 +1555,7 @@ class JobConfigs:
         ),
     )
     upgrade_test_jobs = Job.Config(
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.UPGRADE,
         runs_on=["from param"],
         command="python3 ./ci/jobs/upgrade_job.py",
@@ -1848,6 +1886,7 @@ class JobConfigs:
         ),
     )
     ast_fuzzer_jobs = Job.Config(
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.ASTFUZZER,
         runs_on=[],  # from parametrize()
         command='python3 ./ci/jobs/ast_fuzzer_job.py "{PARAMETER}"',
@@ -1912,6 +1951,7 @@ class JobConfigs:
         ),
     )
     ast_fuzzer_targeted_pr_jobs = Job.Config(
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.ASTFUZZER,
         runs_on=[],  # from parametrize()
         command='python3 ./ci/jobs/ast_fuzzer_job.py "{PARAMETER}"',
@@ -2034,6 +2074,7 @@ class JobConfigs:
     # Separate instrumented run: no timings, comparison, sampling, or PR gate.
     # Use the same per-test LLVM build as the stateless and integration collectors.
     performance_coverage_jobs = Job.Config(
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.FUNC_TESTER_AMD,
         command='python3 ./ci/jobs/performance_coverage.py --test-options "{PARAMETER}"',
@@ -2053,6 +2094,7 @@ class JobConfigs:
     )
 
     performance_comparison_with_master_head_job = Job.Config(
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=["#from param"],
         command='python3 ./ci/jobs/performance_tests.py --test-options "{PARAMETER}"',
@@ -2128,6 +2170,7 @@ class JobConfigs:
     # Iceberg tables (`perf.py --table-engine`). In pull requests only when the
     # Iceberg code changes, see `filter_job.py`.
     performance_comparison_iceberg_jobs = Job.Config(
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.FUNC_TESTER_ARM,
         command='python3 ./ci/jobs/performance_tests.py --test-options "{PARAMETER}"',
@@ -2165,6 +2208,7 @@ class JobConfigs:
         ],
     )
     performance_comparison_with_release_base_jobs = Job.Config(
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=["#from param"],
         command='python3 ./ci/jobs/performance_tests.py --test-options "{PARAMETER}"',
@@ -2202,6 +2246,7 @@ class JobConfigs:
         ]
     )
     clickbench_jobs = Job.Config(
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.CLICKBENCH,
         runs_on=RunnerLabels.FUNC_TESTER_AMD,
         command="python3 ./ci/jobs/clickbench.py",
@@ -2222,7 +2267,7 @@ class JobConfigs:
                 "./tests/config/users.d/ci_logs_sender.yaml",
             ],
         ),
-        run_in_docker="clickhouse/stateless-test+--shm-size=16g+--network=host",
+        run_in_docker="clickhouse/stateless-test+--shm-size=16g",
     ).parametrize(
         Job.ParamSet(
             parameter=BuildTypes.AMD_RELEASE,
@@ -2237,6 +2282,7 @@ class JobConfigs:
     )
     # No `requires`: the wrapper downloads both binaries from S3.
     nightly_extended_performance_jobs = Job.Config(
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.ARM_MEDIUM_STORAGE,
         command='python3 ./ci/jobs/nightly_extended_performance.py --test-options "{PARAMETER}"',
@@ -2252,6 +2298,7 @@ class JobConfigs:
     )
     # The Iceberg configuration of `performance_comparison_iceberg_jobs` in `NightlyExtendedPerformance`, every query of every test.
     nightly_iceberg_performance_jobs = Job.Config(
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.ARM_MEDIUM_STORAGE,
         command='python3 ./ci/jobs/nightly_extended_performance.py --test-options "{PARAMETER}"',
@@ -2488,6 +2535,7 @@ class JobConfigs:
         ArtifactNames.CH_AMD_BINARY, reset=True
     ).set_runs_on(RunnerLabels.FUNC_TESTER_AMD)
     sqlstorm_test_job = Job.Config(
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.SQL_STORM_TEST,
         runs_on=RunnerLabels.FUNC_TESTER_ARM,
         command="python3 ./ci/jobs/sqlstorm_test.py",
