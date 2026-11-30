@@ -275,8 +275,10 @@ void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueT
     };
     take_from_keeper(loading_retries, from_zk.loading_retries, "loading_retries");
     /// `move` and `tag` also need the destination or the tag, which are settings of each table, not of the queue.
+    /// `delete` needs Keeper to confirm the source, and metadata written by an older version has no source hash.
     const auto action_in_keeper = from_zk.after_processing.load();
-    if (action_in_keeper == ObjectStorageQueueAction::KEEP || action_in_keeper == ObjectStorageQueueAction::DELETE)
+    if (action_in_keeper == ObjectStorageQueueAction::KEEP
+        || (action_in_keeper == ObjectStorageQueueAction::DELETE && !from_zk.source_hash.empty()))
         take_from_keeper(after_processing, from_zk.after_processing, "after_processing");
     /// `ALTER` changes the tracked files settings only of an `unordered` queue, and `buckets` only by migrating an
     /// `ordered` queue with at most one bucket.

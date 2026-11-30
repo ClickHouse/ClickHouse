@@ -103,6 +103,25 @@ FROM system.zookeeper WHERE path = '/clickhouse/' || currentDatabase() || '_1/s'
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.s; -- { serverError METADATA_MISMATCH }
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.s_peer;
 
+-- Metadata written by an older version has no source hash, so `delete` is taken only after a table of the queue's
+-- source has loaded and written it.
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.l (x UInt64)
+ENGINE = S3Queue('http://localhost:11111/test/05816_l/', 'username', 'password', CSV)
+SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/l';
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.l_peer (x UInt64)
+ENGINE = S3Queue('http://localhost:11111/test/05816_l/', 'username', 'password', CSV)
+SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/l';
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.l PERMANENTLY;
+ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.l_peer MODIFY SETTING after_processing = 'delete';
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.l_peer;
+INSERT INTO system.zookeeper (name, path, value) SELECT name, path, replaceRegexpOne(value, '"source_hash":"[^"]*"', '"source_hash":""')
+FROM system.zookeeper WHERE path = '/clickhouse/' || currentDatabase() || '_1/l' AND name = 'metadata';
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.l; -- { serverError METADATA_MISMATCH }
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.l_peer;
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.l;
+SELECT 'legacy', value FROM system.s3_queue_settings
+WHERE database = currentDatabase() || '_1' AND table = 'l' AND name = 'after_processing';
+
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.o (x UInt64)
 ENGINE = S3Queue('http://localhost:11111/test/05816_o/', 'username', 'password', CSV)
 SETTINGS mode = 'ordered', keeper_path = '/clickhouse/{database}/o';
