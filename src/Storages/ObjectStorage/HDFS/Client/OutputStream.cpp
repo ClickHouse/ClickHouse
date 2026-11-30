@@ -4,10 +4,12 @@
 
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <base/arithmeticOverflow.h>
+#include <base/defines.h>
 #include <base/sleep.h>
 
 
@@ -32,6 +34,32 @@ constexpr size_t MAX_PACKETS_IN_FLIGHT = 80;
 /// The same as `PacketHeader.PKT_MAX_HEADER_LEN` in Hadoop: the size of the packet header with all fields.
 constexpr size_t MAX_PACKET_HEADER_SIZE = 33;
 
+class Pipeline;
+
+/// The pipelines of a stream, which the thread of the lease renewal sends the heartbeats to. A pipeline that is being used
+/// is skipped, so a stalled one does not stop the heartbeats of the others, the same as with a `DataStreamer` per pipeline in Hadoop.
+class PipelineRegistry
+{
+public:
+    void add(Pipeline * pipeline)
+    {
+        std::lock_guard lock(mutex);
+        pipelines.insert(pipeline);
+    }
+
+    void remove(Pipeline * pipeline)
+    {
+        std::lock_guard lock(mutex);
+        pipelines.erase(pipeline);
+    }
+
+    void sendHeartbeats(std::chrono::milliseconds interval);
+
+private:
+    std::mutex mutex;
+    SetWithMemoryTracking<Pipeline *> pipelines TSA_GUARDED_BY(mutex);
+};
+
 /// What the pipelines of the blocks of a file share.
 struct PipelineContext
 {
@@ -44,6 +72,7 @@ struct PipelineContext
     Int64 & next_seqno;
     /// The internal blocks of the erasure-coded files are written without the recovery.
     bool recover;
+    PipelineRegistry & registry;
 };
 
 /// A pipeline of the datanodes that store the replicas of a block: the client sends the packets to the first datanode,
@@ -65,19 +94,23 @@ public:
         , stage(BlockConstructionStage::PipelineSetupCreate)
         , log(getLogger("HDFSPipeline"))
     {
-        init();
-        block.num_bytes = 0;
-        try
         {
-            connect(/* latest_generation_stamp= */ 0);
+            std::lock_guard lock(mutex);
+            init();
+            block.num_bytes = 0;
+            try
+            {
+                connect(/* latest_generation_stamp= */ 0);
+            }
+            catch (...)
+            {
+                if (!nodes.empty())
+                    bad_node = nodes[bad_index.value_or(0)];
+                throw;
+            }
+            stage = BlockConstructionStage::DataStreaming;
         }
-        catch (...)
-        {
-            if (!nodes.empty())
-                bad_node = nodes[bad_index.value_or(0)];
-            throw;
-        }
-        stage = BlockConstructionStage::DataStreaming;
+        context.registry.add(this);
     }
 
     /// The last block of a file to append to.
@@ -91,27 +124,37 @@ public:
         , stage(BlockConstructionStage::PipelineSetupAppend)
         , log(getLogger("HDFSPipeline"))
     {
-        init();
-        buffer_offset = bytes_sent = bytes_acked = block.num_bytes;
-        appended = true;
-        try
         {
-            LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
-            token = updated.token;
-            connect(updated.block.generation_stamp);
-            commitNewGenerationStamp(updated);
+            std::lock_guard lock(mutex);
+            init();
+            buffer_offset = bytes_sent = bytes_acked = block.num_bytes;
+            appended = true;
+            try
+            {
+                LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
+                token = updated.token;
+                connect(updated.block.generation_stamp);
+                commitNewGenerationStamp(updated);
+            }
+            catch (...)
+            {
+                recover();
+            }
+            stage = BlockConstructionStage::DataStreaming;
         }
-        catch (...)
-        {
-            recover();
-        }
-        stage = BlockConstructionStage::DataStreaming;
+        context.registry.add(this);
+    }
+
+    ~Pipeline()
+    {
+        context.registry.remove(this);
     }
 
     UInt64 getBytesInBlock() const { return buffer_offset + buffer.size(); }
 
     void write(const char * data, size_t size)
     {
+        std::lock_guard lock(mutex);
         while (size)
         {
             /// The first packet of an append to a partial chunk completes the chunk.
@@ -131,6 +174,7 @@ public:
     /// the data to their disks (hsync), otherwise only make it visible to the readers (hflush).
     void flush(bool sync_block)
     {
+        std::lock_guard lock(mutex);
         flushed = true;
         if (!buffer.empty() || sync_block)
         {
@@ -149,21 +193,33 @@ public:
     UInt64 getAckedBytes() const { return bytes_acked; }
 
     /// A heartbeat keeps an idle pipeline alive: the datanodes close the connections without data after a timeout.
+    /// A pipeline that is being used does not need it. An error is left to the next write, which recovers the pipeline.
     void sendHeartbeatIfIdle(std::chrono::milliseconds interval)
     {
+        if (!mutex.try_lock())
+            return;
+        std::lock_guard lock(mutex, std::adopt_lock);
         if (!connection || stage != BlockConstructionStage::DataStreaming || std::chrono::steady_clock::now() - last_sent < interval)
             return;
-        PacketHeader header;
-        header.seqno = -1; /// `DFSPacket.HEART_BEAT_SEQNO`
-        const String packet = serializePacket(header, checksum_type, bytes_per_checksum, {});
-        connection->out().write(packet.data(), packet.size());
-        connection->out().next();
-        last_sent = std::chrono::steady_clock::now();
+        try
+        {
+            PacketHeader header;
+            header.seqno = -1; /// `DFSPacket.HEART_BEAT_SEQNO`
+            const String packet = serializePacket(header, checksum_type, bytes_per_checksum, {});
+            connection->out().write(packet.data(), packet.size());
+            connection->out().next();
+            last_sent = std::chrono::steady_clock::now();
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot send a heartbeat to the pipeline of the {}", describe()));
+        }
     }
 
     /// Finishes the block. Returns it with its length.
     ExtendedBlock close()
     {
+        std::lock_guard lock(mutex);
         if (!buffer.empty())
             sendPacket(/* last= */ false);
         waitForAcks();
@@ -205,7 +261,7 @@ private:
 
     /// Sets the pipeline up with `OP_WRITE_BLOCK` to the first datanode. If it fails, `bad_index` is the datanode to remove.
     /// The same as `DataStreamer.createBlockOutputStream` in Hadoop.
-    void connect(UInt64 latest_generation_stamp)
+    void connect(UInt64 latest_generation_stamp) TSA_REQUIRES(mutex)
     {
         connection.reset();
         bad_index.reset();
@@ -260,7 +316,7 @@ private:
 
     /// The namenode confirms the new generation stamp of the block and the new datanodes of the pipeline.
     /// The same as `DataStreamer.updatePipeline` in Hadoop.
-    void commitNewGenerationStamp(const LocatedBlock & updated)
+    void commitNewGenerationStamp(const LocatedBlock & updated) TSA_REQUIRES(mutex)
     {
         ExtendedBlock old_block = block;
         old_block.num_bytes = bytes_acked;
@@ -270,7 +326,7 @@ private:
         block = new_block;
     }
 
-    void sendPacket(bool last, bool sync_block = false)
+    void sendPacket(bool last, bool sync_block = false) TSA_REQUIRES(mutex)
     {
         PacketHeader header;
         header.offset_in_block = static_cast<Int64>(buffer_offset);
@@ -304,7 +360,7 @@ private:
         }
     }
 
-    void transmit(const SentPacket & packet)
+    void transmit(const SentPacket & packet) TSA_REQUIRES(mutex)
     {
         connection->out().write(packet.bytes.data(), packet.bytes.size());
         connection->out().next();
@@ -312,7 +368,7 @@ private:
     }
 
     /// The same as `DataStreamer.ResponseProcessor.run` in Hadoop.
-    void receiveAck()
+    void receiveAck() TSA_REQUIRES(mutex)
     {
         PipelineAck ack;
         ack.parse(connection->receiveMessage());
@@ -337,7 +393,7 @@ private:
         unacked.pop_front();
     }
 
-    void waitForAcks()
+    void waitForAcks() TSA_REQUIRES(mutex)
     {
         while (!unacked.empty())
         {
@@ -354,7 +410,7 @@ private:
 
     /// `ReplaceDatanodeOnFailure.DEFAULT` of Hadoop: with the replication of at least 3, a failed datanode is replaced
     /// if half of the datanodes are left, or if the readers may have seen the data (appended or flushed).
-    bool needsReplacement(BlockConstructionStage original_stage) const
+    bool needsReplacement(BlockConstructionStage original_stage) const TSA_REQUIRES(mutex)
     {
         const size_t replication = context.replication;
         return settings.replace_datanode_on_failure && original_stage != BlockConstructionStage::PipelineClose
@@ -362,7 +418,7 @@ private:
     }
 
     /// The same as `BlockConstructionStage.getRecoveryStage` in Hadoop.
-    BlockConstructionStage recoveryStage() const
+    BlockConstructionStage recoveryStage() const TSA_REQUIRES(mutex)
     {
         switch (stage)
         {
@@ -374,7 +430,7 @@ private:
 
     /// Called in a `catch` block: the current exception is the reason.
     /// The same as `DataStreamer.setupPipelineForAppendOrRecovery` in Hadoop.
-    void recover()
+    void recover() TSA_REQUIRES(mutex)
     {
         if (!context.recover)
             throw;
@@ -444,7 +500,7 @@ private:
 
     /// Adds a new datanode to the pipeline, and copies the replica to it from another datanode.
     /// See `DataStreamer.addDatanode2ExistingPipeline` and `DataStreamer.transfer` in Hadoop.
-    void addDatanode()
+    void addDatanode() TSA_REQUIRES(mutex)
     {
         ExtendedBlock current = block;
         current.num_bytes = bytes_acked;
@@ -491,14 +547,16 @@ private:
     VectorWithMemoryTracking<DatanodeInfo> nodes;
     VectorWithMemoryTracking<String> storage_ids;
     VectorWithMemoryTracking<DatanodeInfo> failed_nodes;
-    BlockConstructionStage stage;
+    /// The heartbeats are sent from another thread.
+    std::mutex mutex;
+    BlockConstructionStage stage TSA_GUARDED_BY(mutex);
 
     /// The same as libhdfs3: CRC32C of the chunks of `output.default.chunksize` bytes.
     const ChecksumType checksum_type = ChecksumType::CRC32C;
     UInt32 bytes_per_checksum = 512;
     size_t chunks_per_packet = 1;
 
-    std::unique_ptr<DataNodeConnection> connection;
+    std::unique_ptr<DataNodeConnection> connection TSA_GUARDED_BY(mutex);
     std::optional<size_t> bad_index;
 
     /// The data that is not sent yet, starting at the offset in the block.
@@ -508,11 +566,18 @@ private:
     UInt64 bytes_acked = 0;
     bool appended = false;
     bool flushed = false;
-    std::chrono::steady_clock::time_point last_sent = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point last_sent TSA_GUARDED_BY(mutex) = std::chrono::steady_clock::now();
     DequeWithMemoryTracking<SentPacket> unacked;
 
     LoggerPtr log;
 };
+
+void PipelineRegistry::sendHeartbeats(std::chrono::milliseconds interval)
+{
+    std::lock_guard lock(mutex);
+    for (auto * pipeline : pipelines)
+        pipeline->sendHeartbeatIfIdle(interval);
+}
 
 
 class OutputStreamBase : public OutputStream
@@ -551,26 +616,14 @@ public:
 
     void sendHeartbeats(std::chrono::milliseconds interval) final
     {
-        /// A stream that is being used does not need heartbeats.
-        std::unique_lock lock(mutex, std::try_to_lock);
-        if (!lock.owns_lock() || failed || finished)
-            return;
-        try
-        {
-            sendHeartbeatsImpl(interval);
-        }
-        catch (...)
-        {
-            /// The next write recovers the pipeline.
-            tryLogCurrentException(log, fmt::format("Cannot send a heartbeat to the pipeline of the HDFS file {}", path));
-        }
+        if (!failed && !finished)
+            pipeline_registry.sendHeartbeats(interval);
     }
 
 protected:
     virtual void writeImpl(const char * data, size_t size) = 0;
     virtual void syncImpl() = 0;
     virtual void closeImpl() = 0;
-    virtual void sendHeartbeatsImpl(std::chrono::milliseconds interval) = 0;
 
     void unregister()
     {
@@ -600,7 +653,7 @@ protected:
 
     PipelineContext getPipelineContext(bool recover)
     {
-        return PipelineContext{*client, path, file_id, replication, block_size, next_seqno, recover};
+        return PipelineContext{*client, path, file_id, replication, block_size, next_seqno, recover, pipeline_registry};
     }
 
     /// See `DFSOutputStream.addBlock` in Hadoop.
@@ -653,11 +706,14 @@ protected:
     /// The last finished block, with its length.
     std::optional<ExtendedBlock> previous;
     Int64 next_seqno = 0;
-    bool finished = false;
-    bool failed = false;
+    /// Read by the thread of the heartbeats.
+    std::atomic<bool> finished = false;
+    std::atomic<bool> failed = false;
     bool registered = false;
-    /// The operations and the heartbeats of the background thread of the client.
+    /// The operations of the stream.
     std::mutex mutex;
+    /// Outlives the pipelines of the derived streams.
+    PipelineRegistry pipeline_registry;
     LoggerPtr log;
 };
 
@@ -703,16 +759,15 @@ public:
     /// The same as `hsync` in Hadoop: the datanodes write the data to their disks, and the namenode knows the length of the file.
     void syncImpl() override
     {
+        /// The last block is finished, but the namenode may not know its length yet. See `DFSOutputStream.flushOrSync`.
         if (!pipeline)
+        {
+            if (previous)
+                client->getNameNode().fsync(path, client->getClientName(), file_id, static_cast<Int64>(previous->num_bytes));
             return;
+        }
         pipeline->flush(/* sync_block= */ true);
         client->getNameNode().fsync(path, client->getClientName(), file_id, static_cast<Int64>(pipeline->getAckedBytes()));
-    }
-
-    void sendHeartbeatsImpl(std::chrono::milliseconds interval) override
-    {
-        if (pipeline)
-            pipeline->sendHeartbeatIfIdle(interval);
     }
 
     void closeImpl() override
@@ -822,15 +877,6 @@ public:
     }
 
     void syncImpl() override {}
-
-    void sendHeartbeatsImpl(std::chrono::milliseconds interval) override
-    {
-        for (auto & pipeline : pipelines)
-        {
-            if (pipeline)
-                pipeline->sendHeartbeatIfIdle(interval);
-        }
-    }
 
     void closeImpl() override
     {
