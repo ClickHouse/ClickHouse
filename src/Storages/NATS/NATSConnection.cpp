@@ -39,8 +39,9 @@ NATSClient::ConnectionSettings NATSConfiguration::getConnectionSettings() const
 {
     NATSClient::ConnectionSettings settings;
 
-    /// Every address is validated and rebuilt by `StorageNATS` as a single one, so it is not split here:
-    /// a password may contain a comma.
+    /// `nats_url` is one address, validated and rebuilt by `StorageNATS`, so it is not split here: a password may contain a
+    /// comma. `nats_server_list` is a comma-separated list (split by `StorageNATS`, as before), so a comma in the
+    /// credentials of one of its addresses is written percent-encoded (`%2C`), which `ServerAddress::parse` decodes.
     if (!url.empty())
     {
         settings.servers.push_back(NATSClient::ServerAddress::parse(url));
