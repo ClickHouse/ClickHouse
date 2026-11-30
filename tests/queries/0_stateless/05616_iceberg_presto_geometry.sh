@@ -8,8 +8,7 @@
 # see `data_iceberg/presto/README.md`.
 #
 # The manifests of these tables have no `partition-spec`, `partition-spec-id` and `schema` keys
-# in the Avro file header, so ClickHouse rejects them with `No partition-spec in iceberg manifest file`
-# until https://github.com/ClickHouse/ClickHouse/issues/129989 is fixed.
+# in the Avro file header, see https://github.com/ClickHouse/ClickHouse/issues/129989.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
