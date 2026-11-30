@@ -29,6 +29,7 @@
 #include <Common/re2.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/ZooKeeper/KeeperException.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Databases/DatabaseReplicated.h>
@@ -332,6 +333,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 check_ref_deps = getContext()->getSettingsRef()[Setting::check_referential_table_dependencies];
                 check_loading_deps = !check_ref_deps && getContext()->getSettingsRef()[Setting::check_table_dependencies];
                 DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+                StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
             }
 
             addDictionaryNamedCollectionDependencies(table);
@@ -427,6 +429,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             bool check_ref_deps = getContext()->getSettingsRef()[Setting::check_referential_table_dependencies];
             bool check_loading_deps = !check_ref_deps && getContext()->getSettingsRef()[Setting::check_table_dependencies];
             DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+            StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
 
             addDictionaryNamedCollectionDependencies(table);
             context_->onQueryExecutionStarted();
@@ -584,9 +587,29 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             tryLogCurrentException("InterpreterDropQuery", "Async loading failed", LogsLevel::warning);
     }
 
+    /// Check before `stopReplication` and `flushAndPrepareForShutdown`, so a rejected drop leaves the tables running.
+    if (database->shouldBeEmptyOnDetach() && (drop || (truncate && !query.has_tables)))
+        StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*database, database_name, getContext(), /*is_drop_database*/ true);
+
     getContext()->onQueryExecutionStarted();
     if (!truncate && database->hasReplicationThread())
-        database->stopReplication();
+    {
+        try
+        {
+            database->stopReplication();
+        }
+        catch (Coordination::Exception & e)
+        {
+            /// A DROP does not need replication stopped cleanly: the database is going away, and the
+            /// ephemeral nodes it holds are released when the Keeper session expires. A DETACH keeps
+            /// the database on disk to be reattached, so there the error still matters.
+            if (!drop || !Coordination::isHardwareError(e.code))
+                throw;
+            tryLogCurrentException(
+                getLogger("InterpreterDropQuery"),
+                fmt::format("Failed to stop replication of database {} before dropping it", backQuoteIfNeed(database_name)));
+        }
+    }
 
     if (database->shouldBeEmptyOnDetach())
     {
@@ -977,7 +1000,7 @@ void InterpreterDropQuery::extendQueryLogElemImpl(DB::QueryLogElement & elem, co
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Unexpected type for list of table names.");
 
             String query_database = identifier->getDatabaseName();
-            String query_table = identifier->shortName();
+            String query_table = identifier->getTableName();
             if (!query_database.empty() && query_table.empty())
             {
                 elem.query_databases.insert(backQuoteIfNeed(query_database));
