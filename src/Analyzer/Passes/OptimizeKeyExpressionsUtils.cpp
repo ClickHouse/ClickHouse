@@ -292,7 +292,7 @@ bool canBeCalculatedFromKeys(const QueryTreeNodePtr & node, const QueryTreeNodes
             return true;
         case QueryTreeNodeType::FUNCTION:
         {
-            if (node->as<FunctionNode &>().isAggregateFunction())
+            if (node->as<FunctionNode &>().isAggregationCall())
                 return true;
             break;
         }

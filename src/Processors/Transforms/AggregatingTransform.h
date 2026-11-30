@@ -181,7 +181,7 @@ public:
     String getName() const override { return "AggregatingTransform"; }
     Status prepare() override;
     void work() override;
-    PipelineUpdate updatePipeline() override;
+    void updatePipeline(PipelineUpdate & update) override;
     void setRowsBeforeAggregationCounter(RowsBeforeStepCounterPtr counter) override { rows_before_aggregation.swap(counter); }
 
     std::span<ISpillable * const> getSpillables() override { return {spillables.data(), adaptive_spillable ? 2uz : 1uz}; }
@@ -238,6 +238,7 @@ private:
     /// Held past the reset of `many_data` at the finish of this producer: the executor keeps the registration of the
     /// component until this transform finishes.
     std::shared_ptr<AdaptiveSessionSpillable> adaptive_spillable;
+    /// The merge threads of the step: the most that an in-memory merge takes (see `initGenerate`).
     size_t max_threads = 1;
     size_t temporary_data_merge_threads = 1;
     bool should_produce_results_in_order_of_bucket_number = true;

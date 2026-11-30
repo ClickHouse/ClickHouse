@@ -18,22 +18,22 @@ arrayJoin
 1971	2
 1971	1
 equal values of different keys
--0	2
-0	3
+nan	2
+nan	3
 -
-0	3
--0	2
+nan	3
+nan	2
 -
-0	0
--0	9223372036854775808
--0	9223372036854775808
-0	0
+nan	9221120237041090560
+nan	9221120237041090561
+nan	9221120237041090561
+nan	9221120237041090560
 -
--0	2
-0	4
+nan	2
+nan	4
 -
-0	4
--0	2
+nan	4
+nan	2
 -
 0	0	0	3
 0	0	1	2
@@ -67,21 +67,21 @@ distributed_group_by_no_merge
 1	2
 1	1
 -
--0	2
-0	1
--0	2
+nan	2
+nan	1
+nan	2
 positional arguments with aliases
 [1,15]
 [-2,-2]
 [4,6]
 self join
-0	0	2
--0	1	0
+nan	0	2
+nan	1	0
 time zones
--0	18	3
-0	0	9
+nan	18	3
+nan	0	9
 lambda functions, correlated subqueries
--0
+nan	2
 1	2
 2	4
 parallel replicas with a custom key
@@ -91,5 +91,5 @@ parallel replicas with a custom key
 1	5
 1	3
 1	1
--0	5
-0	1
+nan	5
+nan	1

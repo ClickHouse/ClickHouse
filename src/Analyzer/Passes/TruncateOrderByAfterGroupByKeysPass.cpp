@@ -100,7 +100,7 @@ public:
         if (truncate_after == order_by_nodes.size())
             return;
 
-        /// Different groups can be equal in the comparison: 0 and -0.
+        /// Different groups can be equal in the comparison: `NaN`s with different payloads, 0 and -0 in `Dynamic`.
         bool has_merged_keys = false;
         QueryTreeNodePtrWithHashSet columns_of_merged_keys;
         for (const auto & key : group_by_nodes)
@@ -194,7 +194,7 @@ private:
             case QueryTreeNodeType::FUNCTION:
             {
                 const auto & function_node = node->as<FunctionNode &>();
-                const auto function = function_node.isOrdinaryFunction() ? function_node.getFunction() : nullptr;
+                const auto function = function_node.isOrdinaryCall() ? function_node.getFunction() : nullptr;
                 if (!function || !function->isDeterministic() || function->isServerConstant() || function->isStateful()
                     || function_node.getFunctionName() == "arrayJoin")
                     return false;
