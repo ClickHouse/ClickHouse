@@ -9,6 +9,8 @@ QEMU_SMOKE_STARTS to start the server more times to reproduce a failure that hap
 The default server config is used (with paths and ports overridden in `config.d`), not a minimal one: `createSystemLog`
 returns early for a system log whose section is missing from the config, so a minimal config never runs the code that failed.
 
+A start that the emulator itself crashed is retried, at most EMULATOR_RETRIES times.
+
 Usage: python3 -m ci.jobs.scripts.qemu_smoke <build type> <build dir> <repo dir> <work dir>
 """
 
@@ -36,6 +38,9 @@ TCP_PORT = 19000
 READY_TIMEOUT_S = 300
 QUERY_TIMEOUT_S = 120
 EMPTY_NAME_ERROR = "Both table name and UUID are empty"
+# Printed by QEMU for a fault in its own code, never for a signal of the guest (die_from_signal, linux-user/signal.c).
+EMULATOR_FAULT = "QEMU internal SIG"
+EMULATOR_RETRIES = 2
 
 ROUND_TRIP = [
     "CREATE TABLE smoke (id UInt64, s String) ENGINE = MergeTree ORDER BY id",
@@ -253,13 +258,21 @@ def check(build_dir, repo_dir, work_dir, build_type, starts=STARTS):
 
     results = []
     config_file = write_config(repo / "programs" / "server", work)
-    failed, empty_name, files = 0, 0, []
+    failed, empty_name, emulator_faults, files = 0, 0, 0, []
     for i in range(1, starts + 1):
-        ok, why, stderr = start_once(target, sysroot, binary, config_file, work)
+        for attempt in range(1, EMULATOR_RETRIES + 2):
+            ok, why, stderr = start_once(target, sysroot, binary, config_file, work)
+            errors = "" if ok else server_errors(stderr, work)
+            if ok or EMULATOR_FAULT not in errors or attempt > EMULATOR_RETRIES:
+                break
+            emulator_faults += 1
+            saved = work / f"emulator_fault_{i}_{attempt}.err"
+            shutil.copy(stderr, saved)
+            files.append(str(saved))
+            print(f"start {i}/{starts}: the emulator faulted, retrying\n{errors[-3000:]}")
         info = ""
         if not ok:
             failed += 1
-            errors = server_errors(stderr, work)
             if EMPTY_NAME_ERROR in errors:
                 empty_name += 1
                 why += f"; '{EMPTY_NAME_ERROR}' (UNKNOWN_TABLE), see #127366"
@@ -274,7 +287,10 @@ def check(build_dir, repo_dir, work_dir, build_type, starts=STARTS):
             Result(name=f"server start {i}/{starts}", status=Result.Status.OK if ok else Result.Status.FAIL, info=info)
         )
 
-    summary = f"failed starts: {failed} / {starts} ({empty_name} with '{EMPTY_NAME_ERROR}')"
+    summary = (
+        f"failed starts: {failed} / {starts} ({empty_name} with '{EMPTY_NAME_ERROR}', "
+        f"{emulator_faults} retried after an emulator fault)"
+    )
     print(summary)
     return Result.create_from(name=NAME, results=results, stopwatch=stopwatch, files=files, info=summary)
 
