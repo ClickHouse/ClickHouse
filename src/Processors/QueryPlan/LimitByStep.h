@@ -43,10 +43,8 @@ public:
     /// partition sets so no `LIMIT BY` group spans two streams.
     void skipStreamMerging() { skip_stream_merging = true; }
 
-    /// Run a `LimitByTransform` keeping `length + offset` rows of each group on every stream before merging them.
     void prefilterEachStream() { prefilter_each_stream = true; }
 
-    /// Set by `optimizeLimitByPerPartition`.
     void disableReadingInOrder() { reading_in_order_disabled = true; }
     [[nodiscard]] bool readingInOrderDisabled() const { return reading_in_order_disabled; }
 

@@ -80,8 +80,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
     /// Per stream sorted, or prefiltered.
     if ((!sorted_columns_descr.empty() || prefilter_each_stream) && !skip_stream_merging && pipeline.getNumStreams() > 1)
     {
-        /// In parallel, run a LIMIT BY per stream to reduce the amount of data: the optimized
-        /// `LimitBySortedStreamTransform` if the streams are sorted, else `LimitByTransform`.
+        /// In parallel, run a LIMIT BY per stream to reduce the amount of data.
         const UInt64 prefilter_length = getGroupLimitEnd();
 
         pipeline.addSimpleTransform(

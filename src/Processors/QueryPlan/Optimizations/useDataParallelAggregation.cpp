@@ -233,8 +233,6 @@ void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, con
     if (!reading->willOutputEachPartitionThroughSeparatePort()
         && isPartitionKeyFunctionOfKeys(partition_key, *dag, limit_by_step->getColumns()))
     {
-        /// One group per partition. With fewer partitions than streams, reading per partition leaves threads idle and
-        /// reads and hashes the largest partition through one port.
         bool split_partitions = false;
         if (keysArePartitionColumns(*dag, limit_by_step->getColumns(), partition_key))
         {
@@ -242,14 +240,12 @@ void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, con
             const size_t streams = std::max<size_t>(1, reading->getNumOutputStreams());
             if (rows.partitions > 0 && rows.partitions < streams)
             {
-                /// A `LimitByTransform` per stream of the ordinary read leaves at most streams x partitions x (n + m)
-                /// rows, fewer than the largest partition.
+                /// One group per partition, so a `LimitByTransform` per stream leaves at most streams x partitions x (n + m) rows.
                 if (limit_by_step->getGroupLimitEnd() < rows.max_rows / streams / rows.partitions)
                 {
                     limit_by_step->prefilterEachStream();
                     return;
                 }
-                /// Several streams per partition, the quotient of `groupStreamsByPartition`.
                 split_partitions = streams / rows.partitions > 1;
             }
         }
