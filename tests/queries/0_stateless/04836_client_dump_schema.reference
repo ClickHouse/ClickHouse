@@ -9,6 +9,7 @@ CREATE DATABASE d_b
 CREATE TABLE d_a.`.inner.fake`
 CREATE VIEW d_a.bad_merge
 CREATE VIEW d_a.bad_merge_pv
+CREATE TABLE d_a.from_file
 CREATE TABLE d_a.kv
 CREATE TABLE d_a.loop
 CREATE TABLE d_a.nested

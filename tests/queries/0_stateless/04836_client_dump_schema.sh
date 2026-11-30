@@ -38,6 +38,7 @@ CREATE VIEW bad_merge (id UInt64) AS SELECT id FROM merge('${D}_a', '(');
 CREATE VIEW bad_merge_pv AS SELECT id FROM merge('${D}_a', '(') WHERE id = {p:UInt64};
 CREATE MATERIALIZED VIEW mv_merge_db ENGINE = Memory AS SELECT m.id AS id FROM tgt AS t LEFT JOIN merge(concat('${D}', '_a'), '^uses_dict\$') AS m ON t.id = m.id;
 CREATE MATERIALIZED VIEW mv_merge_re ENGINE = Memory AS SELECT m.id AS id FROM tgt AS t LEFT JOIN merge('${D}_a', concat('^uses_', 'dict\$')) AS m ON t.id = m.id;
+CREATE TABLE from_file (id UInt64) AS file('${D}_b.v', 'CSV');
 CREATE TABLE uses_structure (v String) AS null('v String DEFAULT dictGet(''${D}_a.dict'', ''v'', toUInt64(1))');
 CREATE DICTIONARY dict_where (id UInt64, v String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'zzz_src' WHERE 'id IN (SELECT id FROM v1)')) LAYOUT(FLAT()) LIFETIME(0);
 CREATE DICTIONARY dict_query (id UInt64, v String) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT id, v FROM v0')) LAYOUT(FLAT()) LIFETIME(0);
