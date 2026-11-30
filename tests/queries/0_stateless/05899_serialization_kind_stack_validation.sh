@@ -26,18 +26,35 @@ clean_part="$data_path/clean_part"
 cp -r "$part_dir" "$clean_part"
 
 # Writes checksums.txt again in the legacy format version 2 with the real file sizes, so that an edited file passes the size check.
+# Only portable tools here, because the test also runs on macOS.
 fix_checksums() {
-    local dir=$1
+    local dir=$1 entries="$1.entries" count=0 file name
     chmod -R u+w "$dir"
-    local files
-    files=$(cd "$dir" && find . -maxdepth 1 -type f ! -name 'checksums.txt' -printf '%f\n' | sort)
+    : > "$entries"
+    for file in "$dir"/*; do
+        name=$(basename "$file")
+        if [ ! -f "$file" ] || [ "$name" = "checksums.txt" ]; then
+            continue
+        fi
+        printf '%s\n\tsize: %s\n\thash: 0 0\n\tcompressed: 0\n' "$name" "$(wc -c < "$file" | tr -d ' ')" >> "$entries"
+        count=$((count + 1))
+    done
+    # Without these entries, the part fails for a reason other than its kind stack.
+    if ! grep -q -x -F 'serialization.json' "$entries" || ! grep -q -x -F 's.bin' "$entries"; then
+        echo "fix_checksums: wrote $count entries for $dir, but serialization.json or s.bin is missing" >&2
+        exit 1
+    fi
     {
-        printf 'checksums format version: 2\n'
-        printf '%s files:\n' "$(echo "$files" | wc -l)"
-        for f in $files; do
-            printf '%s\n\tsize: %s\n\thash: 0 0\n\tcompressed: 0\n' "$f" "$(stat -c%s "$dir/$f")"
-        done
+        printf 'checksums format version: 2\n%s files:\n' "$count"
+        cat "$entries"
     } > "$dir/checksums.txt"
+    rm "$entries"
+}
+
+# Applies a sed expression to serialization.json of the detached part. No `sed -i`, because macOS has another syntax for it.
+edit_json() {
+    local file="$part_dir/serialization.json"
+    sed "$1" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
 }
 
 restore_clean_part() {
@@ -52,25 +69,27 @@ attach() {
 
 echo "SparseOverSparse"
 restore_clean_part
-sed -i 's/"kind":"Sparse","name":"s"/"kind":"SparseOverSparse","name":"s"/' "$part_dir/serialization.json"
+edit_json 's/"kind":"Sparse","name":"s"/"kind":"SparseOverSparse","name":"s"/'
 grep -c -F '"kind":"SparseOverSparse","name":"s"' "$part_dir/serialization.json"
 fix_checksums "$part_dir"
+attach "Serialization kind Sparse is out of order in a kind stack: While checking serialization info of column 's'"
 attach "INCORRECT_DATA"
 $CLICKHOUSE_LOCAL --path "$data_path" -q "SELECT count(), sum(s) FROM tab"
 
 echo "Detached Map"
 restore_clean_part
-sed -i 's/"columns":\[/"columns":[{"kind":"Detached","name":"m","num_defaults":0,"num_rows":100},/' "$part_dir/serialization.json"
+edit_json 's/"columns":\[/"columns":[{"kind":"Detached","name":"m","num_defaults":0,"num_rows":100},/'
 grep -c -F '"kind":"Detached","name":"m"' "$part_dir/serialization.json"
 fix_checksums "$part_dir"
+attach "Unexpected serialization kind Detached in the received data: While checking serialization info of column 'm'"
 attach "INCORRECT_DATA"
 $CLICKHOUSE_LOCAL --path "$data_path" -q "SELECT count(), sum(m.key_a), sum(m['a']) FROM tab"
 
 echo "Broken parts on start"
-# The parts with bad kind stacks are in the table directory. On start the table detaches them as broken and loads the rest.
+# The parts with bad kind stacks are in the table directory. On start, the table detaches them as broken and loads the rest.
 cp -r "$part_dir" "$table_dir/all_4_4_0"
 restore_clean_part
-sed -i 's/"kind":"Sparse","name":"s"/"kind":"SparseOverSparse","name":"s"/' "$part_dir/serialization.json"
+edit_json 's/"kind":"Sparse","name":"s"/"kind":"SparseOverSparse","name":"s"/'
 fix_checksums "$part_dir"
 cp -r "$part_dir" "$table_dir/all_3_3_0"
 $CLICKHOUSE_LOCAL --path "$data_path" -m -q "
@@ -80,11 +99,16 @@ SELECT count(), sum(s), sum(m.key_a), sum(m['a']) FROM tab;
 "
 
 echo "Valid part"
+# The same edit and checksums as in the Detached Map case, but with a valid kind. So the bad cases fail only because of the kind stack.
 restore_clean_part
+edit_json 's/"columns":\[/"columns":[{"kind":"Default","name":"m","num_defaults":0,"num_rows":100},/'
+grep -c -F '"kind":"Default","name":"m"' "$part_dir/serialization.json"
+fix_checksums "$part_dir"
+grep -c -x -F 'checksums format version: 2' "$part_dir/checksums.txt"
 $CLICKHOUSE_LOCAL --path "$data_path" -m -q "
 ALTER TABLE tab ATTACH PART 'all_1_1_0';
 SELECT count(), sum(s), sum(m.key_a), sum(m['a']) FROM tab;
-SELECT DISTINCT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 'tab' AND active AND column = 's';
+SELECT DISTINCT column, serialization_kind FROM system.parts_columns WHERE database = currentDatabase() AND table = 'tab' AND active AND column IN ('s', 'm') ORDER BY column;
 "
 
 rm -rf "$data_path"
