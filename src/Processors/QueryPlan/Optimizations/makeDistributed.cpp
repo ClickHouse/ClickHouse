@@ -34,6 +34,7 @@
 #include <Processors/QueryPlan/Optimizations/RuntimeFilterExchangeWiring.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
+#include <Processors/QueryPlan/ReadFromDictionaryStep.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
@@ -345,7 +346,7 @@ std::optional<PreformattedMessage> getReasonCascadesCannotDistribute(const IQuer
     /// These reads have no `clone` support, and the Cascades plan builder clones every step of
     /// the winning plan; reject them up front instead of failing in the middle of optimization.
     /// (`ReadFromStorageStep`, e.g. a `viewExplain` read, derives from `ReadFromPreparedSource`.)
-    if (dynamic_cast<const ReadFromPreparedSource *>(&step))
+    if (dynamic_cast<const ReadFromPreparedSource *>(&step) || typeid_cast<const ReadFromDictionaryStep *>(&step))
         return PreformattedMessage::create(
             "make_distributed_plan with enable_cascades_optimizer does not support the '{}' step", step.getName());
 
@@ -1291,7 +1292,7 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & node, const QueryPl
     /// parallelism comes from the buckets themselves.
     auto bucket_window = std::make_unique<WindowStep>(
         sorting_node->step->getOutputHeader(), window_description, window_step->getWindowFunctions(), /*streams_fan_out_=*/false,
-        window_step->getSortSettings());
+        window_step->getSortSettings(), window_step->getFunctionSettings());
     bucket_window->setStepDescription(*window_step);
 
     /// Move the gather above the window; the children links already form the target chain.

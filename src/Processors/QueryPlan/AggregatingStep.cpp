@@ -268,12 +268,14 @@ void AggregatingStep::applyOrder(SortDescription sort_description_for_merging_, 
     /// so that the plan does not claim an optimization the pipeline does not perform.
     params.threshold_top_k.reset();
     params.bucket_top_k = 0;
+    params.result_bucket_top_k = 0;
 
     /// AggregatingInOrderTransform assumes every run of the sorted key columns yields at least one group,
     /// which the GROUP BY top-K heap breaks by skipping rows.
     params.top_k.reset();
     /// The in-order pipeline has no two-level conversion to run the bucket-local Top-K in.
     params.bucket_top_k = 0;
+    params.result_bucket_top_k = 0;
 }
 
 bool AggregatingStep::supportsDataflowStatisticsCollection() const
@@ -694,6 +696,7 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     /// Only a final aggregation carries the bucket-local Top-K (see `setFinal`): the adaptive merge prunes by the
     /// counts of the final conversion, so a partial aggregation with it would drop groups.
     chassert(final || !params.bucket_top_k);
+    chassert(final || !params.result_bucket_top_k);
     auto transform_params = std::make_shared<AggregatingTransformParams>(src_header, std::move(params), final);
 
     if (use_uniq_exact_in_order)
@@ -1089,6 +1092,10 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
         settings.out << prefix << "Bucket top-K: " << params.bucket_top_k << (params.bucket_top_k_ascending ? " ascending" : " descending")
                      << '\n';
 
+    if (params.result_bucket_top_k)
+        settings.out << prefix << "Bucket top-K by result: " << params.result_bucket_top_k
+                     << (params.result_bucket_top_k_direction == -1 ? " descending" : " ascending") << '\n';
+
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
         settings.out << prefix << "HAVING pre-filter: count() " << havingPrefilterOpToString(params.having_prefilter_op) << ' '
                      << params.having_prefilter_threshold << '\n';
@@ -1110,6 +1117,13 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
         bucket_top_k_map->add("Limit", params.bucket_top_k);
         bucket_top_k_map->add("Ascending", params.bucket_top_k_ascending);
         map.add("Bucket Top-K", std::move(bucket_top_k_map));
+    }
+    if (params.result_bucket_top_k)
+    {
+        auto result_bucket_top_k_map = std::make_unique<JSONBuilder::JSONMap>();
+        result_bucket_top_k_map->add("Limit", params.result_bucket_top_k);
+        result_bucket_top_k_map->add("Ascending", params.result_bucket_top_k_direction != -1);
+        map.add("Bucket Top-K By Result", std::move(result_bucket_top_k_map));
     }
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
     {
@@ -1836,7 +1850,10 @@ void AggregatingStep::setFinal(bool new_value)
     /// A partial aggregation has no final conversion to run the bucket-local Top-K in, and the adaptive merge prunes by
     /// the counts that conversion produces.
     if (!final)
+    {
         params.bucket_top_k = 0;
+        params.result_bucket_top_k = 0;
+    }
 
     /// Output header is different for partial and final result, so it needs to be updated when we switch between them.
     updateOutputHeader();
