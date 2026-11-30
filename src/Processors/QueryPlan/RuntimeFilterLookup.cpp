@@ -1268,7 +1268,9 @@ void RuntimeFilter::insert(ColumnPtr values)
 void RuntimeFilter::finishInsert()
 {
     std::lock_guard lock(mutex);
-    if (data.build_state.hasPendingMerges())
+    /// `add` no longer serializes finish with the lookup mutex, so two callers can both observe a
+    /// zero merge count. The first one finishes; the second must not run the inner finish again.
+    if (data.build_state.hasPendingMerges() || data.build_state.isFinished())
         return;
 
     std::visit([&](auto & filter) { filter.finishInsert(evaluation_state); }, data.filter);
@@ -1386,36 +1388,89 @@ class RuntimeFilterLookup : public IRuntimeFilterLookup
 public:
     void add(const String & key, const String & display_name, UniqueRuntimeFilterPtr runtime_filter) override
     {
-        std::lock_guard lock(mutex);
-        auto & filter = filters_by_name[key];
-        if (!filter)
+        SharedRuntimeFilterPtr published;
+        bool created = false;
         {
-            ProfileEvents::increment(ProfileEvents::RuntimeFiltersCreated);
-            filter.reset(runtime_filter.release()); /// Save new filter.
-            /// Record the readable structural name once because the map is keyed by the opaque rendezvous key.
-            display_names.emplace(key, display_name);
+            std::lock_guard lock(mutex);
+            auto it = filters_by_name.find(key);
+            if (it == filters_by_name.end())
+            {
+                SharedRuntimeFilterPtr candidate(std::move(runtime_filter));
+                /// Record the readable structural name once because the map is keyed by the opaque rendezvous key.
+                auto [name_it, name_inserted] = display_names.try_emplace(key, display_name);
+                try
+                {
+                    filters_by_name.emplace(key, candidate);
+                }
+                catch (...)
+                {
+                    if (name_inserted)
+                        display_names.erase(name_it);
+                    throw;
+                }
+                ProfileEvents::increment(ProfileEvents::RuntimeFiltersCreated);
+                published = std::move(candidate);
+                created = true;
+            }
+            else
+            {
+                published = it->second;
+            }
+        }
+
+        if (created)
+        {
             LOG_TRACE(getLogger("RuntimeFilter"), "Registered runtime filter '{}' under key '{}'", display_name, key);
         }
         else
         {
-            filter->merge(*runtime_filter); /// Add all new keys to an existing filter.
             LOG_TRACE(getLogger("RuntimeFilter"), "Merged a partial into runtime filter '{}' under key '{}'", display_name, key);
+            published->merge(*runtime_filter);
         }
+
         /// The registration above already makes the filter findable by the probe side, so skipping
         /// the call below holds it in the registered-but-unfinished state that is otherwise transient.
         fiu_do_on(FailPoints::runtime_filter_skip_finish_insert, { return; });
-        filter->finishInsert();
+        published->finishInsert();
     }
 
     void replace(const String & name, UniqueRuntimeFilterPtr runtime_filter) override
     {
-        std::lock_guard lock(mutex);
-        auto & filter = filters_by_name[name];
-        if (!filter)
-            ProfileEvents::increment(ProfileEvents::RuntimeFiltersCreated);
-        else
-            runtime_filter->supersede(*filter);
-        filter.reset(runtime_filter.release());
+        /// `supersede` locks the replaced filter via `describe`. Keep that off the lookup mutex, and
+        /// retry if the slot changed before publication so the stats stay attached to the object replaced.
+        SharedRuntimeFilterPtr replacement(std::move(runtime_filter));
+        for (;;)
+        {
+            SharedRuntimeFilterPtr previous;
+            {
+                std::lock_guard lock(mutex);
+                auto it = filters_by_name.find(name);
+                if (it != filters_by_name.end())
+                    previous = it->second;
+            }
+
+            if (previous)
+                replacement->supersede(*previous);
+
+            {
+                std::lock_guard lock(mutex);
+                auto it = filters_by_name.find(name);
+                const SharedRuntimeFilterPtr current = it != filters_by_name.end() ? it->second : nullptr;
+                if (current != previous)
+                    continue;
+
+                if (it == filters_by_name.end())
+                {
+                    filters_by_name.emplace(name, std::move(replacement));
+                    ProfileEvents::increment(ProfileEvents::RuntimeFiltersCreated);
+                }
+                else
+                {
+                    it->second = std::move(replacement);
+                }
+                return;
+            }
+        }
     }
 
     RuntimeFilterConstPtr find(const String & name) const override
