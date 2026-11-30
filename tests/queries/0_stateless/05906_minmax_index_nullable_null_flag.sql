@@ -138,3 +138,46 @@ SELECT 'b IS NOT NULL', (SELECT count() FROM t_flag_kinds WHERE b IS NOT NULL), 
 SELECT 'b = 500', (SELECT count() FROM t_flag_kinds WHERE b = 500), (SELECT count() FROM t_flag_kinds WHERE b = 500 SETTINGS use_skip_indexes = 0);
 SELECT 'b = 2500', (SELECT count() FROM t_flag_kinds WHERE b = 2500), (SELECT count() FROM t_flag_kinds WHERE b = 2500 SETTINGS use_skip_indexes = 0);
 DROP TABLE t_flag_kinds;
+
+SELECT 'DROP INDEX removes the v3 index, standalone and packed';
+DROP TABLE IF EXISTS t_flag_drop_s;
+DROP TABLE IF EXISTS t_flag_drop_p;
+CREATE TABLE t_flag_drop_s (k UInt64, b Nullable(UInt64), INDEX ib b TYPE minmax)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, packed_skip_index_max_bytes = 0, minmax_index_store_null_flag = 1;
+CREATE TABLE t_flag_drop_p (k UInt64, b Nullable(UInt64), INDEX ib b TYPE minmax)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, packed_skip_index_max_bytes = 1048576, minmax_index_store_null_flag = 1;
+INSERT INTO t_flag_drop_s SELECT number, if(number % 100 = 0, NULL, number) FROM numbers(10000);
+INSERT INTO t_flag_drop_p SELECT number, if(number % 100 = 0, NULL, number) FROM numbers(10000);
+ALTER TABLE t_flag_drop_s DROP INDEX ib;
+ALTER TABLE t_flag_drop_p DROP INDEX ib;
+ALTER TABLE t_flag_drop_s UPDATE b = b + 1000000 WHERE 1;
+ALTER TABLE t_flag_drop_p UPDATE b = b + 1000000 WHERE 1;
+ALTER TABLE t_flag_drop_s ADD INDEX ib b TYPE minmax;
+ALTER TABLE t_flag_drop_p ADD INDEX ib b TYPE minmax;
+SELECT 'standalone b = 1005001', (SELECT count() FROM t_flag_drop_s WHERE b = 1005001), (SELECT count() FROM t_flag_drop_s WHERE b = 1005001 SETTINGS use_skip_indexes = 0);
+SELECT 'packed b = 1005001', (SELECT count() FROM t_flag_drop_p WHERE b = 1005001), (SELECT count() FROM t_flag_drop_p WHERE b = 1005001 SETTINGS use_skip_indexes = 0);
+DROP TABLE t_flag_drop_s;
+DROP TABLE t_flag_drop_p;
+
+SELECT 'A two-column index keeps format v2';
+DROP TABLE IF EXISTS t_flag_two_0;
+DROP TABLE IF EXISTS t_flag_two_1;
+CREATE TABLE t_flag_two_0 (k UInt64, a UInt64, b Nullable(UInt64), INDEX iab (a, b) TYPE minmax)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', minmax_index_store_null_flag = 0;
+CREATE TABLE t_flag_two_1 (k UInt64, a UInt64, b Nullable(UInt64), INDEX iab (a, b) TYPE minmax)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', minmax_index_store_null_flag = 1;
+INSERT INTO t_flag_two_0 SELECT number, number, if(number % 100 = 0, NULL, number) FROM numbers(10000);
+INSERT INTO t_flag_two_1 SELECT number, number, if(number % 100 = 0, NULL, number) FROM numbers(10000);
+OPTIMIZE TABLE t_flag_two_0 FINAL;
+OPTIMIZE TABLE t_flag_two_1 FINAL;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_two_0 WHERE b = 5001) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_two_1 WHERE b = 5001) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
+SELECT 'b = 5001', (SELECT count() FROM t_flag_two_1 WHERE b = 5001), (SELECT count() FROM t_flag_two_1 WHERE b = 5001 SETTINGS use_skip_indexes = 0);
+SELECT 'b IS NULL', (SELECT count() FROM t_flag_two_1 WHERE b IS NULL), (SELECT count() FROM t_flag_two_1 WHERE b IS NULL SETTINGS use_skip_indexes = 0);
+SELECT 'a = 7001 AND b = 7001', (SELECT count() FROM t_flag_two_1 WHERE a = 7001 AND b = 7001), (SELECT count() FROM t_flag_two_1 WHERE a = 7001 AND b = 7001 SETTINGS use_skip_indexes = 0);
+DROP TABLE t_flag_two_0;
+DROP TABLE t_flag_two_1;

@@ -94,3 +94,16 @@ b IS NULL	1010	1010
 b IS NOT NULL	1990	1990
 b = 500	1	1
 b = 2500	0	0
+DROP INDEX removes the v3 index, standalone and packed
+standalone b = 1005001	1	1
+packed b = 1005001	1	1
+A two-column index keeps format v2
+Parts: 1 | Granules: 6
+Granules: 10/10
+Granules: 6/10
+Parts: 1 | Granules: 6
+Granules: 10/10
+Granules: 6/10
+b = 5001	1	1
+b IS NULL	100	100
+a = 7001 AND b = 7001	1	1
