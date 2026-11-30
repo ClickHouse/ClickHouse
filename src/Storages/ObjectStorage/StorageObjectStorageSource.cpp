@@ -160,7 +160,9 @@ namespace
         Names result;
 #if USE_AVRO
         const auto format = Poco::toLower(format_name);
-        if ((format != "parquet" && format != "orc" && format != "avro") || !dynamic_cast<const IcebergDataObjectInfo *>(&object_info))
+        const auto * iceberg_info = dynamic_cast<const IcebergDataObjectInfo *>(&object_info);
+        /// Without `first_row_id` the row lineage of every row is NULL, also where the data file stores it.
+        if ((format != "parquet" && format != "orc" && format != "avro") || !iceberg_info || !iceberg_info->info.first_row_id)
             return result;
 
         for (const auto * name : {"_row_id", "_last_updated_sequence_number"})
@@ -2701,10 +2703,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         {
             Names names_to_extract;
             NameSet seen_names;
-            auto add_name = [&](const String & name)
+            auto add_name = [&](const String & column_name)
             {
-                if (seen_names.insert(name).second)
-                    names_to_extract.push_back(name);
+                if (seen_names.insert(column_name).second)
+                    names_to_extract.push_back(column_name);
             };
             for (const auto & column : read_from_format_info.requested_columns)
                 add_name(column.getNameInStorage());
@@ -2822,10 +2824,15 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
         if (read_from_format_info.columns_description.hasDefaults())
         {
+            auto hive_columns = HivePartitioningUtils::makePartitionColumnsForDefaults(
+                read_from_format_info.hive_partition_columns_read_by_defaults,
+                getUniqueStoragePathIdentifier(*configuration, *object_info, false), format_settings, context_);
             builder.addSimpleTransform(
                 [&](const SharedHeader & header)
                 {
-                    return std::make_shared<AddingDefaultsTransform>(header, read_from_format_info.columns_description, *input_format, context_);
+                    return std::make_shared<AddingDefaultsTransform>(
+                        header, read_from_format_info.columns_description, *input_format, context_,
+                        read_from_format_info.hive_partition_columns_read_by_defaults, hive_columns);
                 });
         }
 

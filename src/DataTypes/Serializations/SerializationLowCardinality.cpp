@@ -961,7 +961,8 @@ void SerializationLowCardinality::deserializeImpl(
     IColumn & column, SerializationLowCardinality::DeserializeFunctionPtr<Params...> func, Args &&... args) const
 {
     auto & low_cardinality_column = getColumnLowCardinality(column);
-    auto temp_column = low_cardinality_column.getDictionary().getNestedColumn()->cloneEmpty();
+    /// The dictionary may still be shared here; insertFromFullColumn unshares it before writing.
+    auto temp_column = std::as_const(low_cardinality_column).getDictionary().getNestedColumn()->cloneEmpty();
 
     (nested_serialization.get()->*func)(*temp_column, std::forward<Args>(args)...);
     low_cardinality_column.insertFromFullColumn(*temp_column, 0);
@@ -972,7 +973,7 @@ bool SerializationLowCardinality::tryDeserializeImpl(
     IColumn & column, SerializationLowCardinality::TryDeserializeFunctionPtr<Params...> func, Args &&... args) const
 {
     auto & low_cardinality_column = getColumnLowCardinality(column);
-    auto temp_column = low_cardinality_column.getDictionary().getNestedColumn()->cloneEmpty();
+    auto temp_column = std::as_const(low_cardinality_column).getDictionary().getNestedColumn()->cloneEmpty();
 
     if (!(nested_serialization.get()->*func)(*temp_column, std::forward<Args>(args)...))
         return false;

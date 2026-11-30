@@ -476,7 +476,6 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"distributed_plan_join_runtime_filters", trueOrFalseSetting},
        {"distributed_plan_partial_aggregation_before_shuffle", trueOrFalseSetting},
        {"enable_adaptive_aggregator", trueOrFalseSetting},
-       {"enable_adaptive_memory_spill_scheduler", trueOrFalseSetting},
        {"enable_add_distinct_to_in_subqueries", trueOrFalseSetting},
        {"enable_automatic_decision_for_merging_across_partitions_for_final", trueOrFalseSetting},
        {"enable_cascades_optimizer", trueOrFalseSetting},

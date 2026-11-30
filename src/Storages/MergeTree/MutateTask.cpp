@@ -62,6 +62,7 @@
 #include <Common/FailPoint.h>
 #include <Common/Jemalloc.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/thread_local_rng.h>
 #include <base/sleep.h>
 #include <Common/JemallocMergeTreeArena.h>
@@ -147,6 +148,7 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int ABORTED;
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -602,14 +604,11 @@ static bool mustRebuildProjection(
 
 static UInt64 getExistingRowsCount(const Block & block)
 {
-    auto column = block.getByName(RowExistsColumn::name).column;
+    const auto & column = block.getByName(RowExistsColumn::name).column;
     const ColumnUInt8 * row_exists_col = typeid_cast<const ColumnUInt8 *>(column.get());
 
     if (!row_exists_col)
-    {
-        LOG_WARNING(&Poco::Logger::get("MutationHelpers::getExistingRowsCount"), "_row_exists column type is not UInt8");
-        return block.rows();
-    }
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "_row_exists column is not a plain ColumnUInt8");
 
     UInt64 existing_count = 0;
 
@@ -1540,6 +1539,15 @@ static void addRenamedColumnToColumnsSubstreams(
         new_columns_substreams.addSubstreamToLastColumn(ISerialization::getFileNameForRenamedColumnStream(old_name, new_name, substream));
 }
 
+/// A mutation computes a column as `_CAST(..., '<type name>')`, which loses a custom serialization
+/// that is not part of the type name (the `Quantized` codec's), so the same type in storage is kept.
+static DataTypePtr getTypeForNewDataPart(const DataTypePtr & header_type, const DataTypePtr & storage_type)
+{
+    if (header_type == storage_type || (header_type->equals(*storage_type) && header_type->getName() == storage_type->getName()))
+        return storage_type;
+    return header_type;
+}
+
 /// Get the columns list of the resulting part in the same order as storage_columns.
 static std::tuple<NamesAndTypesList, SerializationInfoByName, ColumnsSubstreams>
 getColumnsForNewDataPart(
@@ -1550,12 +1558,14 @@ getColumnsForNewDataPart(
     const SerializationInfoByName & serialization_infos,
     const MutationCommands & commands_for_interpreter,
     const MutationCommands & commands_for_removes,
+    size_t num_removes_from_commands,
     bool rewrites_all_columns,
     bool changes_storage_type)
 {
     MutationCommands all_commands;
     all_commands.insert(all_commands.end(), commands_for_interpreter.begin(), commands_for_interpreter.end());
     all_commands.insert(all_commands.end(), commands_for_removes.begin(), commands_for_removes.end());
+    const size_t rename_map_begin = commands_for_interpreter.size() + num_removes_from_commands;
 
     NameSet removed_columns;
     NameToNameMap renamed_columns_to_from;
@@ -1569,8 +1579,9 @@ getColumnsForNewDataPart(
     for (const auto & [name, _] : storage_columns)
         storage_columns_set.insert(name);
 
-    for (const auto & command : all_commands)
+    for (size_t command_index = 0; command_index < all_commands.size(); ++command_index)
     {
+        const auto & command = all_commands[command_index];
         affects_all_columns |= command.affectsAllColumns();
 
         /// If we don't have this column in source part, than we don't need to materialize it
@@ -1582,7 +1593,8 @@ getColumnsForNewDataPart(
             if (command.type == MutationCommand::RENAME_COLUMN)
             {
                 auto it = renamed_columns_to_from.find(command.column_name);
-                if (it != renamed_columns_to_from.end())
+                /// A rename-map entry names a column of the source part, so it never continues an earlier rename.
+                if (it != renamed_columns_to_from.end() && command_index < rename_map_begin)
                 {
                     auto original_name = it->second;
                     renamed_columns_to_from.erase(it);
@@ -1683,6 +1695,16 @@ getColumnsForNewDataPart(
             MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS);
     }
 
+    const bool rechoose_kinds = commands_for_interpreter.hasRewritePartsCommand()
+        && std::ranges::all_of(commands_for_interpreter, [](const MutationCommand & command)
+        {
+            /// Column reads alone keep the values of the source part, so its counts still describe them.
+            return command.type == MutationCommand::REWRITE_PARTS
+                || (command.type == MutationCommand::READ_COLUMN && !command.read_for_patch);
+        });
+    SerializationInfo::Settings rechoose_settings = settings;
+    rechoose_settings.choose_kind = true;
+
     /// Automatic `LowCardinality` serialization does not depend on sparse serialization, so an info that
     /// carries the `LowCardinality` kind must be kept even when sparse serialization is disabled -
     /// otherwise a mutation would silently drop the encoding.
@@ -1749,6 +1771,14 @@ getColumnsForNewDataPart(
         auto new_info = new_type->createSerializationInfo(settings);
         if (!old_info->structureEquals(*new_info))
         {
+            new_serialization_infos.emplace(new_name, std::move(new_info));
+            continue;
+        }
+
+        if (rechoose_kinds && old_type->equals(*new_type))
+        {
+            new_info = new_type->createSerializationInfo(rechoose_settings);
+            new_info->add(*old_info);
             new_serialization_infos.emplace(new_name, std::move(new_info));
             continue;
         }
@@ -1849,7 +1879,20 @@ getColumnsForNewDataPart(
 
     /// In compact parts we read all columns, because they all stored in a single file
     if (!isWidePart(source_part) || !isPerFilePartStorage(source_part->getDataPartStorage()))
-        return {updated_header.getNamesAndTypesList(), new_serialization_infos, {}};
+    {
+        UnorderedMapWithMemoryTracking<String, DataTypePtr> storage_types;
+        for (const auto & column : storage_columns)
+            storage_types.emplace(column.name, column.type);
+
+        auto new_columns = updated_header.getNamesAndTypesList();
+        for (auto & column : new_columns)
+        {
+            auto storage_type = storage_types.find(column.name);
+            if (storage_type != storage_types.end())
+                column = NameAndTypePair{column.name, getTypeForNewDataPart(column.type, storage_type->second)};
+        }
+        return {new_columns, new_serialization_infos, {}};
+    }
 
     const auto & source_columns = source_part->getColumns();
     std::unordered_map<String, DataTypePtr> source_columns_name_to_type;
@@ -1875,7 +1918,7 @@ getColumnsForNewDataPart(
             }
 
             /// `NameAndTypePair` holds the type in storage in a separate field that assigning `type` does not update.
-            auto updated_type = updated_header.getByName(it->name).type;
+            auto updated_type = getTypeForNewDataPart(updated_header.getByName(it->name).type, it->type);
             if (updated_type != it->type)
                 *it = NameAndTypePair{it->name, updated_type};
 
@@ -4602,12 +4645,12 @@ private:
             /// the new part.
             NamesAndTypesList columns_for_writer;
             {
-                NameSet new_part_columns_set;
+                UnorderedMapWithMemoryTracking<String, NameAndTypePair> new_part_columns;
                 for (const auto & col : ctx->new_data_part->getColumns())
-                    new_part_columns_set.insert(col.name);
+                    new_part_columns.emplace(col.name, col);
                 for (const auto & col : ctx->updated_header.getNamesAndTypesList())
-                    if (new_part_columns_set.contains(col.name))
-                        columns_for_writer.push_back(col);
+                    if (auto it = new_part_columns.find(col.name); it != new_part_columns.end())
+                        columns_for_writer.push_back(it->second);
             }
 
             if (!ctx->recalculate_ttl_only)
@@ -5780,7 +5823,8 @@ bool MutateTask::prepare()
         ? std::make_tuple(ctx->source_part->getColumns(), ctx->source_part->getSerializationInfos(), ctx->source_part->getColumnsSubstreams())
         : MutationHelpers::getColumnsForNewDataPart(
             ctx->source_part, ctx->updated_header, ctx->storage_columns, ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
-            ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames, rewrites_all_columns, ctx->changes_storage_type);
+            ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames,
+            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type);
 
     /// A part cannot be left with no columns: it could not be loaded or read.
     if (new_columns.empty())
@@ -5820,9 +5864,9 @@ bool MutateTask::prepare()
     {
         ctx->count_lightweight_deleted_rows = false;
 
-        /// Only if storage type does not change we can be sure that number of rows will not be changed.
-        if (!ctx->changes_storage_type)
-            ctx->new_data_part->existing_rows_count = ctx->source_part->existing_rows_count.value_or(ctx->source_part->rows_count);
+        /// Reuse the source count only if neither the deletion mask nor the storage type changes.
+        if (!lightweight_delete_mode && !ctx->changes_storage_type)
+            ctx->new_data_part->existing_rows_count = ctx->source_part->existing_rows_count;
     }
 
     /// All columns from part are changed and may be some more that were missing before in part
@@ -5830,6 +5874,10 @@ bool MutateTask::prepare()
     /// rewriting the whole part.
     if (rewrites_all_columns)
     {
+        /// A full rewrite can remove rows through a mutation or TTL. Do not reuse the source count.
+        if (!ctx->count_lightweight_deleted_rows)
+            ctx->new_data_part->existing_rows_count.reset();
+
         /// In case of replicated merge tree with zero copy replication
         /// Here ClickHouse claims that this new part can be deleted in temporary state without unlocking the blobs
         /// The blobs have to be removed along with the part, this temporary part owns them and does not share them yet.
