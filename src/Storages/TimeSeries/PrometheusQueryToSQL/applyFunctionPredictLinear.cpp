@@ -32,8 +32,9 @@ struct PredictionOffset
     /// nullptr if the horizon is statically empty, then the result of `predict_linear` is empty too.
     ASTPtr ast;
 
-    /// Whether horizon is constant or varies with evaluation time
-    /// (e.g. `time()` in range query produces an array).
+    /// Whether the horizon is the same at every grid point. Then `ast` is a number: a literal or a reference to a single-row
+    /// scalar subquery. Otherwise (e.g. `time()` in a range query) it varies with the evaluation time and `ast` is an array
+    /// with one value per grid point.
     bool is_constant = true;
 };
 
@@ -83,8 +84,9 @@ PredictionOffset getPredictionOffset(SQLQueryPiece & scalar_argument, ConverterC
 }
 
 
-/// A fixed @ or an offset shifts horizons: horizon of grid point i becomes
-/// `horizon + (shift_at_start + i * step_in_seconds)`.
+/// How a fixed @ modifier or an offset shifts the prediction horizons: the horizon of the grid point `i` becomes
+/// `horizon + (shift_at_start + i * step_in_seconds)`, where `shift_at_start` is the distance in seconds from the frozen
+/// timestamp to the first grid point.
 struct HorizonShift
 {
     Float64 shift_at_start;
@@ -95,8 +97,10 @@ struct HorizonShift
 /// Calculates the predictions `intercept + slope * horizon` from the result of timeSeriesLinearRegressionToGrid.
 ASTPtr makePredictions(ASTPtr && regression, PredictionOffset && prediction_offset, const std::optional<HorizonShift> & horizon_shift)
 {
-    /// Computes predictions `intercept + slope * horizon` per grid point.
-    /// Uses arrayMap over regression results and optional horizon shifts.
+    /// The result of timeSeriesLinearRegressionToGrid is the tuple `(intercept, slope)` for every grid point, so:
+    /// arrayMap((r[, t][, i]) -> r.1 + r.2 * <horizon>, <regression>[, <horizons>][, range(<grid_size>)])
+    /// where `t` is the horizon of the grid point if the horizons vary, and `i` is the index of the grid point if the
+    /// horizons are shifted. NULLs (no fit in the window) pass through.
     Strings lambda_parameters{"r"};
     ASTs arrays{std::move(regression)};
 
@@ -204,20 +208,9 @@ SQLQueryPiece applyFunctionPredictLinear(
         builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
         builder.select_list.back()->setAlias(ColumnNames::Group);
     }
-    else if (can_fuse_drop_metric_name)
-    {
-        auto remove_tag = makeASTFunction(
-            "timeSeriesRemoveTag",
-            make_intrusive<ASTIdentifier>(Strings{builder.from_table, ColumnNames::Group}),
-            make_intrusive<ASTLiteral>(kMetricName));
-        remove_tag->setAlias(ColumnNames::Group);
-        builder.select_list.push_back(std::move(remove_tag));
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(Strings{builder.from_table, ColumnNames::Group}));
-    }
     else
     {
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        addGroupToSelectListAndGroupBy(builder, can_fuse_drop_metric_name);
     }
 
     ASTPtr regression = addParametersToAggregateFunction(
@@ -230,11 +223,14 @@ SQLQueryPiece applyFunctionPredictLinear(
     std::optional<HorizonShift> horizon_shift;
     if (fixed_at_node)
     {
-        /// The line fitted to the frozen window is repeated over the grid.
+        /// The line fitted to the frozen window is the same at every step, so the single result of the aggregation
+        /// is repeated over the grid.
         regression = repeatFixedAtResultOverGrid(std::move(regression), aggregation_range, result_grid_size);
 
-        /// Fixed @ freezes sample window; prediction is made from evaluation time.
-        /// Predicting further ahead by distance to step moves origin there.
+        /// A fixed @ freezes only the sample window, the prediction is still made from the evaluation time: PromQL evaluates
+        /// `predict_linear` at every step even if all its arguments are fixed (see AtModifierUnsafeFunctions in Prometheus).
+        /// The fit is linear, so predicting further ahead by the distance from the frozen timestamp to the step moves the
+        /// origin there exactly.
         horizon_shift = HorizonShift{
             .shift_at_start = DecimalUtils::convertTo<Float64>(
                 DurationType{start_time.value - aggregation_range.start_time.value}, context.result_timestamp_scale),

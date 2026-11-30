@@ -265,20 +265,9 @@ SQLQueryPiece applyFunctionOverRange(
         builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
         builder.select_list.back()->setAlias(ColumnNames::Group);
     }
-    else if (can_fuse_drop_metric_name)
-    {
-        auto remove_tag = makeASTFunction(
-            "timeSeriesRemoveTag",
-            make_intrusive<ASTIdentifier>(Strings{builder.from_table, ColumnNames::Group}),
-            make_intrusive<ASTLiteral>(kMetricName));
-        remove_tag->setAlias(ColumnNames::Group);
-        builder.select_list.push_back(std::move(remove_tag));
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(Strings{builder.from_table, ColumnNames::Group}));
-    }
     else
     {
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        addGroupToSelectListAndGroupBy(builder, can_fuse_drop_metric_name);
     }
 
     /// <aggregate_function>(<timestamps>, <values>) AS values

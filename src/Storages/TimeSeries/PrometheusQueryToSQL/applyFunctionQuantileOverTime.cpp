@@ -34,8 +34,9 @@ struct QuantileLevel
     /// nullptr if the level is statically empty, then the result of `quantile_over_time` is empty too.
     ASTPtr ast;
 
-    /// Whether level is constant or varies with evaluation time
-    /// (e.g. `time()` in range query produces an array).
+    /// Whether the level is the same at every grid point. Then `ast` is a number: a literal or a reference to a single-row
+    /// scalar subquery. Otherwise (e.g. `time()` in a range query) it varies with the evaluation time and `ast` is an array
+    /// with one value per grid point.
     bool is_constant = true;
 };
 
@@ -127,8 +128,10 @@ SQLQueryPiece applyFunctionQuantileOverTime(
     const auto * fixed_at_node = getFixedAtModifier(range_argument);
     if (fixed_at_node && !quantile_level.is_constant)
     {
-        /// A fixed @ freezes samples but not phi; PromQL evaluates per step.
-        /// Requires an aggregate over an array of quantile levels.
+        /// A fixed @ freezes the samples but not phi, so PromQL still evaluates per step; the aggregate derives its
+        /// window from each grid point and cannot express a frozen window with a per-point quantile level.
+        /// To implement this we need another aggregate function: not over a grid of timestamps like timeSeriesQuantileToGrid,
+        /// but over an array of levels, returning the quantile of the single frozen window for each of them.
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "{} does not support a time-varying first argument (the quantile) together with "
                         "a fixed @ modifier on the range vector {}",
@@ -158,24 +161,16 @@ SQLQueryPiece applyFunctionQuantileOverTime(
         builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
         builder.select_list.back()->setAlias(ColumnNames::Group);
     }
-    else if (can_fuse_drop_metric_name)
-    {
-        auto remove_tag = makeASTFunction(
-            "timeSeriesRemoveTag",
-            make_intrusive<ASTIdentifier>(Strings{builder.from_table, ColumnNames::Group}),
-            make_intrusive<ASTLiteral>(kMetricName));
-        remove_tag->setAlias(ColumnNames::Group);
-        builder.select_list.push_back(std::move(remove_tag));
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(Strings{builder.from_table, ColumnNames::Group}));
-    }
     else
     {
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        addGroupToSelectListAndGroupBy(builder, can_fuse_drop_metric_name);
     }
 
-    /// timeSeriesQuantileToGrid returns phi-quantile per grid point
-    /// (NULL if window empty). phi can be scalar or time-varying array.
+    /// timeSeriesQuantileToGrid(<start_timestamp>, <end_timestamp>, <step>, <staleness_window>)(<timestamps>, <values>, <phi>) AS values
+    /// For each grid point it returns the phi-quantile of the values inside that window (NULL if the window is empty),
+    /// with the Prometheus edge cases of `phi` (below 0 gives -Inf, above 1 gives +Inf, NaN gives NaN).
+    /// `phi` is either one number or, for a quantile level varying with the evaluation time, an array with one number per
+    /// grid point.
     aggregate_function_arguments.push_back(std::move(quantile_level.ast));
     ASTPtr result_values = addParametersToAggregateFunction(
         makeASTFunction("timeSeriesQuantileToGrid", std::move(aggregate_function_arguments)),
