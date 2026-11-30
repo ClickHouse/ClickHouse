@@ -4,6 +4,9 @@
 
 -- the implicit minmax indices of add_minmax_index_for_numeric_columns would prune the baseline marks before the hypothetical
 -- indexes are estimated, so the tables opt out to keep the sampling cases this test checks
+-- Disable force_primary_key_reverse_order: the reference pins the sampled index windows, which depend on the sorting key direction
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_budget;
 DROP TABLE IF EXISTS t_budget_real;
 
