@@ -632,7 +632,12 @@ bool conversionResultDependsOnSetting(
 
 bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypePtr & left, const DataTypePtr & right)
 {
-    /// Text compared with a `Bool` is parsed with its spellings. Text compared with text is not parsed.
+    /// Text compared with text is not parsed.
+    auto is_text = [](const DataTypePtr & type) { return isStringOrFixedString(removeNullable(removeLowCardinality(type))); };
+    if (is_text(left) && is_text(right))
+        return false;
+
+    /// Text compared with a `Bool` is parsed with its spellings.
     if (setting == FunctionResultSetting(Setting::bool_true_representation)
         || setting == FunctionResultSetting(Setting::bool_false_representation))
     {

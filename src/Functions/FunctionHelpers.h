@@ -227,8 +227,9 @@ struct FunctionResultSetting;
 bool conversionResultDependsOnSetting(
     const FunctionResultSetting & setting, const DataTypePtr & from, const DataTypePtr & to, bool creates_result_type = true);
 
-/// For `resultDependsOnSetting` of a comparison of `left` with `right`: the spellings of `Bool` apply only when text is compared with a
-/// `Bool`, and any other setting as in `conversionResultDependsOnSetting` of either side to the other.
+/// For `resultDependsOnSetting` of a comparison of `left` with `right`: no setting applies when text is compared with text, the
+/// spellings of `Bool` apply only when text is compared with a `Bool`, and any other setting as in `conversionResultDependsOnSetting`
+/// of either side to the other.
 bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypePtr & left, const DataTypePtr & right);
 
 /// For `resultDependsOnSetting` of arithmetic, `least` and `greatest`: `decimal_check_overflow` applies only to decimals,
