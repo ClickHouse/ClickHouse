@@ -187,6 +187,12 @@ public:
 
     void setSetting(const SettingChange & setting);
 
+    /// Replaces the tables list (`materialized_postgresql_tables_list`) of a database engine whose table set was
+    /// changed by `ATTACH TABLE` or `DETACH TABLE ... PERMANENTLY`, so that the column subsets of the tables the
+    /// handler adds later (`getTableAllowedColumns`) are those of the persisted list, the same as after a restart.
+    /// Must be serialized with `startSynchronization`, `addTableToReplication` and `removeTableFromReplication`.
+    void setTablesList(const String & raw_tables_list);
+
     Strings getTableAllowedColumns(const std::string & table_name) const;
 
     void cleanupFunc();
@@ -481,6 +487,9 @@ private:
 
     /// Joins ClickHouse table names into the SQL-quoted, schema-qualified list `CREATE PUBLICATION` expects.
     String quoteTablesListForPublication(const std::set<String> & table_names) const;
+
+    /// Quotes a user-spelled `materialized_postgresql_tables_list` (with optional column subsets).
+    String quoteTablesList(const String & raw_tables_list) const;
 
     std::pair<String, String> getSchemaAndTableName(const String & table_name) const;
 

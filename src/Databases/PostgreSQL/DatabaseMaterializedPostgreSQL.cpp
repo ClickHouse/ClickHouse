@@ -429,7 +429,19 @@ void DatabaseMaterializedPostgreSQL::applySettingsChanges(const SettingsChanges 
     bool need_update_on_disk = false;
     for (const auto & change : settings_changes)
     {
-        if (change.name == "materialized_postgresql_tables_list" || change.name == "materialized_postgresql_unmaterialized_tables_list")
+        if (change.name == "materialized_postgresql_tables_list")
+        {
+            /// The handler keeps its own quoted copy of the list and reads the column subsets of the tables it
+            /// adds from it (`getTableAllowedColumns`). Keep it in sync with the persisted list: otherwise a table
+            /// detached permanently and then attached again would be loaded with the column subset of the old
+            /// list, while the persisted list (and so the next startup) has all its columns, and the next startup
+            /// would leave the table out of replication because its structure does not match the nested table.
+            /// `handler_mutex` is held, which serializes this with every reader of the list.
+            if (replication_handler)
+                replication_handler->setTablesList(change.value.safeGet<String>());
+            need_update_on_disk = true;
+        }
+        else if (change.name == "materialized_postgresql_unmaterialized_tables_list")
         {
             need_update_on_disk = true;
         }

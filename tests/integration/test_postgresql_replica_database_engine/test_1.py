@@ -2093,6 +2093,88 @@ def test_failed_permanent_detach_keeps_column_subset_of_readded_table(started_cl
         cursor.execute(f"DROP TABLE IF EXISTS {other}")
 
 
+def test_permanent_detach_and_attach_drops_column_subset_of_table(started_cluster):
+    # `DETACH TABLE ... PERMANENTLY` followed by `ATTACH TABLE` persists the table in
+    # `materialized_postgresql_tables_list` without its column subset, so the re-attached table has to be
+    # loaded with all its columns as well. Loaded with the old subset, its nested table would not match the
+    # structure the next startup fetches, and the consumer would leave the table out of replication.
+    ip = started_cluster.postgres_ip
+    port = started_cluster.postgres_port
+    conn = get_postgres_conn(ip=ip, port=port, database=True)
+    cursor = conn.cursor()
+
+    restricted = "reattach_subset_cols"
+    other = "reattach_subset_other"
+
+    try:
+        cursor.execute(f"DROP TABLE IF EXISTS {restricted}")
+        cursor.execute(f"DROP TABLE IF EXISTS {other}")
+        cursor.execute(
+            f"CREATE TABLE {restricted} "
+            "(key integer PRIMARY KEY, val integer, extra integer NOT NULL)"
+        )
+        cursor.execute(f"CREATE TABLE {other} (key integer PRIMARY KEY, val integer)")
+        cursor.execute(
+            f"INSERT INTO {restricted} SELECT i, 100 + i, 900 + i FROM generate_series(0, 4) AS i"
+        )
+        cursor.execute(
+            f"INSERT INTO {other} SELECT i, 200 + i FROM generate_series(0, 2) AS i"
+        )
+
+        pg_manager.create_materialized_db(
+            ip=ip,
+            port=port,
+            settings=[
+                f"materialized_postgresql_tables_list = '{restricted}(key, val), {other}'",
+                "materialized_postgresql_backoff_min_ms = 100",
+                "materialized_postgresql_backoff_max_ms = 100",
+            ],
+        )
+        assert_nested_table_is_created(instance, restricted)
+        assert_nested_table_is_created(instance, other)
+        wait_for_replicated_rows(f"`test_database`.`{restricted}`", 5)
+        wait_for_replicated_rows(f"`test_database`.`{other}`", 3)
+
+        instance.query(f"DETACH TABLE test_database.{restricted} PERMANENTLY")
+        instance.query(f"ATTACH TABLE test_database.{restricted}")
+        wait_for_replicated_rows(f"`test_database`.`{restricted}`", 5)
+        assert replicated_columns(restricted) == [
+            "_sign",
+            "_version",
+            "extra",
+            "key",
+            "val",
+        ]
+
+        cursor.execute(
+            "SELECT attnames FROM pg_publication_tables "
+            f"WHERE tablename = '{restricted}'"
+        )
+        assert [sorted(row[0]) for row in cursor.fetchall()] == [
+            ["extra", "key", "val"]
+        ]
+
+        instance.stop_clickhouse()
+        # Written while the server is down, so it can only arrive through ongoing replication after
+        # the restart: the snapshot is not reloaded while the replication slot is intact.
+        cursor.execute(f"INSERT INTO {restricted} VALUES (5, 105, 905)")
+        cursor.execute(f"INSERT INTO {other} VALUES (3, 203)")
+        instance.start_clickhouse()
+
+        wait_for_replicated_rows(f"`test_database`.`{other}`", 4)
+        wait_for_replicated_rows(f"`test_database`.`{restricted}`", 6)
+        assert (
+            instance.query(
+                f"SELECT key, val, extra FROM test_database.{restricted} WHERE key = 5"
+            )
+            == "5\t105\t905\n"
+        )
+    finally:
+        pg_manager.drop_materialized_db()
+        cursor.execute(f"DROP TABLE IF EXISTS {restricted}")
+        cursor.execute(f"DROP TABLE IF EXISTS {other}")
+
+
 def test_materialized_postgresql_tables_list_rejects_empty_element(started_cluster):
     # `materialized_postgresql_tables_list` is split on commas without dropping empty tokens, so a
     # doubled comma leaves an element with no bytes while the quoting pass reads that element's last
