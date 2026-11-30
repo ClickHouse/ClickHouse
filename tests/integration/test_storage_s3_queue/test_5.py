@@ -3160,10 +3160,8 @@ def test_committing_select_background_yields(started_cluster):
     node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_sleep_in_generate")
     try:
         select_thread.start()
-        # The background claims a.csv and parks in it, so it will commit long after the SELECT
-        # (which takes the queue, since no other committing SELECT holds it) starts reading c.csv:
-        # the SELECT skips a.csv, claims c.csv, and keeps the queue locked well past the moment
-        # the background wakes up and tries to commit.
+        # The background claims a.csv and parks in it, so it commits long after the SELECT (which takes the
+        # queue) starts reading c.csv: the SELECT skips a.csv, claims c.csv, and keeps the queue locked.
         deadline = time.time() + 30
         while time.time() < deadline:
             if int(
@@ -3201,13 +3199,8 @@ def test_committing_select_background_yields(started_cluster):
             f"not all rows landed in the table (expected {small_rows + big_rows}, got {count})")
     assert int(node.query(f"SELECT count() FROM {table_name}")) == small_rows + big_rows
 
-    # The background's commit of a.csv happens after the SELECT's commit moved the pointer past
-    # it, so the strict ordered commit path finds the file strictly overtaken and commits
-    # nothing: the data is already in the table and the pointer is not moved. There being
-    # nothing to commit, the file is not finalized by the commit, so when the streaming task
-    # ends the iteration the metadata destructor marks it Failed ("Unprocessed exception") and
-    # removes the abandoned processing node; the pointer being past the file, it is never
-    # reprocessed.
+    # The background's commit of a.csv lands after the SELECT moved the pointer past it, so the strict commit
+    # commits nothing; with nothing to commit the file is not finalized and the task end marks it Failed.
     status = ""
     deadline = time.time() + 60
     while time.time() < deadline:

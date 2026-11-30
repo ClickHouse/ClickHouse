@@ -866,11 +866,8 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
         {
             if (path < *state.last_processed_path)
             {
-                /// The processed pointer moved strictly past this file after it was claimed:
-                /// another committer already moved it over, so the data was already inserted
-                /// and the file is treated as processed without moving the pointer (like the
-                /// `ignore_if_exists` early return, no pointer request and no processing-node
-                /// removal are added).
+                /// The processed pointer moved strictly past this file after it was claimed: the data was already
+                /// inserted by the other committer, so treat the file as processed without moving the pointer.
                 LOG_WARNING(
                     log,
                     "File {} was strictly overtaken by the processed pointer (current max processed file: {}): "

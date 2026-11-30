@@ -1143,9 +1143,8 @@ Chunk ObjectStorageQueueSource::generate()
             LOG_ERROR(log, "Failed to commit data: {}", getCurrentExceptionMessage(false));
             throw;
         }
-        /// Release the locks of the committing SELECT as soon as the files are committed, so that another reader
-        /// of the query (e.g. a loopback secondary query) can start reading what is left without waiting for
-        /// this pipeline to be destroyed.
+        /// Release the locks as soon as the files are committed, so another reader (e.g. a loopback secondary
+        /// query) can start reading what is left without waiting for this pipeline to be destroyed.
         if (committing_select_reading)
             committing_select_reading->finishEarly();
     }

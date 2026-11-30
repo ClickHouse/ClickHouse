@@ -753,9 +753,8 @@ public:
         std::shared_ptr<ObjectStorageQueueMetadata> metadata,
         const ContextPtr & context);
 
-    /// Registers the reading step for the queue `metadata` (a second pipeline of the query reading the same queue is
-    /// rejected), and makes the step take the share of the locks it needs.
-    /// Returns the holder to keep for the pipeline, or nullptr if the step must read nothing instead.
+    /// Registers the reading step for `metadata` (a second pipeline of the query for the same queue is rejected)
+    /// and makes the step take its share of the locks; returns the holder, or nullptr to read nothing instead.
     static std::shared_ptr<ICustomResourceHolder> startReading(
         std::shared_ptr<CommittingSelectLocks> locks,
         const StorageObjectStorageQueue & storage,
@@ -765,9 +764,8 @@ public:
     /// True while any committing SELECT on this server locks the queue.
     static bool isLocked(const ObjectStorageQueueMetadata * metadata);
 
-    /// Wait until no committing SELECT locks the queue any more, so a background commit of this queue cannot
-    /// move the processed pointer past a file a committing SELECT still reads.
-    /// Throws TABLE_IS_DROPPED if `shutdown_called` is set while waiting.
+    /// Wait until no committing SELECT locks the queue, so a background commit cannot move the processed pointer
+    /// past a file a SELECT still reads. Throws TABLE_IS_DROPPED if `shutdown_called` is set while waiting.
     static void waitUnlocked(const ObjectStorageQueueMetadata * metadata, bool shutdown_called);
 
 private:
@@ -1257,10 +1255,8 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch))
     {
-        /// Yield to a committing SELECT: if it still reads (and will commit) files of this queue, building the insert
-        /// pipeline now could commit before it and move the single processed pointer past files it still reads (whose
-        /// commit would then fail as "already processed"). The SELECT releases the locks as soon as it commits, so the
-        /// wait is bounded by the query, and the files it commits are committed by it or by the next iteration.
+        /// Yield to a committing SELECT that still reads (and will commit) files of this queue: committing before
+        /// it would move the processed pointer past those files. The SELECT releases the locks as soon as it commits.
         if (CommittingSelectLocks::isLocked(metadata.get()))
         {
             try
@@ -1498,9 +1494,8 @@ void StorageObjectStorageQueue::commit(
 {
     ProfileEvents::increment(ProfileEvents::ObjectStorageQueueProcessedRows, inserted_rows);
 
-    /// A committing SELECT can still be reading (and will commit) files of this queue; committing now would move the
-    /// single processed pointer past them. Do not commit anything in this call: they are committed by the SELECT itself
-    /// or by the next background commit after the locks are released.
+    /// A committing SELECT can still read (and will commit) files of this queue; committing now would move the
+    /// processed pointer past them. Skip the commit: the SELECT commits them, or the next background commit after release.
     if (CommittingSelectLocks::isLocked(&metadata))
     {
         CommittingSelectLocks::waitUnlocked(&metadata, shutdown_called);
@@ -2352,9 +2347,8 @@ private:
     const std::shared_ptr<CommittingSelectLocks> locks;
     const ObjectStorageQueueMetadata & queue;
 
-    /// Releases exactly this reader's share of the locks. Idempotent: called once from `finishEarly`
-    /// and once from the destructor, whichever comes first; a reader that did not take a unit
-    /// (its `lock` call failed or timed out) only removes itself from the queue's readers.
+    /// Releases exactly this reader's share of the locks; idempotent (called from `finishEarly` and from the
+    /// destructor, whichever comes first). A reader without a unit only removes itself from the queue's readers.
     void release()
     {
         if (released)
@@ -2460,9 +2454,8 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & c
         }
         else if (!reader.holds_unit)
         {
-            /// The batch is already taken: take this reader's own share. Claim it while it is not attributed yet,
-            /// and only while this reader is the first registered one for the queue, so that two readers never
-            /// believe that they hold the same unit.
+            /// The batch is already taken: claim this reader's own share while it is unattributed and this reader
+            /// is the first registered one for the queue, so two readers never believe they hold the same unit.
             const auto & queue = queues.at(reader.queue_index.value());
             if (queue.unit_live)
                 can_acquire = (queue.unit_reader == &reader)

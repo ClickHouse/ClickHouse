@@ -26,10 +26,8 @@ namespace DB
 class ObjectStorageQueueMetadata;
 struct ObjectStorageQueueSettings;
 
-/// The queue lock of a committing SELECT, shared with the source created for it, so the source can release the lock
-/// as soon as it has read and committed its files, without waiting for the pipeline to be destroyed.
-/// Derives from `ICustomResourceHolder`, so that the same object can be held both as a pipeline resource
-/// (released when the pipeline is destroyed) and as the source's handle for an early release.
+/// The queue lock of a committing SELECT, shared with its source so the source can release it as soon as the
+/// files are committed; an `ICustomResourceHolder`, so the pipeline releases it as a fallback on destruction.
 class CommittingSelectLockHandle : public ICustomResourceHolder
 {
 public:
