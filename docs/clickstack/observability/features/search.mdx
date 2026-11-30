@@ -62,7 +62,7 @@ The same search syntax is used to filter events in dashboards and charts.
 
 The filter sidebar lists fields and their values. Select a value to filter on it.
 
-- By default, the sidebar lists values from the selected time range, not only values that match the current search. To list only matching values, open **Filter Settings** (the gear icon at the top of the sidebar) and clear **Show All Values**.
+- By default, the sidebar suggests values without applying the current search or filters, so a value you select can return no results. To base the suggestions on them, open **Filter Settings** (the gear icon) and clear **Show All Values**.
 - `Map` columns, such as `LogAttributes` and `ResourceAttributes`, are grouped under their column name. Large groups have their own **Search keys...** box.
 - Each `Map` column fetches its own keys, so one large column doesn't crowd out the others. To see more keys per column, raise **Filter Keys Fetch Limit** in [Query settings](/clickstack/observability/managing/config#query-settings).
 - Keys appear first and their values fill in as they arrive, so you can start filtering before the whole sidebar has loaded.
