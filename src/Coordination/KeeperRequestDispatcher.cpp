@@ -806,17 +806,17 @@ void KeeperRequestDispatcher::dispatchThread()
                 {
                     Session * session = nullptr;
                     auto op = request.request->getOpNum();
-                    if (op != Coordination::OpNum::Close &&
-                        op != Coordination::OpNum::SessionID &&
-                        request.session_id >= 0)
+                    if (op != Coordination::OpNum::SessionID && request.session_id >= 0)
                     {
                         auto it = sessions.find(request.session_id);
-                        if (it == sessions.end() || it->second.dead.load())
+                        /// `Close` is never dropped: it may be for a session that is not registered here or already dead.
+                        if (it != sessions.end() && (op == Coordination::OpNum::Close || !it->second.dead.load()))
+                            session = &it->second;
+                        else if (op != Coordination::OpNum::Close)
                         {
                             ProfileEvents::increment(ProfileEvents::KeeperStaleRequestsSkipped);
                             continue;
                         }
-                        session = &it->second;
                     }
 
                     if (request.request->getOpNum() == Coordination::OpNum::Reconfig)
