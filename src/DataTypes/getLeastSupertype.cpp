@@ -247,7 +247,9 @@ void convertUInt64toInt64IfPossible(const DataTypes & types, TypeIndexSet & type
 
 bool hasBoolLabel(const IDataType & type)
 {
-    return (type.hasCustomName() && type.getName() == "Bool") || isSimpleAggregateFunctionOfBool(type);
+    if (const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName()))
+        return hasBoolLabel(*simple->getArgumentsDataTypes().front()) && hasBoolLabel(*simple->getFunction()->getResultType());
+    return type.hasCustomName() && type.getName() == "Bool";
 }
 
 /// `equals` of aggregate states compares the argument types of the normalized state types.

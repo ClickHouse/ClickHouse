@@ -103,3 +103,12 @@ Array(Tuple(UInt8, UInt8))	2	1
 2	UInt16
 UInt8	2	0
 UInt8	1	1
+UInt8	1	1
+UInt8	2	0
+UInt8	1	1
+UInt8	2	0
+SimpleAggregateFunction(any, SimpleAggregateFunction(any, Bool))
+SimpleAggregateFunction(any, SimpleAggregateFunction(any, Bool))
+UInt8	1
+UInt8	2
+Array(AggregateFunction(any, UInt8))	Array(AggregateFunction(any, UInt8))

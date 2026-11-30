@@ -63,3 +63,8 @@ SELECT k, toTypeName(k) FROM (SELECT CAST(number + 2 AS SimpleAggregateFunction(
 SELECT k, toTypeName(k) FROM (SELECT toUInt16(number) AS k FROM numbers(1)) a FULL JOIN (SELECT CAST(number + 2 AS SimpleAggregateFunction(groupBitOr, Bool)) AS k FROM numbers(1)) b USING k ORDER BY k SETTINGS join_use_nulls = 0;
 SELECT toTypeName(x), x, x = true FROM (SELECT ifNull(CAST(NULL, 'Nullable(Bool)'), toUInt8(2)) AS x);
 SELECT toTypeName(x), x, x = true FROM (SELECT ifNull(CAST(NULL, 'Nullable(UInt8)'), true) AS x);
+SELECT toTypeName(x), toUInt8(x), x = true FROM (SELECT anySimpleState(s) AS x FROM (SELECT anySimpleState(true) AS s) UNION ALL SELECT toUInt8(2)) ORDER BY toUInt8(x);
+SELECT toTypeName(x), toUInt8(x), x = true FROM (SELECT toUInt8(2) AS x UNION ALL SELECT anySimpleState(s) FROM (SELECT anySimpleState(true) AS s)) ORDER BY toUInt8(x);
+SELECT toTypeName(x) FROM (SELECT anySimpleState(s) AS x FROM (SELECT anySimpleState(true) AS s) UNION ALL SELECT false);
+SELECT toTypeName(k), toUInt8(k) FROM (SELECT anySimpleState(s) AS k FROM (SELECT anySimpleState(true) AS s)) a FULL JOIN (SELECT toUInt8(2) AS k) b USING k ORDER BY toUInt8(k);
+SELECT toTypeName([anyState(s2), anyState(toUInt8(2))]), toTypeName([anyState(toUInt8(2)), anyState(s2)]) FROM (SELECT anySimpleState(s) AS s2 FROM (SELECT anySimpleState(true) AS s));
