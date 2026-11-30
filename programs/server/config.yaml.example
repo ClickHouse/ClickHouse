@@ -528,7 +528,10 @@ seccomp: trap
 # list them in "filesystem_isolation_paths", or disable the isolation.
 # Without CAP_SYS_ADMIN the server has to create a user namespace as well, and loses its other capabilities,
 # such as CAP_NET_BIND_SERVICE (ports below 1024) and CAP_IPC_LOCK.
-filesystem_isolation: best_effort
+# It is an advanced feature, disabled by default because it confuses people. It adds nothing when the server
+# runs in an image without an operating system (possible with the static musl build), where there is no shell
+# or other programs to hide.
+# filesystem_isolation: best_effort
 # filesystem_isolation_paths:
 #     read_only:
 #         - /bin
