@@ -8,6 +8,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -26,13 +27,10 @@ namespace Setting
 FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, DECLARE_FORMAT_EXTERN)
 #undef DECLARE_FORMAT_EXTERN
 
-    extern const SettingsAggregateFunctionInputFormat aggregate_function_input_format;
     extern const SettingsTimezone session_timezone;
     extern const SettingsBool allow_special_serialization_kinds_in_output_formats;
-    extern const SettingsBool apply_string_filters_during_scan;
     extern const SettingsBool enable_nullable_tuple_type;
     extern const SettingsBool http_write_exception_in_output_format;
-    extern const SettingsUInt64 max_parser_depth;
 }
 
 namespace ErrorCodes
@@ -45,20 +43,38 @@ namespace ErrorCodes
 namespace
 {
 
-/// The format is an argument, so every setting that `getFormatSettings` reads can change the result.
-#define LIST_FORMAT_SETTING(TYPE, NAME, ...) Setting::NAME,
-constexpr FunctionResultSetting format_row_result_settings[] = {
-    FORMAT_FACTORY_SETTINGS(LIST_FORMAT_SETTING, LIST_FORMAT_SETTING)
-    Setting::aggregate_function_input_format,
-    Setting::allow_special_serialization_kinds_in_output_formats,
-    Setting::apply_string_filters_during_scan,
-    Setting::enable_nullable_tuple_type,
-    Setting::http_write_exception_in_output_format,
-    Setting::max_parser_depth,
-    /// A time without an explicit time zone is written in the time zone of the session.
-    Setting::session_timezone,
+struct NamedFormatSetting
+{
+    FunctionResultSetting setting;
+    std::string_view name;
 };
+
+/// The format is an argument, so every setting that `getFormatSettings` reads for writing can change the result.
+#define LIST_FORMAT_SETTING(TYPE, NAME, ...) {Setting::NAME, #NAME},
+constexpr NamedFormatSetting format_factory_settings[] = {FORMAT_FACTORY_SETTINGS(LIST_FORMAT_SETTING, LIST_FORMAT_SETTING)};
 #undef LIST_FORMAT_SETTING
+
+/// The settings of reading a format: the function only writes.
+bool isFormatInputSetting(std::string_view name)
+{
+    return name.starts_with("input_format_") || name.contains("schema_inference") || name == "date_time_input_format"
+        || name == "precise_float_parsing";
+}
+
+VectorWithMemoryTracking<FunctionResultSetting> getFormatRowResultSettings()
+{
+    VectorWithMemoryTracking<FunctionResultSetting> result;
+    for (const auto & [setting, name] : format_factory_settings)
+        if (!isFormatInputSetting(name))
+            result.push_back(setting);
+
+    result.push_back(Setting::allow_special_serialization_kinds_in_output_formats);
+    result.push_back(Setting::enable_nullable_tuple_type);
+    result.push_back(Setting::http_write_exception_in_output_format);
+    /// A time without an explicit time zone is written in the time zone of the session.
+    result.push_back(Setting::session_timezone);
+    return result;
+}
 
 /** formatRow(<format>, x, y, ...) is a function that allows you to use RowOutputFormat over
   * several columns to generate a string per row, such as CSV, TSV, JSONEachRow, etc.
@@ -298,6 +314,8 @@ FROM numbers(3)
     FunctionDocumentation::Category formatRowNoNewline_category = FunctionDocumentation::Category::TypeConversion;
     FunctionDocumentation formatRowNoNewline_documentation = {formatRowNoNewline_description, formatRowNoNewline_syntax, formatRowNoNewline_arguments, {}, formatRowNoNewline_returned_value, formatRowNoNewline_examples, formatRowNoNewline_introduced_in, formatRowNoNewline_category};
 
+    /// The factory copies the settings.
+    const auto format_row_result_settings = getFormatRowResultSettings();
     factory.registerFunction("formatRow",
         [](ContextPtr ctx){ return FormatRowOverloadResolver::create("formatRow", false, std::move(ctx)); },
         formatRow_documentation, FunctionFactory::Case::Sensitive, format_row_result_settings);

@@ -220,14 +220,16 @@ struct FunctionResultSetting;
 ///   text, and of type inference only when `to` has a `Dynamic`, `Variant` or `JSON`;
 /// - `session_timezone` applies when a `DateTime` or `DateTime64` without an explicit time zone is written as text, when a type is
 ///   inferred from text, when `to` has such a time that the function creates (`creates_result_type`), which takes the time zone of
-///   the session, and otherwise when text or a value without a time zone (`Date`, `Time`) becomes such a time.
+///   the session, and otherwise when text or a value without a time zone (`Date`, `Time`) becomes such a time;
+/// - `date_time_overflow_behavior` applies only when `to` has a date or a time.
 /// Any other setting always applies.
 bool conversionResultDependsOnSetting(
     const FunctionResultSetting & setting, const DataTypePtr & from, const DataTypePtr & to, bool creates_result_type = true);
 
-/// For `resultDependsOnSetting` of arithmetic: `decimal_check_overflow` applies only to decimals, `date_time_overflow_behavior`
-/// only to dates and times, and `session_timezone` only when a `Date` or text becomes a time without an explicit time zone. Any
-/// other setting always applies.
+/// For `resultDependsOnSetting` of arithmetic, `least` and `greatest`: `decimal_check_overflow` applies only to decimals,
+/// `date_time_overflow_behavior` only to dates and times, `least_greatest_legacy_null_behavior` only to arguments that can be
+/// `NULL`, and `session_timezone` only when a `Date` or text becomes a time without an explicit time zone. Any other setting
+/// always applies.
 bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type);
 
 bool isDecimalOrNullableDecimal(const DataTypePtr & type);

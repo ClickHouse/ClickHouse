@@ -62,6 +62,7 @@ namespace Setting
     extern const SettingsBool decimal_check_overflow;
     extern const SettingsBool cast_keep_nullable;
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+    extern const SettingsBool least_greatest_legacy_null_behavior;
 }
 
 namespace ErrorCodes
@@ -578,6 +579,9 @@ bool conversionResultDependsOnSetting(
         return has_type(from, may_hold_any) && has_type(to, is_text);
     if (std::ranges::contains(json_settings, setting))
         return has_type(from, may_hold_any) || has_type(to, may_hold_any);
+    /// Only a conversion to a date or a time can overflow its range.
+    if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior))
+        return has_type(to, [&](const IDataType & type) { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) || may_hold_any(type); });
 
     if (!(setting == FunctionResultSetting(Setting::session_timezone)))
         return true;
@@ -622,6 +626,8 @@ bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, con
         return has_type([](const IDataType & type) { return isDecimal(type); });
     if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior))
         return has_type([](const IDataType & type) { return isDateOrDate32OrDateTimeOrDateTime64(type) || isTime(type) || isTime64(type); });
+    if (setting == FunctionResultSetting(Setting::least_greatest_legacy_null_behavior))
+        return std::ranges::any_of(arguments, [](const DataTypePtr & type) { return canContainNull(*type); });
     /// A `Date` or text becomes a time in the time zone of the session, e.g. `d + INTERVAL 1 HOUR` or `d + t` of a `Time`.
     if (setting == FunctionResultSetting(Setting::session_timezone))
     {
