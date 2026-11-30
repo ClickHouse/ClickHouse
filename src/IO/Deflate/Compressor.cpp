@@ -19,14 +19,27 @@
 namespace DB::Deflate
 {
 
-/// Fill with the value that means "no position".
-void initMatchFinderTables(MatchPos * data, size_t count)
-{
-    for (size_t i = 0; i < count; ++i)
-        data[i] = MATCHFINDER_INITVAL;
-}
+/** On x86-64 the tables of the match finders are filled and rebased with 128-bit vectors, also if the build or
+  * the CPU has AVX2 (the loops are written with intrinsics so that the compiler does not widen them), with one
+  * exception: the rebase of the small table of the level 1.
+  *
+  * The loops run once per 32 KiB of the input, between long stretches of scalar code. With 256-bit vectors
+  * Sapphire Rapids ran at a lower effective clock frequency: the compressor took the same or a smaller number
+  * of cycles, but more time (1% for the 256 KiB of the tables of the hash chains with rows of one link,
+  * 5% for the 450 KiB with rows of four links), which is more than the wider loop saves. So measure the time,
+  * not the cycles, before changing it.
+  *
+  * The 128 KiB of the table of the level 1 are the exception: with them the frequency did not change, and the wider
+  * loop is 0.5 - 1.5% faster on large inputs, where this level has no margin over `libdeflate`. The price is that
+  * streams of 64 KiB at this level are compressed 6% slower than with the narrow loop.
+  *
+  * The numbers of entries of all the tables are multiples of 32, and the tables are aligned.
+  */
 
 #if defined(__x86_64__)
+/// The largest table that is rebased with 256-bit vectors: the hash table of the level 1.
+constexpr size_t MAX_ENTRIES_FOR_WIDE_REBASE = 1U << 16;
+
 __attribute__((target("avx2"))) static void rebaseMatchFinderTablesAVX2(MatchPos * data, size_t count)
 {
     const __m256i delta = _mm256_set1_epi16(MATCHFINDER_INITVAL);
@@ -39,7 +52,26 @@ __attribute__((target("avx2"))) static void rebaseMatchFinderTablesAVX2(MatchPos
 }
 #endif
 
-/// The numbers of entries of all the tables are multiples of 32, and the tables are aligned.
+/// Fill with the value that means "no position".
+void initMatchFinderTables(MatchPos * data, size_t count)
+{
+#if defined(__x86_64__)
+    const __m128i value = _mm_set1_epi16(MATCHFINDER_INITVAL);
+    for (size_t i = 0; i < count; i += 32)
+    {
+        __m128i * p = reinterpret_cast<__m128i *>(data + i);
+        _mm_store_si128(p, value);
+        _mm_store_si128(p + 1, value);
+        _mm_store_si128(p + 2, value);
+        _mm_store_si128(p + 3, value);
+    }
+#else
+    for (size_t i = 0; i < count; ++i)
+        data[i] = MATCHFINDER_INITVAL;
+#endif
+}
+
+/// Subtract the size of the window from all the positions, with saturation.
 void rebaseMatchFinderTables(MatchPos * data, size_t count)
 {
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -53,14 +85,16 @@ void rebaseMatchFinderTables(MatchPos * data, size_t count)
     }
 #elif defined(__x86_64__)
 #    if defined(__AVX2__)
-    /// AVX2 is a part of the baseline (x86-64-v3 and higher).
-    rebaseMatchFinderTablesAVX2(data, count);
+    const bool has_avx2 = true;
 #    else
-    if (CPUFeatures::instance().avx2)
+    const bool has_avx2 = CPUFeatures::instance().avx2;
+#    endif
+    if (count <= MAX_ENTRIES_FOR_WIDE_REBASE && has_avx2)
     {
         rebaseMatchFinderTablesAVX2(data, count);
         return;
     }
+
     const __m128i delta = _mm_set1_epi16(MATCHFINDER_INITVAL);
     for (size_t i = 0; i < count; i += 32)
     {
@@ -70,9 +104,8 @@ void rebaseMatchFinderTables(MatchPos * data, size_t count)
         _mm_store_si128(p + 2, _mm_adds_epi16(_mm_load_si128(p + 2), delta));
         _mm_store_si128(p + 3, _mm_adds_epi16(_mm_load_si128(p + 3), delta));
     }
-#    endif
 #else
-    /// Subtract the size of the window with saturation: clear the value if it is negative, then set the sign bit.
+    /// Clear the value if it is negative, then set the sign bit.
     for (size_t i = 0; i < count; ++i)
         data[i] = static_cast<MatchPos>(0x8000 | (data[i] & ~(data[i] >> 15)));
 #endif
@@ -707,12 +740,16 @@ struct alignas(MATCHFINDER_ALIGNMENT) Compressor::State
         UInt32 num_items;
     } precode;
 
-    /** The codes of the block that is being written, packed so that a symbol needs one load:
-      * for a literal and for an offset symbol, the codeword in the lower 16 bits and its length above;
-      * for a match length, the codeword of the length symbol together with the extra bits in the lower 24 bits
-      * and the total number of bits above.
+    /** The codes of the block that is being written, prepared for the output.
+      * For an offset symbol, the codeword in the lower 16 bits and its length above; for a match length, the codeword
+      * of the length symbol together with the extra bits in the lower 24 bits and the total number of bits above:
+      * a symbol needs one load.
+      * For a literal, the codeword and its length are in two tables with wide entries: an x86-64 instruction
+      * can take such an operand from memory (the shift and the addition), so a literal needs four instructions
+      * instead of the seven for a packed entry, and on AArch64 it is the same number of instructions.
       */
-    UInt32 literal_codes[NUM_LITERALS];
+    UInt64 literal_codewords[NUM_LITERALS];
+    UInt32 literal_lens[NUM_LITERALS];
     UInt32 length_codes[MAX_MATCH_LEN + 1];
     UInt32 offset_codes[NUM_VALID_OFFSET_SYMS];
 
@@ -887,7 +924,10 @@ void precomputeHuffmanHeader(State & c)
 void computePackedCodes(State & c, const Codes & codes)
 {
     for (UInt32 sym = 0; sym < NUM_LITERALS; ++sym)
-        c.literal_codes[sym] = codes.codewords.litlen[sym] | (static_cast<UInt32>(codes.lens.litlen[sym]) << 16);
+    {
+        c.literal_codewords[sym] = codes.codewords.litlen[sym];
+        c.literal_lens[sym] = codes.lens.litlen[sym];
+    }
 
     for (UInt32 len = MIN_MATCH_LEN; len <= MAX_MATCH_LEN; ++len)
     {
@@ -922,8 +962,8 @@ constinit const OffsetSlotInfo offset_slot_info = makeOffsetSlotInfo();
 #define ADD_LITERAL(literal) \
     do \
     { \
-        const UInt32 packed_code = c.literal_codes[(literal)]; \
-        ADD_BITS(packed_code & 0xFFFF, packed_code >> 16); \
+        const UInt32 literal_value = (literal); \
+        ADD_BITS(c.literal_codewords[literal_value], c.literal_lens[literal_value]); \
     } while (false)
 
 /// A match is at most 14 + 5 + 15 + 13 bits: all of them are put together and added to the buffer at once.
@@ -1426,37 +1466,45 @@ void compressFastest(State & c, const UInt8 * in, size_t in_size, bool is_final,
   * `max_insert_length` are inserted into the hash chains. Inserting every byte of a long match is a large part
   * of the work on highly compressible data, and the positions deep inside long matches are rarely the best candidates.
   */
-template <bool limited_insertion, typename MatchFinder>
+template <bool limited_insertion, bool full_window, typename MatchFinder>
 void compressGreedy(State & c, MatchFinder & mf, const UInt8 * in, size_t in_size, bool is_final, OutputBitstream & os)
 {
     const UInt8 * in_next = in;
     const UInt8 * const in_end = in_next + in_size;
     const UInt8 * in_cur_base = c.in_cur_base;
-    const UInt32 window_size = c.window_size;
+    /// The usual size of the window is a constant in its own instances: the check that a position is inside
+    /// the window is a branch that is mispredicted often, and it must not wait for a variable that may be on the stack.
+    const UInt32 window_size = full_window ? MATCHFINDER_WINDOW_SIZE : c.window_size;
     [[maybe_unused]] const UInt32 max_insert_length = c.max_insert_length;
     UInt32 max_len = MAX_MATCH_LEN;
     UInt32 nice_len = std::min(c.nice_match_length, max_len);
     UInt32 next_hashes[2] = {c.next_hashes[0], c.next_hashes[1]};
+    /// In local variables: otherwise they are loaded from the state again after every store into it.
+    const UInt32 max_search_depth = c.max_search_depth;
+    Sequence * const sequences = c.sequences;
+    const Sequence * const sequences_end = sequences + c.seq_store_length;
 
     do
     {
         const UInt8 * const in_block_begin = in_next;
         const UInt8 * const in_max_block_end = chooseMaxBlockEnd(in_next, in_end, SOFT_MAX_BLOCK_LENGTH);
-        Sequence * seq = c.sequences;
+        Sequence * seq = sequences;
         UInt32 litrunlen = 0;
 
         c.split_stats.init();
         beginSequences(c, litrunlen);
-        const UInt32 min_len = calculateMinMatchLen(in_next, in_max_block_end - in_next, c.max_search_depth);
+        const UInt32 min_len = calculateMinMatchLen(in_next, in_max_block_end - in_next, max_search_depth);
 
         do
         {
             adjustMaxAndNiceLen(max_len, nice_len, in_end - in_next);
 
             UInt32 offset = 0;
-            const UInt32 length = mf.longestMatch(in_cur_base, in_next, window_size, min_len - 1, max_len, nice_len, c.max_search_depth, next_hashes, offset);
+            const UInt32 length = mf.longestMatch(in_cur_base, in_next, window_size, min_len - 1, max_len, nice_len, max_search_depth, next_hashes, offset);
 
-            if (length >= min_len && (length > MIN_MATCH_LEN || offset <= 4096))
+            /// The offset is zero if no match is found: the length is not compared with the minimum length here,
+            /// because this branch is mispredicted often, and it would wait for one more variable.
+            if (offset != 0 && (length > MIN_MATCH_LEN || offset <= 4096))
             {
                 chooseMatch(c, length, offset, true, seq, litrunlen);
                 if constexpr (limited_insertion)
@@ -1470,11 +1518,11 @@ void compressGreedy(State & c, MatchFinder & mf, const UInt8 * in, size_t in_siz
                 chooseLiteral(c, *in_next++, true, litrunlen);
             }
         } while (in_next < in_max_block_end
-            && seq < &c.sequences[c.seq_store_length]
+            && seq < sequences_end
             && !c.split_stats.shouldEndBlock(in_block_begin, in_next, in_end));
 
         seq->litrunlen_and_length = litrunlen;
-        finishBlock(c, os, in_block_begin, static_cast<UInt32>(in_next - in_block_begin), c.sequences, in_next == in_end && is_final);
+        finishBlock(c, os, in_block_begin, static_cast<UInt32>(in_next - in_block_begin), sequences, in_next == in_end && is_final);
     } while (in_next != in_end && !os.overflow);
 
     c.in_cur_base = in_cur_base;
@@ -1485,29 +1533,34 @@ void compressGreedy(State & c, MatchFinder & mf, const UInt8 * in, size_t in_siz
 /** The levels 5 - 9: before a match is taken, the next position (and, with `lazy2`, the one after it) is checked
   * for a better match; if there is one, a literal is output instead.
   */
-template <bool limited_insertion, typename MatchFinder>
+template <bool limited_insertion, bool full_window, typename MatchFinder>
 ALWAYS_INLINE void compressLazyGeneric(State & c, MatchFinder & mf, const UInt8 * in, size_t in_size, bool is_final, OutputBitstream & os, bool lazy2)
 {
     const UInt8 * in_next = in;
     const UInt8 * const in_end = in_next + in_size;
     const UInt8 * in_cur_base = c.in_cur_base;
-    const UInt32 window_size = c.window_size;
+    /// A constant in its own instances: see the greedy parser.
+    const UInt32 window_size = full_window ? MATCHFINDER_WINDOW_SIZE : c.window_size;
     [[maybe_unused]] const UInt32 max_insert_length = c.max_insert_length;
     UInt32 max_len = MAX_MATCH_LEN;
     UInt32 nice_len = std::min(c.nice_match_length, max_len);
     UInt32 next_hashes[2] = {c.next_hashes[0], c.next_hashes[1]};
+    /// In local variables: otherwise they are loaded from the state again after every store into it.
+    const UInt32 max_search_depth = c.max_search_depth;
+    Sequence * const sequences = c.sequences;
+    const Sequence * const sequences_end = sequences + c.seq_store_length;
 
     do
     {
         const UInt8 * const in_block_begin = in_next;
         const UInt8 * const in_max_block_end = chooseMaxBlockEnd(in_next, in_end, SOFT_MAX_BLOCK_LENGTH);
         const UInt8 * next_recalc_min_len = in_next + std::min<size_t>(in_end - in_next, 10000);
-        Sequence * seq = c.sequences;
+        Sequence * seq = sequences;
         UInt32 litrunlen = 0;
 
         c.split_stats.init();
         beginSequences(c, litrunlen);
-        UInt32 min_len = calculateMinMatchLen(in_next, in_max_block_end - in_next, c.max_search_depth);
+        UInt32 min_len = calculateMinMatchLen(in_next, in_max_block_end - in_next, max_search_depth);
 
         do
         {
@@ -1519,13 +1572,14 @@ ALWAYS_INLINE void compressLazyGeneric(State & c, MatchFinder & mf, const UInt8 
             /// The minimum length of a match is corrected from time to time by the literals that are really used.
             if (in_next >= next_recalc_min_len)
             {
-                min_len = recalculateMinMatchLen(c.freqs, c.max_search_depth);
+                min_len = recalculateMinMatchLen(c.freqs, max_search_depth);
                 next_recalc_min_len += std::min<size_t>(in_end - next_recalc_min_len, in_next - in_block_begin);
             }
 
             adjustMaxAndNiceLen(max_len, nice_len, in_end - in_next);
-            cur_len = mf.longestMatch(in_cur_base, in_next, window_size, min_len - 1, max_len, nice_len, c.max_search_depth, next_hashes, cur_offset);
-            if (cur_len < min_len || (cur_len == MIN_MATCH_LEN && cur_offset > 8192))
+            cur_len = mf.longestMatch(in_cur_base, in_next, window_size, min_len - 1, max_len, nice_len, max_search_depth, next_hashes, cur_offset);
+            /// The offset is zero if no match is found (see the greedy parser).
+            if (cur_offset == 0 || (cur_len == MIN_MATCH_LEN && cur_offset > 8192))
             {
                 chooseLiteral(c, *in_next++, true, litrunlen);
                 continue;
@@ -1548,7 +1602,7 @@ ALWAYS_INLINE void compressLazyGeneric(State & c, MatchFinder & mf, const UInt8 
             /// Look for a better match at the next position, with a half of the search depth:
             /// it is more useful to search deeper for the first match.
             adjustMaxAndNiceLen(max_len, nice_len, in_end - in_next);
-            next_len = mf.longestMatch(in_cur_base, in_next++, window_size, cur_len - 1, max_len, nice_len, c.max_search_depth >> 1, next_hashes, next_offset);
+            next_len = mf.longestMatch(in_cur_base, in_next++, window_size, cur_len - 1, max_len, nice_len, max_search_depth >> 1, next_hashes, next_offset);
             if (next_len >= cur_len
                 && 4 * static_cast<Int32>(next_len - cur_len)
                     + (static_cast<Int32>(bitScanReverse(cur_offset)) - static_cast<Int32>(bitScanReverse(next_offset))) > 2)
@@ -1563,7 +1617,7 @@ ALWAYS_INLINE void compressLazyGeneric(State & c, MatchFinder & mf, const UInt8 
             if (lazy2)
             {
                 adjustMaxAndNiceLen(max_len, nice_len, in_end - in_next);
-                next_len = mf.longestMatch(in_cur_base, in_next++, window_size, cur_len - 1, max_len, nice_len, c.max_search_depth >> 2, next_hashes, next_offset);
+                next_len = mf.longestMatch(in_cur_base, in_next++, window_size, cur_len - 1, max_len, nice_len, max_search_depth >> 2, next_hashes, next_offset);
                 if (next_len >= cur_len
                     && 4 * static_cast<Int32>(next_len - cur_len)
                         + (static_cast<Int32>(bitScanReverse(cur_offset)) - static_cast<Int32>(bitScanReverse(next_offset))) > 6)
@@ -1596,11 +1650,11 @@ ALWAYS_INLINE void compressLazyGeneric(State & c, MatchFinder & mf, const UInt8 
                 in_next += cur_len - 2;
             }
         } while (in_next < in_max_block_end
-            && seq < &c.sequences[c.seq_store_length]
+            && seq < sequences_end
             && !c.split_stats.shouldEndBlock(in_block_begin, in_next, in_end));
 
         seq->litrunlen_and_length = litrunlen;
-        finishBlock(c, os, in_block_begin, static_cast<UInt32>(in_next - in_block_begin), c.sequences, in_next == in_end && is_final);
+        finishBlock(c, os, in_block_begin, static_cast<UInt32>(in_next - in_block_begin), sequences, in_next == in_end && is_final);
     } while (in_next != in_end && !os.overflow);
 
     c.in_cur_base = in_cur_base;
@@ -1608,16 +1662,23 @@ ALWAYS_INLINE void compressLazyGeneric(State & c, MatchFinder & mf, const UInt8 
     c.next_hashes[1] = next_hashes[1];
 }
 
-template <bool limited_insertion, typename MatchFinder>
+template <bool limited_insertion, bool full_window, typename MatchFinder>
 void compressLazy(State & c, MatchFinder & mf, const UInt8 * in, size_t in_size, bool is_final, OutputBitstream & os)
 {
-    compressLazyGeneric<limited_insertion>(c, mf, in, in_size, is_final, os, false);
+    compressLazyGeneric<limited_insertion, full_window>(c, mf, in, in_size, is_final, os, false);
 }
 
-template <bool limited_insertion, typename MatchFinder>
+template <bool limited_insertion, bool full_window, typename MatchFinder>
 void compressLazy2(State & c, MatchFinder & mf, const UInt8 * in, size_t in_size, bool is_final, OutputBitstream & os)
 {
-    compressLazyGeneric<limited_insertion>(c, mf, in, in_size, is_final, os, true);
+    compressLazyGeneric<limited_insertion, full_window>(c, mf, in, in_size, is_final, os, true);
+}
+
+/// The match finder with hash chains of a compressor with a window smaller than usual:
+/// it always has rows of one link (see `Compressor::create`).
+ALWAYS_INLINE HashChainsMatchFinder<1> & hashChainsOfOneLink(State & c)
+{
+    return *static_cast<HashChainsMatchFinder<1> *>(c.hc_mf); /// NOLINT(clang-analyzer-core.NonNullParamChecker)
 }
 
 /// Call `f` with the match finder with hash chains of the compressor.
@@ -2383,6 +2444,8 @@ void runParser(State & c, const UInt8 * in, size_t in_size, bool is_final, Outpu
     /// The variants with a limit of the insertions are separate instances of the parsers, so the ones
     /// that give the output of libdeflate have nothing extra to do.
     const bool limited_insertion = c.max_insert_length < MAX_MATCH_LEN;
+    /// So are the variants for the usual size of the window, where it is a constant.
+    const bool full_window = c.window_size == MATCHFINDER_WINDOW_SIZE;
 
     switch (c.parser)
     {
@@ -2407,22 +2470,34 @@ void runParser(State & c, const UInt8 * in, size_t in_size, bool is_final, Outpu
             }
             break;
         case Parser::Greedy:
-            if (limited_insertion)
-                withHashChains(c, [&](auto & mf) { compressGreedy<true>(c, mf, in, in_size, is_final, os); });
+            if (!full_window && limited_insertion)
+                compressGreedy<true, false>(c, hashChainsOfOneLink(c), in, in_size, is_final, os);
+            else if (!full_window)
+                compressGreedy<false, false>(c, hashChainsOfOneLink(c), in, in_size, is_final, os);
+            else if (limited_insertion)
+                withHashChains(c, [&](auto & mf) { compressGreedy<true, true>(c, mf, in, in_size, is_final, os); });
             else
-                withHashChains(c, [&](auto & mf) { compressGreedy<false>(c, mf, in, in_size, is_final, os); });
+                withHashChains(c, [&](auto & mf) { compressGreedy<false, true>(c, mf, in, in_size, is_final, os); });
             break;
         case Parser::Lazy:
-            if (limited_insertion)
-                withHashChains(c, [&](auto & mf) { compressLazy<true>(c, mf, in, in_size, is_final, os); });
+            if (!full_window && limited_insertion)
+                compressLazy<true, false>(c, hashChainsOfOneLink(c), in, in_size, is_final, os);
+            else if (!full_window)
+                compressLazy<false, false>(c, hashChainsOfOneLink(c), in, in_size, is_final, os);
+            else if (limited_insertion)
+                withHashChains(c, [&](auto & mf) { compressLazy<true, true>(c, mf, in, in_size, is_final, os); });
             else
-                withHashChains(c, [&](auto & mf) { compressLazy<false>(c, mf, in, in_size, is_final, os); });
+                withHashChains(c, [&](auto & mf) { compressLazy<false, true>(c, mf, in, in_size, is_final, os); });
             break;
         case Parser::Lazy2:
-            if (limited_insertion)
-                withHashChains(c, [&](auto & mf) { compressLazy2<true>(c, mf, in, in_size, is_final, os); });
+            if (!full_window && limited_insertion)
+                compressLazy2<true, false>(c, hashChainsOfOneLink(c), in, in_size, is_final, os);
+            else if (!full_window)
+                compressLazy2<false, false>(c, hashChainsOfOneLink(c), in, in_size, is_final, os);
+            else if (limited_insertion)
+                withHashChains(c, [&](auto & mf) { compressLazy2<true, true>(c, mf, in, in_size, is_final, os); });
             else
-                withHashChains(c, [&](auto & mf) { compressLazy2<false>(c, mf, in, in_size, is_final, os); });
+                withHashChains(c, [&](auto & mf) { compressLazy2<false, true>(c, mf, in, in_size, is_final, os); });
             break;
         case Parser::NearOptimal:
             compressNearOptimal(c, in, in_size, is_final, os);
@@ -2589,12 +2664,18 @@ void Compressor::create(const CompressorOptions & options)
     /** How many links a row of the hash chains has: more of them for a deeper search. Where it pays off depends
       * on the CPU: on x86-64 (measured on Sapphire Rapids, which executes these loops at close to its full width)
       * the longer rows cost more than they save up to a larger depth than on AArch64 (measured on Neoverse V2).
+      * The greedy parser inserts most of the positions without a search, which is cheaper with short rows,
+      * so it needs a larger depth for the longer ones. The thresholds are chosen by the elapsed time on 13 kinds
+      * of data, by the kind where a wider row helps the least rather than by the average.
       * The output does not depend on it.
       */
+    /// A window smaller than usual is rare: it always has rows of one link, to have fewer instances of the parsers.
+    const bool short_rows = options.window_size != MATCHFINDER_WINDOW_SIZE;
 #if defined(__x86_64__)
-    const UInt32 hc_links = max_search_depth < 16 ? 1 : (max_search_depth < 35 ? 2 : 4);
+    const UInt32 min_depth_for_two_links = parser == Parser::Greedy ? 20 : 16;
+    const UInt32 hc_links = (short_rows || max_search_depth < min_depth_for_two_links) ? 1 : (max_search_depth < 40 ? 2 : 4);
 #else
-    const UInt32 hc_links = max_search_depth < 16 ? 1 : 4;
+    const UInt32 hc_links = (short_rows || max_search_depth < 16) ? 1 : 4;
 #endif
 
     /// The strategies without a search for matches need no match finder.
