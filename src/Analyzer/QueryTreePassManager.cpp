@@ -47,7 +47,6 @@
 #include <Analyzer/Passes/OptimizeLimitByFunctionKeysPass.h>
 #include <Analyzer/Passes/OptimizeLimitByInjectiveFunctionsPass.h>
 #include <Analyzer/Passes/OptimizeRedundantFunctionsInOrderByPass.h>
-#include <Analyzer/Passes/OptimizeTrivialGroupByLimitPass.h>
 #include <Analyzer/Passes/OrderByLimitByDuplicateEliminationPass.h>
 #include <Analyzer/Passes/OrderByTupleEliminationPass.h>
 #include <Analyzer/Passes/PruneArrayJoinColumnsPass.h>
@@ -158,7 +157,7 @@ private:
             if (!expected_argument_type->equals(*actual_argument_type))
             {
                 /// Aggregate functions remove low cardinality for their argument types
-                if ((function->isAggregateFunction() || function->isWindowFunction()) &&
+                if ((function->isAggregationCall() || function->isWindowCall()) &&
                     expected_argument_type->equals(*recursiveRemoveLowCardinality(actual_argument_type)))
                     continue;
 
@@ -289,10 +288,15 @@ void addQueryTreePasses(
     bool only_analyze,
     bool positional_arguments_already_resolved,
     StoragePtr replaced_storage,
-    bool view_source_in_subqueries)
+    bool view_source_in_subqueries,
+    bool allow_compound_table_identifier_qualification)
 {
     manager.addPass(std::make_unique<QueryAnalysisPass>(
-        only_analyze, positional_arguments_already_resolved, std::move(replaced_storage), view_source_in_subqueries));
+        only_analyze,
+        positional_arguments_already_resolved,
+        std::move(replaced_storage),
+        view_source_in_subqueries,
+        allow_compound_table_identifier_qualification));
     manager.addPass(std::make_unique<GroupingFunctionsResolvePass>());
     manager.addPass(std::make_unique<AutoFinalOnQueryPass>());
     /// This pass should be run for the secondary queries
@@ -368,8 +372,6 @@ void addQueryTreePasses(
 
     manager.addPass(std::make_unique<CrossToInnerJoinPass>());
     manager.addPass(std::make_unique<ShardNumColumnToFunctionPass>());
-
-    manager.addPass(std::make_unique<OptimizeTrivialGroupByLimitPass>());
 
     manager.addPass(std::make_unique<InjectRandomOrderIfNoOrderByPass>());
 
