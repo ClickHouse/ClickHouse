@@ -90,6 +90,7 @@ void deflate(const char * from, size_t from_size, DB::PODArray<char> & to)
 void PacketChannel::resetState()
 {
     compression = false;
+    max_packet_size = MAX_ALLOWED_PACKET;
     startCommand();
 }
 
@@ -197,6 +198,10 @@ std::string_view PacketChannel::readPacket()
         sequence = static_cast<uint8_t>(input[input_pos + 3]) + 1;
         input_pos += PACKET_HEADER_SIZE;
 
+        /// The size is checked before the memory for the payload is asked for.
+        if (size > max_packet_size || (is_joined && joined_payload.size() + size > max_packet_size))
+            throw Exception("Got packet bigger than 'max_allowed_packet'", CR_NET_PACKET_TOO_LARGE);
+
         ensureInput(size);
         const char * payload = input.data() + input_pos;
         input_pos += size;
@@ -211,12 +216,34 @@ std::string_view PacketChannel::readPacket()
             is_joined = true;
         }
 
-        if (joined_payload.size() + size > MAX_ALLOWED_PACKET)
-            throw Exception("Got packet bigger than 'max_allowed_packet'", CR_NET_PACKET_TOO_LARGE);
-
         joined_payload.insert(payload, payload + size);
         if (size < MAX_PACKET_PAYLOAD_SIZE)
             return {joined_payload.data(), joined_payload.size()};
+    }
+}
+
+void PacketChannel::append(const char * from, size_t size)
+{
+    if (!compression)
+    {
+        output.insert(from, from + size);
+        return;
+    }
+
+    /// A piece of the compressed protocol is sent as soon as it is full, so that a large command
+    /// is not kept in memory as a whole once more.
+    while (size)
+    {
+        const size_t portion = std::min(size, MAX_PACKET_PAYLOAD_SIZE - output.size());
+        output.insert(from, from + portion);
+        from += portion;
+        size -= portion;
+
+        if (output.size() == MAX_PACKET_PAYLOAD_SIZE)
+        {
+            flushCompressed();
+            output.clear();
+        }
     }
 }
 
@@ -231,13 +258,13 @@ void PacketChannel::writePacket(std::string_view head, std::string_view tail)
         char header[PACKET_HEADER_SIZE];
         writeUInt24(header, size);
         header[3] = static_cast<char>(sequence++);
-        output.insert(header, header + PACKET_HEADER_SIZE);
+        append(header, PACKET_HEADER_SIZE);
 
         size_t rest = size;
         if (pos < head.size())
         {
             const size_t from_head = std::min(rest, head.size() - pos);
-            output.insert(head.data() + pos, head.data() + pos + from_head);
+            append(head.data() + pos, from_head);
             pos += from_head;
             rest -= from_head;
         }
@@ -251,7 +278,7 @@ void PacketChannel::writePacket(std::string_view head, std::string_view tail)
                 transport.write(from, rest);
             }
             else
-                output.insert(from, from + rest);
+                append(from, rest);
             pos += rest;
         }
 
@@ -298,7 +325,11 @@ void PacketChannel::flush()
     if (output.empty())
         return;
 
-    SCOPE_EXIT(output.clear());
+    /// A connection of a pool lives long: it does not keep the memory of a large command.
+    SCOPE_EXIT({
+        releaseIfLarge(output);
+        releaseIfLarge(compressed_output);
+    });
 
     if (compression)
         flushCompressed();

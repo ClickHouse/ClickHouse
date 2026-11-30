@@ -9,7 +9,12 @@ a request for a local file, packets which lie about their contents.
 The name of the user the client connects as selects the scenario.
 
 Usage: fake_mysql_server.py <port file>
-The server listens on a free port of 127.0.0.1 and writes its number to the port file.
+The server listens on three free ports of 127.0.0.1 and on a Unix socket in the abstract namespace,
+and writes to the port file, separated by spaces:
+  - the port of the server proper;
+  - the port of a server which does not take the database in the handshake;
+  - the port of a server which starts with a packet of the maximum size;
+  - the name of the Unix socket of the server proper.
 """
 
 import hashlib
@@ -43,6 +48,7 @@ SERVER_CAPABILITIES = (
     | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA
 )
 
+SERVER_STATUS_IN_TRANS = 0x0001
 SERVER_STATUS_AUTOCOMMIT = 0x0002
 SERVER_MORE_RESULTS_EXISTS = 0x0008
 
@@ -220,6 +226,17 @@ def handle_query(connection, scenario, query):
     elif scenario == "reuse":
         # Shows that the queries come over the same connection.
         connection.result([b"s"], [[b"query " + this_connection + b" of the connection"]])
+    elif scenario == "dictionary":
+        connection.result([b"id", b"s"], [[b"1", b"one"], [b"2", b"two"]])
+    elif scenario == "transaction_lost":
+        # The connection is closed right after the transaction is started. The statements of the transaction
+        # must not come over another connection: there they would be committed one by one.
+        if query.startswith("START TRANSACTION"):
+            connection.ok(SERVER_STATUS_AUTOCOMMIT | SERVER_STATUS_IN_TRANS)
+            raise Disconnected()
+        if query.startswith("INSERT"):
+            log("transaction_lost: INSERT outside of the transaction")
+        connection.ok()
     elif scenario == "close_after_query":
         connection.result([b"s"], [[b"query " + this_connection + b" of the connection"]])
         raise Disconnected()
@@ -271,19 +288,37 @@ def handle_query(connection, scenario, query):
         connection.error(1105, b"Unknown scenario " + scenario.encode())
 
 
-def serve(sock, connection_id):
-    connection = Connection(sock, connection_id)
+def wait_for_disconnect(sock):
     try:
+        while sock.recv(65536):
+            pass
+    except OSError:
+        pass
+
+
+def serve(sock, connection_id, mode):
+    connection = Connection(sock, connection_id)
+    server_capabilities = SERVER_CAPABILITIES
+    if mode == "without_db":
+        server_capabilities &= ~CLIENT_CONNECT_WITH_DB
+    try:
+        if mode == "oversized_greeting":
+            # The header of a packet of the maximum size, and nothing after it:
+            # a client which waits for the payload instead of refusing it hangs.
+            sock.sendall(b"\xff\xff\xff\x00")
+            wait_for_disconnect(sock)
+            return
+
         connection.send(
             b"\x0a"
             + b"8.0.0-fake\x00"
             + struct.pack("<I", connection_id)
             + SCRAMBLE[:8]
             + b"\x00"
-            + struct.pack("<H", SERVER_CAPABILITIES & 0xFFFF)
+            + struct.pack("<H", server_capabilities & 0xFFFF)
             + bytes([45])
             + struct.pack("<H", SERVER_STATUS_AUTOCOMMIT)
-            + struct.pack("<H", SERVER_CAPABILITIES >> 16)
+            + struct.pack("<H", server_capabilities >> 16)
             + bytes([len(SCRAMBLE) + 1])
             + b"\x00" * 10
             + SCRAMBLE[8:]
@@ -325,10 +360,14 @@ def serve(sock, connection_id):
             return
         elif scenario == "disconnect_in_auth":
             return
+        elif scenario == "oversized_auth":
+            sock.sendall(b"\xff\xff\xff" + bytes([connection.sequence]))
+            wait_for_disconnect(sock)
+            return
 
         connection.ok()
 
-        if scenario in ("check_password", "switch_to_native"):
+        if scenario in ("check_password", "switch_to_native", "init_db"):
             scenario = "rows"
 
         if scenario == "compressed":
@@ -345,6 +384,9 @@ def serve(sock, connection_id):
             if command == 0x01:  # Quit
                 return
             if command == 0x0E:  # Ping
+                connection.ok()
+            elif command == 0x02:  # InitDB
+                log("init_db: the client has selected the database %r" % packet[1:].decode())
                 connection.ok()
             elif command == 0x03:  # Query
                 query = packet[1:].decode()
@@ -363,23 +405,47 @@ def serve(sock, connection_id):
             pass
 
 
-def main():
-    port_file = sys.argv[1]
-
+def listen():
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", 0))
     listener.listen(64)
+    return listener
 
-    with open(port_file, "w") as f:
-        f.write(str(listener.getsockname()[1]))
 
-    connection_id = 0
+connection_ids = iter(range(1, 1 << 30))
+connection_ids_lock = threading.Lock()
+
+
+def accept(listener, mode):
     while True:
         sock, _ = listener.accept()
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        connection_id += 1
-        threading.Thread(target=serve, args=(sock, connection_id), daemon=True).start()
+        if sock.family == socket.AF_INET:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        with connection_ids_lock:
+            connection_id = next(connection_ids)
+        threading.Thread(target=serve, args=(sock, connection_id, mode), daemon=True).start()
+
+
+def main():
+    port_file = sys.argv[1]
+
+    listeners = [(listen(), mode) for mode in ("normal", "without_db", "oversized_greeting")]
+    ports = [listener.getsockname()[1] for listener, _ in listeners]
+
+    # A name in the abstract namespace of Linux: it starts with a zero byte, and there is no file to remove.
+    socket_name = "fake_mysql_%d" % ports[0]
+    local_listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    local_listener.bind("\0" + socket_name)
+    local_listener.listen(64)
+    listeners.append((local_listener, "normal"))
+
+    with open(port_file, "w") as f:
+        f.write("%d %d %d %s" % (ports[0], ports[1], ports[2], socket_name))
+
+    for listener, mode in listeners[1:]:
+        threading.Thread(target=accept, args=(listener, mode), daemon=True).start()
+    accept(*listeners[0])
 
 
 if __name__ == "__main__":

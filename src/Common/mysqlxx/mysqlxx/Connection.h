@@ -88,6 +88,8 @@ public:
 
     /// Checks that the server answers. Tries to reconnect if connection was lost and reconnection is allowed.
     /// Is true if connection is established after call.
+    /// Throws `ConnectionLost` if the connection was lost while a transaction was open: the caller must not
+    /// go on with the transaction in a new session.
     bool ping();
 
     /// Creates query. It can be set with query string or later.

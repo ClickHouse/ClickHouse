@@ -41,6 +41,7 @@ namespace ServerStatus
 enum class Command : uint8_t
 {
     Quit = 0x01,
+    InitDB = 0x02,
     Query = 0x03,
     Ping = 0x0e,
 };

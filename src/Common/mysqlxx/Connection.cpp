@@ -21,6 +21,10 @@ namespace mysqlxx
 namespace
 {
 
+/// The largest packet the client agrees to read before the server has authenticated it:
+/// the handshake and the messages of the authentication are short.
+constexpr size_t max_packet_size_while_connecting = 1024 * 1024;
+
 /// The largest number of columns of a result set the client agrees to read.
 /// MySQL and MariaDB limit a table to 4096 columns, a result set can be somewhat wider.
 constexpr uint64_t max_fields = 65535;
@@ -411,8 +415,10 @@ void Connection::establish()
     if (parameters.port > 65535)
         throw Exception(fmt::format("Invalid port {}", parameters.port), CR_CONNECTION_ERROR);
 
-    /// Until the server has accepted the client, the timeout of the connection applies to every wait.
+    /// Until the server has accepted the client, the timeout of the connection applies to every wait,
+    /// and nothing it sends needs much memory.
     transport->setTimeout(parameters.connect_timeout);
+    channel->setMaxPacketSize(max_packet_size_while_connecting);
 
     const std::string host = parameters.server.empty() ? "localhost" : parameters.server;
 
@@ -554,8 +560,17 @@ void Connection::establish()
     if (capabilities & Capability::COMPRESS)
         channel->enableCompression();
 
-    /// The server has accepted the client: from now on a wait is as long as a query can be.
+    /// The server has accepted the client: from now on a wait is as long as a query can be, and so is a packet.
     transport->setTimeout(parameters.rw_timeout);
+    channel->setMaxPacketSize(PacketChannel::MAX_ALLOWED_PACKET);
+
+    /// Some servers (proxies, mostly) do not take the database in the handshake.
+    if (!parameters.db.empty() && !(capabilities & Capability::CONNECT_WITH_DB))
+    {
+        sendCommand(static_cast<uint8_t>(Command::InitDB), parameters.db);
+        readOK(readResponse());
+        state = State::Ready;
+    }
 
     /// The names and the values of the columns are in UTF-8, whatever the defaults of the server are.
     sendQuery("SET NAMES utf8mb4");
@@ -604,14 +619,26 @@ void Connection::sendCommand(uint8_t command, std::string_view argument)
         channel->flush();
     };
 
+    bool is_sent = false;
     try
     {
         send();
+        is_sent = true;
     }
     catch (const TransportError &)
     {
         /// The server could close the connection after it was checked. Nothing of the command has been processed.
         abandon();
+    }
+    catch (...)
+    {
+        /// A part of the command could have been sent.
+        abandon();
+        throw;
+    }
+
+    if (!is_sent)
+    {
         reconnect();
 
         try
@@ -623,12 +650,11 @@ void Connection::sendCommand(uint8_t command, std::string_view argument)
             abandon();
             throw Exception("Server has gone away", CR_SERVER_GONE_ERROR);
         }
-    }
-    catch (...)
-    {
-        /// A part of the command could have been sent.
-        abandon();
-        throw;
+        catch (...)
+        {
+            abandon();
+            throw;
+        }
     }
 
     state = State::ReadingResponse;
@@ -827,6 +853,8 @@ bool Connection::ping()
     transport->setCancellable(true);
     SCOPE_EXIT(transport->setCancellable(false));
 
+    const bool in_transaction = (server_status & ServerStatus::IN_TRANS) != 0;
+
     try
     {
         sendCommand(static_cast<uint8_t>(Command::Ping), {});
@@ -834,11 +862,22 @@ bool Connection::ping()
         state = State::Ready;
         return true;
     }
-    catch (const Exception &)
+    catch (const Exception & e)
     {
         /// An error of the server has ended the response. Otherwise it will not come.
         if (state == State::ReadingResponse)
             abandon();
+
+        /// The caller answers a failed ping by connecting anew. The rest of the transaction would then run
+        /// in another session, outside of the transaction, every statement committed by itself.
+        if (in_transaction)
+        {
+            abandon();
+            server_status = 0;
+            throw ConnectionLost(
+                describeError("The connection was lost in the middle of a transaction: " + e.message()), CR_SERVER_GONE_ERROR);
+        }
+
         return false;
     }
 }

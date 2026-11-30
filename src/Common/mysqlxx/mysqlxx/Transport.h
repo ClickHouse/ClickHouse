@@ -44,7 +44,8 @@ public:
     /// Connects over TCP, trying every address the host resolves to. Throws `ConnectionFailed`.
     void connectTCP(const std::string & host, uint16_t port);
 
-    /// Connects to a Unix domain socket. Throws `ConnectionFailed`.
+    /// Connects to a Unix domain socket. On Linux a path which starts with `@` is a name in the abstract namespace.
+    /// Throws `ConnectionFailed`.
     void connectUnixSocket(const std::string & path);
 
     /// Performs the TLS handshake over the connected socket. `host` is the name the server is known by.
@@ -91,6 +92,10 @@ private:
     int runTLSOperation(Operation && operation, const char * what);
 
     void connectSocket(int family, int type, int protocol, const void * address, unsigned address_size);
+    /// Connects a Unix socket, waiting until the listener has a place in its queue.
+    void waitForLocalConnection(const void * address, unsigned address_size);
+
+    [[nodiscard]] bool isCancelled() const;
 
     int fd = -1;
     bool is_unix_socket = false;

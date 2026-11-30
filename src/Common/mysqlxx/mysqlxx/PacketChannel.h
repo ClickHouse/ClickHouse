@@ -45,6 +45,9 @@ public:
     /// Both directions are compressed from now on.
     void enableCompression() { compression = true; }
 
+    /// A payload which is larger is not read: an error is thrown instead.
+    void setMaxPacketSize(size_t size) { max_packet_size = size; }
+
     /// The largest payload the client accepts: the default `max_allowed_packet` of MySQL and MariaDB clients.
     static constexpr size_t MAX_ALLOWED_PACKET = 1ULL << 30;
 
@@ -59,10 +62,13 @@ private:
     void readCompressedPiece();
     /// Sends the output buffer as pieces of the compressed protocol.
     void flushCompressed();
+    /// Adds to the output buffer.
+    void append(const char * from, size_t size);
 
     Transport & transport;
 
     bool compression = false;
+    size_t max_packet_size = MAX_ALLOWED_PACKET;
     uint8_t sequence = 0;
     uint8_t compressed_sequence = 0;
 

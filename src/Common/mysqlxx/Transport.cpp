@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <climits>
+#include <cstddef>
 #include <cstring>
 #include <vector>
 
@@ -118,9 +119,12 @@ BIOPtr makeMemoryBIO(const std::string & data)
 }
 
 /// Returns the next certificate of a PEM file, or null at its end.
-X509Ptr readNextCertificate(BIO * bio)
+/// `with_trust_settings` also accepts a certificate with trust settings (`TRUSTED CERTIFICATE`).
+X509Ptr readNextCertificate(BIO * bio, bool with_trust_settings = false)
 {
-    X509Ptr certificate(PEM_read_bio_X509(bio, nullptr, nullptr, nullptr), X509_free);
+    X509Ptr certificate(
+        with_trust_settings ? PEM_read_bio_X509_AUX(bio, nullptr, nullptr, nullptr) : PEM_read_bio_X509(bio, nullptr, nullptr, nullptr),
+        X509_free);
     if (!certificate)
     {
         /// The end of the file is reported as an error too.
@@ -144,19 +148,40 @@ int passphraseCallback(char * buf, int size, int /*rwflag*/, void * userdata)
     return static_cast<int>(passphrase->size());
 }
 
+/// Takes what `SSL_CTX_load_verify_locations` takes from a file: certificates, also the ones with trust settings
+/// (`TRUSTED CERTIFICATE`), and certificate revocation lists.
 void loadCertificateAuthorities(SSL_CTX * context, const std::string & pem)
 {
     X509_STORE * store = SSL_CTX_get_cert_store(context);
     BIOPtr bio = makeMemoryBIO(pem);
 
-    size_t count = 0;
-    while (X509Ptr certificate = readNextCertificate(bio.get()))
-    {
-        if (X509_STORE_add_cert(store, certificate.get()) != 1)
-            throwTLSError("cannot use the certificate authority");
-        ++count;
-    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wused-but-marked-unused"
+    STACK_OF(X509_INFO) * items = PEM_X509_INFO_read_bio(bio.get(), nullptr, nullptr, nullptr);
+    if (!items)
+        throwTLSError("cannot read the certificate authority");
+    SCOPE_EXIT(sk_X509_INFO_pop_free(items, X509_INFO_free));
 
+    size_t count = 0;
+    for (int i = 0; i < sk_X509_INFO_num(items); ++i)
+    {
+        const X509_INFO * item = sk_X509_INFO_value(items, i);
+        if (item->x509)
+        {
+            if (X509_STORE_add_cert(store, item->x509) != 1)
+                throwTLSError("cannot use the certificate authority");
+            ++count;
+        }
+        if (item->crl)
+        {
+            if (X509_STORE_add_crl(store, item->crl) != 1)
+                throwTLSError("cannot use the certificate revocation list");
+            ++count;
+        }
+    }
+#pragma clang diagnostic pop
+
+    /// A file which was configured and has nothing in it must not turn the verification off.
     if (!count)
         throwTLSError("cannot read the certificate authority");
 }
@@ -165,7 +190,7 @@ void loadClientCertificate(SSL_CTX * context, const std::string & pem)
 {
     BIOPtr bio = makeMemoryBIO(pem);
 
-    X509Ptr certificate = readNextCertificate(bio.get());
+    X509Ptr certificate = readNextCertificate(bio.get(), /* with_trust_settings = */ true);
     if (!certificate || SSL_CTX_use_certificate(context, certificate.get()) != 1)
         throwTLSError("cannot read the client certificate");
 
@@ -253,7 +278,7 @@ bool Transport::wait(bool for_read) const
         if (rc < 0 && errno != EINTR)
             return false;
 
-        if (cancellable && DB::CurrentThread::isInitialized() && DB::CurrentThread::get().isQueryCanceled())
+        if (isCancelled())
         {
             errno = ECANCELED;
             return false;
@@ -287,6 +312,41 @@ bool Transport::hasPendingInput() const
     return rc > 0 && (poll_fd.revents & (POLLIN | POLLPRI));
 }
 
+bool Transport::isCancelled() const
+{
+    return cancellable && DB::CurrentThread::isInitialized() && DB::CurrentThread::get().isQueryCanceled();
+}
+
+void Transport::waitForLocalConnection(const void * address, unsigned address_size)
+{
+    const bool bounded = timeout_ms > 0;
+    const UInt64 start_ns = clock_gettime_ns(CLOCK_MONOTONIC);
+
+    /// The socket is still in the blocking mode: `connect` waits for a place in the queue of the listener
+    /// for as long as the timeout of sending allows, and that is the period of the checks below.
+    timeval period{};
+    period.tv_usec = cancellation_check_period_ms * 1000;
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &period, sizeof(period)) == -1)
+        throw TransportError("cannot set up a socket", CR_IPSOCK_ERROR, errno);
+
+    while (::connect(fd, static_cast<const sockaddr *>(address), address_size) == -1)
+    {
+        if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
+            throw TransportError("cannot connect", CR_CONNECTION_ERROR, errno);
+        if (isCancelled())
+            throw TransportError("cannot connect", CR_CONNECTION_ERROR, ECANCELED);
+        if (bounded && static_cast<int64_t>((clock_gettime_ns(CLOCK_MONOTONIC) - start_ns) / 1'000'000) >= timeout_ms)
+            throw TransportError("cannot connect", CR_CONNECTION_ERROR, ETIMEDOUT);
+    }
+
+    const timeval no_timeout{};
+    const int flags = fcntl(fd, F_GETFL, 0);
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &no_timeout, sizeof(no_timeout)) == -1
+        || flags == -1
+        || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1)
+        throw TransportError("cannot set up a socket", CR_IPSOCK_ERROR, errno);
+}
+
 void Transport::connectSocket(int family, int type, int protocol, const void * address, unsigned address_size)
 {
     fd = ::socket(family, type, protocol);
@@ -295,8 +355,7 @@ void Transport::connectSocket(int family, int type, int protocol, const void * a
 
     try
     {
-        const int flags = fcntl(fd, F_GETFL, 0);
-        if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1 || fcntl(fd, F_SETFD, FD_CLOEXEC) == -1)
+        if (fcntl(fd, F_SETFD, FD_CLOEXEC) == -1)
             throw TransportError("cannot set up a socket", CR_IPSOCK_ERROR, errno);
 
 #if defined(SO_NOSIGPIPE)
@@ -304,6 +363,18 @@ void Transport::connectSocket(int family, int type, int protocol, const void * a
         const int enable = 1;
         (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof(enable));
 #endif
+
+        /// A non-blocking `connect` to a Unix socket does not go on in the background like the one of TCP:
+        /// it fails at once if the queue of the listener is full. So it is done in the blocking mode.
+        if (family == AF_UNIX)
+        {
+            waitForLocalConnection(address, address_size);
+            return;
+        }
+
+        const int flags = fcntl(fd, F_GETFL, 0);
+        if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1)
+            throw TransportError("cannot set up a socket", CR_IPSOCK_ERROR, errno);
 
         int rc = ::connect(fd, static_cast<const sockaddr *>(address), address_size);
 
@@ -384,18 +455,34 @@ void Transport::connectUnixSocket(const std::string & path)
 
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
+    unsigned address_size = sizeof(address);
 
     int error = 0;
-    if (path.size() >= sizeof(address.sun_path))
+    if (path.empty())
+    {
+        error = ENOENT;
+    }
+    else if (path.size() >= sizeof(address.sun_path))
     {
         error = ENAMETOOLONG;
     }
     else
     {
         memcpy(address.sun_path, path.data(), path.size());
+
+#if defined(OS_LINUX)
+        /// A name which starts with `@` is in the abstract namespace of Linux (the one MariaDB listens on with
+        /// the socket activation of systemd): the address starts with a zero byte, and its size is the size of the name.
+        if (path[0] == '@')
+        {
+            address.sun_path[0] = '\0';
+            address_size = static_cast<unsigned>(offsetof(sockaddr_un, sun_path) + path.size());
+        }
+#endif
+
         try
         {
-            connectSocket(AF_UNIX, SOCK_STREAM, 0, &address, sizeof(address));
+            connectSocket(AF_UNIX, SOCK_STREAM, 0, &address, address_size);
             is_unix_socket = true;
             return;
         }
@@ -504,11 +591,21 @@ int Transport::runTLSOperation(Operation && operation, const char * what)
 
 void Transport::startTLS(const SSLParams & params, const std::string & host, bool verify_host)
 {
+    /// Whether a credential is required is decided by what is configured, not by what its file contains:
+    /// a file which is empty at the moment (while it is being replaced, for example) is an error,
+    /// not a reason to connect without the verification of the server or without the certificate of the client.
+    const bool verify = !params.ca_path.empty() || !params.ca_pem.empty();
+    const bool has_certificate = !params.cert_path.empty() || !params.cert_pem.empty();
+    const bool has_key = !params.key_path.empty() || !params.key_pem.empty();
+
     const std::string ca = loadCredential(params.ca_path, params.ca_pem);
-    const std::string certificate = loadCredential(params.cert_path, params.cert_pem);
-    /// A key can be stored in the same file as its certificate.
+    std::string certificate = loadCredential(params.cert_path, params.cert_pem);
     std::string key = loadCredential(params.key_path, params.key_pem);
-    if (key.empty())
+
+    /// A certificate and its key can be stored in one file, which is then given as either of the two.
+    if (!has_certificate)
+        certificate = key;
+    if (!has_key)
         key = certificate;
 
     auto new_tls = std::make_unique<TLS>();
@@ -520,15 +617,15 @@ void Transport::startTLS(const SSLParams & params, const std::string & host, boo
 
     SSL_CTX_set_options(new_tls->context, SSL_OP_ALL | SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1);
 
-    const bool verify = !ca.empty();
     if (verify)
         loadCertificateAuthorities(new_tls->context, ca);
-    if (!certificate.empty())
+    if (has_certificate || has_key)
+    {
         loadClientCertificate(new_tls->context, certificate);
-    if (!key.empty())
         loadClientKey(new_tls->context, key, params.key_passphrase);
-    if (!certificate.empty() && SSL_CTX_check_private_key(new_tls->context) != 1)
-        throwTLSError("the client key does not match the client certificate");
+        if (SSL_CTX_check_private_key(new_tls->context) != 1)
+            throwTLSError("the client key does not match the client certificate");
+    }
 
     SSL_CTX_set_verify(new_tls->context, verify ? SSL_VERIFY_PEER : SSL_VERIFY_NONE, nullptr);
 

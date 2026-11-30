@@ -26,6 +26,17 @@ Authentication plugin 'mysql_clear_password' is not supported
 Access denied for user 'denied'
 --- disconnect_in_auth
 Lost connection to server at 'reading authorization packet'
+--- oversized_auth
+Got packet bigger than 'max_allowed_packet'
+--- oversized_greeting
+Got packet bigger than 'max_allowed_packet'
+--- init_db
+first
+\N
+
+last
+--- a Unix socket in the abstract namespace
+one	two
 --- the connection is used again
 --- reuse
 query 1 of the connection
@@ -36,6 +47,8 @@ first result, query 2
 --- close_after_query
 query 1 of the connection
 query 1 of the connection
+--- transaction_lost
+The connection was lost in the middle of a transaction
 --- failures in the middle of a result
 --- error_in_result
 Query execution was interrupted
@@ -60,4 +73,5 @@ Received malformed packet
 20000000	1	0
 5	0	1
 --- what the server has seen
+init_db: the client has selected the database 'db'
 local_infile: the client has closed the connection
