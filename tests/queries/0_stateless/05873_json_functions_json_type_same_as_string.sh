@@ -7,7 +7,7 @@
 # `JSONExtractLeafPathsAndValues`, which have their own test) must return for a `JSON` column what it returns for the same
 # document as a `String`. The expected side runs the function on the source document where the `JSON` type keeps it
 # as is, and on `c::String` where the type normalizes it (dropped nulls and empty objects, sorted keys, a dotted key
-# stored as a nested path, typed paths). Every mismatching (call, row) is printed.
+# stored as a nested path, typed paths, the text of a float or decimal). Every mismatching (call, row) is printed.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -214,24 +214,34 @@ INSERT INTO tp SELECT 1, j_x, j_x::String FROM tp_0;
     for p in "" "'dt'" "'dec'" "'t'" "'m'" "'f'" "'u'"; do printf 'JSONExtract|%s|String\nJSONExtract|%s|Dynamic\n' "${p:+, $p}" "${p:+, $p}"; done
 } | build_queries tp "SETTINGS $PRESENTATION" j_x o_x | $CLICKHOUSE_CLIENT
 
-# Whole-number, negative-zero, large, narrow and non-dyadic floats keep their type and value; non-finite values are strings.
+# A float or decimal reads as its text: whole (also negative zero), it is an integer, the string of its digits beyond 64 bits;
+# otherwise a Double. Non-finite values are strings, as in the text with `output_format_json_quote_denormals`.
+F="f32 Float32, fx Float64, dw Decimal(38, 0), d2 Decimal(38, 2)"
 $CLICKHOUSE_CLIENT -q "
-CREATE TABLE tf_0 (id UInt32, s String) ENGINE = Memory;
-INSERT INTO tf_0 VALUES (1, '{\"f\":1.0,\"f32\":0.0,\"fx\":0.0}'), (2, '{\"f\":-0.0,\"f32\":1.5,\"fx\":2.0}'),
-    (3, '{\"f\":1e20,\"f32\":-0.0,\"fx\":-0.0}'), (4, '{\"f\":0.1,\"f32\":1234567800.0,\"fx\":1e300}'),
-    (5, '{\"f\":[1.0,-2.5],\"f32\":0.5,\"fx\":\"inf\"}'), (6, '{\"f32\":16777216.0,\"fx\":\"-inf\"}'), (7, '{\"f32\":0.25,\"fx\":\"nan\"}'),
-    (8, '{\"f32\":0.1,\"fx\":0.1}'), (9, '{\"f32\":19.99,\"fx\":-19.99}'), (10, '{\"f32\":1e-7,\"fx\":3.4e38}');
-CREATE TABLE tf (id UInt32, j_x JSON(f32 Float32, fx Float64), o_x String) ENGINE = Memory;
-INSERT INTO tf SELECT id, s, s FROM tf_0;
+CREATE TABLE tf_0 (id UInt32, j_x JSON($F)) ENGINE = Memory;
+INSERT INTO tf_0 VALUES (1, '{\"f\":1.0,\"f32\":0.0,\"fx\":0.0,\"dw\":0,\"d2\":1.00}'),
+    (2, '{\"f\":-0.0,\"f32\":1.5,\"fx\":2.0,\"dw\":123456789012345678901234567890,\"d2\":1.50}'),
+    (3, '{\"f\":1e20,\"f32\":-0.0,\"fx\":-0.0,\"dw\":-123456789012345678901234567890,\"d2\":-3.00}'),
+    (4, '{\"f\":0.1,\"f32\":1234567800.0,\"fx\":1e300,\"dw\":18446744073709551615,\"d2\":0.01}'),
+    (5, '{\"f\":[1.0,-2.5],\"f32\":0.5,\"fx\":\"inf\",\"dw\":18446744073709551616,\"d2\":123456789012345678901234567890.00}'),
+    (6, '{\"f32\":16777216.0,\"fx\":\"-inf\",\"dw\":9223372036854775807,\"d2\":-123456789012345678901234567890.50}'),
+    (7, '{\"f32\":0.25,\"fx\":\"nan\",\"dw\":-9223372036854775809,\"d2\":99.99}'), (8, '{\"f32\":0.1,\"fx\":0.1,\"dw\":-1,\"d2\":0}'),
+    (9, '{\"f32\":19.99,\"fx\":-19.99,\"dw\":99999999999999999999999999999999999999,\"d2\":-0.5}'),
+    (10, '{\"f32\":1e-7,\"fx\":3.4e38,\"dw\":7,\"d2\":18446744073709551615.00}'), (11, '{\"fx\":1e19,\"f32\":3e10}');
+CREATE TABLE tf (id UInt32, j_x JSON($F), o_x String) ENGINE = Memory;
+INSERT INTO tf SELECT id, j_x, j_x::String FROM tf_0 SETTINGS output_format_json_quote_denormals = 1;
 "
 # `JSONExtractInt` of the string `nan` casts NaN to an integer, which is platform-dependent, so it is not called on `fx`.
 {
     for f in JSONType JSONExtractBool JSONExtractFloat JSONExtractInt JSONExtractRaw JSONExtractString; do
-        for p in "'f'" "'f', 1" "'f32'" "'fx'"; do
+        for p in "'f'" "'f', 1" "'f32'" "'fx'" "'dw'" "'d2'"; do
             [ "$f$p" = "JSONExtractInt'fx'" ] || printf '%s|%s|\n' "$f" ", $p"
         done
     done
-    for p in "'f'" "'f32'" "'fx'"; do printf 'JSONExtract|, %s|Dynamic\n' "$p"; done
+    for p in "'f'" "'f32'" "'fx'" "'dw'" "'d2'"; do printf 'JSONExtract|, %s|Dynamic\n' "$p"; done
+    for ty in "Decimal(38, 0)" "Decimal(38, 2)"; do
+        for p in "'fx'" "'dw'" "'d2'"; do printf 'JSONExtract|, %s|%s\n' "$p" "$ty"; done
+    done
 } | build_queries tf "" j_x o_x | $CLICKHOUSE_CLIENT
 
 # A key named like the internal subcolumn of the distinct paths is looked up like any other key.
@@ -299,14 +309,14 @@ done
 
 # The other stored types: as typed paths, in the shared data (`max_dynamic_paths = 0`) and in the shared variant of `Dynamic`
 # (`max_dynamic_types = 1`, the types of a path change between the rows). A canonical row lists every typed path in sorted
-# order; a whole decimal is a Double, as in the source document.
+# order.
 X="aj Array(JSON(k Int64)), at Array(Tuple(a Int64, b String)), d32 Date32, dec Decimal(10, 2), dt DateTime('UTC'), dy Dynamic,
     e Enum8('x' = 1, 'y' = 2), fs FixedString(3), i128 Int128, ip IPv4, ip6 IPv6, ma Map(String, Array(Int64)), u UUID, u256 UInt256,
     v Variant(Int64, String)"
 $CLICKHOUSE_CLIENT <<EOF
 CREATE TABLE tx_0 (id UInt32, canon UInt8, s String) ENGINE = Memory;
 INSERT INTO tx_0 VALUES
-    (1, 1, '{"aj":[{"k":1},{"k":2,"z":"w"}],"at":[{"a":1,"b":"x"},{"a":2,"b":"y"}],"d32":"2020-01-01","dec":3.0,"dt":"2020-01-02 13:04:05","dy":7,"e":"y","fs":"abc","i128":5,"ip":"1.2.3.4","ip6":"::1","ma":{"k":[1,2],"m":[3]},"u":"61f0c404-5cb3-11e7-907b-a6006ad3dba0","u256":12,"v":5}'),
+    (1, 1, '{"aj":[{"k":1},{"k":2,"z":"w"}],"at":[{"a":1,"b":"x"},{"a":2,"b":"y"}],"d32":"2020-01-01","dec":3,"dt":"2020-01-02 13:04:05","dy":7,"e":"y","fs":"abc","i128":5,"ip":"1.2.3.4","ip6":"::1","ma":{"k":[1,2],"m":[3]},"u":"61f0c404-5cb3-11e7-907b-a6006ad3dba0","u256":12,"v":5}'),
     (2, 1, '{"aj":[],"at":[],"d32":"2000-02-29","dec":-0.5,"dt":"2020-06-15 12:00:00","dy":"str","e":"x","fs":"x\\\\"z","i128":-170141183460469231731687303715884105728,"ip":"255.255.255.255","ip6":"2001:db8::1","ma":{"k":[]},"u":"00000000-0000-0000-0000-000000000001","u256":115792089237316195423570985008687907853269984665640564039457584007913129639935,"v":"s"}'),
     (3, 1, '{"aj":[{"k":-5}],"at":[{"a":0,"b":""}],"d32":"2299-12-31","dec":12.34,"dt":"2001-09-09 12:46:40","dy":[1,"a",null],"e":"y","fs":"\\\\u00e9q","i128":9223372036854775808,"ip":"0.0.0.1","ip6":"::ffff:1.2.3.4","ma":{"a":[-1],"b":[0,0]},"u":"ffffffff-ffff-ffff-ffff-ffffffffffff","u256":18446744073709551616,"v":-3}'),
     (4, 0, '{"v":null,"dy":null,"dec":0.25,"ma":{},"aj":[{}],"x":{"y":null}}'),
