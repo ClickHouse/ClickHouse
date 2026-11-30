@@ -86,7 +86,7 @@ void validatePathProperties(const Poco::JSON::Object & metadata)
 void validateNamespaceLocation(const IcebergRESTCatalogWarehouse & warehouse, const std::map<String, String> & properties)
 {
     if (const auto it = properties.find("location"); it != properties.end())
-        warehouse.validateCustomLocation(it->second);
+        warehouse.validateNamespaceLocation(it->second);
 }
 
 /// Codec suffix inside a metadata file name: `v1-<uuid>.gz.metadata.json`. The spec spells gzip as `gz`.
@@ -802,7 +802,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
             if (!json->get("location").isString())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "'location' must be a string");
             location = stripTrailingSlashes(json->getValue<String>("location"));
-            request.warehouse.validateCustomLocation(location);
+            request.warehouse.validateTableLocation(location, uuid);
         }
         /// Otherwise the catalog builds it from the namespace location or the warehouse base location.
         else
@@ -997,12 +997,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
         compression_method = getMetadataCompressionMethod(*metadata);
         pointer.uuid = getString(*metadata, Iceberg::f_table_uuid);
 
-        /// Client sends location back. It is the directory that catalog assigned to this uuid at stage time, or a custom location.
-        /// Only this table can use the first. Overlap check at registration covers the second.
-        if (isCatalogTableLocation(location, pointer.uuid))
-            request.warehouse.validateLocation(location);
-        else
-            request.warehouse.validateCustomLocation(location);
+        /// Client sends location back. It is the directory that catalog assigned at stage time, or one that client picked.
+        /// Overlap check at registration keeps a client-picked one away from other tables.
+        request.warehouse.validateTableLocation(location, pointer.uuid);
 
         /// The table uuid is the same on each retry. A fresh file name lets a retry succeed after a failed attempt left a file behind.
         pointer.metadata_location = firstMetadataLocation(location, toString(UUIDHelpers::generateV4()), compression_method);

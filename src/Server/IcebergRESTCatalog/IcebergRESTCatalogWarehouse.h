@@ -31,10 +31,10 @@ public:
     const String base_location;
     const ObjectStoragePtr object_storage;
 
-    /// For a table or namespace location. It must be inside `base_location`.
-    void validateLocation(const String & location) const;
-    /// For a location that a client picks. Directories under `RESERVED_TABLES_DIRECTORY` belong to catalog.
-    void validateCustomLocation(const String & location) const;
+    /// A path with `RESERVED_TABLES_DIRECTORY` belongs to catalog, so a client cannot pick it.
+    void validateNamespaceLocation(const String & location) const;
+    /// Same rule. A client can also send back the directory that catalog assigned to the table with `uuid`.
+    void validateTableLocation(const String & location, const String & uuid) const;
     [[nodiscard]] String objectKey(const String & location) const;
 
     /// Catalog state. See `KeeperIcebergRESTCatalogStore` for the contracts.
@@ -68,6 +68,8 @@ public:
     void checkStorageAccess() const;
 
 private:
+    /// Location must be inside `base_location`.
+    void validateLocation(const String & location) const;
     void validateLocation(const S3Location & location) const;
 
     const KeeperIcebergRESTCatalogStorePtr store;

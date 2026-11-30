@@ -157,14 +157,23 @@ void IcebergRESTCatalogWarehouse::validateLocation(const S3Location & location) 
     }
 }
 
-void IcebergRESTCatalogWarehouse::validateCustomLocation(const String & location) const
+void IcebergRESTCatalogWarehouse::validateNamespaceLocation(const String & location) const
 {
     validateLocation(location);
 
-    /// TODO: a base location with reserved component makes each custom location invalid. Reject such a warehouse at creation?
+    /// TODO: a base location with reserved component makes each client location invalid. Reject such a warehouse at creation?
     if (hasReservedComponent(location))
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "Location {} contains reserved path component '{}'", location, RESERVED_TABLES_DIRECTORY);
+}
+
+void IcebergRESTCatalogWarehouse::validateTableLocation(const String & location, const String & uuid) const
+{
+    /// Only catalog makes a path of this form, and uuid ties it to this table.
+    if (isCatalogTableLocation(location, uuid))
+        validateLocation(location);
+    else
+        validateNamespaceLocation(location);
 }
 
 String IcebergRESTCatalogWarehouse::objectKey(const String & location) const
