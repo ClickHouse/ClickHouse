@@ -381,12 +381,18 @@ bool HashJoinTable::disableFingerprints(size_t bucket)
 
 bool HashJoinTable::frequentFingerprintBucketHits(size_t bucket, size_t rows, size_t hits)
 {
-    /// Pack the row and hit counts in separate 32-bit fields. Readers contribute disjoint samples;
-    /// the reader completing a window consumes it and the next reader starts a fresh one.
-    auto & counter = fingerprint_bucket_samples[bucket];
+    if (!rows)
+        return false;
+
+    /// Pack the row and hit counts in separate 32-bit fields. Readers contribute disjoint samples.
+    /// The reader completing a window consumes it and the next reader starts a fresh one.
+    auto & counter = fingerprint_bucket_samples ? fingerprint_bucket_samples[bucket] : serial_fingerprint_samples;
     UInt64 previous = counter.load(std::memory_order_relaxed);
     while (true)
     {
+        /// A complete sample observed with no pending rows leaves the counter at zero.
+        if (!previous && rows == AutoFingerprintPolicy::monitor_sample_rows)
+            return hits >= AutoFingerprintPolicy::monitor_disable_hits;
         const size_t total_rows = (previous >> 32) + rows;
         const size_t total_hits = static_cast<UInt32>(previous) + hits;
         const bool complete = total_rows >= AutoFingerprintPolicy::monitor_sample_rows;

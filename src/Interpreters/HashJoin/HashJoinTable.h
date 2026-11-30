@@ -1206,6 +1206,7 @@ private:
     Type key_type;
     std::atomic<size_t> prepared_fingerprint_buckets{0};
     std::atomic<size_t> active_fingerprint_buckets{0};
+    std::atomic<UInt64> serial_fingerprint_samples{0};
     std::unique_ptr<std::atomic<UInt64>[]> fingerprint_bucket_samples;
     JoinKeyRange key_range;
     Sizes key_sizes;
