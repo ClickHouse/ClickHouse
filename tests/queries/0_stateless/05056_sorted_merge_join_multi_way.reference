@@ -16,7 +16,9 @@ full_sorting_merge_no_resort	1	1
 alone_on_chain	1
 parallel_chain_sharded	1
 parallel_chain_no_resort	1	1	1
+parallel_chain_right_key_sharded	1
 parallel_chain_partially_sharded	1
+parallel_chain_partially_sharded_no_resort	1	1	1
 inner_chain	1
 inner_chain_of_4	1
 inner_right_key	1
@@ -28,6 +30,7 @@ right_using_chain	1
 inner_chain_use_nulls	1
 parallel_inner_chain	1
 parallel_left_chain	1
+parallel_right_key_chain	1
 parallel_partially_sharded	1
 filter_between_joins_merge	1	1
 filter_between_joins	1

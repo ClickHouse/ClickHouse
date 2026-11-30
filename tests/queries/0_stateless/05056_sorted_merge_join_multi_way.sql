@@ -99,10 +99,18 @@ FROM (EXPLAIN PLAN SELECT sum(a.v) + sum(b.v) + sum(c.v) FROM mwj_a AS a INNER J
 SELECT 'parallel_chain_no_resort', countIf(explain LIKE '%MergeJoinTransform%') >= 2, countIf(explain LIKE '%FillingRightJoinSide%') = 0, countIf(explain LIKE '%MergeSortingTransform%') = 0
 FROM (EXPLAIN PIPELINE SELECT sum(a.v) + sum(b.v) + sum(c.v) FROM mwj_a AS a INNER JOIN mwj_b AS b ON a.id = b.id INNER JOIN mwj_c AS c ON a.id = c.id SETTINGS join_algorithm = 'parallel_sorted_merge,hash');
 
--- When only the nested join can be sharded (the key of the join above is not the leftmost table's primary
--- key), the join above still runs as a merge join over the sharded one.
-SELECT 'parallel_chain_partially_sharded', countIf(explain LIKE '%Sharding:%') = 1
+-- The join above may refer to the right key of the nested `INNER` join as well: its rows carry equal left and
+-- right keys, so the right key is the same shard key, and the whole chain is still sharded.
+SELECT 'parallel_chain_right_key_sharded', countIf(explain LIKE '%Sharding:%') = 2
 FROM (EXPLAIN PLAN SELECT sum(a.v) + sum(b.v) + sum(c.v) FROM mwj_a AS a INNER JOIN mwj_b AS b ON a.id = b.id INNER JOIN mwj_c AS c ON b.id = c.id SETTINGS join_algorithm = 'parallel_sorted_merge,hash');
+
+-- When only the nested join can be sharded (the rows a `RIGHT` join adds for the unmatched right rows are not
+-- in the shard of the left key, so no join above it is sharded), the join above still runs as a merge join
+-- over the sharded one, with no re-sort.
+SELECT 'parallel_chain_partially_sharded', countIf(explain LIKE '%Sharding:%') = 1
+FROM (EXPLAIN PLAN SELECT sum(a.v) + sum(b.v) + sum(c.v) FROM mwj_a AS a RIGHT JOIN mwj_b AS b ON a.id = b.id INNER JOIN mwj_c AS c ON b.id = c.id SETTINGS join_algorithm = 'parallel_sorted_merge,hash');
+SELECT 'parallel_chain_partially_sharded_no_resort', countIf(explain LIKE '%MergeJoinTransform%') >= 2, countIf(explain LIKE '%FillingRightJoinSide%') = 0, countIf(explain LIKE '%MergeSortingTransform%') = 0
+FROM (EXPLAIN PIPELINE SELECT sum(a.v) + sum(b.v) + sum(c.v) FROM mwj_a AS a RIGHT JOIN mwj_b AS b ON a.id = b.id INNER JOIN mwj_c AS c ON b.id = c.id SETTINGS join_algorithm = 'parallel_sorted_merge,hash');
 
 -- Correctness against `hash` for the shapes above (the pipeline checks pin that the merge algorithm really is
 -- the one executing).
@@ -149,9 +157,13 @@ SELECT 'parallel_left_chain',
     (SELECT (sum(a.v), sum(b.v), sum(c.v), count()) FROM mwj_a AS a LEFT JOIN mwj_b AS b ON a.id = b.id LEFT JOIN mwj_c AS c ON a.id = c.id SETTINGS join_algorithm = 'parallel_sorted_merge,hash')
   = (SELECT (sum(a.v), sum(b.v), sum(c.v), count()) FROM mwj_a AS a LEFT JOIN mwj_b AS b ON a.id = b.id LEFT JOIN mwj_c AS c ON a.id = c.id SETTINGS join_algorithm = 'hash');
 
-SELECT 'parallel_partially_sharded',
+SELECT 'parallel_right_key_chain',
     (SELECT (sum(a.v), sum(b.v), sum(c.v), count()) FROM mwj_a AS a INNER JOIN mwj_b AS b ON a.id = b.id INNER JOIN mwj_c AS c ON b.id = c.id SETTINGS join_algorithm = 'parallel_sorted_merge,hash')
   = (SELECT (sum(a.v), sum(b.v), sum(c.v), count()) FROM mwj_a AS a INNER JOIN mwj_b AS b ON a.id = b.id INNER JOIN mwj_c AS c ON b.id = c.id SETTINGS join_algorithm = 'hash');
+
+SELECT 'parallel_partially_sharded',
+    (SELECT (sum(a.v), sum(b.v), sum(c.v), count()) FROM mwj_a AS a RIGHT JOIN mwj_b AS b ON a.id = b.id INNER JOIN mwj_c AS c ON b.id = c.id SETTINGS join_algorithm = 'parallel_sorted_merge,hash')
+  = (SELECT (sum(a.v), sum(b.v), sum(c.v), count()) FROM mwj_a AS a RIGHT JOIN mwj_b AS b ON a.id = b.id INNER JOIN mwj_c AS c ON b.id = c.id SETTINGS join_algorithm = 'hash');
 
 -- A filter between the joins keeps the order (it only drops rows).
 SELECT 'filter_between_joins_merge', countIf(explain LIKE '%MergeJoinTransform%') = 2, countIf(explain LIKE '%MergeSortingTransform%') = 0
