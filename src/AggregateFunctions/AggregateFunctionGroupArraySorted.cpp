@@ -368,6 +368,10 @@ private:
 struct GroupArraySortedColumnData
 {
     MutableColumnPtr values;
+    /// When `has_threshold`, `values` holds at least `max_elements` values that are not greater than the value in the
+    /// row `threshold_row`, so a value that is not less than it cannot be in the result.
+    size_t threshold_row = 0;
+    bool has_threshold = false;
 };
 
 class GroupArraySortedColumn final : public IAggregateFunctionDataHelper<GroupArraySortedColumnData, GroupArraySortedColumn>
@@ -390,9 +394,13 @@ public:
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
+        auto & state = data(place);
         auto & values = getValues(place);
+        if (state.has_threshold && columns[0]->compareAt(row_num, state.threshold_row, *values, nan_direction_hint) >= 0)
+            return;
+
         values->insertFrom(*columns[0], row_num);
-        limitIfNeeded(values);
+        limitIfNeeded(state);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
@@ -403,7 +411,7 @@ public:
 
         auto & values = getValues(place);
         values->insertRangeFrom(*rhs_values, 0, rhs_values->size());
-        limitIfNeeded(values);
+        limitIfNeeded(data(place));
     }
 
     /// The same format as for the values kept in a `Field`.
@@ -469,6 +477,7 @@ public:
 private:
     /// Like the comparison of fields, where `Null` is the smallest value, put `NULL` first.
     static constexpr int nan_direction_hint = -1;
+    static constexpr size_t min_values_to_limit = 128;
 
     UInt64 max_elements;
     DataTypePtr data_type;
@@ -494,15 +503,21 @@ private:
         return size;
     }
 
-    /// Keeps only the first `max_elements` values when there are twice as many of them.
-    void limitIfNeeded(MutableColumnPtr & values) const
+    /// Keeps only the first `max_elements` values when there are twice as many of them, but not less than
+    /// `min_values_to_limit`: rebuilding the column for every few rows would be slow with a small limit.
+    void limitIfNeeded(GroupArraySortedColumnData & state) const
     {
-        if (values->size() < max_elements * 2)
+        auto & values = state.values;
+        if (values->size() < std::max<size_t>(max_elements * 2, min_values_to_limit))
             return;
 
         IColumn::Permutation permutation;
         size_t size = getSortedPermutation(values, permutation);
         values = IColumn::mutate(values->permute(permutation, size));
+
+        /// The values are in ascending order now, and there are `max_elements` of them.
+        state.threshold_row = size - 1;
+        state.has_threshold = true;
     }
 };
 
