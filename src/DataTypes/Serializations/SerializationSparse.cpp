@@ -264,12 +264,12 @@ SerializationPtr SerializationSparse::SubcolumnCreator::create(const Serializati
     return SerializationSparse::create(prev);
 }
 
-ColumnPtr SerializationSparse::SubcolumnCreator::create(const ColumnPtr & prev, const DataTypePtr &) const
+ColumnPtr SerializationSparse::SubcolumnCreator::create(const ColumnPtr & prev) const
 {
     return ColumnSparse::create(prev, offsets, size);
 }
 
-ColumnPtr SerializationSparse::NullMapSubcolumnCreator::create(const ColumnPtr & /* prev */, const DataTypePtr &) const
+ColumnPtr SerializationSparse::NullMapSubcolumnCreator::create(const ColumnPtr & /* prev */) const
 {
     auto null_map_col = ColumnUInt8::create();
     auto & null_map_data = null_map_col->getData();
