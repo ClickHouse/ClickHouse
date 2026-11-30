@@ -343,6 +343,9 @@ bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr
             ///  shorter than the time it takes to process a full queue of requests.)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
+            if (keeper_context->isShutdownCalled())
+                return false;
+
             if (try_push())
                 break;
 
@@ -421,6 +424,10 @@ void KeeperRequestDispatcher::onResponse(KeeperResponseForSession response) noex
         auto start_time = std::chrono::steady_clock::now();
         while (true)
         {
+            /// Once shutting_down is set nothing pops responses_queue anymore, so drop the response.
+            if (shutting_down.load())
+                return;
+
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
             if (try_push())
