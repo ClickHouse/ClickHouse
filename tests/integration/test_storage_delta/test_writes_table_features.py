@@ -156,21 +156,7 @@ def create_feature_table(spark, name, path):
         spark.sql(f"INSERT INTO {table} VALUES (1, 'spark'" + (", TIMESTAMP_NTZ '2024-01-01 00:00:00'" if name == "timestamp_ntz" else "") + ")")
 
 
-@pytest.mark.parametrize(
-    "feature",
-    [
-        pytest.param(
-            f,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="https://github.com/ClickHouse/ClickHouse/issues/120653: the written timestamp is UTC-adjusted, Spark cannot read a timestamp_ntz column",
-            ),
-        )
-        if f == "timestamp_ntz"
-        else f
-        for f in sorted(FEATURES)
-    ],
-)
+@pytest.mark.parametrize("feature", sorted(FEATURES))
 def test_write_to_table_with_writer_feature(started_cluster, feature):
     node = started_cluster.instances["node1"]
     spark = started_cluster.spark_session
