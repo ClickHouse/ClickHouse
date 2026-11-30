@@ -23,6 +23,11 @@
 namespace DB::HDFS
 {
 
+/// The limit of a varint-delimited message from a datanode.
+constexpr size_t MAX_MESSAGE_SIZE = 10 * 1024 * 1024;
+/// The default of `dfs.data.transfer.max.packet.size`: `PacketReceiver.MAX_PACKET_SIZE` in Hadoop.
+constexpr size_t MAX_PACKET_SIZE = 16 * 1024 * 1024;
+
 /// Connects with `timeout`, or without a timeout if it is zero.
 void connectSocket(Poco::Net::StreamSocket & socket, const Poco::Net::SocketAddress & address, Poco::Timespan timeout);
 

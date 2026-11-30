@@ -140,6 +140,14 @@ String getProcessUserName()
 }
 
 
+/// The user of the user info `user[:password]` of a URI.
+static String getUserName(std::string_view user_info)
+{
+    if (user_info.empty() || user_info.front() == ':')
+        return {};
+    return String(user_info.substr(0, user_info.find(':')));
+}
+
 HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::AbstractConfiguration & config)
 {
     Poco::URI uri = parseURI(uri_str);
@@ -167,33 +175,23 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
     KerberosParameters kerberos;
     loadFromConfig(config, std::string(CONFIG_PREFIX), false, configuration, kerberos);
 
-    /// The same as in libhdfs3: the namenode `default` is the one of `dfs.default.uri`, also with its user,
-    /// if the URI has none.
-    if (uri.getHost() == "default")
-    {
-        const Poco::URI default_uri(configuration.getString("dfs.default.uri", "hdfs://localhost:9000"));
-        uri.setHost(default_uri.getHost());
-        uri.setPort(default_uri.getPort());
-        if (uri.getUserInfo().empty())
-            uri.setUserInfo(String(default_uri.getUserInfo()));
-    }
-
-    std::string_view user_info = uri.getUserInfo();
-    String user;
-    if (!user_info.empty() && user_info.front() != ':')
-    {
-        size_t delim_pos = user_info.find(':');
-        if (delim_pos != String::npos)
-            user = user_info.substr(0, delim_pos);
-        else
-            user = user_info;
-    }
-
+    String user = getUserName(uri.getUserInfo());
     if (!user.empty())
     {
         String user_config_prefix = std::string(CONFIG_PREFIX) + "_" + user;
         if (config.has(user_config_prefix))
             loadFromConfig(config, user_config_prefix, true, configuration, kerberos);
+    }
+
+    /// The same as in libhdfs3: the namenode `default` is the one of `dfs.default.uri` (which the configuration
+    /// of the user can override), also with its user, if the URI has none.
+    if (uri.getHost() == "default")
+    {
+        const Poco::URI default_uri(configuration.getString("dfs.default.uri", "hdfs://localhost:9000"));
+        uri.setHost(default_uri.getHost());
+        uri.setPort(default_uri.getPort());
+        if (user.empty())
+            user = getUserName(default_uri.getUserInfo());
     }
 
     const HDFS::ClientSettings settings(configuration);

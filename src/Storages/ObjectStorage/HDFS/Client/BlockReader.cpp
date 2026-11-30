@@ -210,8 +210,9 @@ public:
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown checksum type {} in the meta file of {}", static_cast<int>(type), description);
         checksum_type = static_cast<ChecksumType>(type);
         bytes_per_checksum = unalignedLoadBigEndian<UInt32>(header + 3);
-        if (bytes_per_checksum == 0)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid bytes per checksum 0 in the meta file of {}", description);
+        /// A chunk fits into a packet of the data transfer protocol.
+        if (bytes_per_checksum == 0 || bytes_per_checksum > MAX_PACKET_SIZE)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid bytes per checksum {} in the meta file of {}", bytes_per_checksum, description);
     }
 
     size_t read(char * to, size_t size) override
@@ -301,7 +302,8 @@ private:
 std::pair<FileDescriptor, FileDescriptor> requestShortCircuitFds(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
 {
     const String path = boost::replace_all_copy(context.settings->domain_socket_path, "_PORT", std::to_string(datanode.xfer_port));
-    Poco::Net::StreamSocket socket(Poco::Net::SocketAddress(Poco::Net::SocketAddress::UNIX_LOCAL, path));
+    Poco::Net::StreamSocket socket(Poco::Net::SocketAddress::UNIX_LOCAL);
+    connectSocket(socket, Poco::Net::SocketAddress(Poco::Net::SocketAddress::UNIX_LOCAL, path), context.settings->input_connect_timeout);
     socket.setReceiveTimeout(context.settings->input_read_timeout);
     socket.setSendTimeout(context.settings->input_write_timeout);
 
@@ -332,6 +334,8 @@ std::pair<FileDescriptor, FileDescriptor> requestShortCircuitFds(const BlockRead
         if (!(byte & 0x80))
             break;
     }
+    if (size > MAX_MESSAGE_SIZE)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Too large response of size {} from the Unix domain socket {}", size, path);
     String response_data;
     for (size_t i = 0; i < size; ++i)
         response_data.push_back(static_cast<char>(read_byte()));

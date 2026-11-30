@@ -6,6 +6,7 @@
 #include <Common/Exception.h>
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
+#include <base/arithmeticOverflow.h>
 #include <base/sleep.h>
 
 
@@ -758,6 +759,14 @@ private:
 };
 
 
+static UInt64 getGroupCapacity(UInt64 block_size, UInt64 data_units)
+{
+    UInt64 capacity = 0;
+    if (common::mulOverflow(block_size, data_units, capacity))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid block size {} for {} data units of the erasure coding policy", block_size, data_units);
+    return capacity;
+}
+
 /// Writes the cells of the data round-robin to the internal blocks of a block group, and the parity cells of every stripe.
 /// If up to `parity_units` internal blocks of a group fail, for example, because their datanodes are down, the write
 /// continues without them, and the namenode reconstructs them later. A failed internal block is not recovered,
@@ -773,7 +782,7 @@ public:
         , data_units(policy.data_units)
         , all_units(policy.data_units + policy.parity_units)
         , cell_size(policy.cell_size)
-        , group_capacity(block_size * data_units)
+        , group_capacity(getGroupCapacity(block_size, data_units))
         , cells(all_units)
     {
         /// An append starts a new block group after the last one, which the namenode expects as the previous block.

@@ -27,9 +27,6 @@ namespace ErrorCodes
 namespace HDFS
 {
 
-static constexpr size_t MAX_MESSAGE_SIZE = 10 * 1024 * 1024;
-/// The default of `dfs.data.transfer.max.packet.size`: `PacketReceiver.MAX_PACKET_SIZE` in Hadoop.
-static constexpr size_t MAX_PACKET_SIZE = 16 * 1024 * 1024;
 
 void connectSocket(Poco::Net::StreamSocket & socket, const Poco::Net::SocketAddress & address, Poco::Timespan timeout)
 {
