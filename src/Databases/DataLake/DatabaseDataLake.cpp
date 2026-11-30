@@ -2208,7 +2208,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_iceberg])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DatabaseDataLake with Iceberg Rest catalog is beta. "
+                                    "DatabaseDataLake with Iceberg Rest catalog is disabled. "
                                     "To allow its usage, enable setting allow_database_iceberg");
                 }
 
@@ -2304,7 +2304,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_glue_catalog])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DatabaseDataLake with Glue catalog is beta. "
+                                    "DatabaseDataLake with Glue catalog is disabled. "
                                     "To allow its usage, enable setting allow_database_glue_catalog");
                 }
 
@@ -2316,7 +2316,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_unity_catalog])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DataLake database with Unity catalog catalog is beta. "
+                                    "DataLake database with Unity catalog catalog is disabled. "
                                     "To allow its usage, enable setting allow_database_unity_catalog");
                 }
 
@@ -2352,7 +2352,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_iceberg])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DatabaseDataLake with S3 Tables catalog (Iceberg REST) is beta. "
+                                    "DatabaseDataLake with S3 Tables catalog (Iceberg REST) is disabled. "
                                     "To allow its usage, enable setting allow_database_iceberg");
                 }
 
@@ -2422,12 +2422,9 @@ The `DataLakeCatalog` engine supports the following data catalogs:
 
 ## Creating a database {#creating-a-database}
 
-You will need to enable the relevant settings below to use the `DataLakeCatalog` engine:
+Iceberg, Unity, and Glue catalogs are enabled by default. The Hive Metastore and Paimon REST catalogs are experimental:
 
 ```sql
-SET allow_database_iceberg = 1;
-SET allow_database_unity_catalog = 1;
-SET allow_database_glue_catalog = 1;
 SET enable_database_hms_catalog = 1;
 SET enable_database_paimon_rest_catalog = 1;
 ```
@@ -2576,7 +2573,6 @@ SELECT count() FROM database_name.`schema_name.table_name`;
     a personal access token (`dapi...`), or a pre-obtained OAuth token.
 * [Glue Catalog](/guides/use-cases/data-warehousing/glue-catalog)
 * OneLake Catalog
-    Can be used by enabling `allow_database_iceberg`.
 ```sql
 CREATE DATABASE database_name
 ENGINE = DataLakeCatalog(catalog_endpoint)
