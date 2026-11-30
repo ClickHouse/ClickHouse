@@ -34,6 +34,8 @@
             <values>
                 <value>join_algorithm = 'hash', hash_join_layout = 'serial'</value>
                 <value>join_algorithm = 'parallel_hash', hash_join_layout = 'parallel'</value>
+                <!-- `auto` without spilling builds a `JoinSwitcher`; the build side stays below `default_max_bytes_in_join`, so it does not switch. -->
+                <value>join_algorithm = 'auto', max_bytes_before_external_join = 0</value>
             </values>
         </substitution>
         <substitution>
