@@ -24,7 +24,6 @@
 #include <Interpreters/Context.h>
 #include <Common/LoggingFormatStringHelpers.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 
 #include <Common/Macros.h>
@@ -320,17 +319,12 @@ static void registerAzureObjectStorage(ObjectStorageFactory & factory)
                 "loading instead.",
                 name);
 
-        /// As for the `AzureBlobStorage` table engine, a connection string is described by its blob service URL.
-        String description = std::holds_alternative<AzureBlobStorage::ConnectionString>(params.auth_method)
-            ? params.getConnectionURLWithoutQuery()
-            : String(stripQueryAndFragment(params.endpoint.getServiceEndpoint()));
-
+        auto location = AzureObjectStorage::getObjectsLocation(params);
         return std::make_shared<AzureObjectStorage>(
             name,
             /// A client without credentials must not probe or create the container: the denied request would fail the load.
             AzureBlobStorage::getContainerClient(params, /*readonly=*/ drop_credentials), std::move(azure_settings),
-            params, params.endpoint.prefix.empty() ? params.endpoint.container_name : params.endpoint.container_name + "/" + params.endpoint.prefix,
-            description, common_key_prefix);
+            params, location.objects_namespace, location.description, common_key_prefix);
     };
 
     factory.registerObjectStorageType("azure_blob_storage", creator);

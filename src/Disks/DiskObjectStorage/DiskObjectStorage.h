@@ -52,7 +52,7 @@ public:
     /// everything else is shared, no background threads are started.
     DiskObjectStoragePtr wrapWithMemoryMetadata();
 
-    DataSourceDescription getDataSourceDescription() const override { return data_source_description; }
+    DataSourceDescription getDataSourceDescription() const override;
 
     /// Keeper metadata replicates itself; in-memory metadata is transient and has no local
     /// metadata files zero-copy could ship (see `getReplicatedFilesDescriptionForRemoteDisk`).
@@ -281,8 +281,10 @@ private:
 
     ClusterConfigurationPtr cluster;
     MetadataStoragePtr metadata_storage;
+    /// A disk wrapped with memory metadata keeps the keeper of its base, so that its `DataSourceDescription`
+    /// stays equal to the one of the base (see `copyFile`).
+    const String zookeeper_name;
     ObjectStorageRouterPtr object_storages;
-    DataSourceDescription data_source_description;
 
     BlobKillerThreadPtr blob_killer;
     BlobCopierThreadPtr blob_copier;
