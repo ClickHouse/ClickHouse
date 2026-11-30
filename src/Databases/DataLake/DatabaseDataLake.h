@@ -39,6 +39,9 @@ public:
     bool shouldBeEmptyOnDetach() const override { return false; }
     bool isDatalakeCatalog() const override { return true; }
 
+    /// validates the table path before CREATE performs any side effect
+    void checkMetadataFilenameAvailability(const String & table_name) const override;
+
     bool empty() const override;
 
     bool isTableExist(const String & name, ContextPtr context) const override;
@@ -78,9 +81,9 @@ public:
 
     void createTable(
         ContextPtr /*context*/,
-        const String & /*name*/,
-        const StoragePtr & /*table*/,
-        const ASTPtr & /*query*/) override {}
+        const String & name,
+        const StoragePtr & table,
+        const ASTPtr & /*query*/) override;
 
     void dropTable( /// NOLINT
         ContextPtr context_,
