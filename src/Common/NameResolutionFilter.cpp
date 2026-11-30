@@ -1,5 +1,6 @@
 #include <Common/NameResolutionFilter.h>
 
+#include <Common/DNSResolver.h>
 #include <Common/Exception.h>
 #include <Common/FiberLocal.h>
 #include <Common/LoggingHelpers.h>
@@ -18,6 +19,7 @@
 
 #include <atomic>
 #include <charconv>
+#include <mutex>
 #include <unordered_set>
 
 #if defined(OS_LINUX)
@@ -55,6 +57,10 @@ struct State
     std::unordered_set<std::string> internal_hosts TSA_GUARDED_BY(internal_hosts_mutex);
     /// Exempt everywhere, as `host:port`.
     std::unordered_set<std::string> internal_endpoints TSA_GUARDED_BY(internal_hosts_mutex);
+
+    std::mutex config_mutex;
+    /// `remote_url_allow_hosts` as of the last `setValuesFromConfig` that enabled the filter, empty otherwise.
+    std::string applied_rules TSA_GUARDED_BY(config_mutex);
 };
 
 State & state()
@@ -95,6 +101,24 @@ std::string endpointKey(std::string_view normalized_host, std::string_view servi
     return key;
 }
 
+/// Serializes the subtree of the configuration at `prefix`, to detect a change of the rules.
+void serializeConfigSubtree(const Poco::Util::AbstractConfiguration & config, const std::string & prefix, std::string & out)
+{
+    Poco::Util::AbstractConfiguration::Keys keys;
+    config.keys(prefix, keys);
+    if (keys.empty())
+    {
+        out += prefix;
+        out += '=';
+        out += config.getRawString(prefix, "");
+        out += '\n';
+        return;
+    }
+
+    for (const auto & key : keys)
+        serializeConfigSubtree(config, prefix + "." + key, out);
+}
+
 enum class Caller : uint8_t
 {
     /// `DNSResolver` and the HTTP connection pool: the host comes from the code of the server.
@@ -133,8 +157,14 @@ bool isAllowedImpl(std::string_view host, std::string_view service, Caller calle
 void NameResolutionFilter::setValuesFromConfig(const Poco::Util::AbstractConfiguration & config)
 {
     auto & s = state();
+    std::lock_guard config_lock(s.config_mutex);
+
     s.allowed_hosts.setValuesFromConfig(config);
     const bool enable = config.has("remote_url_allow_hosts") && config.getBool("remote_url_allow_hosts.check_name_resolution", false);
+
+    std::string rules;
+    if (enable)
+        serializeConfigSubtree(config, "remote_url_allow_hosts", rules);
 
     if (enable)
     {
@@ -145,6 +175,14 @@ void NameResolutionFilter::setValuesFromConfig(const Poco::Util::AbstractConfigu
     }
 
     s.enabled = enable;
+
+    /// The caches of `DNSResolver` keep the hosts resolved under the previous rules, and its periodic update
+    /// refreshes them without a check (they include the hosts of the server's own connections). Drop them
+    /// when the rules change, so that a host forbidden by the new rules is not resolved anymore.
+    /// The hosts still in use are resolved again, and checked, on their next use.
+    if (enable && rules != s.applied_rules)
+        DNSResolver::instance().dropCache();
+    s.applied_rules = std::move(rules);
 }
 
 bool NameResolutionFilter::isEnabled()

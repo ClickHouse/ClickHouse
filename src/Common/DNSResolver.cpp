@@ -585,6 +585,7 @@ void DNSResolver::updateCache(UInt32 max_consecutive_failures)
     std::lock_guard lock(impl->update_mutex);
 
     /// The cached hosts were checked when they were resolved for the first time, and every use checks them again.
+    /// A change of `remote_url_allow_hosts` drops the cache (see `NameResolutionFilter::setValuesFromConfig`).
     NameResolutionFilter::InternalScope internal_scope;
 
     updateCacheImpl(
