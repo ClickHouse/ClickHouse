@@ -7,6 +7,8 @@ also when it has to reconstruct them from the parity, and the other way around.
 import array
 import hashlib
 import re
+import threading
+import time
 import uuid
 
 import pytest
@@ -18,6 +20,7 @@ node = cluster.add_instance("node", main_configs=["configs/hdfs.xml"], with_hdfs
 
 NAMENODE = "hdfs://hdfs3-nn:8020"
 DATANODES = [f"hdfs3-dn{i}" for i in range(1, 6)]
+CELL_SIZE = 1024 * 1024
 # Several stripes of 3 cells of 1 MiB and a partial one.
 ROWS = 1_000_000
 
@@ -72,6 +75,14 @@ def datanodes_of_data_units(path, count):
     locations = cluster.hdfs3_command(
         f"hdfs fsck {path} -files -blocks -locations 2>/dev/null"
     )
+    # Every block group has all its internal blocks: the parity ones, and the data ones that have data
+    # (a group shorter than a stripe has fewer). Otherwise stopping datanodes loses more than the parity covers.
+    data_units, parity_units = (2, 1) if "XOR-2-1" in path else (3, 2)
+    groups = re.findall(r"len=(\d+) Live_repl=(\d+)", locations)
+    assert groups, locations
+    for length, live in groups:
+        cells = (int(length) + CELL_SIZE - 1) // CELL_SIZE
+        assert int(live) == min(cells, data_units) + parity_units, locations
     ips = re.findall(r"DatanodeInfoWithStorage\[([0-9.]+):", locations)[:count]
     by_ip = {cluster.get_instance_ip(name): name for name in DATANODES}
     return [by_ip[ip] for ip in ips]
@@ -144,5 +155,40 @@ def test_write_with_stopped_datanodes(started_cluster):
     path = f"/RS-3-2-1024k/stopped_{uuid.uuid4().hex}.bin"
     with StoppedDatanodes(DATANODES[:2]):
         write_numbers(path)
+        assert clickhouse_md5(path) == expected_md5(ROWS)
+    assert hadoop_md5(path) == expected_md5(ROWS)
+
+
+def test_datanode_stopped_while_writing(started_cluster):
+    """The write continues without the internal block of a datanode that stops in the middle of the stream."""
+    path = f"/RS-3-2-1024k/midstream_{uuid.uuid4().hex}.bin"
+    errors = []
+
+    def insert():
+        try:
+            node.query(
+                f"INSERT INTO FUNCTION hdfs('{NAMENODE}{path}', 'RowBinary', 'x UInt64') "
+                f"SELECT number FROM numbers({ROWS}) "
+                "SETTINGS hdfs_truncate_on_insert = 1, max_remote_write_network_bandwidth = 1000000"
+            )
+        except Exception as e:
+            errors.append(e)
+
+    writer = threading.Thread(target=insert)
+    writer.start()
+    # The datanodes of the first block group are known once the client started to write it.
+    deadline = time.monotonic() + 60
+    datanodes = []
+    while not datanodes and time.monotonic() < deadline:
+        locations = cluster.hdfs3_command(
+            f"hdfs fsck {path} -files -blocks -locations -openforwrite 2>/dev/null", nothrow=True
+        )
+        datanodes = re.findall(r"DatanodeInfoWithStorage\[([0-9.]+):", locations)
+    assert datanodes, "The write did not start"
+    by_ip = {cluster.get_instance_ip(name): name for name in DATANODES}
+
+    with StoppedDatanodes([by_ip[datanodes[0]]]):
+        writer.join()
+        assert not errors, errors
         assert clickhouse_md5(path) == expected_md5(ROWS)
     assert hadoop_md5(path) == expected_md5(ROWS)

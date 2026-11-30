@@ -34,8 +34,7 @@ struct AppendResult
 class NameNode
 {
 public:
-    /// `addresses` are the `host:port` of the namenodes.
-    NameNode(const VectorWithMemoryTracking<String> & addresses, const Credentials & credentials, std::shared_ptr<const ClientSettings> settings_);
+    NameNode(const VectorWithMemoryTracking<std::pair<String, UInt16>> & addresses, const Credentials & credentials, std::shared_ptr<const ClientSettings> settings_);
 
     /// Returns nothing if the file does not exist.
     std::optional<FileStatus> getFileInfo(const String & path);
@@ -44,7 +43,6 @@ public:
     VectorWithMemoryTracking<FileStatus> getListing(const String & path);
     bool mkdirs(const String & path, UInt32 permission, bool create_parent);
     bool remove(const String & path, bool recursive);
-    ServerDefaults getServerDefaults();
 
     FileStatus create(const String & path, UInt32 permission, const String & client_name, UInt32 flags, bool create_parent, UInt32 replication, UInt64 block_size);
     AppendResult append(const String & path, const String & client_name, UInt32 flags);
@@ -52,7 +50,7 @@ public:
         const VectorWithMemoryTracking<DatanodeInfo> & excluded, UInt64 file_id);
     void abandonBlock(const ExtendedBlock & block, const String & path, const String & client_name, UInt64 file_id);
     bool complete(const String & path, const String & client_name, const std::optional<ExtendedBlock> & last, UInt64 file_id);
-    void fsync(const String & path, const String & client_name, UInt64 file_id);
+    void fsync(const String & path, const String & client_name, UInt64 file_id, Int64 last_block_length);
     void renewLease(const String & client_name);
 
     /// The pipeline recovery.
@@ -64,6 +62,7 @@ public:
 
 private:
     String call(const String & method, std::string_view request, bool idempotent);
+    void failOver(size_t index);
 
     const std::shared_ptr<const ClientSettings> settings;
     VectorWithMemoryTracking<RPCClientPtr> namenodes;
@@ -71,8 +70,5 @@ private:
     std::atomic<size_t> active = 0;
     LoggerPtr log;
 };
-
-/// Splits `host:port`. The host can be an IPv6 address in brackets.
-std::pair<String, UInt16> parseHostAndPort(const String & address);
 
 }

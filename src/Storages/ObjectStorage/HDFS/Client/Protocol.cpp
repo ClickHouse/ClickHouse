@@ -62,6 +62,34 @@ void MessageReader::repeatedVarint(VectorWithMemoryTracking<UInt64> & out)
 }
 
 
+std::optional<std::string_view> getField(const String & data, UInt32 field)
+{
+    std::optional<std::string_view> result;
+    MessageReader reader(data);
+    while (reader.next())
+    {
+        if (reader.field() == field)
+            result = reader.bytes();
+        else
+            reader.skip();
+    }
+    return result;
+}
+
+std::optional<UInt64> getVarintField(std::string_view data, UInt32 field)
+{
+    std::optional<UInt64> result;
+    MessageReader reader(data);
+    while (reader.next())
+    {
+        if (reader.field() == field)
+            result = reader.varint();
+        else
+            reader.skip();
+    }
+    return result;
+}
+
 void Token::parse(std::string_view data)
 {
     MessageReader reader(data);
@@ -278,6 +306,7 @@ void LocatedBlocks::parse(std::string_view data)
             case 3: under_construction = reader.boolean(); break;
             case 4: last_block.emplace().parse(reader.bytes()); break;
             case 5: is_last_block_complete = reader.boolean(); break;
+            case 6: encrypted = true; reader.skip(); break;
             case 7: ec_policy.emplace().parse(reader.bytes()); break;
             default: reader.skip();
         }
@@ -321,6 +350,7 @@ void FileStatus::parse(std::string_view data)
             case 10: replication = static_cast<UInt32>(reader.varint()); break;
             case 11: block_size = reader.varint(); break;
             case 13: file_id = reader.varint(); break;
+            case 15: encrypted = true; reader.skip(); break;
             case 17: ec_policy.emplace().parse(reader.bytes()); break;
             default: reader.skip();
         }
@@ -334,24 +364,6 @@ static ChecksumType parseChecksumType(UInt64 value)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown checksum type {} in a message from HDFS", value);
     return static_cast<ChecksumType>(value);
 }
-
-void ServerDefaults::parse(std::string_view data)
-{
-    MessageReader reader(data);
-    while (reader.next())
-    {
-        switch (reader.field())
-        {
-            case 1: block_size = reader.varint(); break;
-            case 2: bytes_per_checksum = static_cast<UInt32>(reader.varint()); break;
-            case 3: write_packet_size = static_cast<UInt32>(reader.varint()); break;
-            case 4: replication = static_cast<UInt32>(reader.varint()); break;
-            case 8: checksum_type = parseChecksumType(reader.varint()); break;
-            default: reader.skip();
-        }
-    }
-}
-
 
 static DataTransferStatus parseStatus(UInt64 value)
 {

@@ -55,6 +55,13 @@ private:
     ProtobufWireReader::WireType wire_type = ProtobufWireReader::VARINT;
 };
 
+/// Returns the last value of a message field, or nothing if there is no such field.
+/// The result points into the data, so the data must not be a temporary.
+std::optional<std::string_view> getField(const String & data, UInt32 field);
+std::optional<std::string_view> getField(String && data, UInt32 field) = delete;
+/// Returns the last value of a varint field, or nothing if there is no such field.
+std::optional<UInt64> getVarintField(std::string_view data, UInt32 field);
+
 /// Appends a nested message: `writeMessage(writer, 3, [&](ProtobufWireWriter & w) { ... });`
 template <typename F>
 void writeMessage(ProtobufWireWriter & writer, UInt32 field, F && serialize)
@@ -151,6 +158,8 @@ struct LocatedBlocks
     std::optional<LocatedBlock> last_block;
     bool is_last_block_complete = false;
     std::optional<ErasureCodingPolicy> ec_policy;
+    /// The file is in an encryption zone (`fileEncryptionInfo`), which is not supported.
+    bool encrypted = false;
 
     void parse(std::string_view data);
 };
@@ -179,6 +188,8 @@ struct FileStatus
     UInt64 block_size = 0;
     UInt64 file_id = 0;
     std::optional<ErasureCodingPolicy> ec_policy;
+    /// The file is in an encryption zone (`fileEncryptionInfo`), which is not supported.
+    bool encrypted = false;
 
     bool isDirectory() const { return type == Type::Directory; }
 
@@ -191,18 +202,6 @@ enum class ChecksumType : UInt8
     Null = 0,
     CRC32 = 1,
     CRC32C = 2,
-};
-
-/// `FsServerDefaultsProto`
-struct ServerDefaults
-{
-    UInt64 block_size = 0;
-    UInt32 bytes_per_checksum = 512;
-    UInt32 write_packet_size = 64 * 1024;
-    UInt32 replication = 3;
-    ChecksumType checksum_type = ChecksumType::CRC32;
-
-    void parse(std::string_view data);
 };
 
 /// `Status` of the data transfer protocol.

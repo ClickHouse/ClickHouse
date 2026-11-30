@@ -5,6 +5,7 @@
 #include <Storages/ObjectStorage/HDFS/Client/NameNode.h>
 #include <Storages/ObjectStorage/HDFS/Client/Protocol.h>
 #include <Common/Logger.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/ThreadPool_fwd.h>
 
 #include <condition_variable>
@@ -27,6 +28,7 @@ namespace DB::HDFS
 
 class InputStream;
 class OutputStream;
+class ErasureCoder;
 
 class Client : public std::enable_shared_from_this<Client>
 {
@@ -57,15 +59,15 @@ public:
     const ClientSettings & getSettings() const { return *settings; }
     const String & getClientName() const { return client_name; }
     BlockReaderContext getBlockReaderContext() const { return {settings, credentials, client_name}; }
-    /// The files that are being written must have their leases renewed.
-    void startLeaseRenewal();
-    void stopLeaseRenewal();
+    /// The files that are being written must have their leases renewed, and their idle pipelines need heartbeats.
+    void registerOutputStream(OutputStream & stream);
+    void unregisterOutputStream(OutputStream & stream);
 
     /// Makes the path absolute (relative to `/user/<user>`) and removes `.`, `..` and repeated slashes.
     String normalizePath(const String & path) const;
 
 private:
-    Client(const VectorWithMemoryTracking<String> & namenodes, Credentials credentials_, std::shared_ptr<const ClientSettings> settings_);
+    Client(const VectorWithMemoryTracking<std::pair<String, UInt16>> & namenodes, Credentials credentials_, std::shared_ptr<const ClientSettings> settings_);
 
     void renewLeases();
 
@@ -77,7 +79,7 @@ private:
 
     std::mutex lease_mutex;
     std::condition_variable lease_condition;
-    size_t files_being_written = 0;
+    SetWithMemoryTracking<OutputStream *> output_streams;
     bool lease_renewer_running = false;
     bool shutdown = false;
     std::unique_ptr<ThreadFromGlobalPool> lease_renewer;
@@ -123,6 +125,9 @@ private:
     const String path;
     UInt64 length = 0;
     std::optional<ErasureCodingPolicy> ec_policy;
+    std::unique_ptr<ErasureCoder> coder;
+    /// The file is being written: it is not read locally, as its replicas are changing.
+    bool being_written = false;
 
     /// The cache of the locations of the blocks.
     mutable std::mutex mutex;
@@ -147,6 +152,9 @@ public:
     /// Finishes the file. If it is not called, the file is left incomplete, and the namenode will close it
     /// after the lease expires.
     virtual void close() = 0;
+
+    /// Called by the background thread of the client: sends heartbeats to the pipelines without data for `interval`.
+    virtual void sendHeartbeats(std::chrono::milliseconds interval) = 0;
 };
 
 /// Creates the stream for a file that `Client::create` or `Client::append` opened.

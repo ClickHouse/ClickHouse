@@ -1,7 +1,10 @@
 #include <Storages/ObjectStorage/HDFS/Client/NameNode.h>
 
 #include <Common/logger_useful.h>
-#include <Common/parseAddress.h>
+#include <Common/thread_local_rng.h>
+#include <base/sleep.h>
+
+#include <random>
 
 
 namespace DB
@@ -18,27 +21,18 @@ namespace HDFS
 
 static constexpr auto NAMENODE_PROTOCOL = "org.apache.hadoop.hdfs.protocol.ClientProtocol";
 
-std::pair<String, UInt16> parseHostAndPort(const String & address)
-{
-    auto [host, port] = parseAddress(address, /* default_port= */ 0);
-    /// `parseAddress` keeps the brackets of an IPv6 address.
-    if (host.size() >= 2 && host.front() == '[' && host.back() == ']')
-        host = host.substr(1, host.size() - 2);
-    return {host, port};
-}
-
-NameNode::NameNode(const VectorWithMemoryTracking<String> & addresses, const Credentials & credentials, std::shared_ptr<const ClientSettings> settings_)
+NameNode::NameNode(const VectorWithMemoryTracking<std::pair<String, UInt16>> & addresses, const Credentials & credentials, std::shared_ptr<const ClientSettings> settings_)
     : settings(std::move(settings_))
     , log(getLogger("HDFSNameNode"))
 {
     if (addresses.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No HDFS namenodes are specified");
-    for (const auto & address : addresses)
+    /// With several namenodes, the failover retries the connection, so a namenode that is down is skipped
+    /// without the attempts of `rpc.client.connect.retry`, the same as in Hadoop.
+    const size_t connect_attempts = addresses.size() > 1 ? 1 : 0;
+    for (const auto & [host, port] : addresses)
     {
-        auto [host, port] = parseHostAndPort(address);
-        if (port == 0)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The address of the HDFS namenode '{}' has no port", address);
-        namenodes.push_back(std::make_shared<RPCClient>(host, port, NAMENODE_PROTOCOL, credentials, settings));
+        namenodes.push_back(std::make_shared<RPCClient>(host, port, NAMENODE_PROTOCOL, credentials, settings, std::nullopt, connect_attempts));
     }
 }
 
@@ -61,20 +55,37 @@ String NameNode::call(const String & method, std::string_view request, bool idem
         }
         catch (const RemoteException & e)
         {
-            if (!e.is("StandbyException") || attempt >= settings->failover_max_attempts)
+            /// The namenode is starting, the same one is tried again.
+            const bool retriable = e.is("RetriableException");
+            if ((!retriable && !e.is("StandbyException")) || attempt >= settings->failover_max_attempts)
                 throw;
-            LOG_DEBUG(log, "HDFS namenode {} is in the standby state, failing over", namenode->getAddress());
+            LOG_DEBUG(log, "HDFS namenode {} returned {}, retrying", namenode->getAddress(), e.getClassName());
+            if (!retriable)
+                failOver(index);
         }
         catch (const ConnectionException & e)
         {
             if (attempt >= settings->failover_max_attempts)
                 throw;
             LOG_DEBUG(log, "HDFS namenode {} is unavailable, failing over: {}", namenode->getAddress(), e.message());
+            failOver(index);
         }
-        /// Another thread may have failed over already.
-        size_t expected = index;
-        active.compare_exchange_strong(expected, (index + 1) % namenodes.size());
+        /// The same backoff as in Hadoop (`RetryPolicies.FailoverOnNetworkExceptionRetry`): the first retry is immediate,
+        /// then 500 ms, doubling up to 15 seconds, with a random jitter of 50%.
+        if (attempt > 0)
+        {
+            const double milliseconds = std::min(500.0 * static_cast<double>(1ULL << std::min<size_t>(attempt - 1, 10)), 15000.0);
+            std::uniform_real_distribution<double> jitter(0.5, 1.5);
+            sleepForMilliseconds(static_cast<UInt64>(milliseconds * jitter(thread_local_rng)));
+        }
     }
+}
+
+void NameNode::failOver(size_t index)
+{
+    /// Another thread may have failed over already.
+    size_t expected = index;
+    active.compare_exchange_strong(expected, (index + 1) % namenodes.size());
 }
 
 
@@ -96,36 +107,9 @@ void writeDatanode(ProtobufWireWriter & writer, UInt32 field, const DatanodeInfo
     writeMessage(writer, field, [&](ProtobufWireWriter & w) { datanode.serialize(w); });
 }
 
-/// Parses a response with a single message field, returns it, or nothing if there is no such field.
-/// The result points into the response, so the response must not be a temporary.
-std::optional<std::string_view> getField(const String & response, UInt32 field)
-{
-    std::optional<std::string_view> result;
-    MessageReader reader(response);
-    while (reader.next())
-    {
-        if (reader.field() == field)
-            result = reader.bytes();
-        else
-            reader.skip();
-    }
-    return result;
-}
-
-std::optional<std::string_view> getField(String && response, UInt32 field) = delete;
-
 bool getBoolResult(std::string_view response)
 {
-    bool result = false;
-    MessageReader reader(response);
-    while (reader.next())
-    {
-        if (reader.field() == 1)
-            result = reader.boolean();
-        else
-            reader.skip();
-    }
-    return result;
+    return getVarintField(response, 1).value_or(0) != 0;
 }
 
 LocatedBlock parseBlockResponse(const String & response, const String & method)
@@ -228,17 +212,6 @@ bool NameNode::remove(const String & path, bool recursive)
     return getBoolResult(call("delete", request, false));
 }
 
-ServerDefaults NameNode::getServerDefaults()
-{
-    const String response = call("getServerDefaults", {}, true);
-    auto field = getField(response, 1);
-    if (!field)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "The response of HDFS getServerDefaults is empty");
-    ServerDefaults defaults;
-    defaults.parse(*field);
-    return defaults;
-}
-
 FileStatus NameNode::create(const String & path, UInt32 permission, const String & client_name, UInt32 flags, bool create_parent, UInt32 replication, UInt64 block_size)
 {
     String request;
@@ -315,7 +288,7 @@ void NameNode::abandonBlock(const ExtendedBlock & block, const String & path, co
     writer.writeBytes(2, path);
     writer.writeBytes(3, client_name);
     writer.writeVarint(4, file_id);
-    call("abandonBlock", request, false);
+    call("abandonBlock", request, true);
 }
 
 bool NameNode::complete(const String & path, const String & client_name, const std::optional<ExtendedBlock> & last, UInt64 file_id)
@@ -327,15 +300,16 @@ bool NameNode::complete(const String & path, const String & client_name, const s
     if (last)
         writeBlock(writer, 3, *last);
     writer.writeVarint(4, file_id);
-    return getBoolResult(call("complete", request, false));
+    return getBoolResult(call("complete", request, true));
 }
 
-void NameNode::fsync(const String & path, const String & client_name, UInt64 file_id)
+void NameNode::fsync(const String & path, const String & client_name, UInt64 file_id, Int64 last_block_length)
 {
     String request;
     ProtobufWireWriter writer(request);
     writer.writeBytes(1, path);
     writer.writeBytes(2, client_name);
+    writer.writeSignedVarint(3, last_block_length);
     /// `fileId` is field 4 in Hadoop 2.7 and later, older versions skip it.
     writer.writeVarint(4, file_id);
     call("fsync", request, true);

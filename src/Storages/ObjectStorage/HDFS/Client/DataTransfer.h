@@ -56,6 +56,9 @@ private:
     std::unique_ptr<WriteBuffer> out_buffer;
 };
 
+/// A request: the version of the protocol, the opcode, and the varint-delimited message.
+String serializeDataTransferRequest(DataTransferOp op, std::string_view message);
+
 /// Throws an exception if the response is not a success.
 void checkResponse(const BlockOpResponse & response, const DatanodeInfo & datanode, std::string_view operation);
 

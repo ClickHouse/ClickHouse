@@ -53,11 +53,20 @@ DataNodeConnection::~DataNodeConnection()
     out_buffer->cancel();
 }
 
+String serializeDataTransferRequest(DataTransferOp op, std::string_view message)
+{
+    String request(3, '\0');
+    unalignedStoreBigEndian<UInt16>(request.data(), DATA_TRANSFER_VERSION);
+    request[2] = static_cast<char>(op);
+    ProtobufWireWriter::appendDelimited(request, message);
+    return request;
+}
+
 void DataNodeConnection::sendRequest(DataTransferOp op, std::string_view message)
 {
-    writeBinaryBigEndian(DATA_TRANSFER_VERSION, *out_buffer);
-    writeBinary(static_cast<UInt8>(op), *out_buffer);
-    sendMessage(message);
+    const String request = serializeDataTransferRequest(op, message);
+    out_buffer->write(request.data(), request.size());
+    out_buffer->next();
 }
 
 void DataNodeConnection::sendMessage(std::string_view message)

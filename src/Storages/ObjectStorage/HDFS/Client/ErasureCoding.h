@@ -33,9 +33,6 @@ public:
 /// Creates the coder for a policy: the codecs `rs` and `xor`. Throws `NOT_IMPLEMENTED` for the others (`rs-legacy`).
 std::unique_ptr<ErasureCoder> createErasureCoder(const ErasureCodingPolicy & policy);
 
-/// Validates the policy of an erasure-coded file.
-void checkErasureCodingPolicy(const ErasureCodingPolicy & policy);
-
 /// The length of the internal block `index` of a block group with `group_length` bytes of data.
 /// The same as `StripedBlockUtil.getInternalBlockLength` in Hadoop.
 UInt64 getInternalBlockLength(UInt64 group_length, UInt64 cell_size, UInt64 data_units, UInt64 index);

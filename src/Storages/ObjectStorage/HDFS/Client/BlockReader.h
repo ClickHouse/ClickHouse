@@ -46,6 +46,9 @@ BlockReaderPtr openBlockReader(
     UInt64 length,
     bool allow_local);
 
+/// Reads exactly `size` bytes, or throws `CANNOT_READ_ALL_DATA`.
+void readFully(BlockReader & reader, char * to, size_t size, const String & description);
+
 /// Calls `ClientDatanodeProtocol.getReplicaVisibleLength`: the length of a block that is being written.
 /// Throws `RemoteException` with `ReplicaNotFoundException` if the datanode does not have the replica.
 UInt64 getReplicaVisibleLength(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token);

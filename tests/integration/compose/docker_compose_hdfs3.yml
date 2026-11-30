@@ -11,6 +11,9 @@ x-hdfs3: &hdfs3
         # Small blocks, so a test file spans several blocks and block groups.
         HDFS-SITE.XML_dfs.blocksize: "1048576"
         HDFS-SITE.XML_dfs.namenode.fs-limits.min-block-size: "1024"
+        # With five datanodes, a datanode that has just received a block is busier than twice the average,
+        # and the namenode would place fewer internal blocks of a block group than the policy has.
+        HDFS-SITE.XML_dfs.namenode.redundancy.considerLoad: "false"
 
 services:
     hdfs3-nn:

@@ -92,15 +92,6 @@ Poco::Timespan Configuration::getMilliseconds(const String & key, Int64 default_
     return Poco::Timespan(milliseconds * 1000);
 }
 
-String Configuration::toString() const
-{
-    String result;
-    for (const auto & [key, value] : values)
-        result += fmt::format("{}={}\n", key, value);
-    return result;
-}
-
-
 static size_t getPositive(const Configuration & config, const String & key, Int64 default_value)
 {
     Int64 value = config.getInt(key, default_value);
@@ -159,12 +150,14 @@ ClientSettings::ClientSettings(const Configuration & config_)
     output_read_timeout = config.getMilliseconds("output.read.timeout", 3600 * 1000);
     output_write_timeout = config.getMilliseconds("output.write.timeout", 3600 * 1000);
     output_close_timeout = config.getMilliseconds("output.close.timeout", 3600 * 1000);
+    /// The key is misspelled in libhdfs3, and the configurations use this spelling.
+    heartbeat_interval = config.getMilliseconds("output.heeartbeat.interval", config.getInt("output.heartbeat.interval", 10 * 1000));
 
     /// The other keys of libhdfs3 tune its internal caches, thread pools and logging, which this client does not have,
     /// so they are accepted and ignored: `dfs.client.socketcache.*`, `dfs.client.read.shortcircuit.streams.cache.size`,
-    /// `input.localread.*`, `output.packetpool.size`, `output.heeartbeat.interval`, `rpc.client.ping.interval`, `input.localread.*`,
+    /// `input.localread.*`, `output.packetpool.size`, `rpc.client.ping.interval`,
     /// `dfs.client.read.striped.thread-pool.size`, `dfs.client.slow.*`, `dfs.client.read.write.metric.enable`,
-    /// `dfs.client.log.severity`, `dfs.default.uri`.
+    /// `dfs.client.log.severity`.
 }
 
 VectorWithMemoryTracking<String> ClientSettings::getNameNodesOfNameService(const String & name) const

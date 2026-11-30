@@ -67,8 +67,9 @@ struct Credentials
 /// instead of executing the call again.
 Int32 nextRPCCallId();
 
-/// Returns the principal of the default credentials in the Kerberos ticket cache.
-String getKerberosPrincipalFromCache(const String & ticket_cache_path);
+/// Returns the full name of the principal of the credentials in the Kerberos ticket cache, for example `user@REALM`.
+/// `principal` can be empty for the default credentials of the cache.
+String getKerberosPrincipalFromCache(const String & principal, const String & ticket_cache_path);
 
 /// A client of Hadoop IPC to one server for one protocol, for example `ClientNamenodeProtocol` of a namenode.
 /// https://cwiki.apache.org/confluence/display/HADOOP2/HadoopRpc

@@ -126,6 +126,12 @@ void ProtobufWireWriter::appendRawVarint(std::string & s, UInt64 value)
     s.push_back(static_cast<char>(value));
 }
 
+void ProtobufWireWriter::appendDelimited(std::string & s, std::string_view message)
+{
+    appendRawVarint(s, message.size());
+    s.append(message);
+}
+
 void ProtobufWireWriter::writeVarint(UInt32 field, UInt64 value)
 {
     writeKey(field, ProtobufWireReader::VARINT);

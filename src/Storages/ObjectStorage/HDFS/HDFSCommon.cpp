@@ -203,7 +203,8 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
     if (credentials.use_kerberos)
     {
         credentials.kerberos_principal = kerberos.principal;
-        credentials.user = kerberos.principal.empty() ? HDFS::getKerberosPrincipalFromCache(settings.kerberos_ticket_cache_path) : kerberos.principal;
+        /// The full name, as the namenode authenticates it: a configured name without the realm would be a different user.
+        credentials.user = HDFS::getKerberosPrincipalFromCache(kerberos.principal, settings.kerberos_ticket_cache_path);
     }
     else
     {

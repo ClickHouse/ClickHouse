@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <IO/VarInt.h>
 
 #include <string>
 #include <string_view>
@@ -34,11 +35,14 @@ public:
     /// Reads the next field key. Returns false at the end of the message.
     bool nextField(UInt32 & field_number, WireType & wire_type);
 
+    bool atEnd() const { return pos == end; }
+
     UInt64 readVarint();
-    Int64 readSignedVarint() { UInt64 v = readVarint(); return static_cast<Int64>(v >> 1) ^ -static_cast<Int64>(v & 1); }
+    Int64 readSignedVarint() { return decodeZigZag(readVarint()); }
     UInt64 readFixed64();
     UInt32 readFixed32();
     double readDouble();
+    /// A length-delimited field, or a varint-delimited message.
     std::string_view readBytes();
 
     /// Skips a field of the given wire type.
@@ -62,7 +66,7 @@ public:
     explicit ProtobufWireWriter(std::string & out_) : out(out_) {}
 
     void writeVarint(UInt32 field, UInt64 value);
-    void writeSignedVarint(UInt32 field, Int64 value) { writeVarint(field, (static_cast<UInt64>(value) << 1) ^ static_cast<UInt64>(value >> 63)); }
+    void writeSignedVarint(UInt32 field, Int64 value) { writeVarint(field, encodeZigZag(value)); }
     void writeFixed64(UInt32 field, UInt64 value);
     void writeFixed32(UInt32 field, UInt32 value);
     void writeDouble(UInt32 field, double value);
@@ -71,6 +75,8 @@ public:
     void writePackedFixed64(UInt32 field, const VectorWithMemoryTracking<UInt64> & values);
 
     static void appendRawVarint(std::string & s, UInt64 value);
+    /// Appends a varint-delimited message.
+    static void appendDelimited(std::string & s, std::string_view message);
 
 private:
     void writeKey(UInt32 field, UInt8 wire_type) { appendRawVarint(out, (static_cast<UInt64>(field) << 3) | wire_type); }

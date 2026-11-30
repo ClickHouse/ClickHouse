@@ -4,6 +4,7 @@
 #include <Common/Exception.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
+#include <Common/parseAddress.h>
 #include <Common/setThreadName.h>
 #include <Poco/URI.h>
 #include <Common/thread_local_rng.h>
@@ -25,6 +26,7 @@ namespace ErrorCodes
     extern const int CANNOT_READ_ALL_DATA;
     extern const int CHECKSUM_DOESNT_MATCH;
     extern const int HDFS_ERROR;
+    extern const int NOT_IMPLEMENTED;
     extern const int SEEK_POSITION_OUT_OF_BOUND;
 }
 
@@ -64,15 +66,21 @@ std::shared_ptr<Client> Client::create(const String & uri_host, UInt16 uri_port,
         port = default_uri.getPort();
     }
 
-    VectorWithMemoryTracking<String> namenodes;
+    VectorWithMemoryTracking<std::pair<String, UInt16>> namenodes;
     if (port != 0)
     {
-        /// An IPv6 address is in brackets in the address.
-        namenodes.push_back(host.contains(':') && !host.starts_with('[') ? fmt::format("[{}]:{}", host, port) : fmt::format("{}:{}", host, port));
+        namenodes.emplace_back(host, port);
     }
     else
     {
-        namenodes = settings->getNameNodesOfNameService(host);
+        for (const auto & address : settings->getNameNodesOfNameService(host))
+        {
+            auto [namenode_host, namenode_port] = parseAddress(address, /* default_port= */ 0);
+            /// `parseAddress` keeps the brackets of an IPv6 address.
+            if (namenode_host.size() >= 2 && namenode_host.front() == '[' && namenode_host.back() == ']')
+                namenode_host = namenode_host.substr(1, namenode_host.size() - 2);
+            namenodes.emplace_back(std::move(namenode_host), namenode_port);
+        }
         if (namenodes.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The HDFS URI has no port, and '{}' is not a nameservice of the namenode HA "
@@ -82,7 +90,7 @@ std::shared_ptr<Client> Client::create(const String & uri_host, UInt16 uri_port,
     return std::shared_ptr<Client>(new Client(namenodes, std::move(credentials), std::move(settings)));
 }
 
-Client::Client(const VectorWithMemoryTracking<String> & namenodes, Credentials credentials_, std::shared_ptr<const ClientSettings> settings_)
+Client::Client(const VectorWithMemoryTracking<std::pair<String, UInt16>> & namenodes, Credentials credentials_, std::shared_ptr<const ClientSettings> settings_)
     : credentials(std::move(credentials_))
     , settings(std::move(settings_))
     , client_name(generateClientName())
@@ -102,7 +110,7 @@ Client::~Client()
         lease_renewer->join();
 }
 
-void Client::startLeaseRenewal()
+void Client::registerOutputStream(OutputStream & stream)
 {
     std::lock_guard lock(lease_mutex);
     if (!lease_renewer_running)
@@ -114,28 +122,39 @@ void Client::startLeaseRenewal()
         lease_renewer = std::make_unique<ThreadFromGlobalPool>([this] { renewLeases(); });
         lease_renewer_running = true;
     }
-    ++files_being_written;
+    output_streams.insert(&stream);
 }
 
-void Client::stopLeaseRenewal()
+void Client::unregisterOutputStream(OutputStream & stream)
 {
     std::lock_guard lock(lease_mutex);
-    chassert(files_being_written > 0);
-    --files_being_written;
+    output_streams.erase(&stream);
 }
 
 void Client::renewLeases()
 {
     setThreadName(ThreadName::HDFS_LEASE_RENEWER);
+    const auto heartbeat_interval = std::chrono::milliseconds(settings->heartbeat_interval.totalMilliseconds());
+    const auto tick = std::max(heartbeat_interval / 2, std::chrono::milliseconds(100));
+    auto last_renewal = std::chrono::steady_clock::now();
+
     std::unique_lock lock(lease_mutex);
-    while (!lease_condition.wait_for(lock, LEASE_RENEWAL_INTERVAL, [this] { return shutdown; }))
+    while (!lease_condition.wait_for(lock, tick, [this] { return shutdown; }))
     {
         /// The thread does not stay in the pool while nothing is written.
-        if (files_being_written == 0)
+        if (output_streams.empty())
         {
             lease_renewer_running = false;
             return;
         }
+
+        /// Under the mutex: a stream unregisters before it is destroyed.
+        for (auto * stream : output_streams)
+            stream->sendHeartbeats(heartbeat_interval);
+
+        if (std::chrono::steady_clock::now() - last_renewal < LEASE_RENEWAL_INTERVAL)
+            continue;
+        last_renewal = std::chrono::steady_clock::now();
         lock.unlock();
         try
         {
@@ -228,6 +247,8 @@ std::unique_ptr<OutputStream> Client::append(const String & path)
     auto status = namenode.getFileInfo(file);
     if (!status)
         return create(file, /* overwrite= */ false, 0);
+    if (status->encrypted)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot append to the HDFS file {}: encryption zones are not supported", file);
 
     /// The erasure-coded files are appended in a new block group.
     UInt32 flags = CREATE_FLAG_APPEND;
@@ -280,22 +301,39 @@ InputStream::InputStream(ClientPtr client_, const String & path_)
     sequential_state->sequential = true;
 
     const auto & settings = client->getSettings();
-    LocatedBlocks located = client->getNameNode().getBlockLocations(path, 0, settings.prefetch_size * settings.default_block_size);
-    length = located.file_length;
-    ec_policy = located.ec_policy;
-    if (isErasureCoded(ec_policy))
+    LocatedBlocks located;
+    for (size_t attempt = 0;; ++attempt)
     {
-        createErasureCoder(*ec_policy);
-    }
-    else
-    {
-        ec_policy.reset();
+        located = client->getNameNode().getBlockLocations(path, 0, settings.prefetch_size * settings.default_block_size);
+        if (located.encrypted)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot read the HDFS file {}: encryption zones are not supported", path);
+
+        length = located.file_length;
+        if (isErasureCoded(located.ec_policy))
+        {
+            ec_policy = located.ec_policy;
+            coder = createErasureCoder(*ec_policy);
+            break;
+        }
+
         /// The namenode does not know the length of the last block while it is being written, the datanodes do.
-        if (!located.is_last_block_complete && located.last_block)
+        being_written = !located.is_last_block_complete;
+        if (!being_written || !located.last_block)
+            break;
+        try
         {
             const UInt64 last_length = readLastBlockLength(*located.last_block);
             last_block_being_written.emplace(located.last_block->block.block_id, last_length);
             length += last_length;
+            break;
+        }
+        catch (const Exception & e)
+        {
+            /// The same as in Hadoop: the locations of the last block may be not reported yet, for example, after a restart.
+            if (e.code() != ErrorCodes::ALL_CONNECTION_TRIES_FAILED || attempt + 1 >= settings.read_block_info_attempts)
+                throw;
+            LOG_INFO(log, "Cannot get the length of the last block of the HDFS file {}, retrying: {}", path, e.message());
+            sleepForSeconds(4);
         }
     }
 
@@ -307,7 +345,12 @@ InputStream::~InputStream() = default;
 UInt64 InputStream::readLastBlockLength(const LocatedBlock & block) const
 {
     if (block.locations.empty())
-        return 0;
+    {
+        /// The block was allocated, but nothing was written to it yet.
+        if (block.block.num_bytes == 0)
+            return 0;
+        throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "The last block of the HDFS file {}, which is being written, has no locations", path);
+    }
 
     String errors;
     size_t replicas_not_found = 0;
@@ -457,18 +500,13 @@ size_t InputStream::readReplicated(ReadState & state, const LocatedBlock & block
                 return bytes;
             }
         }
-        catch (const Exception & e)
+        catch (...)
         {
-            LOG_INFO(log, "Cannot continue reading the HDFS file {}: {}", path, e.message());
-        }
-        catch (const Poco::Exception & e)
-        {
-            LOG_INFO(log, "Cannot continue reading the HDFS file {}: {}", path, e.displayText());
+            LOG_INFO(log, "Cannot continue reading the HDFS file {}: {}", path, getCurrentExceptionMessage(false));
         }
     }
     state.reader.reset();
 
-    const bool being_written = last_block_being_written && last_block_being_written->first == block.block.block_id;
     const auto & settings = client->getSettings();
     String errors;
     for (const auto & datanode : block.locations)
@@ -489,27 +527,14 @@ size_t InputStream::readReplicated(ReadState & state, const LocatedBlock & block
             }
 
             auto reader = openBlockReader(client->getBlockReaderContext(), datanode, block.block, block.token, offset_in_block, size, !being_written);
-            size_t done = 0;
-            while (done < size)
-            {
-                const size_t bytes = reader->read(to + done, size - done);
-                if (bytes == 0)
-                    throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Unexpected end of the block");
-                done += bytes;
-            }
-            return done;
+            readFully(*reader, to, size, "the block");
+            return size;
         }
-        catch (const Exception & e)
+        catch (...)
         {
-            if (settings.not_retry_another_node && e.code() != ErrorCodes::CHECKSUM_DOESNT_MATCH)
+            if (settings.not_retry_another_node && getCurrentExceptionCode() != ErrorCodes::CHECKSUM_DOESNT_MATCH)
                 throw;
-            errors += fmt::format("{}: {}; ", datanode.toString(), e.message());
-        }
-        catch (const Poco::Exception & e)
-        {
-            if (settings.not_retry_another_node)
-                throw;
-            errors += fmt::format("{}: {}; ", datanode.toString(), e.displayText());
+            errors += fmt::format("{}: {}; ", datanode.toString(), getCurrentExceptionMessage(false));
         }
         LOG_INFO(log, "Cannot read the block {} of the HDFS file {} from {}", block.block.block_id, path, datanode.toString());
     }
@@ -563,17 +588,10 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
         {
             unit.reader.reset();
             unit.reader = openBlockReader(client->getBlockReaderContext(), block.datanode, block.block, block.token,
-                offset, block.block.num_bytes - offset, /* allow_local= */ true);
+                offset, block.block.num_bytes - offset, /* allow_local= */ !being_written);
             unit.position = offset;
         }
-        size_t done = 0;
-        while (done < bytes)
-        {
-            const size_t read = unit.reader->read(out + done, bytes - done);
-            if (read == 0)
-                throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Unexpected end of the internal block {}", block.block.block_id);
-            done += read;
-        }
+        readFully(*unit.reader, out, bytes, fmt::format("the internal block {}", block.block.block_id));
         unit.position += bytes;
         if (!state.sequential)
             unit.reader.reset();
@@ -589,15 +607,10 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
             read_unit(index, offset, bytes, out);
             return true;
         }
-        catch (const Exception & e)
+        catch (...)
         {
             LOG_INFO(log, "Cannot read the internal block {} of the HDFS file {} from {}: {}",
-                internal[index].block.block_id, path, internal[index].datanode.toString(), e.message());
-        }
-        catch (const Poco::Exception & e)
-        {
-            LOG_INFO(log, "Cannot read the internal block {} of the HDFS file {} from {}: {}",
-                internal[index].block.block_id, path, internal[index].datanode.toString(), e.displayText());
+                internal[index].block.block_id, path, internal[index].datanode.toString(), getCurrentExceptionMessage(false));
         }
         unit.failed = true;
         unit.reader.reset();
@@ -677,7 +690,7 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
     VectorWithMemoryTracking<UInt8 *> outputs;
     for (auto & buffer : decoded)
         outputs.push_back(reinterpret_cast<UInt8 *>(buffer.data()));
-    createErasureCoder(policy)->decode(inputs, erased, outputs, range_size);
+    coder->decode(inputs, erased, outputs, range_size);
 
     for (size_t i = 0; i < missing.size(); ++i)
         memcpy(missing[i].out, decoded[i].data() + (missing[i].offset_in_cell - range_begin), missing[i].size);

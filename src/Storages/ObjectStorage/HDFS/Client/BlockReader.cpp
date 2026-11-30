@@ -9,10 +9,12 @@
 #include <base/unaligned.h>
 
 #include <Poco/Net/IPAddress.h>
+#include <Poco/Net/SocketAddress.h>
+#include <Poco/Net/StreamSocket.h>
 
 #include <fcntl.h>
+#include <limits>
 #include <sys/socket.h>
-#include <sys/un.h>
 #include <unistd.h>
 
 #include <boost/algorithm/string/replace.hpp>
@@ -24,6 +26,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_OPEN_FILE;
+    extern const int CANNOT_READ_ALL_DATA;
     extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
     extern const int HDFS_ERROR;
     extern const int INCORRECT_DATA;
@@ -43,6 +46,14 @@ void closeDescriptor(int fd)
 {
     [[maybe_unused]] const int result = ::close(fd);
     chassert(result == 0 || errno == EINTR);
+}
+
+/// `ClientDatanodeProtocol`, authenticated with the block token on a secure cluster. One attempt, the same as in libhdfs3.
+std::unique_ptr<RPCClient> createDatanodeRPCClient(const BlockReaderContext & context, const DatanodeInfo & datanode, const Token & token)
+{
+    const String & host = context.settings->use_datanode_hostname ? datanode.host_name : datanode.ip_address;
+    return std::make_unique<RPCClient>(host, static_cast<UInt16>(datanode.ipc_port), DATANODE_PROTOCOL, context.credentials,
+        context.settings, token, /* connect_attempts= */ 1);
 }
 
 String describe(const ExtendedBlock & block, const DatanodeInfo & datanode)
@@ -179,7 +190,8 @@ public:
     {
         /// The header of the meta file: the version (2 bytes), the checksum type (1 byte) and the bytes per checksum (4 bytes).
         char header[7];
-        preadFull(meta_fd.get(), header, sizeof(header), 0);
+        if (preadFull(meta_fd.get(), header, sizeof(header), 0) != sizeof(header))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The meta file of {} is shorter than its header", description);
         const UInt16 version = unalignedLoadBigEndian<UInt16>(header);
         if (version != 1)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unsupported version {} of the meta file of {}", version, description);
@@ -199,6 +211,8 @@ public:
 
         if (position < buffer_start || position >= buffer_start + buffer.size())
             fillBuffer();
+        if (position < buffer_start || position >= buffer_start + buffer.size())
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read the offset {} of {}: the local files are shorter", position, description);
 
         const size_t bytes = std::min({size, static_cast<size_t>(buffer_start + buffer.size() - position), static_cast<size_t>(end - position)});
         memcpy(to, buffer.data() + (position - buffer_start), bytes);
@@ -216,7 +230,10 @@ private:
         const UInt64 chunk = position / bytes_per_checksum;
         const UInt64 start = chunk * bytes_per_checksum;
         const UInt64 chunks = std::max<UInt64>(1, BUFFER_SIZE / bytes_per_checksum);
-        const UInt64 aligned_end = (end + bytes_per_checksum - 1) / bytes_per_checksum * bytes_per_checksum;
+        /// Without the overflow for a malformed length of the block.
+        const UInt64 aligned_end = end % bytes_per_checksum == 0 || end > std::numeric_limits<UInt64>::max() - bytes_per_checksum
+            ? end
+            : end - end % bytes_per_checksum + bytes_per_checksum;
         const size_t size = std::min<UInt64>(chunks * bytes_per_checksum, aligned_end - start);
 
         buffer.resize(size);
@@ -269,91 +286,43 @@ private:
 };
 
 
-void setTimeout(int fd, int option, Poco::Timespan timeout)
-{
-    timeval tv{.tv_sec = static_cast<time_t>(timeout.totalSeconds()), .tv_usec = static_cast<suseconds_t>(timeout.useconds())};
-    if (::setsockopt(fd, SOL_SOCKET, option, &tv, sizeof(tv)) != 0)
-        throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot set the timeout of a Unix domain socket");
-}
-
-void writeFull(int fd, std::string_view data, const String & path)
-{
-    while (!data.empty())
-    {
-        ssize_t res = ::write(fd, data.data(), data.size());
-        if (res < 0)
-        {
-            if (errno == EINTR)
-                continue;
-            throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot write to the Unix domain socket {}", path);
-        }
-        data.remove_prefix(res);
-    }
-}
-
-UInt8 readByte(int fd, const String & path)
-{
-    while (true)
-    {
-        char c = 0;
-        ssize_t res = ::read(fd, &c, 1);
-        if (res == 1)
-            return static_cast<UInt8>(c);
-        if (res < 0 && errno == EINTR)
-            continue;
-        if (res == 0)
-            throw Exception(ErrorCodes::NETWORK_ERROR, "Unexpected end of the data from the Unix domain socket {}", path);
-        throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot read from the Unix domain socket {}", path);
-    }
-}
-
 /// `REQUEST_SHORT_CIRCUIT_FDS`: the datanode sends the open data and meta files of the block over the Unix domain socket.
 std::pair<FileDescriptor, FileDescriptor> requestShortCircuitFds(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
 {
     const String path = boost::replace_all_copy(context.settings->domain_socket_path, "_PORT", std::to_string(datanode.xfer_port));
-
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    if (path.size() >= sizeof(address.sun_path))
-        throw Exception(ErrorCodes::NETWORK_ERROR, "The path of the Unix domain socket {} is too long", path);
-    memcpy(address.sun_path, path.data(), path.size());
-
-    FileDescriptor socket(::socket(AF_UNIX, SOCK_STREAM, 0));
-    if (socket.get() < 0)
-        throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot create a Unix domain socket");
-    ::fcntl(socket.get(), F_SETFD, FD_CLOEXEC);
-    setTimeout(socket.get(), SO_RCVTIMEO, context.settings->input_read_timeout);
-    setTimeout(socket.get(), SO_SNDTIMEO, context.settings->input_write_timeout);
-    if (::connect(socket.get(), reinterpret_cast<const sockaddr *>(&address), sizeof(address)) != 0)
-        throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot connect to the Unix domain socket {}", path);
+    Poco::Net::StreamSocket socket(Poco::Net::SocketAddress(Poco::Net::SocketAddress::UNIX_LOCAL, path));
+    socket.setReceiveTimeout(context.settings->input_read_timeout);
+    socket.setSendTimeout(context.settings->input_write_timeout);
 
     String message;
     ProtobufWireWriter writer(message);
     serializeBaseHeader(writer, 1, block, token);
     writer.writeVarint(2, 1); /// maxVersion
-
-    String request;
-    request.push_back(static_cast<char>(DATA_TRANSFER_VERSION >> 8));
-    request.push_back(static_cast<char>(DATA_TRANSFER_VERSION & 0xFF));
-    request.push_back(static_cast<char>(DataTransferOp::RequestShortCircuitFds));
-    ProtobufWireWriter::appendRawVarint(request, message.size());
-    request += message;
-    writeFull(socket.get(), request, path);
+    const String request = serializeDataTransferRequest(DataTransferOp::RequestShortCircuitFds, message);
+    for (size_t sent = 0; sent < request.size();)
+        sent += socket.sendBytes(request.data() + sent, static_cast<int>(request.size() - sent));
 
     /// The response is read without buffering, because the file descriptors come with the byte after it.
+    auto read_byte = [&]
+    {
+        char c = 0;
+        if (socket.receiveBytes(&c, 1) != 1)
+            throw Exception(ErrorCodes::NETWORK_ERROR, "Unexpected end of the data from the Unix domain socket {}", path);
+        return static_cast<UInt8>(c);
+    };
     UInt64 size = 0;
     for (size_t shift = 0;; shift += 7)
     {
         if (shift >= 35)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed response from the Unix domain socket {}", path);
-        UInt8 byte = readByte(socket.get(), path);
+        const UInt8 byte = read_byte();
         size |= static_cast<UInt64>(byte & 0x7F) << shift;
         if (!(byte & 0x80))
             break;
     }
     String response_data;
     for (size_t i = 0; i < size; ++i)
-        response_data.push_back(static_cast<char>(readByte(socket.get(), path)));
+        response_data.push_back(static_cast<char>(read_byte()));
     BlockOpResponse response;
     response.parse(response_data);
     checkResponse(response, datanode, "request the files of a block for the short-circuit read");
@@ -367,9 +336,15 @@ std::pair<FileDescriptor, FileDescriptor> requestShortCircuitFds(const BlockRead
     msg.msg_control = control;
     msg.msg_controllen = sizeof(control);
 
+#ifdef MSG_CMSG_CLOEXEC
+    /// The descriptors are not inherited by the processes that other threads start in the meantime.
+    constexpr int flags = MSG_CMSG_CLOEXEC;
+#else
+    constexpr int flags = 0;
+#endif
     ssize_t res = 0;
     do
-        res = ::recvmsg(socket.get(), &msg, 0);
+        res = ::recvmsg(socket.impl()->sockfd(), &msg, flags);
     while (res < 0 && errno == EINTR);
     if (res < 0)
         throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot receive the file descriptors from the Unix domain socket {}", path);
@@ -395,16 +370,17 @@ std::pair<FileDescriptor, FileDescriptor> requestShortCircuitFds(const BlockRead
     FileDescriptor meta(fds[1]);
     if (received != 2)
         throw Exception(ErrorCodes::NETWORK_ERROR, "Received {} file descriptors from the Unix domain socket {}, expected 2", received, path);
+#ifndef MSG_CMSG_CLOEXEC
     ::fcntl(data.get(), F_SETFD, FD_CLOEXEC);
     ::fcntl(meta.get(), F_SETFD, FD_CLOEXEC);
+#endif
     return {std::move(data), std::move(meta)};
 }
 
 /// `getBlockLocalPathInfo`: the datanode returns the paths of the files of the block.
 std::pair<FileDescriptor, FileDescriptor> openLocalBlockFiles(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
 {
-    RPCClient rpc(datanode.ip_address, static_cast<UInt16>(datanode.ipc_port), DATANODE_PROTOCOL, context.credentials,
-        context.settings, token, /* connect_attempts= */ 1);
+    auto rpc = createDatanodeRPCClient(context, datanode, token);
 
     String request;
     ProtobufWireWriter writer(request);
@@ -413,7 +389,7 @@ std::pair<FileDescriptor, FileDescriptor> openLocalBlockFiles(const BlockReaderC
 
     String data_path;
     String meta_path;
-    const String response = rpc.call("getBlockLocalPathInfo", request, true);
+    const String response = rpc->call("getBlockLocalPathInfo", request, true);
     MessageReader reader(response);
     while (reader.next())
     {
@@ -476,24 +452,24 @@ BlockReaderPtr openBlockReader(
 
 UInt64 getReplicaVisibleLength(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
 {
-    RPCClient rpc(datanode.ip_address, static_cast<UInt16>(datanode.ipc_port), DATANODE_PROTOCOL, context.credentials,
-        context.settings, token, /* connect_attempts= */ 1);
+    auto rpc = createDatanodeRPCClient(context, datanode, token);
 
     String request;
     ProtobufWireWriter writer(request);
     writeMessage(writer, 1, [&](ProtobufWireWriter & w) { block.serialize(w); });
+    return getVarintField(rpc->call("getReplicaVisibleLength", request, true), 1).value_or(0);
+}
 
-    UInt64 length = 0;
-    const String response = rpc.call("getReplicaVisibleLength", request, true);
-    MessageReader reader(response);
-    while (reader.next())
+void readFully(BlockReader & reader, char * to, size_t size, const String & description)
+{
+    size_t done = 0;
+    while (done < size)
     {
-        if (reader.field() == 1)
-            length = reader.varint();
-        else
-            reader.skip();
+        const size_t bytes = reader.read(to + done, size - done);
+        if (bytes == 0)
+            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Unexpected end of {}", description);
+        done += bytes;
     }
-    return length;
 }
 
 }

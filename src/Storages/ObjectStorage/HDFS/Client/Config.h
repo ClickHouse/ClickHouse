@@ -19,15 +19,11 @@ public:
     void loadXML(const String & path);
     void set(const String & key, const String & value) { values[key] = value; }
 
-    bool has(const String & key) const { return values.contains(key); }
     String getString(const String & key, const String & default_value) const;
     Int64 getInt(const String & key, Int64 default_value) const;
     bool getBool(const String & key, bool default_value) const;
     /// A timeout in milliseconds.
     Poco::Timespan getMilliseconds(const String & key, Int64 default_milliseconds) const;
-
-    /// A canonical representation of the configuration, to compare configurations.
-    String toString() const;
 
 private:
     MapWithMemoryTracking<String, String> values;
@@ -79,6 +75,8 @@ struct ClientSettings
     Poco::Timespan output_read_timeout;
     Poco::Timespan output_write_timeout;
     Poco::Timespan output_close_timeout;
+    /// An idle pipeline gets a heartbeat after this time.
+    Poco::Timespan heartbeat_interval;
 
     /// The `hdfs.libhdfs3_conf` file can define namenode HA: `dfs.ha.namenodes.<nameservice>`
     /// is the list of the namenodes of a nameservice, and `dfs.namenode.rpc-address.<nameservice>.<namenode>`

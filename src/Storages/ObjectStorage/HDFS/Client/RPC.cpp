@@ -4,7 +4,6 @@
 #include <Common/DNSResolver.h>
 #include <Common/NetException.h>
 #include <Common/logger_useful.h>
-#include <Common/thread_local_rng.h>
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <IO/ReadHelpers.h>
 #include <IO/SocketPeerClosed.h>
@@ -16,10 +15,11 @@
 
 #include <Poco/DigestEngine.h>
 #include <Poco/MD5Engine.h>
+#include <Poco/Net/HTTPAuthenticationParams.h>
+#include <Poco/RandomStream.h>
 #include <Poco/Net/StreamSocket.h>
 
 #include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
 
 #include <atomic>
 
@@ -179,15 +179,18 @@ struct SaslMessage
 
 /// The id of the process for the servers, and the ids of the calls. The servers keep the responses of some
 /// non-idempotent calls by these ids to detect the retries, so the ids are never reused in a process.
+/// Random bytes from the random device of the system.
+String randomBytes(size_t size)
+{
+    String result(size, '\0');
+    Poco::RandomInputStream random;
+    random.read(result.data(), static_cast<std::streamsize>(size));
+    return result;
+}
+
 const String & getClientId()
 {
-    static const String client_id = []
-    {
-        String id(16, '\0');
-        for (auto & c : id)
-            c = static_cast<char>(thread_local_rng());
-        return id;
-    }();
+    static const String client_id = randomBytes(16);
     return client_id;
 }
 
@@ -202,34 +205,6 @@ String serializeRequestHeader(Int32 call_id, Int32 retry_count = -1)
     writer.writeSignedVarint(5, retry_count);
     return result;
 }
-
-void appendDelimited(String & out, std::string_view message)
-{
-    ProtobufWireWriter::appendRawVarint(out, message.size());
-    out.append(message);
-}
-
-/// Reads a varint-delimited message from a frame.
-std::string_view readDelimited(std::string_view & frame)
-{
-    UInt64 size = 0;
-    size_t pos = 0;
-    for (size_t shift = 0;; shift += 7)
-    {
-        if (pos >= frame.size() || shift >= 64)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed message length in a response from HDFS");
-        UInt8 byte = static_cast<UInt8>(frame[pos++]);
-        size |= static_cast<UInt64>(byte & 0x7F) << shift;
-        if (!(byte & 0x80))
-            break;
-    }
-    if (frame.size() - pos < size)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Truncated message in a response from HDFS");
-    std::string_view message = frame.substr(pos, size);
-    frame.remove_prefix(pos + size);
-    return message;
-}
-
 
 /// A mechanism of SASL on the client side.
 class SaslMechanism
@@ -266,29 +241,11 @@ public:
         }
         responded = true;
 
-        String realm;
-        String nonce;
-        String qop = "auth";
-        VectorWithMemoryTracking<String> parts;
-        splitDirectives(challenge, parts);
-        for (const auto & part : parts)
-        {
-            auto pos = part.find('=');
-            if (pos == String::npos)
-                continue;
-            String key = part.substr(0, pos);
-            String value = part.substr(pos + 1);
-            boost::trim(key);
-            boost::trim(value);
-            if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
-                value = value.substr(1, value.size() - 2);
-            if (key == "realm")
-                realm = value;
-            else if (key == "nonce")
-                nonce = value;
-            else if (key == "qop")
-                qop = value;
-        }
+        /// The same syntax of the directives as in the HTTP digest authentication.
+        const Poco::Net::HTTPAuthenticationParams directives{String(challenge)};
+        const String realm = directives.get("realm", "");
+        const String nonce = directives.get("nonce", "");
+        const String qop = directives.get("qop", "auth");
         if (nonce.empty())
             throw Exception(ErrorCodes::INCORRECT_DATA, "The DIGEST-MD5 challenge from HDFS has no nonce");
         VectorWithMemoryTracking<String> qops;
@@ -297,10 +254,7 @@ public:
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "The HDFS server requires the quality of protection '{}' of DIGEST-MD5, but only 'auth' is supported", qop);
 
-        String cnonce(16, '\0');
-        for (auto & c : cnonce)
-            c = static_cast<char>(thread_local_rng());
-        cnonce = base64Encode(cnonce);
+        const String cnonce = base64Encode(randomBytes(16));
         const String nc = "00000001";
 
         Poco::MD5Engine md5;
@@ -328,27 +282,6 @@ private:
         Poco::MD5Engine md5;
         md5.update(data);
         return Poco::DigestEngine::digestToHex(md5.digest());
-    }
-
-    /// Splits by the commas outside of the quotes.
-    static void splitDirectives(std::string_view data, VectorWithMemoryTracking<String> & out)
-    {
-        String current;
-        bool quoted = false;
-        for (char c : data)
-        {
-            if (c == '"')
-                quoted = !quoted;
-            if (c == ',' && !quoted)
-            {
-                out.push_back(std::move(current));
-                current.clear();
-            }
-            else
-                current += c;
-        }
-        if (!current.empty())
-            out.push_back(std::move(current));
     }
 
     bool isComplete() const override { return complete; }
@@ -517,10 +450,10 @@ private:
 }
 
 
-String getKerberosPrincipalFromCache([[maybe_unused]] const String & ticket_cache_path)
+String getKerberosPrincipalFromCache([[maybe_unused]] const String & principal, [[maybe_unused]] const String & ticket_cache_path)
 {
 #if USE_KRB5
-    gss_cred_id_t credentials = acquireCredentials(/* principal= */ "", ticket_cache_path);
+    gss_cred_id_t credentials = acquireCredentials(principal, ticket_cache_path);
     gss_name_t name = GSS_C_NO_NAME;
     gss_buffer_desc buffer{0, nullptr};
     SCOPE_EXIT({
@@ -551,16 +484,7 @@ public:
         : address(address_)
         , client(client_)
     {
-        const auto & client_settings = *client.settings;
-        socket.connect(address, client_settings.rpc_connect_timeout);
-        socket.setReceiveTimeout(client_settings.rpc_read_timeout);
-        socket.setSendTimeout(client_settings.rpc_write_timeout);
-        socket.setNoDelay(client_settings.rpc_tcp_nodelay);
-        if (client_settings.rpc_socket_linger_timeout_seconds >= 0)
-            socket.setLinger(true, static_cast<int>(client_settings.rpc_socket_linger_timeout_seconds));
-        in = std::make_unique<ReadBufferFromPocoSocket>(socket);
-        out = std::make_unique<WriteBufferFromPocoSocket>(socket);
-
+        open();
         handshake();
         last_used = std::chrono::steady_clock::now();
     }
@@ -584,9 +508,9 @@ public:
         writer.writeVarint(3, 1); /// clientProtocolVersion
 
         String frame;
-        appendDelimited(frame, serializeRequestHeader(call_id, retry_count));
-        appendDelimited(frame, request_header);
-        appendDelimited(frame, request);
+        ProtobufWireWriter::appendDelimited(frame, serializeRequestHeader(call_id, retry_count));
+        ProtobufWireWriter::appendDelimited(frame, request_header);
+        ProtobufWireWriter::appendDelimited(frame, request);
         sendFrame(frame);
 
         Response response = receiveResponse();
@@ -614,19 +538,43 @@ private:
         String body;
     };
 
+    void open()
+    {
+        if (out)
+            out->cancel();
+        in.reset();
+        out.reset();
+        socket = Poco::Net::StreamSocket();
+
+        const auto & client_settings = *client.settings;
+        socket.connect(address, client_settings.rpc_connect_timeout);
+        socket.setReceiveTimeout(client_settings.rpc_read_timeout);
+        socket.setSendTimeout(client_settings.rpc_write_timeout);
+        socket.setNoDelay(client_settings.rpc_tcp_nodelay);
+        if (client_settings.rpc_socket_linger_timeout_seconds >= 0)
+            socket.setLinger(true, static_cast<int>(client_settings.rpc_socket_linger_timeout_seconds));
+        in = std::make_unique<ReadBufferFromPocoSocket>(socket);
+        out = std::make_unique<WriteBufferFromPocoSocket>(socket);
+    }
+
     void handshake()
     {
         if (client.credentials.use_kerberos || (client.token && !client.token->identifier.empty()))
         {
             sendConnectionHeader(AUTH_PROTOCOL_SASL);
-            /// With a token, the server takes the user from it.
-            sendConnectionContext(/* with_user= */ authenticate() != "TOKEN");
+            const String method = authenticate();
+            if (method != "SIMPLE")
+            {
+                /// With a token, the server takes the user from it.
+                sendConnectionContext(/* with_user= */ method != "TOKEN");
+                return;
+            }
+            /// The server does not use security, the same as in libhdfs3: connect again without SASL.
+            LOG_DEBUG(client.log, "HDFS {} uses the simple authentication, connecting again without SASL", client.getAddress());
+            open();
         }
-        else
-        {
-            sendConnectionHeader(AUTH_PROTOCOL_NONE);
-            sendConnectionContext(/* with_user= */ true);
-        }
+        sendConnectionHeader(AUTH_PROTOCOL_NONE);
+        sendConnectionContext(/* with_user= */ true);
     }
 
     void sendConnectionHeader(UInt8 auth_protocol)
@@ -648,16 +596,16 @@ private:
         writer.writeBytes(3, client.protocol);
 
         String frame;
-        appendDelimited(frame, serializeRequestHeader(CONNECTION_CONTEXT_CALL_ID));
-        appendDelimited(frame, context);
+        ProtobufWireWriter::appendDelimited(frame, serializeRequestHeader(CONNECTION_CONTEXT_CALL_ID));
+        ProtobufWireWriter::appendDelimited(frame, context);
         sendFrame(frame);
     }
 
     void sendSasl(const SaslMessage & message)
     {
         String frame;
-        appendDelimited(frame, serializeRequestHeader(SASL_CALL_ID));
-        appendDelimited(frame, message.serialize());
+        ProtobufWireWriter::appendDelimited(frame, serializeRequestHeader(SASL_CALL_ID));
+        ProtobufWireWriter::appendDelimited(frame, message.serialize());
         sendFrame(frame);
     }
 
@@ -761,9 +709,9 @@ private:
         String frame(size, '\0');
         in->readStrict(frame.data(), size);
 
-        std::string_view rest = frame;
+        ProtobufWireReader rest(frame);
         Response response;
-        MessageReader header(readDelimited(rest));
+        MessageReader header(rest.readBytes());
         UInt64 status = 0;
         while (header.next())
         {
@@ -780,8 +728,8 @@ private:
         /// `RpcStatusProto`: SUCCESS = 0, ERROR = 1, FATAL = 2.
         if (status == 0)
         {
-            if (!rest.empty())
-                response.body = String(readDelimited(rest));
+            if (!rest.atEnd())
+                response.body = String(rest.readBytes());
         }
         else
         {
@@ -897,8 +845,11 @@ RPCClient::ConnectionPtr RPCClient::acquire()
 
 void RPCClient::release(ConnectionPtr connection)
 {
+    /// The same limit as for the idle connections of the Cassandra client.
+    static constexpr size_t MAX_IDLE_CONNECTIONS = 16;
     std::lock_guard lock(mutex);
-    idle_connections.push_back(std::move(connection));
+    if (idle_connections.size() < MAX_IDLE_CONNECTIONS)
+        idle_connections.push_back(std::move(connection));
 }
 
 RPCClient::ConnectionPtr RPCClient::connect()
