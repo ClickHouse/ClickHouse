@@ -442,7 +442,7 @@ static void uniteGraphs(QueryGraphBuilder & lhs, QueryGraphBuilder rhs)
     lhs.disjunctions_optimization_applied |= rhs.disjunctions_optimization_applied;
 }
 
-void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit);
+bool buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit);
 
 void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 
@@ -674,11 +674,17 @@ static size_t addChildQueryGraph(
                     .expression_step = expression_step,
                     .strictness = child_join_step->getJoinOperator().strictness};
                 graph.below_null_supplying = below_null_supplying;
-                buildQueryGraph(graph, *join_node, nodes, join_steps_limit);
-                return graph.inputs.size();
+                if (buildQueryGraph(graph, *join_node, nodes, join_steps_limit))
+                    return graph.inputs.size();
+                /// The child join stays as written and is one relation.
+                flattened = {};
+                child_join_step->setOptimized();
             }
-            /// Optimize child subplan before continuing to get size estimation
-            optimizeJoinLogicalImpl(child_join_step, *join_node, nodes, graph.context->optimization_settings);
+            else
+            {
+                /// Optimize child subplan before continuing to get size estimation
+                optimizeJoinLogicalImpl(child_join_step, *join_node, nodes, graph.context->optimization_settings);
+            }
         }
     }
 
@@ -846,7 +852,8 @@ static BitSet predicateNullRejectingRelations(const ActionsDAG::Node * node, con
     return strictOnRelations(node, actions);
 }
 
-void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit)
+/// Returns false and leaves `query_graph` without relations if the join cannot be rebuilt and has to stay as written.
+bool buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit)
 {
     auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
     if (!join_step)
@@ -925,6 +932,17 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
     const bool keep_inputs = hasRelationWithoutRowCount(lhs_graph) || hasRelationWithoutRowCount(rhs_graph);
     lhs_count = finishChildQueryGraph(lhs_graph, lhs_child, lhs_label, nodes, keep_inputs);
     const size_t rhs_count = finishChildQueryGraph(rhs_graph, rhs_child, rhs_label, nodes, keep_inputs);
+
+    /// Two inputs that are solved on their own can have columns of the same name, for example the dummy column of a join
+    /// that nothing is read from. The join cannot be rebuilt then, see `joinGraphHasOverlappingColumnNames`.
+    if (keep_inputs)
+    {
+        const auto & lhs_header = *lhs_graph.inputs.front()->step->getOutputHeader();
+        const auto & rhs_header = *rhs_graph.inputs.front()->step->getOutputHeader();
+        if (std::ranges::any_of(lhs_header, [&](const auto & column) { return rhs_header.has(column.name); }))
+            return false;
+    }
+
     uniteGraphs(query_graph, std::move(lhs_graph));
     uniteGraphs(query_graph, std::move(rhs_graph));
 
@@ -1069,6 +1087,7 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
 
     if (!residual_filter.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Residual filter is not supported in join reorder");
+    return true;
 }
 
 static VectorWithMemoryTracking<DPJoinEntry *> getJoinTreePostOrderSequence(DPJoinEntryPtr root)
@@ -1940,7 +1959,11 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     query_graph_builder.context->stats_hint = join_step->getTableStatsHint();
     query_graph_builder.context->allow_semi_anti_flattening = reorder_semi_anti;
 
-    buildQueryGraph(query_graph_builder, node, nodes, query_graph_size_limit);
+    if (!buildQueryGraph(query_graph_builder, node, nodes, query_graph_size_limit))
+    {
+        join_step->setOptimized();
+        return;
+    }
     node = chooseJoinOrder(std::move(query_graph_builder), nodes, strictness, set_operation);
 }
 
