@@ -96,30 +96,33 @@ Lz4DeflatingWriteBuffer::~Lz4DeflatingWriteBuffer()
         LZ4F_freeCompressionContext(ctx);
 }
 
+void Lz4DeflatingWriteBuffer::writeFrameHeader()
+{
+    auto sink = SinkToOut(out, tmp_memory, LZ4F_HEADER_SIZE_MAX);
+    chassert(sink.getCapacity() >= LZ4F_HEADER_SIZE_MAX);
+
+    /// write frame header and check for errors
+    size_t header_size = LZ4F_compressBegin(
+            ctx, sink.getPosition(), sink.getCapacity(), &kPrefs);
+
+    if (LZ4F_isError(header_size))
+        throw Exception(
+            ErrorCodes::LZ4_ENCODER_FAILED,
+            "LZ4 failed to start stream encoding. LZ4F version: {}, error: {}",
+            LZ4F_VERSION, LZ4F_getErrorName(header_size));
+
+    sink.advancePosition(header_size);
+    sink.finalize();
+    first_time = false;
+}
+
 void Lz4DeflatingWriteBuffer::nextImpl()
 {
     if (!offset())
         return;
 
     if (first_time)
-    {
-        auto sink = SinkToOut(out, tmp_memory, LZ4F_HEADER_SIZE_MAX);
-        chassert(sink.getCapacity() >= LZ4F_HEADER_SIZE_MAX);
-
-        /// write frame header and check for errors
-        size_t header_size = LZ4F_compressBegin(
-                ctx, sink.getPosition(), sink.getCapacity(), &kPrefs);
-
-        if (LZ4F_isError(header_size))
-            throw Exception(
-                ErrorCodes::LZ4_ENCODER_FAILED,
-                "LZ4 failed to start stream encoding. LZ4F version: {}, error: {}",
-                LZ4F_VERSION, LZ4F_getErrorName(header_size));
-
-        sink.advancePosition(header_size);
-        sink.finalize();
-        first_time = false;
-    }
+        writeFrameHeader();
 
     auto * in_data = working_buffer.begin();
     auto in_capacity = offset();
@@ -161,9 +164,15 @@ void Lz4DeflatingWriteBuffer::finalFlushBefore()
 {
     next();
 
-    /// Don't write out if no data was ever compressed
-    if (!compress_empty && first_time)
-        return;
+    if (first_time)
+    {
+        /// Don't write out if no data was ever compressed
+        if (!compress_empty)
+            return;
+
+        /// Write a valid empty frame. `LZ4F_compressEnd` requires a started frame since lz4 v1.11.0.
+        writeFrameHeader();
+    }
 
     auto suffix_size = LZ4F_compressBound(0, &kPrefs);
     auto sink = SinkToOut(out, tmp_memory, suffix_size);
