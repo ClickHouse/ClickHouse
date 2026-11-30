@@ -798,7 +798,7 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
                 return false;
 
             /// A match that ends at a base-token end covers the whole base token.
-            const size_t match_length = masks->mayStartWith(data[start]) ? masks->matchAt(data + start, length - start, scan_state) : 0;
+            const size_t match_length = masks->matchAt(data + start, length - start, scan_state);
             if (match_length)
                 end = start + match_length;
 

@@ -25,6 +25,8 @@ namespace DB::ErrorCodes
 namespace
 {
 
+using TokenSpan = RegexpMaskedTokenizer::TokenSpan;
+
 std::unique_ptr<ITokenizer> makeTokenizer(std::string_view definition)
 {
     return TokenizerFactory::instance().get(definition);
@@ -111,16 +113,15 @@ bool consistsOfSeparators(const ITokenizer & base, std::string_view input, size_
         return true;
     }
 
+    /// The separators of the base tokenizer of `regexpMasked` are single bytes.
     const auto & split_by_string = assert_cast<const SplitByStringTokenizer &>(base);
-    size_t pos = from;
-    while (pos < to)
+    EXPECT_TRUE(split_by_string.allSeparatorsSingleByte());
+    for (size_t i = from; i < to; ++i)
     {
-        size_t separator_length = split_by_string.matchSeparator(input.data(), input.size(), pos);
-        if (separator_length == 0)
+        if (!split_by_string.getSeparatorFirstBytes().contains(input[i]))
             return false;
-        pos += separator_length;
     }
-    return pos == to;
+    return true;
 }
 
 String randomString(std::mt19937 & rng, size_t max_length)
@@ -381,14 +382,6 @@ TEST(RegexpMaskedTokenizer, Properties)
                     }
                 }
             }
-
-            /// A position rejected by the first-byte table has no match.
-            for (size_t pos = 0; pos < input.size(); ++pos)
-            {
-                TokenMasks::ScanState scan_state;
-                if (!masks.mayStartWith(input[pos]))
-                    EXPECT_EQ(masks.matchAt(input.data() + pos, input.size() - pos, scan_state), 0u) << "at " << pos;
-            }
         }
     }
 }
@@ -625,7 +618,7 @@ TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
                             expected = std::max(expected, longest_to_base_token_end(*re, spec.needs_digit, text, separators));
                     }
 
-                    EXPECT_EQ(masks.mayStartWith(text[0]) ? masks.matchAt(text.data(), text.size(), scan_state) : 0, expected)
+                    EXPECT_EQ(masks.matchAt(text.data(), text.size(), scan_state), expected)
                         << mask << " with separators " << separators_name << " at " << pos << " of '" << input << "'";
                 }
             }

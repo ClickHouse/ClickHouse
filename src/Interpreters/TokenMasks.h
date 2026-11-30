@@ -46,9 +46,6 @@ public:
 
     [[nodiscard]] bool empty() const { return builtin_patterns.empty() && !custom; }
 
-    /// False if no mask can match at a position holding byte `c`.
-    [[nodiscard]] ALWAYS_INLINE bool mayStartWith(char c) const { return first_bytes.contains(c); }
-
     /// The width of `builtin_candidates`.
     static constexpr size_t MAX_BUILTIN_PATTERNS = 16;
 
@@ -102,9 +99,6 @@ private:
     std::unique_ptr<re2::RE2> custom;
     std::unique_ptr<re2::RE2> custom_before_separator;
     ByteSetLookup custom_first_bytes;
-
-    /// The union of the first bytes of all masks.
-    ByteSetLookup first_bytes;
 };
 
 }

@@ -678,10 +678,7 @@ TokenMasks::TokenMasks(const std::vector<String> & builtin_names_, const std::ve
         for (size_t byte = 0; byte < 256; ++byte)
         {
             if (pattern.first_bytes.contains(static_cast<char>(byte)))
-            {
                 builtin_candidates[byte] |= static_cast<UInt16>(1u << builtin_patterns.size());
-                first_bytes.add(static_cast<char>(byte));
-            }
         }
 
         std::unique_ptr<re2::RE2> before_separator;
@@ -742,11 +739,6 @@ TokenMasks::TokenMasks(const std::vector<String> & builtin_names_, const std::ve
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot compile custom masks: {}", custom_before_separator->error());
 
     custom_first_bytes = getFirstBytes(*custom);
-    for (size_t byte = 0; byte < 256; ++byte)
-    {
-        if (custom_first_bytes.contains(static_cast<char>(byte)))
-            first_bytes.add(static_cast<char>(byte));
-    }
 }
 
 TokenMasks::~TokenMasks() = default;
