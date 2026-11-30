@@ -41,6 +41,7 @@ namespace ErrorCodes
 {
     extern const int TABLE_IS_DROPPED;
     extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int DEADLOCK_AVOIDED;
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_RESTORE_TABLE;
@@ -413,6 +414,12 @@ bool IStorage::hasUniqueKey() const
     return metadata.get()->hasUniqueKey();
 }
 
+void IStorage::deleteByUniqueKey(const ASTPtr &, ContextPtr)
+{
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "DELETE on a UNIQUE KEY table is not supported by engine {}", getName());
+}
+
 VectorWithMemoryTracking<String> IStorage::getAllRegisteredNames() const
 {
     VectorWithMemoryTracking<String> result;
@@ -435,7 +442,8 @@ NameDependencies IStorage::getDependentViewsByColumn(ContextPtr context) const
         if (view_metadata->select.inner_query)
         {
             const auto & select_query = view_metadata->select.inner_query;
-            auto interpreter = InterpreterSelectQueryAnalyzer(select_query, context, SelectQueryOptions{}.noModify());
+            auto interpreter = InterpreterSelectQueryAnalyzer(
+                select_query, context, SelectQueryOptions{}.noModify().allowCompoundTableIdentifierQualification(false));
             auto query_tree = interpreter.getQueryTree();
             Names required_columns = collectSelectedColumnsFromTable(query_tree, current_storage_id, context);
 
