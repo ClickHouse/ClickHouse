@@ -22,7 +22,7 @@ namespace ErrorCodes
 
 /// A stream of a column read by ranges of marks: of a range, from the block its first row is in, the rows before it left
 /// out. A stream of a fixed width takes the bytes of the rows of the range; that of the bytes of strings, whose rows are
-/// as long as their sizes say, the blocks up to the end of the range whole, of which the consumer takes what it needs.
+/// as long as their sizes say, the blocks up to the end of the range whole, of which the caller takes what it needs.
 struct MergeTreeCompressedColumnsReader::RangeStream
 {
     RangeStream(
@@ -48,8 +48,8 @@ struct MergeTreeCompressedColumnsReader::RangeStream
     size_t range_bytes = 0;
     size_t bytes_to_skip = 0;
     size_t bytes_read = 0;
-    /// What the consumer is given of the stream, of its compressed file, and about what the range has. Only sizes what
-    /// the consumer keeps.
+    /// What the caller is given of the stream, of its compressed file, and about what the range has. Only sizes what the
+    /// caller keeps.
     size_t given_bytes = 0;
     size_t expected_bytes = 0;
     bool done = false;
@@ -66,14 +66,14 @@ struct MergeTreeCompressedColumnsReader::RangeStream
         expected_bytes = rows_of_part == 0 ? 0 : compressed_bytes * num_rows / rows_of_part + 1;
     }
 
-    /// Reads its next block of the range to `consumer`.
-    void readBlock(Consumer & consumer, size_t column, Stream which)
+    /// Its next block of the range, none if the range keeps nothing of it.
+    std::optional<ColumnBlock> readBlock(size_t column, Stream which)
     {
         const auto block = stream->readCompressedBlock();
         if (!block)
         {
             done = true;
-            return;
+            return {};
         }
 
         const size_t skipped = std::min(bytes_to_skip, block->decompressed_bytes);
@@ -82,18 +82,27 @@ struct MergeTreeCompressedColumnsReader::RangeStream
         if (element_size)
             kept = std::min(kept, range_bytes - bytes_read);
 
+        std::optional<ColumnBlock> result;
         if (kept != 0)
         {
-            consumer.addCompressedBlock(column, which, *block, skipped, kept, expected_bytes > given_bytes ? expected_bytes - given_bytes : 0);
+            result = ColumnBlock{
+                .column = column,
+                .stream = which,
+                .block = *block,
+                .skipped = skipped,
+                .kept = kept,
+                .remaining_bytes = expected_bytes > given_bytes ? expected_bytes - given_bytes : 0,
+            };
             given_bytes += block->payload.size();
         }
         bytes_read += kept;
         if (element_size && bytes_read == range_bytes)
             done = true;
+        return result;
     }
 
     /// Reads the next piece in the background, if it does not already: a read buffer of a remote disk then has it once
-    /// the consumer asks for it, rather than waiting for the request then.
+    /// it is asked for, rather than waiting for the request then.
     void prefetch() const
     {
         if (!done)
@@ -231,28 +240,42 @@ size_t MergeTreeCompressedColumnsReader::streamBytesOf(
     return part.checksums.files.at(*stream_name + ".bin").uncompressed_size;
 }
 
-size_t MergeTreeCompressedColumnsReader::read(Consumer & consumer)
+std::optional<MergeTreeCompressedColumnsReader::Piece> MergeTreeCompressedColumnsReader::readNext()
 {
-    while (readNext(consumer))
+    /// The column read last gets its next piece in the background while the others are read and the caller stages the
+    /// block, so that a reader has a request in flight for each of its columns rather than one at a time.
+    if (to_prefetch)
     {
+        readers[*to_prefetch]->prefetch();
+        to_prefetch.reset();
     }
-    return rows_read;
-}
 
-bool MergeTreeCompressedColumnsReader::readNext(Consumer & consumer)
-{
     while (true)
     {
         if (!range_rows && !startNextRange())
-            return false;
+            return {};
 
-        if (readPiece(consumer))
-            return true;
+        const auto behind = columnBehind();
+        if (!behind)
+        {
+            checkRowsRead(*range_rows);
+            const size_t rows = *range_rows;
+            rows_read += rows;
+            range_rows.reset();
+            return RangeEnd{.rows = rows};
+        }
 
-        checkRowsRead(*range_rows);
-        consumer.finishRange(*range_rows);
-        rows_read += *range_rows;
-        range_rows.reset();
+        ColumnReader & column = *readers[*behind];
+        auto block = column.readsSizesNext() ? column.sizes->readBlock(*behind, Stream::Sizes) : column.values.readBlock(*behind, Stream::Values);
+        if (!block)
+        {
+            if (prefetches)
+                column.prefetch();
+            continue;
+        }
+        if (prefetches)
+            to_prefetch = *behind;
+        return std::move(*block);
     }
 }
 
@@ -282,35 +305,20 @@ bool MergeTreeCompressedColumnsReader::startNextRange()
     return false;
 }
 
-bool MergeTreeCompressedColumnsReader::readPiece(Consumer & consumer)
+std::optional<size_t> MergeTreeCompressedColumnsReader::columnBehind() const
 {
-    size_t behind = readers.size();
+    std::optional<size_t> behind;
     for (size_t i = 0; i < readers.size(); ++i)
     {
-        if (!readers[i]->done() && (behind == readers.size() || readers[i]->rowsRead() < readers[behind]->rowsRead()))
+        if (!readers[i]->done() && (!behind || readers[i]->rowsRead() < readers[*behind]->rowsRead()))
             behind = i;
     }
-    if (behind == readers.size())
-        return false;
-
-    ColumnReader & column = *readers[behind];
-    if (column.readsSizesNext())
-        column.sizes->readBlock(consumer, behind, Stream::Sizes);
-    else
-        column.values.readBlock(consumer, behind, Stream::Values);
-
-    /// The column read gets its next piece in the background while the others are read and the consumer stages this one,
-    /// so that a reader has a request in flight for each of its columns rather than one at a time.
-    if (prefetches)
-        column.prefetch();
-
-    consumer.checkCancelled();
-    return true;
+    return behind;
 }
 
 void MergeTreeCompressedColumnsReader::checkRowsRead(size_t num_rows) const
 {
-    /// The bytes of a `String` are as many as its sizes say, which the consumer checks.
+    /// The bytes of a `String` are as many as its sizes say, which the caller checks.
     for (const auto & reader : readers)
     {
         const RangeStream & fixed = reader->sizes ? *reader->sizes : reader->values;

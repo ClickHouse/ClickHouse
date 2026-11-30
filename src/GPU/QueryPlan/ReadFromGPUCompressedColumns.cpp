@@ -29,6 +29,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace ProfileEvents
@@ -268,7 +269,7 @@ protected:
         while (true)
         {
             if (auto batch = stager.takeFinished())
-                return chunkOf(std::move(batch));
+                return stagedChunk(std::move(batch));
 
             if (!current)
             {
@@ -282,66 +283,53 @@ protected:
                     ahead->reader->prefetchStart();
             }
 
-            if (!current->reader->readNext(*current->feed))
+            const auto piece = current->reader->readNext();
+            if (!piece)
             {
-                progress(current->reader->rowsRead(), current->feed->bytes);
+                progress(current->reader->rowsRead(), current->bytes);
                 current.reset();
+                continue;
             }
+
+            if (const auto * block = std::get_if<Reader::ColumnBlock>(&*piece))
+                stage(*block);
+            else
+                stager.finishBatch(std::get<Reader::RangeEnd>(*piece).rows);
+
+            if (isCancelled())
+                throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
+            if (query_status)
+                query_status->checkTimeLimit();
         }
     }
 
 private:
-    /// Hands what the reader reads of a part to the stager, by the columns of the read.
-    class Feed final : public MergeTreeCompressedColumnsReader::Consumer
-    {
-    public:
-        using Stream = MergeTreeCompressedColumnsReader::Stream;
+    using Reader = MergeTreeCompressedColumnsReader;
 
-        Feed(GPUCompressedBlocksSource & source_, const IMergeTreeDataPart & part_) : source(source_), part(part_) { }
-
-        /// Of each column read: its name.
-        std::vector<String> names;
-        /// Of the columns read, the bytes they expand to.
-        size_t bytes = 0;
-
-        void addCompressedBlock(
-            size_t column,
-            Stream stream,
-            const CompressedReadBufferBase::CompressedBlock & block,
-            size_t skipped,
-            size_t kept,
-            size_t remaining_bytes) override
-        {
-            codecOrThrow(block.method, names[column] + (stream == Stream::Sizes ? ".size" : ""), part);
-            ProfileEvents::increment(ProfileEvents::GPUDecompressionBytes, block.payload.size());
-            source.stager.addCompressedBlock(
-                column, streamOf(stream), block.method, block.payload, block.decompressed_bytes, remaining_bytes, skipped, kept);
-            bytes += kept;
-        }
-
-        void finishRange(size_t rows) override { source.stager.finishBatch(rows); }
-
-        void checkCancelled() override
-        {
-            if (source.isCancelled())
-                throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
-            if (source.query_status)
-                source.query_status->checkTimeLimit();
-        }
-
-    private:
-        static GPU::GPUStream streamOf(Stream stream) { return stream == Stream::Sizes ? GPU::GPUStream::Sizes : GPU::GPUStream::Values; }
-
-        GPUCompressedBlocksSource & source;
-        const IMergeTreeDataPart & part;
-    };
-
-    /// A part opened: the feed before the reader, which reads into it.
+    /// A part opened, and of its columns read, the bytes they expand to.
     struct OpenPart
     {
-        std::unique_ptr<Feed> feed;
-        std::unique_ptr<MergeTreeCompressedColumnsReader> reader;
+        DataPartPtr part;
+        std::unique_ptr<Reader> reader;
+        size_t bytes = 0;
     };
+
+    void stage(const Reader::ColumnBlock & block)
+    {
+        const String & name = state->read_columns[block.column].name;
+        codecOrThrow(block.block.method, block.stream == Reader::Stream::Sizes ? name + ".size" : name, *current->part);
+        ProfileEvents::increment(ProfileEvents::GPUDecompressionBytes, block.block.payload.size());
+        stager.addCompressedBlock(
+            block.column,
+            block.stream == Reader::Stream::Sizes ? GPU::GPUStream::Sizes : GPU::GPUStream::Values,
+            block.block.method,
+            block.block.payload,
+            block.block.decompressed_bytes,
+            block.remaining_bytes,
+            block.skipped,
+            block.kept);
+        current->bytes += block.kept;
+    }
 
     /// Opens the next part no source took yet, of the columns read, in ranges of a batch each.
     std::optional<OpenPart> openNextPart()
@@ -352,16 +340,12 @@ private:
 
         const PartToRead & part_to_read = state->parts[part_index];
         const IMergeTreeDataPart & part = *part_to_read.part;
-        auto feed = std::make_unique<Feed>(*this, part);
-        for (const auto & column : state->read_columns)
-            feed->names.push_back(column.name);
-
-        auto reader = std::make_unique<MergeTreeCompressedColumnsReader>(
+        auto reader = std::make_unique<Reader>(
             part, state->read_columns, state->reader_settings, batchRangesOf(part, part_to_read.ranges, state->batch_rows));
-        return OpenPart{.feed = std::move(feed), .reader = std::move(reader)};
+        return OpenPart{.part = part_to_read.part, .reader = std::move(reader)};
     }
 
-    Chunk chunkOf(std::unique_ptr<GPU::GPUHostBatch> batch) const
+    Chunk stagedChunk(std::unique_ptr<GPU::GPUHostBatch> batch) const
     {
         Chunk chunk(Columns{}, std::max<size_t>(batch->rows, 1));
         chunk.getChunkInfos().add(std::make_shared<StagedBatchInfo>(
@@ -403,7 +387,7 @@ protected:
         for (const auto & column : batch->columns())
             device->addColumn(column.view());
         device->hold(std::move(batch));
-        chunk = chunkOf(std::move(device));
+        chunk = toChunk(std::move(device));
     }
 
 private:

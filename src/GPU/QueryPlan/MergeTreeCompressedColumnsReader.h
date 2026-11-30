@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <optional>
+#include <variant>
 #include <vector>
 
 namespace DB
@@ -17,11 +18,11 @@ class IMergeTreeDataPart;
 class MergeTreeReaderStream;
 
 /** Reads columns of a wide part by their marks, as `MergeTreeReaderWide` reads them but without the uncompressed cache,
-  * for a consumer that decompresses them elsewhere, such as a GPU: as the compressed blocks they are stored in.
+  * for a caller that decompresses them elsewhere, such as a GPU: as the compressed blocks they are stored in.
   *
   * It reads by ranges of marks, each range of every column from the block its first row is in, by the marks of the
-  * column's streams, so that the consumer has every column of exactly the rows of a range once `finishRange` tells it.
-  * The columns of a range are read together, always the one that is furthest behind in rows.
+  * column's streams, so that the caller has every column of exactly the rows of a range at its `RangeEnd`. The columns
+  * of a range are read together, always the one that is furthest behind in rows.
   *
   * A column of values of varying width - a `String` - is two streams: its bytes, in the column's own file, and their
   * sizes, in the `.size` stream, which are read a little ahead of the bytes. Its sizes are of exactly the rows of a
@@ -38,25 +39,26 @@ public:
         Sizes,
     };
 
-    class Consumer
+    /// A block of a stream of column `column`, as it is stored. Of its decompressed bytes, the column takes `kept` from
+    /// `skipped` on: a read of a range of marks takes a block whole, and the rows before and after the range out of it.
+    /// `remaining_bytes` is about what is left of the stream, compressed, to size what the caller keeps.
+    struct ColumnBlock
     {
-    public:
-        virtual ~Consumer() = default;
-
-        /// A block of a stream of column `column`, as it is stored. Of its decompressed bytes, the column takes `kept`
-        /// from `skipped` on: a read of a range of marks takes a block whole, and the rows before and after the range
-        /// out of it. `remaining_bytes` is about what is left of the stream, compressed, to size what the consumer keeps.
-        virtual void addCompressedBlock(
-            size_t column, Stream stream, const CompressedReadBufferBase::CompressedBlock & block, size_t skipped, size_t kept, size_t remaining_bytes)
-            = 0;
-
-
-        /// The range read ends: every column has `rows` rows of it.
-        virtual void finishRange(size_t rows) = 0;
-
-        /// Between pieces, for the consumer to stop the read by throwing.
-        virtual void checkCancelled() = 0;
+        size_t column;
+        Stream stream;
+        CompressedReadBufferBase::CompressedBlock block;
+        size_t skipped;
+        size_t kept;
+        size_t remaining_bytes;
     };
+
+    /// The range read ends: every column has `rows` rows of it.
+    struct RangeEnd
+    {
+        size_t rows;
+    };
+
+    using Piece = std::variant<ColumnBlock, RangeEnd>;
 
     /// Reads the `ranges` of `part`, one range of every row where there are none, as the compressed blocks of its columns.
     MergeTreeCompressedColumnsReader(
@@ -67,12 +69,9 @@ public:
 
     ~MergeTreeCompressedColumnsReader();
 
-    /// Reads every column to `consumer`, range after range, and returns the number of rows read.
-    size_t read(Consumer & consumer);
-
-    /// Reads the next piece to `consumer`: a compressed block of the column furthest behind. Returns false
-    /// once every range is read; `rowsRead` is then the number of rows read.
-    bool readNext(Consumer & consumer);
+    /// The next piece, range after range: a compressed block of the column furthest behind, whose payload is valid until the
+    /// next call, or the end of a range. None once every range is read; `rowsRead` is then the number of rows read.
+    std::optional<Piece> readNext();
     size_t rowsRead() const { return rows_read; }
 
     /// Of a part on a remote disk with `remote_filesystem_read_prefetch`: starts the first range and prefetches the first
@@ -98,8 +97,8 @@ private:
 
     /// Starts the next range of rows, returns false if there is none.
     bool startNextRange();
-    /// Reads one piece of the current range, returns false once the range is read.
-    bool readPiece(Consumer & consumer);
+    /// The column of the current range furthest behind in rows, none once the range is read.
+    std::optional<size_t> columnBehind() const;
     /// Checks that every column has exactly `num_rows` rows of the range read.
     void checkRowsRead(size_t num_rows) const;
 
@@ -111,6 +110,8 @@ private:
     size_t next_range = 0;
     /// The rows of the range being read.
     std::optional<size_t> range_rows;
+    /// The column of the last block read, which gets its next piece in the background once the caller has taken it.
+    std::optional<size_t> to_prefetch;
     size_t rows_read = 0;
 };
 
