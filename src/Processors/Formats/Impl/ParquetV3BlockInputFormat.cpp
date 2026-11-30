@@ -692,12 +692,11 @@ void ParquetFileBucketInfo::deserialize(ReadBuffer & buffer, size_t protocol_ver
     size_t size_chunks = 0;
     readVarUInt(size_chunks, buffer);
     row_group_ids = RowGroupIndices{};
-    row_group_ids.resize(size_chunks);
     size_t bucket = 0;
     for (size_t i = 0; i < size_chunks; ++i)
     {
         readVarUInt(bucket, buffer);
-        row_group_ids[i] = bucket;
+        row_group_ids.push_back(bucket);
     }
 
     byte_range.reset();

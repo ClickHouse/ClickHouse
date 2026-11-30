@@ -303,10 +303,10 @@ void IcebergObjectSerializableInfo::deserializeForClusterFunctionProtocol(ReadBu
     {
         size_t pos_delete_obj_size = 0;
         readVarUInt(pos_delete_obj_size, in);
-        position_deletes_objects.resize(pos_delete_obj_size);
+        position_deletes_objects.clear();
         for (size_t i = 0; i < pos_delete_obj_size; ++i)
         {
-            Iceberg::PositionDeleteObject & pos_delete_obj = position_deletes_objects[i];
+            Iceberg::PositionDeleteObject & pos_delete_obj = position_deletes_objects.emplace_back();
             readStringBinary(pos_delete_obj.file_path, in);
             readStringBinary(pos_delete_obj.file_format, in);
             size_t has_reference_path = 0;
@@ -339,10 +339,10 @@ void IcebergObjectSerializableInfo::deserializeForClusterFunctionProtocol(ReadBu
     {
         size_t eq_delete_obj_size = 0;
         readVarUInt(eq_delete_obj_size, in);
-        equality_deletes_objects.resize(eq_delete_obj_size);
+        equality_deletes_objects.clear();
         for (size_t i = 0; i < eq_delete_obj_size; ++i)
         {
-            Iceberg::EqualityDeleteObject & eq_delete_obj = equality_deletes_objects[i];
+            Iceberg::EqualityDeleteObject & eq_delete_obj = equality_deletes_objects.emplace_back();
             readStringBinary(eq_delete_obj.file_path, in);
             readStringBinary(eq_delete_obj.file_format, in);
             readVarInt(eq_delete_obj.schema_id, in);
@@ -409,7 +409,6 @@ void IcebergObjectSerializableInfo::deserializeForClusterFunctionProtocol(ReadBu
         size_t identity_partition_columns_size = 0;
         readVarUInt(identity_partition_columns_size, in);
         identity_partition_columns.clear();
-        identity_partition_columns.reserve(identity_partition_columns_size);
         for (size_t i = 0; i < identity_partition_columns_size; ++i)
         {
             String name;

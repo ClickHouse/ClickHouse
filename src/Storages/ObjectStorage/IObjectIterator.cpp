@@ -65,48 +65,60 @@ ObjectIteratorWithPathAndFileFilter::ObjectIteratorWithPathAndFileFilter(
 {
 }
 
+bool ObjectIteratorWithPathAndFileFilter::acceptObject(const ObjectInfoPtr & object)
+{
+    if (emit_profile_events)
+        ProfileEvents::increment(ProfileEvents::ObjectStorageListedObjects);
+
+    if (filter_actions)
+    {
+        const auto key = object->getPath();
+        std::vector<std::string> keys({key});
+
+        /// Must be the formatter the `_path` column is produced with: this filter is
+        /// evaluated against that column's values.
+        const auto path = formatObjectPath(*configuration, key, /*include_connection_info=*/false);
+
+        VirtualColumnUtils::filterByPathOrFile(
+            keys, std::vector<std::string>{path}, filter_actions,
+            virtual_columns, hive_partition_columns, getContext());
+
+        if (keys.empty())
+        {
+            if (emit_profile_events)
+                ProfileEvents::increment(ProfileEvents::ObjectStoragePredicateFilteredObjects);
+            LOG_TRACE(log, "Filtered out object: {}", object->getPath());
+            return false;
+        }
+    }
+
+    if (file_progress_callback)
+    {
+        if (auto metadata = object->getObjectMetadata())
+            file_progress_callback(FileProgress(0, metadata->size_bytes));
+        else if (auto hint = object->getFileSizeHint())
+            file_progress_callback(FileProgress(0, *hint));
+    }
+
+    return true;
+}
+
 ObjectInfoPtr ObjectIteratorWithPathAndFileFilter::next(size_t id)
 {
-    while (true)
+    while (auto object = iterator->next(id))
     {
-        auto object = iterator->next(id);
-        if (!object)
-            break;
+        if (acceptObject(object))
+            return object;
+    }
+    return {};
+}
 
-        if (emit_profile_events)
-            ProfileEvents::increment(ProfileEvents::ObjectStorageListedObjects);
-
-        if (filter_actions)
-        {
-            const auto key = object->getPath();
-            std::vector<std::string> keys({key});
-
-            /// Must be the formatter the `_path` column is produced with: this filter is
-            /// evaluated against that column's values.
-            const auto path = formatObjectPath(*configuration, key, /*include_connection_info=*/false);
-
-            VirtualColumnUtils::filterByPathOrFile(
-                keys, std::vector<std::string>{path}, filter_actions,
-                virtual_columns, hive_partition_columns, getContext());
-
-            if (keys.empty())
-            {
-                if (emit_profile_events)
-                    ProfileEvents::increment(ProfileEvents::ObjectStoragePredicateFilteredObjects);
-                LOG_TRACE(log, "Filtered out object: {}", object->getPath());
-                continue;
-            }
-        }
-
-        if (file_progress_callback)
-        {
-            if (auto metadata = object->getObjectMetadata())
-                file_progress_callback(FileProgress(0, metadata->size_bytes));
-            else if (auto hint = object->getFileSizeHint())
-                file_progress_callback(FileProgress(0, *hint));
-        }
-
-        return object;
+ObjectInfoPtr ObjectIteratorWithPathAndFileFilter::nextIfReady(size_t id)
+{
+    while (auto object = iterator->nextIfReady(id))
+    {
+        if (acceptObject(object))
+            return object;
     }
     return {};
 }
@@ -181,6 +193,17 @@ ObjectInfoPtr ObjectIteratorSplitByBuckets::next(size_t id)
         }
         objects_split_cv.notify_all();
     }
+}
+
+ObjectInfoPtr ObjectIteratorSplitByBuckets::nextIfReady(size_t)
+{
+    std::lock_guard lock(mutex);
+    if (pending_objects_info.empty())
+        return {};
+
+    auto result = std::move(pending_objects_info.front());
+    pending_objects_info.pop();
+    return result;
 }
 
 ObjectInfos ObjectIteratorSplitByBuckets::splitToBuckets(const ObjectInfoPtr & object_info) const

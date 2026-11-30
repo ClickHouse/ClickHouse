@@ -2953,6 +2953,14 @@ ObjectInfoPtr StorageObjectStorageSource::GlobIterator::next(size_t processor)
     return object_info;
 }
 
+ObjectInfoPtr StorageObjectStorageSource::GlobIterator::nextIfReady(size_t)
+{
+    std::lock_guard lock(next_mutex);
+    if (index >= object_infos.size())
+        return {};
+    return object_infos[index++];
+}
+
 ObjectInfoPtr StorageObjectStorageSource::GlobIterator::nextUnlocked(size_t /* processor */)
 {
     bool current_batch_processed = object_infos.empty() || index >= object_infos.size();

@@ -349,6 +349,7 @@ public:
     ~GlobIterator() override = default;
 
     ObjectInfoPtr next(size_t processor) override;
+    ObjectInfoPtr nextIfReady(size_t processor) override;
 
     size_t estimatedKeysCount() override;
 
