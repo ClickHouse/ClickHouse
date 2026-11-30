@@ -228,6 +228,15 @@ public:
         return std::nullopt;
     }
 
+    std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const NamesAndTypesList & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    {
+        std::lock_guard lock{nested_mutex};
+        if (nested)
+            return nested->getMinMaxCountStatistics(columns, nullptr, query_context);
+        return std::nullopt;
+    }
+
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override
     {
         std::lock_guard lock{nested_mutex};

@@ -404,6 +404,22 @@ std::optional<UInt64> StorageObjectStorageCluster::totalRowsInSnapshot(const Sto
     return configuration->totalRows(query_context, state);
 }
 
+std::optional<MinMaxCountStatistics>
+StorageObjectStorageCluster::getMinMaxCountStatistics(
+    const NamesAndTypesList & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
+{
+    if (!configuration->isDataLakeConfiguration())
+        return std::nullopt;
+
+    configuration->lazyInitializeIfNeeded(object_storage, query_context);
+
+    std::optional<DataLakeTableStateSnapshot> state;
+    if (storage_snapshot && storage_snapshot->metadata)
+        state = storage_snapshot->metadata->datalake_table_state;
+
+    return configuration->getMinMaxCountStatistics(columns, query_context, state);
+}
+
 std::optional<UInt64> StorageObjectStorageCluster::totalBytes(ContextPtr query_context) const
 {
     if (query_context->totalsWithoutStorageAccess())
