@@ -14,7 +14,7 @@ namespace ErrorCodes
 [[maybe_unused]] static bool isPathRelative(const std::filesystem::path & path)
 {
     for (const auto & step : path)
-        if (step.string() == "..")
+        if (pathToGenericString(step) == "..")
             return true;
 
     return false;
@@ -31,7 +31,7 @@ NormalizedPath normalizePath(std::string path)
 
 #ifndef NDEBUG
     if (isPathRelative(lexically_normal))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Path '{}' should not be used in disks", lexically_normal.string());
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Path '{}' should not be used in disks", pathToGenericString(lexically_normal));
 #endif
 
     /// Remove leftovers from the ends

@@ -860,6 +860,7 @@ def main():
             fsync_dir = f"{Utils.cwd()}/ci/tmp/windows-fsync"
             freeze_dir = f"{Utils.cwd()}/ci/tmp/windows-freeze"
             unicode_dir = f"{Utils.cwd()}/ci/tmp/windows-unicode-files"
+            plain_rewritable_dir = f"{Utils.cwd()}/ci/tmp/windows-plain-rewritable"
             wine_commands = [
                 ("Initialize the Wine prefix", f"{wine_env} wine wineboot --init"),
                 ("clickhouse.exe --version", f"{wine_env} wine {build_dir}/programs/clickhouse.exe --version"),
@@ -915,6 +916,23 @@ def main():
                     f" input_format_record_errors_file_path = 'Z:{unicode_dir}/café.csv' FORMAT Null\""
                     f" && test \"$(cat {unicode_dir}/café.csv)\" = 'keep this log'"
                     f" && test -s {unicode_dir}/café.csv_new",
+                ),
+                # A top-level directory named outside ASCII on a `plain_rewritable` disk: created
+                # by one process and listed by another, which reloads it from the metadata. The
+                # probe for reserved names must not convert the name through the code page.
+                # `disks --query` exits with zero even when the command fails, so only the
+                # listing tells what happened.
+                (
+                    "plain_rewritable directory named outside ASCII",
+                    f"rm -rf {plain_rewritable_dir} && mkdir -p {plain_rewritable_dir}/objects"
+                    f" && printf '<clickhouse><path>{plain_rewritable_dir}/data/</path><storage_configuration><disks><p>"
+                    f"<type>object_storage</type><object_storage_type>local</object_storage_type>"
+                    f"<metadata_type>plain_rewritable</metadata_type><path>{plain_rewritable_dir}/objects/</path>"
+                    f"</p></disks></storage_configuration></clickhouse>' > {plain_rewritable_dir}/config.xml"
+                    f" && LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe disks"
+                    f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"mkdir резерв\""
+                    f" && test \"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe disks"
+                    f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"list .\")\" = резерв",
                 ),
                 # The numeric stack traces of `system.errors` must not publish runtime
                 # addresses, which defeat ASLR: a frame in the executable is stored as its

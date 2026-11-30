@@ -154,7 +154,17 @@ static void processTableFiles(const fs::path & data_path, String dst_path, bool 
     if (test_mode)
         dst_path = joinDestinationPath(dst_path, "store");
     else
-        dst_path = pathToGenericString(fs::canonical(pathFromString(dst_path)));
+    {
+        const auto canonical_dst = fs::canonical(pathFromString(dst_path));
+        /// `processDirectory` creates its output before it lists its input, so a destination inside the source
+        /// would be visited as a subdirectory and copied into itself without end. Compare canonical paths, so that
+        /// a symlink to a directory of the source is caught as well.
+        const auto relative_to_source = canonical_dst.lexically_relative(fs::canonical(data_path));
+        if (!relative_to_source.empty() && *relative_to_source.begin() != "..")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The output directory {} is inside the metadata path {}", pathToString(canonical_dst), pathToString(data_path));
+        dst_path = pathToGenericString(canonical_dst);
+    }
 
     processDirectory(data_path, dst_path, test_mode, link);
 }

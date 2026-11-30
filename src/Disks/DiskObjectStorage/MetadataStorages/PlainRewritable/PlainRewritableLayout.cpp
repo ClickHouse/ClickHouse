@@ -1,5 +1,6 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/PlainRewritableLayout.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
+#include <base/pathToString.h>
 
 #include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
@@ -7,7 +8,6 @@
 #include <Common/getRandomASCIIString.h>
 
 #include <base/find_symbols.h>
-#include <base/pathToString.h>
 
 #include <fmt/format.h>
 
@@ -93,7 +93,8 @@ std::optional<std::string> PlainRewritableLayout::getRemovedNameOfLocalPath(cons
     if (normalized_path.empty())
         return std::nullopt;
 
-    auto name = normalized_path.begin()->string();
+    /// Not `string()`: on Windows that converts through the active code page and throws for a name outside it.
+    auto name = pathToGenericString(*normalized_path.begin());
     if (!isRemovedName(name))
         return std::nullopt;
 
