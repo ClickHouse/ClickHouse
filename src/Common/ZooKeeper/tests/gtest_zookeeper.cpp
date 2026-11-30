@@ -1,16 +1,19 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 
+#include <Common/ZooKeeper/TestKeeper.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperArgs.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperIO.h>
+#include <Core/ServerUUID.h>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -86,6 +89,108 @@ private:
 
     mutable std::mutex mutex;
     std::shared_ptr<const GetCallback> latest_get_callback;
+};
+
+/// Forwards everything to a `TestKeeper`. When the first `set` of a session node fails with `ZNONODE`, it creates the node
+/// and sets it once before delivering that response, as other sessions of the same server starting meanwhile would.
+class ConcurrentSessionNodeKeeper final : public IKeeper
+{
+public:
+    const String & getSessionPath() const { return session_path; }
+
+    void set(const String & path, const String & data, int32_t version, SetCallback callback) override
+    {
+        if (!session_path.empty() || !path.starts_with("/clickhouse/sessions/"))
+        {
+            keeper.set(path, data, version, std::move(callback));
+            return;
+        }
+
+        auto response = await<SetResponse>([&](SetCallback cb) { keeper.set(path, data, version, std::move(cb)); });
+        if (response.error == Error::ZNONODE)
+        {
+            for (size_t pos = path.find('/', 1); pos != String::npos; pos = path.find('/', pos + 1))
+                createNode(path.substr(0, pos), /*allow_existing=*/ true);
+            createNode(path, /*allow_existing=*/ false);
+
+            auto set_response = await<SetResponse>([&](SetCallback cb) { keeper.set(path, "", -1, std::move(cb)); });
+            if (set_response.error != Error::ZOK || set_response.stat.version != 1)
+                throw Coordination::Exception(set_response.error, "Unexpected version {} of {}", set_response.stat.version, path);
+
+            session_path = path;
+        }
+        callback(response);
+    }
+
+    bool isExpired() const override { return keeper.isExpired(); }
+    silk::FiberEvent & getExpiredEvent() override { return keeper.getExpiredEvent(); }
+    std::optional<int8_t> getConnectedNodeIdx() const override { return keeper.getConnectedNodeIdx(); }
+    String getConnectedHostPort() const override { return keeper.getConnectedHostPort(); }
+    int64_t getConnectionXid() const override { return keeper.getConnectionXid(); }
+    int64_t getSessionID() const override { return keeper.getSessionID(); }
+    int64_t getLastZXIDSeen() const override { return keeper.getLastZXIDSeen(); }
+    bool isFeatureEnabled(KeeperFeatureFlag flag) const override { return keeper.isFeatureEnabled(flag); }
+    const KeeperFeatureFlags * getKeeperFeatureFlags() const override { return keeper.getKeeperFeatureFlags(); }
+    void finalize(const String & reason) override { keeper.finalize(reason); }
+
+    void create(const String & path, const String & data, bool is_ephemeral, bool is_sequential, const ACLs & acls, CreateCallback callback) override
+    {
+        keeper.create(path, data, is_ephemeral, is_sequential, acls, std::move(callback));
+    }
+    void remove(const String & path, int32_t version, RemoveCallback callback) override { keeper.remove(path, version, std::move(callback)); }
+    void removeRecursive(const String & path, uint32_t limit, RemoveRecursiveCallback callback) override
+    {
+        keeper.removeRecursive(path, limit, std::move(callback));
+    }
+    void listRecursive(const String & path, uint32_t limit, ListRecursiveCallback callback) override
+    {
+        keeper.listRecursive(path, limit, std::move(callback));
+    }
+    void listWithOptions(const String & path, const ListOptions & options, ListWithOptionsCallback callback, WatchCallbackPtrOrEventPtr watch) override
+    {
+        keeper.listWithOptions(path, options, std::move(callback), std::move(watch));
+    }
+    void exists(const String & path, ExistsCallback callback, WatchCallbackPtrOrEventPtr watch) override
+    {
+        keeper.exists(path, std::move(callback), std::move(watch));
+    }
+    void get(const String & path, GetCallback callback, WatchCallbackPtrOrEventPtr watch) override
+    {
+        keeper.get(path, std::move(callback), std::move(watch));
+    }
+    void list(const String & path, ListRequestType type, ListCallback callback, WatchCallbackPtrOrEventPtr watch, bool with_stat, bool with_data) override
+    {
+        keeper.list(path, type, std::move(callback), std::move(watch), with_stat, with_data);
+    }
+    void check(const String & path, int32_t version, CheckCallback callback) override { keeper.check(path, version, std::move(callback)); }
+    void sync(const String & path, SyncCallback callback) override { keeper.sync(path, std::move(callback)); }
+    void reconfig(std::string_view joining, std::string_view leaving, std::string_view new_members, int32_t version, ReconfigCallback callback) override
+    {
+        keeper.reconfig(joining, leaving, new_members, version, std::move(callback));
+    }
+    void multi(std::span<const RequestPtr> requests, MultiCallback callback) override { keeper.multi(requests, std::move(callback)); }
+    void multi(const Requests & requests, MultiCallback callback) override { keeper.multi(requests, std::move(callback)); }
+    void getACL(const String & path, GetACLCallback callback) override { keeper.getACL(path, std::move(callback)); }
+
+private:
+    template <typename Response, typename Send>
+    static Response await(Send && send)
+    {
+        auto promise = std::make_shared<std::promise<Response>>();
+        auto future = promise->get_future();
+        send([promise](const Response & response) { promise->set_value(response); });
+        return future.get();
+    }
+
+    void createNode(const String & path, bool allow_existing)
+    {
+        auto error = await<CreateResponse>([&](CreateCallback cb) { keeper.create(path, "", false, false, {}, std::move(cb)); }).error;
+        if (error != Error::ZOK && !(allow_existing && error == Error::ZNODEEXISTS))
+            throw Coordination::Exception::fromPath(error, path);
+    }
+
+    TestKeeper keeper{zkutil::ZooKeeperArgs{}};
+    String session_path;
 };
 
 }
@@ -478,4 +583,33 @@ TEST(ZooKeeperTest, RemoveRootPathOfChrootNode)
     create.path_created = chroot + "/node";
     create.removeRootPath(chroot);
     EXPECT_EQ(create.path_created, "/node");
+}
+
+TEST(ZooKeeperTest, InitSessionAfterConcurrentCreationOfSessionNode)
+{
+    /// The session node path contains the server UUID, which must be set in a server.
+    if (DB::ServerUUID::tryGet() == UUIDHelpers::Nil)
+        DB::ServerUUID::setRandomForUnitTests();
+
+    /// Declared before `zk`, which keeps the factory.
+    ConcurrentSessionNodeKeeper * keeper = nullptr;
+    auto zk = zkutil::ZooKeeper::createFromImpl([&keeper]() -> std::unique_ptr<IKeeper>
+    {
+        auto impl = std::make_unique<ConcurrentSessionNodeKeeper>();
+        keeper = impl.get();
+        return impl;
+    });
+
+    /// The node was created between the session's `set` and `create`.
+    ASSERT_FALSE(keeper->getSessionPath().empty());
+
+    /// The new session has started after the concurrent ones, which left version 1.
+    Coordination::Stat stat;
+    ASSERT_TRUE(zk->exists(keeper->getSessionPath(), &stat));
+    EXPECT_EQ(stat.version, 2);
+
+    Coordination::Requests requests{zkutil::makeCreateRequest("/created_by_the_new_session", "", zkutil::CreateMode::Persistent)};
+    EXPECT_NO_THROW(zk->multi(requests, /*check_session_valid=*/ true));
+    EXPECT_FALSE(zk->expired());
+    EXPECT_TRUE(zk->exists("/created_by_the_new_session"));
 }
