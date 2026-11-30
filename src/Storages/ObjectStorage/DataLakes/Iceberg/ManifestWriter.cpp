@@ -667,9 +667,9 @@ void Manifest::setAddedEntriesLineage(Int64 snapshot_id, Int64 sequence_number)
     added_entries_sequence_number = sequence_number;
 }
 
-void Manifest::setSchema(Poco::JSON::Object::Ptr schema_)
+void Manifest::setSchema(const Poco::JSON::Object::Ptr & schema_)
 {
-    schema = std::move(schema_);
+    schema = schema_;
 }
 
 void Manifest::write(WriteBuffer & buf, const Poco::JSON::Object::Ptr & metadata, const Poco::JSON::Object::Ptr & snapshot) const

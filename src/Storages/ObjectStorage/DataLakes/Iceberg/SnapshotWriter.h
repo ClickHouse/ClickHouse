@@ -35,7 +35,7 @@ struct ManifestListEntry
     std::optional<Int64> min_sequence_number;
 
     /// Carries over the lineage of earlier snapshots, whose row ids are not known.
-    bool keepsLineage() const;
+    [[nodiscard]] bool keepsLineage() const;
 };
 
 /// A new snapshot of a table, which references its manifests through its manifest list.
@@ -43,7 +43,7 @@ class Snapshot
 {
 public:
     /// `snapshot` is the snapshot object of `metadata`, with its manifest list at `manifest_list_path`.
-    Snapshot(Poco::JSON::Object::Ptr metadata_, Poco::JSON::Object::Ptr snapshot_, IcebergPathFromMetadata manifest_list_path_);
+    Snapshot(const Poco::JSON::Object::Ptr & metadata_, const Poco::JSON::Object::Ptr & snapshot_, IcebergPathFromMetadata manifest_list_path_);
 
     void addManifest(const Manifest & manifest);
     void addManifest(ManifestListEntry entry);
@@ -60,9 +60,9 @@ public:
     void writeManifestListToObjectStorage(
         const ObjectStoragePtr & object_storage, const IcebergPathResolver & path_resolver, const ContextPtr & context);
 
-    const Poco::JSON::Object::Ptr & getSnapshotObject() const { return snapshot; }
-    const IcebergPathFromMetadata & getManifestListPath() const { return manifest_list_path; }
-    const std::vector<ManifestListEntry> & getManifests() const { return manifests; }
+    [[nodiscard]] const Poco::JSON::Object::Ptr & getSnapshotObject() const { return snapshot; }
+    [[nodiscard]] const IcebergPathFromMetadata & getManifestListPath() const { return manifest_list_path; }
+    [[nodiscard]] const std::vector<ManifestListEntry> & getManifests() const { return manifests; }
 
 private:
     Poco::JSON::Object::Ptr metadata;
