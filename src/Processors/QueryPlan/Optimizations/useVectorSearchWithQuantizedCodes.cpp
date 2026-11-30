@@ -466,8 +466,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
 
     if (!with_rescoring)
     {
-        /// Replace the distance node in place, so that every consumer of it (the sort key, a projection, an expression
-        /// over it) gets the approximate distance, and the output header does not change.
+        /// Replace the distance node in place: all its consumers get the approximate distance, and the header is unchanged.
         const auto & approx_header = inner_expression_node.step->getOutputHeader();
         const ActionsDAG::Node * converted = &expression.addInput(approx_column_name, approx_header->getByName(approx_column_name).type);
         if (is_l2)
@@ -482,8 +481,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
             converted = &expression.addCast(*converted, sort_column_node->result_type, {}, context);
         const_cast<ActionsDAG::Node &>(*sort_column_node) = ActionsDAG::createAlias(*converted, sort_column_node->result_name);
 
-        /// Keep the inputs, so that an unused one is not passed through. The pruning below drops `vec` from the read when
-        /// nothing else needs it.
+        /// Keep the inputs, so that an unused one is not passed through.
         expression.removeUnusedActions(/*allow_remove_inputs=*/false);
         expression_node->children = {&inner_expression_node};
         expression_node->step->updateInputHeader(approx_header);
