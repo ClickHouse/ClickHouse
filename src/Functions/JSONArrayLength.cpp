@@ -145,7 +145,7 @@ REGISTER_FUNCTION(JSONArrayLength)
     FunctionDocumentation::Description description = R"(
 Returns the number of elements in the outermost JSON array.
 The function returns `NULL` if input JSON string is invalid.
-For an argument of another type, the result is the same as for its JSON text, as `toJSONString` writes it.
+For an argument of another type, the result follows from the type and the format settings: the number of elements if its JSON form is an array, otherwise `NULL`.
 So an `Array` returns its length, and a `JSON` value returns `NULL`.
     )";
     FunctionDocumentation::Syntax syntax = "JSONArrayLength(json)";
