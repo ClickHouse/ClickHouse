@@ -26,6 +26,7 @@ namespace QueryPlanSerializationSetting
 {
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
+    extern const QueryPlanSerializationSettingsBool enable_nullable_keys_in_fixed_and_packed_string_aggregation;
     extern const QueryPlanSerializationSettingsNonZeroUInt64 max_block_size;
     extern const QueryPlanSerializationSettingsFloat min_hit_rate_to_use_consecutive_keys_optimization;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
@@ -147,6 +148,10 @@ void CubeStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt
         && version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, {}))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
+    if (params.enable_fixed_and_packed_string_keys && params.enable_nullable_fixed_and_packed_string_keys
+        && version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_KEYS_IN_FIXED_AND_PACKED_STRING_SETTING
+        && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), params.keys, {}))
+        settings[QueryPlanSerializationSetting::enable_nullable_keys_in_fixed_and_packed_string_aggregation] = true;
 }
 
 void CubeStep::serialize(Serialization & ctx) const
@@ -225,6 +230,8 @@ QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
     /// columns and the non-final output would be built over the wrong column type. The writer's
     /// planner-built params carry `only_merge = false` as well.
     params.only_merge = false;
+    params.enable_nullable_fixed_and_packed_string_keys
+        = ctx.settings[QueryPlanSerializationSetting::enable_nullable_keys_in_fixed_and_packed_string_aggregation];
 
     return std::make_unique<CubeStep>(ctx.input_headers.front(), std::move(params), final, use_nulls);
 }

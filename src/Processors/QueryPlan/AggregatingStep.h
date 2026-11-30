@@ -30,6 +30,10 @@ bool aggregationCanUsePackedStringKeys(const Block & header, const Names & keys,
 bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
+/// The same with a nullable key: whether `Aggregator::Params::enable_nullable_fixed_and_packed_string_keys` can affect it.
+bool aggregationCanUseFixedAndPackedStringKeysWithNullableKey(
+    const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
+
 /// Whether `dag` forwards the column `name` unchanged (possibly through aliases). Guards the GROUP BY top-K
 /// optimization: the heap ranks the aggregation keys, so every expression between the aggregation and the sort
 /// must hand the sorted key through untouched. If such an expression computed a new value and published it under

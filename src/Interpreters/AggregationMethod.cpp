@@ -188,22 +188,39 @@ void AggregationMethodKeysAndPackedString<TData>::insertKeyIntoColumns(
     const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings *)
 {
     /// The caller has already shuffled the columns into the order of the key's bytes (see
-    /// `shuffleKeyColumns`), so the fixed-width values map onto the columns sequentially; the `String` column
-    /// has no value size.
+    /// `shuffleKeyColumns`), so the fixed-width values map onto the columns sequentially and the `String` column is last.
     const char * fixed_values = reinterpret_cast<const char *>(&key.keys);
-    for (size_t i = 0; i < key_columns.size(); ++i)
+    const char * const fixed_end = fixed_values + sizeof(key.keys);
+    const size_t string_column = key_columns.size() - 1;
+    chassert(key_sizes[string_column] == 0);
+
+    for (size_t i = 0; i < string_column; ++i)
     {
-        if (key_sizes[i] == 0)
+        key_columns[i]->insertData(fixed_values, key_sizes[i]);
+        fixed_values += key_sizes[i];
+    }
+
+    /// The byte after the fixed-width values holds the null flags in this order: zero, or past the end of `keys`, without
+    /// a nullable key. The default of a `Nullable` or `LowCardinality(Nullable)` column is NULL.
+    const unsigned null_flags = fixed_values < fixed_end ? static_cast<UInt8>(*fixed_values) : 0;
+
+    /// The column of a `LowCardinality(String)` key is a `ColumnLowCardinality`, which inserts the string into its
+    /// dictionary. An empty string may have no data, and a `Nullable` column takes a null pointer for NULL.
+    const auto str = static_cast<std::string_view>(key.str);
+    if ((null_flags >> string_column) & 1)
+        key_columns[string_column]->insertDefault();
+    else
+        key_columns[string_column]->insertData(str.data() ? str.data() : "", str.size());
+
+    if (unlikely(null_flags & ((1u << string_column) - 1)))
+    {
+        for (size_t i = 0; i < string_column; ++i)
         {
-            /// The column of a `LowCardinality(String)` key is a `ColumnLowCardinality`, which inserts the
-            /// string into its dictionary.
-            const auto str = static_cast<std::string_view>(key.str);
-            key_columns[i]->insertData(str.data(), str.size());
-        }
-        else
-        {
-            key_columns[i]->insertData(fixed_values, key_sizes[i]);
-            fixed_values += key_sizes[i];
+            if ((null_flags >> i) & 1)
+            {
+                key_columns[i]->popBack(1);
+                key_columns[i]->insertDefault();
+            }
         }
     }
 }

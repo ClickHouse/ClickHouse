@@ -69,6 +69,28 @@ SELECT 'String and LowCardinality(String) shards, adaptive aggregator disabled',
 FROM (SELECT k, s, count() AS c FROM dist_mixed_05617 GROUP BY k, s)
 SETTINGS enable_adaptive_aggregator = 0;
 
+-- The same for shards that store a nullable string key as `Nullable(String)` and as `LowCardinality(Nullable(String))`:
+-- both build the same key, with a byte of null flags, and NULL is a group of its own.
+CREATE TABLE shard_0.t_mixed_nullable (k UInt64, s Nullable(String)) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.t_mixed_nullable (k UInt64, s LowCardinality(Nullable(String))) ENGINE = MergeTree ORDER BY k;
+INSERT INTO shard_0.t_mixed_nullable SELECT number % 20000, multiIf(number % 5 = 0, NULL, number % 3 = 0, '', concat('string_', toString(number % 7))) FROM numbers(200000);
+INSERT INTO shard_1.t_mixed_nullable SELECT * FROM shard_0.t_mixed_nullable;
+CREATE TABLE dist_mixed_nullable_05617 (k UInt64, s Nullable(String))
+ENGINE = Distributed(test_cluster_two_shards_different_databases, '', t_mixed_nullable);
+
+SELECT 'nullable groups', count() FROM (SELECT DISTINCT k, s FROM shard_0.t_mixed_nullable);
+SELECT 'Nullable(String) and LowCardinality(Nullable(String)) shards', count(), sum(c)
+FROM (SELECT k, s, count() AS c FROM dist_mixed_nullable_05617 GROUP BY k, s);
+SELECT 'Nullable(String) and LowCardinality(Nullable(String)) shards, no memory-efficient merge', count(), sum(c)
+FROM (SELECT k, s, count() AS c FROM dist_mixed_nullable_05617 GROUP BY k, s)
+SETTINGS distributed_aggregation_memory_efficient = 0;
+SELECT 'Key-only, Nullable(String) and LowCardinality(Nullable(String)) shards', count()
+FROM (SELECT k, s FROM dist_mixed_nullable_05617 GROUP BY k, s);
+SELECT 'Key-only, Nullable(String) and LowCardinality(Nullable(String)) shards, no memory-efficient merge', count()
+FROM (SELECT k, s FROM dist_mixed_nullable_05617 GROUP BY k, s)
+SETTINGS distributed_aggregation_memory_efficient = 0;
+
+DROP TABLE dist_mixed_nullable_05617;
 DROP TABLE dist_mixed_05617;
 DROP TABLE dist_mixed_low_cardinality_05617;
 DROP TABLE dist_string_as_low_cardinality_05617;

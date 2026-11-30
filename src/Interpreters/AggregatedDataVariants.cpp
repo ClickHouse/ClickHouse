@@ -525,6 +525,35 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
         }
     }
 
+    /// The methods of fixed-width keys and one string key (see below). A nullable key adds a byte of null flags, so at
+    /// most 8 keys, all numbers or strings as for the Aggregator's fallback `nullable_prealloc_serialized`.
+    const auto choose_keys_and_packed_string = [&](size_t null_flags_bytes) -> std::optional<Type>
+    {
+        if (keys_size <= 1 || num_fixed_contiguous_keys + 1 != keys_size || keys_bytes + null_flags_bytes > 16
+            || (null_flags_bytes && (keys_size > 8 || !all_keys_are_numbers_or_strings)))
+            return {};
+
+        std::optional<size_t> string_key;
+        bool fixed_sizes_are_powers_of_two = true;
+        for (size_t j = 0; j < keys_size; ++j)
+        {
+            if (isString(types_removed_nullable[j]))
+                string_key = j;
+            else
+                fixed_sizes_are_powers_of_two &= std::has_single_bit(out_key_sizes[j]);
+        }
+
+        if (!string_key || !fixed_sizes_are_powers_of_two)
+            return {};
+
+        out_key_sizes[*string_key] = 0;
+        if (keys_bytes + null_flags_bytes <= 4)
+            return Type::keys32_packed_string;
+        if (keys_bytes + null_flags_bytes <= 8)
+            return Type::keys64_packed_string;
+        return Type::keys128_packed_string;
+    };
+
     if (has_nullable_key)
     {
         /// Optimization for one key
@@ -582,6 +611,9 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
             else if (isFixedString(types_removed_nullable[0]))
                 return Type::low_cardinality_key_fixed_string;
         }
+
+        if (const auto type = choose_keys_and_packed_string(/*null_flags_bytes=*/1))
+            return *type;
 
         if (keys_size > 1 && all_keys_are_numbers_or_strings)
             return Type::nullable_prealloc_serialized;
@@ -676,30 +708,9 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
     /// `prealloc_serialized` (see `Params::enable_fixed_and_packed_string_keys`). `LowCardinality` keys take
     /// these methods as well (see `HashMethodKeysAndPackedString`): with another method, the shards of a
     /// distributed query that store a column as `String` and as `LowCardinality(String)` would number the
-    /// two-level buckets differently and return a group once per numbering. A `LowCardinality(Nullable)` key
-    /// is nullable, so it took a nullable method above.
-    if (keys_size > 1 && num_fixed_contiguous_keys + 1 == keys_size && keys_bytes <= 16)
-    {
-        std::optional<size_t> string_key;
-        bool fixed_sizes_are_powers_of_two = true;
-        for (size_t j = 0; j < keys_size; ++j)
-        {
-            if (isString(types_removed_nullable[j]))
-                string_key = j;
-            else
-                fixed_sizes_are_powers_of_two &= std::has_single_bit(out_key_sizes[j]);
-        }
-
-        if (string_key && fixed_sizes_are_powers_of_two)
-        {
-            out_key_sizes[*string_key] = 0;
-            if (keys_bytes <= 4)
-                return Type::keys32_packed_string;
-            if (keys_bytes <= 8)
-                return Type::keys64_packed_string;
-            return Type::keys128_packed_string;
-        }
-    }
+    /// two-level buckets differently and return a group once per numbering.
+    if (const auto type = choose_keys_and_packed_string(/*null_flags_bytes=*/0))
+        return *type;
 
     if (keys_size > 1 && all_keys_are_numbers_or_strings)
         return Type::prealloc_serialized;

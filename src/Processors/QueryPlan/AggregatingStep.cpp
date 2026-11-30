@@ -80,6 +80,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
+    extern const QueryPlanSerializationSettingsBool enable_nullable_keys_in_fixed_and_packed_string_aggregation;
     extern const QueryPlanSerializationSettingsBool use_aggregation_memory_tracker;
 }
 
@@ -164,6 +165,23 @@ bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
 {
     return aggregationCanChooseMethod(header, keys, grouping_sets_params, AggregatedDataVariants::isKeysAndPackedString);
+}
+
+bool aggregationCanUseFixedAndPackedStringKeysWithNullableKey(
+    const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
+{
+    /// As in `keysCanChooseMethod`, a key that is not in `header` counts as a match.
+    const auto can_use = [&](const Names & set_keys)
+    {
+        const bool has_nullable_key = std::ranges::any_of(set_keys, [&](const String & key)
+            { return !header.has(key) || removeLowCardinality(header.getByName(key).type)->isNullable(); });
+        return has_nullable_key && keysCanChooseMethod(header, set_keys, AggregatedDataVariants::isKeysAndPackedString);
+    };
+
+    if (grouping_sets_params.empty())
+        return can_use(keys);
+
+    return std::ranges::any_of(grouping_sets_params, [&](const GroupingSetsParams & grouping_set) { return can_use(grouping_set.used_keys); });
 }
 
 bool isSortKeyPassThrough(const ActionsDAG & dag, const String & name)
@@ -1458,6 +1476,13 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
             || params.group_by_two_level_threshold != 0 || params.group_by_two_level_threshold_bytes != 0)
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
+
+    /// The same for nullable keys, which the plan default `false` keeps on `nullable_prealloc_serialized`.
+    if (params.enable_fixed_and_packed_string_keys && params.enable_nullable_fixed_and_packed_string_keys
+        && (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_KEYS_IN_FIXED_AND_PACKED_STRING_SETTING
+            || params.group_by_two_level_threshold != 0 || params.group_by_two_level_threshold_bytes != 0)
+        && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), params.keys, grouping_sets_params))
+        settings[QueryPlanSerializationSetting::enable_nullable_keys_in_fixed_and_packed_string_aggregation] = true;
 }
 
 void AggregatingStep::serialize(Serialization & ctx) const
@@ -1765,6 +1790,8 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
             : bool(ctx.context->getSettingsRef()[Setting::use_aggregation_memory_tracker])};
 
     params.top_k = std::move(top_k);
+    params.enable_nullable_fixed_and_packed_string_keys
+        = ctx.settings[QueryPlanSerializationSetting::enable_nullable_keys_in_fixed_and_packed_string_aggregation];
 
     auto aggregating_step = std::make_unique<AggregatingStep>(
         ctx.input_headers.front(),

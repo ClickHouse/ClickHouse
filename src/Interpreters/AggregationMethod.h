@@ -188,7 +188,7 @@ struct AggregationMethodPackedString
     }
 };
 
-/// For the case of fixed-width keys and one non-nullable `String` key, stored as `KeysAndPackedString`.
+/// For the case of fixed-width keys and one `String` key, stored as `KeysAndPackedString`.
 template <typename TData>
 struct AggregationMethodKeysAndPackedString
 {

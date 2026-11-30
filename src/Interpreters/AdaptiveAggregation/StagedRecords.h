@@ -298,7 +298,7 @@ struct StagedFixedKey
 /// The stored width of `Method`'s fixed-width keys (see `StagedFixedKey`), where `packed_key_bytes` is the sum of the
 /// sizes of the key columns. `AggregationMethodKeysFixed` packs its keys, and the method is chosen only where they fit
 /// in its key together with their null flags. The methods of fixed-width keys and one `String` key pack the fixed-width
-/// part of their keys, which has no null flags, and the size of the string key counts as 0 in the sum.
+/// part of their keys plus, with a nullable key, a byte of null flags, and the size of the string key counts as 0.
 template <typename Method>
 size_t stagedFixedKeyBytes(size_t packed_key_bytes)
 {
