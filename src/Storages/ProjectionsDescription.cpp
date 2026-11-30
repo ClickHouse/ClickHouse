@@ -485,6 +485,28 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     result.required_columns = select.getRequiredColumns();
     /// the old analysis can take an EPHEMERAL column as the smallest one, but a part does not store it
     std::erase_if(result.required_columns, [&](const String & column_name) { return columns.getEphemeral().contains(column_name); });
+    /// The analysis can fold an expression into a constant, e.g. `isNull(x)` for a non-nullable `x`, and then does not
+    /// read every physical column the declaration references. The states of existing projection parts can still depend
+    /// on such a column: keep it as a dependency, so that a change of the column (e.g. `MODIFY COLUMN x` from `Nullable`)
+    /// rebuilds the projection instead of keeping the states computed from the old values.
+    if (is_aggregate)
+    {
+        NameSet required(result.required_columns.begin(), result.required_columns.end());
+        std::vector<const IAST *> pending{&query};
+        while (!pending.empty())
+        {
+            const auto * ast = pending.back();
+            pending.pop_back();
+            if (const auto * identifier = ast->as<ASTIdentifier>())
+            {
+                const auto & name = identifier->name();
+                if (columns.hasPhysical(name) && required.insert(name).second)
+                    result.required_columns.push_back(name);
+            }
+            for (const auto & child : ast->children)
+                pending.push_back(child.get());
+        }
+    }
     /// the calculation counts the rows of the block, so the block needs a column
     if (result.required_columns.empty())
         result.required_columns.push_back(ExpressionActions::getSmallestColumn(columns.getAllPhysical()).name);

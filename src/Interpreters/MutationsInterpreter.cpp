@@ -2,6 +2,7 @@
 
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
@@ -1667,10 +1668,16 @@ void MutationsInterpreter::prepare(bool dry_run)
 
                 if (old_type && command.data_type && !old_type->equals(*command.data_type))
                 {
+                    /// The states of an aggregate projection can depend on the nullability of the column even when the
+                    /// analysis folds the expression into a constant (`isNull(x)` for a non-nullable `x`), and the query
+                    /// can match such a projection by that constant: rebuild them instead of keeping the old states.
+                    const bool nullability_changed = canContainNull(*old_type) != canContainNull(*command.data_type);
                     for (const auto & projection : metadata_snapshot->getProjections())
                     {
                         const auto & pk_columns = projection.metadata->getPrimaryKeyColumns();
-                        if (std::ranges::find(pk_columns, command.column_name) != pk_columns.end())
+                        if (std::ranges::find(pk_columns, command.column_name) != pk_columns.end()
+                            || (nullability_changed && projection.type == ProjectionDescription::Type::Aggregate
+                                && std::ranges::find(projection.required_columns, command.column_name) != projection.required_columns.end()))
                         {
                             for (const auto & col : projection.required_columns)
                                 dependencies.emplace(col, ColumnDependency::PROJECTION);

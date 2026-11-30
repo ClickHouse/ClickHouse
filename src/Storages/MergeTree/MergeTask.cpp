@@ -11,6 +11,7 @@
 
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Disks/SingleDiskVolume.h>
@@ -1681,6 +1682,29 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         const auto & parent_table_columns = global_ctx->metadata_snapshot->getColumns();
         bool projection_part_misses_column = false;
 
+        /// The states of a projection part were computed from the columns of its parent part. If a parent part stores
+        /// a column the projection depends on with another nullability than the merged part gets (an unfinished or
+        /// killed `ALTER`), the merged states would describe the old values: `isNull(x)` is folded into a constant
+        /// for a non-nullable `x`, and an aggregate projection can match it by that constant. Rebuild instead.
+        bool source_part_nullability_differs = false;
+        for (const auto & name : required_columns)
+        {
+            const auto merged_column = parent_table_columns.tryGetPhysical(name);
+            if (!merged_column)
+                continue;
+            for (const auto & part : global_ctx->future_part->parts)
+            {
+                const auto part_column = part->tryGetColumn(name);
+                if (part_column && canContainNull(*part_column->type) != canContainNull(*merged_column->type))
+                {
+                    source_part_nullability_differs = true;
+                    break;
+                }
+            }
+            if (source_part_nullability_differs)
+                break;
+        }
+
         MergeTreeData::DataPartsVector projection_parts;
         size_t parts_with_unloaded_projection = 0;
         for (const auto & part : global_ctx->future_part->parts)
@@ -1710,6 +1734,14 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             LOG_DEBUG(
                 ctx->log,
                 "Projection {} will be rebuilt because some projection parts miss columns the projection now expects",
+                projection.name);
+            global_ctx->projections_to_rebuild.push_back(&projection);
+        }
+        else if (source_part_nullability_differs && !projection_parts.empty())
+        {
+            LOG_DEBUG(
+                ctx->log,
+                "Projection {} will be rebuilt because some parts store its source columns with another nullability",
                 projection.name);
             global_ctx->projections_to_rebuild.push_back(&projection);
         }

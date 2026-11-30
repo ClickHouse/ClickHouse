@@ -1,0 +1,42 @@
+-- https://github.com/ClickHouse/ClickHouse/pull/126018#discussion_r4307283951
+-- Projection states computed from a nullable column must not answer `isNull` of the column after it became non-nullable.
+
+DROP TABLE IF EXISTS projection_null_check_modify;
+CREATE TABLE projection_null_check_modify
+(
+    id UInt64,
+    x Nullable(UInt8),
+    PROJECTION p (SELECT countIf(isNull(x)), countIf(isNotNull(x)))
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO projection_null_check_modify VALUES (1, NULL), (2, 1);
+
+-- A completed change of the nullability rebuilds the projection.
+ALTER TABLE projection_null_check_modify MODIFY COLUMN x UInt8 DEFAULT 0 SETTINGS alter_sync = 2;
+SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_modify
+SETTINGS optimize_use_projections = 0;
+SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_modify
+SETTINGS force_optimize_projection = 1;
+DROP TABLE projection_null_check_modify;
+
+-- A merge of a part which kept the old nullable column (the mutation was killed) rebuilds the projection.
+DROP TABLE IF EXISTS projection_null_check_merge;
+CREATE TABLE projection_null_check_merge
+(
+    id UInt64,
+    x Nullable(UInt8),
+    PROJECTION p (SELECT countIf(isNull(x)), countIf(isNotNull(x)))
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO projection_null_check_merge VALUES (1, NULL), (2, 1);
+SYSTEM STOP MERGES projection_null_check_merge;
+ALTER TABLE projection_null_check_merge DROP COLUMN x, ADD COLUMN x UInt8 SETTINGS alter_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 'projection_null_check_merge' SYNC FORMAT Null;
+INSERT INTO projection_null_check_merge VALUES (3, 7);
+SYSTEM START MERGES projection_null_check_merge;
+OPTIMIZE TABLE projection_null_check_merge FINAL;
+SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_merge
+SETTINGS optimize_use_projections = 0;
+SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_merge
+SETTINGS force_optimize_projection = 1;
+DROP TABLE projection_null_check_merge;
