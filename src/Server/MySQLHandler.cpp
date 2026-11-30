@@ -984,8 +984,18 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
 std::optional<String> MySQLHandler::getReplacementQuery(const String & query) const
 {
     for (const auto & [query_to_replace, replacement_fn] : queries_replacements)
+    {
         if (checkShouldReplaceQuery(query, query_to_replace))
-            return replacement_fn(query);
+        {
+            /// A helper returns the SQL unchanged when it does not apply (e.g. `KILL QUERY WHERE ...`
+            /// rather than `KILL QUERY <connection_id>`). That SQL is what the client submitted, so it
+            /// is not a replacement: it must run as ordinary SQL, keeping the session's `query_rules`.
+            String replacement_query = replacement_fn(query);
+            if (replacement_query == query)
+                return {};
+            return replacement_query;
+        }
+    }
 
     for (const auto & [mysql_setting, clickhouse_setting] : settings_replacements)
         if (auto replacement_query = setSettingReplacementQuery(query, mysql_setting, clickhouse_setting))
