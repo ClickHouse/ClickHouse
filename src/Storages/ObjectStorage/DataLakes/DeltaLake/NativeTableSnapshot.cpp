@@ -226,7 +226,7 @@ void DataFilesReader::processBlock(const DB::Block & block, std::vector<DataFile
 
     for (size_t row = 0; row < block.rows(); ++row)
     {
-        if (add.path.has(row))
+        if (add.has(row))
         {
             auto deletion_vector = add.deletion_vector.get(row);
             auto key = makeDataFileKey(add.path.get(row), deletion_vector);
@@ -251,11 +251,11 @@ void DataFilesReader::processBlock(const DB::Block & block, std::vector<DataFile
                 file.num_records = tryGetNumRecords(add.stats.get(row));
             file.deletion_vector = std::move(deletion_vector);
         }
-        else if (remove && remove->path.has(row))
+        else if (remove && remove->has(row))
         {
             seen_in_commits.insert(makeDataFileKey(remove->path.get(row), remove->deletion_vector.get(row)));
         }
-        else if (sidecar && sidecar->path.has(row))
+        else if (sidecar && sidecar->has(row))
         {
             const auto path = sidecar->path.get(row);
             if (path.contains("://"))

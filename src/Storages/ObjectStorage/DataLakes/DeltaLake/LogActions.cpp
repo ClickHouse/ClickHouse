@@ -18,11 +18,23 @@
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/ObjectStorage/Utils.h>
 
+namespace DB::ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
+
 namespace DeltaLake
 {
 
 namespace
 {
+
+[[noreturn]] void throwNoMandatoryField(std::string_view action, std::string_view field)
+{
+    throw DB::Exception(
+        DB::ErrorCodes::INCORRECT_DATA,
+        "The transaction log of the Delta Lake table has a `{}` action without `{}`", action, field);
+}
 
 constexpr auto DELETION_VECTOR_TYPE
     = "Tuple(storageType Nullable(String), pathOrInlineDv Nullable(String), offset Nullable(Int32), "
@@ -248,6 +260,12 @@ std::vector<std::pair<std::string, std::string>> StringMapColumn::get(size_t row
     return result;
 }
 
+bool StringMapColumn::isEmpty(size_t row) const
+{
+    const auto [begin, end] = getArrayRange(*offsets, row);
+    return begin == end;
+}
+
 StringArrayColumn::StringArrayColumn(DB::ColumnPtr column_)
     : column(column_->convertToFullColumnIfConst())
 {
@@ -271,6 +289,12 @@ std::vector<std::string> StringArrayColumn::get(size_t row) const
     return result;
 }
 
+bool StringArrayColumn::isEmpty(size_t row) const
+{
+    const auto [begin, end] = getArrayRange(*offsets, row);
+    return begin == end;
+}
+
 DeletionVectorColumns::DeletionVectorColumns(const DB::ColumnPtr & tuple, const DB::DataTypePtr & type)
 {
     const TupleView view(tuple, type);
@@ -284,7 +308,13 @@ DeletionVectorColumns::DeletionVectorColumns(const DB::ColumnPtr & tuple, const 
 std::optional<DeletionVectorDescriptor> DeletionVectorColumns::get(size_t row) const
 {
     if (!storage_type.has(row))
+    {
+        if (path_or_inline_dv.has(row))
+            throwNoMandatoryField("deletionVector", "storageType");
         return {};
+    }
+    if (!path_or_inline_dv.has(row))
+        throwNoMandatoryField("deletionVector", "pathOrInlineDv");
 
     DeletionVectorDescriptor descriptor;
     descriptor.storage_type = storage_type.get(row);
@@ -307,6 +337,15 @@ AddColumns::AddColumns(const DB::Block & block)
     deletion_vector = DeletionVectorColumns(view.getElement("deletionVector"), view.getElementType("deletionVector"));
 }
 
+bool AddColumns::has(size_t row) const
+{
+    if (path.has(row))
+        return true;
+    if (size.has(row) || data_change.has(row) || stats.has(row) || !partition_values.isEmpty(row) || deletion_vector.storage_type.has(row))
+        throwNoMandatoryField("add", "path");
+    return false;
+}
+
 RemoveColumns::RemoveColumns(const DB::Block & block)
 {
     const TupleView view(block, "remove");
@@ -317,12 +356,30 @@ RemoveColumns::RemoveColumns(const DB::Block & block)
     deletion_vector = DeletionVectorColumns(view.getElement("deletionVector"), view.getElementType("deletionVector"));
 }
 
+bool RemoveColumns::has(size_t row) const
+{
+    if (path.has(row))
+        return true;
+    if (size.has(row) || data_change.has(row) || !partition_values.isEmpty(row) || deletion_vector.storage_type.has(row))
+        throwNoMandatoryField("remove", "path");
+    return false;
+}
+
 CDCColumns::CDCColumns(const DB::Block & block)
 {
     const TupleView view(block, "cdc");
     path = OptionalStringColumn(view.getElement("path"));
     partition_values = StringMapColumn(view.getElement("partitionValues"));
     size = OptionalIntColumn(view.getElement("size"));
+}
+
+bool CDCColumns::has(size_t row) const
+{
+    if (path.has(row))
+        return true;
+    if (size.has(row) || !partition_values.isEmpty(row))
+        throwNoMandatoryField("cdc", "path");
+    return false;
 }
 
 MetadataColumns::MetadataColumns(const DB::Block & block)
@@ -343,6 +400,15 @@ ProtocolColumns::ProtocolColumns(const DB::Block & block)
     writer_features = StringArrayColumn(view.getElement("writerFeatures"));
 }
 
+bool ProtocolColumns::has(size_t row) const
+{
+    if (min_reader_version.has(row))
+        return true;
+    if (min_writer_version.has(row) || !reader_features.isEmpty(row) || !writer_features.isEmpty(row))
+        throwNoMandatoryField("protocol", "minReaderVersion");
+    return false;
+}
+
 CommitInfoColumns::CommitInfoColumns(const DB::Block & block)
 {
     const TupleView view(block, "commitInfo");
@@ -354,6 +420,15 @@ SidecarColumns::SidecarColumns(const DB::Block & block)
     const TupleView view(block, "sidecar");
     path = OptionalStringColumn(view.getElement("path"));
     size_in_bytes = OptionalIntColumn(view.getElement("sizeInBytes"));
+}
+
+bool SidecarColumns::has(size_t row) const
+{
+    if (path.has(row))
+        return true;
+    if (size_in_bytes.has(row))
+        throwNoMandatoryField("sidecar", "path");
+    return false;
 }
 
 }

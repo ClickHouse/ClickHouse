@@ -3,7 +3,9 @@
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
 
 #include <Common/Exception.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/ProfileEvents.h>
+#include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
@@ -93,6 +95,7 @@ public:
         , log(std::move(log_))
         , header(getActionsHeader(
               ActionsToRead{.add = true, .remove = true, .cdc = true, .metadata = true, .protocol = true, .commit_info = true}))
+        , files_header(getActionsHeader(ActionsToRead{.add = true, .remove = true, .cdc = true}))
         , expression_schema(schema_)
         , protocol(start_snapshot_->getProtocol())
         , metadata(start_snapshot_->getMetadata())
@@ -140,10 +143,20 @@ public:
         std::lock_guard lock(mutex);
         while (objects.empty())
         {
-            if (next_commit == commits.size())
-                return nullptr;
-            processCommit(commits[next_commit]);
-            ++next_commit;
+            if (!current)
+            {
+                if (next_commit == commits.size())
+                    return nullptr;
+                startCommit(commits[next_commit]);
+                ++next_commit;
+            }
+
+            /// The files of a commit are made from its actions block by block, so a commit of any size can be read.
+            DB::Block block;
+            if (current->reader->pull(block))
+                addObjects(block);
+            else
+                current.reset();
         }
 
         auto object = std::move(objects.front());
@@ -165,54 +178,55 @@ private:
     };
 
     using PartitionValues = std::vector<std::pair<std::string, std::string>>;
+    using PathHash = UInt128;
 
-    void processCommit(const LogFile & commit) TSA_REQUIRES(mutex)
+    static PathHash hashPath(std::string_view path) { return sipHash128(path.data(), path.size()); }
+
+    /// The first pass over the actions of a commit: the changes of the protocol and of the metadata, the timestamp
+    /// of the commit, and the `remove` actions which are paired with the `add` actions of the same data files
+    /// (such a pair replaces the deletion vector of a data file). The actions are not kept in memory:
+    /// only the hashes of the paths of the changed data files are, and the files are made by the second pass.
+    void startCommit(const LogFile & commit) TSA_REQUIRES(mutex)
     {
-        /// The actions of a commit fit in memory: a writer has made them in memory.
-        std::vector<DB::Block> blocks;
-        {
-            ActionsReader reader(commit, header, object_storage, context, log);
-            DB::Block block;
-            while (reader.pull(block))
-                blocks.push_back(std::move(block));
-        }
-
-        /// The first pass: the changes of the protocol and of the metadata, the timestamp of the commit,
-        /// and the pairs of `remove` and `add` actions of one data file, which replace its deletion vector.
         bool has_protocol = false;
         bool has_metadata = false;
         bool has_cdc = false;
         std::optional<Int64> in_commit_timestamp;
-        std::unordered_set<std::string> added_paths;
-        std::unordered_map<std::string, std::optional<DeletionVectorDescriptor>> removed_deletion_vectors;
+        std::unordered_set<PathHash, UInt128Hash> added_paths;
+        std::unordered_map<PathHash, std::optional<DeletionVectorDescriptor>, UInt128Hash> removed_deletion_vectors;
 
-        for (const auto & block : blocks)
         {
-            const AddColumns add(block);
-            const RemoveColumns remove(block);
-            const CDCColumns cdc(block);
-            const ProtocolColumns protocol_columns(block);
-            const MetadataColumns metadata_columns(block);
-            const CommitInfoColumns commit_info(block);
-
-            for (size_t row = 0; row < block.rows(); ++row)
+            ActionsReader reader(commit, header, object_storage, context, log);
+            DB::Block block;
+            while (reader.pull(block))
             {
-                has_protocol |= tryGetProtocol(protocol_columns, row, protocol);
-                has_metadata |= tryGetMetadata(metadata_columns, row, metadata);
-                if (!in_commit_timestamp && commit_info.in_commit_timestamp.has(row))
-                    in_commit_timestamp = commit_info.in_commit_timestamp.get(row);
+                const AddColumns add(block);
+                const RemoveColumns remove(block);
+                const CDCColumns cdc(block);
+                const ProtocolColumns protocol_columns(block);
+                const MetadataColumns metadata_columns(block);
+                const CommitInfoColumns commit_info(block);
 
-                if (cdc.path.has(row))
-                    has_cdc = true;
-                else if (add.path.has(row) && isDataChange(add.data_change, row))
-                    added_paths.emplace(add.path.get(row));
-                else if (remove.path.has(row) && isDataChange(remove.data_change, row))
-                    removed_deletion_vectors.emplace(remove.path.get(row), remove.deletion_vector.get(row));
+                for (size_t row = 0; row < block.rows(); ++row)
+                {
+                    has_protocol |= tryGetProtocol(protocol_columns, row, protocol);
+                    has_metadata |= tryGetMetadata(metadata_columns, row, metadata);
+                    if (!in_commit_timestamp && commit_info.in_commit_timestamp.has(row))
+                        in_commit_timestamp = commit_info.in_commit_timestamp.get(row);
+
+                    if (cdc.has(row))
+                        has_cdc = true;
+                    else if (add.has(row) && isDataChange(add.data_change, row))
+                        added_paths.insert(hashPath(add.path.get(row)));
+                    else if (remove.has(row) && isDataChange(remove.data_change, row))
+                        removed_deletion_vectors.emplace(hashPath(remove.path.get(row)), remove.deletion_vector.get(row));
+                }
             }
         }
 
         if (has_protocol)
         {
+            protocol.validate();
             try
             {
                 protocol.checkSupportedForRead();
@@ -254,69 +268,77 @@ private:
                 commit.version);
         }
 
+        /// The `cdc` files have all of the changes of a commit. Without them, only the removed files which are
+        /// added again in the commit are needed for the second pass.
         if (has_cdc)
             removed_deletion_vectors.clear();
         else
             std::erase_if(removed_deletion_vectors, [&](const auto & removed) { return !added_paths.contains(removed.first); });
 
-        CommitInfo info{.version = commit.version, .timestamp_microseconds = commit_timestamp_ms * MICROSECONDS_IN_MILLISECOND};
+        current.emplace();
+        current->info = CommitInfo{.version = commit.version, .timestamp_microseconds = commit_timestamp_ms * MICROSECONDS_IN_MILLISECOND};
+        current->has_cdc = has_cdc;
+        current->removed_deletion_vectors = std::move(removed_deletion_vectors);
+        current->reader = std::make_unique<ActionsReader>(commit, files_header, object_storage, context, log);
+    }
 
-        /// The second pass: the files with the changes, in the order of the actions.
-        for (const auto & block : blocks)
+    /// The second pass: the files with the changes from a block of the actions of the current commit, in the order of the actions.
+    void addObjects(const DB::Block & block) TSA_REQUIRES(mutex)
+    {
+        const auto & info = current->info;
+        const auto & removed_deletion_vectors = current->removed_deletion_vectors;
+
+        const AddColumns add(block);
+        const RemoveColumns remove(block);
+        const CDCColumns cdc(block);
+
+        for (size_t row = 0; row < block.rows(); ++row)
         {
-            const AddColumns add(block);
-            const RemoveColumns remove(block);
-            const CDCColumns cdc(block);
-
-            for (size_t row = 0; row < block.rows(); ++row)
+            if (current->has_cdc)
             {
-                if (has_cdc)
-                {
-                    /// The `cdc` files have all of the changes of the commit.
-                    if (cdc.path.has(row))
-                        addObject(
-                            info, cdc.path.get(row), cdc.size.has(row) ? cdc.size.get(row) : -1, cdc.partition_values.get(row),
-                            /* change_type */ {}, /* rows */ nullptr, /* rows_are_selection */ false);
-                }
-                else if (add.path.has(row) && isDataChange(add.data_change, row))
-                {
-                    /// The added files are skipped by their statistics, but not by their partition values:
-                    /// the removed files and the files with changes have no statistics, so they are never skipped.
-                    if (data_skipper && add.stats.has(row) && data_skipper->canSkip(add.stats.get(row), /* partition_values */ nullptr))
-                        continue;
-
-                    const auto path = add.path.get(row);
-                    const Int64 size = add.size.has(row) ? add.size.get(row) : -1;
-                    const auto partition_values = add.partition_values.get(row);
-                    const auto deletion_vector = add.deletion_vector.get(row);
-
-                    const auto removed = removed_deletion_vectors.find(std::string(path));
-                    if (removed == removed_deletion_vectors.end())
-                    {
-                        addObject(
-                            info, path, size, partition_values, CHANGE_TYPE_INSERT,
-                            toRowsBitmap(readRows(deletion_vector)), /* rows_are_selection */ false);
-                        continue;
-                    }
-
-                    /// The deletion vector of the data file is replaced.
-                    const auto old_deleted_rows = readRows(removed->second);
-                    const auto new_deleted_rows = readRows(deletion_vector);
-                    if (auto deleted_rows = toRowsBitmap(new_deleted_rows - old_deleted_rows))
-                        addObject(info, path, size, partition_values, CHANGE_TYPE_DELETE, deleted_rows, /* rows_are_selection */ true);
-                    if (auto restored_rows = toRowsBitmap(old_deleted_rows - new_deleted_rows))
-                        addObject(info, path, size, partition_values, CHANGE_TYPE_INSERT, restored_rows, /* rows_are_selection */ true);
-                }
-                else if (remove.path.has(row) && isDataChange(remove.data_change, row))
-                {
-                    const auto path = remove.path.get(row);
-                    if (removed_deletion_vectors.contains(std::string(path)))
-                        continue;
-
+                if (cdc.has(row))
                     addObject(
-                        info, path, remove.size.has(row) ? remove.size.get(row) : -1, remove.partition_values.get(row), CHANGE_TYPE_DELETE,
-                        toRowsBitmap(readRows(remove.deletion_vector.get(row))), /* rows_are_selection */ false);
+                        info, cdc.path.get(row), cdc.size.has(row) ? cdc.size.get(row) : -1, cdc.partition_values.get(row),
+                        /* change_type */ {}, /* rows */ nullptr, /* rows_are_selection */ false);
+            }
+            else if (add.has(row) && isDataChange(add.data_change, row))
+            {
+                /// The added files are skipped by their statistics, but not by their partition values:
+                /// the removed files and the files with changes have no statistics, so they are never skipped.
+                if (data_skipper && add.stats.has(row) && data_skipper->canSkip(add.stats.get(row), /* partition_values */ nullptr))
+                    continue;
+
+                const auto path = add.path.get(row);
+                const Int64 size = add.size.has(row) ? add.size.get(row) : -1;
+                const auto partition_values = add.partition_values.get(row);
+                const auto deletion_vector = add.deletion_vector.get(row);
+
+                const auto removed = removed_deletion_vectors.find(hashPath(path));
+                if (removed == removed_deletion_vectors.end())
+                {
+                    addObject(
+                        info, path, size, partition_values, CHANGE_TYPE_INSERT,
+                        toRowsBitmap(readRows(deletion_vector)), /* rows_are_selection */ false);
+                    continue;
                 }
+
+                /// The deletion vector of the data file is replaced.
+                const auto old_deleted_rows = readRows(removed->second);
+                const auto new_deleted_rows = readRows(deletion_vector);
+                if (auto deleted_rows = toRowsBitmap(new_deleted_rows - old_deleted_rows))
+                    addObject(info, path, size, partition_values, CHANGE_TYPE_DELETE, deleted_rows, /* rows_are_selection */ true);
+                if (auto restored_rows = toRowsBitmap(old_deleted_rows - new_deleted_rows))
+                    addObject(info, path, size, partition_values, CHANGE_TYPE_INSERT, restored_rows, /* rows_are_selection */ true);
+            }
+            else if (remove.has(row) && isDataChange(remove.data_change, row))
+            {
+                const auto path = remove.path.get(row);
+                if (removed_deletion_vectors.contains(hashPath(path)))
+                    continue;
+
+                addObject(
+                    info, path, remove.size.has(row) ? remove.size.get(row) : -1, remove.partition_values.get(row), CHANGE_TYPE_DELETE,
+                    toRowsBitmap(readRows(remove.deletion_vector.get(row))), /* rows_are_selection */ false);
             }
         }
     }
@@ -325,6 +347,18 @@ private:
     {
         UInt64 version = 0;
         Int64 timestamp_microseconds = 0;
+    };
+
+    /// The commit whose files are being made.
+    struct CurrentCommit
+    {
+        CommitInfo info;
+        /// The `cdc` files have all of the changes of the commit, so the other actions are not used.
+        bool has_cdc = false;
+        /// The deletion vectors of the removed data files which the commit adds again, by the hashes of their paths.
+        std::unordered_map<PathHash, std::optional<DeletionVectorDescriptor>, UInt128Hash> removed_deletion_vectors;
+        /// Reads the actions for the second pass.
+        std::unique_ptr<ActionsReader> reader;
     };
 
     /// An action without `dataChange` only rearranges the data, e.g. when the data files are compacted.
@@ -402,7 +436,9 @@ private:
     const DB::IDataLakeMetadata::FileProgressCallback callback;
     const DB::ContextPtr context;
     const LoggerPtr log;
+    /// The actions for the first and for the second passes over a commit.
     const DB::Block header;
+    const DB::Block files_header;
 
     /// The result of the transform of a file: the columns of the change data feed, with physical names.
     DB::NamesAndTypesList expression_schema;
@@ -415,6 +451,7 @@ private:
     Protocol protocol TSA_GUARDED_BY(mutex);
     Metadata metadata TSA_GUARDED_BY(mutex);
     size_t next_commit TSA_GUARDED_BY(mutex) = 0;
+    std::optional<CurrentCommit> current TSA_GUARDED_BY(mutex);
     std::deque<DB::ObjectInfoPtr> objects TSA_GUARDED_BY(mutex);
 };
 

@@ -111,6 +111,7 @@ public:
 
     /// The values of the keys, without the keys with NULL values.
     [[nodiscard]] std::vector<std::pair<std::string, std::string>> get(size_t row) const;
+    [[nodiscard]] bool isEmpty(size_t row) const;
 
 private:
     DB::ColumnPtr column;
@@ -128,6 +129,7 @@ public:
 
     /// Without NULLs.
     [[nodiscard]] std::vector<std::string> get(size_t row) const;
+    [[nodiscard]] bool isEmpty(size_t row) const;
 
 private:
     DB::ColumnPtr column;
@@ -150,10 +152,15 @@ struct DeletionVectorColumns
 };
 
 /// A row has an `add` action if its `path` is not NULL, and so on for the other kinds of actions.
+/// The formats fill the fields which an action does not have with NULLs, so an action without its mandatory field
+/// looks like no action. `has` throws for a row which has other fields of an action without the mandatory one:
+/// a broken log must not be read as a log without this action.
 
 struct AddColumns
 {
     explicit AddColumns(const DB::Block & block);
+
+    [[nodiscard]] bool has(size_t row) const;
 
     OptionalStringColumn path;
     StringMapColumn partition_values;
@@ -168,6 +175,8 @@ struct RemoveColumns
 {
     explicit RemoveColumns(const DB::Block & block);
 
+    [[nodiscard]] bool has(size_t row) const;
+
     OptionalStringColumn path;
     OptionalIntColumn data_change;
     StringMapColumn partition_values;
@@ -179,6 +188,8 @@ struct CDCColumns
 {
     explicit CDCColumns(const DB::Block & block);
 
+    [[nodiscard]] bool has(size_t row) const;
+
     OptionalStringColumn path;
     StringMapColumn partition_values;
     OptionalIntColumn size;
@@ -188,7 +199,11 @@ struct MetadataColumns
 {
     explicit MetadataColumns(const DB::Block & block);
 
-    [[nodiscard]] bool has(size_t row) const { return id.has(row) || schema_string.has(row); }
+    /// The schema is checked when it is parsed.
+    [[nodiscard]] bool has(size_t row) const
+    {
+        return id.has(row) || schema_string.has(row) || !partition_columns.isEmpty(row) || !configuration.isEmpty(row);
+    }
 
     OptionalStringColumn id;
     OptionalStringColumn schema_string;
@@ -200,7 +215,7 @@ struct ProtocolColumns
 {
     explicit ProtocolColumns(const DB::Block & block);
 
-    [[nodiscard]] bool has(size_t row) const { return min_reader_version.has(row); }
+    [[nodiscard]] bool has(size_t row) const;
 
     OptionalIntColumn min_reader_version;
     OptionalIntColumn min_writer_version;
@@ -218,6 +233,8 @@ struct CommitInfoColumns
 struct SidecarColumns
 {
     explicit SidecarColumns(const DB::Block & block);
+
+    [[nodiscard]] bool has(size_t row) const;
 
     OptionalStringColumn path;
     OptionalIntColumn size_in_bytes;
