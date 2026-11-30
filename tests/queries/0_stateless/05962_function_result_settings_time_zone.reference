@@ -36,5 +36,11 @@ start of day expected	1
 start of day	1
 date plus time expected	1
 date plus time	1
+add hours expected	1
+add hours	1
+number to date expected	24
+number to date	24
+time of day expected	1
+time of day	1
 date of time uses the index	1
 explicit time zone uses the index	1

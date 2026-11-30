@@ -20,6 +20,9 @@ DROP TABLE IF EXISTS t_from_unix_joda;
 DROP TABLE IF EXISTS t_date_trunc;
 DROP TABLE IF EXISTS t_start_of_day;
 DROP TABLE IF EXISTS t_date_plus_time;
+DROP TABLE IF EXISTS t_number_to_date;
+DROP TABLE IF EXISTS t_time_of_day;
+DROP TABLE IF EXISTS t_add_hours;
 DROP TABLE IF EXISTS t_date_of_time;
 DROP TABLE IF EXISTS t_explicit_time_zone;
 
@@ -71,6 +74,13 @@ CREATE TABLE t_start_of_day (d Date) ENGINE = MergeTree ORDER BY toStartOfDay(d)
 INSERT INTO t_start_of_day SELECT toDate('2024-01-01') + number FROM numbers(10);
 CREATE TABLE t_date_plus_time (d Date, tm Time) ENGINE = MergeTree ORDER BY plus(d, tm) SETTINGS index_granularity = 1;
 INSERT INTO t_date_plus_time SELECT toDate('2024-01-01') + number, CAST('00:00:00', 'Time') FROM numbers(10);
+-- A number becomes a `Date` as a Unix timestamp, and a time becomes a `Time`, in the time zone of the session.
+CREATE TABLE t_number_to_date (n UInt32) ENGINE = MergeTree ORDER BY toDate(n) SETTINGS index_granularity = 1;
+INSERT INTO t_number_to_date SELECT 1704067200 + number * 3600 FROM numbers(48);
+CREATE TABLE t_time_of_day (dt DateTime) ENGINE = MergeTree ORDER BY toTime(dt) SETTINGS index_granularity = 1;
+INSERT INTO t_time_of_day SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(24);
+CREATE TABLE t_add_hours (d Date) ENGINE = MergeTree ORDER BY addHours(d, 1) SETTINGS index_granularity = 1;
+INSERT INTO t_add_hours SELECT toDate('2024-01-01') + number FROM numbers(10);
 -- The time zone of a `DateTime64` column is part of its type, and an explicit time zone does not depend on the session.
 CREATE TABLE t_date_of_time (ts DateTime64(3)) ENGINE = MergeTree ORDER BY toDate(ts) SETTINGS index_granularity = 1;
 INSERT INTO t_date_of_time SELECT toDateTime64('2024-01-01 00:00:00', 3) + number * 86400 FROM numbers(10);
@@ -134,6 +144,13 @@ SELECT 'start of day', count() FROM t_start_of_day WHERE toStartOfDay(d) = toDat
 SELECT 'date plus time expected', count() FROM t_date_plus_time WHERE plus(d, tm) = toDateTime('2024-01-02 00:00:00', 'Pacific/Kiritimati')
 SETTINGS use_primary_key = 0;
 SELECT 'date plus time', count() FROM t_date_plus_time WHERE plus(d, tm) = toDateTime('2024-01-02 00:00:00', 'Pacific/Kiritimati');
+SELECT 'add hours expected', count() FROM t_add_hours WHERE addHours(d, 1) = toDateTime('2024-01-02 01:00:00', 'Pacific/Kiritimati')
+SETTINGS use_primary_key = 0;
+SELECT 'add hours', count() FROM t_add_hours WHERE addHours(d, 1) = toDateTime('2024-01-02 01:00:00', 'Pacific/Kiritimati');
+SELECT 'number to date expected', count() FROM t_number_to_date WHERE toDate(n) = toDate('2024-01-02') SETTINGS use_primary_key = 0;
+SELECT 'number to date', count() FROM t_number_to_date WHERE toDate(n) = toDate('2024-01-02');
+SELECT 'time of day expected', count() FROM t_time_of_day WHERE toTime(dt) = toTime('19:00:00') SETTINGS use_primary_key = 0;
+SELECT 'time of day', count() FROM t_time_of_day WHERE toTime(dt) = toTime('19:00:00');
 SET optimize_time_filter_with_preimage = 1;
 
 SELECT 'date of time uses the index', count() FROM t_date_of_time WHERE toDate(ts) = toDate('2024-01-05') SETTINGS force_primary_key = 1;
@@ -158,5 +175,8 @@ DROP TABLE t_from_unix_joda;
 DROP TABLE t_date_trunc;
 DROP TABLE t_start_of_day;
 DROP TABLE t_date_plus_time;
+DROP TABLE t_number_to_date;
+DROP TABLE t_time_of_day;
+DROP TABLE t_add_hours;
 DROP TABLE t_date_of_time;
 DROP TABLE t_explicit_time_zone;
