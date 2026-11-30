@@ -25,6 +25,7 @@ with open(HISTORY, "w") as f:
     for i in range(1, 9):
         f.write("### 2026-01-01 00:00:0%d.000\nSELECT upper('e%d')\n" % (i, i))
 
+os.environ["TERM"] = "xterm"  # replxx turns line editing off for a dumb terminal: no Ctrl-R then.
 io = uexpect.spawn(shlex.split(os.environ["CLICKHOUSE_LOCAL"]) + ["--disable_suggestion",
     "--progress", "no", "--highlight", "0", "--output-format-pretty-color", "0",
     "--history_file=" + HISTORY])
@@ -99,9 +100,8 @@ selected("e5")
 io.write("\r"); print(ran())
 
 # The end of the input while the search is open closes it and leaves the line as it was. The
-# terminal reports it when its line discipline is canonical and the EOF character stands at the
-# start of a line; a query is typed first, so that the same character read as a key would be the
-# Ctrl-D above, which would keep the search open.
+# terminal reports it when the line discipline is canonical and the EOF character is at the start
+# of a line; a query is typed first, so the same byte read as a key would be the Ctrl-D above.
 io.write("SELECT upper('c4)\x1b[D\x12"); io.expect(r"[0-9]+/[0-9]+")
 attrs = termios.tcgetattr(io.master)
 attrs[3] |= termios.ICANON; attrs[6][termios.VEOF] = b"\x04"
