@@ -383,11 +383,9 @@ float raBitQDistance(const RaBitQQuery & q, const char * code)
     return 1.0f - cosine;
 }
 
-/// 'turboquant': TurboQuant_mse at 2 bits (https://arxiv.org/abs/2504.19874). After the projection, each coordinate of
-/// the unit vector times sqrt(dimensions), ~N(0, 1), gets the 2-bit Lloyd-Max code of N(0, 1): levels -B, -A, A, B and
-/// boundaries -T, 0, T. With s and l the sign and the low bit of the cell as +-1, the level is T * s + W * l.
-/// Layout: d/8 sign bits (the 'rabitq' code), d/8 low bits, then `inv_factor` = 1 / <level, o> (o = the unit rotated
-/// vector), so that <level, q> * inv_factor / ||q|| is an unbiased cosine estimate, as in 'rabitq'.
+/// 'turboquant': TurboQuant_mse at 2 bits (https://arxiv.org/abs/2504.19874). Each rotated coordinate, scaled to ~N(0, 1),
+/// gets the 2-bit Lloyd-Max level SIGN_WEIGHT * s + LOW_WEIGHT * l (s, l = the sign and low bit as +-1). Layout: d/8 sign
+/// bits (the 'rabitq' code), d/8 low bits, then `inv_factor` = 1 / <level, o>, used as in the 'rabitq' estimator.
 constexpr double TURBOQUANT_INNER_LEVEL = 0.4527800346364921;
 constexpr double TURBOQUANT_OUTER_LEVEL = 1.510417608499096;
 constexpr double TURBOQUANT_BOUNDARY = (TURBOQUANT_INNER_LEVEL + TURBOQUANT_OUTER_LEVEL) / 2;
