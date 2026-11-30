@@ -1,3 +1,2 @@
-attach	ActiveParts
-query	AggregatorPool
-query	QueryPullPipeEx
+AggregatorPool
+QueryPullPipeEx
