@@ -98,7 +98,7 @@ Chunk RollupTransform::generate()
     if (!consumed_chunks.empty())
     {
         mergeConsumed();
-        has_input = true;
+        saw_input = true;
         last_removed_key = keys.size();
     }
 
@@ -117,7 +117,7 @@ Chunk RollupTransform::generate()
         chunks.emplace_back(std::move(columns), num_rows);
         current_chunk = merge(std::move(chunks), !use_nulls, false);
     }
-    else if (gen_chunk.empty() && !has_input && !keys.empty() && !generated_grand_total
+    else if (gen_chunk.empty() && !saw_input && !keys.empty() && !generated_grand_total
              && !params->params.empty_result_for_aggregation_by_empty_set)
     {
         /// Aggregation over an empty input yields no rows to roll up, while the equivalent

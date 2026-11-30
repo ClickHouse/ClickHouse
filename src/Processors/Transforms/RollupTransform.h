@@ -43,7 +43,7 @@ protected:
     Chunks consumed_chunks;
     Chunk current_chunk;
 
-    bool has_input = false;
+    bool saw_input = false;
 };
 
 /// Takes blocks after grouping, with non-finalized aggregate functions.

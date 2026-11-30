@@ -23,7 +23,7 @@ Chunk CubeTransform::generate()
     if (!consumed_chunks.empty())
     {
         mergeConsumed();
-        has_input = true;
+        saw_input = true;
 
         auto num_rows = current_chunk.getNumRows();
         mask = (static_cast<UInt64>(1) << keys.size()) - 1;
@@ -54,7 +54,7 @@ Chunk CubeTransform::generate()
         current_chunk = merge(std::move(chunks), !use_nulls, false);
     }
 
-    else if (gen_chunk.empty() && !has_input && !keys.empty() && !generated_grand_total
+    else if (gen_chunk.empty() && !saw_input && !keys.empty() && !generated_grand_total
              && !params->params.empty_result_for_aggregation_by_empty_set)
     {
         /// Aggregation over an empty input yields no rows to roll up, while the equivalent
