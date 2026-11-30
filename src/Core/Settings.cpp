@@ -12051,10 +12051,9 @@ An input counts as sorted by a join key when `optimize_read_in_order` can read i
 )", BETA, \
         {"26.11", true, true, "The change was backported to 26.10 and is recorded there."}, \
         {"26.10", false, true, "New setting, enabled by default: the DPsub join order algorithm chooses between hash and sort-merge joins using the sort order of the inputs."}) \
-    DECLARE_WITH_ALIAS(Bool, enable_database_paimon_rest_catalog, true, R"(
+    DECLARE_WITH_ALIAS(Bool, enable_database_paimon_rest_catalog, false, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'paimon_rest'`
-)", 0, allow_experimental_database_paimon_rest_catalog, \
-        {"26.12", false, true, "DataLakeCatalog with the Paimon REST catalog is now GA. This also applies to the alias `allow_experimental_database_paimon_rest_catalog`."}, \
+)", EXPERIMENTAL, allow_experimental_database_paimon_rest_catalog, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_paimon_rest_catalog`."}, \
         {"26.1", false, false, "New setting"}) \
     DECLARE(UInt64, webassembly_udf_max_fuel, 100'000, R"(

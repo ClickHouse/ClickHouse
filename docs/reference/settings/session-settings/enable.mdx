@@ -117,11 +117,13 @@ Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 
+<ExperimentalBadge/>
+
 **Aliases**: `allow_experimental_database_paimon_rest_catalog`
 
-<SettingsInfoBlock type="Bool" default_value="1" />
+<SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "DataLakeCatalog with the Paimon REST catalog is now GA. This also applies to the alias `allow_experimental_database_paimon_rest_catalog`."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_database_paimon_rest_catalog`."}]}, {"id": "row-3","items": [{"label": "26.1"},{"label": "0"},{"label": "New setting"}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_database_paimon_rest_catalog`."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "New setting"}]}]}/>
 
 Allow database engine `DataLakeCatalog` with `catalog_type = 'paimon_rest'`
 

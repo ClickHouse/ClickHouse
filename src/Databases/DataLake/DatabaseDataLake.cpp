@@ -2340,7 +2340,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::enable_database_paimon_rest_catalog])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DatabaseDataLake with Paimon Rest catalog is disabled. "
+                                    "DatabaseDataLake with Paimon Rest catalog is experimental. "
                                     "To allow its usage, enable setting enable_database_paimon_rest_catalog");
                 }
 
@@ -2422,10 +2422,11 @@ The `DataLakeCatalog` engine supports the following data catalogs:
 
 ## Creating a database {#creating-a-database}
 
-Iceberg, Unity, Glue, and Paimon REST catalogs are enabled by default. The Hive Metastore catalog is experimental:
+Iceberg, Unity, and Glue catalogs are enabled by default. The Hive Metastore and Paimon REST catalogs are experimental:
 
 ```sql
 SET enable_database_hms_catalog = 1;
+SET enable_database_paimon_rest_catalog = 1;
 ```
 
 Databases with the `DataLakeCatalog` engine can be created using the following syntax:
