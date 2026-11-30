@@ -1,5 +1,8 @@
 -- JSON_EXISTS, JSON_VALUE and JSON_QUERY on the JSON type must return what they return on the same value cast to String.
 
+-- A DateTime without a time zone is written in the server time zone, the cast to String uses the session time zone.
+SET session_timezone = '';
+
 SELECT JSON_VALUE('{"a":{"b":"x"}}'::JSON, '$.a.b');
 
 DROP TABLE IF EXISTS t;
@@ -100,8 +103,14 @@ SELECT id, JSON_QUERY(j, '$'),
     arrayFilter((p, x, y) -> x != y, P, JSON_QUERY(j, P), JSON_QUERY(j::String, P))
 FROM t_doubles ORDER BY id SETTINGS output_format_json_quote_denormals = 1;
 SELECT JSON_QUERY(j, '$.a'), JSON_QUERY(s, '$.a'), JSON_QUERY(j, '$.f64'), JSON_QUERY(s, '$.f64') FROM t_doubles WHERE id IN (1, 2) ORDER BY id;
--- Without `output_format_json_quote_denormals` the cast writes `inf` as `null`.
-SELECT JSON_VALUE(j, '$.f64'), JSON_VALUE(j::String, '$.f64') FROM t_doubles WHERE id = 6;
+-- Without `output_format_json_quote_denormals` the cast writes `inf` as `null`, and so does the JSON input.
+WITH ['$', '$.a', '$.a[*]', '$.a[0]', '$.dec', '$.f32', '$.f64'] AS P
+SELECT id,
+    arrayFilter((p, x, y) -> x != y, P, JSON_EXISTS(j, P), JSON_EXISTS(j::String, P)),
+    arrayFilter((p, x, y) -> x != y, P, JSON_VALUE(j, P), JSON_VALUE(j::String, P)),
+    arrayFilter((p, x, y) -> x != y, P, JSON_QUERY(j, P), JSON_QUERY(j::String, P))
+FROM t_doubles ORDER BY id;
+SELECT JSON_EXISTS(j, '$.f64'), JSON_VALUE(j, '$.f64'), JSON_QUERY(j, '$.f64'), JSON_QUERY(j, '$') FROM t_doubles WHERE id = 6;
 DROP TABLE t_doubles;
 
 -- Values of the other types, in typed paths, dynamic paths, shared data and the shared variant of Dynamic.
@@ -176,6 +185,32 @@ FROM
         || '":[' || toString(number) || ',{"w":' || toString(number % 5) || '}]}}')::JSON(max_dynamic_paths = 4) AS j
     FROM numbers(1000)
 );
+
+SELECT 'session_timezone';
+CREATE TABLE t_tz (id UInt32, j JSON(max_dynamic_paths = 1, ts DateTime), INDEX idx JSON_VALUE(j, '$.ts') TYPE set(0) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+-- A typed path, a dynamic path and shared data with the same DateTime. The index is built in one session time zone and read in another.
+INSERT INTO t_tz SELECT number, CAST(map('ts', toDateTime(1577836800 + number), 'd', toDateTime(1577836800 + number), 's', toDateTime(1577836800 + number)),
+    'JSON(max_dynamic_paths = 1, ts DateTime)')
+FROM numbers(10) SETTINGS session_timezone = 'America/New_York';
+-- In the same query the cast to String still writes the session time zone.
+WITH toString(toDateTime(1577836805, 'UTC'), serverTimezone()) AS v, toString(toDateTime(1577836805, 'UTC'), 'Asia/Kathmandu') AS k
+SELECT JSONDynamicPaths(j), JSONSharedDataPaths(j), [JSON_VALUE(j, '$.ts'), JSON_VALUE(j, '$.d'), JSON_VALUE(j, '$.s')] = [v, v, v],
+    JSON_QUERY(j, '$.s') = '["' || v || '"]', JSON_QUERY(j, '$') = '[{"d":"' || v || '","s":"' || v || '","ts":"' || v || '"}]',
+    j::String = '{"d":"' || k || '","s":"' || k || '","ts":"' || k || '"}'
+FROM t_tz WHERE id = 5 SETTINGS session_timezone = 'Asia/Kathmandu', max_threads = 1;
+SELECT count() FROM t_tz WHERE JSON_VALUE(j, '$.ts') = toString(toDateTime(1577836805, 'UTC'), serverTimezone())
+SETTINGS session_timezone = 'Asia/Kathmandu', use_skip_indexes = 1, force_data_skipping_indices = 'idx', use_query_condition_cache = 0;
+SELECT count() FROM t_tz WHERE JSON_VALUE(j, '$.ts') = toString(toDateTime(1577836805, 'UTC'), serverTimezone())
+SETTINGS session_timezone = 'Asia/Kathmandu', use_skip_indexes = 0, use_query_condition_cache = 0;
+-- The text in the session time zone is found only if it is the same as in the server time zone.
+WITH toString(toDateTime(1577836805, 'UTC'), 'Asia/Kathmandu') AS k
+SELECT count() = (k = toString(toDateTime(1577836805, 'UTC'), serverTimezone())) FROM t_tz WHERE JSON_VALUE(j, '$.ts') = k
+SETTINGS session_timezone = 'Asia/Kathmandu', use_skip_indexes = 1, force_data_skipping_indices = 'idx', use_query_condition_cache = 0;
+WITH toString(toDateTime(1577836805, 'UTC'), 'Asia/Kathmandu') AS k
+SELECT count() = (k = toString(toDateTime(1577836805, 'UTC'), serverTimezone())) FROM t_tz WHERE JSON_VALUE(j, '$.ts') = k
+SETTINGS session_timezone = 'Asia/Kathmandu', use_skip_indexes = 0, use_query_condition_cache = 0;
+DROP TABLE t_tz;
 
 -- A key with N dotted components is an object N levels deep, deeper than the String input can parse.
 SELECT 'deep key';

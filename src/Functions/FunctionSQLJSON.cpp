@@ -14,8 +14,8 @@ If the value exists in the JSON document, `1` will be returned.
 If the value does not exist, `0` will be returned.
 
 For the `JSON` type, the path is evaluated on its typed paths, dynamic paths and shared data, without converting the value to text.
-The result is the same as for the value cast to `String` with the default output format settings (`100000.0` gives `100000`).
-The exception is `inf` and `nan`: they are strings, where the cast writes `null`.
+The result is the same as for the value cast to `String` with the default settings (`100000.0` gives `100000`).
+A `DateTime` without a time zone in its type is written in the server time zone, also when `session_timezone` is set.
 A document nested deeper than the `String` input can parse (1024 levels) also works, but returning an object nested too deep for the stack throws `TOO_DEEP_RECURSION`.
         )";
         FunctionDocumentation::Syntax syntax = "JSON_EXISTS(json, path)";
@@ -62,8 +62,8 @@ Parses a JSON and extract a value as a JSON array or JSON object.
 If the value does not exist, an empty string will be returned.
 
 For the `JSON` type, the path is evaluated on its typed paths, dynamic paths and shared data, without converting the value to text.
-The result is the same as for the value cast to `String` with the default output format settings (`100000.0` gives `100000`).
-The exception is `inf` and `nan`: they are strings, where the cast writes `null`.
+The result is the same as for the value cast to `String` with the default settings (`100000.0` gives `100000`).
+A `DateTime` without a time zone in its type is written in the server time zone, also when `session_timezone` is set.
 A document nested deeper than the `String` input can parse (1024 levels) also works, but returning an object nested too deep for the stack throws `TOO_DEEP_RECURSION`.
         )";
         FunctionDocumentation::Syntax syntax = "JSON_QUERY(json, path)";
@@ -105,8 +105,8 @@ This function is controlled by the following settings:
 - by SET `function_json_value_return_type_allow_complex` = `true`, the complex value will be returned.
 
 For the `JSON` type, the path is evaluated on its typed paths, dynamic paths and shared data, without converting the value to text.
-The result is the same as for the value cast to `String` with the default output format settings (`100000.0` gives `100000`).
-The exception is `inf` and `nan`: they are strings, where the cast writes `null`.
+The result is the same as for the value cast to `String` with the default settings (`100000.0` gives `100000`).
+A `DateTime` without a time zone in its type is written in the server time zone, also when `session_timezone` is set.
 A document nested deeper than the `String` input can parse (1024 levels) also works, but returning an object nested too deep for the stack throws `TOO_DEEP_RECURSION`.
         )";
         FunctionDocumentation::Syntax syntax = "JSON_VALUE(json, path)";

@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Common/DateLUT.h>
 #include <Common/JSONParsers/DummyJSONParser.h>
 #include <Common/JSONParsers/JSONElementFormatter.h>
 #include <Common/SipHash.h>
@@ -598,8 +599,12 @@ public:
         unsigned parse_depth = static_cast<unsigned>(max_parser_depth);
         unsigned parse_backtracks = static_cast<unsigned>(max_parser_backtracks);
         if (isObject(arguments[0].type))
+        {
+            /// A `DateTime` without a time zone in its type is written in the server time zone, as by `JSONExtractLeafValues`.
+            DateLUT::ServerTimezoneScope server_timezone_scope;
             return Impl<ObjectColumnJSONParser, JSONStringSerializer<ObjectColumnJSONParser::Element, JSONElementFormatter<ObjectColumnJSONParser>>>::execute(
                 arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex, format_settings);
+        }
 #if USE_SIMDJSON
         if (allow_simdjson)
             return Impl<SimdJSONParser, JSONStringSerializer<SimdJSONParser::Element, JSONElementFormatter<SimdJSONParser>>>::execute(
