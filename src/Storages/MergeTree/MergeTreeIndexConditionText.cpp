@@ -435,6 +435,11 @@ bool MergeTreeIndexConditionText::isPerTokenPatternFunction(const String & funct
     return function_name == "hasAnyTokenLike" || function_name == "hasAllTokenLike";
 }
 
+bool MergeTreeIndexConditionText::appliesPreprocessorToTokenPatterns() const
+{
+    return has_preprocessor && preprocessor->isCaseMapping();
+}
+
 bool MergeTreeIndexConditionText::tokenizerArgumentMatchesIndex(const String & function_name, const RPNBuilderTreeNode & node) const
 {
     /// The third argument of hasToken is a start position, not a tokenizer.
@@ -2034,15 +2039,23 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             }
         }
 
+        /// The query plan applies the same preprocessor to the input and the patterns, see `appliesPreprocessorToTokenPatterns`.
+        const bool applies_preprocessor = function_node.getArgumentsSize() == 2 && appliesPreprocessorToTokenPatterns();
+        if (applies_preprocessor)
+        {
+            for (auto & needle : needles)
+                needle = preprocessor->processConstant(needle);
+        }
+
         /// Compile all patterns like the function does, so an invalid one always throws.
         std::vector<OptimizedRegularExpression> patterns;
         for (const auto & needle : needles)
             patterns.emplace_back(Regexps::createRegexp</*like*/ true, /*similar_to*/ false, /*no_capture*/ true, /*case_insensitive*/ false>(needle));
 
-        /// The index is used only if the function sees the stored tokens (no preprocessor, no postprocessor)
+        /// The index is used only if the function sees the stored tokens (no postprocessor, no preprocessor it does not apply)
         /// and no needle is empty, since an empty needle or array matches every token or none.
         const bool has_empty_needle = std::ranges::any_of(needles, [](const String & needle) { return needle.empty(); });
-        if (has_preprocessor || has_postprocessor || needles.empty() || has_empty_needle
+        if ((has_preprocessor && !applies_preprocessor) || has_postprocessor || needles.empty() || has_empty_needle
             || !settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
             return rewrite_only();
 

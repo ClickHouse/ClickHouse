@@ -308,19 +308,20 @@ constexpr auto text_index_note = R"(
 <Note>
 Column `input` should have a [text index](/reference/engines/table-engines/mergetree-family/textindexes) defined for optimal performance.
 The function then finds the matching tokens in the index dictionary and reads only their posting lists instead of tokenizing every row.
-The index is not used if it has a [preprocessor](/reference/engines/table-engines/mergetree-family/textindexes#preprocessor-argument-optional)
-or a [postprocessor](/reference/engines/table-engines/mergetree-family/textindexes#postprocessor-argument-optional).
+Where the function takes the tokenizer of the index, it also applies the [preprocessor](/reference/engines/table-engines/mergetree-family/textindexes#preprocessor-argument-optional) of the index
+if that is `lower`, `upper`, `lowerUTF8`, `upperUTF8` or a composition of them over `input`: it transforms `input` and each pattern before matching, and the index is used.
+The index is not used if it has another preprocessor or a [postprocessor](/reference/engines/table-engines/mergetree-family/textindexes#postprocessor-argument-optional).
 In these cases the function is evaluated on the raw `input` values, still with the tokenizer of the index.
 </Note>
 )";
 
 constexpr auto tokenizer_description = R"(
 Prior to searching, the function tokenizes `input` using the tokenizer specified for the text index on `input`, and the `splitByNonAlpha` tokenizer if `input` has no text index.
-As for [`hasAnyTokens`](#hasAnyTokens), whether the tokenizer of the index is used depends on the query plan: it is used in filters and projections directly over the table, including conditions pushed down to it such as `HAVING` on a grouping key,
-but not in expressions after `GROUP BY` or `JOIN`, or in conditions that are not pushed down, where the result can differ.
-Mutations such as `ALTER TABLE ... DELETE` may select parts with the tokenizer of the index and rows with `splitByNonAlpha`, so they need the `tokenizer` argument.
-The optional `tokenizer` argument sets the tokenizer explicitly, which gives the same result in every query, and then the text index is used only if it has the same tokenizer.
-If several text indexes on `input` would give the function different tokenizers, it throws an exception, and the `tokenizer` argument selects among them.
+As for [`hasAnyTokens`](#hasAnyTokens), whether the tokenizer and the preprocessor of the index are used depends on the query plan: they are used in filters and projections directly over the table, including conditions pushed down to it such as `HAVING` on a grouping key.
+Elsewhere, for example in expressions after `GROUP BY` or `JOIN` and in conditions that are not pushed down, the function uses `splitByNonAlpha` without the preprocessor, and the result can differ.
+Mutations such as `ALTER TABLE ... DELETE` may select parts with the tokenizer and the preprocessor of the index and rows with `splitByNonAlpha` without the preprocessor, so they need the `tokenizer` argument.
+The optional `tokenizer` argument sets the tokenizer explicitly and applies no preprocessor, which gives the same result in every query, and then the text index is used only if it has the same tokenizer and no preprocessor.
+If several text indexes on `input` would give the function different tokenizers or preprocessors, it throws an exception, and the `tokenizer` argument selects among them.
 )";
 
 FunctionDocumentation::Arguments commonArguments(const char * patterns_name, const char * patterns_description)

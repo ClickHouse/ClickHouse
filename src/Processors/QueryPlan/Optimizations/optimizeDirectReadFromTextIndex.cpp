@@ -613,11 +613,15 @@ private:
             if (!search_query || search_query->getFunctionName() != function_name || !condition.canAnswerFunctionNode(function_node))
                 continue;
 
+            String rewrite = "tokenizer = " + condition.getTokenizer()->getDescription();
+            if (function_node.children.size() == 2 && condition.appliesPreprocessorToTokenPatterns())
+                rewrite += ", preprocessor = " + condition.getPreprocessor()->getExpressionAST(haystack_name)->formatForErrorMessage();
+
             /// An ignored or not analyzed index has no `info.index` and only lends its tokenizer.
             const bool scans_dictionary = !search_query->getPatterns().empty();
             const bool can_read_directly = scans_dictionary && info.index && info.is_materialized;
             candidates.emplace(index_name, Candidate{
-                .rewrite = "tokenizer = " + condition.getTokenizer()->getDescription(),
+                .rewrite = std::move(rewrite),
                 .rank = {can_read_directly, can_read_directly && info.is_fully_materialized, scans_dictionary},
             });
         }
@@ -804,8 +808,12 @@ private:
         const bool has_postprocessor = postprocessor && postprocessor->hasActions();
         const auto * tokenizer = condition_text.getTokenizer();
 
+        const bool is_per_token_pattern_function = MergeTreeIndexConditionText::isPerTokenPatternFunction(function_name);
+
         /// All three transforms follow the index definition, so they apply to every occurrence of the function.
-        const bool apply_preprocessor = needApplyPreprocessor(function_name) && preprocessor && preprocessor->hasActions();
+        const bool apply_preprocessor = is_per_token_pattern_function
+            ? function_node.children.size() == 2 && condition_text.appliesPreprocessorToTokenPatterns()
+            : needApplyPreprocessor(function_name) && preprocessor && preprocessor->hasActions();
         /// As for hasAnyTokens, only the expressions this pass sees get the index tokenizer, not e.g. those after GROUP BY.
         const bool apply_tokenizer = needApplyTokenizer(function_name) && tokenizer;
         const bool apply_postprocessor = needApplyPostprocessor(function_name) && has_postprocessor;
@@ -818,7 +826,8 @@ private:
 
         if (apply_preprocessor)
         {
-            if (condition->haystack_is_index_expression)
+            /// The per-token pattern functions get a search query only for the index input, which may be its element subcolumn.
+            if (condition->haystack_is_index_expression || is_per_token_pattern_function)
             {
                 /// Keep a `CAST` that drops `Nullable` under the preprocessor, so that the predicate still throws on NULL.
                 new_children[0] = unwrapLosslessConversion(arg_haystack, /*allow_drop_nullable=*/ false);
@@ -838,11 +847,16 @@ private:
                     new_children[0] = merged_outputs.front();
                 }
 
-                /// Needles in array are not processed and passed as is.
+                /// Needles in array are not processed and passed as is, except the patterns of the per-token pattern functions.
                 if (needles_field.getType() == Field::Types::String)
                 {
                     needles_field = preprocessor->processConstant(needles_field.safeGet<String>());
                     needles_type = std::make_shared<DataTypeString>();
+                }
+                else if (is_per_token_pattern_function && needles_field.getType() == Field::Types::Array)
+                {
+                    for (auto & pattern : needles_field.safeGet<Array>())
+                        pattern = preprocessor->processConstant(pattern.safeGet<String>());
                 }
             }
         }

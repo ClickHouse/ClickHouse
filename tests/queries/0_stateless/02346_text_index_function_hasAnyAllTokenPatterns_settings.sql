@@ -246,8 +246,8 @@ SELECT 'splitByNonAlpha', count() FROM tab_tokenizers_swapped WHERE hasAnyTokenL
 DROP TABLE tab_tokenizers;
 DROP TABLE tab_tokenizers_swapped;
 
--- Same tokenizer, one index has a preprocessor: the functions ignore it and give the result on the raw values.
--- The index without the preprocessor answers by direct read.
+-- Same tokenizer, one index has a lower preprocessor, which the functions apply: the indexes define them differently, so they throw.
+-- The tokenizer argument applies no preprocessor, so the index without one answers by direct read.
 CREATE TABLE tab_preprocessors
 (
     id UInt32,
@@ -273,16 +273,18 @@ SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi';
 INSERT INTO tab_preprocessors SELECT number, multiIf(number < 8, 'Charged', number < 16, 'charged', 'other') FROM numbers(64);
 INSERT INTO tab_preprocessors_swapped SELECT * FROM tab_preprocessors;
 
-SELECT 'hasAnyTokenLike', count() FROM tab_preprocessors WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%');
-SELECT 'hasAnyTokenLike', count() FROM tab_preprocessors WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%') SETTINGS use_skip_indexes = 0;
-SELECT 'hasAnyTokenLike', count() FROM tab_preprocessors WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%') SETTINGS query_plan_direct_read_from_text_index = 0;
-SELECT 'hasAnyTokenLike', countIf(hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%')) FROM tab_preprocessors;
+SELECT count() FROM tab_preprocessors WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%'); -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM tab_preprocessors WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%') SETTINGS use_skip_indexes = 0; -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM tab_preprocessors WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%') SETTINGS query_plan_direct_read_from_text_index = 0; -- { serverError BAD_ARGUMENTS }
+SELECT countIf(hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%')) FROM tab_preprocessors; -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM tab_preprocessors_swapped WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%'); -- { serverError BAD_ARGUMENTS }
+SELECT countIf(hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%')) FROM tab_preprocessors_swapped; -- { serverError BAD_ARGUMENTS }
 SELECT 'hasAnyTokenLike', count() FROM tab_preprocessors WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%', 'splitByNonAlpha');
-SELECT 'hasAnyTokenLike', count() FROM tab_preprocessors_swapped WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%');
-SELECT 'hasAnyTokenLike', count() FROM tab_preprocessors_swapped WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%') SETTINGS use_skip_indexes = 0;
-SELECT 'hasAnyTokenLike', countIf(hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%')) FROM tab_preprocessors_swapped;
+SELECT 'hasAnyTokenLike', count() FROM tab_preprocessors WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%', 'splitByNonAlpha') SETTINGS use_skip_indexes = 0;
+SELECT 'hasAnyTokenLike', count() FROM tab_preprocessors_swapped WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%', 'splitByNonAlpha');
+SELECT 'hasAnyTokenLike', countIf(hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%', 'splitByNonAlpha')) FROM tab_preprocessors_swapped;
 SELECT 'hasAnyTokenLike', countIf(explain LIKE '%\_\_text\_index\_%') > 0, countIf(explain LIKE '%FUNCTION hasAnyTokenLike(%') > 0
-FROM (EXPLAIN actions = 1, compact = 0 SELECT count() FROM tab_preprocessors_swapped WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%'));
+FROM (EXPLAIN actions = 1, compact = 0 SELECT count() FROM tab_preprocessors_swapped WHERE hasAnyTokenLike(if(notEmpty(msg), msg, 'none'), 'Charg%', 'splitByNonAlpha'));
 
 
 DROP TABLE tab_preprocessors;

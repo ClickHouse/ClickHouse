@@ -317,6 +317,7 @@ For an optimal user experience, we therefore recommend using preprocessor expres
 
 Functions [hasToken](/reference/functions/regular-functions/string-search-functions#hasToken), [hasAllTokens](/reference/functions/regular-functions/string-search-functions#hasAllTokens), [hasAnyTokens](/reference/functions/regular-functions/string-search-functions#hasAnyTokens), and [hasPhrase](/reference/functions/regular-functions/string-search-functions#hasPhrase) use the preprocessor to first transform the search term before tokenizing it.
 The preprocessor is part of the index definition, so it applies wherever these functions are evaluated: in the `WHERE`/`PREWHERE` filter, in the `SELECT` list, and independently of whether the index is read (e.g. `SETTINGS use_skip_indexes = 0`).
+Functions `hasAnyTokenLike` and `hasAllTokenLike` apply a `lower`, `upper`, `lowerUTF8` or `upperUTF8` preprocessor to the column value and to their patterns only in filters and projections directly over the table, see [below](#functions-example-token-patterns).
 
 For example,
 
@@ -594,8 +595,8 @@ Search tokens that the postprocessor maps to an empty string are ignored, i.e. t
 | [has](/reference/functions/regular-functions/array-functions#has)                                     | yes | `array` | yes |
 | [hasAny](/reference/functions/regular-functions/array-functions#hasAny)                               | yes | `array` | yes |
 | [hasAll](/reference/functions/regular-functions/array-functions#hasAll)                               | yes | `array` | yes |
-| [hasAnyTokenLike](/reference/functions/regular-functions/string-search-functions)                     | no⁶ | all⁶ | no⁶ |
-| [hasAllTokenLike](/reference/functions/regular-functions/string-search-functions)                     | no⁶ | all⁶ | no⁶ |
+| [hasAnyTokenLike](/reference/functions/regular-functions/string-search-functions)                     | `lower`/`upper`/`lowerUTF8`/`upperUTF8` only⁶ | all⁶ | no⁶ |
+| [hasAllTokenLike](/reference/functions/regular-functions/string-search-functions)                     | `lower`/`upper`/`lowerUTF8`/`upperUTF8` only⁶ | all⁶ | no⁶ |
 
 ¹ `LIKE` and `match` use direct read as a hint for the listed tokenizers, otherwise they fall back to brute-force scan.
 `LIKE` additionally supports evaluation by a dictionary scan (enabled via `use_text_index_like_evaluation_by_dictionary_scan`) for the `splitByNonAlpha` and `array` tokenizers without preprocessor or postprocessor, see section [LIKE/ILIKE queries](#like-ilike-queries-perf) below.
@@ -615,7 +616,8 @@ See [LIKE/ILIKE queries](#like-ilike-queries-perf).
 ⁵ The *compatible tokenizers* column ignores the [`keyValuePairs`](#tokenizer-key-value-pairs) tokenizer, which is a specialized tokenizer for `Map` columns.
 
 ⁶ `hasAnyTokenLike` and `hasAllTokenLike` are evaluated by a dictionary scan, see [below](#functions-example-token-patterns).
-With the tokenizer argument, their result depends neither on settings nor on the query plan; without it, see below. With a preprocessor or a postprocessor, the functions are evaluated on the raw column values and the index is not used.
+With the tokenizer argument, their result depends neither on settings nor on the query plan, and they apply no preprocessor; without it, see below.
+With a postprocessor or another preprocessor, the functions are evaluated on the raw column values and the index is not used.
 
 **Experimental: Support phrase search argument (optional)**.
 
@@ -939,11 +941,14 @@ Other patterns need a scan of the whole dictionary, which checks only the tokens
 If too many tokens match, or a pattern needs a scan of the whole dictionary and that holds more tokens than half the rows of the part (see settings [text_index_like_max_matched_tokens](/reference/settings/session-settings/text-index) and [text_index_like_max_postings_to_read](/reference/settings/session-settings/text-index#text_index_like_max_postings_to_read)), the functions are evaluated on the column instead, and so is a `LIKE` on the same index in the same query.
 
 Like `hasAnyTokens`, the functions use the tokenizer of the index if their optional third argument is omitted; an explicit tokenizer argument must match the index tokenizer for the index to be used.
-Without the argument, whether a call gets the tokenizer of the index depends on the query plan: filters and projections directly over the table get it, and so does a condition pushed down to the table, such as `HAVING` on a grouping key.
-Expressions after `GROUP BY` or `JOIN` and conditions that are not pushed down (e.g. with `query_plan_filter_push_down = 0`) use `splitByNonAlpha` instead, so the result can differ.
-Mutations such as `ALTER TABLE ... DELETE` may select parts with the tokenizer of the index and rows with `splitByNonAlpha`.
-Pass the tokenizer argument to get the same result in every query.
-The functions never apply the preprocessor of the index: with a preprocessor or a postprocessor, they see the raw column values and the index is not used.
+Without the argument, whether a call gets the tokenizer and the preprocessor of the index depends on the query plan: filters and projections directly over the table get them, and so does a condition pushed down to the table, such as `HAVING` on a grouping key.
+Elsewhere, for example in expressions after `GROUP BY` or `JOIN` and in conditions that are not pushed down (e.g. with `query_plan_filter_push_down = 0`), the functions use `splitByNonAlpha` without the preprocessor, so the result can differ.
+Mutations such as `ALTER TABLE ... DELETE` may select parts with the tokenizer and the preprocessor of the index and rows with `splitByNonAlpha` without the preprocessor.
+Pass the tokenizer argument to get the same result in every query: the functions then apply no preprocessor, and the index is used only if it has the same tokenizer and no preprocessor.
+
+The preprocessor is applied only if it is `lower`, `upper`, `lowerUTF8`, `upperUTF8` or a composition of them over the indexed column, because these leave the wildcards `%` and `_` and the escape character `\` of a pattern unchanged.
+The functions then transform the column value and each pattern by the preprocessor before matching, so with `preprocessor = lower(comment)`, `hasAnyTokenLike(comment, 'Charg%')` matches both `Charged` and `charged`, and the index is used.
+With another preprocessor or a postprocessor, the functions see the raw column values, still split by the tokenizer of the index, and the index is not used.
 Settings such as `use_skip_indexes` or `use_text_index_like_evaluation_by_dictionary_scan` only decide whether the index is used, not the result.
 
 Example:
@@ -1609,7 +1614,7 @@ The fallback mechanism is controlled by two settings:
 For `hasAnyTokenLike` and `hasAllTokenLike`, [text_index_like_max_matched_tokens](/reference/settings/session-settings/text-index) takes the place of `text_index_like_min_pattern_length`.
 
 This optimization supports functions `like`, `ilike`, `startsWith`, `endsWith`, the [`position` comparisons](#functions-example-position) that are evaluated as `like` or `ilike`, the functions `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` and `multiSearchAnyCaseInsensitiveUTF8` with one needle, as well as [`hasAnyTokenLike` and `hasAllTokenLike`](#functions-example-token-patterns).
-It generally requires an index without a preprocessor or postprocessor (`ilike` also accepts the `lower` or `upper` as the preprocessor function).
+It generally requires an index without a preprocessor or postprocessor (`ilike` also accepts the `lower` or `upper` as the preprocessor function, `hasAnyTokenLike` and `hasAllTokenLike` accept the preprocessors described [above](#functions-example-token-patterns)).
 
 For `ilike`, the search falls back to full-table scan in one special case, for both the `splitByNonAlpha` and the `array` tokenizer:
 

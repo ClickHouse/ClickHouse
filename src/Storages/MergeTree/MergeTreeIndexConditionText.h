@@ -179,6 +179,8 @@ public:
     static bool isSupportedFunction(const String & function_name);
     /// `hasAnyTokenLike` and `hasAllTokenLike`.
     static bool isPerTokenPatternFunction(const String & function_name);
+    /// Whether these functions without a tokenizer argument apply the preprocessor to their input and patterns.
+    [[nodiscard]] bool appliesPreprocessorToTokenPatterns() const;
     [[nodiscard]] TextIndexDirectReadMode getDirectReadMode(const String & function_name) const;
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;

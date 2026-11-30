@@ -87,18 +87,20 @@ Granules: 1/8
 Parts: 1 | Granules: 1
 Granules: 8/8
 Granules: 1/8
--- lower preprocessor: the functions see the raw values and do not use the index
+-- lower preprocessor: the functions apply it to the values and the patterns and use the index
 8
-0
-0
-0
-Parts: 1 | Granules: 8
+8
+8
+8
+Parts: 1 | Granules: 1
 Granules: 8/8
-Parts: 1 | Granules: 8
+Granules: 1/8
+Parts: 1 | Granules: 1
 Granules: 8/8
+Granules: 1/8
 8
 8
-0
+8
 0
 -- without the tokenizer argument, the tokenizer of the index is used (as for hasAnyTokens)
 8
