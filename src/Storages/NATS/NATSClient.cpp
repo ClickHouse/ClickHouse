@@ -98,6 +98,10 @@ UInt64 parseNumber(std::string_view token, std::string_view what)
     return value;
 }
 
+/// The description of a status is only logged and compared with known prefixes. It is not counted in the bytes of the
+/// buffered messages, so a long one, e.g. of a header-only message from a hostile server, is cut.
+constexpr size_t MAX_STATUS_DESCRIPTION_SIZE = 256;
+
 /// `NATS/1.0 408 Request Timeout` is the first line of the headers of a status message.
 void parseStatus(std::string_view headers, Message & message)
 {
@@ -113,7 +117,7 @@ void parseStatus(std::string_view headers, Message & message)
     {
         message.status = static_cast<UInt16>(parseNumber(tokens[0], "status"));
         const auto description_start = line.find(tokens[0]) + 3;
-        String description(line.substr(description_start));
+        String description(line.substr(description_start, MAX_STATUS_DESCRIPTION_SIZE));
         boost::algorithm::trim(description);
         message.status_description = std::move(description);
     }

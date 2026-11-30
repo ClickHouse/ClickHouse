@@ -258,7 +258,6 @@ void INATSConsumer::subscribe()
         return;
 
     connect();
-    subscription_stale = false;
     resubscribe_wanted = false;
     try
     {

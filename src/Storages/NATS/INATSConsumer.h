@@ -58,7 +58,10 @@ public:
 
     /// A direct `SELECT` handed the consumer back still subscribed while the table has no views. Its subscription and
     /// what it received meanwhile are replaced when the streaming starts, see `StorageNATS::subscribeConsumers`.
-    void markSubscriptionStale() { subscription_stale = subscribed; }
+    /// A consumer whose reconnection failed meanwhile counts as subscribed: it subscribes again by itself, and then still
+    /// holds what it received while the table had no views. Only the cleanup of `subscribeConsumers` (`unsubscribe`)
+    /// clears the mark, not a resubscription after a reconnect.
+    void markSubscriptionStale() { subscription_stale = subscribed || resubscribe_wanted; }
     [[nodiscard]] bool isSubscriptionStale() const { return subscription_stale; }
 
     /// True when the connection was lost, so that only a re-subscribe, which connects again, resumes consuming.
