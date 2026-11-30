@@ -1,14 +1,14 @@
 ---
-description: 'RustライブラリをClickHouseに連携するためのガイド'
+description: 'RustライブラリをClickHouseに統合するためのガイド'
 sidebarTitle: 'Rustライブラリ'
 slug: /development/integrating_rust_libraries
-title: 'Rustライブラリの連携'
+title: 'Rustライブラリの統合'
 doc_type: 'guide'
 ---
 
 ここでは、BLAKE3ハッシュ関数の連携を例に、Rustライブラリの連携方法を説明します。
 
-連携の最初の手順は、`contrib/<library>-cmake` に空のRustプロジェクトを作成し、必要なライブラリをその Cargo.toml に追加することです。このプロジェクトは、`contrib/rust-contrib-workspace` にある cargo ワークスペースのメンバーになります。`[package]` の下に `workspace = "../rust-contrib-workspace"` を追加し、`contrib/rust-contrib-workspace/Cargo.toml` の `members` にそのフォルダーを追加してください。`crate-type` は指定せず、通常のライブラリのままにします。各メンバーは単独のライブラリとしてはビルドされません。ワークスペースのルートパッケージである `_ch_rust_workspace` が有効なすべてのメンバーを再エクスポートし、これが ClickHouse がリンクする唯一の静的ライブラリとなります。`contrib/rust-contrib-workspace/Cargo.toml` で、ルートパッケージにそのメンバー用の機能と任意の依存関係 (`blake3 = ["dep:_ch_rust_blake3"]` および `_ch_rust_blake3 = { path = "../blake3-cmake", optional = true }`) を追加し、`contrib/rust-contrib-workspace/src/lib.rs` で再エクスポートします (`#[cfg(feature = "blake3")] pub use _ch_rust_blake3;`)。
+連携の最初の手順は、`contrib/<library>-cmake` に空のRustプロジェクトを作成し、必要なライブラリをその Cargo.toml に追加することです。このプロジェクトは、`contrib/Cargo.toml` にある cargo ワークスペースのメンバーになります。`[package]` の下に `workspace = ".."` を追加し、`contrib/Cargo.toml` の `members` にそのフォルダーを追加してください。すべてのパスパッケージは、ワークスペースのディレクトリである `contrib` 内に置く必要があります。そうしないとビルドの再現性が失われます。Cargo は、ワークスペースのディレクトリ外にあるパスパッケージを絶対パスに基づいてハッシュ化するためです。`crate-type` は指定せず、通常のライブラリのままにします。各メンバーは単独のライブラリとしてはビルドされません。ワークスペースのルートパッケージである `_ch_rust_workspace` が有効なすべてのメンバーを再エクスポートし、これが ClickHouse がリンクする唯一の静的ライブラリとなります。`contrib/rust-contrib-workspace/Cargo.toml` で、ルートパッケージにそのメンバー用の機能と任意の依存関係 (`blake3 = ["dep:_ch_rust_blake3"]` および `_ch_rust_blake3 = { path = "../blake3-cmake", optional = true }`) を追加し、`contrib/rust-contrib-workspace/src/lib.rs` で再エクスポートします (`#[cfg(feature = "blake3")] pub use _ch_rust_blake3;`)。
 
 次に、Corrosion ライブラリを使用して、そのライブラリを CMake にリンクする必要があります。まず、`add_contrib` を使って、ワークスペースの他のメンバーと並べる形でライブラリフォルダーを `contrib/CMakeLists.txt` に追加します。その後、ライブラリディレクトリに CMakeLists.txt ファイルを追加する必要があります。その中で、`clickhouse_add_rust_member` を使ってメンバーを追加します。これにより、ワークスペースの静的ライブラリをリンクするインターフェイスターゲットが作成され、ルートパッケージの機能が有効化されます。ルートパッケージは、`contrib/rust-contrib-workspace/CMakeLists.txt` がすべてのメンバーの後に Corrosion で import します。BLAKE3 の場合は、次のようになります。
 
@@ -54,7 +54,7 @@ pub unsafe extern "C" fn blake3_apply_shim(
 
 このメソッドは、C互換の文字列、そのサイズ、出力文字列へのポインタを入力として受け取ります。次に、C互換の入力を実際のライブラリメソッドで使われる型に変換してそれらを呼び出します。その後、ライブラリメソッドの出力を再びC互換の型に変換する必要があります。このケースでは、ライブラリが `fill()` メソッドによるポインタへの直接書き込みをサポートしていたため、変換は不要でした。ここでの主なアドバイスは、メソッド数をできるだけ少なくすることです。そうすれば、各メソッド呼び出しで必要になる変換が減り、オーバーヘッドも抑えられます。
 
-`#[no_mangle]` 属性と `extern "C"` は、この種のすべてのメソッドで必須である点にも注意してください。これらがないと、C/C++互換で正しくコンパイルできません。さらに、これらは連携の次のステップでも必要になります。
+なお、`#[no_mangle]` 属性と `extern "C"` は、このようなメソッドすべてに必須です。これらがないと、C/C++ 互換の正しいコンパイルはできません。さらに、これらは連携の次のステップでも必要になります。
 
 シムメソッドのコードを記述したら、次はライブラリ用のヘッダーファイルを準備する必要があります。これは手動で行うこともできますし、cbindgen ライブラリを使って自動生成することもできます。cbindgen を使用する場合は、build.rs のビルドスクリプトを作成し、cbindgen を build-dependency に追加する必要があります。
 

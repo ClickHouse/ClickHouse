@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-11-30T19:24:01.880Z",
+          "updatedAt": "2026-11-30T19:48:18.298Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "zh": {
-          "updatedAt": "2026-11-30T19:24:02.074Z",
+          "updatedAt": "2026-11-30T19:48:18.495Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "fr": {
-          "updatedAt": "2026-11-30T19:24:02.267Z",
+          "updatedAt": "2026-11-30T19:48:18.689Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ar": {
-          "updatedAt": "2026-11-30T19:24:02.170Z",
+          "updatedAt": "2026-11-30T19:48:18.590Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ko": {
-          "updatedAt": "2026-11-30T19:24:01.780Z",
+          "updatedAt": "2026-11-30T19:48:18.197Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ru": {
-          "updatedAt": "2026-11-30T19:24:01.976Z",
+          "updatedAt": "2026-11-30T19:48:18.395Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "es": {
-          "updatedAt": "2026-11-30T19:24:01.557Z",
+          "updatedAt": "2026-11-30T19:48:17.979Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ja": {
-          "updatedAt": "2026-11-30T19:24:01.672Z",
+          "updatedAt": "2026-11-30T19:48:18.094Z",
           "fileName": "docs.json",
           "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         }
@@ -69884,47 +69884,47 @@
     },
     {
       "fileId": "cb46e37c00a2c7fe67be75df1dab80b48c422a9c071abd5a67857e489d1d05b7",
-      "versionId": "7ea8371c219b642e3b6a69587be4b0a1d3105bdbc551dcecb35fde346fc6a120",
+      "versionId": "fc991c0cf9449a5202d9c97e838724b92725f92acdb895488c011aa1e7fcea0b",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.111Z",
-          "fileName": "ja/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
-          "postProcessHash": "f5407ce1b12c85b081ebc16f3cd4673cdf4419000a005f6ae80fc3e9467aed2e"
+        "ru": {
+          "updatedAt": "2026-11-30T19:48:21.645Z",
+          "fileName": "ru/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
+          "postProcessHash": "82cd78ddbc0427b07d807db65d76bd5d5b85adbae74c36406a82154e805d1fcf"
         },
         "ko": {
-          "updatedAt": "2026-11-17T19:23:09.112Z",
+          "updatedAt": "2026-11-30T19:48:21.645Z",
           "fileName": "ko/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
-          "postProcessHash": "27210fa7d7559d18cd8a9d534150dc69a924df33c75156215a3c71f857759977"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.112Z",
-          "fileName": "pt-BR/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
-          "postProcessHash": "4855655e4adb1ddacf6af0c8e6fa793578a100c0adae244c9658ce2ad7b8c3d0"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:09.112Z",
-          "fileName": "ru/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
-          "postProcessHash": "b52be3d81a2ff9434b7f839333569ae47b0c5488220c4f551359da9773583936"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:09.112Z",
-          "fileName": "zh/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
-          "postProcessHash": "c5198331f558f7d4eda46717ec5fef52680c5e408773a7ac284d2b8232f5d665"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:09.112Z",
-          "fileName": "ar/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
-          "postProcessHash": "82c00dc24178ac04bb553f4d4aad5a63c3ccb3eb1b1849db73d7628636491f55"
-        },
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:09.113Z",
-          "fileName": "fr/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
-          "postProcessHash": "c684ad5ff62960887a22906804a4abfdc4c4c855ed4ded0abc1fcd8b8e8115cf"
+          "postProcessHash": "c45314866bc4237d3d26b61b6e66f375f41e1de80f3b8559e213090630cdca3d"
         },
         "es": {
-          "updatedAt": "2026-11-17T19:23:10.505Z",
+          "updatedAt": "2026-11-30T19:48:21.646Z",
           "fileName": "es/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
-          "postProcessHash": "7e8f36fbbced79cc2bef389c0a4abf817ec12adf71ed3994d6a3499b3abdedeb"
+          "postProcessHash": "c85c9ec5a80bbde0fbde8a2a61c656648a2a4c4064c8f6c0deadb01be48f5f99"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T19:48:21.647Z",
+          "fileName": "zh/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
+          "postProcessHash": "11f6dd70e9afcdbb2b13145b4883d24c4883f43a3262d8a94291aeb2678813a1"
+        },
+        "fr": {
+          "updatedAt": "2026-11-30T19:48:21.647Z",
+          "fileName": "fr/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
+          "postProcessHash": "0473d81cee4dc084050f89acad72203d452fe4dbe6435f4008d038bb738e3252"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T19:48:21.648Z",
+          "fileName": "pt-BR/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
+          "postProcessHash": "1e796c5ea0cd6bded04fb7e48843283d77ab099cb195a29ee1b94a0449f1041d"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T19:48:21.648Z",
+          "fileName": "ja/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
+          "postProcessHash": "55c2069d70083399edd1c6c41789fd9363f9fcdcf2b3eecfebb07ca061b1227d"
+        },
+        "ar": {
+          "updatedAt": "2026-11-30T19:48:21.648Z",
+          "fileName": "ar/resources/develop-contribute/contribute/integrating-rust-libraries.mdx",
+          "postProcessHash": "e43ff057590d2a559d348b02d9d9db784ad817fec5e052af4759e5961f20c3c5"
         }
       },
       "fileName": "resources/develop-contribute/contribute/integrating-rust-libraries.mdx"
