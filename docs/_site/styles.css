@@ -1923,7 +1923,9 @@ body.clickpipes_home .hero-text {
    Light: #135be6 blue. Dark: ClickHouse yellow #FAFF69.
    Callout links override both, taking the callout's color, always underlined.
    Their rule, under "Callout links: inherit accent color, underline", copies
-   this `:not()` chain; change both together. */
+   this `:not()` chain; change both together. Wrapping this chain in `:where()`
+   would end the need to copy it, but link rules that lose to the `.prose a`
+   rules today would then win, so check those first. */
 html:not(.dark) .prose a:not(.card):not(.card *):not(.ch-product-availability *) {
     color: #135be6 !important;
     border-bottom: none !important;
