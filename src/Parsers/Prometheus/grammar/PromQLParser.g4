@@ -164,10 +164,9 @@ function_
     | END LEFT_PAREN RIGHT_PAREN
     ;
 
-// A literal is a `vectorOperation` too, so a separate `literal` alternative would give a literal argument
-// two parses, and the parser would resolve that with full-context prediction on every such argument.
 parameter
-    : vectorOperation
+    : literal
+    | vectorOperation
     ;
 
 parameterList
@@ -176,18 +175,18 @@ parameterList
 
 // Aggregations
 
-// `by` and `without` are factored out so that no two alternatives start with the same `parameterList`:
-// to choose between such alternatives the parser would look ahead through the whole list.
 aggregation
-    : AGGREGATION_OPERATOR ((by | without) parameterList | parameterList (by | without)?)
+    : AGGREGATION_OPERATOR parameterList
+    | AGGREGATION_OPERATOR (by | without) parameterList
+    | AGGREGATION_OPERATOR parameterList ( by | without)
     ;
 
 by
-    : BY LEFT_PAREN labelNameList RIGHT_PAREN
+    : BY labelNameList
     ;
 
 without
-    : WITHOUT LEFT_PAREN labelNameList RIGHT_PAREN
+    : WITHOUT labelNameList
     ;
 
 // Vector one-to-one/one-to-many joins
@@ -197,24 +196,19 @@ grouping
     ;
 
 on_
-    : ON LEFT_PAREN labelNameList RIGHT_PAREN
+    : ON labelNameList
     ;
 
 ignoring
-    : IGNORING LEFT_PAREN labelNameList RIGHT_PAREN
+    : IGNORING labelNameList
     ;
 
-// `(` after `group_left` or `group_right` could also start the right operand. As in Prometheus, it always starts
-// the label list: the lexer makes one token of the keyword and that `(`, so the alternatives start with different
-// tokens and the parser doesn't look ahead to choose between them.
 groupLeft
-    : GROUP_LEFT_PAREN labelNameList RIGHT_PAREN
-    | GROUP_LEFT
+    : GROUP_LEFT labelNameList?
     ;
 
 groupRight
-    : GROUP_RIGHT_PAREN labelNameList RIGHT_PAREN
-    | GROUP_RIGHT
+    : GROUP_RIGHT labelNameList?
     ;
 
 // Label names
@@ -227,28 +221,12 @@ labelName
     ;
 
 labelNameList
-    : (labelName (COMMA labelName)* COMMA?)?
+    : LEFT_PAREN (labelName (COMMA labelName)* COMMA?)? RIGHT_PAREN
     ;
 
 metricName
     : METRIC_NAME
-    | metricNameKeyword
-    ;
-
-// Unlike a label name, a metric name can't be `bool`, `on`, `ignoring`, `group_left`, `group_right` or `atan2`,
-// as in Prometheus. Otherwise `1 == bool -abs(up)` would have two parses, `bool` being a modifier or a metric,
-// and to choose between them the parser would look ahead through the whole operand, however deeply it is nested.
-metricNameKeyword
-    : AND
-    | OR
-    | UNLESS
-    | BY
-    | WITHOUT
-    | OFFSET
-    | START
-    | END
-    | AGGREGATION_OPERATOR
-    | FUNCTION
+    | keyword
     ;
 
 keyword
