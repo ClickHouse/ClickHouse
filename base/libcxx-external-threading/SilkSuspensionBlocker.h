@@ -5,6 +5,7 @@
 namespace Silk
 {
 
+/// While active, std::mutex and std::condition_variable wait by blocking the OS thread instead of suspending the fiber.
 class SuspensionBlocker
 {
 public:
