@@ -110,7 +110,10 @@ printf '%s\n' \
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(x) FROM t_04093_http_input"
 
 ${CLICKHOUSE_CLIENT} --allow_deprecated_database_ordinary=1 --multiquery --query "
+    SET send_logs_level = 'error';
     CREATE DATABASE ${CLICKHOUSE_DATABASE}_attach_insert_db ENGINE = Ordinary;
+"
+${CLICKHOUSE_CLIENT} --multiquery --query "
     CREATE TABLE ${CLICKHOUSE_DATABASE}_attach_insert_db.t (x UInt8) ENGINE = MergeTree ORDER BY x;
     INSERT INTO ${CLICKHOUSE_DATABASE}_attach_insert_db.t VALUES (1);
     DETACH TABLE ${CLICKHOUSE_DATABASE}_attach_insert_db.t;
