@@ -183,7 +183,8 @@ def test_write_with_stale_declared_schema_and_pinned_snapshot(started_cluster):
 
     outcomes = {}
     for label, settings in (("stale_declared_schema", ""), ("pinned_snapshot", "SETTINGS delta_lake_snapshot_version = 1")):
-        _, error = node.query_and_get_answer_with_error(f"INSERT INTO {table_name} (id, v) VALUES (2, 'clickhouse') {settings}")
+        # `SETTINGS` goes before `VALUES`: after the values the clause is read as insert data and is not applied.
+        _, error = node.query_and_get_answer_with_error(f"INSERT INTO {table_name} (id, v) {settings} VALUES (2, 'clickhouse')")
         outcomes[label] = "rejected" if error else "committed"
         if error:
             assert "INCOMPATIBLE_COLUMNS" in error or "DELTA_KERNEL_ERROR" in error, error
