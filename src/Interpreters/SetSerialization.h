@@ -1,5 +1,7 @@
 #pragma once
 #include <Interpreters/PreparedSets.h>
+#include <Common/ListWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -19,7 +21,7 @@ struct SerializedSetsRegistry
 
     /// Set when this serialization is used to compute a plan-step cache key (not for transmission).
     /// MUST be kept in sync with `for_cache_key` on `IQueryPlanStep::Serialization`: this one drives
-    /// `ActionsDAG::serialize` (skips variable-size constant values), that one drives the step's own
+    /// `ActionsDAG::serialize` (skips large constant values), that one drives the step's own
     /// `serialize`. Set both or neither.
     bool for_cache_key = false;
     /// With `for_cache_key`: identify a constant the query folded from a non-deterministic expression by that
@@ -36,7 +38,7 @@ struct DeserializedSetsRegistry
         UInt64 operator()(const FutureSet::Hash & key) const { return key.low64 ^ key.high64; }
     };
 
-    std::unordered_map<FutureSet::Hash, std::list<ColumnSet *>, Hashing> sets;
+    UnorderedMapWithMemoryTracking<FutureSet::Hash, ListWithMemoryTracking<ColumnSet *>, Hashing> sets;
 };
 
 }
