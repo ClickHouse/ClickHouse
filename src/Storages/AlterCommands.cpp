@@ -57,6 +57,7 @@
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 
+#include <algorithm>
 #include <ranges>
 #include <vector>
 
@@ -1374,7 +1375,7 @@ void AlterCommand::apply(
             return;
         const ColumnsDescription columns_before = metadata.columns;
         metadata.columns.rename(column_name, rename_to);
-        RenameColumnData rename_data{column_name, rename_to, &columns_before, &metadata.columns, {}};
+        RenameColumnData rename_data{column_name, rename_to, &columns_before, nullptr, {}};
         RenameColumnVisitor rename_visitor(rename_data);
         for (const auto & column : metadata.columns)
         {
@@ -2291,6 +2292,45 @@ void validateSubcolumnCodecCommand(
 
 }
 
+namespace
+{
+
+/// Refuses a rename that would make a reference to a subcolumn of the column ambiguous or refer to another column or a lambda
+/// parameter. It is checked on the first run of the ALTER only: `AlterCommand::apply` also runs when a replica replays it.
+void checkRenameReferences(const StorageInMemoryMetadata & metadata, const AlterCommand & command)
+{
+    ColumnsDescription columns_after = metadata.columns;
+    columns_after.rename(command.column_name, command.rename_to);
+    RenameColumnData rename_data{command.column_name, command.rename_to, &metadata.columns, &columns_after, {}};
+    RenameColumnVisitor rename_visitor(rename_data);
+
+    auto check = [&](const ASTPtr & ast)
+    {
+        if (!ast)
+            return;
+        ASTPtr copy = ast->clone();
+        rename_visitor.visit(copy);
+    };
+
+    for (const auto & column : metadata.columns)
+    {
+        check(column.default_desc.expression);
+        check(column.ttl);
+    }
+    check(metadata.table_ttl.definition_ast);
+    for (const auto & constraint : metadata.constraints.getConstraints())
+        check(constraint);
+    check(metadata.sorting_key.definition_ast);
+    check(metadata.primary_key.definition_ast);
+    check(metadata.sampling_key.definition_ast);
+    check(metadata.partition_key.definition_ast);
+    for (const auto & index : metadata.secondary_indices)
+        if (!index.isImplicitlyCreated())
+            check(index.definition_ast);
+}
+
+}
+
 void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 {
     /// Load the table before taking its metadata: a table that is not loaded yet has no virtual columns.
@@ -2780,6 +2820,19 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         auto background_context = Context::createCopy(context);
         background_context->setAnalyzingBackgroundExpressions(true);
         validateColumnsDefaultsAndGetSampleBlock(background_default_expr_list, all_columns.getAll(), background_context, {});
+    }
+
+    if ((!txn || txn->isInitialQuery()) && std::ranges::any_of(*this, [](const auto & command) { return command.type == AlterCommand::RENAME_COLUMN; }))
+    {
+        StorageInMemoryMetadata replayed_metadata = *metadata;
+        for (const auto & command : *this)
+        {
+            if (command.ignore)
+                continue;
+            if (command.type == AlterCommand::RENAME_COLUMN && replayed_metadata.columns.has(command.column_name))
+                checkRenameReferences(replayed_metadata, command);
+            command.apply(replayed_metadata, context, share_nested, &metadata->columns);
+        }
     }
 }
 

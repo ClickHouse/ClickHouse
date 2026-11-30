@@ -106,23 +106,29 @@ void RenameColumnData::visit(ASTIdentifier & identifier, ASTPtr & ast) const
     else if (identifier_column_name->starts_with(column_name + "."))
     {
         /// `column_name.x` (written as a compound identifier, or as one part as the key expressions built from the metadata
-        /// of a data lake are written) is renamed if it refers to a subcolumn of `column_name`, not to another column such
-        /// as a physical `column_name.x` in `MergeTree` with `share_nested_offsets = 0`, or to a subcolumn of one.
-        if (columns_before && !isSubcolumnOf(*columns_before, column_name, *identifier_column_name)
-            && hasColumnPrefix(*columns_before, *identifier_column_name, column_name.size()))
-            return;
+        /// of a data lake are written) is renamed only if it refers to a subcolumn of `column_name` before the rename. A
+        /// reference that is also a column, or has a column as a prefix, is ambiguous, and the rename of it is refused.
+        if (columns_before)
+        {
+            if (!isSubcolumnOf(*columns_before, column_name, *identifier_column_name))
+                return;
+            if (hasColumnPrefix(*columns_before, *identifier_column_name, column_name.size()))
+            {
+                if (columns_after)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot rename column {} to {}: the reference {} is ambiguous, it can refer to a subcolumn or to another column",
+                        backQuote(column_name), backQuote(rename_to), backQuote(*identifier_column_name));
+                return;
+            }
+        }
 
         String renamed_name = rename_to + identifier_column_name->substr(column_name.size());
         check_not_captured(renamed_name);
 
-        if (columns_after)
-        {
-            if (!isSubcolumnOf(*columns_after, rename_to, renamed_name)
-                && hasColumnPrefix(*columns_after, renamed_name, rename_to.size()))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Cannot rename column {} to {}: the reference {} would refer to the column {}",
-                    backQuote(column_name), backQuote(rename_to), backQuote(*identifier_column_name), backQuote(renamed_name));
-        }
+        if (columns_after && hasColumnPrefix(*columns_after, renamed_name, rename_to.size()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot rename column {} to {}: the reference {} would refer to the column {}",
+                backQuote(column_name), backQuote(rename_to), backQuote(*identifier_column_name), backQuote(renamed_name));
 
         if (identifier.compound())
         {

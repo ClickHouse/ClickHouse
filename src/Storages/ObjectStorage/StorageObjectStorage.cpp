@@ -62,6 +62,8 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 
+#include <list>
+
 
 namespace DB
 {
@@ -1429,23 +1431,32 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
     StorageInMemoryMetadata new_metadata = *metadata_snapshot;
     params.apply(new_metadata, context);
 
-    /// The stored definition of a data lake table gets its `PARTITION BY` and `ORDER BY` with the renamed columns.
+    /// The stored definition of a data lake table gets its `PARTITION BY` and `ORDER BY` with the renamed columns. Each rename
+    /// sees the columns as they are right before it, after the commands that precede it in the same query.
+    std::list<ColumnsDescription> columns_before_renames;
+    std::vector<RenameColumnData> renames;
+    if (std::ranges::any_of(params, [](const auto & command) { return command.type == AlterCommand::RENAME_COLUMN; }))
+    {
+        StorageInMemoryMetadata replayed_metadata = *metadata_snapshot;
+        for (const auto & command : params)
+        {
+            if (command.ignore)
+                continue;
+            if (command.type == AlterCommand::RENAME_COLUMN)
+            {
+                columns_before_renames.push_back(replayed_metadata.columns);
+                renames.push_back({command.column_name, command.rename_to, &columns_before_renames.back(), nullptr, {}});
+            }
+            command.apply(replayed_metadata, context, true, &metadata_snapshot->columns);
+        }
+    }
     auto rename_columns = [&](const ASTPtr & ast) -> ASTPtr
     {
         if (!ast)
             return nullptr;
         auto renamed = ast->clone();
-        ColumnsDescription columns = metadata_snapshot->columns;
-        for (const auto & command : params)
-        {
-            if (command.type != AlterCommand::RENAME_COLUMN)
-                continue;
-            const ColumnsDescription columns_before = columns;
-            if (columns.has(command.column_name))
-                columns.rename(command.column_name, command.rename_to);
-            RenameColumnData rename_data{command.column_name, command.rename_to, &columns_before, &columns, {}};
-            RenameColumnVisitor(rename_data).visit(renamed);
-        }
+        for (auto & rename : renames)
+            RenameColumnVisitor(rename).visit(renamed);
         return renamed;
     };
     ASTPtr new_data_lake_partition_by = rename_columns(data_lake_partition_by);

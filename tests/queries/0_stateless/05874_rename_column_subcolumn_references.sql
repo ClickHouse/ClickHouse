@@ -120,7 +120,7 @@ SELECT default_expression FROM system.columns WHERE database = currentDatabase()
 INSERT INTO t_nested (`n.y`) VALUES ([tuple(7)]);
 SELECT d FROM t_nested;
 
--- `s.x.y` refers to the subcolumn of `s`, not to the element of the alias column `s.x`.
+-- `s.x.y` can refer to the subcolumn of `s` or to the element of the alias column `s.x`, so the rename is refused.
 CREATE TABLE t_alias_shadowed
 (
     s Tuple(x Tuple(y UInt32)),
@@ -128,11 +128,7 @@ CREATE TABLE t_alias_shadowed
     a UInt32 ALIAS s.x.y
 )
 ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
-INSERT INTO t_alias_shadowed (s) VALUES (tuple(tuple(7)));
-ALTER TABLE t_alias_shadowed RENAME COLUMN s TO r;
-DETACH TABLE t_alias_shadowed;
-ATTACH TABLE t_alias_shadowed;
-SELECT r.x.y, a FROM t_alias_shadowed;
+ALTER TABLE t_alias_shadowed RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
 
 -- The column name `s` is a part of the first part of the reference `s.x`.z.
 CREATE TABLE t_quoted
@@ -184,7 +180,7 @@ ALTER TABLE t_replace_constraint DROP CONSTRAINT c, ADD CONSTRAINT c CHECK 1, RE
 INSERT INTO t_replace_constraint (r) VALUES (tuple(-1));
 SELECT r FROM t_replace_constraint;
 
--- After the rename `r.x.y` still refers to the subcolumn of `r`, not to the element of the alias column `r.x`.
+-- After the rename `r.x.y` can refer to the subcolumn of `r` or to the element of the alias column `r.x`, so the rename is refused.
 CREATE TABLE t_alias_prefix
 (
     s Tuple(x Tuple(y UInt32)),
@@ -192,11 +188,7 @@ CREATE TABLE t_alias_prefix
     a UInt32 ALIAS s.x.y
 )
 ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
-INSERT INTO t_alias_prefix (s) VALUES (tuple(tuple(7)));
-ALTER TABLE t_alias_prefix RENAME COLUMN s TO r;
-DETACH TABLE t_alias_prefix;
-ATTACH TABLE t_alias_prefix;
-SELECT a, r.x.y FROM t_alias_prefix;
+ALTER TABLE t_alias_prefix RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
 
 -- `s.x.y` refers to the physical column `s.x`, not to the alias column `s`, so it is kept.
 CREATE TABLE t_alias_physical
