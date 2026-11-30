@@ -445,7 +445,8 @@ private:
     /// them: the destination of a running move (`move_in_progress`), registered before the move can
     /// create it, and unpublished destinations of failed moves that could not be removed yet, e.g.
     /// while the target disk was unavailable. The latter stay here until a maintenance pass removes
-    /// them. The list has its own mutex because moves run outside `snapshots_lock`.
+    /// them. Sources of moves that published the destination but could not remove the source stay
+    /// here the same way. The list has its own mutex because moves run outside `snapshots_lock`.
     struct PendingMoveTargetCleanup
     {
         DiskPtr disk;

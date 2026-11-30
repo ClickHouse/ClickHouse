@@ -1461,14 +1461,14 @@ bool KeeperSnapshotManager::tryRemoveUnpublishedMoveTarget(const DiskPtr & targe
         /// removes, while a destination without its marker could be accepted as a snapshot.
         removeKeeperFileIfExists(target_disk, target_path);
         removeKeeperFileIfExists(target_disk, getKeeperMoveMarkerPath(target_path));
-        LOG_DEBUG(log, "Removed unpublished snapshot target {} from disk {}", target_path, target_disk->getName());
+        LOG_DEBUG(log, "Removed leftover snapshot file {} of a move from disk {}", target_path, target_disk->getName());
         return true;
     }
     catch (...)
     {
         tryLogCurrentException(
             log,
-            fmt::format("Failed to remove unpublished snapshot target {} from disk {}", target_path, target_disk->getName()));
+            fmt::format("Failed to remove leftover snapshot file {} of a move from disk {}", target_path, target_disk->getName()));
         return false;
     }
 }
@@ -1531,16 +1531,29 @@ bool KeeperSnapshotManager::moveSnapshotCandidate(
     bool metadata_published = false;
     /// Whether this move may have written the destination or its marker.
     bool target_touched = true;
+    /// Whether the move published the destination but could not remove the source.
+    bool source_removal_failed = false;
+    /// Prepared here, so that handing the source over to the cleanup list below does not allocate.
+    std::string leftover_source_path = candidate.source_path;
     {
         /// Settle the ownership on every way out, without allocating: a published or untouched
-        /// destination leaves the list, an unpublished one stays in it for the removal.
+        /// destination leaves the list, an unpublished one stays in it for the removal. When the
+        /// destination is published but the source could not be removed, no snapshot metadata points
+        /// to the source anymore, so neither retention nor the startup recovery of a running server
+        /// would ever remove it: the entry is reused to own the source until a maintenance pass removes it.
         SCOPE_EXIT({
             std::lock_guard lock(pending_move_target_cleanups_mutex);
             const auto it = std::ranges::find_if(pending_move_target_cleanups, is_same_target);
             chassert(it != pending_move_target_cleanups.end() && it->move_in_progress);
             if (it == pending_move_target_cleanups.end())
                 return;
-            if (metadata_published || !target_touched)
+            if (metadata_published && source_removal_failed)
+            {
+                it->disk = candidate.source_disk;
+                it->path.swap(leftover_source_path);
+                it->move_in_progress = false;
+            }
+            else if (metadata_published || !target_touched)
                 pending_move_target_cleanups.erase(it);
             else
                 it->move_in_progress = false;
@@ -1561,6 +1574,7 @@ bool KeeperSnapshotManager::moveSnapshotCandidate(
             if (!move_result)
             {
                 target_touched = move_result.error() != KeeperMoveError::FailedBeforeMarkerPublication;
+                source_removal_failed = move_result.error() == KeeperMoveError::DestinationPublishedSourceRemovalFailed;
                 if (move_result.error() != KeeperMoveError::CallbackRejectedOrThrew)
                     LOG_WARNING(
                         log,

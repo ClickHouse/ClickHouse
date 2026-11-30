@@ -66,6 +66,8 @@ namespace DB::ErrorCodes
 namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
+    extern const CoordinationSettingsUInt64 disk_move_retries_during_init;
+    extern const CoordinationSettingsUInt64 disk_move_retries_wait_ms;
     extern const CoordinationSettingsUInt64 snapshot_transfer_chunk_size;
     extern const CoordinationSettingsBool snapshot_transfer_remote_disk_streaming;
 }
@@ -5998,6 +6000,22 @@ public:
     std::atomic<bool> fail_removal{true};
 };
 
+/// Fails to remove snapshot files while `fail_removal` is set.
+class SnapshotRemovalFailureDisk final : public DB::DiskLocal
+{
+public:
+    using DB::DiskLocal::DiskLocal;
+
+    void removeFileIfExists(const String & path) override
+    {
+        if (path.starts_with("snapshot_") && fail_removal.load())
+            throw std::runtime_error("Injected snapshot removal failure");
+        DB::DiskLocal::removeFileIfExists(path);
+    }
+
+    std::atomic<bool> fail_removal{false};
+};
+
 /// Records how many move destinations the manager owns at the first write to the disk.
 class SnapshotMoveOwnershipObservingDisk final : public DB::DiskLocal
 {
@@ -6142,6 +6160,80 @@ TEST_P(CoordinationTest, FailedMoveTargetCleanupIsRetriedAfterSnapshotRetirement
     manager.runMaintenanceInline(0);
     EXPECT_FALSE(fs::exists(target_file));
     EXPECT_FALSE(fs::exists("./snapshots_move_target/tmp_" + candidate.target_path));
+    EXPECT_EQ(manager.getPendingMoveTargetCleanupsCount(), 0);
+    EXPECT_TRUE(fs::is_empty("./snapshots_move_target"));
+}
+
+TEST_P(CoordinationTest, SourceLeftByPublishedMoveIsRemovedAfterSnapshotRetirement)
+{
+    ChangelogDirTest snapshots("./snapshots");
+    ChangelogDirTest rocks("./rocksdb");
+    ChangelogDirTest move_target("./snapshots_move_target");
+
+    auto settings = std::make_shared<DB::CoordinationSettings>();
+    (*settings)[DB::CoordinationSetting::compress_snapshots_with_zstd_format] = true;
+    (*settings)[DB::CoordinationSetting::disk_move_retries_during_init] = 1;
+    (*settings)[DB::CoordinationSetting::disk_move_retries_wait_ms] = 0;
+    auto ctx = makeKeeperContext(settings);
+    ctx->setDigestEnabled(true);
+    auto source_disk = std::make_shared<SnapshotRemovalFailureDisk>("SnapshotDisk", "./snapshots");
+    ctx->setSnapshotDisk(source_disk);
+    ctx->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", "./rocksdb"));
+
+    DB::KeeperSnapshotManager manager(3, ctx, true);
+    for (const uint64_t log_idx : {80, 90})
+    {
+        auto buf = makeSingleNodeSnapshotBuffer(ctx, log_idx, "/move_me", "data");
+        manager.serializeSnapshotBufferToDisk(*buf, log_idx);
+    }
+
+    auto target_disk = std::make_shared<DB::DiskLocal>("MoveTargetDisk", "./snapshots_move_target");
+
+    DB::SnapshotMoveCandidate candidate;
+    {
+        auto pin = manager.getSnapshotPin(80);
+        ASSERT_NE(pin, nullptr);
+        candidate = DB::SnapshotMoveCandidate{
+            .log_idx = 80,
+            .file_info = pin,
+            .source_disk = pin->disk,
+            .source_path = pin->path,
+            .target_disk = target_disk,
+            .target_path = pin->path};
+    }
+
+    const auto publish = [](const DB::SnapshotMoveCandidate & c)
+    {
+        c.file_info->disk = c.target_disk;
+        c.file_info->path = c.target_path;
+        return true;
+    };
+
+    const auto target_file = "./snapshots_move_target/" + candidate.target_path;
+    const auto source_file = "./snapshots/" + candidate.source_path;
+
+    /// The destination is published, and the removal of the source fails. No snapshot metadata
+    /// points to the source anymore, so the manager must keep the ownership of it.
+    source_disk->fail_removal.store(true);
+    EXPECT_TRUE(manager.moveSnapshotCandidate(candidate, publish));
+    EXPECT_EQ(candidate.file_info->disk, target_disk);
+    EXPECT_TRUE(fs::exists(source_file));
+    EXPECT_TRUE(fs::exists(target_file));
+    EXPECT_EQ(manager.getPendingMoveTargetCleanupsCount(), 1);
+
+    /// Retention retires the snapshot: it removes the registered destination, the source is still not removable.
+    candidate.file_info.reset();
+    manager.removeSnapshot(80);
+    EXPECT_FALSE(fs::exists(target_file));
+    EXPECT_TRUE(fs::exists(source_file));
+    manager.runMaintenanceInline(0);
+    EXPECT_TRUE(fs::exists(source_file));
+    EXPECT_EQ(manager.getPendingMoveTargetCleanupsCount(), 1);
+
+    /// The disk is back: the next maintenance pass removes the source.
+    source_disk->fail_removal.store(false);
+    manager.runMaintenanceInline(0);
+    EXPECT_FALSE(fs::exists(source_file));
     EXPECT_EQ(manager.getPendingMoveTargetCleanupsCount(), 0);
     EXPECT_TRUE(fs::is_empty("./snapshots_move_target"));
 }
