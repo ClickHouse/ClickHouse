@@ -142,9 +142,6 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 20 also registers the `MergeRuntimeFilters` step and adds the `join_runtime_filter_exact_bytes_limit`
 /// plan setting.
 /// Version 21 adds the `min_bytes_before_external_group_by` plan setting.
-/// Version 21 also adds the bloom-filter settings of the preliminary `DISTINCT` (`distinct_set_limit_for_enabling_bloom_filter`,
-/// `distinct_bloom_filter_bytes`, `distinct_pass_ratio_threshold_for_disabling_bloom_filter` and
-/// `distinct_bloom_filter_max_ratio_of_set_bits`) to the `DISTINCT` step settings.
 /// Version 21 also registers the `adaptive_aggregator_disable_thaw` plan setting, written only towards a peer at this
 /// version or above. A peer below it thaws as it always did, which changes no result.
 /// Version 21 also adds the `hash_join_layout` plan setting, written only towards a peer at this version or above.
@@ -162,6 +159,9 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 adds the `window_sliding_aggregation_min_frame_rows` plan setting, written only towards a peer at this
 /// version or above. A peer below it adds the rows of every window frame again, which can change only the speed, the
 /// memory use and the last digits of floating-point results.
+/// Version 22 also adds the bloom-filter settings of the preliminary `DISTINCT` (`distinct_set_limit_for_enabling_bloom_filter`,
+/// `distinct_bloom_filter_bytes`, `distinct_pass_ratio_threshold_for_disabling_bloom_filter` and
+/// `distinct_bloom_filter_max_ratio_of_set_bits`) to the `DISTINCT` step settings.
 ///
 /// Rules for this version:
 /// - Bump it at most once per release: the first change in a release that needs it bumps it, later changes
@@ -275,7 +275,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_B
 /// First query-plan serialization version that knows the bloom-filter settings of the preliminary `DISTINCT`.
 /// Below it, the names are not written, because a strict named schema makes an older peer throw on an unknown
 /// name; that peer then runs its exact `DISTINCT` without the bloom filter, which gives the same result.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_BLOOM_FILTER = 21;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_BLOOM_FILTER = 22;
 /// First query-plan serialization version that carries the `hash_join_layout` plan setting. Gates writing it in
 /// `JoinSettings::updatePlanSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_LAYOUT = 21;
