@@ -14,5 +14,6 @@
         </node>
         <zookeeper_load_balancing>in_order</zookeeper_load_balancing>
         <operation_timeout_ms>2000</operation_timeout_ms>
+        <connection_timeout_ms>1000</connection_timeout_ms>
     </zookeeper>
 </clickhouse>

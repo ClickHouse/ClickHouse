@@ -15,8 +15,9 @@ cluster = ClickHouseCluster(__file__)
 # Keeper and server from the current build. The `zookeeper` config contains a
 # second host `keeper:9998` - a mock which responds to the four letter commands
 # with values above 2^31 - 1, as on a Keeper which has committed more than
-# 2^31 - 1 transactions - and a third host `keeper:9996`, where nothing listens
-# unless a test starts an endpoint there.
+# 2^31 - 1 transactions - and a third host `keeper:9996`, which refuses
+# connections unless a test starts an endpoint there that never answers or
+# never completes the handshake.
 keeper = cluster.add_instance(
     "keeper",
     main_configs=["configs/enable_keeper.xml", "configs/use_keeper.xml"],
@@ -32,6 +33,19 @@ UNRESPONSIVE_ENDPOINT = (
     "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
     "s.bind(('0.0.0.0', 9996))\n"
     "s.listen(64)\n"
+    "time.sleep(3600)\n"
+)
+
+# Listens on 9996 with room for one pending connection and fills it, so the
+# kernel drops every further SYN, as for a node behind a blackhole.
+FULL_BACKLOG_ENDPOINT = (
+    "import os, socket, time\n"
+    "s = socket.socket()\n"
+    "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+    "s.bind(('0.0.0.0', 9996))\n"
+    "s.listen(0)\n"
+    "filler = socket.create_connection(('127.0.0.1', 9996))\n"
+    "open('/tmp/unresponsive_4lw.pid', 'w').write(str(os.getpid()))\n"
     "time.sleep(3600)\n"
 )
 
@@ -138,10 +152,26 @@ def test_zookeeper_info_unreachable_node(started_cluster):
     )
 
 
+def start_endpoint(script):
+    keeper.exec_in_container(["rm", "-f", "/tmp/unresponsive_4lw.pid"])
+    keeper.exec_in_container(["python3", "-c", script], detach=True)
+
+
+def stop_endpoint():
+    keeper.exec_in_container(
+        [
+            "bash",
+            "-c",
+            "pid=$(cat /tmp/unresponsive_4lw.pid); kill $pid;"
+            " for _ in $(seq 100); do kill -0 $pid 2>/dev/null || break; sleep 0.1; done",
+        ]
+    )
+
+
 def test_zookeeper_info_unresponsive_node(started_cluster):
     # Each four letter command waits for keeper:9996 at most
     # `operation_timeout_ms` (2000) of the `zookeeper` section.
-    keeper.exec_in_container(["python3", "-c", UNRESPONSIVE_ENDPOINT], detach=True)
+    start_endpoint(UNRESPONSIVE_ENDPOINT)
     try:
         wait_for_endpoint(9996)
         assert_node_row_is_null(
@@ -151,11 +181,27 @@ def test_zookeeper_info_unresponsive_node(started_cluster):
             )
         )
     finally:
+        stop_endpoint()
+
+
+def test_zookeeper_info_pending_connect_node(started_cluster):
+    # The accept queue of keeper:9996 is full, so the kernel drops the SYN and
+    # `connect` waits `connection_timeout_ms` (1000) per command.
+    start_endpoint(FULL_BACKLOG_ENDPOINT)
+    try:
         keeper.exec_in_container(
             [
                 "bash",
                 "-c",
-                "pid=$(cat /tmp/unresponsive_4lw.pid); kill $pid;"
-                " for _ in $(seq 100); do kill -0 $pid 2>/dev/null || break; sleep 0.1; done",
+                "for _ in $(seq 100); do test -s /tmp/unresponsive_4lw.pid && exit 0;"
+                " sleep 0.1; done; exit 1",
             ]
         )
+        assert_node_row_is_null(
+            keeper.query(
+                "SELECT * FROM system.zookeeper_info WHERE port = 9996 FORMAT TSV",
+                timeout=60,
+            )
+        )
+    finally:
+        stop_endpoint()
