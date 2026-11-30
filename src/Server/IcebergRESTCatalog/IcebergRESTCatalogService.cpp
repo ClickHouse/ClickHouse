@@ -794,7 +794,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
 {
     checkDDLAllowed(request.user_context, "create table");
 
-    /// The uuid goes to `createTable`, so the table lands in the namespace its location was derived from.
+    /// Uuid goes to `createTable`, so table lands in this namespace and not in one re-created under same name.
     const auto ns = request.namespaceFromURL();
     const auto namespace_state = request.warehouse.getNamespace(ns);
     if (!namespace_state)
@@ -1004,7 +1004,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
 {
     checkDDLAllowed(request.user_context, "create table");
 
-    /// The uuid goes to `createTable`, so the table lands in the namespace its location was checked against.
+    /// Uuid goes to `createTable`, so table lands in this namespace and not in one re-created under same name.
     const auto namespace_state = request.warehouse.getNamespace(ns);
     if (!namespace_state)
         return makeNoSuchNamespaceError(ns);
