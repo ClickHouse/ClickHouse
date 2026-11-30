@@ -49,9 +49,11 @@ void closeDescriptor(int fd)
 }
 
 /// `ClientDatanodeProtocol`, authenticated with the block token on a secure cluster. One attempt, the same as in libhdfs3.
-std::unique_ptr<RPCClient> createDatanodeRPCClient(const BlockReaderContext & context, const DatanodeInfo & datanode, const Token & token)
+/// `use_ip` is for the local datanode: the address that was checked to be local is used, not the host name,
+/// which could resolve to another host, which then would return the paths of local files.
+std::unique_ptr<RPCClient> createDatanodeRPCClient(const BlockReaderContext & context, const DatanodeInfo & datanode, const Token & token, bool use_ip)
 {
-    const String & host = context.settings->use_datanode_hostname ? datanode.host_name : datanode.ip_address;
+    const String & host = context.settings->use_datanode_hostname && !use_ip ? datanode.host_name : datanode.ip_address;
     return std::make_unique<RPCClient>(host, static_cast<UInt16>(datanode.ipc_port), DATANODE_PROTOCOL, context.credentials,
         context.settings, token, /* connect_attempts= */ 1);
 }
@@ -380,7 +382,7 @@ std::pair<FileDescriptor, FileDescriptor> requestShortCircuitFds(const BlockRead
 /// `getBlockLocalPathInfo`: the datanode returns the paths of the files of the block.
 std::pair<FileDescriptor, FileDescriptor> openLocalBlockFiles(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
 {
-    auto rpc = createDatanodeRPCClient(context, datanode, token);
+    auto rpc = createDatanodeRPCClient(context, datanode, token, /* use_ip= */ true);
 
     String request;
     ProtobufWireWriter writer(request);
@@ -453,12 +455,17 @@ BlockReaderPtr openBlockReader(
 
 UInt64 getReplicaVisibleLength(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
 {
-    auto rpc = createDatanodeRPCClient(context, datanode, token);
+    auto rpc = createDatanodeRPCClient(context, datanode, token, /* use_ip= */ false);
 
     String request;
     ProtobufWireWriter writer(request);
     writeMessage(writer, 1, [&](ProtobufWireWriter & w) { block.serialize(w); });
-    return getVarintField(rpc->call("getReplicaVisibleLength", request, true), 1).value_or(0);
+    /// The field is `uint64`, but the datanode sends -1 for a replica that is being recovered.
+    const auto length = static_cast<Int64>(getVarintField(rpc->call("getReplicaVisibleLength", request, true), 1).value_or(0));
+    if (length < 0)
+        throw Exception(ErrorCodes::HDFS_ERROR, "HDFS datanode {} does not know the length of the replica of the block {}, which is being recovered",
+            datanode.toString(), block.block_id);
+    return static_cast<UInt64>(length);
 }
 
 void readFully(BlockReader & reader, char * to, size_t size, const String & description)
