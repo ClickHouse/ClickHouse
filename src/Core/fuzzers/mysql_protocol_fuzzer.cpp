@@ -55,8 +55,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         uint8_t sequence_id = 1;
         if (ssl)
         {
+            /// As `MySQLHandlerSSL::finishHandshakeSSL`, which does not read the reserved bytes after the character set.
+            MySQLPacketPayloadReadBuffer payload(in, sequence_id);
             Generic::SSLRequest ssl_request;
-            ssl_request.readPayload(in, sequence_id);
+            ssl_request.readPayloadWithUnpacked(payload);
+            payload.ignoreAll();
         }
 
         ConnectionPhase::HandshakeResponse handshake_response;

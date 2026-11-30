@@ -156,7 +156,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             DB::WriteBufferFromOwnString out;
             response->write(out, use_xid_64);
             out.finalize();
-            checkLengthPrefix(out.str());
+            /// `ZooKeeperWatchResponse::write` drops the watch responses with an error.
+            if (xid != Coordination::WATCH_XID || response->error == Coordination::Error::ZOK)
+                checkLengthPrefix(out.str());
         }
     }
     catch (...) // NOLINT(bugprone-empty-catch)

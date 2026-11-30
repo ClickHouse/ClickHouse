@@ -1,3 +1,4 @@
+#include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
 #include <Storages/MergeTree/MergeTreeDataFormatVersion.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
@@ -49,6 +50,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
 extern "C" int LLVMFuzzerInitialize(int *, char ***)
 {
+    /// `DDLLogEntry::parse` reads `max_query_size` from the global context to parse the settings of an entry.
+    static SharedContextHolder shared_context = Context::createShared();
+    static ContextMutablePtr context = Context::createGlobal(shared_context.get());
+    context->makeGlobalContext();
+
     MainThreadStatus::getInstance();
     return 0;
 }
