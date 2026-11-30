@@ -1,0 +1,7 @@
+delete	7	60	2
+after_processing	delete
+processing_threads_num	2
+tracked_file_ttl_sec	60
+tracked_files_limit	7
+2
+2
