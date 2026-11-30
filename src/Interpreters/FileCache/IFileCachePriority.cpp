@@ -35,32 +35,28 @@ void IFileCachePriority::setSettings(const FileCachePrioritySettings & settings)
 
 void IFileCachePriority::registerMaintenanceJobs(FileCacheMaintenanceTask & task)
 {
-    if (maintenance_jobs_registered)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Maintenance jobs of a filesystem cache priority are registered twice");
-    maintenance_jobs_registered = true;
-
-    /// So that the first removal waits for a whole interval.
-    last_invalidated_entries_removal_time = FileCacheMaintenanceTask::Clock::now();
-    task.addJob("remove invalidated entries", [this](MaintenanceTimePoint now) { return removeInvalidatedEntriesIfDue(now); });
-    setMaintenanceTask(task, priority_settings.invalidated_entries_removal_threshold);
+    /// The first interval is counted from now. A zero time point would make the first run clean up at once.
+    last_invalidated_entries_cleanup_time = FileCacheMaintenanceTask::Clock::now();
+    task.addJob(
+        "clean up invalidated entries", [this](MaintenanceTimePoint now) { return cleanUpInvalidatedEntriesIfDue(now); });
+    setMaintenanceTask(task, priority_settings.invalidated_entries_cleanup_threshold);
 }
 
 void IFileCachePriority::setMaintenanceTask(FileCacheMaintenanceTask & task, size_t threshold)
 {
-    invalidated_entries_removal_threshold = threshold;
+    invalidated_entries_cleanup_threshold = threshold;
     maintenance_task = &task;
 }
 
-IFileCachePriority::MaintenanceTimePoint IFileCachePriority::removeInvalidatedEntriesIfDue(MaintenanceTimePoint now)
+IFileCachePriority::MaintenanceTimePoint IFileCachePriority::cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now)
 {
-    /// Each queue wakes the task at its own threshold, while this compares the count of all queues of the priority.
-    const auto interval = priority_settings.invalidated_entries_removal_interval;
-    const auto max_batch = priority_settings.invalidated_entries_removal_max_batch;
-    if (getInvalidatedEntriesCountApprox() < priority_settings.invalidated_entries_removal_threshold
-        && now - last_invalidated_entries_removal_time < interval)
-        return last_invalidated_entries_removal_time + interval;
+    const auto interval = priority_settings.invalidated_entries_cleanup_interval;
+    const auto max_batch = priority_settings.invalidated_entries_cleanup_max_batch;
+    if (getInvalidatedEntriesCountApprox() < invalidated_entries_cleanup_threshold
+        && now - last_invalidated_entries_cleanup_time < interval)
+        return last_invalidated_entries_cleanup_time + interval;
 
-    last_invalidated_entries_removal_time = now;
+    last_invalidated_entries_cleanup_time = now;
     Stopwatch watch;
     size_t removed_entries = 0;
     try
@@ -69,7 +65,7 @@ IFileCachePriority::MaintenanceTimePoint IFileCachePriority::removeInvalidatedEn
     }
     catch (...)
     {
-        /// Not retried earlier than the next interval.
+        /// A failed cleanup is retried after the interval, not at once.
         tryLogCurrentException(__PRETTY_FUNCTION__);
     }
     ProfileEvents::increment(ProfileEvents::FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds, watch.elapsedMilliseconds());

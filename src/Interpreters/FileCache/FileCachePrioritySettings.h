@@ -14,10 +14,11 @@ struct FileCachePrioritySettings
     FileCachePrioritySettings() = default;
     explicit FileCachePrioritySettings(const FileCacheSettings & settings);
 
-    /// Invalidated entries are removed once the queue has this many of them, or once per interval.
-    size_t invalidated_entries_removal_threshold = 0;
-    std::chrono::milliseconds invalidated_entries_removal_interval{0};
-    size_t invalidated_entries_removal_max_batch = 0;
+    /// Invalidated entries are cleaned up when a queue has `threshold` of them or when `interval` has passed since
+    /// the last cleanup. One cleanup takes at most `max_batch` entries.
+    size_t invalidated_entries_cleanup_threshold = 0;
+    std::chrono::milliseconds invalidated_entries_cleanup_interval{0};
+    size_t invalidated_entries_cleanup_max_batch = 0;
 };
 
 }

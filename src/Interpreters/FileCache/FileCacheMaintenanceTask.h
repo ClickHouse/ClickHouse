@@ -10,10 +10,8 @@
 namespace DB
 {
 
-class BackgroundSchedulePool;
-
-/// Runs independent jobs of the filesystem cache in one background task: each run calls every job and sleeps until the
-/// earliest time a job asked for. It knows nothing about what the jobs do.
+/// Runs independent jobs of the filesystem cache in one background task: each run calls the jobs which are due and
+/// sleeps until the earliest time at which a job is next due. It knows nothing about what the jobs do.
 class FileCacheMaintenanceTask
 {
 public:
@@ -23,35 +21,37 @@ public:
     /// Returned by a job which has nothing to do until somebody calls `wake`.
     static constexpr TimePoint never = TimePoint::max();
 
-    /// Does its work if it is due at `now` and returns the time when it is next due. A returned time which is not after
-    /// `now` asks for another run at once. Catches its own exceptions, as a job which throws gives no next due time.
+    /// A job does its work if it is due at `now` and returns the time when it is next due; a time not after `now`
+    /// asks for another run at once. A job must catch its own exceptions: a job which throws returns no due time.
     using Job = std::function<TimePoint(TimePoint now)>;
 
     explicit FileCacheMaintenanceTask(String log_name_);
 
-    /// Jobs run in the order they were added. Not thread-safe: add all jobs before `start`.
+    /// Jobs run in the order in which they were added. All jobs must be added before `start`.
     void addJob(String job_name, Job job);
 
-    /// Runs the jobs at once, so that every job says when it is next due.
+    /// Schedules the first run at once. That run learns from every job when the job is next due.
     void start(BackgroundSchedulePool & pool);
 
-    /// Runs the jobs as soon as possible, taking the lock of the task at most once per run. Does nothing before `start`.
+    /// Schedules a run as soon as possible. Cheap to call repeatedly. Does nothing before `start` and after `stop`.
     void wake();
 
-    /// Waits for the current run to finish. No run starts afterwards, `wake` becomes a no-op.
+    /// Waits for the current run to finish. No run starts afterwards.
     void stop();
 
 private:
-    /// Serves the pending wake request, calls every job and returns the earliest time a job is next due.
-    TimePoint runJobs(TimePoint now);
-
     struct NamedJob
     {
         String name;
         Job job;
+        /// The time which the job returned last. The first run calls every job.
+        TimePoint next_due_time{};
     };
 
     void run();
+
+    /// Returns the earliest time at which a job is next due, or `never`. After a `wake` every job is called.
+    TimePoint runJobs(TimePoint now);
 
     const String log_name;
     std::vector<NamedJob> jobs;

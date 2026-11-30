@@ -405,7 +405,7 @@ public:
 
     virtual void resetEvictionPos(EvictionCursor cursor) = 0;
 
-    /// Called by `FileCache` on its top-level priority, before `registerMaintenanceJobs`.
+    /// Must be called before `registerMaintenanceJobs`, and only on the top-level priority of a cache.
     void setSettings(const FileCachePrioritySettings & settings);
 
     /// Adds the jobs of this priority to `task` and lets the priority wake it. Called once, by `FileCache` on its
@@ -519,16 +519,16 @@ protected:
     /// return a redirected guard, and by the Overcommit/Split wrappers to throw.
     virtual CachePriorityGuard & getPriorityGuard() const { return priority_guard; }
 
-    /// Lets this priority wake `task` once `threshold` invalidated entries accumulate. Wrappers pass it to their inner
-    /// priorities, which add no jobs: the jobs of the top-level priority walk them.
+    /// Lets this priority wake `task` once `threshold` invalidated entries accumulate in one of its queues.
+    /// A wrapper must pass the call on to its inner priorities. Only the top-level priority adds jobs.
     virtual void setMaintenanceTask(FileCacheMaintenanceTask & task, size_t threshold);
 
-    /// Remove up to `max_batch` invalidated entries, each under its owning queue's write lock so that the removal
-    /// serializes with foreground operations. Returns the number removed. Wrappers remove from all their inner priorities.
+    /// Removes up to `max_batch` invalidated entries and returns the number removed. Each entry is removed under the
+    /// write lock of its queue. A wrapper removes from all its inner priorities.
     virtual size_t removeInvalidatedEntries(size_t max_batch) = 0;
 
-    /// The number of invalidated entries which `removeInvalidatedEntries` has not removed yet. Wrappers must sum it over
-    /// their inner priorities: otherwise the job finds too few entries and ignores the wake-ups of the inner queues.
+    /// The approximate number of invalidated entries not removed yet. A wrapper must return the sum over its inner
+    /// priorities: the cleanup job compares it with the threshold at which a single queue wakes the task.
     virtual size_t getInvalidatedEntriesCountApprox() const = 0;
 
     const QueueType queue_type;
@@ -542,19 +542,18 @@ protected:
     /// Owned by `FileCache`. Null in a priority without a task, as in a query priority or in a test.
     FileCacheMaintenanceTask * maintenance_task = nullptr;
     /// Wake `maintenance_task` once a queue accumulates this many invalidated entries.
-    size_t invalidated_entries_removal_threshold = 0;
+    size_t invalidated_entries_cleanup_threshold = 0;
 
 private:
-    /// Spelled out, so that this header does not include `FileCacheMaintenanceTask.h`.
+    /// The same type as `FileCacheMaintenanceTask::TimePoint`, written out to avoid including that header here.
     using MaintenanceTimePoint = std::chrono::steady_clock::time_point;
 
-    /// A job of the maintenance task, added by `registerMaintenanceJobs`.
-    MaintenanceTimePoint removeInvalidatedEntriesIfDue(MaintenanceTimePoint now);
+    /// Cleans up invalidated entries once the threshold or the interval is reached. A job of the maintenance task.
+    MaintenanceTimePoint cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now);
 
-    /// Used only in the priority which `setSettings` and `registerMaintenanceJobs` were called on.
+    /// The members below are set and used only in the top-level priority of a cache.
     FileCachePrioritySettings priority_settings;
-    MaintenanceTimePoint last_invalidated_entries_removal_time;
-    bool maintenance_jobs_registered = false;
+    MaintenanceTimePoint last_invalidated_entries_cleanup_time;
 };
 
 using IFileCachePriorityPtr = std::unique_ptr<IFileCachePriority>;

@@ -134,6 +134,8 @@ protected:
 
     void setMaintenanceTask(FileCacheMaintenanceTask & task, size_t threshold) override
     {
+        /// The threshold is stored in this priority too: the cleanup job of a top-level priority reads it from here.
+        IFileCachePriority::setMaintenanceTask(task, threshold);
         getPriority(SegmentType::Data).setMaintenanceTask(task, threshold);
         getPriority(SegmentType::System).setMaintenanceTask(task, threshold);
     }

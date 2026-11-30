@@ -129,8 +129,8 @@ public:
 protected:
     void setMaintenanceTask(FileCacheMaintenanceTask & task, size_t threshold) override
     {
-        /// Remember the task on this priority as well: `OvercommitFileCachePriority`
-        /// passes it on to newly created per-user priorities.
+        /// The task is stored in this priority too: `OvercommitFileCachePriority` copies it from here into the
+        /// per-user priorities which it creates later.
         IFileCachePriority::setMaintenanceTask(task, threshold);
         protected_queue.setMaintenanceTask(task, threshold);
         probationary_queue.setMaintenanceTask(task, threshold);

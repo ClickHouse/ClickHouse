@@ -274,7 +274,7 @@ public:
 private:
     using MaintenanceTimePoint = FileCacheMaintenanceTask::TimePoint;
 
-    /// A job of `maintenance_task`, see `FileCacheMaintenanceTask::Job`.
+    /// Evicts idle clients once per check interval. A job of `maintenance_task`, see `FileCacheMaintenanceTask::Job`.
     MaintenanceTimePoint evictIdleClientsIfDue(MaintenanceTimePoint now);
 
     /// Removes the cache of every client which was not accessed for `ttl`.
@@ -314,7 +314,7 @@ private:
     const size_t drop_cache_threads;
     std::unique_ptr<ThreadPool> drop_cache_pool;
 
-    /// Declared before `main_priority`, which holds a pointer to it.
+    /// Must outlive `main_priority`, which keeps a pointer to it, so it is declared first.
     FileCacheMaintenanceTask maintenance_task;
 
     /// Per-client last-access timestamps live in the overcommit priority's
@@ -323,7 +323,8 @@ private:
     std::atomic<UInt64> idle_client_ttl_sec{0};
     std::atomic<UInt64> idle_client_check_interval_sec{0};
     const UInt64 idle_client_eviction_threads;
-    /// Touched only by `evictIdleClientsIfDue`.
+    /// Needs no lock: it is used only by `evictIdleClientsIfDue`, which runs only in the maintenance task.
+    /// A default-constructed value means that no eviction has run yet, so the first run evicts at once.
     MaintenanceTimePoint last_idle_eviction_time;
     /// Decided in the constructor: only overcommit policies with per-user-id
     /// directories track per-client usage, so idle eviction is possible only then.

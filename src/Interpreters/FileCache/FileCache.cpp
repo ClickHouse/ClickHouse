@@ -64,7 +64,6 @@ namespace ProfileEvents
     extern const Event FilesystemCacheCheckCorrectness;
     extern const Event FilesystemCacheCheckCorrectnessMicroseconds;
     extern const Event FilesystemCacheIdleClientEvictions;
-    extern const Event FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds;
 }
 
 namespace CurrentMetrics
@@ -442,7 +441,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
         LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                          "per-client usage; idle-client eviction is disabled");
 
-    /// Here and not in `initializeImpl`, which runs again if it throws.
+    /// The jobs are added here because `initializeImpl` is retried after a failure, and a job must be added only once.
     main_priority->setSettings(FileCachePrioritySettings(settings));
     main_priority->registerMaintenanceJobs(maintenance_task);
     if (client_tracking_possible)
@@ -630,7 +629,8 @@ void FileCache::initializeImpl(bool load_metadata)
     }
 
     is_initialized = true;
-    /// Last, so that its jobs see an initialized cache. Wake-ups before it do nothing, and its first run catches up.
+    /// Started last, so that the jobs run only on an initialized cache. No earlier `wake` is lost:
+    /// the first run calls every job, and the cleanup job checks the number of invalidated entries itself.
     maintenance_task.start(*Context::getGlobalContextInstance()->getSchedulePool());
     LOG_TEST(log, "Initialized cache from {}", metadata.getBaseDirectory());
 }
@@ -1872,7 +1872,7 @@ FileCache::MaintenanceTimePoint FileCache::evictIdleClientsIfDue(MaintenanceTime
     if (shutdown)
         return FileCacheMaintenanceTask::never;
 
-    /// The TTL is reloadable, zero disables eviction. Changing it from zero wakes the task.
+    /// A zero TTL disables the eviction. The TTL can be changed at runtime, see `applySettingsIfPossible`.
     const auto ttl_sec = idle_client_ttl_sec.load();
     if (ttl_sec == 0)
         return FileCacheMaintenanceTask::never;
@@ -1892,7 +1892,7 @@ FileCache::MaintenanceTimePoint FileCache::evictIdleClientsIfDue(MaintenanceTime
     }
     catch (...)
     {
-        /// Not retried earlier than the next interval.
+        /// A failed eviction is retried after `check_interval`, not at once.
         tryLogCurrentException(log, "Failed to evict idle clients");
     }
     return now + check_interval;
@@ -2960,7 +2960,7 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
         if (new_ttl > 0 && !client_tracking_possible)
             LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                              "per-client usage; idle-client eviction is disabled");
-        /// The idle-client job is not scheduled while the TTL is 0, so wake it now.
+        /// The idle client job asks for no further run while the TTL is 0, so the task must be woken to run it again.
         else if (new_ttl > 0 && !was_enabled && client_tracking_possible)
             maintenance_task.wake();
     }
@@ -2974,7 +2974,7 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
                  new_settings[FileCacheSetting::idle_client_check_interval_sec].value);
         actual_settings[FileCacheSetting::idle_client_check_interval_sec] = new_settings[FileCacheSetting::idle_client_check_interval_sec];
 
-        /// The task is scheduled by the old interval, which may be longer than the new one.
+        /// The task sleeps until a time computed from the old interval; wake it so that a shorter interval applies now.
         if (client_tracking_possible)
             maintenance_task.wake();
     }

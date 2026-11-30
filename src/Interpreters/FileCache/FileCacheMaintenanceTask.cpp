@@ -42,7 +42,7 @@ void FileCacheMaintenanceTask::start(BackgroundSchedulePool & pool)
 
 void FileCacheMaintenanceTask::wake()
 {
-    /// Loaded before exchanging, so that callers on a hot path do not write a shared cache line.
+    /// The flag is read before it is written, so that repeated calls do not contend on its cache line.
     if (wake_requested.load(std::memory_order_relaxed) || wake_requested.exchange(true))
         return;
 
@@ -59,10 +59,11 @@ void FileCacheMaintenanceTask::stop()
 void FileCacheMaintenanceTask::run()
 {
     const auto next_run_time = runJobs(Clock::now());
+    /// No job is due on its own: the task stays idle until `wake`.
     if (next_run_time == never)
         return;
 
-    /// The jobs could take long, so `now` which they got is not used here.
+    /// The clock is read again, because the jobs may have run for a long time.
     const auto time_after_jobs = Clock::now();
     if (next_run_time <= time_after_jobs)
     {
@@ -70,28 +71,34 @@ void FileCacheMaintenanceTask::run()
         return;
     }
 
-    /// Rounded up: a run which starts a part of a millisecond early finds no job due and has to run once more.
-    /// Does nothing if `wake` was called during this run: the pool then starts the next run at once.
+    /// The delay is rounded up, so that the next run does not start just before a job is due and do nothing.
+    /// `scheduleAfter` does nothing if `wake` was called during this run: the next run then starts at once.
     task->scheduleAfter(std::chrono::ceil<std::chrono::milliseconds>(next_run_time - time_after_jobs).count());
 }
 
 FileCacheMaintenanceTask::TimePoint FileCacheMaintenanceTask::runJobs(TimePoint now)
 {
-    /// Before the jobs, so that a `wake` while they run schedules another run.
-    wake_requested = false;
+    /// The flag is reset before the jobs run, so that a `wake` during the run schedules one more run.
+    /// After a `wake` every job is called, as it is not known which job it was meant for.
+    const bool woken = wake_requested.exchange(false);
 
     TimePoint earliest_next_due_time = never;
-    for (const auto & named_job : jobs)
+    for (auto & named_job : jobs)
     {
-        try
+        if (woken || named_job.next_due_time <= now)
         {
-            earliest_next_due_time = std::min(earliest_next_due_time, named_job.job(now));
+            try
+            {
+                named_job.next_due_time = named_job.job(now);
+            }
+            catch (...)
+            {
+                /// A job must not throw, see `Job`. The failure is logged here so that the remaining jobs still run.
+                tryLogCurrentException(log_name.c_str(), fmt::format("Job `{}` failed", named_job.name));
+                named_job.next_due_time = never;
+            }
         }
-        catch (...)
-        {
-            /// Keeps the other jobs running.
-            tryLogCurrentException("FileCacheMaintenanceTask", "Job `" + named_job.name + "` failed");
-        }
+        earliest_next_due_time = std::min(earliest_next_due_time, named_job.next_due_time);
     }
     return earliest_next_due_time;
 }
