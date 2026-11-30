@@ -11,6 +11,11 @@ DROP TABLE IF EXISTS m16;
 DROP TABLE IF EXISTS da;
 DROP TABLE IF EXISTS d2;
 DROP TABLE IF EXISTS d1;
+DROP TABLE IF EXISTS d_s;
+DROP TABLE IF EXISTS t_s;
+DROP TABLE IF EXISTS d_arr2;
+DROP TABLE IF EXISTS d_arr;
+DROP TABLE IF EXISTS t_arr;
 DROP TABLE IF EXISTS d_a;
 DROP TABLE IF EXISTS t_a;
 DROP TABLE IF EXISTS d_fs;
@@ -30,21 +35,21 @@ SELECT k, bitNot(n), dec / 3 FROM d2 ORDER BY k SETTINGS serialize_query_plan = 
 SELECT k, n FROM d2 ORDER BY k LIMIT AFTER k >= 2;
 
 SELECT 'filter';
-SELECT k FROM d1 WHERE bitNot(n) > 65000 AND dec / 3 > 0.333 ORDER BY k;
-SELECT k FROM d2 WHERE bitNot(n) > 65000 AND dec / 3 > 0.333 ORDER BY k;
-SELECT k FROM d1 PREWHERE bitNot(n) > 65000 ORDER BY k;
+SELECT k FROM d1 WHERE bitNot(n) > 65533 AND dec / 3 > 0.333 ORDER BY k;
+SELECT k FROM d2 WHERE bitNot(n) > 65533 AND dec / 3 > 0.333 ORDER BY k;
+SELECT k FROM d1 PREWHERE bitNot(n) > 65533 ORDER BY k;
 -- A `Decimal` bound is compared in the declared type, so it does not overflow the shard's `Decimal(9, 2)`.
 SELECT k FROM d1 WHERE dec < 3000000000 ORDER BY k;
 
 SELECT 'a filter pushed into the shard query';
-SELECT k FROM (SELECT k, n FROM d1) WHERE bitNot(n) > 65000 ORDER BY k SETTINGS prefer_localhost_replica = 0;
-SELECT k FROM (SELECT k, n FROM d2) WHERE bitNot(n) > 65000 ORDER BY k SETTINGS prefer_localhost_replica = 0;
+SELECT k FROM (SELECT k, n FROM d1) WHERE bitNot(n) > 65533 ORDER BY k SETTINGS prefer_localhost_replica = 0;
+SELECT k FROM (SELECT k, n FROM d2) WHERE bitNot(n) > 65533 ORDER BY k SETTINGS prefer_localhost_replica = 0;
 
 SELECT 'additional_table_filters';
-SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'bitNot(n) > 65000'};
-SELECT count() FROM d2 SETTINGS additional_table_filters = {'d2': 'dec / 3 > 0.333'};
-SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(x -> bitNot(n) > x, [65000])'};
-SELECT count() FROM d1 SETTINGS additional_table_filters = {'d1': 'NOT arrayExists(n -> bitNot(n) > 65000, [toUInt8(1)])'};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'bitNot(n) > 65533'};
+SELECT count() FROM d2 SETTINGS additional_table_filters = {'d2': 'dec / 3 > 0.333 AND dec / 3 < 0.5'};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(x -> bitNot(n) > x, [65533])'};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(n -> bitNot(n) = 254, [toUInt8(k)])'};
 
 SELECT 'aggregates';
 -- The aggregate states of the shards are those of the declared types.
@@ -76,7 +81,28 @@ CREATE TABLE t_a (k UInt32, n UInt8, a UInt8 ALIAS n) ENGINE = MergeTree ORDER B
 INSERT INTO t_a VALUES (1, 1), (2, 2);
 CREATE TABLE d_a (k UInt32, a UInt16) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_a);
 SELECT k, a, bitNot(a) FROM d_a ORDER BY k;
-SELECT k FROM d_a WHERE bitNot(a) > 65000 ORDER BY k;
+SELECT k FROM d_a WHERE bitNot(a) > 65533 ORDER BY k;
+
+SELECT 'ARRAY JOIN and a subcolumn of the declared type';
+CREATE TABLE t_arr (k UInt32, a Array(UInt8), n UInt8) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_arr VALUES (1, [1], 1), (2, [2, 3], 2);
+CREATE TABLE d_arr (k UInt32, a Array(UInt16), n Nullable(UInt16)) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_arr);
+CREATE TABLE d_arr2 AS d_arr ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), t_arr);
+SELECT k, bitNot(x) FROM d_arr ARRAY JOIN a AS x ORDER BY k, x;
+SELECT k, bitNot(x) FROM d_arr LEFT ARRAY JOIN a AS x WHERE bitNot(x) > 65532 ORDER BY k, x SETTINGS prefer_localhost_replica = 0;
+SELECT max(x) FROM d_arr2 ARRAY JOIN a AS x;
+SELECT k, n.null FROM d_arr WHERE n.null = 1 OR k = 2 ORDER BY k;
+SELECT n.null, count() FROM d_arr GROUP BY ROLLUP(n.null) ORDER BY n.null SETTINGS group_by_use_nulls = 1;
+SELECT k FROM d_arr ORDER BY k SETTINGS additional_table_filters = {'d_arr': 'n.null = 1 OR k = 2'};
+SELECT t_r.k, d_arr.n.null FROM d_arr RIGHT JOIN t_r ON d_arr.k = t_r.k ORDER BY t_r.k SETTINGS join_use_nulls = 1;
+-- A column named like the subcolumn is read as stored; a dotted column is cast like any other.
+CREATE TABLE t_s (k UInt32, n UInt8, `n.null` UInt8, `p.q` UInt8) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_s VALUES (1, 1, 7, 1), (2, 2, 8, 2);
+CREATE TABLE d_s (k UInt32, n Nullable(UInt16), `n.null` UInt8, `p.q` UInt16) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_s);
+SELECT k, n.null, bitNot(n), bitNot(p.q) FROM d_s WHERE n.null = 8 ORDER BY k;
+SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'n.null = 8'};
+SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'bitNot(p.q) > 65533'};
+SELECT k FROM d_s ORDER BY k SETTINGS additional_table_filters = {'d_s': 'bitNot(`p.q`) > 65533'};
 
 SELECT 'after ALTER of the Distributed table';
 CREATE TABLE da (k UInt32, n UInt8, dec Decimal(9, 2)) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t8);
@@ -105,6 +131,11 @@ DROP TABLE b16;
 DROP TABLE m32;
 DROP TABLE m16;
 DROP TABLE da;
+DROP TABLE d_s;
+DROP TABLE t_s;
+DROP TABLE d_arr2;
+DROP TABLE d_arr;
+DROP TABLE t_arr;
 DROP TABLE d_a;
 DROP TABLE t_a;
 DROP TABLE d_fs;

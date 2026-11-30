@@ -2118,7 +2118,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                         cast_column->second.second->getName(),
                         storage_merge->getStorageID().getNameForLogs());
 
-                castDriftedColumns(modified_query_info.query_tree, replacement_table_expression, types, modified_context);
+                castDriftedColumns(
+                    modified_query_info.query_tree, replacement_table_expression, types, merge_storage_snapshot->metadata->getColumns(), modified_context);
             }
         }
 

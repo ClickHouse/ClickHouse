@@ -13,29 +13,20 @@ projection
 2	2
 filter
 1
-2
 1
 1
-2
-2
 1
-2
 1
 2
 a filter pushed into the shard query
 1
-2
 1
 1
-2
-2
 additional_table_filters
 1
 2
-4
 1
-2
-2
+1
 aggregates
 2	262134	1.9998
 2	262134
@@ -79,7 +70,24 @@ ALIAS column of the shard table
 1	1	65534
 2	2	65533
 1
+ARRAY JOIN and a subcolumn of the declared type
+1	65534
+2	65533
+2	65532
+1	65534
+2	65533
+3
+2	0
+0	2
+\N	2
 2
+1	0
+2	0
+3	\N
+2	8	65533	65533
+2
+1
+1
 after ALTER of the Distributed table
 1	65534
 2	65533

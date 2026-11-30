@@ -25,9 +25,18 @@ namespace DB
         const Names * names,
         GetColumnsOptions::Kind source_kinds = GetColumnsOptions::AllPhysical);
 
+    /// The column of `types` and the subcolumn name when `name` is a subcolumn that only the declared type of that column has,
+    /// so it must be taken from the cast column. A column of `declared_columns` named `name` is not a subcolumn.
+    std::optional<std::pair<DriftedColumnTypes::const_iterator, String>>
+    findSubcolumnOfDeclaredType(const String & name, const DriftedColumnTypes & types, const ColumnsDescription & declared_columns);
+
     /// Casts each reference to a column of `table_expression` named in `types` from its source type to its declared type,
     /// except the number comparisons of WHERE and PREWHERE that no other clause shares. Subqueries are other scopes.
     /// A reference made Nullable by `join_use_nulls` is cast to the Nullable declared type.
     void castDriftedColumns(
-        QueryTreeNodePtr & query_tree, const TableExpressionNodePtr & table_expression, const DriftedColumnTypes & types, const ContextPtr & context);
+        QueryTreeNodePtr & query_tree,
+        const TableExpressionNodePtr & table_expression,
+        const DriftedColumnTypes & types,
+        const ColumnsDescription & declared_columns,
+        const ContextPtr & context);
 }

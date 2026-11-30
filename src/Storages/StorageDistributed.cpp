@@ -1069,14 +1069,25 @@ bool rewriteJoinToGlobalJoinIfNeeded(QueryTreeNodePtr join_tree)
     return rewrite;
 }
 
-/// Casts each bare identifier of a drifted column that no enclosing lambda declares; subqueries are other scopes.
-void castDriftedIdentifiers(ASTPtr & ast, const DriftedColumnTypes & types, const NameSet & lambda_parameters = {})
+/// Casts each identifier of a drifted column, and derives each subcolumn only its declared type has, unless an enclosing lambda
+/// declares the name; subqueries are other scopes.
+void castDriftedIdentifiers(
+    ASTPtr & ast, const DriftedColumnTypes & types, const ColumnsDescription & declared_columns, const NameSet & lambda_parameters = {})
 {
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        if (!identifier->compound() && !lambda_parameters.contains(identifier->name()))
-            if (auto it = types.find(identifier->name()); it != types.end())
-                ast = makeASTFunction("_CAST", ast, make_intrusive<ASTLiteral>(it->second.second->getName()));
+        if (lambda_parameters.contains(identifier->name_parts.front()))
+            return;
+        if (auto it = types.find(identifier->name()); it != types.end())
+            ast = makeASTFunction("_CAST", ast, make_intrusive<ASTLiteral>(it->second.second->getName()));
+        else if (auto subcolumn = findSubcolumnOfDeclaredType(identifier->name(), types, declared_columns))
+        {
+            const auto & [drifted, subcolumn_name] = *subcolumn;
+            ast = makeASTFunction(
+                "getSubcolumn",
+                makeASTFunction("_CAST", make_intrusive<ASTIdentifier>(drifted->first), make_intrusive<ASTLiteral>(drifted->second.second->getName())),
+                make_intrusive<ASTLiteral>(subcolumn_name));
+        }
         return;
     }
     if (ast->as<ASTSelectWithUnionQuery>())
@@ -1089,11 +1100,11 @@ void castDriftedIdentifiers(ASTPtr & ast, const DriftedColumnTypes & types, cons
             for (const auto & parameter : tuple->arguments->children)
                 if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
                     parameters.insert(parameter_identifier->name());
-        castDriftedIdentifiers(function->arguments->children[1], types, parameters);
+        castDriftedIdentifiers(function->arguments->children[1], types, declared_columns, parameters);
         return;
     }
     for (auto & child : ast->children)
-        castDriftedIdentifiers(child, types, lambda_parameters);
+        castDriftedIdentifiers(child, types, declared_columns, lambda_parameters);
 }
 
 /// `shard_table_expression` receives the node of the result that reads the shard's table; null for a table function.
@@ -1268,7 +1279,7 @@ void StorageDistributed::read(
             if (processed_stage != QueryProcessingStage::Complete)
                 uncast_query_tree = query_tree_distributed->clone();
 
-            castDriftedColumns(query_tree_distributed, shard_table_expression, drifted_columns, local_context);
+            castDriftedColumns(query_tree_distributed, shard_table_expression, drifted_columns, storage_snapshot->metadata->getColumns(), local_context);
             shard_header = get_header();
 
             if (uncast_query_tree && shard_header->columns() != header->columns())
@@ -1282,7 +1293,7 @@ void StorageDistributed::read(
         if (!drifted_columns.empty() && modified_query_info.additional_filter_ast)
         {
             modified_query_info.additional_filter_ast = modified_query_info.additional_filter_ast->clone();
-            castDriftedIdentifiers(modified_query_info.additional_filter_ast, drifted_columns);
+            castDriftedIdentifiers(modified_query_info.additional_filter_ast, drifted_columns, storage_snapshot->metadata->getColumns());
         }
 
         /// Convert grouping function specializations (e.g. __groupingForGroupingSets -> grouping)
