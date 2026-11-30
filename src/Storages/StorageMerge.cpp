@@ -97,6 +97,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageURL.h>
 #include <Storages/StorageView.h>
+#include <Storages/Utils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -716,140 +717,9 @@ const ActionsDAG::Node & addCastWithTupleElementsByPosition(
     return dag.addCast(to_named, to, {}, context);
 }
 
-using MergeColumnTypes = UnorderedMapWithMemoryTracking<String, std::pair<DataTypePtr, DataTypePtr>>;
-
-/// Integers, floats and their tuples and arrays: an exact widening keeps how they compare with each other. Not a `Decimal`: it
-/// compares with an integer in its own native width, so a bound can overflow in the child type only.
-bool isNumberValueType(const DataTypePtr & type)
-{
-    const auto value_type = removeNullable(recursiveRemoveLowCardinality(type));
-    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(value_type.get()))
-        return !tuple->getElements().empty() && std::ranges::all_of(tuple->getElements(), isNumberValueType);
-    if (const auto * array = typeid_cast<const DataTypeArray *>(value_type.get()))
-        return isNumberValueType(array->getNestedType());
-    const WhichDataType which(value_type);
-    return which.isInteger() || which.isFloat();
-}
-
-/// Whether `node` compares columns and constants of number types, which gives the same values over the child and the `Merge` types.
-bool isNumberComparison(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
-{
-    const auto * function = node->as<FunctionNode>();
-    if (!function || !function->isOrdinaryCall())
-        return false;
-
-    const auto & name = function->getFunctionName();
-    if (name != "equals" && name != "notEquals" && name != "less" && name != "greater" && name != "lessOrEquals"
-        && name != "greaterOrEquals" && !isNameOfInFunction(name))
-        return false;
-
-    const auto & arguments = function->getArguments().getNodes();
-    if (arguments.empty())
-        return false;
-
-    for (const auto & argument : arguments)
-    {
-        const auto * column = argument->as<ColumnNode>();
-        if ((!column && !argument->as<ConstantNode>()) || !isNumberValueType(argument->getResultType()))
-            return false;
-        if (column && column->getColumnSourceOrNull() == table_expression)
-            if (auto it = types.find(column->getColumnName()); it != types.end() && !isNumberValueType(it->second.first))
-                return false;
-    }
-    return true;
-}
-
-/// Adds the nodes of the tree to `nodes`. Subqueries are other scopes.
-void collectNodes(const QueryTreeNodePtr & node, UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & nodes)
-{
-    if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION
-        || !nodes.insert(node.get()).second)
-        return;
-    for (const auto & child : node->getChildren())
-        if (child)
-            collectNodes(child, nodes);
-}
-
-/// Marks the number comparisons of a filter condition, which select the same rows over the child types. A node in `shared`
-/// is also used by another clause (an alias), which needs it in the `Merge` types.
-void keepNumberComparisons(
-    const QueryTreeNodePtr & condition,
-    const QueryTreeNodePtr & table_expression,
-    const MergeColumnTypes & types,
-    const UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & shared,
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & kept)
-{
-    if (shared.contains(condition.get()))
-        return;
-
-    if (isNumberComparison(condition, table_expression, types))
-    {
-        kept.insert(condition.get());
-        return;
-    }
-
-    if (const auto * function = condition->as<FunctionNode>(); function
-        && (function->getFunctionName() == "and" || function->getFunctionName() == "or" || function->getFunctionName() == "not"))
-        for (const auto & argument : function->getArguments().getNodes())
-            keepNumberComparisons(argument, table_expression, types, shared, kept);
-}
-
-/// The physical child columns, only `names` when given, whose type differs from the physical `Merge` column beyond `LowCardinality`.
-MergeColumnTypes getDriftedColumns(const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns, const Names * names)
-{
-    MergeColumnTypes drifted;
-    auto add_if_drifted = [&](const NameAndTypePair & child_column)
-    {
-        if (auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysical, child_column.name); merge_column
-            && !recursiveRemoveLowCardinality(child_column.type)->equals(*recursiveRemoveLowCardinality(merge_column->type)))
-            drifted.emplace(child_column.name, std::pair{child_column.type, merge_column->type});
-    };
-
-    if (names)
-    {
-        for (const auto & name : *names)
-            if (auto child_column = child_columns.tryGetColumn(GetColumnsOptions::AllPhysical, name))
-                add_if_drifted(*child_column);
-    }
-    else
-    {
-        for (const auto & child_column : child_columns.getAllPhysical())
-            add_if_drifted(child_column);
-    }
-    return drifted;
-}
-
-/// Wraps every reference to a column of `table_expression` named in `types` into a cast to its `Merge` type. Subqueries are other scopes.
-void castColumnsToMergeTypes(
-    QueryTreeNodePtr & node,
-    const TableExpressionNodePtr & table_expression,
-    const MergeColumnTypes & types,
-    const ContextPtr & context,
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & casts)
-{
-    if (casts.contains(node.get()))
-        return;
-
-    if (const auto * column = node->as<ColumnNode>())
-    {
-        auto it = column->getColumnSourceOrNull() == table_expression ? types.find(column->getColumnName()) : types.end();
-        if (it != types.end())
-        {
-            auto child_column = std::make_shared<ColumnNode>(NameAndTypePair{it->first, it->second.first}, table_expression);
-            node = buildCastFunction(child_column, it->second.second, context);
-            casts.insert(node.get());
-        }
-        return;
-    }
-
-    for (auto & child : node->getChildren())
-        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
-            castColumnsToMergeTypes(child, table_expression, types, context, casts);
-}
-
 /// The entry of `types` for a column of `table_expression` the tree passes to `_CAST` with its `Merge` type as target, or nullptr.
-const MergeColumnTypes::value_type *
-castsColumnToMergeType(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
+const DriftedColumnTypes::value_type *
+castsColumnToMergeType(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const DriftedColumnTypes & types)
 {
     if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "_CAST")
     {
@@ -915,7 +785,7 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     /// they are compared too; `Ephemeral` is not, since it is never read from a source table.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
-    MergeColumnTypes drifted;
+    DriftedColumnTypes drifted;
 
     for (const auto & iterator : database_table_iterators)
     {
@@ -2248,19 +2118,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                         cast_column->second.second->getName(),
                         storage_merge->getStorageID().getNameForLogs());
 
-                UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
-                if (const auto * query_node = modified_query_info.query_tree->as<QueryNode>())
-                {
-                    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> outside_filters;
-                    for (const auto & child : query_node->getChildren())
-                        if (child && &child != &query_node->getWhere() && &child != &query_node->getPrewhere())
-                            collectNodes(child, outside_filters);
-                    if (query_node->hasWhere())
-                        keepNumberComparisons(query_node->getWhere(), replacement_table_expression, types, outside_filters, casts);
-                    if (query_node->hasPrewhere())
-                        keepNumberComparisons(query_node->getPrewhere(), replacement_table_expression, types, outside_filters, casts);
-                }
-                castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
+                castDriftedColumns(modified_query_info.query_tree, replacement_table_expression, types, modified_context);
             }
         }
 

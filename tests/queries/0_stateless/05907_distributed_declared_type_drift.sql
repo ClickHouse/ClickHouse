@@ -1,0 +1,115 @@
+-- Tags: shard
+
+-- A `Distributed` table may declare a column with a type that the shard table's type converts to without
+-- reordering (05227). A shard resolves its own table, so the query sent to it casts such a column to the
+-- declared type, and expressions, filters and aggregate states come out as over a table of the declared types.
+
+DROP TABLE IF EXISTS b16_2;
+DROP TABLE IF EXISTS b16;
+DROP TABLE IF EXISTS m32;
+DROP TABLE IF EXISTS m16;
+DROP TABLE IF EXISTS da;
+DROP TABLE IF EXISTS d2;
+DROP TABLE IF EXISTS d1;
+DROP TABLE IF EXISTS d_a;
+DROP TABLE IF EXISTS t_a;
+DROP TABLE IF EXISTS d_fs;
+DROP TABLE IF EXISTS t_fs;
+DROP TABLE IF EXISTS t_r;
+DROP TABLE IF EXISTS t8;
+
+CREATE TABLE t8 (k UInt32, n UInt8, dec Decimal(9, 2), INDEX bf n TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t8 VALUES (1, 1, 1.00), (2, 2, 2.00);
+CREATE TABLE d1 (k UInt32, n UInt16, dec Decimal(18, 4)) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t8);
+CREATE TABLE d2 AS d1 ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), t8);
+
+SELECT 'projection';
+SELECT k, n, bitNot(n), dec / 3 FROM d1 ORDER BY k;
+SELECT k, n, bitNot(n), dec / 3 FROM d2 ORDER BY k;
+SELECT k, bitNot(n), dec / 3 FROM d2 ORDER BY k SETTINGS serialize_query_plan = 1;
+SELECT k, n FROM d2 ORDER BY k LIMIT AFTER k >= 2;
+
+SELECT 'filter';
+SELECT k FROM d1 WHERE bitNot(n) > 65000 AND dec / 3 > 0.333 ORDER BY k;
+SELECT k FROM d2 WHERE bitNot(n) > 65000 AND dec / 3 > 0.333 ORDER BY k;
+SELECT k FROM d1 PREWHERE bitNot(n) > 65000 ORDER BY k;
+-- A `Decimal` bound is compared in the declared type, so it does not overflow the shard's `Decimal(9, 2)`.
+SELECT k FROM d1 WHERE dec < 3000000000 ORDER BY k;
+
+SELECT 'a filter pushed into the shard query';
+SELECT k FROM (SELECT k, n FROM d1) WHERE bitNot(n) > 65000 ORDER BY k SETTINGS prefer_localhost_replica = 0;
+SELECT k FROM (SELECT k, n FROM d2) WHERE bitNot(n) > 65000 ORDER BY k SETTINGS prefer_localhost_replica = 0;
+
+SELECT 'additional_table_filters';
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'bitNot(n) > 65000'};
+SELECT count() FROM d2 SETTINGS additional_table_filters = {'d2': 'dec / 3 > 0.333'};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(x -> bitNot(n) > x, [65000])'};
+SELECT count() FROM d1 SETTINGS additional_table_filters = {'d1': 'NOT arrayExists(n -> bitNot(n) > 65000, [toUInt8(1)])'};
+
+SELECT 'aggregates';
+-- The aggregate states of the shards are those of the declared types.
+SELECT max(n), sum(bitNot(n)), sum(dec / 3) FROM d2;
+SELECT max(n), sum(bitNot(n)) FROM d2 SETTINGS serialize_query_plan = 1;
+SELECT n, bitNot(n), count() FROM d1 GROUP BY ROLLUP(n) ORDER BY n SETTINGS group_by_use_nulls = 1;
+SELECT n, bitNot(n), count() FROM d1 GROUP BY ROLLUP(n) ORDER BY n SETTINGS group_by_use_nulls = 1, join_use_nulls = 1;
+
+SELECT 'WITH FILL, INTERPOLATE and JOIN';
+SELECT k, n FROM d1 ORDER BY k WITH FILL FROM 1 TO 4 INTERPOLATE (n AS bitNot(n));
+SELECT k, n FROM d2 ORDER BY k WITH FILL FROM 1 TO 4 INTERPOLATE (n AS bitNot(n));
+SELECT k, max(n) AS m FROM d2 GROUP BY k ORDER BY k WITH FILL FROM 1 TO 4 INTERPOLATE (m AS bitNot(m));
+CREATE TABLE t_r (k UInt32, x UInt8) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_r VALUES (1, 10), (2, 20), (3, 30);
+SELECT d1.k, bitNot(d1.n) FROM d1 JOIN t_r ON d1.k = t_r.k ORDER BY d1.k;
+SELECT t_r.k, d1.n, bitNot(d1.n) FROM d1 RIGHT JOIN t_r ON d1.k = t_r.k ORDER BY t_r.k SETTINGS join_use_nulls = 1;
+SELECT d1.n, count() FROM d1 FULL JOIN t_r ON d1.k = t_r.k GROUP BY ROLLUP(d1.n) ORDER BY d1.n, count() SETTINGS join_use_nulls = 1, group_by_use_nulls = 1;
+
+SELECT 'LowCardinality over FixedString';
+CREATE TABLE t_fs (k UInt32, s FixedString(4)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_fs VALUES (1, 'a'), (2, 'b');
+CREATE TABLE d_fs (k UInt32, s LowCardinality(String)) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_fs);
+SELECT k, s, length(s) FROM d_fs ORDER BY k;
+SELECT s, count() FROM d_fs GROUP BY ROLLUP(s) ORDER BY s SETTINGS group_by_use_nulls = 1;
+SELECT t_r.k, d_fs.s, length(d_fs.s) FROM d_fs RIGHT JOIN t_r ON d_fs.k = t_r.k ORDER BY t_r.k SETTINGS join_use_nulls = 1;
+
+SELECT 'ALIAS column of the shard table';
+CREATE TABLE t_a (k UInt32, n UInt8, a UInt8 ALIAS n) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_a VALUES (1, 1), (2, 2);
+CREATE TABLE d_a (k UInt32, a UInt16) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_a);
+SELECT k, a, bitNot(a) FROM d_a ORDER BY k;
+SELECT k FROM d_a WHERE bitNot(a) > 65000 ORDER BY k;
+
+SELECT 'after ALTER of the Distributed table';
+CREATE TABLE da (k UInt32, n UInt8, dec Decimal(9, 2)) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t8);
+ALTER TABLE da MODIFY COLUMN n UInt16;
+SELECT k, bitNot(n) FROM da ORDER BY k;
+
+SELECT 'Merge and Buffer tables over it';
+CREATE TABLE m16 (k UInt32, n UInt16) ENGINE = Merge(currentDatabase(), '^d1$');
+CREATE TABLE m32 (k UInt32, n UInt32) ENGINE = Merge(currentDatabase(), '^d1$');
+CREATE TABLE b16 (k UInt32, n UInt16, dec Decimal(18, 4)) ENGINE = Buffer(currentDatabase(), d1, 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
+SELECT k, bitNot(n) FROM m16 ORDER BY k;
+SELECT k, bitNot(n) FROM m32 ORDER BY k;
+SELECT k, bitNot(n) FROM b16 ORDER BY k;
+SELECT k, n, bitNot(n) FROM b16 ORDER BY k;
+SELECT k, n = 2 FROM b16 WHERE n = 2;
+SELECT k, n FROM b16 ORDER BY k WITH FILL FROM 1 TO 4 INTERPOLATE (n AS bitNot(n));
+CREATE TABLE b16_2 AS b16 ENGINE = Buffer(currentDatabase(), d2, 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
+SELECT max(n), sum(bitNot(n)) FROM b16_2;
+
+SELECT 'a number comparison keeps the shard index';
+SELECT k FROM d1 WHERE n = 2 SETTINGS force_data_skipping_indices = 'bf', use_skip_indexes = 1;
+SELECT k FROM d2 WHERE n IN (2, 3) ORDER BY k SETTINGS force_data_skipping_indices = 'bf', use_skip_indexes = 1;
+
+DROP TABLE b16_2;
+DROP TABLE b16;
+DROP TABLE m32;
+DROP TABLE m16;
+DROP TABLE da;
+DROP TABLE d_a;
+DROP TABLE t_a;
+DROP TABLE d_fs;
+DROP TABLE t_fs;
+DROP TABLE t_r;
+DROP TABLE d2;
+DROP TABLE d1;
+DROP TABLE t8;

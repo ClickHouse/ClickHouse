@@ -1,5 +1,22 @@
+#include <algorithm>
 #include <vector>
 #include <Storages/Utils.h>
+#include <Analyzer/ArrayJoinNode.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/JoinNode.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/Utils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Core/Settings.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/IDataType.h>
+#include <Interpreters/Context.h>
+#include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 
@@ -32,4 +49,200 @@ namespace DB
         }
         return {CurrentMetrics::AttachedTable};
     }
+}
+
+
+namespace DB
+{
+
+namespace Setting
+{
+    extern const SettingsBool join_use_nulls;
+}
+
+namespace
+{
+
+/// Integers, floats and their tuples and arrays: an exact widening keeps how they compare with each other. Not a `Decimal`: it
+/// compares with an integer in its own native width, so a bound can overflow in the source type only.
+bool isNumberValueType(const DataTypePtr & type)
+{
+    const auto value_type = removeNullable(recursiveRemoveLowCardinality(type));
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(value_type.get()))
+        return !tuple->getElements().empty() && std::ranges::all_of(tuple->getElements(), isNumberValueType);
+    if (const auto * array = typeid_cast<const DataTypeArray *>(value_type.get()))
+        return isNumberValueType(array->getNestedType());
+    const WhichDataType which(value_type);
+    return which.isInteger() || which.isFloat();
+}
+
+/// Whether `node` compares columns and constants of number types, which gives the same values over the source and the declared types.
+bool isNumberComparison(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const DriftedColumnTypes & types)
+{
+    const auto * function = node->as<FunctionNode>();
+    if (!function || !function->isOrdinaryCall())
+        return false;
+
+    const auto & name = function->getFunctionName();
+    if (name != "equals" && name != "notEquals" && name != "less" && name != "greater" && name != "lessOrEquals"
+        && name != "greaterOrEquals" && !isNameOfInFunction(name))
+        return false;
+
+    const auto & arguments = function->getArguments().getNodes();
+    if (arguments.empty())
+        return false;
+
+    for (const auto & argument : arguments)
+    {
+        const auto * column = argument->as<ColumnNode>();
+        if ((!column && !argument->as<ConstantNode>()) || !isNumberValueType(argument->getResultType()))
+            return false;
+        if (column && column->getColumnSourceOrNull() == table_expression)
+            if (auto it = types.find(column->getColumnName()); it != types.end() && !isNumberValueType(it->second.first))
+                return false;
+    }
+    return true;
+}
+
+/// Adds the nodes of the tree to `nodes`. Subqueries are other scopes.
+void collectNodes(const QueryTreeNodePtr & node, UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & nodes)
+{
+    if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION
+        || !nodes.insert(node.get()).second)
+        return;
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectNodes(child, nodes);
+}
+
+/// Marks the number comparisons of a filter condition, which select the same rows over the source types. A node in `shared`
+/// is also used by another clause (an alias), which needs it in the declared types.
+void keepNumberComparisons(
+    const QueryTreeNodePtr & condition,
+    const QueryTreeNodePtr & table_expression,
+    const DriftedColumnTypes & types,
+    const UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & shared,
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & kept)
+{
+    if (shared.contains(condition.get()))
+        return;
+
+    if (isNumberComparison(condition, table_expression, types))
+    {
+        kept.insert(condition.get());
+        return;
+    }
+
+    if (const auto * function = condition->as<FunctionNode>(); function
+        && (function->getFunctionName() == "and" || function->getFunctionName() == "or" || function->getFunctionName() == "not"))
+        for (const auto & argument : function->getArguments().getNodes())
+            keepNumberComparisons(argument, table_expression, types, shared, kept);
+}
+
+/// Empty when `node` does not hold `table_expression`; else whether a JOIN on the way makes its columns Nullable under `join_use_nulls`.
+std::optional<bool> isNullSuppliedByJoin(const QueryTreeNodePtr & node, const IQueryTreeNode * table_expression)
+{
+    if (node.get() == table_expression)
+        return false;
+    if (const auto * join = node->as<JoinNode>())
+    {
+        if (auto left = isNullSuppliedByJoin(join->getLeftTableExpressionNode(), table_expression))
+            return *left || isRightOrFull(join->getKind());
+        if (auto right = isNullSuppliedByJoin(join->getRightTableExpressionNode(), table_expression))
+            return *right || isLeftOrFull(join->getKind());
+        return {};
+    }
+    if (const auto * array_join = node->as<ArrayJoinNode>())
+        return isNullSuppliedByJoin(array_join->getTableExpressionNode(), table_expression);
+    if (const auto * cross_join = node->as<CrossJoinNode>())
+        for (const auto & child : cross_join->getTableExpressions())
+            if (auto found = isNullSuppliedByJoin(child, table_expression))
+                return found;
+    return {};
+}
+
+/// Wraps every reference to a column of `table_expression` named in `types` into a cast to its declared type. Subqueries are other scopes.
+void castColumnsToTypes(
+    QueryTreeNodePtr & node,
+    const TableExpressionNodePtr & table_expression,
+    const DriftedColumnTypes & types,
+    const ContextPtr & context,
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & casts,
+    bool keep_nullable)
+{
+    if (casts.contains(node.get()))
+        return;
+
+    if (const auto * column = node->as<ColumnNode>())
+    {
+        auto it = column->getColumnSourceOrNull() == table_expression ? types.find(column->getColumnName()) : types.end();
+        /// A reference of another type comes from a storage that reads this one through its own types.
+        if (it != types.end()
+            && removeNullableOrLowCardinalityNullable(column->getColumnType())->equals(*removeNullableOrLowCardinalityNullable(it->second.second)))
+        {
+            auto source_column = std::make_shared<ColumnNode>(NameAndTypePair{it->first, it->second.first}, table_expression);
+            const auto & declared_type = it->second.second;
+            node = buildCastFunction(
+                source_column,
+                keep_nullable && isNullableOrLowCardinalityNullable(column->getColumnType()) ? makeNullableOrLowCardinalityNullable(declared_type)
+                                                                                             : declared_type,
+                context);
+            casts.insert(node.get());
+        }
+        return;
+    }
+
+    for (auto & child : node->getChildren())
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
+            castColumnsToTypes(child, table_expression, types, context, casts, keep_nullable);
+}
+
+}
+
+DriftedColumnTypes getDriftedColumns(
+    const ColumnsDescription & source_columns, const ColumnsDescription & declared_columns, const Names * names, GetColumnsOptions::Kind source_kinds)
+{
+    DriftedColumnTypes drifted;
+    auto add_if_drifted = [&](const NameAndTypePair & source_column)
+    {
+        if (auto declared_column = declared_columns.tryGetColumn(GetColumnsOptions::AllPhysical, source_column.name); declared_column
+            && !recursiveRemoveLowCardinality(source_column.type)->equals(*recursiveRemoveLowCardinality(declared_column->type)))
+            drifted.emplace(source_column.name, std::pair{source_column.type, declared_column->type});
+    };
+
+    if (names)
+    {
+        for (const auto & name : *names)
+            if (auto source_column = source_columns.tryGetColumn(source_kinds, name))
+                add_if_drifted(*source_column);
+    }
+    else
+    {
+        for (const auto & source_column : source_columns.get(source_kinds))
+            add_if_drifted(source_column);
+    }
+    return drifted;
+}
+
+void castDriftedColumns(
+    QueryTreeNodePtr & query_tree, const TableExpressionNodePtr & table_expression, const DriftedColumnTypes & types, const ContextPtr & context)
+{
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
+    bool keep_nullable = false;
+    if (const auto * query_node = query_tree->as<QueryNode>())
+    {
+        keep_nullable = query_node->getContext()->getSettingsRef()[Setting::join_use_nulls]
+            && isNullSuppliedByJoin(query_node->getJoinTreeNode(), table_expression.get()).value_or(false);
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> outside_filters;
+        for (const auto & child : query_node->getChildren())
+            if (child && &child != &query_node->getWhere() && &child != &query_node->getPrewhere())
+                collectNodes(child, outside_filters);
+        if (query_node->hasWhere())
+            keepNumberComparisons(query_node->getWhere(), table_expression, types, outside_filters, casts);
+        if (query_node->hasPrewhere())
+            keepNumberComparisons(query_node->getPrewhere(), table_expression, types, outside_filters, casts);
+    }
+    castColumnsToTypes(query_tree, table_expression, types, context, casts, keep_nullable);
+}
+
 }

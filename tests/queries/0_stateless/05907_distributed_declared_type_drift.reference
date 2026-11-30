@@ -1,0 +1,103 @@
+projection
+1	1	65534	0.3333
+2	2	65533	0.6666
+1	1	65534	0.3333
+1	1	65534	0.3333
+2	2	65533	0.6666
+2	2	65533	0.6666
+1	65534	0.3333
+1	65534	0.3333
+2	65533	0.6666
+2	65533	0.6666
+2	2
+2	2
+filter
+1
+2
+1
+1
+2
+2
+1
+2
+1
+2
+a filter pushed into the shard query
+1
+2
+1
+1
+2
+2
+additional_table_filters
+1
+2
+4
+1
+2
+2
+aggregates
+2	262134	1.9998
+2	262134
+1	65534	1
+2	65533	1
+\N	\N	2
+1	65534	1
+2	65533	1
+\N	\N	2
+WITH FILL, INTERPOLATE and JOIN
+1	1
+2	2
+3	65533
+1	1
+1	1
+2	2
+2	2
+3	65533
+1	1
+2	2
+3	65533
+1	65534
+2	65533
+1	1	65534
+2	2	65533
+3	\N	\N
+1	1
+2	1
+\N	1
+\N	3
+LowCardinality over FixedString
+1	a	1
+2	b	1
+a	1
+b	1
+\N	2
+1	a	1
+2	b	1
+3	\N	\N
+ALIAS column of the shard table
+1	1	65534
+2	2	65533
+1
+2
+after ALTER of the Distributed table
+1	65534
+2	65533
+Merge and Buffer tables over it
+1	65534
+2	65533
+1	4294967294
+2	4294967293
+1	65534
+2	65533
+1	1	65534
+2	2	65533
+2	1
+1	1
+2	2
+3	65533
+2	262134
+a number comparison keeps the shard index
+2
+2
+2

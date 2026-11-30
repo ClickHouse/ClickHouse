@@ -246,6 +246,9 @@ private:
         const ClusterPtr & cluster,
         const std::optional<NameSet> & key_columns) const;
 
+    /// The table that a shard of `cluster` that is this server reads, or nullptr.
+    StoragePtr tryGetLocalShardTable(ContextPtr local_context, const ClusterPtr & cluster) const;
+
     /// The implicit `rand()` sharding key of a `Remote` database proxy (see `DatabaseRemote`) exists
     /// only to spread `INSERT` rows across the shards; it says nothing about data placement. The read
     /// path (shard pruning under `optimize_skip_unused_shards`/`force_optimize_skip_unused_shards`,
