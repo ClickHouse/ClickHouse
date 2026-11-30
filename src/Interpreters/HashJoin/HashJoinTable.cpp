@@ -189,6 +189,20 @@ size_t HashJoinTable::bufferSizeInCells() const
 namespace
 {
 
+/// ASOF retains a different mapped payload and cannot prepare a numeric probe index.
+template <typename MapsVariant, typename Func>
+decltype(auto) visitFingerprintMaps(MapsVariant & maps, Func && visit)
+{
+    using Result = decltype(visit(std::get<HashJoin::MapsAll>(maps)));
+    return std::visit([&](auto & map) -> Result
+    {
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(map)>, HashJoin::MapsAsof>)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot use hash join fingerprints with ASOF");
+        else
+            return visit(map);
+    }, maps);
+}
+
 template <typename Maps, typename Func>
 decltype(auto) visitNumericFingerprintSource(HashJoin::Type type, Maps & maps, Func && visit)
 {
@@ -229,15 +243,15 @@ bool HashJoinTable::canPrepareFingerprintIndex() const
         return false;
     if (!keys() || bufferSizeInCells() < FingerprintHashTableDetails::group_width)
         return false;
-    return std::visit([&](const auto & maps_)
+    return visitFingerprintMaps(maps, [&](const auto & maps_)
     {
         return visitNumericFingerprintSource(key_type, maps_, [](const auto & map) { return map.use_count() == 1; });
-    }, maps);
+    });
 }
 
 std::vector<HashJoinTable::FingerprintBucket> HashJoinTable::fingerprintBuckets() const
 {
-    return std::visit([&](const auto & maps_)
+    return visitFingerprintMaps(maps, [&](const auto & maps_)
     {
         return visitNumericFingerprintSource(key_type, maps_, [](const auto & map)
         {
@@ -247,12 +261,82 @@ std::vector<HashJoinTable::FingerprintBucket> HashJoinTable::fingerprintBuckets(
                 result.push_back({bucket.size(), bucket.getBufferSizeInCells()});
             return result;
         });
-    }, maps);
+    });
 }
+
+template <typename Maps, bool fast_path>
+void HashJoinTable::probeFingerprintHits(
+    const JoinOnKeyColumns & keys, const ScatteredBlock::Selector::Range & selector, bool enable_prefetch, bool stop_at_hit,
+    absl::FunctionRef<bool(std::span<const NumericHit<Maps>>, size_t)> consume) const
+{
+    const size_t rows = ScatteredBlock::Selector::size(selector);
+    auto probe_hits = [&]<Type TYPE>()
+    {
+        using Map = const JoinMapOf<TYPE, Maps>;
+        using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
+        static_assert(std::is_same_v<typename KeyGetter::FindResult, NumericFindResult<Maps>>);
+        const Map & map = typedMap<TYPE, Maps>(*this);
+        auto key_getter = createJoinKeyGetter<KeyGetter, false>(keys.key_columns, key_sizes, key_range);
+        Arena pool;
+        auto prefetcher = makeJoinPrefetcher(shouldUseJoinPrefetch(enable_prefetch, &map), rows,
+            [&](size_t i) __attribute__((always_inline)) { map.prefetch(key_getter.getKeyHolder(selector.first + i, pool)); });
+
+        /// An output-limited join can stop at any hit, even when later matches are very far apart.
+        /// Otherwise let one callback consume a batch of hits and the runs of misses between them.
+        const size_t batch_size = stop_at_hit ? 1 : fingerprint_hits_per_batch;
+        std::array<NumericHit<Maps>, fingerprint_hits_per_batch> hits;
+        size_t count = 0;
+        size_t delivered_rows = 0;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            prefetcher.prefetchAt(i);
+            const size_t row = selector.first + i;
+            if constexpr (!fast_path)
+                if ((keys.null_map && (*keys.null_map)[row]) || keys.isRowFiltered(row))
+                    continue;
+            auto result = key_getter.findKey(map, row, pool);
+            if (result.isFound())
+            {
+                hits[count++] = {i, result};
+                if (count == batch_size)
+                {
+                    delivered_rows = i + 1;
+                    if (!consume(std::span(hits).first(count), delivered_rows))
+                        return;
+                    count = 0;
+                }
+            }
+        }
+        if (delivered_rows < rows)
+            consume(std::span(hits).first(count), rows);
+    };
+    switch (key_type)
+    {
+#define M(TYPE) case Type::TYPE: return probe_hits.template operator()<Type::TYPE>();
+        APPLY_FOR_JOIN_FINGERPRINT_VARIANTS(M)
+#undef M
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a prepared numeric fingerprint table");
+    }
+}
+
+#define INSTANTIATE_FINGERPRINT_HITS(MAPS, FAST) \
+    template void HashJoinTable::probeFingerprintHits<HashJoin::MAPS, FAST>( \
+        const JoinOnKeyColumns &, const ScatteredBlock::Selector::Range &, bool, bool, \
+        absl::FunctionRef<bool(std::span<const NumericHit<HashJoin::MAPS>>, size_t)>) const;
+
+INSTANTIATE_FINGERPRINT_HITS(MapsAll, true)
+INSTANTIATE_FINGERPRINT_HITS(MapsAll, false)
+INSTANTIATE_FINGERPRINT_HITS(MapsOne, true)
+INSTANTIATE_FINGERPRINT_HITS(MapsOne, false)
+INSTANTIATE_FINGERPRINT_HITS(MapsSet, true)
+INSTANTIATE_FINGERPRINT_HITS(MapsSet, false)
+
+#undef INSTANTIATE_FINGERPRINT_HITS
 
 size_t HashJoinTable::fingerprintWrapperBytes() const
 {
-    return std::visit([&](const auto & maps_)
+    return visitFingerprintMaps(maps, [&](const auto & maps_)
     {
         return visitNumericFingerprintSource(key_type, maps_, [](const auto & map)
         {
@@ -263,7 +347,7 @@ size_t HashJoinTable::fingerprintWrapperBytes() const
             static_assert(sizeof(SIMDMap) == sizeof(ScalarMap));
             return sizeof(SIMDMap);
         });
-    }, maps);
+    });
 }
 
 size_t HashJoinTable::countFingerprintSampleHits(std::span<const UInt64> values) const
@@ -282,19 +366,19 @@ size_t HashJoinTable::countFingerprintSampleHits(std::span<const UInt64> values)
         }
         return hits;
     };
-    return std::visit([&](const auto & maps_)
+    return visitFingerprintMaps(maps, [&](const auto & maps_)
     {
         if (preparedFingerprintBuckets())
             return visitPreparedFingerprintMap(key_type, maps_, count_hits);
         return visitNumericFingerprintSource(key_type, maps_, count_hits);
-    }, maps);
+    });
 }
 
 void HashJoinTable::prepareFingerprintIndex(bool simd, const FingerprintBucketMask & buckets, bool monitor)
 {
     if (!canPrepareFingerprintIndex() || buckets.none())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Fingerprint preparation requires an exclusively owned ordinary numeric map and selected buckets");
-    std::visit([&](auto & maps_)
+    visitFingerprintMaps(maps, [&](auto & maps_)
     {
         auto adopt = [&](auto & ordinary, auto & indexed, Type new_type)
         {
@@ -351,25 +435,25 @@ void HashJoinTable::prepareFingerprintIndex(bool simd, const FingerprintBucketMa
                 break;
             default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot prepare fingerprints on map type {}", key_type);
         }
-    }, maps);
+    });
 }
 
 bool HashJoinTable::fingerprintsEnabled(size_t bucket) const
 {
     if (!activeFingerprintBuckets())
         return false;
-    return std::visit([&](const auto & maps_)
+    return visitFingerprintMaps(maps, [&](const auto & maps_)
     {
         return visitPreparedFingerprintMap(key_type, maps_, [&](const auto & map) { return map->fingerprintsEnabled(bucket); });
-    }, maps);
+    });
 }
 
 bool HashJoinTable::disableFingerprints(size_t bucket)
 {
-    const bool disabled = std::visit([&](const auto & maps_)
+    const bool disabled = visitFingerprintMaps(maps, [&](const auto & maps_)
     {
         return visitPreparedFingerprintMap(key_type, maps_, [&](const auto & map) { return map->disableFingerprints(bucket); });
-    }, maps);
+    });
     if (disabled)
     {
         ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintDisabledBuckets);

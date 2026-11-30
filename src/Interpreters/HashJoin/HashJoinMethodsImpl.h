@@ -160,8 +160,14 @@ size_t HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::switchJoinRightColumns(
     {
 #define M(TYPE) \
     case HashJoin::Type::TYPE: return joinRightColumnsSwitchNullability<HashJoin::Type::TYPE>(tables, added_columns, selector, used_flags);
-            APPLY_FOR_JOIN_VARIANTS(M)
+            APPLY_FOR_JOIN_BUILD_VARIANTS(M)
 #undef M
+#define M(TYPE) case HashJoin::Type::TYPE:
+            APPLY_FOR_JOIN_FINGERPRINT_VARIANTS(M)
+#undef M
+            if constexpr (STRICTNESS != JoinStrictness::Asof)
+                return joinRightColumnsSwitchNullability<HashJoin::shared_fingerprint_probe>(tables, added_columns, selector, used_flags);
+            UNREACHABLE();
 
     }
 }

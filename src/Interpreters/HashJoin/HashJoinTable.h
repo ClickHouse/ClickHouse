@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <any>
+#include <array>
 #include <functional>
 #include <optional>
 #include <span>
@@ -548,7 +549,7 @@ public:
     template <typename Maps>
     BuildResult insert(const InsertSettings & settings, const InsertRows & rows, size_t stream, absl::FunctionRef<void(size_t)> add_bytes)
     {
-        return dispatchType([&]<Type TYPE>() { return insertTyped<TYPE, Maps>(settings, rows, arena(stream), add_bytes); });
+        return HashJoin::dispatchBuildType(key_type, [&]<Type TYPE>() { return insertTyped<TYPE, Maps>(settings, rows, arena(stream), add_bytes); });
     }
 
     /// Each slot reserves its share of `keys_to_reserve` at its first insert.
@@ -664,6 +665,24 @@ public:
         IColumn::Offset & offset,
         OnRow && on_row) const
     {
+        if constexpr (TYPE == HashJoin::shared_fingerprint_probe && !std::is_same_v<Maps, HashJoin::MapsAsof>)
+        {
+            if (key_type != TYPE)
+            {
+                forEachFingerprintHit<Maps, fast_path>(keys, selector, enable_prefetch, /*stop_at_hit=*/false,
+                    [&](size_t first_miss, size_t end, const NumericFindResult<Maps> * hit)
+                    {
+                        const NumericFindResult<Maps> missing;
+                        for (size_t i = first_miss; i < end; ++i)
+                            on_row(i, selector.first + i, missing, offset);
+                        if (hit)
+                            on_row(end, selector.first + end, *hit, offset);
+                        return true;
+                    });
+                return;
+            }
+        }
+
         using Map = const JoinMapOf<TYPE, Maps>;
         using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
         using FindResult = typename KeyGetter::FindResult;
@@ -757,6 +776,33 @@ public:
         OnMatch on_match,
         OnRowEnd on_row_end)
     {
+        if constexpr (TYPE == HashJoin::shared_fingerprint_probe && lazy_row_filter && !std::is_same_v<Maps, HashJoin::MapsAsof>)
+        {
+            if (tables.front()->key_type != TYPE)
+            {
+                chassert(tables.size() == 1 && keys.size() == 1);
+                size_t processed = 0;
+                if (offset >= max_offset)
+                    return processed;
+                tables.front()->forEachFingerprintHit<Maps, fast_path>(keys.front(), selector, enable_prefetch, /*stop_at_hit=*/true,
+                    [&](size_t first_miss, size_t end, const NumericFindResult<Maps> * hit)
+                    {
+                        for (size_t i = first_miss; i < end; ++i)
+                            on_row_end(i, false, offset);
+                        processed = end;
+                        if (hit)
+                        {
+                            RowState state;
+                            on_match(end, selector.first + end, *hit, true, state, offset);
+                            on_row_end(end, true, offset);
+                            ++processed;
+                        }
+                        return offset < max_offset;
+                    });
+                return processed;
+            }
+        }
+
         using Map = const JoinMapOf<TYPE, Maps>;
         using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
 
@@ -770,6 +816,46 @@ public:
     }
 
 private:
+    template <typename Maps>
+    using NumericFindResult = typename KeyGetterForType<Type::key64, const JoinMapOf<Type::key64, Maps>>::Type::FindResult;
+
+    template <typename Maps>
+    struct NumericHit
+    {
+        size_t row;
+        NumericFindResult<Maps> result;
+    };
+
+    static constexpr size_t fingerprint_hits_per_batch = 64;
+
+    template <typename Maps, bool fast_path>
+    void probeFingerprintHits(
+        const JoinOnKeyColumns & keys, const ScatteredBlock::Selector::Range & selector, bool enable_prefetch, bool stop_at_hit,
+        absl::FunctionRef<bool(std::span<const NumericHit<Maps>> hits, size_t end)> consume) const;
+
+    /// A hit at `end` follows the misses in `[first_miss, end)`. A final null hit emits the tail.
+    /// The lookup loop writes only hits, preserving their mapped references and cell offsets.
+    template <typename Maps, bool fast_path, typename Emit>
+    void forEachFingerprintHit(
+        const JoinOnKeyColumns & keys, const ScatteredBlock::Selector::Range & selector, bool enable_prefetch, bool stop_at_hit, Emit && emit) const
+    {
+        size_t first_miss = 0;
+        probeFingerprintHits<Maps, fast_path>(keys, selector, enable_prefetch, stop_at_hit,
+            [&](std::span<const NumericHit<Maps>> hits, size_t end)
+            {
+                for (const auto & hit : hits)
+                {
+                    if (!emit(first_miss, hit.row, &hit.result))
+                        return false;
+                    first_miss = hit.row + 1;
+                }
+                if (first_miss < end && !emit(first_miss, end, nullptr))
+                    return false;
+                first_miss = end;
+                return true;
+            });
+    }
+
     template <Type TYPE, typename Maps, typename Self>
     static auto & typedMap(Self & self)
     {

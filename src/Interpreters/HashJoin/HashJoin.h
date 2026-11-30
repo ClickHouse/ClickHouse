@@ -23,6 +23,7 @@
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/TableLockHolder.h>
+#include <Common/Exception.h>
 #include <Common/HashTable/FixedHashMap.h>
 #include <Common/HashTable/FixedHashSet.h>
 #include <Common/HashTable/HashMap.h>
@@ -35,6 +36,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+extern const int LOGICAL_ERROR;
+}
 
 class TableJoin;
 class ExpressionActions;
@@ -330,7 +336,7 @@ public:
     const ColumnWithTypeAndName & rightAsofKeyColumn() const;
 
     /// Different types of keys for maps.
-    #define APPLY_FOR_JOIN_VARIANTS(M) \
+    #define APPLY_FOR_JOIN_BUILD_VARIANTS(M) \
         M(key8)                        \
         M(key16)                       \
         M(key32)                       \
@@ -364,7 +370,9 @@ public:
         M(range17_key64)               \
         M(range18_key64)               \
         M(two_level_key_packed_string) \
-        M(key_packed_string)           \
+        M(key_packed_string)
+
+    #define APPLY_FOR_JOIN_FINGERPRINT_VARIANTS(M) \
         M(fingerprint_key32)           \
         M(fingerprint_key64)           \
         M(scalar_fingerprint_key32)    \
@@ -373,6 +381,10 @@ public:
         M(two_level_scalar_fingerprint_key32) \
         M(two_level_scalar_fingerprint_key64) \
         M(scalar_fingerprint_key64)
+
+    #define APPLY_FOR_JOIN_VARIANTS(M) \
+        APPLY_FOR_JOIN_BUILD_VARIANTS(M) \
+        APPLY_FOR_JOIN_FINGERPRINT_VARIANTS(M)
 
     /// Used for reading from StorageJoin and applying joinGet function. The single-LowCardinality-key
     /// maps store key values in maps physically identical to their non-LowCardinality counterparts, so
@@ -410,6 +422,24 @@ public:
             APPLY_FOR_JOIN_VARIANTS(M)
         #undef M
     };
+
+    /// Numeric fingerprint maps share the ordinary 64-bit probe's result type. The block dispatch
+    /// uses this one specialization for emitting rows and preserves the physical type for lookups.
+    static constexpr Type shared_fingerprint_probe = Type::key64;
+
+    /// Fingerprint indexes are prepared from completed numeric maps at the start of probing.
+    template <typename F>
+    static decltype(auto) dispatchBuildType(Type type, F && f)
+    {
+        switch (type)
+        {
+#define M(NAME) case Type::NAME: return f.template operator()<Type::NAME>();
+            APPLY_FOR_JOIN_BUILD_VARIANTS(M)
+#undef M
+            default:
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot build into a prepared fingerprint map");
+        }
+    }
 
     /// True for the single-LowCardinality-column maps, whose key getter consumes the live
     /// ColumnLowCardinality (so the key column must not be materialized for them).
@@ -539,8 +569,10 @@ public:
 
         void create(Type which, bool robin_hood_allowed)
         {
-            visit(which, [robin_hood_allowed]<typename Table>(std::shared_ptr<Table> & map)
+            dispatchBuildType(which, [&]<Type TYPE>()
             {
+                auto & map = mapOf<TYPE>();
+                using Table = typename std::remove_reference_t<decltype(map)>::element_type;
                 map = std::make_shared<Table>();
                 if constexpr (requires { map->setRobinHoodAllowed(robin_hood_allowed); })
                     map->setRobinHoodAllowed(robin_hood_allowed);

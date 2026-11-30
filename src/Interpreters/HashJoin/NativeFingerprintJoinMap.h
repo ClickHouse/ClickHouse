@@ -32,6 +32,12 @@ class NativeFingerprintJoinMap : public NativeFingerprintJoinTypes<Key, Mapped, 
     using Table = typename Types::Table;
     using Impl = typename Types::Impl;
 
+    /// The two-level constructor expands all 256 bucket initializers. Emit the cell transfer once.
+    static NO_INLINE Impl adoptBucket(Table & table, typename Impl::PreparedIndex && index) noexcept
+    {
+        return Impl(std::move(table), std::move(index));
+    }
+
     template <typename Source>
     static auto prepareBuckets(Source & source, const std::bitset<Base::NUM_BUCKETS> & selected)
     {
@@ -45,7 +51,10 @@ class NativeFingerprintJoinMap : public NativeFingerprintJoinTypes<Key, Mapped, 
         /// A late allocation failure leaves every source bucket intact. Moving cells begins only after this loop.
         return [&source, prepared = std::move(indexes)](size_t bucket) mutable noexcept
         {
-            return Impl(std::move(source.impls[bucket]), std::move(prepared[bucket]));
+            if constexpr (Base::NUM_BUCKETS == 1)
+                return Impl(std::move(source.impls[bucket]), std::move(prepared[bucket]));
+            else
+                return adoptBucket(source.impls[bucket], std::move(prepared[bucket]));
         };
     }
 
