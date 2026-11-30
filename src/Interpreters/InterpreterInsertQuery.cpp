@@ -6,6 +6,10 @@
 #include <Storages/StorageInput.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/Utils.h>
 #include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -36,6 +40,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/stripQuerySettings.h>
+#include <Planner/findQueryForParallelReplicas.h>
 #include <Processors/Sinks/EmptySink.h>
 #include <Processors/Transforms/CountingTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -425,6 +430,8 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
 
     pipeline.dropTotalsAndExtremes();
 
+    std::vector<bool> nulls_from_source_only(query_sample_block.columns(), false);
+
     /// Allow to insert Nullable into non-Nullable columns, NULL values will be added as defaults values.
     if (context_->getSettingsRef()[Setting::insert_null_as_default])
     {
@@ -450,6 +457,7 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
                             makeNullableOrLowCardinalityNullable(query_columns[col_idx].column),
                             makeNullableOrLowCardinalityNullable(query_columns[col_idx].type),
                             query_columns[col_idx].name));
+                    nulls_from_source_only[col_idx] = true;
                 }
             }
         }
@@ -459,7 +467,13 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
             pipeline.getHeader().getColumnsWithTypeAndName(),
             query_sample_block.getColumnsWithTypeAndName(),
             ActionsDAG::MatchColumnsMode::Position,
-            context_);
+            context_,
+            /*ignore_constant_values=*/ false,
+            /*add_cast_columns=*/ false,
+            /*new_names=*/ nullptr,
+            /*columns_contain_compiled_function=*/ nullptr,
+            /*materialize_constants=*/ true,
+            &nulls_from_source_only);
     auto actions = std::make_shared<ExpressionActions>(std::move(actions_dag), ExpressionActionsSettings(context_, CompileExpressions::yes));
 
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
@@ -882,6 +896,29 @@ static bool isInsertSelectTrivialEnoughForDistributedExecution(const ASTInsertQu
             && !select_query->limitUntil()
             && !hasAggregateFunctions(select_query));
     }
+    return false;
+}
+
+/// Whether the analyzed query reads a subquery, including one the analysis folded into a constant or `__getScalar`.
+static bool hasSubqueryAfterAnalysis(const QueryTreeNodePtr & node)
+{
+    if (isQueryOrUnionNode(node))
+        return true;
+    if (const auto * function = node->as<FunctionNode>())
+    {
+        if (function->getFunctionName() == "__getScalar")
+            return true;
+        const auto & arguments = function->getArguments().getNodes();
+        if (isNameOfInFunction(function->getFunctionName()) && arguments.size() >= 2
+            && (arguments[1]->getNodeType() == QueryTreeNodeType::TABLE || arguments[1]->getNodeType() == QueryTreeNodeType::TABLE_FUNCTION))
+            return true;
+    }
+    if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression()
+        && hasSubqueryAfterAnalysis(constant->getSourceExpression()))
+        return true;
+    for (const auto & child : node->getChildren())
+        if (child && hasSubqueryAfterAnalysis(child))
+            return true;
     return false;
 }
 
@@ -1322,7 +1359,7 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
 }
 
 std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(
-    const ASTInsertQuery & query, ContextPtr local_context)
+    const ASTInsertQuery & query, const ASTPtr & original_select, ContextPtr local_context)
 {
     if (query.table_id.empty())
         return {};
@@ -1367,6 +1404,17 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     if (settings[Setting::max_distributed_depth]
         && local_context->getClientInfo().distributed_depth >= settings[Setting::max_distributed_depth])
         throw Exception(ErrorCodes::TOO_LARGE_DISTRIBUTED_DEPTH, "Maximum distributed depth exceeded");
+
+    /// Each node runs the forwarded SELECT on its share of the files: it must neither read anything else nor need the other shares.
+    /// Analyzed as the ordinary path analyzes it: the rewrite above loses CTE column aliases.
+    InterpreterSelectQueryAnalyzer interpreter(
+        original_select->clone(), local_context, SelectQueryOptions(QueryProcessingStage::Complete).ignoreASTOptimizations());
+    const auto * analyzed_select = interpreter.getQueryTree()->as<QueryNode>();
+    if (!analyzed_select || !canRunQueryOnEachReplicaShare(*analyzed_select))
+        return {};
+    for (const auto & child : analyzed_select->getChildren())
+        if (child && hasSubqueryAfterAnalysis(child))
+            return {};
 
     /// query will be executed on all nodes of the cluster
     auto src_cluster = src_storage_cluster->getCluster(local_context);
@@ -1635,7 +1683,7 @@ BlockIO InterpreterInsertQuery::execute()
             }
             if (!res.pipeline.initialized())
             {
-                if (auto pipeline = distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(query, context); pipeline)
+                if (auto pipeline = distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(query, saved_select, context); pipeline)
                     res.pipeline = std::move(*pipeline);
             }
             if (!res.pipeline.initialized())

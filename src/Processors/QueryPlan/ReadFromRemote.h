@@ -55,7 +55,7 @@ public:
     void describeDistributedPipeline(FormatSettings & settings, bool distributed) override;
 
     void enableMemoryBoundMerging();
-    void enforceAggregationInOrder(const SortDescription & sort_description);
+    void enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting);
 
     bool hasSerializedPlan() const;
 
@@ -64,6 +64,8 @@ public:
     void setDistributedTopKCoordination(UInt64 limit_, SortDescription sort_description);
 
     void allowReadingShardFromSeveralReplicas(bool allow) { allow_reading_shard_from_several_replicas = allow; }
+
+    const ClusterProxy::SelectStreamFactory::Shards & getShards() const { return shards; }
 
 private:
     ClusterProxy::SelectStreamFactory::Shards shards;
@@ -145,7 +147,7 @@ public:
     void describeDistributedPipeline(FormatSettings & settings, bool distributed) override;
 
     void enableMemoryBoundMerging();
-    void enforceAggregationInOrder(const SortDescription & sort_description);
+    void enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting);
     /// See `distributed_group_by_top_k`.
     void enableGroupByTopK(size_t top_k_limit);
 
@@ -157,6 +159,8 @@ public:
     /// remote-pool pass can reuse the exact same replica set the coordinator was created with.
     [[nodiscard]] const VectorWithMemoryTracking<ConnectionPoolPtr> & getPools() const { return pools_to_use; }
     [[nodiscard]] std::optional<size_t> getExcludePoolIndex() const { return exclude_pool_index; }
+
+    [[nodiscard]] const QueryTreeNodePtr & getQueryTree() const { return query_tree; }
 
 private:
     Pipes addPipes(ASTPtr ast, const SharedHeader & out_header);
@@ -191,7 +195,8 @@ ASTPtr tryBuildAdditionalFilterAST(
     Tables * external_tables,
     ContextMutablePtr & context,
     /// The conjuncts the conversion leaves out of a positive `AND`, when asked.
-    VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts = nullptr);
+    VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts = nullptr,
+    bool convert_sets_from_subqueries = true);
 
 /// The conjuncts of `condition` (`ActionsDAG::extractConjunctionAtoms`) the splice would leave out of the
 /// remote query - all of them where it does not run.

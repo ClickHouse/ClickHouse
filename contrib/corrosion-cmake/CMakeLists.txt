@@ -156,7 +156,7 @@ if (CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 
 if (SANITIZE STREQUAL "undefined" OR SANITIZE STREQUAL "address,undefined")
-    # The C and C++ code built by the crates (e.g. a copy of `zstd` in `zstd-sys`) is third-party,
+    # The C and C++ code built by the crates (e.g. the C code of `ring`) is third-party,
     # like the code in `contrib`, which is not checked for unsigned integer overflows either.
     set(RUST_CXXFLAGS "${RUST_CXXFLAGS} -fno-sanitize=unsigned-integer-overflow")
     set(RUST_CFLAGS "${RUST_CFLAGS} -fno-sanitize=unsigned-integer-overflow")
@@ -313,7 +313,25 @@ elseif (ENABLE_CFI)
 [profile.release.package.vortex-array]
 codegen-units = 4")
     message(STATUS "Rust release profile: one codegen unit per crate, for the CFI link")
+elseif (NOT ENABLE_THINLTO)
+    # Every codegen unit compiles its own copies of the inline and generic functions it uses.
+    # The largest crates keep more units so that none of them is the longest job of the cargo build.
+    set(RUST_RELEASE_PROFILE_EXTRA "codegen-units = 1
+
+[profile.release.package.polyglot-sql]
+codegen-units = 16
+
+[profile.release.package.vortex-array]
+codegen-units = 4
+
+[profile.release.package.perfetto_protos]
+codegen-units = 4
+
+[profile.release.package.chdig]
+codegen-units = 4")
+    message(STATUS "Rust release profile: optimized")
 else()
+    # ThinLTO keeps the default number of codegen units: fewer units make its cargo build slower.
     set(RUST_RELEASE_PROFILE_EXTRA "")
     message(STATUS "Rust release profile: optimized")
 endif()
@@ -506,6 +524,11 @@ function(clickhouse_config_crate_env target_name)
     # sccache seems to be broken and mixes up builds
     if (NOT "${RUSTCWRAPPER}" STREQUAL "")
        corrosion_set_env_vars(${target_name} "CARGO_BUILD_RUSTC_WRAPPER=${RUSTCWRAPPER}")
+       # With SCCACHE_BASEDIRS, a crate that bakes these paths into its code (protoc-bin-vendored) is cached per checkout.
+       corrosion_set_env_vars(${target_name} "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH")
+       if (SCCACHE_BASEDIRS)
+           corrosion_set_env_vars(${target_name} "SCCACHE_BASEDIRS=${SCCACHE_BASEDIRS}" "SCCACHE_DIRECT=false")
+       endif()
     endif()
 
     corrosion_set_cargo_flags(${target_name} "${RUST_CARGO_BUILD_STD}")

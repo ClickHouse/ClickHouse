@@ -187,7 +187,8 @@ When a feature is active, its fields **must** be present on the wire. The protoc
 | INSERT_RETURNING | 54495 | Data (INSERT) | For `INSERT ... RETURNING (SELECT ...)` with the rows sent in `Data` packets, the server sends the result of the `RETURNING` query while it is still reading the rows: `Data` packets (the first one is the header of the result, with 0 rows), `Totals`, `Extremes`, `ProfileInfo`, and `Progress`, interleaved with the client's row stream and before `EndOfStream`. See the [INSERT phase](#insert-phase). Below this revision the server rejects such a query with an `Exception` (`NOT_IMPLEMENTED`) instead of sending the schema block, so an older client never sees the new packets. |
 | PROFILE_EVENTS_IN_SECONDARY_INSERT | 54496 | ProfileEvents (INSERT) | For a secondary `INSERT` (sent by the initiator of a distributed `INSERT`, `query_kind = SecondaryQuery`), after it has received the end-of-input terminator, the server sends the insert's final [`ProfileEvents`](#profileevents) before `EndOfStream`, or before the `Exception` if the query fails after that point; the initiator charges it to the quotas over profile events of the initiating user. Periodic reports while the rows are uploaded stay suppressed for secondary `INSERT`s. Below this version the server sends no `ProfileEvents` for a secondary `INSERT`. The packet format is unchanged. External clients send initial queries and see no change. |
 | CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD | 54497 | Aggregation (two-level buckets) | The aggregation method for fixed-width keys and one `String` key, any of which can be `LowCardinality`, follows `enable_fixed_and_packed_string_keys_in_aggregation`, which the initiator always sends with its secondary queries. A peer below this revision always uses the serialized method for such keys and does not know the setting, so exchanging two-level buckets with it would place the same key in different buckets. Both sides fail closed across the boundary: the initiator zeroes the two-level thresholds for a shard below this revision and re-buckets the shard's single-level blocks itself, and a shard answering an initiator below this revision zeroes its own two-level thresholds. Peers from 54489 to 54495 agree on the method for a lone `String` key but not for these keys, so the boundary of 54489 moved here. Compared against the peer's revision rather than its version, as at 54489. No native-protocol wire change. |
-| QUERY_COORDINATION | 54498 | QueryCoordinationRequest, QueryCoordinationResponse | A shard executing a serialized query plan may send [`QueryCoordinationRequest`](#querycoordinationrequest) (server packet `19`) during the query and wait for [`QueryCoordinationResponse`](#querycoordinationresponse) (client packet `15`). It is used by distributed lazy materialization of Top-K queries. The initiator asks for it in the serialized plan only when the shard's revision is at least `54498`; below it neither packet is sent. Inter-server only. |
+| COLUMN_LESS_BLOCK_ROW_COUNT | 54498 | Block | A block with no columns may declare `num_rows > 0`: its rows carry no values at all, and the row count is the whole result — what a shard returns for `SELECT count() OVER () FROM distributed_table WHERE x > 0`, where the window function is evaluated on the initiator and takes nothing from the shard. Only the block framing changes (`[VarUInt num_columns = 0][VarUInt num_rows = M]`, no column entries follow); it is valid only in the result of a query sent with a stage before `Complete`, and a reader treats it as corrupt data (`INCORRECT_DATA`) anywhere else. An older reader treats it as corrupt data everywhere, so below this revision such a block is not sent at all: the query fails with `NOT_IMPLEMENTED` rather than losing the rows, on the shard as well as on an initiator that expects a result with no columns from an older shard. The shard's error arrives before any data, so an older initiator with `skip_unavailable_shards_mode = 'unavailable_or_exception_before_processing'` skips that shard, as the mode asks for a shard that fails before processing. See [block variants](/resources/develop-contribute/native-protocol/format#block-variants). |
+| QUERY_COORDINATION | 54499 | QueryCoordinationRequest, QueryCoordinationResponse | A shard executing a serialized query plan may send [`QueryCoordinationRequest`](#querycoordinationrequest) (server packet `19`) during the query and wait for [`QueryCoordinationResponse`](#querycoordinationresponse) (client packet `15`). It is used by distributed lazy materialization of Top-K queries. The initiator asks for it in the serialized plan only when the shard's revision is at least `54499`; below it neither packet is sent. Inter-server only. |
 
 ## Packet envelope {#packet-envelope}
 
@@ -958,7 +959,7 @@ Below version `8` the announcement is fire-and-forget regardless of mode, and th
 
 ### QueryCoordinationRequest (packet type 19) {#querycoordinationrequest}
 
-Server → Client, inter-server only. Gated by `QUERY_COORDINATION` (v54498, see the [feature table](#feature-table)). External clients never receive this packet.
+Server → Client, inter-server only. Gated by `QUERY_COORDINATION` (v54499, see the [feature table](#feature-table)). External clients never receive this packet.
 
 A shard that executes a serialized query plan with a distributed Top-K candidate limit sends its candidate sort keys to the initiator and stops producing rows until it gets the reply. The initiator collects the candidates of every shard, chooses the rows of the global Top-K, and answers each shard with the ordinals of its rows that are part of the result. The shard then sends only those rows in ordinary `Data` packets. While a request is outstanding, the shard accepts only `Cancel` (3) and `QueryCoordinationResponse` (15) — see [Protocol violations](#protocol-violations).
 
@@ -972,7 +973,7 @@ A shard that executes a serialized query plan with a distributed Top-K candidate
 
 ### QueryCoordinationResponse (packet type 15) {#querycoordinationresponse}
 
-Client → Server, inter-server only. Gated by `QUERY_COORDINATION` (v54498). The initiator sends it once in reply to each `QueryCoordinationRequest`. Instead of the response, the initiator can send `Cancel` (3): the shard then cancels the query.
+Client → Server, inter-server only. Gated by `QUERY_COORDINATION` (v54499). The initiator sends it once in reply to each `QueryCoordinationRequest`. Instead of the response, the initiator can send `Cancel` (3): the shard then cancels the query.
 
 | # | Field             | Type    | Description |
 |---|-------------------|---------|-------------|
@@ -1004,7 +1005,7 @@ A malformed response (unknown mode, an ordinal out of range, ordinals for `Fallb
 | 12   | SSHChallengeResponse      | [SSH auth](#ssh-authentication) | SSH auth challenge response |
 | 13   | QueryPlan                 | [QueryPlan](#queryplan) | Query plan |
 | 14   | MergeTreeAllRangesAnnouncementResponse | [MergeTreeAllRangesAnnouncementResponse](#mergetreeallrangesannouncementresponse) | Initiator's reply to a follower's [`MergeTreeAllRangesAnnouncement`](#packet-type-reference) (gated on `parallel_replicas_protocol_version ≥ 8` — see [VERSIONED_PARALLEL_REPLICAS_PROTOCOL](#feature-table)). Inter-server only — external clients never send. |
-| 15   | QueryCoordinationResponse | [QueryCoordinationResponse](#querycoordinationresponse) | Initiator's reply to a shard's `QueryCoordinationRequest` (gated on `QUERY_COORDINATION`, v54498). Inter-server only — external clients never send. |
+| 15   | QueryCoordinationResponse | [QueryCoordinationResponse](#querycoordinationresponse) | Initiator's reply to a shard's `QueryCoordinationRequest` (gated on `QUERY_COORDINATION`, v54499). Inter-server only — external clients never send. |
 
 ### Server → Client {#server-to-client}
 
@@ -1029,7 +1030,7 @@ A malformed response (unknown mode, an ordinal out of range, ordinals for `Fallb
 | 16   | MergeTreeReadTaskRequest       | not specified       | Parallel read task assignment |
 | 17   | TimezoneUpdate                 | [TimezoneUpdate](#timezoneupdate) | Server timezone update |
 | 18   | SSHChallenge                   | [SSH auth](#ssh-authentication) | SSH auth challenge |
-| 19   | QueryCoordinationRequest       | [QueryCoordinationRequest](#querycoordinationrequest) | Shard's distributed Top-K candidates (gated on `QUERY_COORDINATION`, v54498). Inter-server only. |
+| 19   | QueryCoordinationRequest       | [QueryCoordinationRequest](#querycoordinationrequest) | Shard's distributed Top-K candidates (gated on `QUERY_COORDINATION`, v54499). Inter-server only. |
 
 ### QueryPlan {#queryplan}
 
