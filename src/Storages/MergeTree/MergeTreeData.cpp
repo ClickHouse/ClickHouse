@@ -7613,66 +7613,43 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     const bool is_secondary_replay = isSecondaryDDLReplay(local_context);
 
-    /// Parts merged with only `enable_block_offset_column` enabled store `_block_offset` without `_block_number`,
-    /// so (`_block_number`, `_block_offset`) is not unique in them. Lightweight updates identify rows by this pair,
-    /// so enabling `enable_block_number_column` on such a table is refused, whether it has data or not.
-    /// Writing the setting to the definition of a table that has it only from the server configuration is refused
-    /// as well: the configuration could have been different when the existing parts were written.
-    ///
-    /// The existing parts keep the columns they were written with, whatever the settings become later. So neither
-    /// of the two settings can be disabled or removed from the definition: otherwise
-    /// the check above is bypassed by disabling `enable_block_offset_column`, enabling `enable_block_number_column`
-    /// and enabling `enable_block_offset_column` back, and the parts with duplicates are still there.
+    /// Lightweight updates identify rows by (`_block_number`, `_block_offset`), and the existing parts keep the columns
+    /// they were written with, whatever the settings become later. For example, parts merged with only
+    /// `enable_block_offset_column` enabled store `_block_offset` without `_block_number`, so the pair is not unique
+    /// in them. So the two settings are fixed when the table is created and cannot be changed afterwards.
+    /// The only exception is disabling both of them at once on a table that has both: it cannot be undone,
+    /// and without the settings there are no lightweight updates.
     if (!is_secondary_replay)
     {
-        struct BlockColumnSettingChange
+        const bool disables_both
+            = (*settings_from_storage)[MergeTreeSetting::enable_block_number_column]
+            && (*settings_from_storage)[MergeTreeSetting::enable_block_offset_column]
+            && !(*alter_effective_settings)[MergeTreeSetting::enable_block_number_column]
+            && !(*alter_effective_settings)[MergeTreeSetting::enable_block_offset_column];
+
+        auto is_block_column_setting = [](std::string_view name)
         {
-            std::string_view name;
-            bool was_enabled;
-            bool is_enabled;
-            bool was_in_definition;
-            bool is_in_definition;
+            const auto resolved_name = MergeTreeSettings::resolveName(name);
+            return resolved_name == "enable_block_number_column" || resolved_name == "enable_block_offset_column";
         };
 
-        auto get_change = [&](std::string_view name, const MergeTreeSettingsBool & setting)
+        for (const auto & command : commands)
         {
-            return BlockColumnSettingChange{
-                .name = name,
-                .was_enabled = (*settings_from_storage)[setting],
-                .is_enabled = (*alter_effective_settings)[setting],
-                .was_in_definition = isSettingEnabledInDefinition(old_metadata, name),
-                .is_in_definition = isSettingEnabledInDefinition(new_metadata, name)};
-        };
+            if (command.type != AlterCommand::MODIFY_SETTING && command.type != AlterCommand::RESET_SETTING)
+                continue;
 
-        const auto block_number = get_change("enable_block_number_column", MergeTreeSetting::enable_block_number_column);
-        const auto block_offset = get_change("enable_block_offset_column", MergeTreeSetting::enable_block_offset_column);
+            const bool is_changed = std::ranges::any_of(command.settings_changes, [&](const auto & change) { return is_block_column_setting(change.name); })
+                || std::ranges::any_of(command.settings_resets, is_block_column_setting);
 
-        for (const auto & change : {block_number, block_offset})
-        {
-            if ((change.was_enabled && !change.is_enabled) || (change.was_in_definition && !change.is_in_definition))
-            {
+            if (is_changed && !disables_both)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
-                    "Cannot disable `{}` for table {}. "
-                    "Existing parts keep the `_block_number` and `_block_offset` columns they were written with, "
-                    "so if the setting is enabled again later, rows may share the same (`_block_number`, `_block_offset`), "
-                    "and lightweight updates and deletes would affect more rows than intended. This leads to data loss. "
+                    "Cannot change `enable_block_number_column` and `enable_block_offset_column` for table {}: "
+                    "these settings can be set only when the table is created, and the only allowed change is to disable both of them at once. "
+                    "Otherwise existing rows may share the same (`_block_number`, `_block_offset`), "
+                    "so lightweight updates and deletes would affect more rows than intended. This leads to data loss. "
                     "Create a new table with the required settings and copy the data into it",
-                    change.name, getStorageID().getNameForLogs());
-            }
-        }
-
-        if (block_offset.was_enabled
-            && ((!block_number.was_enabled && block_number.is_enabled) || (!block_number.was_in_definition && block_number.is_in_definition)))
-        {
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Cannot enable `enable_block_number_column` for table {}: "
-                "`enable_block_offset_column` is already enabled. "
-                "Existing rows may share the same (`_block_number`, `_block_offset`), "
-                "so lightweight updates and deletes would affect more rows than intended. This leads to data loss. "
-                "Create a new table with both settings enabled and copy the data into it",
-                getStorageID().getNameForLogs());
+                    getStorageID().getNameForLogs());
         }
     }
 
