@@ -121,7 +121,8 @@ bool containsQueryOrUnionInSourceExpression(const QueryTreeNodePtr & node)
   * and for a lambda argument written as a quoted column identifier) is named differently there:
   * `__shadowed_<n>.<name>`, with the smallest `n` that is not an argument of an enclosing lambda either.
   * A column whose own name already has this form is escaped the same way inside lambdas, so the names of
-  * different columns never coincide. Outside of lambdas no column is renamed.
+  * different columns never coincide. Constants, which are passed into the body of a lambda as inputs too,
+  * are named by the same policy. Outside of lambdas no column or constant is renamed.
   *
   * The policy depends only on the node and on the lambdas that enclose it, so `PlannerActionsVisitorImpl`,
   * which builds the actions, and the standalone `calculateActionNodeName`, which names aggregate function arguments,
@@ -175,15 +176,7 @@ public:
         if (column_source && column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
             return column_node_name;
 
-        if (!isLambdaArgumentName(column_node_name) && !hasShadowedColumnNameForm(column_node_name))
-            return column_node_name;
-
-        for (size_t i = 0;; ++i)
-        {
-            String name = fmt::format("{}{}.{}", shadowed_column_name_prefix, i, column_node_name);
-            if (!isLambdaArgumentName(name))
-                return name;
-        }
+        return calculateNameInLambdas(column_node_name);
     }
 
     /// Whether a column shadowed by a lambda argument has been named while naming this node.
@@ -263,6 +256,24 @@ private:
         }
 
         return false;
+    }
+
+    /// The name in the body of the lambdas entered of a node that is not a lambda argument and is named `name`
+    /// outside of lambdas: it differs from `name` if one of the lambdas declares an argument with this name.
+    [[nodiscard]] String calculateNameInLambdas(const String & name) const
+    {
+        if (lambda_scopes.empty())
+            return name;
+
+        if (!isLambdaArgumentName(name) && !hasShadowedColumnNameForm(name))
+            return name;
+
+        for (size_t i = 0;; ++i)
+        {
+            String name_in_lambdas = fmt::format("{}{}.{}", shadowed_column_name_prefix, i, name);
+            if (!isLambdaArgumentName(name_in_lambdas))
+                return name_in_lambdas;
+        }
     }
 
     /// Whether the name is `__shadowed_<n>.<name>`.
@@ -576,6 +587,18 @@ private:
             default:
             {
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid action query tree node {}", node->formatASTForErrorMessage());
+            }
+        }
+
+        /// A constant is passed into the body of a lambda as an input, like a captured column, so it is named
+        /// differently from a lambda argument with the same name, e.g. the argument `1_UInt8` of a lambda with the literal `1`.
+        if (node_type == QueryTreeNodeType::CONSTANT)
+        {
+            String result_in_lambdas = calculateNameInLambdas(result);
+            if (result_in_lambdas != result)
+            {
+                ++shadowed_columns_named;
+                result = std::move(result_in_lambdas);
             }
         }
 
@@ -1126,8 +1149,16 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     const auto & constant_node = node->as<ConstantNode &>();
     const auto & constant_type = constant_node.getResultType();
 
-    auto constant_node_name = !override_column_name.empty() ? override_column_name : action_node_name_helper.calculateActionNodeName(node);
-    const auto & constant_node_name_in_lambdas = !override_column_name_in_lambdas.empty() ? override_column_name_in_lambdas : constant_node_name;
+    String constant_node_name = override_column_name;
+    String constant_node_name_in_lambdas = override_column_name_in_lambdas.empty() ? override_column_name : override_column_name_in_lambdas;
+    if (constant_node_name.empty())
+    {
+        /// A constant is named differently in lambda scopes if a lambda argument shadows its name (see `ActionNodeNameHelper`).
+        constant_node_name_in_lambdas = action_node_name_helper.calculateActionNodeName(node);
+        constant_node_name = constant_node_name_in_lambdas;
+        if (actions_stack.size() > 1 && action_node_name_helper.hasShadowedColumns(node))
+            constant_node_name = action_node_name_helper.calculateActionNodeNameOutsideLambdas(node);
+    }
 
     actions_stack[0].addConstantIfNecessary(
         constant_node_name, constant_node.getColumn(), constant_type, constant_node_name, constant_node.isDeterministic(),
