@@ -146,6 +146,8 @@ void TableMetadata::setLocation(std::string_view location_)
     if (pos == std::string::npos)
         throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Unexpected location format: {}", location_);
 
+    catalog_location = location_;
+
     // pos+3 to account for ://
     storage_type_str = location_.substr(0, pos+3);
     auto pos_to_bucket = pos + std::strlen("://");

@@ -2850,7 +2850,12 @@ ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCal
     const DB::StorageID & storage_id, const TableMetadata & table_metadata)
 {
     /// `self` keeps catalog alive while S3 client holds this callback.
-    return [this, self = shared_from_this(), storage_id, expected_table_uuid = table_metadata.getTableUUID()] () -> std::shared_ptr<IStorageCredentials>
+    /// The storage is pinned to the table's data location, so a refresh must not return credentials scoped to another one.
+    std::optional<std::string> expected_location;
+    if (table_metadata.requiresLocation() && table_metadata.hasLocation())
+        expected_location = table_metadata.getCatalogLocation();
+
+    return [this, self = shared_from_this(), storage_id, expected_table_uuid = table_metadata.getTableUUID(), expected_location] () -> std::shared_ptr<IStorageCredentials>
     {
         LOG_DEBUG(log, "Update credentials in the catalog");
 
@@ -2896,6 +2901,18 @@ ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCal
                 DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
                 "Cannot refresh credentials for table {} because its identity changed",
                 table_name);
+
+        auto without_trailing_slash = [](std::string_view path)
+        {
+            while (path.ends_with('/'))
+                path.remove_suffix(1);
+            return path;
+        };
+        if (expected_location && without_trailing_slash(location) != without_trailing_slash(*expected_location))
+            throw DB::Exception(
+                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                "Cannot refresh credentials for table {} because its location changed from {} to {}",
+                table_name, *expected_location, location);
 
         const auto config_object = effectiveVendedConfig(object, location);
         if (!config_object)

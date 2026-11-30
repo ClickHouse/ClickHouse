@@ -919,6 +919,29 @@ TEST(RestCatalog, LoadTableRequestsReferencedSnapshotsWhenConfigured)
     EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 0u);
 }
 
+TEST(RestCatalog, CredentialsRefreshRejectsChangedLocation)
+{
+    RestCatalogTestServer server(CatalogShape::TopLevelTable);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context, DB::DatabaseDataLakeSnapshotLoadingMode::REFS);
+    const DB::StorageID storage_id("db", "namespace.snapshots_table");
+
+    /// The same location (up to a trailing slash) is accepted.
+    auto same_location = TableMetadata().withLocation();
+    same_location.setLocation("s3://bucket/snapshots_table/");
+    auto refresh_same = catalog->getCredentialsConfigurationCallback(storage_id, same_location);
+    ASSERT_TRUE(refresh_same.has_value());
+    EXPECT_EQ((*refresh_same)(), nullptr);
+
+    /// The storage was built for another location: credentials vended for the new one must not be handed to it.
+    auto other_location = TableMetadata().withLocation();
+    other_location.setLocation("s3://bucket/old_location");
+    auto refresh_other = catalog->getCredentialsConfigurationCallback(storage_id, other_location);
+    ASSERT_TRUE(refresh_other.has_value());
+    EXPECT_THROW((*refresh_other)(), DB::Exception);
+}
+
 TEST(RestCatalog, LoadTableFollowsSnapshotLoadingModeOfCatalogConfig)
 {
     /// The catalog's `overrides` win over the setting, which wins over the catalog's `defaults`.

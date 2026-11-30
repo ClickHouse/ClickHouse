@@ -86,6 +86,8 @@ public:
 
     void setLocation(std::string_view location_);
     [[nodiscard]] std::string getLocation() const;
+    /// The location exactly as the catalog returned it, before it was split into the storage type, bucket and path.
+    [[nodiscard]] const std::string & getCatalogLocation() const { return catalog_location; }
     [[nodiscard]] std::string getLocationWithEndpoint(const std::string & endpoint_, DB::S3UriStyle uri_style = DB::S3UriStyle::AUTO) const;
     [[nodiscard]] std::string getMetadataLocation(const std::string & iceberg_metadata_file_location) const;
 
@@ -131,6 +133,8 @@ public:
     [[nodiscard]] std::string getReasonWhyTableIsUnreadable() const { return reason_why_table_is_not_readable; }
 
 private:
+    /// Location as returned by the catalog.
+    std::string catalog_location;
     /// Starts with s3://, file://, etc.
     /// For example, `s3://bucket/`
     std::string location_without_path;
