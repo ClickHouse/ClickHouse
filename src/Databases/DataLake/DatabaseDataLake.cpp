@@ -16,6 +16,7 @@
 #include <Databases/DataLake/StaticStorageCredentials.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBuffer.h>
@@ -165,6 +166,7 @@ namespace ErrorCodes
     extern const int CANNOT_GET_CREATE_TABLE_QUERY;
     extern const int LOGICAL_ERROR;
     extern const int ACCESS_DENIED;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace FailPoints
@@ -241,6 +243,23 @@ DataLake::TableNameFilter toCatalogTableNameFilter(const TablesFilter & tables_f
             break;
     }
     return filter;
+}
+
+/// Readable listed tables kept by `keep_table_name`, each once: a catalog can list a table more than once.
+VectorWithMemoryTracking<String> getVisibleTableNames(const DataLake::CatalogTables & catalog_tables, const IDatabase::FilterByNameFunction & keep_table_name)
+{
+    VectorWithMemoryTracking<String> names;
+    UnorderedSetWithMemoryTracking<std::string_view> seen;
+    for (const auto & catalog_table : catalog_tables)
+    {
+        if (!catalog_table.is_readable)
+            continue;
+        if (keep_table_name && !keep_table_name(catalog_table.name))
+            continue;
+        if (seen.insert(catalog_table.name).second)
+            names.push_back(catalog_table.name);
+    }
+    return names;
 }
 
 }
@@ -1299,8 +1318,11 @@ bool DatabaseDataLake::empty() const
 
 bool DatabaseDataLake::isTableExist(const String & name, ContextPtr /* context_ */) const
 {
-    const auto [namespace_name, table_name] = DataLake::parseTableName(name);
-    return getCatalog()->existsTable(namespace_name, table_name);
+    /// an existence probe must not throw on a name without a namespace
+    const auto parsed = DataLake::tryParseTableName(name);
+    if (!parsed)
+        return false;
+    return getCatalog()->existsTable(parsed->first, parsed->second);
 }
 
 StoragePtr DatabaseDataLake::tryGetTable(const String & name, ContextPtr context_)  const
@@ -1325,6 +1347,12 @@ void DatabaseDataLake::evictStatefulTable(const String & name) const
 StoragePtr DatabaseDataLake::tryGetTableImpl(
     const String & name, ContextPtr context_, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables) const
 {
+    auto parsed = DataLake::tryParseTableName(name);
+    if (!parsed)
+        return nullptr;
+
+    auto [namespace_name, table_name] = *parsed;
+
     const auto settings_version = database_settings.get();
     const DatabaseDataLakeSettings & settings = *settings_version;
 
@@ -1355,8 +1383,6 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     const bool with_vended_credentials = settings[DatabaseDataLakeSetting::vended_credentials].value;
     if (with_vended_credentials)
         table_metadata = table_metadata.withStorageCredentials();
-
-    auto [namespace_name, table_name] = DataLake::parseTableName(name);
 
     if (!catalog->tryGetTableMetadata(namespace_name, table_name, table_metadata))
     {
@@ -1580,6 +1606,20 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     return result_storage;
 }
 
+void DatabaseDataLake::createTable(
+    ContextPtr /*context_*/,
+    const String & name,
+    const StoragePtr & table,
+    const ASTPtr & /*query*/)
+{
+    /// Tables are read back from the catalog, so only data lake tables can be created here.
+    if (!table->isDataLake())
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot create table {} with engine {} in database {}: a {} database can hold only data lake tables",
+            backQuoteIfNeed(name), table->getName(), backQuoteIfNeed(getDatabaseName()), getEngineName());
+}
+
 void DatabaseDataLake::dropTable( /// NOLINT
     ContextPtr context_,
     const String & name,
@@ -1655,17 +1695,7 @@ DatabaseTablesIteratorPtr DatabaseDataLake::getTablesIteratorImpl(
     /// and apply the name filter once, matching getLightweightTablesIterator (SHOW TABLES).
     /// The catalog listing is scoped by namespace at best, so drop the names the query cannot
     /// ask for here too - each surviving name costs a per-table metadata fetch below.
-    const auto keep_table_name = combineFilters(filter_by_table_name, tables_filter);
-
-    DB::Names iceberg_tables;
-    for (const auto & catalog_table : catalog_tables)
-    {
-        if (!catalog_table.is_readable)
-            continue;
-        if (keep_table_name && !keep_table_name(catalog_table.name))
-            continue;
-        iceberg_tables.push_back(catalog_table.name);
-    }
+    const auto iceberg_tables = getVisibleTableNames(catalog_tables, combineFilters(filter_by_table_name, tables_filter));
 
     auto & pool = Context::getGlobalContextInstance()->getIcebergCatalogThreadpool();
 
@@ -1748,9 +1778,6 @@ DatabaseTablesIteratorPtr DatabaseDataLake::getTablesIteratorImpl(
     size_t future_index = 0;
     for (const auto & table_name : iceberg_tables)
     {
-        if (filter_by_table_name && !filter_by_table_name(table_name))
-            continue;
-
         /// futures[future_index].get() rethrows for the general-purpose path when metadata
         /// access is required (see the per-table catch above), preserving the original
         /// abort-on-error contract for consumers that dereference the storage unconditionally.
@@ -1807,18 +1834,8 @@ std::vector<LightWeightTableDetails> DatabaseDataLake::getLightweightTablesItera
         LOG_DEBUG(log, "Cannot list the tables of the DataLakeCatalog database: {}", getCurrentExceptionMessage(/* with_stacktrace = */ true));
     }
 
-    const auto keep_table_name = combineFilters(filter_by_table_name, tables_filter);
-
-    for (const auto & catalog_table : catalog_tables)
-    {
-        /// Skip tables ClickHouse cannot read, so SHOW TABLES stays consistent with the
-        /// full getTablesIterator path without a per-table metadata fetch.
-        if (!catalog_table.is_readable)
-            continue;
-        if (keep_table_name && !keep_table_name(catalog_table.name))
-            continue;
-        result.emplace_back(catalog_table.name);
-    }
+    for (auto & name : getVisibleTableNames(catalog_tables, combineFilters(filter_by_table_name, tables_filter)))
+        result.emplace_back(std::move(name));
 
     ProfileEvents::increment(ProfileEvents::DatabaseTablesEnumerated, result.size());
     return result;
@@ -1871,6 +1888,15 @@ void DatabaseDataLake::checkDatabase() const
 
 
     LOG_TEST(log, "Database '{}' is OK", getDatabaseName());
+}
+
+void DatabaseDataLake::checkMetadataFilenameAvailability(const String & table_name) const
+{
+    /// runs before storage creation on CREATE, before any object-storage write,
+    /// validate the name so no side effect can target an unrepresentable table
+    if (!DataLake::tryParseTableName(table_name))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Table name {} must be namespace-qualified (namespace.table)", backQuote(table_name));
 }
 
 void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr /*query_context*/)
@@ -2182,7 +2208,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_iceberg])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DatabaseDataLake with Iceberg Rest catalog is beta. "
+                                    "DatabaseDataLake with Iceberg Rest catalog is disabled. "
                                     "To allow its usage, enable setting allow_database_iceberg");
                 }
 
@@ -2278,7 +2304,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_glue_catalog])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DatabaseDataLake with Glue catalog is beta. "
+                                    "DatabaseDataLake with Glue catalog is disabled. "
                                     "To allow its usage, enable setting allow_database_glue_catalog");
                 }
 
@@ -2290,7 +2316,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_unity_catalog])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DataLake database with Unity catalog catalog is beta. "
+                                    "DataLake database with Unity catalog catalog is disabled. "
                                     "To allow its usage, enable setting allow_database_unity_catalog");
                 }
 
@@ -2326,7 +2352,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     && !args.context->getSettingsRef()[Setting::allow_database_iceberg])
                 {
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "DatabaseDataLake with S3 Tables catalog (Iceberg REST) is beta. "
+                                    "DatabaseDataLake with S3 Tables catalog (Iceberg REST) is disabled. "
                                     "To allow its usage, enable setting allow_database_iceberg");
                 }
 
@@ -2396,12 +2422,9 @@ The `DataLakeCatalog` engine supports the following data catalogs:
 
 ## Creating a database {#creating-a-database}
 
-You will need to enable the relevant settings below to use the `DataLakeCatalog` engine:
+Iceberg, Unity, and Glue catalogs are enabled by default. The Hive Metastore and Paimon REST catalogs are experimental:
 
 ```sql
-SET allow_database_iceberg = 1;
-SET allow_database_unity_catalog = 1;
-SET allow_database_glue_catalog = 1;
 SET enable_database_hms_catalog = 1;
 SET enable_database_paimon_rest_catalog = 1;
 ```
@@ -2441,6 +2464,92 @@ The following settings are supported:
 | `snapshot_loading_mode` | For Iceberg REST based catalogs: the `snapshots` query parameter of the load-table request. `all` loads every snapshot of the table, `refs` loads only the snapshots referenced by branches and tags. `auto` (the default) uses the `snapshot-loading-mode` that the catalog advertises in its configuration, or `all` if it advertises none. A `snapshot-loading-mode` in the catalog's `overrides` is used even when the setting is set. ClickHouse reads snapshots from the table's metadata file, so `refs` only makes the catalog response smaller, which matters for tables with a long snapshot history. Requires catalog support: some catalogs reject `refs` for tables with statistics files, or omit `metadata-location` from the response. |
 | `iceberg_timezone_for_timestamptz` | The time zone of the `DateTime64` type that Iceberg `timestamptz` and `timestamptz_ns` columns of the tables in the database are mapped to. Default: `UTC`. |
 
+## Referencing tables in namespaces {#referencing-tables-in-namespaces}
+
+<Note>
+Namespace-aware name resolution is an experimental feature, disabled by default. Enable it
+with `SET enable_table_namespaces = 1`. A dotted path such as
+`catalog_name.namespace.table` is shorthand for the quoted form
+`` catalog_name.`namespace.table` `` and needs the setting in a query that reads from it; without the
+setting such a query is rejected and the quoted form has to be used. Statements that name their target
+table (`INSERT`, `CREATE`, `DROP`, `ALTER`, `DESCRIBE` and similar) accept the path regardless of the
+setting. A stored definition, such as the query of a view or a materialized view, is checked like a
+query each time it is analysed, starting with the `CREATE` statement; see below.
+</Note>
+
+Data lake catalogs organize tables into namespaces, which can be nested to
+several levels. A table's fully-qualified name inside the catalog is therefore
+`namespace.table` (or `namespace1.namespace2.table` for a nested namespace),
+and it can always be referenced by quoting that name as a single identifier:
+
+```sql
+SELECT * FROM catalog_name.`namespace.table`;
+```
+
+You can also spell out every part with dots:
+
+- `db.ns.table` (three or more parts) in a table expression requires `enable_table_namespaces`
+  and is read as the table path `ns.table` inside database `db`; it is then
+  subject to the same two-part rule as `a.b` below, with `a` = `db`.
+- With `enable_table_namespaces` enabled, a two-part name `a.b` in a
+  table expression is resolved as table `b` of database `a`, and also as table
+  `a.b` of the current database if that database supports table namespaces
+  (a data lake catalog) and `a` is not `system`. A catalog namespace named
+  `system` is referenced as `` `system.t` `` or `catalog_name.system.t`.
+  Database `a` must exist; when only one of the two tables exists it is used,
+  and when both exist and the user can access both, the query fails with
+  `AMBIGUOUS_IDENTIFIER`; if the user can access only one, that one is used. Other
+  statements (`EXISTS`, `DESCRIBE`, `INSERT`, `SHOW CREATE TABLE`, DDL)
+  always read `a.b` as database `a`, table `b`.
+- SQL stored in definitions (view and materialized view bodies, row policy
+  conditions, mutations, column `DEFAULT` / `MATERIALIZED` / `ALIAS`
+  expressions, `ClickHouse` dictionary source queries executed on the same
+  server, SQL function bodies, the input queries of an `Executable` or
+  `ExecutablePool` table, the query argument of the table function when a table
+  created with `CREATE TABLE ... AS f(...)` is read) always reads `a.b` as
+  database `a`, table `b`; the query argument of table functions `view`,
+  `viewIfPermitted`, `eval`, `obfuscate`, `explain` and `executable` that such
+  SQL calls keeps the two-part rule. In a stored definition, reference a catalog table as
+  ``catalog_name.`ns.t` ``. The path form `catalog_name.ns.t` needs
+  `enable_table_namespaces` each time the definition is analysed, with the settings in
+  effect there: those of the user who creates the view, reads it, or inserts into the source table
+  of a materialized view. A table `TTL` is analysed with the server settings, and a refreshable
+  materialized view is not refreshed with the settings of the session that created it, so a session
+  setting does not apply to them. To make a definition independent of these settings, use the quoted
+  name or add `SETTINGS enable_table_namespaces = 1` to the query inside it; the clause
+  is ignored for a user with `readonly = 1`, the quoted name works for everyone. A definition is
+  written to disk with the quoted name, so after a restart or `ATTACH` a path in a table expression
+  of it no longer needs the setting, while a path as the right operand of `IN`
+  (`x IN catalog_name.ns.t`) and as a column qualifier (`catalog_name.ns.t.x`) is stored as written
+  and still needs it. A dictionary `QUERY` is kept as text, runs in the dictionary's own context and needs the
+  setting in the query's own `SETTINGS` clause. In view bodies and column expressions, `` `ns.t` ``
+  also works when the catalog is the current database at creation: it is qualified
+  then and stored as ``catalog_name.`ns.t` ``.
+
+```sql
+-- Equivalent to catalog_name.`namespace.table`
+SELECT * FROM catalog_name.namespace.table;
+
+-- Equivalent to catalog_name.`namespace1.namespace2.table`
+SELECT * FROM catalog_name.namespace1.namespace2.table;
+```
+
+The path form is accepted by every statement that parses a table name with the
+common table-name grammar: `SELECT`, `INSERT`, `CREATE TABLE`, `DROP TABLE`,
+`ALTER TABLE`, `RENAME TABLE`, `OPTIMIZE TABLE`, `CHECK TABLE`, `SYSTEM` commands,
+`EXISTS TABLE`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW COLUMNS` and `SHOW INDEXES`.
+It is not accepted in `BACKUP` / `RESTORE` table lists, in access-control statements
+(`GRANT`, row and masking policies) or as the table argument of the `remote` table
+function; use the quoted form there. With the setting enabled, a column qualifier may
+spell the table path the same way: `SELECT namespace.table.column FROM catalog_name.namespace.table`.
+
+A back-quoted component containing a dot spells the same path as the separate
+parts, exactly as for column names: `` catalog_name.`a.b`.table ``,
+`catalog_name.a.b.table` and `` catalog_name.`a.b.table` `` denote the same
+table. Catalog objects whose native names contain literal dots cannot be told
+apart from nested paths, because the catalogs themselves spell nested namespaces
+with dots.
+
 ## Examples {#examples}
 
 See below sections for examples of using the `DataLakeCatalog` engine:
@@ -2464,7 +2573,6 @@ SELECT count() FROM database_name.`schema_name.table_name`;
     a personal access token (`dapi...`), or a pre-obtained OAuth token.
 * [Glue Catalog](/guides/use-cases/data-warehousing/glue-catalog)
 * OneLake Catalog
-    Can be used by enabling `allow_database_iceberg`.
 ```sql
 CREATE DATABASE database_name
 ENGINE = DataLakeCatalog(catalog_endpoint)
