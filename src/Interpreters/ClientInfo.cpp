@@ -633,10 +633,17 @@ void ClientInfo::setFromHTTPRequest(const Poco::Net::HTTPRequest & request)
 
     http_user_agent = request.get("User-Agent", "");
     http_referer = request.get("Referer", "");
-    forwarded_for = request.get("X-Forwarded-For", "");
+    forwarded_for.clear();
 
     for (const auto & header : request)
     {
+        if (Poco::icompare(header.first, "X-Forwarded-For") == 0)
+        {
+            if (!forwarded_for.empty())
+                forwarded_for += ", ";
+            forwarded_for += header.second;
+        }
+
         /// These headers can contain authentication info and shouldn't be accessible by the user.
         String key_lowercase = Poco::toLower(header.first);
         if (key_lowercase.starts_with("x-clickhouse") || key_lowercase == "authentication" || key_lowercase == "authorization")
