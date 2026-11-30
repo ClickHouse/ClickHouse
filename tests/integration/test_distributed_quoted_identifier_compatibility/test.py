@@ -165,6 +165,17 @@ def test_order_by_quoted_identifier(start_cluster, initiator):
 @pytest.mark.parametrize(
     "initiator", [current, legacy], ids=["new_reads_old", "old_reads_new"]
 )
+def test_order_by_with_fill_interpolate(start_cluster, initiator):
+    # The header also carries `materialize(<sort key>)`, which the planner adds for WITH FILL.
+    query = "SELECT `a.b` FROM {remote} ORDER BY `a.b` WITH FILL INTERPOLATE"
+    assert initiator.query(
+        query.format(remote=_remote(initiator))
+    ) == _same_version_answer(query)
+
+
+@pytest.mark.parametrize(
+    "initiator", [current, legacy], ids=["new_reads_old", "old_reads_new"]
+)
 def test_column_selected_twice(start_cluster, initiator):
     # Two header entries with the same name read one received column. Sorted here rather than with
     # `ORDER BY ALL`, which the column named `all` makes ambiguous.
@@ -273,6 +284,23 @@ def test_colliding_legacy_spelling_is_refused(start_cluster, initiator):
     error = initiator.query_and_get_error(
         "SELECT DISTINCT `a.b`, __actionName('x', '__table1.a.b') "
         f"FROM {_remote(initiator)} ORDER BY 1"
+    )
+    assert expected in error, error
+
+
+@pytest.mark.parametrize(
+    "initiator", [current, legacy], ids=["new_reads_old", "old_reads_new"]
+)
+def test_colliding_materialize_spelling_is_refused(start_cluster, initiator):
+    # The `materialize(<sort key>)` name WITH FILL adds is also an `__actionName` here, which both
+    # versions spell verbatim, so the name has two legacy spellings.
+    expected = (
+        "has no unambiguous pre-" if initiator is legacy else "has more than one pre-"
+    )
+    error = initiator.query_and_get_error(
+        f"SELECT `a.b` FROM {_remote(initiator)} "
+        "WHERE __actionName('x', 'materialize(__table1.`a.b`)') = 'x' "
+        "ORDER BY `a.b` WITH FILL INTERPOLATE"
     )
     assert expected in error, error
 

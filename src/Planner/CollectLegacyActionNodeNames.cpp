@@ -68,6 +68,27 @@ private:
     QueryTreeNodeSet unrenderable_legacy_nodes;
 };
 
+/// WITH FILL sorts by `materialize(<sort expression>)`, a name the planner derives without a query tree node.
+LegacyActionNodeNames::Lookup getLegacyHeaderName(const LegacyActionNodeNames & legacy_names, const String & name)
+{
+    static constexpr std::string_view materialize_prefix = "materialize(";
+    auto lookup = legacy_names.getLegacyName(name);
+    if (!name.starts_with(materialize_prefix) || !name.ends_with(')'))
+        return lookup;
+
+    auto derived = legacy_names.getLegacyName(name.substr(materialize_prefix.size(), name.size() - materialize_prefix.size() - 1));
+    if (derived.state == LegacyActionNodeNames::State::Absent)
+        return lookup;
+    if (derived.state == LegacyActionNodeNames::State::Unique)
+        derived.legacy_name = fmt::format("{}{})", materialize_prefix, derived.legacy_name);
+
+    /// A query tree node of the same name must spell it the same way, or the name has no single owner.
+    if (lookup.state != LegacyActionNodeNames::State::Absent
+        && (lookup.state != derived.state || lookup.legacy_name != derived.legacy_name))
+        return {.state = LegacyActionNodeNames::State::Ambiguous, .legacy_name = {}};
+    return derived;
+}
+
 }
 
 void collectLegacyActionNodeNames(const QueryTreeNodePtr & query_tree, const PlannerContextPtr & planner_context)
@@ -89,7 +110,7 @@ LegacyHeaderNames buildLegacyHeaderNames(
     LegacyHeaderNames result;
     for (const auto & column : header)
     {
-        auto lookup = legacy_names.getLegacyName(column.name);
+        auto lookup = getLegacyHeaderName(legacy_names, column.name);
         if (lookup.state == LegacyActionNodeNames::State::Unique)
             result.current_to_legacy.emplace(column.name, std::move(lookup.legacy_name));
         else if (lookup.state == LegacyActionNodeNames::State::Ambiguous)
