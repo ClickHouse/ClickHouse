@@ -78,6 +78,13 @@ WHERE current_database = currentDatabase() AND is_initial_query AND type != 'Que
 ORDER BY log_comment
 SETTINGS enable_parallel_replicas = 0;
 
+-- D plans a parallel replicas read, so the row limit it hits is not the single-node one.
+SELECT ProfileEvents['ParallelReplicasQueryCount'] > 0 AS parallel_replicas_planned
+FROM system.query_log
+WHERE current_database = currentDatabase() AND is_initial_query AND type != 'QueryStart'
+  AND log_comment = '05233_case_D'
+SETTINGS enable_parallel_replicas = 0;
+
 DROP VIEW v_unusable_pk_limited;
 DROP TABLE t_unusable_pk;
 DROP TABLE t_usable_pk;
