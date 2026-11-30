@@ -113,8 +113,7 @@ void tryMarkJoin(QueryPlan::Node & node)
         BuildRuntimeFilterStep * covering_build_step = nullptr;
         for (const auto & descr : matches)
         {
-            const auto * key_column = descr.tryGetKeyColumn();
-            if (!key_column || key_column->result_name != pk_column)
+            if (const auto * key_column = descr.tryGetKeyColumn(); !key_column || key_column->result_name != pk_column)
                 continue;
             if (auto * build_step = findBuildSideRuntimeFilter(node.children[1 - probe_idx], descr.filter_id))
             {

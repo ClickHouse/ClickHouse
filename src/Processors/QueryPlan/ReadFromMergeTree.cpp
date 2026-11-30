@@ -6310,7 +6310,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             runtime_filters_for_data_read,
             [&](const auto & descr)
             {
-                return std::ranges::any_of(descr.key->getInputs(), [&](const auto * column) { return !safe_columns.contains(column->result_name); });
+                return !std::ranges::all_of(
+                    descr.getKeyInputs(), [&](const String & column) { return safe_columns.contains(column); }, &ActionsDAG::Node::result_name);
             });
     }
 
@@ -6457,8 +6458,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     {
         VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> key_descriptors;
         VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> global_row_index_descriptors;
-        for (const auto & descr : runtime_filters_for_data_read)
-            (descr.isGlobalRowIndex() ? global_row_index_descriptors : key_descriptors).push_back(descr);
+        std::ranges::partition_copy(
+            runtime_filters_for_data_read,
+            std::back_inserter(global_row_index_descriptors),
+            std::back_inserter(key_descriptors),
+            &RuntimeFilterIndexAnalysisDescriptor::isGlobalRowIndex);
 
         if (!key_descriptors.empty())
             dynamic_predicate_builder =

@@ -562,17 +562,24 @@ RuntimeFilterLookupPtr createRuntimeFilterLookup();
 /// A runtime filter (by rendezvous key) bound to the left-side key to prune by.
 struct RuntimeFilterIndexAnalysisDescriptor
 {
+    /// `key_` computes the probe key from the columns of the read. It has one output, the key as the filter gets it,
+    /// and no aliases.
+    RuntimeFilterIndexAnalysisDescriptor(String filter_id_, ActionsDAG key_);
+
     String filter_id;
-    /// The probe key as an expression over the columns of the read. Its only output is the key as the filter gets it.
-    std::shared_ptr<const ActionsDAG> key;
 
     [[nodiscard]] const ActionsDAG::Node & getKeyNode() const { return *key->getOutputs().front(); }
+    /// The columns of the read that the key is computed from.
+    [[nodiscard]] const ActionsDAG::NodeRawConstPtrs & getKeyInputs() const { return key->getInputs(); }
     /// The key is computed from at least one of the columns.
     [[nodiscard]] bool readsAnyOf(const Names & columns) const;
     /// The column, if the key is one column of the read with at most a cast above it; otherwise nullptr.
     [[nodiscard]] const ActionsDAG::Node * tryGetKeyColumn() const;
-    /// The key is `_part_offset + _part_starting_offset`, the global row index of the read.
+    /// The key is the global row index of the read with at most a cast above it.
     [[nodiscard]] bool isGlobalRowIndex() const;
+
+private:
+    std::shared_ptr<const ActionsDAG> key;
 };
 using RuntimeFilterIndexAnalysisDescriptors = VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor>;
 
@@ -601,6 +608,10 @@ private:
 /// Name of the `_part_offset + _part_starting_offset` key node of a global row index descriptor.
 /// The reader recognizes the key by this name, in a predicate on the global row index only.
 inline constexpr std::string_view runtime_filter_global_row_index_node_name = "plus(_part_offset, _part_starting_offset)";
+
+/// The node is `_part_offset + _part_starting_offset` in either order, the global row index of a `MergeTree` read.
+/// Aliases of the two columns are looked through.
+[[nodiscard]] bool isRuntimeFilterGlobalRowIndex(const ActionsDAG::Node & node);
 
 /// Whether a runtime filter over a key of this type tracks the [min, max] envelope, i.e.
 /// can produce a range predicate even after the exact value set overflows into a bloom filter.

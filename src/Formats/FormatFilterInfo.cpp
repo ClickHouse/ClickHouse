@@ -10,6 +10,8 @@
 #include <Formats/FormatSettings.h>
 #include <boost/functional/hash.hpp>
 
+#include <ranges>
+
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
@@ -523,14 +525,12 @@ std::optional<std::shared_ptr<const KeyCondition>> FormatFilterInfo::tryGetJoinR
 
     /// The predicate reads each key as the type of the read step's output; KeyCondition would compare the statistics of
     /// a column of another type wrongly. Renamed, the column is unknown to the predicate, which then ignores that key.
-    for (const auto & descriptor : join_runtime_filter_predicate->getDescriptors())
+    for (const auto * input : join_runtime_filter_predicate->getDescriptors()
+            | std::views::transform(&RuntimeFilterIndexAnalysisDescriptor::getKeyInputs) | std::views::join)
     {
-        for (const auto * input : descriptor.key->getInputs())
-        {
-            auto it = std::ranges::find(columns, input->result_name, &ColumnWithTypeAndName::name);
-            if (it != columns.end() && !it->type->equals(*input->result_type))
-                it->name = "__join_runtime_filter_key_of_another_type_" + it->name;
-        }
+        auto it = std::ranges::find(columns, input->result_name, &ColumnWithTypeAndName::name);
+        if (it != columns.end() && !it->type->equals(*input->result_type))
+            it->name = "__join_runtime_filter_key_of_another_type_" + it->name;
     }
 
     Names names;

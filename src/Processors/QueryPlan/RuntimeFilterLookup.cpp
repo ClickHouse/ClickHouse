@@ -1,10 +1,12 @@
 #include <algorithm>
+#include <array>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <bit>
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -1495,9 +1497,35 @@ static const ActionsDAG::Node * withoutCast(const ActionsDAG::Node * node)
     return isCast(*node) ? node->children.front() : node;
 }
 
+bool isRuntimeFilterGlobalRowIndex(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.function_base->getName() != "plus")
+        return false;
+
+    /// the name of a column of the read, empty for another expression
+    auto column_name = [](const ActionsDAG::Node * argument) -> std::string_view
+    {
+        while (argument->type == ActionsDAG::ActionType::ALIAS)
+            argument = argument->children.front();
+        return argument->type == ActionsDAG::ActionType::INPUT ? argument->result_name : std::string_view{};
+    };
+    static constexpr std::array<std::string_view, 2> columns{"_part_offset", "_part_starting_offset"};
+    return std::ranges::is_permutation(node.children | std::views::transform(column_name), columns);
+}
+
+RuntimeFilterIndexAnalysisDescriptor::RuntimeFilterIndexAnalysisDescriptor(String filter_id_, ActionsDAG key_)
+    : filter_id(std::move(filter_id_))
+    , key(std::make_shared<const ActionsDAG>(std::move(key_)))
+{
+    if (key->getOutputs().size() != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The key of runtime filter {} must have one output, it has {}", filter_id, key->getOutputs().size());
+}
+
 bool RuntimeFilterIndexAnalysisDescriptor::readsAnyOf(const Names & columns) const
 {
-    return std::ranges::any_of(key->getInputs(), [&](const auto * input) { return std::ranges::contains(columns, input->result_name); });
+    return std::ranges::any_of(
+        getKeyInputs(), [&](const String & name) { return std::ranges::contains(columns, name); }, &ActionsDAG::Node::result_name);
 }
 
 const ActionsDAG::Node * RuntimeFilterIndexAnalysisDescriptor::tryGetKeyColumn() const
@@ -1508,25 +1536,26 @@ const ActionsDAG::Node * RuntimeFilterIndexAnalysisDescriptor::tryGetKeyColumn()
 
 bool RuntimeFilterIndexAnalysisDescriptor::isGlobalRowIndex() const
 {
-    const auto * node = withoutCast(&getKeyNode());
-    return node->type == ActionsDAG::ActionType::FUNCTION && node->result_name == runtime_filter_global_row_index_node_name;
+    return isRuntimeFilterGlobalRowIndex(*withoutCast(&getKeyNode()));
 }
 
 /// Adds the key of a descriptor to the DAG with the same names. The functions are reused, so that a cast converts with the
 /// settings it was resolved with, e.g. `date_time_overflow_behavior`.
 static const ActionsDAG::Node & addKeyExpression(ActionsDAG & dag, const ActionsDAG::Node & node)
 {
+    using enum ActionsDAG::ActionType;
+
     switch (node.type)
     {
-        case ActionsDAG::ActionType::INPUT:
+        case INPUT:
             return findOrAddInput(dag, node.result_name, node.result_type);
-        case ActionsDAG::ActionType::COLUMN:
+        case COLUMN:
             return dag.addColumn(node.column, node.result_type, node.result_name);
-        case ActionsDAG::ActionType::FUNCTION:
+        case FUNCTION:
         {
-            ActionsDAG::NodeRawConstPtrs children;
-            for (const auto * child : node.children)
-                children.push_back(&addKeyExpression(dag, *child));
+            auto children = node.children
+                | std::views::transform([&](const auto * child) { return &addKeyExpression(dag, *child); })
+                | std::ranges::to<ActionsDAG::NodeRawConstPtrs>();
             return dag.addFunction(node.function_base, std::move(children), node.result_name);
         }
         default:
