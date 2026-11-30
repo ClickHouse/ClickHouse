@@ -1,0 +1,5 @@
+bool equals expected	4
+bool equals	4
+text equals uses the index	4
+json duplicated key expected	20
+json duplicated key	20
