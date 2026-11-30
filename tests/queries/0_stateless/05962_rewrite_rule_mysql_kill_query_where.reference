@@ -3,5 +3,4 @@ blocked_kill_query_where
 mysql:
 blocked_kill_query_where
 mysql connection id:
-ok
-ok
+NOTHING_TO_KILL
