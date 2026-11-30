@@ -28,10 +28,10 @@ SETTINGS="join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', paral
     max_bytes_in_join = 0, max_rows_in_join = 0, grace_hash_join_initial_buckets = 1, enable_parallel_replicas = 0,
     query_plan_optimize_join_order_randomize = 0, enable_robin_hood_hash_for_joins = 0"
 
-EXPECTED=$($CLICKHOUSE_CLIENT --query "$QUERY SETTINGS $SETTINGS")
 # `SpillingHashJoin` logs the bytes of the join when they fit in memory. Halving frees about 11% of them.
-FULL=$($CLICKHOUSE_CLIENT --query "$QUERY SETTINGS $SETTINGS, max_bytes_before_external_join = 100000000000, send_logs_level = 'debug'" 2>&1 \
-    | grep -oE 'All blocks fit in memory \([0-9]+ bytes' | grep -oE '[0-9]+' | head -n 1)
+EXPECTED=$($CLICKHOUSE_CLIENT --query "$QUERY SETTINGS $SETTINGS, max_bytes_before_external_join = 100000000000,
+    send_logs_level = 'debug'" 2>"$CLICKHOUSE_TMP/full.log")
+FULL=$(grep -oE 'All blocks fit in memory \([0-9]+ bytes' "$CLICKHOUSE_TMP/full.log" | grep -oE '[0-9]+' | head -n 1)
 
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT spilling_hash_join_halving_does_not_fit"
 result=$($CLICKHOUSE_CLIENT --query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_join" --query "$QUERY SETTINGS $SETTINGS,
