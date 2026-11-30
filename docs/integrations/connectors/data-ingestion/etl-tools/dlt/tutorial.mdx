@@ -19,7 +19,7 @@ import ConnectionDetails from '/snippets/_gather_your_details_http.mdx';
 <a href="https://dlthub.com/" target="_blank">dltHub</a> provides the agentic tools and managed ingestion infrastructure for any warehouse, including ClickHouse Cloud.
 Teams and agents can build and operate data pipelines at scale, producing auditable data the whole organization can trust.
 
-<a href="https://clickhouse.com/cloud" target="_blank">ClickHouse Cloud</a> is a <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">destination supported by `dlt`</a>, allowing you to replicate databases, load files, ingest from SaaS, or load from arbitrary REST APIs.
+<a href="https://clickhouse.com/cloud" target="_blank">ClickHouse Cloud</a> is a <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">destination supported by `dlt`</a>, so you can replicate databases, load files, ingest from SaaS, or load from arbitrary REST APIs.
 
 This tutorial shows how to deploy and schedule a pipeline on dltHub to load data into ClickHouse Cloud.
 
@@ -150,7 +150,7 @@ uv run dlthub show
 </Step>
 <Step title="Verify the data in ClickHouse" id="7-verify-the-data">
 
-We can use the web UI or the <a href="https://clickhouse.com/docs/interfaces/cli" target="_blank">`clickhousectl`</a> CLI to check the loaded data. Authenticate once with `clickhousectl cloud auth login`, then list the tables:
+You can use the web UI or the [`clickhousectl`](/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) CLI to check the loaded data. Authenticate once with `clickhousectl cloud auth login`, then list the tables:
 
 ```bash
 clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLES FROM dlt"
@@ -164,7 +164,7 @@ pokemon_data___berry
 pokemon_data___dlt_sentinel_table
 pokemon_data___pokemon
 ```
-ß
+
 ClickHouse has no concept of a dataset, so dlt prefixes the table names with the dataset name (`pokemon_data`) and the separator `___`. The `_dlt_*` tables hold dlt's own metadata about loads, pipeline state and schema versions. See <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse#datasets" target="_blank">Datasets</a> in the dlt documentation.
 
 Check the status of the loads and the row count:

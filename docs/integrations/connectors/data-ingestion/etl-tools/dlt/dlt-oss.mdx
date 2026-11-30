@@ -11,11 +11,11 @@ import { PartnerBadge } from "/snippets/components/PartnerBadge/PartnerBadge.jsx
 
 <PartnerBadge/>
 
-<a href="https://dlthub.com/docs/intro" target="_blank">dlt</a>  is an open-source library that you can add to your Python scripts to load data from various and often messy data sources into well-structured, live datasets.
+<a href="https://dlthub.com/docs/intro" target="_blank">dlt</a> is an open-source library that you can add to your Python scripts to load data from various and often messy data sources into well-structured, live datasets.
 
 ## Install dlt with ClickHouse {#install-dlt-with-clickhouse}
 
-### To Install the `dlt` library with ClickHouse dependencies: {#to-install-the-dlt-library-with-clickhouse-dependencies}
+### Install the `dlt` library with ClickHouse dependencies {#to-install-the-dlt-library-with-clickhouse-dependencies}
 ```bash
 pip install "dlt[clickhouse]"
 ```
@@ -23,7 +23,7 @@ pip install "dlt[clickhouse]"
 ## Setup guide {#setup-guide}
 
 <Steps>
-<Step title="Initialize the dlt Project" id="1-initialize-the-dlt-project">
+<Step title="Initialize the dlt project" id="1-initialize-the-dlt-project">
 
 Start by initializing a new `dlt` project as follows:
 ```bash
@@ -34,22 +34,22 @@ dlt init chess clickhouse
 This command will initialize your pipeline with chess as the source and ClickHouse as the destination.
 </Note>
 
-The above command generates several files and directories, including `.dlt/secrets.toml` and a requirements file for ClickHouse. You can install the necessary dependencies specified in the requirements file by executing it as follows:
+The above command generates several files and directories, including `.dlt/secrets.toml` and a requirements file for ClickHouse. You can install the dependencies listed in the requirements file as follows:
 ```bash
 pip install -r requirements.txt
 ```
 
-or with `pip install dlt[clickhouse]`, which installs the `dlt` library and the necessary dependencies for working with ClickHouse as a destination.
+or with `pip install "dlt[clickhouse]"`, which installs the `dlt` library and the necessary dependencies for working with ClickHouse as a destination.
 </Step>
-<Step title="Setup ClickHouse Database" id="2-setup-clickhouse-database">
+<Step title="Set up the ClickHouse database" id="2-setup-clickhouse-database">
 
-To load data into ClickHouse, you need to create a ClickHouse database. Here's a rough outline of what should you do:
+To load data into ClickHouse, you need to create a ClickHouse database. Here's a rough outline of what you should do:
 
 1. You can use an existing ClickHouse database or create a new one.
 
 2. To create a new database, connect to your ClickHouse server using the `clickhouse-client` command line tool or a SQL client of your choice.
 
-3. Run the following SQL commands to create a new database, user and grant the necessary permissions:
+3. Run the following SQL commands to create a new database and user, and grant the necessary permissions:
 
 ```sql
 CREATE DATABASE IF NOT EXISTS dlt;
@@ -70,7 +70,7 @@ username = "dlt"                         # ClickHouse username, default is usual
 password = "Dlt*12345789234567"          # ClickHouse password if any
 host = "localhost"                       # ClickHouse server host
 port = 9000                              # ClickHouse native TCP port, default is 9000
-http_port = 8443                         # HTTP Port to connect to ClickHouse server's HTTP interface. Defaults to 8443.
+http_port = 8443                         # HTTP port to connect to ClickHouse server's HTTP interface. Defaults to 8443.
 secure = 1                               # Set to 1 if using HTTPS, else 0.
 
 [destination.clickhouse]
@@ -80,7 +80,7 @@ dataset_table_separator = "___"          # Separator for dataset table names fro
 <Info>
 **HTTP_PORT**
 
-The `http_port` parameter specifies the port number to use when connecting to the ClickHouse server's HTTP interface. This is different from default port 9000, which is used for the native TCP protocol.
+The `http_port` parameter specifies the port number to use when connecting to the ClickHouse server's HTTP interface. This is different from the default port 9000, which is used for the native TCP protocol.
 
 You must set `http_port` if you're not using external staging (i.e. you don't set the staging parameter in your pipeline). This is because the built-in ClickHouse local storage staging uses the <a href="https://github.com/ClickHouse/clickhouse-connect">`clickhouse-connect`</a> library, which communicates with ClickHouse over HTTP.
 
@@ -98,12 +98,11 @@ destination.clickhouse.credentials="clickhouse://dlt:Dlt*12345789234567@localhos
 
 ## Write disposition {#write-disposition}
 
-All [write dispositions](https://dlthub.com/docs/general-usage/incremental-loading#choosing-a-write-disposition)
- are supported.
+All [write dispositions](https://dlthub.com/docs/general-usage/incremental-loading#choosing-a-write-disposition) are supported.
 
 Write dispositions in the dlt library define how the data should be written to the destination. There are three types of write dispositions:
 
-**Replace**: This disposition replaces the data in the destination with the data from the resource. It deletes all the classes and objects and recreates the schema before loading the data. You can learn more about it <a href="https://dlthub.com/docs/general-usage/full-loading">here</a>.
+**Replace**: This disposition replaces the data in the destination with the data from the resource. It drops all existing tables and recreates the schema before loading the data. You can learn more about it <a href="https://dlthub.com/docs/general-usage/full-loading">here</a>.
 
 **Merge**: This write disposition merges the data from the resource with the data at the destination. For `merge` disposition, you would need to specify a `primary_key` for the resource. You can learn more about it <a href="https://dlthub.com/docs/general-usage/incremental-loading">here</a>.
 
@@ -113,11 +112,11 @@ Write dispositions in the dlt library define how the data should be written to t
 Data is loaded into ClickHouse using the most efficient method depending on the data source:
 
 - For local files, the `clickhouse-connect` library is used to directly load files into ClickHouse tables using the `INSERT` command.
-- For files in remote storage like `S3`,` Google Cloud Storage`, or `Azure Blob Storage`, ClickHouse table functions like s3, gcs and azureBlobStorage are used to read the files and insert the data into tables.
+- For files in remote storage like `S3`, `Google Cloud Storage`, or `Azure Blob Storage`, ClickHouse table functions like s3, gcs and azureBlobStorage are used to read the files and insert the data into tables.
 
 ## Datasets {#datasets}
 
-`ClickHouse` doesn't support multiple datasets in one database, whereas `dlt` relies on datasets due to multiple reasons. In order to make `ClickHouse` work with `dlt`, tables generated by `dlt` in your `ClickHouse` database will have their names prefixed with the dataset name, separated by the configurable `dataset_table_separator`. Additionally, a special sentinel table that doesn't contain any data will be created, allowing `dlt` to recognize which virtual datasets already exist in a `ClickHouse` destination.
+`ClickHouse` doesn't support multiple datasets in one database, whereas `dlt` relies on datasets for multiple reasons. To make `ClickHouse` work with `dlt`, tables generated by `dlt` in your `ClickHouse` database will have their names prefixed with the dataset name, separated by the configurable `dataset_table_separator`. Additionally, a special sentinel table that doesn't contain any data will be created, allowing `dlt` to recognize which virtual datasets already exist in a `ClickHouse` destination.
 
 ## Supported file formats {#supported-file-formats}
 
@@ -126,11 +125,11 @@ Data is loaded into ClickHouse using the most efficient method depending on the 
 
 The `clickhouse` destination has a few specific deviations from the default sql destinations:
 
-1. `ClickHouse` has an experimental `object` datatype, but we have found it to be a bit unpredictable, so the dlt clickhouse destination will load the complex datatype to a text column. If you need this feature, get in touch with our Slack community, and we will consider adding it.
+1. `ClickHouse` has an experimental `object` datatype, but we have found it to be a bit unpredictable, so the dlt clickhouse destination will load the complex datatype to a text column. If you need this feature, get in touch in the dlt Slack community, and the dlt team will consider adding it.
 2. `ClickHouse` doesn't support the `time` datatype. Time will be loaded to a `text` column.
-3.  `ClickHouse` doesn't support the `binary` datatype. Instead, binary data will be loaded into a `text` column. When loading from `jsonl`, the binary data will be a base64 string, and when loading from parquet, the `binary` object will be converted to `text`.
-5. `ClickHouse` accepts adding columns to a populated table that aren't null.
-6. `ClickHouse` can produce rounding errors under certain conditions when using the float or double datatype. If you can't afford to have rounding errors, make sure to use the decimal datatype. For example, loading the value 12.7001 into a double column with the loader file format set to `jsonl` will predictably produce a rounding error.
+3. `ClickHouse` doesn't support the `binary` datatype. Instead, binary data will be loaded into a `text` column. When loading from `jsonl`, the binary data will be a base64 string, and when loading from parquet, the binary data will be converted to `text`.
+4. `ClickHouse` accepts adding non-nullable columns to a populated table.
+5. `ClickHouse` can produce rounding errors under certain conditions when using the float or double datatype. If you can't afford to have rounding errors, make sure to use the decimal datatype. For example, loading the value 12.7001 into a double column with the loader file format set to `jsonl` will predictably produce a rounding error.
 
 ## Supported column hints {#supported-column-hints}
 ClickHouse supports the following <a href="https://dlthub.com/docs/general-usage/schema#tables-and-columns">column hints</a>:
@@ -161,7 +160,7 @@ ClickHouse supports Amazon S3, Google Cloud Storage and Azure Blob Storage as fi
 
 `dlt` will upload Parquet or jsonl files to the staging location and use ClickHouse table functions to load the data directly from the staged files.
 
-Please refer to the filesystem documentation to learn how to configure credentials for the staging destinations:
+Refer to the filesystem documentation to learn how to configure credentials for the staging destinations:
 
 - <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem#aws-s3">Amazon S3</a>
 - <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem#google-storage">Google Cloud Storage</a>
@@ -187,7 +186,7 @@ To set up GCS staging with HMAC authentication in dlt:
 
 1. Create HMAC keys for your GCS service account by following the <a href="https://cloud.google.com/storage/docs/authentication/managing-hmackeys#create">Google Cloud guide</a>.
 
-2. Configure the HMAC keys as well as the `client_email`, `project_id` and `private_key` for your service account in your dlt project's ClickHouse destination settings in `config.toml`:
+2. Configure the HMAC keys as well as the `client_email`, `project_id` and `private_key` for your service account in your dlt project's ClickHouse destination settings in `secrets.toml`:
 
 ```toml
 [destination.filesystem]
@@ -209,17 +208,17 @@ gcp_access_key_id = "JFJ$$*f2058024835jFffsadf"
 gcp_secret_access_key = "DFJdwslf2hf57)%$02jaflsedjfasoi"
 ```
 
-Note: In addition to the HMAC keys `gcp_access_key_id` and `gcp_secret_access_key`), you now need to provide the `client_email`, `project_id` and `private_key` for your service account under `[destination.filesystem.credentials]`. This is because the GCS staging support is now implemented as a temporary workaround and is still unoptimized.
+Note: In addition to the HMAC keys `gcp_access_key_id` and `gcp_secret_access_key`, you need to provide the `client_email`, `project_id` and `private_key` for your service account under `[destination.filesystem.credentials]`. This is because the GCS staging support is implemented as a temporary workaround and is still unoptimized.
 
-dlt will pass these credentials to ClickHouse which will handle the authentication and GCS access.
+dlt will pass these credentials to ClickHouse, which will handle the authentication and GCS access.
 
 There is active work in progress to simplify and improve the GCS staging setup for the ClickHouse dlt destination in the future. Proper GCS staging support is being tracked in these GitHub issues:
 
-- Make filesystem destination <a href="https://github.com/dlt-hub/dlt/issues/1272"> work</a> with gcs in s3 compatibility mode
-- Google Cloud Storage staging area<a href="https://github.com/dlt-hub/dlt/issues/1181"> support</a>
+- <a href="https://github.com/dlt-hub/dlt/issues/1272">Make filesystem destination work with GCS in S3 compatibility mode</a>
+- <a href="https://github.com/dlt-hub/dlt/issues/1181">Google Cloud Storage staging area support</a>
 
-### dbt support {#dbt-support}
+## dbt support {#dbt-support}
 Integration with <a href="https://dlthub.com/docs/dlt-ecosystem/transformations/dbt/">dbt</a> is generally supported via dbt-clickhouse.
 
-### Syncing of `dlt` state {#syncing-of-dlt-state}
-This destination fully supports <a href="https://dlthub.com/docs/general-usage/state#syncing-state-with-destination">dlt</a> state sync.
+## Syncing of `dlt` state {#syncing-of-dlt-state}
+This destination fully supports <a href="https://dlthub.com/docs/general-usage/state#syncing-state-with-destination">dlt state sync</a>.

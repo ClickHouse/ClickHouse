@@ -26,7 +26,7 @@ ClickHouse is a <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clic
 ## Why use dltHub with ClickHouse {#why-dlthub}
 
 - **Pipelines from a prompt**: the toolkits build REST API, SQL database and filesystem pipelines into ClickHouse.
-- **Laptop to production**: run on a local ClickHouse, then ClickHouse Cloud, then deploy on the dltHub runtime. The `dlthub` CLI follows the same pattern as [`clickhousectl`](/concepts/features/connect-to-clickhouse/native-tools/clickhousectl).
+- **Laptop to production**: run on a local ClickHouse, then ClickHouse Cloud, then deploy to the dltHub runtime. The `dlthub` CLI follows the same pattern as [`clickhousectl`](/concepts/features/connect-to-clickhouse/native-tools/clickhousectl).
 - **Secrets stay out of the agent**: a skill provisions or reuses a ClickHouse service from a one-time token and passes the credentials to the pipeline.
 - **Better ClickHouse Agents answers**: the toolkits map your data to an ontology and canonical data model stored in your repository, and write it into `COMMENT`s on every table and column on each run. ClickHouse Agents read these before writing a query.
 - **Shared definitions**: the comments live in ClickHouse, so every user and tool can read them. The source files stay in your repository, so they survive a dropped table.
