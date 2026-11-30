@@ -156,46 +156,46 @@ html {
 }
 
 /* Override Mintlify prose link color rules for CTA buttons.
-   Light: html:not(.dark) .prose a:not(.card):not(.card *):not(.ch-product-availability *) — specificity (0,4,2)
-   Dark:  .dark .prose a:not(.card):not(.card *):not(.ch-product-availability *)           — specificity (0,4,1)
+   Light: html:not(.dark) .prose a:not(.card):not(.card *):not(.ch-product-availability *) — specificity (0,5,2)
+   Dark:  .dark .prose a:not(.card):not(.card *):not(.ch-product-availability *)           — specificity (0,5,1)
    We beat both by appending .ch-btn-* to the exact same selector → +1 class. */
 
 /* Primary — light: white text on black bg; dark: black text on yellow bg */
-html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *),
+html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *),
 html .ch-btn-primary { color: #ffffff !important; }
 
-html.dark .prose a.ch-btn-primary:not(.card):not(.card *),
+html.dark .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *),
 html.dark .ch-btn-primary { color: #1c1c1c !important; }
 
 /* Secondary — light: black text; dark: white text */
-html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *),
+html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *),
 html .ch-btn-secondary { color: #1c1c1c !important; }
 
-html.dark .prose a.ch-btn-secondary:not(.card):not(.card *),
+html.dark .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *),
 html.dark .ch-btn-secondary { color: #ffffff !important; }
 
 /* Hover: no underline */
-html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *):hover,
-html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *):hover,
+html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *):hover,
+html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html .ch-btn-primary:hover,
 html .ch-btn-secondary:hover { text-decoration: none !important; }
 
-html.dark .prose a.ch-btn-primary:not(.card):not(.card *):hover,
-html.dark .prose a.ch-btn-secondary:not(.card):not(.card *):hover,
+html.dark .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *):hover,
+html.dark .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html.dark .ch-btn-primary:hover,
 html.dark .ch-btn-secondary:hover { text-decoration: none !important; }
 
 /* Hover: preserve text color (beat prose a:hover color !important rules) */
-html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *):hover,
+html:not(.dark) .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html .ch-btn-primary:hover { color: #ffffff !important; }
 
-html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *):hover,
+html:not(.dark) .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html .ch-btn-secondary:hover { color: #1c1c1c !important; }
 
-html.dark .prose a.ch-btn-primary:not(.card):not(.card *):hover,
+html.dark .prose a.ch-btn-primary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html.dark .ch-btn-primary:hover { color: #1c1c1c !important; }
 
-html.dark .prose a.ch-btn-secondary:not(.card):not(.card *):hover,
+html.dark .prose a.ch-btn-secondary:not(.card):not(.card *):not(.ch-product-availability *):hover,
 html.dark .ch-btn-secondary:hover { color: #ffffff !important; }
 
 body[data-scroll-locked] {
@@ -1920,7 +1920,12 @@ body.clickpipes_home .hero-text {
 }
 
 /* Prose links: colored without underline by default, underline appears on hover.
-   Light: #135be6 blue. Dark: ClickHouse yellow #FAFF69. */
+   Light: #135be6 blue. Dark: ClickHouse yellow #FAFF69.
+   Callout links override both, taking the callout's color, always underlined.
+   Their rule, under "Callout links: inherit accent color, underline", copies
+   this `:not()` chain, as do the CTA button rules (`.ch-btn-*`); change them
+   all together. Wrapping this chain in `:where()` would end the need to copy it, but link rules that lose to the `.prose a`
+   rules today would then win, so check those first. */
 html:not(.dark) .prose a:not(.card):not(.card *):not(.ch-product-availability *) {
     color: #135be6 !important;
     border-bottom: none !important;
@@ -1941,6 +1946,25 @@ html:not(.dark) .prose a:not(.card):not(.card *):not(.ch-product-availability *)
 }
 .dark .prose a:not(.card):not(.card *):not(.ch-product-availability *):hover,
 :is(.dark) .prose a:not(.card):not(.card *):not(.ch-product-availability *):hover {
+    color: #FAFF69 !important;
+    text-decoration: underline !important;
+    opacity: 1;
+}
+
+/* Mintlify's list link styling can override the base prose selector in dark
+   mode. Match list items explicitly so links keep the same yellow default and
+   acquire an underline only on hover. */
+.dark .prose li a:not(.card):not(.card *),
+:is(.dark) .prose li a:not(.card):not(.card *) {
+    color: #FAFF69 !important;
+    text-decoration: none !important;
+}
+.dark .prose li a:not(.card):not(.card *) strong,
+:is(.dark) .prose li a:not(.card):not(.card *) strong {
+    color: inherit !important;
+}
+.dark .prose li a:not(.card):not(.card *):hover,
+:is(.dark) .prose li a:not(.card):not(.card *):hover {
     color: #FAFF69 !important;
     text-decoration: underline !important;
     opacity: 1;
@@ -3710,8 +3734,10 @@ html:not(.dark) .card a {
    Callout links: inherit accent color, underline
    ============================================ */
 
-html:not(.dark) .prose [data-callout-type] [data-component-part="callout-content"] a,
-html.dark .prose [data-callout-type] [data-component-part="callout-content"] a {
+/* This selector's `:not()` chain copies the one on the `.prose a` link rules,
+   so this rule outranks them and keeps the underline. Change both together. */
+html:not(.dark) .prose [data-callout-type] [data-component-part="callout-content"] a:not(.card):not(.card *):not(.ch-product-availability *),
+html.dark .prose [data-callout-type] [data-component-part="callout-content"] a:not(.card):not(.card *):not(.ch-product-availability *) {
     color: inherit !important;
     text-decoration: underline !important;
     text-decoration-thickness: 2px !important;
