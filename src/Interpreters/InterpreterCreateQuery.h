@@ -128,7 +128,7 @@ private:
 
     BlockIO createDatabase(ASTCreateQuery & create);
     BlockIO createTable(ASTCreateQuery & create);
-    LoadingStrictnessLevel getTableLoadingStrictnessLevel(const ASTCreateQuery & create) const;
+    [[nodiscard]] LoadingStrictnessLevel getTableLoadingStrictnessLevel(const ASTCreateQuery & create) const;
 
     /// Calculate list of columns, constraints, indices, etc... of table. Rewrite query in canonical way.
     TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode);
