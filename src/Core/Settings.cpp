@@ -8451,6 +8451,12 @@ Replace a filter step with an expression step when the filter condition is alway
 Allow to merge expressions into JOIN step during join reordering optimization.
 )", 0, \
         {"26.7", false, true, "New setting. Allow to merge Expression step into JOIN step during join reordering optimization."}) \
+    DECLARE(Bool, query_plan_merge_filters_into_join, true, R"(
+Merge a filter between joins into the join graph during join reordering. Without it such a filter splits the joins below and above it into two groups that are reordered separately.
+
+Only a filter above an inner join is merged, and only when it is a single condition that cannot become a join key (not an equality, a disjunction or a conjunction): it becomes a condition of that join.
+)", 0, \
+        {"26.12", false, true, "New setting. Merge a filter between joins into the join graph during join reordering."}) \
     DECLARE(Bool, query_plan_convert_join_to_in, false, R"(
 Allow to convert `JOIN` to subquery with `IN` if output columns tied to only left table. May cause wrong results with non-ANY JOINs (e.g. ALL JOINs which is the default).
 )", 0, \
