@@ -1,0 +1,23 @@
+<test>
+    <create_query>CREATE TABLE join_outer_t1 (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE join_outer_t2 (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE join_outer_t3 (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <fill_query>INSERT INTO join_outer_t1 SELECT number, number % 1000 FROM numbers_mt(10000000)</fill_query>
+    <fill_query>INSERT INTO join_outer_t2 SELECT number, number % 1000 FROM numbers_mt(10000000)</fill_query>
+    <fill_query>INSERT INTO join_outer_t3 SELECT number, number % 1000 FROM numbers_mt(10000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE join_outer_t1 FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE join_outer_t2 FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE join_outer_t3 FINAL</fill_query>
+
+    <!-- Outer joins of inputs sorted by the join key, with the default join_algorithm. -->
+    <query>SELECT sum(t1.v) + sum(t2.v) FROM join_outer_t1 AS t1 LEFT JOIN join_outer_t2 AS t2 ON t1.id = t2.id FORMAT Null</query>
+    <query>SELECT sum(t1.v) + sum(t2.v) FROM join_outer_t1 AS t1 RIGHT JOIN join_outer_t2 AS t2 ON t1.id = t2.id FORMAT Null</query>
+    <query>SELECT sum(t1.v) + sum(t2.v) FROM join_outer_t1 AS t1 FULL JOIN join_outer_t2 AS t2 ON t1.id = t2.id FORMAT Null</query>
+    <query>SELECT sum(t1.v) + sum(t2.v) FROM join_outer_t1 AS t1 ANY LEFT JOIN join_outer_t2 AS t2 ON t1.id = t2.id FORMAT Null</query>
+    <query>SELECT sum(t1.v) + sum(t2.v) FROM join_outer_t1 AS t1 ANY RIGHT JOIN join_outer_t2 AS t2 ON t1.id = t2.id FORMAT Null</query>
+    <query>SELECT sum(t1.v) + sum(t2.v) + sum(t3.v) FROM join_outer_t1 AS t1 LEFT JOIN join_outer_t2 AS t2 ON t1.id = t2.id LEFT JOIN join_outer_t3 AS t3 ON t1.id = t3.id FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS join_outer_t1</drop_query>
+    <drop_query>DROP TABLE IF EXISTS join_outer_t2</drop_query>
+    <drop_query>DROP TABLE IF EXISTS join_outer_t3</drop_query>
+</test>
