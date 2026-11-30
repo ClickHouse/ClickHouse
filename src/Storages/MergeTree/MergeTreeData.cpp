@@ -5731,6 +5731,10 @@ size_t MergeTreeData::clearPartsFromFilesystemAndRollbackIfError(const DataParts
     NameSet parts_failed_to_delete;
     clearPartsFromFilesystemImpl(parts_to_delete, false, &parts_failed_to_delete);
 
+    /// Close the mmapped files of the removed parts: a mapping keeps a deleted file on disk, and a new part
+    /// with the same name and file sizes would get it from the cache.
+    getContext()->clearMMappedFileCache();
+
     DataPartsVector finally_remove_parts;
     if (!parts_failed_to_delete.empty())
     {
