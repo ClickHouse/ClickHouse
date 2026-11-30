@@ -173,6 +173,7 @@
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/LocalDate.h>
 #include <Common/LocalDateTime.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/StackTrace.h>
@@ -180,6 +181,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
@@ -4212,11 +4214,10 @@ catch (...)
     refresh_parts_task->scheduleAfter(interval_milliseconds);
 }
 
-/// Re-scan the data directory once: reload disk metadata and add parts that appeared since the
-/// last scan (it does not detect parts that vanished from disk; `grabOldParts` only cleans up
-/// parts already marked outdated). Shared by the background refresh task (which reschedules
-/// itself afterwards) and by `SYSTEM RESTART DISK` (an explicit, one-shot refresh). The two
-/// callers are serialized so they cannot load the same new part concurrently.
+/// Re-scan the data directory once: reload disk metadata, load the parts that appeared since the last scan and
+/// forget the parts whose directory is gone, so that the set of parts follows the listing. Shared by the background
+/// refresh task (which reschedules itself afterwards) and by `SYSTEM RESTART DISK` (an explicit, one-shot refresh).
+/// The two callers are serialized so they cannot load the same new part concurrently.
 void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
 {
     std::lock_guard refresh_lock(refresh_parts_mutex);
@@ -4237,6 +4238,7 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
 
     auto disks = getStoragePolicy()->getDisks();
     PartLoadingTree::PartLoadingInfos parts_to_load;
+    UnorderedSetWithMemoryTracking<String> scanned_disks;
 
     for (const auto & disk_ptr : disks)
     {
@@ -4256,17 +4258,94 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
             if (auto part_info = MergeTreePartInfo::tryParsePartName(it->name(), format_version))
                 parts_to_load.emplace_back(*part_info, it->name(), disk_ptr);
         }
+        scanned_disks.insert(disk_ptr->getName());
+    }
+
+    /// The disks each listed part is on.
+    MapWithMemoryTracking<MergeTreePartInfo, UnorderedSetWithMemoryTracking<String>> listed_parts;
+    ActiveDataPartSet top_listed_parts(format_version);
+    for (const auto & part : parts_to_load)
+    {
+        listed_parts[part.info].insert(part.disk->getName());
+        std::ignore = top_listed_parts.tryAdd(part.name);
     }
 
     auto loading_tree = PartLoadingTree::build(std::move(parts_to_load), relative_data_path);
 
+    auto is_unlisted = [&](const IMergeTreeDataPart & part)
+    {
+        const auto disk_name = part.getDataPartStorage().getDiskName();
+        auto listed = listed_parts.find(part.info);
+        return scanned_disks.contains(disk_name) && (listed == listed_parts.end() || !listed->second.contains(disk_name));
+    };
+
+    /// Unlisted parts are erased: `seed` never reloads a part that is still known, even `Outdated`, when it is listed again.
+    auto forget_unlisted_parts = [&](const auto & should_forget)
+    {
+        DataPartsVector gone_parts;
+        {
+            auto part_lock = lockParts();
+            DataPartsVector unlisted_parts;
+            /// A `Deleting` part that nobody holds was left by `grabOldParts` below: nothing removes it on read-only disks.
+            for (auto state : {DataPartState::Active, DataPartState::Outdated, DataPartState::Deleting})
+                for (const auto & part : getDataPartsStateRange(state))
+                {
+                    if (is_unlisted(*part) && should_forget(*part) && (state != DataPartState::Deleting || isSharedPtrUnique(part)))
+                        unlisted_parts.push_back(part);
+                }
+
+            outdateRemovedPartsLocally(unlisted_parts, part_lock);
+
+            for (const auto & part : unlisted_parts)
+            {
+                /// As in `grabOldParts`: its delete bitmaps may hold the kills of another part.
+                if (isPinnedByDeleteBitmap(*part, part_lock))
+                    continue;
+                modifyPartState(part, DataPartState::Deleting, part_lock);
+                gone_parts.push_back(part);
+            }
+        }
+
+        if (!gone_parts.empty())
+            LOG_INFO(log, "Forgetting {} parts whose directories are gone: [{}]", gone_parts.size(), fmt::join(getPartsNames(gone_parts), ", "));
+        /// Not left to the destructor, which a query holding the part delays: a part loaded under the same name would read these entries.
+        for (const auto & part : gone_parts)
+            asMutableDeletingPart(part)->clearCaches();
+        removePartsFinally(gone_parts);
+        return !gone_parts.empty();
+    };
+
+    /// The parts forgotten by name reuse (below) may still be held by a running query, which can write their columns cache
+    /// entries after `clearCaches`: `removeTable` advances the invalidation generation of the table, so such a deferred write is
+    /// dropped and a part loaded later under the same name cannot read it. The query condition cache has no such stamp per table.
+    auto invalidate_caches_of_reused_names = [&]
+    {
+        if (!getStorageID().hasUUID())
+            return;
+        getContext()->clearQueryConditionCache();
+        if (auto columns_cache = getContext()->getColumnsCache())
+            columns_cache->removeTable(getStorageID().uuid);
+    };
+
+    /// Forgotten before loading: a part no listed part covers, so it does not cover its replacements, and an inactive part listed only
+    /// on another disk, which would shadow that copy in `seed`. A writer can then reuse their names (block numbers restart from the
+    /// parts on disk), and the query condition cache still holds verdicts for them.
+    auto forget_first = [&](const IMergeTreeDataPart & part)
+    {
+        return (part.getState() != DataPartState::Active && listed_parts.contains(part.info))
+            || top_listed_parts.getContainingPart(part.info).empty();
+    };
+    if (forget_unlisted_parts(forget_first))
+        invalidate_caches_of_reused_names();
+
     PartLoadingTreeNodes parts_to_add;
 
-    /// Only an already-indexed active part shadows its subtree. Must be called with the parts lock held.
+    /// Only an already-indexed active part shadows its subtree, unless it is listed only on another disk (moved there).
+    /// Must be called with the parts lock held.
     std::function<void(const PartLoadingTree::NodePtr &)> seed = [&](const auto & node)
     {
         auto it = data_parts_by_info.find(node->info);
-        if (it == data_parts_by_info.end())
+        if (it == data_parts_by_info.end() || ((*it)->getState() == DataPartState::Active && is_unlisted(**it)))
         {
             parts_to_add.emplace_back(node);
             return;
@@ -4291,10 +4370,27 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
     {
         /// NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
         auto my_part = parts_to_add[i];
-        auto res = loadDataPartWithRetries(
-            my_part->info, my_part->name, my_part->disk, /*part_loading_node=*/nullptr,
-            DataPartState::PreActive, data_parts_mutex, loading_parts_initial_backoff_ms,
-            loading_parts_max_backoff_ms, loading_parts_max_tries);
+        auto load = [&]
+        {
+            return loadDataPartWithRetries(
+                my_part->info, my_part->name, my_part->disk, /*part_loading_node=*/nullptr,
+                DataPartState::PreActive, data_parts_mutex, loading_parts_initial_backoff_ms,
+                loading_parts_max_backoff_ms, loading_parts_max_tries);
+        };
+        LoadPartResult res;
+        try
+        {
+            res = load();
+        }
+        catch (const Exception & e)
+        {
+            /// Other contents under the name of an `Active` part listed only on another disk: forget that part first.
+            if (e.code() != ErrorCodes::DUPLICATE_DATA_PART
+                || !forget_unlisted_parts([&](const IMergeTreeDataPart & part) { return part.info == my_part->info; }))
+                throw;
+            invalidate_caches_of_reused_names();
+            res = load();
+        }
 
         /// A part loaded `Outdated` (e.g. rolled back) must not be committed: that would reset it to `PreActive`.
         if (res.is_broken || res.part->getState() == DataPartState::Outdated)
@@ -4319,7 +4415,7 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
             {
                 tryLogCurrentException(log,
                     fmt::format("The new data part {} has no usable UNIQUE KEY dense index - skip loading", res.part->name));
-                if (res.part->getState() == DataPartState::PreActive)
+                if (res.part->getState() == DataPartState::PreActive && !res.part->is_duplicate)
                 {
                     removePartsFromWorkingSetImmediatelyAndSetTemporaryState({res.part});
                     /// This removal skips `removePartsFinally`, so it owes the reclaim itself:
@@ -4329,6 +4425,42 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
                 continue;
             }
 
+            if (res.part->is_duplicate)
+            {
+                /// The copy of a part listed only on another disk (moved there) replaces it under the same lock, so its rows stay
+                /// visible. Its unique key links stay: they are keyed by the part info, which the copy shares. Its contents are the
+                /// same (same checksums), so the serialization hints do not change.
+                auto part_lock = lockParts();
+                fiu_do_on(FailPoints::merge_tree_refresh_parts_commit_throw_once,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure into the commit of part {} in MergeTreeData::refreshDataPartsOnce", res.part->name);
+                });
+                auto it = data_parts_by_info.find(res.part->info);
+                if (it == data_parts_by_info.end() || (*it)->getState() != DataPartState::Active)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "The part replaced by the copy of {} is not active", res.part->name);
+                DataPartsVector moved_parts{*it};
+
+                /// Everything that can throw is done above: an exception between removing the moved part and adding its copy
+                /// would leave neither of them active.
+                NOEXCEPT_SCOPE({
+                    outdateRemovedPartsLocally(moved_parts, part_lock);
+                    modifyPartState(moved_parts.front(), DataPartState::Deleting, part_lock);
+                    data_parts_indexes.erase(it);
+
+                    res.part->is_duplicate = false;
+                    res.part->is_temp = false;
+                    res.part->setState(DataPartState::PreActive);
+                    auto part_it = data_parts_indexes.insert(res.part).first;
+                    modifyPartState(part_it, DataPartState::Active, part_lock);
+                    addPartContributionToColumnAndSecondaryIndexSizes(res.part);
+                    addPartContributionToUncompressedBytesInPatches(res.part);
+                    addPartContributionToDataVolume(res.part);
+                });
+                /// As for a forgotten part: a part created later under this name on the old disk must not read its cache entries.
+                asMutableDeletingPart(moved_parts.front())->clearCaches();
+                invalidate_caches_of_reused_names();
+            }
+            else
             {
                 /// Declared before the lock: on an exception its destructor rolls back under `lockParts`.
                 Transaction transaction(*this, nullptr);
@@ -4351,6 +4483,9 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
     has_non_adaptive_index_granularity_parts = have_non_adaptive_parts;
     has_lightweight_delete_parts = have_lightweight_in_parts;
     transactions_enabled = have_parts_with_version_metadata;
+
+    /// The rest are covered by a listed part. Forgotten only after it is committed, so their rows stay visible meanwhile.
+    forget_unlisted_parts([](const IMergeTreeDataPart &) { return true; });
 
     auto old_parts = grabOldParts(true);
 
