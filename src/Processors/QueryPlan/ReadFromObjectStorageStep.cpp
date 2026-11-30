@@ -39,7 +39,6 @@
 #include <Processors/Formats/Impl/Parquet/FileStatistics.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
-#include <Storages/Statistics/DistinctValuesFromCompressedSize.h>
 #include <Storages/Statistics/Statistics.h>
 
 #include <algorithm>
@@ -67,7 +66,6 @@ namespace Setting
     extern const SettingsBool parallelize_output_from_storages;
     extern const SettingsBool use_statistics;
     extern const SettingsBool use_parquet_metadata_statistics;
-    extern const SettingsBool estimate_distinct_values_from_metadata;
     extern const SettingsBool s3_validate_etag_on_read;
     extern const SettingsBool azure_validate_etag_on_read;
     extern const SettingsBool use_query_condition_cache;
@@ -231,9 +229,6 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
         String name;
         DataTypePtr type;
         UInt64 rows = 0;
-        UInt64 compressed_bytes = 0;
-        /// All column chunks keep the repetition of the values, see `ParquetColumnSummary`.
-        bool compressed_size_measures_repetition = true;
         /// All files have the column, and all its column chunks are dictionary-encoded.
         bool fully_dictionary_encoded = true;
         std::optional<UInt64> max_dictionary_values = {};
@@ -294,8 +289,6 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
             }
             const auto & column = it->second;
             target.rows += column.rows;
-            target.compressed_bytes += column.compressed_bytes;
-            target.compressed_size_measures_repetition = target.compressed_size_measures_repetition && column.compressed_size_measures_repetition;
             target.fully_dictionary_encoded = target.fully_dictionary_encoded && column.fully_dictionary_encoded && column.max_dictionary_values;
             if (column.max_dictionary_values)
                 target.max_dictionary_values = std::max(target.max_dictionary_values.value_or(0), *column.max_dictionary_values);
@@ -311,15 +304,16 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
     }
 
     /// A dictionary page has the distinct values of its column chunk, a sample of the rows; the files mostly share their
-    /// values, so the largest estimate from a dictionary counts them. Otherwise, the compressed size.
+    /// values, so the largest estimate from a dictionary counts them. Other columns get no number. The compressed size,
+    /// as `estimate_distinct_values_from_metadata` takes it for `MergeTree`, is not used: a general purpose codec also
+    /// compresses the runs of equal values of sorted rows (100000 rows of 5000 sorted values take 10 KB, which would
+    /// say 2 values), and unlike the sorting key of a `MergeTree` table, the order of the rows of a file is unknown.
     VectorWithMemoryTracking<std::optional<UInt64>> distinct_values(targets.size());
     for (size_t i = 0; i < targets.size(); ++i)
     {
         auto & target = targets[i];
         if (target.fully_dictionary_encoded && target.max_dictionary_values)
             distinct_values[i] = target.max_dictionary_values;
-        else if (settings[Setting::estimate_distinct_values_from_metadata] && target.compressed_size_measures_repetition)
-            distinct_values[i] = estimateDistinctValuesFromCompressedSize(target.rows, target.compressed_bytes);
 
         /// A column without the NULL counts (the writer may omit them) still has its number of distinct values, so it
         /// gets the statistics with an unknown NULL count, as an Iceberg column with only the sizes of its files.

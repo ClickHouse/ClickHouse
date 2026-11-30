@@ -4,8 +4,8 @@
 
 # The compressed size of a delta-encoded Parquet column does not tell its number of distinct values: the 100000
 # unique sorted keys of `05896_delta_binary_packed_unique_keys.parquet` (one row group, `DELTA_BINARY_PACKED`, ZSTD)
-# take 522 bytes, which would be estimated as a single value and the self-join as 10 billion rows. Such a column
-# gets no estimate from its size, as a `MergeTree` column with `CODEC(Delta)`. The file is written by pyarrow,
+# take 522 bytes, which would be estimated as a single value and the self-join as 10 billion rows. A Parquet column
+# gets no estimate from its size (see also 05962_join_order_ndv_parquet_sorted_plain). The file is written by pyarrow,
 # because ClickHouse does not write the delta encodings.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
