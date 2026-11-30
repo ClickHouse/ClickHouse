@@ -9007,6 +9007,9 @@ void MergeTreeData::forcefullyMovePartToDetachedAndRemoveFromMemory(const MergeT
     /// few lines below.
     DataPartPtr part = *it_part; // NOLINT
 
+    /// Below, a detach skipped for lack of a free name would still erase the part from memory.
+    part->checkCanPickNameInDetached(prefix);
+
     if (part->getState() == DataPartState::Active)
     {
         removePartContributionToDataVolume(part);

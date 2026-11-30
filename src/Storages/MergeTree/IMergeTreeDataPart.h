@@ -599,8 +599,8 @@ public:
     virtual DataPartStoragePtr makeCloneInDetached(const String & prefix, const StorageMetadataPtr & metadata_snapshot,
                                                    const DiskTransactionPtr & disk_transaction) const;
 
-    /// Throws `DIRECTORY_ALREADY_EXISTS` if `makeCloneInDetached` with this prefix could not pick a free
-    /// directory name in `detached/` right now. Lets a caller fail before an irreversible step.
+    /// Throws `DIRECTORY_ALREADY_EXISTS` if `renameToDetached`, or `makeCloneInDetached` without a prefix, could
+    /// not pick a free directory name in `detached/` right now. Lets a caller fail before an irreversible step.
     void checkCanPickNameInDetached(const String & prefix) const { (void)getRelativePathForDetachedPart(prefix, /* broken */ false); }
 
     /// Makes full clone of part in specified subdirectory (relative to storage data directory, e.g. "detached") on another disk

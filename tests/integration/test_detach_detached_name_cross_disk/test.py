@@ -378,6 +378,49 @@ def test_other_exceptions_still_propagate_when_ignoring_errors(start_cluster):
         node.query(f"DETACH TABLE {table} PERMANENTLY SYNC")
 
 
+def test_exhausted_names_do_not_forget_the_part_on_restore_replica(start_cluster):
+    """A forced detach that cannot pick a free name must keep the part in the table.
+
+    SYSTEM RESTORE REPLICA detaches every part via forcefullyMovePartToDetachedAndRemoveFromMemory,
+    which passes ignore_error = true on a Replicated table and then erases the part from memory. If
+    the detach were skipped there, the part would be forgotten while still sitting in its directory.
+    """
+    table = "keep_" + uuid.uuid4().hex[:8]
+    node.query(
+        f"""
+        CREATE TABLE {table} (k UInt64, v String)
+        ENGINE = ReplicatedMergeTree('/clickhouse/{table}', 'r1') ORDER BY k
+        SETTINGS storage_policy = 'two_disks', old_parts_lifetime = 100000
+        """
+    )
+    node.query(f"SYSTEM STOP MERGES {table}")
+    node.query(f"INSERT INTO {table} {INSERT_SETTINGS} VALUES (1, 'live')")
+    part = active_part(table)
+    assert part != ""
+
+    other = "jbod2" if active_disk(table) == "jbod1" else "jbod1"
+    fill_every_candidate_name(table, other, part)
+
+    # RESTORE REPLICA requires the replica to be readonly with no metadata in Keeper.
+    cluster.get_kazoo_client("zoo1").delete(f"/clickhouse/{table}", recursive=True)
+    node.query(f"SYSTEM RESTART REPLICA {table}")
+    assert (
+        node.query(f"SELECT is_readonly FROM system.replicas WHERE table = '{table}'").strip()
+        == "1"
+    )
+
+    try:
+        error = node.query_and_get_error(f"SYSTEM RESTORE REPLICA {table}")
+        assert "DIRECTORY_ALREADY_EXISTS" in error, error
+
+        # The part was refused before it left the working set, so it is still served.
+        assert active_part(table) == part
+        assert node.query(f"SELECT v FROM {table}").strip() == "live"
+    finally:
+        # Same reason as above: a readonly replica without metadata in Keeper cannot be dropped.
+        node.query(f"DETACH TABLE {table} PERMANENTLY SYNC")
+
+
 def test_single_disk_policy_is_unaffected(start_cluster):
     """Control: with one disk the table-wide predicate must answer like the old own-disk probe."""
     for name in ("src_one", "dst_one"):
