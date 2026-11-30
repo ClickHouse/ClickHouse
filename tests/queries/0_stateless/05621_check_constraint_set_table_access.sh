@@ -7,7 +7,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A `CHECK` constraint may use a `Set` table on the right-hand side of `IN`. Whether the table exists and which
 # engine it has decides whether the constraint is accepted, so the outcome must not reveal a table the user
 # cannot see: without access to the table, `CREATE TABLE` and `ALTER TABLE ... ADD CONSTRAINT` fail with
-# `ACCESS_DENIED`, whether the table is a `Set` table, a `MergeTree` table, or does not exist.
+# `ACCESS_DENIED`, whether the table is a `Set` table, a `MergeTree` table, or does not exist. The same holds for
+# `ALTER TABLE ... ON CLUSTER`, whose hosts validate the constraint without the user's access rights.
 
 SECRET_DB="${CLICKHOUSE_DATABASE}_secret"
 USER="u_${CLICKHOUSE_TEST_UNIQUE_NAME}"
@@ -22,6 +23,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE USER ${USER};
     GRANT CREATE TABLE, ALTER ADD CONSTRAINT ON ${CLICKHOUSE_DATABASE}.* TO ${USER};
     GRANT TABLE ENGINE ON MergeTree TO ${USER};
+    GRANT CLUSTER ON *.* TO ${USER};
 "
 
 for target in set_target mt_target absent_target
@@ -32,6 +34,9 @@ do
         ENGINE = MergeTree ORDER BY x" 2>&1 | grep -o -m1 'ACCESS_DENIED\|BAD_ARGUMENTS'
     $CLICKHOUSE_CLIENT --user "${USER}" -q "
         ALTER TABLE ${CLICKHOUSE_DATABASE}.t_alter ADD CONSTRAINT c CHECK x IN ${SECRET_DB}.${target}" 2>&1 | grep -o -m1 'ACCESS_DENIED\|BAD_ARGUMENTS'
+    $CLICKHOUSE_CLIENT --user "${USER}" --distributed_ddl_output_mode=none -q "
+        ALTER TABLE ${CLICKHOUSE_DATABASE}.t_alter ON CLUSTER test_shard_localhost
+        ADD CONSTRAINT c CHECK x IN ${SECRET_DB}.${target}" 2>&1 | grep -o -m1 'ACCESS_DENIED\|BAD_ARGUMENTS'
 done
 
 echo "--- granted"
