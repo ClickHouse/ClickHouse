@@ -122,6 +122,8 @@ private:
     [[nodiscard]] BSON::DocumentBuilder makeHelloCommand(bool legacy) const;
     Int32 nextRequestId();
 
+    /// Throws `BAD_ARGUMENTS` if the command cannot be sent as it is.
+    void checkCommand(std::string_view database, const BSON::DocumentView & command) const;
     void sendMessage(std::string_view database, const BSON::DocumentView & command, Int32 request_id, bool compress);
     void sendLegacyQuery(const BSON::DocumentView & command, Int32 request_id);
     BSON::Document receiveReply(Int32 request_id);

@@ -740,9 +740,24 @@ URI::URI(const String & connection_string_) : connection_string(connection_strin
 
     /// TLS.
     {
-        /// A DNS seed list implies TLS.
-        if (is_srv && !has_option("tls") && !has_option("ssl"))
-            tls = true;
+        /// Without an explicit choice, a DNS seed list and every option that configures TLS imply it.
+        /// A boolean option with an empty value is not counted: it is ignored above.
+        auto has_value = [&](std::string_view name)
+        {
+            auto option = find_option(name);
+            return option != options.end() && !option->second.empty();
+        };
+        if (!has_value("tls") && !has_value("ssl"))
+        {
+            tls = is_srv
+                || has_option("tlscafile") || has_option("sslcertificateauthorityfile")
+                || has_option("tlscertificatekeyfile") || has_option("sslclientcertificatekeyfile")
+                || has_option("tlscertificatekeyfilepassword") || has_option("sslclientcertificatekeypassword")
+                || has_value("tlsallowinvalidcertificates") || has_value("sslallowinvalidcertificates")
+                || has_value("tlsallowinvalidhostnames") || has_value("sslallowinvalidhostnames")
+                || has_value("tlsinsecure") || has_value("tlsdisableocspendpointcheck")
+                || has_value("tlsdisablecertificaterevocationcheck");
+        }
 
         const bool has_allow_invalid_certificates = has_option("tlsallowinvalidcertificates") || has_option("sslallowinvalidcertificates");
         const bool has_allow_invalid_hostnames = has_option("tlsallowinvalidhostnames") || has_option("sslallowinvalidhostnames");

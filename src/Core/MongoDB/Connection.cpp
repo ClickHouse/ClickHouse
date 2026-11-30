@@ -19,6 +19,7 @@
 #if USE_SSL
 #    include <Common/OpenSSLHelpers.h>
 #    include <Poco/Net/Context.h>
+#    include <Poco/Net/DistrustedCertificates.h>
 #    include <Poco/Net/SecureStreamSocket.h>
 #    include <openssl/ssl.h>
 #endif
@@ -78,6 +79,13 @@ constexpr Int32 max_allowed_message_size = 1 << 30;
 
 /// A command document is allowed to exceed the limit for a document by this much.
 constexpr size_t command_size_allowance = 16 * 1024;
+
+/// A replica set has up to 50 members. A server that names more is not followed.
+constexpr size_t max_replica_set_members = 100;
+
+/// The bound for the time of the last write of a replica set member, in milliseconds since the epoch in both
+/// directions. It is far beyond any real date, and lets the dates be subtracted without an overflow.
+constexpr Int64 max_last_write_date = 1LL << 60;
 
 /// The flags of `OP_MSG`.
 constexpr UInt32 msg_flag_checksum_present = 1 << 0;
@@ -165,6 +173,23 @@ Strings getStrings(const BSON::Element & element)
     return res;
 }
 
+#if USE_SSL
+/// OpenSSL calls it for every certificate of the chain, with `ok` set if it has found no errors.
+int verifyCertificate(int ok, X509_STORE_CTX * store)
+{
+    if (X509 * certificate = X509_STORE_CTX_get_current_cert(store))
+    {
+        const int distrusted = Poco::Net::checkDistrustedCertificate(certificate);
+        if (distrusted != X509_V_OK)
+        {
+            X509_STORE_CTX_set_error(store, distrusted);
+            return 0;
+        }
+    }
+    return ok;
+}
+#endif
+
 void writeHeader(WriteBuffer & out, size_t message_size, Int32 request_id, Int32 operation)
 {
     writeBinaryLittleEndian(static_cast<Int32>(message_size), out);
@@ -217,6 +242,12 @@ std::shared_ptr<TLSContext> makeTLSContext(const URI & uri)
     res->context = new Poco::Net::Context(Poco::Net::Context::CLIENT_USE, params);
     /// Checks that the certificate is issued for the host name.
     res->context->enableExtendedCertificateVerification(!uri.tls_allow_invalid_certificates && !uri.tls_allow_invalid_hostnames);
+
+    /// The context asks the certificate handler of the server configuration (`openSSL.client.invalidCertificateHandler`)
+    /// whether to accept a certificate that failed the verification. For MongoDB only the options of the
+    /// connection string decide that, as it was with the official driver.
+    if (!uri.tls_allow_invalid_certificates)
+        SSL_CTX_set_verify(res->context->sslContext(), SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, verifyCertificate);
 
     if (!uri.tls_certificate_key_file.empty())
     {
@@ -436,8 +467,14 @@ void Connection::parseHello(const BSON::Document & reply)
         for (const auto & host : getStrings(element))
         {
             auto parsed = HostAndPort::parse(host);
-            if (std::find(description.hosts.begin(), description.hosts.end(), parsed) == description.hosts.end())
-                description.hosts.push_back(std::move(parsed));
+            if (std::find(description.hosts.begin(), description.hosts.end(), parsed) != description.hosts.end())
+                continue;
+
+            if (description.hosts.size() >= max_replica_set_members)
+                throw Exception(
+                    ErrorCodes::MONGODB_ERROR, "MongoDB server {} names more than {} members of its replica set",
+                    address.toString(), max_replica_set_members);
+            description.hosts.push_back(std::move(parsed));
         }
     };
 
@@ -476,7 +513,7 @@ void Connection::parseHello(const BSON::Document & reply)
         else if (name == "lastWrite" && element.type() == BSONType::DOCUMENT)
         {
             if (const auto date = element.getDocument().find("lastWriteDate"); date && date->type() == BSONType::DATETIME)
-                description.last_write_date = date->getDateTime();
+                description.last_write_date = std::clamp(date->getDateTime(), -max_last_write_date, max_last_write_date);
         }
         else if (name == "minWireVersion")
             description.min_wire_version = getInt32(element);
@@ -564,6 +601,9 @@ BSON::Document Connection::runCommand(std::string_view database, const BSON::Doc
 
     const std::string_view command_name = getCommandName(command);
 
+    /// What is wrong with the command itself does not affect the connection.
+    checkCommand(database, command);
+
     BSON::Document reply;
     try
     {
@@ -612,23 +652,26 @@ void Connection::setSocketTimeout(Int32 timeout_ms)
     socket->setSendTimeout(timeout);
 }
 
-void Connection::sendMessage(std::string_view database, const BSON::DocumentView & command, Int32 request_id, bool compress)
+void Connection::checkCommand(std::string_view database, const BSON::DocumentView & command) const
 {
     if (database.empty() || database.contains('\0'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a MongoDB database must be non-empty and must not contain zero bytes");
 
+    if (command.data().size() + database.size() > static_cast<size_t>(description.max_bson_object_size) + command_size_allowance)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The MongoDB command '{}' is too large: {} bytes, the server accepts at most {} bytes",
+            getCommandName(command), command.data().size(), description.max_bson_object_size);
+}
+
+void Connection::sendMessage(std::string_view database, const BSON::DocumentView & command, Int32 request_id, bool compress)
+{
     const std::string_view command_bytes = command.data();
 
     /// The body of the message is the command with one more element, the database: `{..., "$db": "<database>"}`.
     static constexpr std::string_view database_key = "$db";
     const size_t database_element_size = 1 + database_key.size() + 1 + 4 + database.size() + 1;
     const size_t body_size = command_bytes.size() + database_element_size;
-
-    if (body_size > static_cast<size_t>(description.max_bson_object_size) + command_size_allowance)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "The MongoDB command '{}' is too large: {} bytes, the server accepts at most {} bytes",
-            getCommandName(command), body_size, description.max_bson_object_size);
 
     /// The flags, the kind of the section, and the only section: the body.
     const size_t payload_size = 4 + 1 + body_size;

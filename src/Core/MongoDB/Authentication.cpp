@@ -26,6 +26,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
     extern const int MONGODB_CANNOT_AUTHENTICATE;
     extern const int MONGODB_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -56,6 +57,31 @@ constexpr UInt64 min_scram_iterations = 4096;
 constexpr UInt64 max_scram_iterations = 10'000'000;
 
 constexpr size_t scram_nonce_size = 24;
+
+/// Decodes base64 strictly: `base64Decode` stops at the first wrong character and returns what it has got.
+bool tryDecodeBase64(std::string_view encoded, String & decoded)
+{
+    if (encoded.size() % 4 != 0)
+        return false;
+
+    size_t padding = 0;
+    for (size_t i = 0; i < encoded.size(); ++i)
+    {
+        const char c = encoded[i];
+        if (c == '=')
+        {
+            /// Only at the end, at most two.
+            if (i + 2 < encoded.size())
+                return false;
+            ++padding;
+        }
+        else if (padding != 0 || !(isAlphaNumericASCII(c) || c == '+' || c == '/'))
+            return false;
+    }
+
+    decoded = base64Decode(String(encoded));
+    return true;
+}
 
 /// The value of an attribute of a SCRAM message (`r=...,s=...,i=...`), or an empty string.
 std::string_view getScramAttribute(std::string_view message, char name)
@@ -245,14 +271,8 @@ String ScramClient::getClientFinalMessage(std::string_view server_first_message)
         throw Exception(ErrorCodes::MONGODB_ERROR, "the server sent an invalid SCRAM nonce");
 
     String salt;
-    try
-    {
-        salt = base64Decode(String(salt_base64));
-    }
-    catch (const Exception &)
-    {
+    if (!tryDecodeBase64(salt_base64, salt))
         throw Exception(ErrorCodes::MONGODB_ERROR, "the server sent an invalid SCRAM salt");
-    }
     if (salt.empty())
         throw Exception(ErrorCodes::MONGODB_ERROR, "the server sent an empty SCRAM salt");
 
@@ -293,14 +313,8 @@ void ScramClient::checkServerFinalMessage(std::string_view server_final_message)
         throw Exception(ErrorCodes::MONGODB_ERROR, "the server reports the SCRAM error '{}'", error);
 
     String received_signature;
-    try
-    {
-        received_signature = base64Decode(String(getScramAttribute(server_final_message, 'v')));
-    }
-    catch (const Exception &)
-    {
+    if (!tryDecodeBase64(getScramAttribute(server_final_message, 'v'), received_signature))
         throw Exception(ErrorCodes::MONGODB_ERROR, "the server sent an invalid SCRAM signature");
-    }
 
     if (server_signature.empty() || received_signature.size() != server_signature.size()
         || CRYPTO_memcmp(received_signature.data(), server_signature.data(), server_signature.size()) != 0)
@@ -367,7 +381,8 @@ void authenticate(Connection & connection, const URI & uri)
     }
     catch (const Exception & e)
     {
-        if (e.code() != ErrorCodes::MONGODB_ERROR)
+        /// The server refused, or its replies are not what the conversation expects.
+        if (e.code() != ErrorCodes::MONGODB_ERROR && e.code() != ErrorCodes::INCORRECT_DATA)
             throw;
 
         throw Exception(

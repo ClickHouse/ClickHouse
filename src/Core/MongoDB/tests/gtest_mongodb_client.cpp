@@ -183,6 +183,11 @@ TEST(MongoDBBSON, Decimal128)
     EXPECT_EQ(BSON::Decimal128::parse("10000000000000000000000000000000000000").toString(), "1.000000000000000000000000000000000E+37");
     EXPECT_EQ(BSON::Decimal128::parse("0E7000").toString(), "0E+6111");
 
+    /// A significand of more than 34 digits is not canonical and stands for zero.
+    EXPECT_EQ((BSON::Decimal128{.low = 0x378d8e63ffffffffULL, .high = 0x3041ed09bead87c0ULL}).toString(), "9999999999999999999999999999999999");
+    EXPECT_EQ((BSON::Decimal128{.low = 0x378d8e6400000000ULL, .high = 0x3041ed09bead87c0ULL}).toString(), "0");
+    EXPECT_EQ((BSON::Decimal128{.low = 1, .high = 0x6c10000000000000ULL}).toString(), "0");
+
     /// Not a number, or not representable exactly.
     for (const char * text : {"", "+", ".", "1.2.3", "1e", "1e+-2", "abc", "1x", "12345678901234567890123456789012345", "1E6145", "1E-6177", "infinit"})
         EXPECT_EQ(thrownCode([&] { BSON::Decimal128::parse(text); }), ErrorCodes::BAD_ARGUMENTS) << text;
@@ -239,6 +244,16 @@ TEST(MongoDBURI, Parse)
         EXPECT_TRUE(MongoDB::URI("mongodb://h/db?").database == "db");
         /// The options can follow the hosts directly.
         EXPECT_TRUE(MongoDB::URI("mongodb://h?tls=true").tls);
+    }
+    {
+        /// An option that configures TLS implies it, unless TLS is switched off explicitly.
+        EXPECT_TRUE(MongoDB::URI("mongodb://h/db?tlsCAFile=%2Fca.pem").tls);
+        EXPECT_TRUE(MongoDB::URI("mongodb://h/db?sslClientCertificateKeyFile=%2Fkey.pem").tls);
+        EXPECT_TRUE(MongoDB::URI("mongodb://h/db?tlsAllowInvalidCertificates=true").tls);
+        EXPECT_TRUE(MongoDB::URI("mongodb://h/db?tlsInsecure=false").tls);
+        EXPECT_FALSE(MongoDB::URI("mongodb://h/db?tls=false&tlsCAFile=%2Fca.pem").tls);
+        EXPECT_FALSE(MongoDB::URI("mongodb://h/db?tlsInsecure=").tls);
+        EXPECT_FALSE(MongoDB::URI("mongodb://h/db?appName=tls").tls);
     }
     {
         /// The default database of the user depends on the mechanism.
@@ -335,6 +350,8 @@ TEST(MongoDBAuthentication, Scram)
         client.checkServerFinalMessage("v=rmF9pqV8S7suAoZWja4dJRkFsKQ=");
         EXPECT_EQ(thrownCode([&] { client.checkServerFinalMessage("v=rmF9pqV8S7suAoZWja4dJRkFsKq="); }), ErrorCodes::MONGODB_ERROR);
         EXPECT_EQ(thrownCode([&] { client.checkServerFinalMessage("e=other-error"); }), ErrorCodes::MONGODB_ERROR);
+        /// Garbage after a right signature is not ignored.
+        EXPECT_EQ(thrownCode([&] { client.checkServerFinalMessage("v=rmF9pqV8S7suAoZWja4dJRkFsKQ=!!!!"); }), ErrorCodes::MONGODB_ERROR);
     }
     {
         /// The example of RFC 7677.
@@ -377,6 +394,9 @@ TEST(MongoDBAuthentication, Scram)
     EXPECT_EQ(final_message_code("r=nonceSERVER,s=c2FsdA==,i=1"), ErrorCodes::MONGODB_ERROR);
     EXPECT_EQ(final_message_code("r=nonceSERVER,s=c2FsdA==,i=4000000000"), ErrorCodes::MONGODB_ERROR);
     EXPECT_EQ(final_message_code("r=nonceSERVER,s=,i=4096"), ErrorCodes::MONGODB_ERROR);
+    EXPECT_EQ(final_message_code("r=nonceSERVER,s=c2FsdA==!!,i=4096"), ErrorCodes::MONGODB_ERROR);
+    EXPECT_EQ(final_message_code("r=nonceSERVER,s=c2Fs=A==,i=4096"), ErrorCodes::MONGODB_ERROR);
+    EXPECT_EQ(final_message_code("r=nonceSERVER,s=c2FsdA=,i=4096"), ErrorCodes::MONGODB_ERROR);
     EXPECT_EQ(final_message_code("r=nonceSERVER,i=4096"), ErrorCodes::MONGODB_ERROR);
     EXPECT_EQ(final_message_code("e=unknown-user"), ErrorCodes::MONGODB_ERROR);
 }

@@ -11,7 +11,10 @@ misbehave in a way that a real server never does: this is what the tests of malf
 Every command other than the handshake and the authentication is appended to the log file as a line of JSON,
 together with the role of the server that received it, so that a test can show what the client has sent.
 
-Usage: fake_mongodb_server.py --port-file FILE --log FILE [--topology standalone|replica_set|sharded] [--auth]
+The application name of the connection string (`appName`) selects a handshake that a real server never makes,
+see `hello`.
+
+Usage: fake_mongodb_server.py --port-file FILE --log FILE [--topology standalone|replica_set|sharded] [--auth] [--host ADDRESS]
 
 The servers listen on free ports that the kernel selects, and the ports are written to the port file, one per line:
 - standalone: the server;
@@ -316,6 +319,8 @@ COLLECTIONS = {
     ),
     "numbers": ([{"x": i, "s": f"row {i}"} for i in range(10)], 3),
     "empty": ([], 100),
+    # A number that no integer type can hold.
+    "out_of_range": ([{"x": 1e300}], 100),
     "dictionary": ([{"id": i, "key": f"k{i}", "value": f"value {i}", "number": i * 10} for i in range(5)], 2),
 }
 
@@ -327,6 +332,7 @@ class Deployment:
         self.cursors = {}
         self.last_cursor_id = 1000
         self.servers = []
+        self.handshakes = 0
 
     def log(self, role, command):
         with self.lock:
@@ -416,6 +422,22 @@ class Handler(socketserver.StreamRequestHandler):
             reply["lastWrite"] = {"lastWriteDate": DateTime(1577836800000)}
         elif topology == "sharded":
             reply["msg"] = "isdbgrid"
+
+        application = command.get("client", {}).get("application", {}).get("name", "")
+        port = self.server.server_address[1]
+        if application == "many_members":
+            # A member of a replica set that names more members than a replica set can have.
+            reply.update({"ismaster": False, "isWritablePrimary": False, "secondary": True, "setName": "rs"})
+            reply["hosts"] = [f"127.1.{i // 250}.{i % 250 + 1}:{port}" for i in range(1000)]
+        elif application == "endless_discovery":
+            # A secondary that names a primary at yet another address, which is this server again.
+            with self.deployment.lock:
+                self.deployment.handshakes += 1
+                i = self.deployment.handshakes
+            next_address = f"127.2.{i // 250}.{i % 250 + 1}:{port}"
+            reply.update({"ismaster": False, "isWritablePrimary": False, "secondary": True, "setName": "rs"})
+            reply["hosts"] = [next_address]
+            reply["primary"] = next_address
 
         if "saslSupportedMechs" in command:
             user = command["saslSupportedMechs"].split(".", 1)[1]
@@ -578,6 +600,7 @@ def main():
     parser.add_argument("--log", required=True)
     parser.add_argument("--topology", default="standalone", choices=["standalone", "replica_set", "sharded"])
     parser.add_argument("--auth", action="store_true")
+    parser.add_argument("--host", default="127.0.0.1")
     arguments = parser.parse_args()
 
     # For the encoding of a deeply nested document.
@@ -586,7 +609,7 @@ def main():
     deployment = Deployment(arguments)
     roles = {"standalone": ["standalone"], "replica_set": ["primary", "secondary"], "sharded": ["mongos"]}[arguments.topology]
     for role in roles:
-        server = Server(("127.0.0.1", 0), Handler)
+        server = Server((arguments.host, 0), Handler)
         server.deployment = deployment
         server.role = role
         deployment.servers.append(server)

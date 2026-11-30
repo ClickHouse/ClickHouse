@@ -19,7 +19,11 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
+#include <base/TypeName.h>
 #include <base/range.h>
+
+#include <cmath>
+#include <limits>
 
 namespace DB
 {
@@ -29,6 +33,7 @@ namespace ErrorCodes
 extern const int TYPE_MISMATCH;
 extern const int NOT_IMPLEMENTED;
 extern const int TOO_DEEP_RECURSION;
+extern const int VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE;
 }
 
 namespace
@@ -159,7 +164,21 @@ T elementAsNumber(const BSON::Element & value, const String & name)
         case BSONType::INT64:
             return static_cast<T>(value.getInt64());
         case BSONType::DOUBLE:
-            return static_cast<T>(value.getDouble());
+        {
+            const Float64 number = value.getDouble();
+            /// The conversion to an integer that cannot hold the value is undefined, so it is refused.
+            /// The fraction is dropped, as it always was. The upper bound is the first number that does not fit.
+            if constexpr (std::is_integral_v<T>)
+            {
+                const Float64 truncated = std::trunc(number);
+                if (!(truncated >= static_cast<Float64>(std::numeric_limits<T>::lowest())
+                        && truncated < static_cast<Float64>(std::numeric_limits<T>::max()) + 1.0))
+                    throw Exception(
+                        ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+                        "The value {} cannot be converted to the type {} of the column {}", number, TypeName<T>, name);
+            }
+            return static_cast<T>(number);
+        }
         case BSONType::STRING:
             return parse<T>(value.getString());
         default:

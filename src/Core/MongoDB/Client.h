@@ -5,6 +5,7 @@
 #include <Core/MongoDB/URI.h>
 
 #include <Common/Logger.h>
+#include <Common/Stopwatch.h>
 
 #include <memory>
 #include <optional>
@@ -78,7 +79,8 @@ private:
     friend class Cursor;
 
     /// Returns null and describes in `errors` why every server was unsuitable or unreachable.
-    std::unique_ptr<Connection> trySelectServer(String & errors);
+    /// The stopwatch measures the time since the search has begun: it is bounded by `serverSelectionTimeoutMS`.
+    std::unique_ptr<Connection> trySelectServer(String & errors, const Stopwatch & watch);
 
     /// Whether the connection string names one server to talk to, whatever it is.
     [[nodiscard]] bool isSingleServerTopology() const;

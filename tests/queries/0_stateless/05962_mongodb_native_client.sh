@@ -49,7 +49,7 @@ show_log()
 error_of()
 {
     $CLICKHOUSE_CLIENT -q "$1" 2>&1 \
-        | grep -o -m1 -E 'MONGODB_CANNOT_AUTHENTICATE|MONGODB_ERROR|ALL_CONNECTION_TRIES_FAILED|INCORRECT_DATA|CANNOT_READ_ALL_DATA|ATTEMPT_TO_READ_AFTER_EOF|NOT_IMPLEMENTED|BAD_ARGUMENTS|TYPE_MISMATCH|TOO_DEEP_RECURSION' \
+        | grep -o -m1 -E 'MONGODB_CANNOT_AUTHENTICATE|MONGODB_ERROR|ALL_CONNECTION_TRIES_FAILED|INCORRECT_DATA|VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE|CANNOT_READ_ALL_DATA|ATTEMPT_TO_READ_AFTER_EOF|NOT_IMPLEMENTED|BAD_ARGUMENTS|TYPE_MISMATCH|TOO_DEEP_RECURSION' \
         || echo 'no error'
 }
 
@@ -75,6 +75,8 @@ error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', 'doc
 error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', 'double DateTime')"
 error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', 'binary UUID')"
 error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'types', '', '', 'array Array(Array(Int32))')"
+error_of "SELECT * FROM mongodb('127.0.0.1:${PORT}', 'db', 'out_of_range', '', '', 'x Int64')"
+$CLICKHOUSE_CLIENT -q "SELECT x FROM mongodb('127.0.0.1:${PORT}', 'db', 'out_of_range', '', '', 'x Float64')"
 : > "$WORK_DIR/standalone.log"
 
 echo '--- A cursor with several batches'
@@ -166,13 +168,22 @@ show_log sharded '"find"'
 error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs', 'numbers', 'x Int32')"
 
 
-start_deployment misbehaving
+# This deployment listens on all addresses, so that it can name itself by an endless list of loopback addresses.
+start_deployment misbehaving --host 0.0.0.0
 PORT=${PORTS[0]}
 
 echo '--- What this client does not support'
 error_of "SELECT * FROM mongodb('mongodb+srv://cluster.example.com/db', 'numbers', 'x Int32')"
 error_of "SELECT * FROM mongodb('mongodb://%2Ftmp%2Fmongodb-27017.sock/db', 'numbers', 'x Int32')"
 error_of "SELECT * FROM mongodb('mongodb://127.0.0.1:${PORT}', 'numbers', 'x Int32')"
+
+echo '--- A single server with directConnection=false'
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?directConnection=false', 'numbers', 'x Int32')"
+
+echo '--- The search for a server is bounded'
+error_of "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&appName=many_members', 'numbers', 'x Int32')"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM mongodb('mongodb://127.0.0.1:${PORT}/db?replicaSet=rs&appName=endless_discovery', 'numbers', 'x Int32')" 2>&1 \
+    | grep -o -m1 -E 'ALL_CONNECTION_TRIES_FAILED|the search is stopped after 100 servers' | sort -u
 
 echo '--- Replies that a real server does not send'
 for collection in server_error malformed_document unterminated_document not_a_document malformed_field deeply_nested no_cursor \

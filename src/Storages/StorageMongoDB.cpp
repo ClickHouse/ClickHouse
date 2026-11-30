@@ -41,6 +41,7 @@
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
 
+#include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
@@ -787,7 +788,11 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
             auto limit_value = limit ? limit->getValue().safeGet<UInt64>() : 0;
             auto offset_value = offset ? offset->getValue().safeGet<UInt64>() : 0;
 
-            options.limit = static_cast<Int64>(limit_value + offset_value);
+            /// A sum that does not fit means no limit.
+            UInt64 limit_with_offset = 0;
+            if (!common::addOverflow(limit_value, offset_value, limit_with_offset)
+                && limit_with_offset <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+                options.limit = static_cast<Int64>(limit_with_offset);
         }
     }
 

@@ -76,6 +76,8 @@ TYPE_MISMATCH
 TYPE_MISMATCH
 TYPE_MISMATCH
 TYPE_MISMATCH
+VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
+1e300
 --- A cursor with several batches
 10	45	row 0	row 9
 {"server": "standalone", "command": {"find": "numbers", "filter": {}, "projection": {"x": 1, "s": 1}, "$db": "db"}}
@@ -150,6 +152,12 @@ ALL_CONNECTION_TRIES_FAILED
 NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 BAD_ARGUMENTS
+--- A single server with directConnection=false
+10
+--- The search for a server is bounded
+ALL_CONNECTION_TRIES_FAILED
+ALL_CONNECTION_TRIES_FAILED
+the search is stopped after 100 servers
 --- Replies that a real server does not send
 server_error: MONGODB_ERROR
 malformed_document: MONGODB_ERROR

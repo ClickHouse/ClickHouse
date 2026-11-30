@@ -6,6 +6,7 @@
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
 #include <base/defines.h>
+#include <base/scope_guard.h>
 #include <base/sleep.h>
 
 #include <Poco/Exception.h>
@@ -51,6 +52,10 @@ constexpr Int32 smallest_max_staleness_seconds = 90;
 
 /// The code of the server for a collection that does not exist.
 constexpr Int64 error_code_namespace_not_found = 26;
+
+/// How many servers a search for a suitable one contacts at most. A replica set has up to 50 members.
+/// The members name each other, so without a limit a hostile server could keep the search going forever.
+constexpr size_t max_contacted_servers = 100;
 
 /// The failures after which another server can still be suitable.
 bool isServerFailure(int code)
@@ -106,6 +111,7 @@ void filterByStaleness(std::vector<Connection *> & secondaries, const Connection
         {
             /// The servers were asked at different moments, so the difference of the write times is corrected by it.
             const auto & description = secondary->getDescription();
+            /// The dates are bounded when the reply is parsed, so the arithmetic does not overflow.
             const Int64 asked_later_ms
                 = std::chrono::duration_cast<std::chrono::milliseconds>(description.update_time - primary_description.update_time).count();
             const Int64 staleness_ms = asked_later_ms + (*primary_description.last_write_date - *description.last_write_date);
@@ -159,6 +165,15 @@ void Client::connect()
             "MongoDB connection strings with the DNS seed list (`mongodb+srv://`) are not supported, "
             "list the servers in a `mongodb://` connection string instead");
 
+    /// An unescaped '@' in the password ends the user information early, and the rest of the password becomes
+    /// a part of the host name. Such a name is never resolved, so that it does not get into messages.
+    for (const auto & host : uri->hosts)
+        if (host.host.contains('@'))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "A host name in the MongoDB connection string contains '@': the user name or the password "
+                "has unescaped characters, percent-encode them according to RFC 3986");
+
     if (uri->max_staleness_seconds != -1 && uri->max_staleness_seconds < smallest_max_staleness_seconds)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
@@ -170,7 +185,7 @@ void Client::connect()
     while (true)
     {
         errors.clear();
-        if (auto selected = trySelectServer(errors))
+        if (auto selected = trySelectServer(errors, watch))
         {
             selected->authenticate();
             read_preference = makeReadPreference(selected->getDescription());
@@ -192,7 +207,7 @@ void Client::connect()
         errors);
 }
 
-std::unique_ptr<Connection> Client::trySelectServer(String & errors)
+std::unique_ptr<Connection> Client::trySelectServer(String & errors, const Stopwatch & watch)
 {
     auto add_error = [&](const HostAndPort & host, std::string_view message)
     {
@@ -269,6 +284,18 @@ std::unique_ptr<Connection> Client::trySelectServer(String & errors)
         queue.pop_front();
         if (is_visited(host))
             continue;
+
+        /// The search is bounded in the number of servers and in time, whatever the servers say about each other.
+        if (visited.size() >= max_contacted_servers)
+        {
+            add_error(host, fmt::format("the search is stopped after {} servers", max_contacted_servers));
+            break;
+        }
+        if (watch.elapsedMilliseconds() >= static_cast<UInt64>(uri->server_selection_timeout_ms))
+        {
+            add_error(host, fmt::format("the search is stopped after {} ms (serverSelectionTimeoutMS)", uri->server_selection_timeout_ms));
+            break;
+        }
         visited.push_back(host);
 
         auto server = try_connect(host);
@@ -289,6 +316,10 @@ std::unique_ptr<Connection> Client::trySelectServer(String & errors)
 
         if (description.set_name.empty())
         {
+            /// A standalone server that is the only one given is what the user asked for.
+            if (description.type == ServerType::Standalone && uri->hosts.size() == 1 && set_name.empty())
+                return server;
+
             add_error(host, fmt::format("the server is a {}, which cannot be used in a list of servers", toString(description.type)));
             continue;
         }
@@ -556,10 +587,11 @@ Cursor::~Cursor()
         const auto & uri = client.getURI();
         /// A server that stopped responding should not delay the end of the query for long.
         client.connection->setSocketTimeout(std::min(uri.socket_timeout_ms, uri.connect_timeout_ms));
+        SCOPE_EXIT({ client.connection->setSocketTimeout(uri.socket_timeout_ms); });
+
         client.runCommand(
             database,
             BSON::DocumentBuilder().addString("killCursors", collection).addArray("cursors", BSON::ArrayBuilder().addInt64(cursor_id).build()).build());
-        client.connection->setSocketTimeout(uri.socket_timeout_ms);
     }
     catch (...)
     {
@@ -569,8 +601,11 @@ Cursor::~Cursor()
 
 void Cursor::setBatch(BSON::Document && reply, std::string_view batch_name)
 {
+    /// The previous batch is not needed anymore. Until the new one is validated, the cursor has no documents,
+    /// and it keeps its identifier, so that it is closed on the server if the reply turns out to be wrong.
+    batch_iterator = {};
+    batch_end = {};
     batch_owner = std::move(reply);
-    cursor_id = 0;
 
     try
     {
@@ -578,19 +613,21 @@ void Cursor::setBatch(BSON::Document && reply, std::string_view batch_name)
         if (!cursor || cursor->type() != BSONType::DOCUMENT)
             throwInvalidReply("no cursor");
 
+        Int64 new_cursor_id = 0;
+        String new_collection = collection;
         std::optional<BSON::DocumentView> batch;
         for (const auto & element : cursor->getDocument())
         {
             if (element.name() == "id")
             {
-                cursor_id = element.getNumberAsInt64();
+                new_cursor_id = element.getNumberAsInt64();
             }
             else if (element.name() == "ns" && element.type() == BSONType::STRING)
             {
                 /// `<database>.<collection>`: the collection that the cursor reads, which the next batches are asked from.
                 const std::string_view full_name = element.getString();
                 if (const size_t dot = full_name.find('.'); dot != std::string_view::npos && dot + 1 < full_name.size())
-                    collection = full_name.substr(dot + 1);
+                    new_collection = full_name.substr(dot + 1);
             }
             else if (element.name() == batch_name)
             {
@@ -603,15 +640,20 @@ void Cursor::setBatch(BSON::Document && reply, std::string_view batch_name)
         if (!batch)
             throwInvalidReply("the cursor has no batch");
 
-        batch_end = batch->end();
+        BSON::DocumentView::Iterator new_iterator;
         try
         {
-            batch_iterator = batch->begin();
+            new_iterator = batch->begin();
         }
         catch (const Exception & e)
         {
             throwInvalidReply("element of cursor batch is a malformed document: {}", e.message());
         }
+
+        cursor_id = new_cursor_id;
+        collection = std::move(new_collection);
+        batch_iterator = new_iterator;
+        batch_end = batch->end();
     }
     catch (const Exception & e)
     {

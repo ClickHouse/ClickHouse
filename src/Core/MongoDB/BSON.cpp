@@ -309,9 +309,11 @@ String Decimal128::toString() const
 
     const Int32 exponent = biased_exponent - decimal128_exponent_bias;
 
-    /// IEEE 754 interprets a non-canonical significand as zero.
+    /// IEEE 754 interprets a non-canonical significand, one that has more than 34 digits, as zero.
+    /// 10^34 - 1 is 0x1ED09BEAD87C0'378D8E63FFFFFFFF.
+    static constexpr unsigned __int128 max_significand = (static_cast<unsigned __int128>(0x1ED09BEAD87C0ULL) << 64) | 0x378D8E63FFFFFFFFULL;
     unsigned __int128 significand = (static_cast<unsigned __int128>(significand_high) << 64) | low;
-    if (significand_high >> 49)
+    if (significand > max_significand)
         significand = 0;
 
     char digits[40];
@@ -955,7 +957,7 @@ DocumentBuilder::DocumentBuilder() : bytes(4, '\0')
 
 void DocumentBuilder::addHeader(BSONType type, std::string_view name)
 {
-    if (name.find('\0') != std::string_view::npos)
+    if (name.contains('\0'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a BSON element must not contain zero bytes");
 
     bytes += static_cast<char>(type);
