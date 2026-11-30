@@ -27,6 +27,7 @@ ALTER TABLE t\n    (DROP PARTITION WHERE (_partition_id LIKE \'2026%\') AND ((_p
 ALTER TABLE t (DETACH PARTITION WHERE _partition_value = (1, \'a\'))
 ALTER TABLE t (DROP PARTITION WHERE _partition_id = \'1\'), (DETACH PARTITION WHERE 1)
 ALTER TABLE t (DROP PARTITION WHERE (_partition_id IN (SELECT \'1\')) AND arrayExists(x -> (x = {p:UInt8}), [_partition_value.1]))
+ALTER TABLE t (DROP PARTITION WHERE (quantile(0.5)(_partition_value.1) > 1) OR ((1, 2) = (1, 2)) OR ([1] = [1]))
 errors	3
 mv	1	1
 shadow	2

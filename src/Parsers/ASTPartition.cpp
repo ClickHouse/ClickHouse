@@ -24,19 +24,26 @@ namespace ErrorCodes
 namespace
 {
 
-/// Whether `ast` has the shape `ParserExpression` produces for the predicate of `PARTITION WHERE`. The contents of
-/// a subquery are a query, which its own `readJSON` validates.
-bool isPartitionPredicateExpression(const IAST & ast)
+/// Whether `ast` has the shape `ParserExpression` produces for the predicate of `PARTITION WHERE`. An expression
+/// list is only the arguments or the parameters of a function, never the predicate itself, so `1, 0` is rejected.
+/// The contents of a subquery are a query, which its own `readJSON` validates.
+bool isPartitionPredicateExpression(const IAST & ast, bool is_function_child = false)
 {
     if (ast.as<ASTSubquery>())
         return true;
 
-    if (!ast.as<ASTExpressionList>() && !ast.as<ASTLiteral>() && !ast.as<ASTIdentifier>() && !ast.as<ASTFunction>()
-        && !ast.as<ASTQueryParameter>() && !ast.as<ASTAsterisk>() && !ast.as<ASTQualifiedAsterisk>())
+    if (ast.as<ASTExpressionList>())
+    {
+        if (!is_function_child)
+            return false;
+    }
+    else if (!ast.as<ASTLiteral>() && !ast.as<ASTIdentifier>() && !ast.as<ASTFunction>() && !ast.as<ASTQueryParameter>()
+        && !ast.as<ASTAsterisk>() && !ast.as<ASTQualifiedAsterisk>())
         return false;
 
+    bool is_function = ast.as<ASTFunction>() != nullptr;
     for (const auto & child : ast.children)
-        if (!child || !isPartitionPredicateExpression(*child))
+        if (!child || !isPartitionPredicateExpression(*child, is_function))
             return false;
     return true;
 }

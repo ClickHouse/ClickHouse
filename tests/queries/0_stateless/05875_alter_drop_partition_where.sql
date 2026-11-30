@@ -140,6 +140,11 @@ SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITIO
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE not(1)'), '"children":[{"type":"Literal","value":{"field_type":"UInt64","value":1}}]', '"children":[{"type":"Partition","all":true}]')); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE 1'), '"predicate":{"type":"Literal","value":{"field_type":"UInt64","value":1}}', '"predicate":{"type":"OrderByElement","direction":1,"nulls_direction":1,"expression":{"type":"Identifier","name":"x"}}')); -- { serverError BAD_ARGUMENTS }
 
+-- An expression list is only the arguments or the parameters of a function.
+SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE quantile(0.5)(_partition_value.1) > 1 OR (1, 2) = (1, 2) OR [1] = [1]'));
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE 1'), '"predicate":{"type":"Literal","value":{"field_type":"UInt64","value":1}}', '"predicate":{"type":"ExpressionList","children":[{"type":"Literal","value":{"field_type":"UInt64","value":1}},{"type":"Literal","value":{"field_type":"UInt64","value":0}}]}')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE not(1)'), '"children":[{"type":"Literal","value":{"field_type":"UInt64","value":1}}]', '"children":[{"type":"ExpressionList","children":[{"type":"Literal","value":{"field_type":"UInt64","value":1}}]}]')); -- { serverError BAD_ARGUMENTS }
+
 -- Errors.
 DROP TABLE IF EXISTS t_dpw_errors;
 CREATE TABLE t_dpw_errors (p UInt32, x UInt32) ENGINE = MergeTree ORDER BY x PARTITION BY p;
