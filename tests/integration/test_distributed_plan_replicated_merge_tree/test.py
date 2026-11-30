@@ -79,7 +79,6 @@ DISTRIBUTED_SETTINGS = ", ".join([
     "distributed_plan_optimize_exchanges = 1",
     "query_plan_join_swap_table = 'false'",
     "query_plan_optimize_join_order_limit = 0",
-    "query_plan_use_new_logical_join_step = 1",
     "query_plan_convert_join_to_in = 0",
     "query_plan_convert_outer_join_to_inner_join = 0",
     "query_plan_convert_any_join_to_semi_or_anti_join = 0",
@@ -813,12 +812,14 @@ def test_read_in_order_stops_early(started_cluster):
     scan_id = f"read_in_order_off_{uuid.uuid4().hex}"
 
     # Pin the optimization on rather than relying on its default, so the comparison keeps its meaning
-    # if that default ever changes; the second run turns exactly that one setting off.
+    # if that default ever changes; the second run turns exactly that one setting off. Top-K filtering
+    # also stops a sorted read early, by skipping granules past its threshold, so it is off in both runs.
+    no_top_k = "use_top_k_dynamic_filtering = 0, use_skip_indexes_for_top_k = 0"
     in_order = INITIATOR.query(
-        f"{query} SETTINGS {DISTRIBUTED_SETTINGS}, {READ_IN_ORDER}, optimize_read_in_order = 1", query_id=in_order_id
+        f"{query} SETTINGS {DISTRIBUTED_SETTINGS}, {READ_IN_ORDER}, {no_top_k}, optimize_read_in_order = 1", query_id=in_order_id
     )
     scan = INITIATOR.query(
-        f"{query} SETTINGS {DISTRIBUTED_SETTINGS}, {READ_IN_ORDER}, optimize_read_in_order = 0", query_id=scan_id
+        f"{query} SETTINGS {DISTRIBUTED_SETTINGS}, {READ_IN_ORDER}, {no_top_k}, optimize_read_in_order = 0", query_id=scan_id
     )
 
     # Same answer either way; only the amount of data read differs.
