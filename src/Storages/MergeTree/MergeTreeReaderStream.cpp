@@ -19,6 +19,7 @@ namespace fs = std::filesystem;
 
 namespace ProfileEvents
 {
+    extern const Event RuntimeDataflowStatisticsCountedRanges;
     extern const Event RuntimeDataflowStatisticsInputNanoseconds;
 }
 
@@ -463,6 +464,7 @@ void ReadRangesRegistry::merge(Ranges & ranges, size_t & merged) noexcept
 
 void ReadRangesRegistry::charge(size_t num_ranges)
 {
+    ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRanges, num_ranges);
     if (!block->max_counted_ranges
         || block->read_ranges.fetch_add(num_ranges, std::memory_order_relaxed) + num_ranges <= block->max_counted_ranges)
         return;
