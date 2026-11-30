@@ -4315,6 +4315,18 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
         return !gone_parts.empty();
     };
 
+    /// The parts forgotten by name reuse (below) may still be held by a running query, which can write their columns cache
+    /// entries after `clearCaches`: `removeTable` advances the invalidation generation of the table, so such a deferred write is
+    /// dropped and a part loaded later under the same name cannot read it. The query condition cache has no such stamp per table.
+    auto invalidate_caches_of_reused_names = [&]
+    {
+        if (!getStorageID().hasUUID())
+            return;
+        getContext()->clearQueryConditionCache();
+        if (auto columns_cache = getContext()->getColumnsCache())
+            columns_cache->removeTable(getStorageID().uuid);
+    };
+
     /// Forgotten before loading: a part no listed part covers, so it does not cover its replacements, and an inactive part listed only
     /// on another disk, which would shadow that copy in `seed`. A writer can then reuse their names (block numbers restart from the
     /// parts on disk), and the query condition cache still holds verdicts for them.
@@ -4323,8 +4335,8 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
         return (part.getState() != DataPartState::Active && listed_parts.contains(part.info))
             || top_listed_parts.getContainingPart(part.info).empty();
     };
-    if (forget_unlisted_parts(forget_first) && getStorageID().hasUUID())
-        getContext()->clearQueryConditionCache();
+    if (forget_unlisted_parts(forget_first))
+        invalidate_caches_of_reused_names();
 
     PartLoadingTreeNodes parts_to_add;
 
@@ -4376,8 +4388,7 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
             if (e.code() != ErrorCodes::DUPLICATE_DATA_PART
                 || !forget_unlisted_parts([&](const IMergeTreeDataPart & part) { return part.info == my_part->info; }))
                 throw;
-            if (getStorageID().hasUUID())
-                getContext()->clearQueryConditionCache();
+            invalidate_caches_of_reused_names();
             res = load();
         }
 
@@ -4447,6 +4458,7 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
                 });
                 /// As for a forgotten part: a part created later under this name on the old disk must not read its cache entries.
                 asMutableDeletingPart(moved_parts.front())->clearCaches();
+                invalidate_caches_of_reused_names();
             }
             else
             {
