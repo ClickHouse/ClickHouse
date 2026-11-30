@@ -30,6 +30,7 @@ SELECT 'Setting on';
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_1 WHERE b = 5001) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_1 WHERE b > 99000) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_1 WHERE b BETWEEN 30000 AND 30100) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_1 WHERE b IN (7001, 42042)) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_1 WHERE b IS NULL) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
 
 SELECT 'Results with and without the index';
