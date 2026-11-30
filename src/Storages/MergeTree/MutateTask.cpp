@@ -61,6 +61,7 @@
 #include <Common/FailPoint.h>
 #include <Common/Jemalloc.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/thread_local_rng.h>
 #include <base/sleep.h>
 #include <Common/JemallocMergeTreeArena.h>
@@ -145,6 +146,7 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int ABORTED;
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -600,14 +602,11 @@ static bool mustRebuildProjection(
 
 static UInt64 getExistingRowsCount(const Block & block)
 {
-    auto column = block.getByName(RowExistsColumn::name).column;
+    const auto & column = block.getByName(RowExistsColumn::name).column;
     const ColumnUInt8 * row_exists_col = typeid_cast<const ColumnUInt8 *>(column.get());
 
     if (!row_exists_col)
-    {
-        LOG_WARNING(&Poco::Logger::get("MutationHelpers::getExistingRowsCount"), "_row_exists column type is not UInt8");
-        return block.rows();
-    }
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "_row_exists column is not a plain ColumnUInt8");
 
     UInt64 existing_count = 0;
 
@@ -862,6 +861,47 @@ static NameSet collectIndicesRebuiltByMutation(
     return rebuilt;
 }
 
+/// `CLEAR COLUMN` of `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) removes both columns from the
+/// part, so that the reader returns `min_block` and `_part_offset` instead, as for a part that never stored them.
+/// The skip indices and projections built from the stored values are removed too: the next merge builds them again.
+static bool hasClearOfBlockColumns(const MutationCommands & commands, const StorageInMemoryMetadata & metadata)
+{
+    return std::ranges::any_of(commands, [&](const MutationCommand & command) { return command.isClearOfBlockColumns(metadata); });
+}
+
+static bool isBlockColumn(const String & column_name)
+{
+    return column_name == BlockNumberColumn::name || column_name == BlockOffsetColumn::name;
+}
+
+static bool storesBlockColumns(const IMergeTreeDataPart & part)
+{
+    return part.getColumns().contains(BlockNumberColumn::name) || part.getColumns().contains(BlockOffsetColumn::name);
+}
+
+static bool usesBlockColumns(const IndexDescription & index)
+{
+    return std::ranges::any_of(index.expression->getRequiredColumns(), isBlockColumn);
+}
+
+static bool usesBlockColumns(const ProjectionDescription & projection)
+{
+    return projection.with_block_number || projection.with_block_offset || std::ranges::any_of(projection.required_columns, isBlockColumn);
+}
+
+/// The `minmax_*.idx` files of the block columns in the part. They keep the ranges of the stored values.
+static NameSet getMinMaxFilesOfBlockColumns(const IMergeTreeDataPart & part)
+{
+    NameSet files;
+    for (const auto & column_name : {BlockNumberColumn::name, BlockOffsetColumn::name})
+    {
+        String file_name = "minmax_" + MergeTreePartMinMaxIndex::getFileColumnName(column_name, part.checksums) + ".idx";
+        if (part.checksums.files.contains(file_name))
+            files.insert(std::move(file_name));
+    }
+    return files;
+}
+
 /** Split mutation commands into two parts:
 *   First part should be executed by mutations interpreter.
 *   Other is just simple drop/renames, so they can be executed without interpreter.
@@ -882,6 +922,7 @@ static void splitAndModifyMutationCommands(
 {
     auto part_columns = part->getColumnsDescription();
     const auto & table_columns = metadata_snapshot->getColumns();
+    const bool clears_block_columns = hasClearOfBlockColumns(commands, *metadata_snapshot);
     auto nameInPart = [&](String name)
     {
         if (alter_conversions->isColumnRenamed(name))
@@ -905,8 +946,24 @@ static void splitAndModifyMutationCommands(
         NameSet dropped_columns;
         NameSet extra_columns_for_indices_and_projections;
 
+        if (clears_block_columns)
+        {
+            for (const auto & column_name : {BlockNumberColumn::name, BlockOffsetColumn::name})
+            {
+                if (part_columns.has(column_name))
+                {
+                    mutated_columns.insert(column_name);
+                    dropped_columns.insert(column_name);
+                }
+            }
+        }
+
         for (const auto & command : commands)
         {
+            /// Handled below, for both kinds of mutation.
+            if (command.isClearOfBlockColumns(*metadata_snapshot))
+                continue;
+
             if (command.type == MutationCommand::Type::MATERIALIZE_COLUMN)
             {
                 auto marker_name = nameInPart(command.column_name);
@@ -1241,6 +1298,10 @@ static void splitAndModifyMutationCommands(
 
         for (const auto & command : commands)
         {
+            /// Handled below, for both kinds of mutation.
+            if (command.isClearOfBlockColumns(*metadata_snapshot))
+                continue;
+
             if (command.type == MutationCommand::Type::MATERIALIZE_COLUMN)
             {
                 auto marker_name = nameInPart(command.column_name);
@@ -1423,8 +1484,35 @@ static void splitAndModifyMutationCommands(
         }
     }
 
+    if (clears_block_columns)
+    {
+        /// A rewrite of the whole part does not read the columns (see `dropped_columns` above).
+        if (isWidePart(part) && isPerFilePartStorage(part->getDataPartStorage()))
+        {
+            for (const auto & column_name : {BlockNumberColumn::name, BlockOffsetColumn::name})
+                if (part_columns.has(column_name))
+                    for_file_renames.push_back({.type = MutationCommand::Type::DROP_COLUMN, .column_name = column_name});
+        }
+
+        for (const auto & index : metadata_snapshot->getSecondaryIndices())
+            if (usesBlockColumns(index))
+                for_file_renames.push_back({.type = MutationCommand::Type::DROP_INDEX, .column_name = index.name});
+
+        for (const auto & projection : metadata_snapshot->getProjections())
+            if (usesBlockColumns(projection))
+                for_file_renames.push_back({.type = MutationCommand::Type::DROP_PROJECTION, .column_name = projection.name});
+
+        /// So that the interpreter does not write the stored values of the columns into a rewritten part.
+        if (!for_interpreter.empty())
+        {
+            auto it = std::ranges::find_if(commands, [&](const MutationCommand & command) { return command.isClearOfBlockColumns(*metadata_snapshot); });
+            for_interpreter.push_back(*it);
+        }
+    }
+
     /// Any mutation that processes data through the interpreter also materializes `_block_number` and `_block_offset` columns when they are enabled.
-    if (!for_interpreter.empty())
+    /// Not when it clears them, so that the new part stores neither of them.
+    if (!for_interpreter.empty() && !clears_block_columns)
     {
         const auto data_settings = part->storage.getSettings();
 
@@ -1449,6 +1537,15 @@ static void addRenamedColumnToColumnsSubstreams(
         new_columns_substreams.addSubstreamToLastColumn(ISerialization::getFileNameForRenamedColumnStream(old_name, new_name, substream));
 }
 
+/// A mutation computes a column as `_CAST(..., '<type name>')`, which loses a custom serialization
+/// that is not part of the type name (the `Quantized` codec's), so the same type in storage is kept.
+static DataTypePtr getTypeForNewDataPart(const DataTypePtr & header_type, const DataTypePtr & storage_type)
+{
+    if (header_type == storage_type || (header_type->equals(*storage_type) && header_type->getName() == storage_type->getName()))
+        return storage_type;
+    return header_type;
+}
+
 /// Get the columns list of the resulting part in the same order as storage_columns.
 static std::tuple<NamesAndTypesList, SerializationInfoByName, ColumnsSubstreams>
 getColumnsForNewDataPart(
@@ -1459,12 +1556,14 @@ getColumnsForNewDataPart(
     const SerializationInfoByName & serialization_infos,
     const MutationCommands & commands_for_interpreter,
     const MutationCommands & commands_for_removes,
+    size_t num_removes_from_commands,
     bool rewrites_all_columns,
     bool changes_storage_type)
 {
     MutationCommands all_commands;
     all_commands.insert(all_commands.end(), commands_for_interpreter.begin(), commands_for_interpreter.end());
     all_commands.insert(all_commands.end(), commands_for_removes.begin(), commands_for_removes.end());
+    const size_t rename_map_begin = commands_for_interpreter.size() + num_removes_from_commands;
 
     NameSet removed_columns;
     NameToNameMap renamed_columns_to_from;
@@ -1478,8 +1577,9 @@ getColumnsForNewDataPart(
     for (const auto & [name, _] : storage_columns)
         storage_columns_set.insert(name);
 
-    for (const auto & command : all_commands)
+    for (size_t command_index = 0; command_index < all_commands.size(); ++command_index)
     {
+        const auto & command = all_commands[command_index];
         affects_all_columns |= command.affectsAllColumns();
 
         /// If we don't have this column in source part, than we don't need to materialize it
@@ -1491,7 +1591,8 @@ getColumnsForNewDataPart(
             if (command.type == MutationCommand::RENAME_COLUMN)
             {
                 auto it = renamed_columns_to_from.find(command.column_name);
-                if (it != renamed_columns_to_from.end())
+                /// A rename-map entry names a column of the source part, so it never continues an earlier rename.
+                if (it != renamed_columns_to_from.end() && command_index < rename_map_begin)
                 {
                     auto original_name = it->second;
                     renamed_columns_to_from.erase(it);
@@ -1698,7 +1799,20 @@ getColumnsForNewDataPart(
 
     /// In compact parts we read all columns, because they all stored in a single file
     if (!isWidePart(source_part) || !isPerFilePartStorage(source_part->getDataPartStorage()))
-        return {updated_header.getNamesAndTypesList(), new_serialization_infos, {}};
+    {
+        UnorderedMapWithMemoryTracking<String, DataTypePtr> storage_types;
+        for (const auto & column : storage_columns)
+            storage_types.emplace(column.name, column.type);
+
+        auto new_columns = updated_header.getNamesAndTypesList();
+        for (auto & column : new_columns)
+        {
+            auto storage_type = storage_types.find(column.name);
+            if (storage_type != storage_types.end())
+                column = NameAndTypePair{column.name, getTypeForNewDataPart(column.type, storage_type->second)};
+        }
+        return {new_columns, new_serialization_infos, {}};
+    }
 
     const auto & source_columns = source_part->getColumns();
     std::unordered_map<String, DataTypePtr> source_columns_name_to_type;
@@ -1724,7 +1838,7 @@ getColumnsForNewDataPart(
             }
 
             /// `NameAndTypePair` holds the type in storage in a separate field that assigning `type` does not update.
-            auto updated_type = updated_header.getByName(it->name).type;
+            auto updated_type = getTypeForNewDataPart(updated_header.getByName(it->name).type, it->type);
             if (updated_type != it->type)
                 *it = NameAndTypePair{it->name, updated_type};
 
@@ -2711,6 +2825,7 @@ static void finalizeMutatedPart(
     const CompressionCodecPtr & codec,
     ContextPtr context,
     StorageMetadataPtr metadata_snapshot,
+    bool clears_block_columns,
     bool sync)
 {
     std::vector<std::unique_ptr<WriteBufferFromFileBase>> written_files;
@@ -2800,6 +2915,11 @@ static void finalizeMutatedPart(
             /// The mutated part keeps the block range of the source part's name, so repairing against the
             /// source part re-derives exactly the ranges the new part's own name would give.
             minmax_index->repairInheritedBlockColumns(*source_part, metadata_snapshot);
+
+            /// The ranges of the removed values can be narrower than the ones of the values the reader returns
+            /// instead, and would skip the part wrongly. A mutation that hardlinks columns keeps the rows of the part.
+            if (clears_block_columns)
+                minmax_index->setComputedBlockColumns(*source_part, source_part->rows_count, metadata_snapshot);
 
             auto files = minmax_index->store(
                 metadata_snapshot,
@@ -3036,6 +3156,8 @@ struct MutationContext
     bool changes_storage_type{};
     ExecuteTTLType execute_ttl_type{ExecuteTTLType::NONE};
     bool recalculate_ttl_only = false;
+    /// The mutation removes `_block_number` and `_block_offset` from the source part, see `hasClearOfBlockColumns`.
+    bool clears_block_columns = false;
 
     MergeTreeTransactionPtr txn;
 
@@ -4285,6 +4407,13 @@ private:
         ctx->new_data_part->checksums = ctx->source_part->checksums;
         ctx->new_data_part->invalidated_system_columns = ctx->source_part->invalidated_system_columns;
 
+        /// `finalizeMutatedPart` writes them again with the ranges of the values the new part reads.
+        if (ctx->clears_block_columns)
+        {
+            for (const auto & file_name : MutationHelpers::getMinMaxFilesOfBlockColumns(*ctx->source_part))
+                ctx->new_data_part->checksums.remove(file_name);
+        }
+
         /// When the archive will not be hardlinked from source (packed_skip_index_archive_dirty),
         /// the inherited skp_idx.packed entry must not survive untouched into the new part's
         /// checksums: it points at a file that may not exist in the new part. Drop it up front;
@@ -4435,12 +4564,12 @@ private:
             /// the new part.
             NamesAndTypesList columns_for_writer;
             {
-                NameSet new_part_columns_set;
+                UnorderedMapWithMemoryTracking<String, NameAndTypePair> new_part_columns;
                 for (const auto & col : ctx->new_data_part->getColumns())
-                    new_part_columns_set.insert(col.name);
+                    new_part_columns.emplace(col.name, col);
                 for (const auto & col : ctx->updated_header.getNamesAndTypesList())
-                    if (new_part_columns_set.contains(col.name))
-                        columns_for_writer.push_back(col);
+                    if (auto it = new_part_columns.find(col.name); it != new_part_columns.end())
+                        columns_for_writer.push_back(it->second);
             }
 
             if (!ctx->recalculate_ttl_only)
@@ -4613,6 +4742,7 @@ private:
             ctx->compression_codec,
             ctx->context,
             ctx->metadata_snapshot,
+            ctx->clears_block_columns,
             ctx->need_sync);
     }
 
@@ -4939,6 +5069,9 @@ static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, con
     if (command.type == MutationCommand::APPLY_PATCHES)
         return true;
 
+    if (command.isClearOfBlockColumns(*metadata_snapshot) && !MutationHelpers::storesBlockColumns(*part))
+        return true;
+
     if (command.type == MutationCommand::APPLY_DELETED_MASK && !part->hasLightweightDelete())
         return true;
 
@@ -4976,6 +5109,16 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
     {
         if (cmd.type == MutationCommand::Type::DROP_INDEX)
             ctx->indices_to_drop_names.insert(cmd.column_name);
+    }
+
+    /// The indices over `_block_number` and `_block_offset`, which `CLEAR COLUMN` of these columns removes.
+    if (ctx->clears_block_columns)
+    {
+        for (const auto & cmd : ctx->for_file_renames)
+        {
+            if (cmd.type == MutationCommand::Type::DROP_INDEX)
+                ctx->indices_to_drop_names.insert(cmd.column_name);
+        }
     }
 
     for (const auto & index : indices)
@@ -5266,6 +5409,8 @@ bool MutateTask::prepare()
         if (!canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
             ctx->commands_for_part.emplace_back(command);
     }
+
+    ctx->clears_block_columns = MutationHelpers::hasClearOfBlockColumns(ctx->commands_for_part, *ctx->metadata_snapshot);
 
     auto updated_columns_in_patches = alter_conversions->getColumnsUpdatedInPatches();
 
@@ -5596,7 +5741,8 @@ bool MutateTask::prepare()
         ? std::make_tuple(ctx->source_part->getColumns(), ctx->source_part->getSerializationInfos(), ctx->source_part->getColumnsSubstreams())
         : MutationHelpers::getColumnsForNewDataPart(
             ctx->source_part, ctx->updated_header, ctx->storage_columns, ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
-            ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames, rewrites_all_columns, ctx->changes_storage_type);
+            ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames,
+            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type);
 
     /// A part cannot be left with no columns: it could not be loaded or read.
     if (new_columns.empty())
@@ -5636,9 +5782,9 @@ bool MutateTask::prepare()
     {
         ctx->count_lightweight_deleted_rows = false;
 
-        /// Only if storage type does not change we can be sure that number of rows will not be changed.
-        if (!ctx->changes_storage_type)
-            ctx->new_data_part->existing_rows_count = ctx->source_part->existing_rows_count.value_or(ctx->source_part->rows_count);
+        /// Reuse the source count only if neither the deletion mask nor the storage type changes.
+        if (!lightweight_delete_mode && !ctx->changes_storage_type)
+            ctx->new_data_part->existing_rows_count = ctx->source_part->existing_rows_count;
     }
 
     /// All columns from part are changed and may be some more that were missing before in part
@@ -5646,6 +5792,10 @@ bool MutateTask::prepare()
     /// rewriting the whole part.
     if (rewrites_all_columns)
     {
+        /// A full rewrite can remove rows through a mutation or TTL. Do not reuse the source count.
+        if (!ctx->count_lightweight_deleted_rows)
+            ctx->new_data_part->existing_rows_count.reset();
+
         /// In case of replicated merge tree with zero copy replication
         /// Here ClickHouse claims that this new part can be deleted in temporary state without unlocking the blobs
         /// The blobs have to be removed along with the part, this temporary part owns them and does not share them yet.
@@ -5678,6 +5828,10 @@ bool MutateTask::prepare()
                 ctx->source_part,
                 ctx->metadata_snapshot,
                 ctx->materialized_projections);
+
+            /// It would be built from the stored values of the block columns, which the mutation removes with the projection.
+            if (ctx->clears_block_columns)
+                std::erase_if(ctx->projections_to_recalc, [](const auto * projection) { return MutationHelpers::usesBlockColumns(*projection); });
 
             projections_to_skip.assign(ctx->projections_to_recalc.begin(), ctx->projections_to_recalc.end());
         }
@@ -5727,6 +5881,10 @@ bool MutateTask::prepare()
         /// Skip the corrupted-part orphan files (see `MutationContext::orphan_skip_index_files`);
         /// `collectFilesToSkip` cannot reach them since they are absent from `checksums.txt`.
         ctx->files_to_skip.insert(ctx->orphan_skip_index_files.begin(), ctx->orphan_skip_index_files.end());
+
+        /// `finalizeMutatedPart` writes them again: writing through a hardlink would change the source part.
+        if (ctx->clears_block_columns)
+            ctx->files_to_skip.merge(MutationHelpers::getMinMaxFilesOfBlockColumns(*ctx->source_part));
 
         /// A declaration that could not be analyzed has no `ProjectionDescription`, so nothing above can decide
         /// whether its data still matches the rows this mutation rewrites. Leave it out of the new part when a

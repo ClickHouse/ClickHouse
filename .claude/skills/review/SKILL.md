@@ -304,4 +304,5 @@ STYLE & CONDUCT
 - Do not assume unstated behavior; if necessary, ask for clarification in "Missing context / blind spots."
 - Avoid changing scope: review what's in the PR; suggest follow-ups separately. Read the unchanged code that the PR's inputs reach, and classify a defect there with ATTRIBUTION.
 - Avoid uncertain minor comments. For serious plausible risks, state the uncertainty and request the needed verification or tests.
+- Treat a defect that the description or comments of the PR report in code outside the diff as one in the unchanged code that the PR's inputs reach, even when the PR changes no code, for example one found by checking existing code against a rule that the PR adds.
 - When performing a code review, **ignore `/.github/workflows/*` files**.
