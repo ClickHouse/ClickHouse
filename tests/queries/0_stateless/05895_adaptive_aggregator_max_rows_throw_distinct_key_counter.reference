@@ -6,6 +6,10 @@ Keys of a thawed table, count: estimated
 thaws	1
 Keys of a thawed table, sum: estimated
 thaws	1
+Keys of a thawed table, an array key: estimated
+thaws	1
+Keys of a thawed table, long keys: estimated
+thaws	1
 A thawed table that takes its staged keys back: none
 100000
 thaws	1

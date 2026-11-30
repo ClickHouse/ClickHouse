@@ -52,6 +52,17 @@ check "Keys of a thawed table, no aggregates" "SELECT count() FROM (SELECT $keys
 check "Keys of a thawed table, count" "SELECT count() FROM (SELECT $keys AS k, count() FROM numbers(126000) GROUP BY k)" count
 check "Keys of a thawed table, sum" "SELECT count() FROM (SELECT $keys AS k, sum(number) FROM numbers(126000) GROUP BY k)" sum
 
+# The counter takes the key of an inserted row from the hashing state again. An array key takes a method
+# that serializes the key into the arena and rolls the copy back. Two keys of more than 128 bytes per row
+# take a method that serializes each row into the scratch of the state on x86, where the serialization of
+# the whole block is reserved for shorter keys. The injective rewrite is off, because it would group by the
+# numbers instead.
+check "Keys of a thawed table, an array key" \
+    "SELECT count() FROM (SELECT [$keys] AS k FROM numbers(126000) GROUP BY k) SETTINGS optimize_injective_functions_in_group_by = 0" array
+check "Keys of a thawed table, long keys" \
+    "SELECT count() FROM (SELECT toString($keys) AS a, concat(repeat('x', 128), toString(($keys) + 1)) AS b FROM numbers(126000) GROUP BY a, b)
+    SETTINGS optimize_injective_functions_in_group_by = 0" long
+
 # A thawed table that keeps getting the keys of the stream takes back the keys that its producer staged.
 # Once it holds all but a sixteenth of the limit of the counted keys, at about 98000 of the 100000 keys,
 # the producer drops the counter, and the exact count of the table takes over. The two `String` keys
