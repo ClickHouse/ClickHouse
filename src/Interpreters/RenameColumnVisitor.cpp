@@ -103,6 +103,29 @@ void RenameColumnData::visit(ASTIdentifier & identifier, ASTPtr & ast) const
         }
     };
 
+    if (columns_after)
+    {
+        /// A reference bound to an alias of the expression is not a reference to the column, and renaming it would change what it reads.
+        bool refers_to_column = identifier_column_name == column_name || identifier_column_name->starts_with(column_name + ".");
+        for (size_t end = identifier_column_name->find('.');; end = identifier_column_name->find('.', end + 1))
+        {
+            if (refers_to_column && std::ranges::find(expression_aliases, identifier_column_name->substr(0, end)) != expression_aliases.end())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot rename column {} to {}: the reference {} is bound to an alias of the expression",
+                    backQuote(column_name), backQuote(rename_to), backQuote(*identifier_column_name));
+            if (end == String::npos)
+                break;
+        }
+
+        /// A reference that is not renamed must not start to refer to the renamed column instead of the other column it refers to now.
+        if (!refers_to_column && identifier_column_name->starts_with(rename_to + ".")
+            && hasColumnPrefix(*columns_before, *identifier_column_name, rename_to.size())
+            && isSubcolumnOf(*columns_after, rename_to, *identifier_column_name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot rename column {} to {}: the reference {} would refer to the renamed column instead of the column it refers to now",
+                backQuote(column_name), backQuote(rename_to), backQuote(*identifier_column_name));
+    }
+
     if (identifier_column_name == column_name)
     {
         check_not_captured(rename_to);

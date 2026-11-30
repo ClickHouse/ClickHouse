@@ -2832,7 +2832,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         validateColumnsDefaultsAndGetSampleBlock(background_default_expr_list, all_columns.getAll(), background_context, {});
     }
 
-    if ((!txn || txn->isInitialQuery()) && std::ranges::any_of(*this, [](const auto & command) { return command.type == AlterCommand::RENAME_COLUMN; }))
+    if (!isSecondaryDDLReplay(context) && std::ranges::any_of(*this, [](const auto & command) { return command.type == AlterCommand::RENAME_COLUMN; }))
     {
         StorageInMemoryMetadata replayed_metadata = *metadata;
         removeImplicitStatistics(replayed_metadata.columns);

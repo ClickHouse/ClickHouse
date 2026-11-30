@@ -263,6 +263,25 @@ CREATE TABLE t_json
 ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
 ALTER TABLE t_json RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
 
+-- A reference bound to an alias of the expression is not a reference to the column.
+CREATE TABLE t_alias_bound
+(
+    s Tuple(x UInt32),
+    a UInt32 ALIAS (CAST(tuple(100), 'Tuple(x UInt32)') AS s).x + s.x
+)
+ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_alias_bound RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
+
+-- A reference to another column that the renamed column would take over is refused.
+CREATE TABLE t_alias_taken
+(
+    s Tuple(x Tuple(y UInt32)),
+    `r.x` Tuple(y UInt32) ALIAS CAST(tuple(20), 'Tuple(y UInt32)'),
+    a UInt32 ALIAS r.x.y
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
+ALTER TABLE t_alias_taken RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
+
 DROP TABLE t_rebind;
 DROP TABLE t_alias_owner;
 DROP TABLE t_nested;
@@ -279,3 +298,5 @@ DROP TABLE t_statistics;
 DROP TABLE t_lambda_quoted;
 DROP TABLE t_expression_alias;
 DROP TABLE t_json;
+DROP TABLE t_alias_bound;
+DROP TABLE t_alias_taken;
