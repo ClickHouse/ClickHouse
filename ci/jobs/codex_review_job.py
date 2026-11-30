@@ -193,8 +193,9 @@ Procedure:
    In every other case, do not reply on the thread.
 7. Resolve and re-open only threads you created yourself: that means threads whose first entry in
    `comments.nodes` has `author.login == "clickhouse-gh"`. Resolve such a thread when the issue no
-   longer holds in the current code. Re-open such a thread only when it is resolved AND the issue
-   is still present AND either:
+   longer holds in the current code, or when it is now listed in `Pre-existing issues`. Re-open such
+   a thread only when it is resolved AND the issue is still present AND it is not listed in
+   `Pre-existing issues` AND either:
    (a) the thread's `resolvedBy.login` is `"clickhouse-gh[bot]"` (whether you resolved it
        prematurely or a later commit reintroduced the issue). Re-open silently, no reply needed.
    (b) case 6(b) fires -- re-open AND post the 6(b) reply in the same run.
