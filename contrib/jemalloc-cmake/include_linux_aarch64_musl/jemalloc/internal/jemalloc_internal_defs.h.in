@@ -227,7 +227,7 @@
  * system does not explicitly support huge pages; system calls that require
  * explicit huge page support are separately configured.
  */
-#define LG_HUGEPAGE 21
+#define LG_HUGEPAGE @JEMALLOC_LG_HUGEPAGE@
 
 /*
  * If defined, adjacent virtual memory mappings with identical attributes
@@ -454,8 +454,9 @@
  * If defined, enable dynamic page size.
  *
  * ClickHouse: aarch64 kernels use 4KiB, 16KiB or 64KiB pages, so the page size
- * is taken from the kernel at startup (within [MIN_LG_PAGE, MAX_LG_PAGE])
- * instead of being fixed to the largest one at compile time.
+ * is chosen at startup (within [MIN_LG_PAGE, MAX_LG_PAGE]) instead of being
+ * fixed at compile time: the larger of the kernel page size and `lg_page`,
+ * which defaults to JEMALLOC_AARCH64_PAGE_SIZE_KIB.
  */
 #define DYNAMIC_PAGE_SIZE
 

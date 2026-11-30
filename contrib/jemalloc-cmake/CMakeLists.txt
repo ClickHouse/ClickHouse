@@ -38,6 +38,9 @@ endif ()
 #                              on Apple Silicon. https://github.com/jemalloc/jemalloc/pull/2953
 #                              FreeBSD has no working query and keeps it off.
 #
+# Linux aarch64-only:
+#   lg_page:N                  Smallest page size jemalloc may pick at startup, from JEMALLOC_AARCH64_PAGE_SIZE_KIB (see below).
+#
 # Linux-only:
 #   oversize_threshold:N       Route large allocations (>= N) to jemalloc's dedicated oversize arena,
 #                              isolating big transient buffers (e.g. large hash tables) from the per-CPU
@@ -68,6 +71,30 @@ set (JEMALLOC_CONFIG_MALLOC_CONF_OVERRIDE "" CACHE STRING "Change default config
 if (JEMALLOC_CONFIG_MALLOC_CONF_OVERRIDE)
     set (JEMALLOC_CONFIG_MALLOC_CONF "${JEMALLOC_CONFIG_MALLOC_CONF_OVERRIDE}")
 endif()
+
+if (OS_LINUX AND ARCH_AARCH64)
+    # aarch64 kernels are built with 4KiB, 16KiB or 64KiB pages. jemalloc takes its page size at startup
+    # (see DYNAMIC_PAGE_SIZE in include_linux_aarch64*/jemalloc/internal/jemalloc_internal_defs.h.in), so
+    # one build runs on any of them, and this is the smallest page size it is allowed to pick: the larger of
+    # it and the kernel page size is used. 64KiB keeps the behaviour of the builds with a page size fixed at
+    # compile time; a smaller one lowers the memory footprint on smaller-page kernels (page-sized slabs,
+    # page-granular purging). It is only the default of `lg_page`, which goes first so that
+    # JEMALLOC_CONFIG_MALLOC_CONF_OVERRIDE and MALLOC_CONF can still change it.
+    set (JEMALLOC_AARCH64_PAGE_SIZE_KIB 64 CACHE STRING "Minimum jemalloc page size on aarch64, in KiB (4, 16 or 64). The kernel page size is used if it is larger.")
+    if (JEMALLOC_AARCH64_PAGE_SIZE_KIB EQUAL 4)
+        set (JEMALLOC_LG_PAGE 12)
+    elseif (JEMALLOC_AARCH64_PAGE_SIZE_KIB EQUAL 16)
+        set (JEMALLOC_LG_PAGE 14)
+    elseif (JEMALLOC_AARCH64_PAGE_SIZE_KIB EQUAL 64)
+        set (JEMALLOC_LG_PAGE 16)
+    else ()
+        message (FATAL_ERROR "Invalid JEMALLOC_AARCH64_PAGE_SIZE_KIB=${JEMALLOC_AARCH64_PAGE_SIZE_KIB}, must be 4, 16 or 64")
+    endif ()
+    set (JEMALLOC_CONFIG_MALLOC_CONF "lg_page:${JEMALLOC_LG_PAGE},${JEMALLOC_CONFIG_MALLOC_CONF}")
+    # A PMD-level THP maps (page size / 8) entries of one page each: 2MiB/32MiB/512MiB for 4/16/64 KiB pages.
+    math (EXPR JEMALLOC_LG_HUGEPAGE "2 * ${JEMALLOC_LG_PAGE} - 3")
+    message (STATUS "jemalloc aarch64 minimum page size: ${JEMALLOC_AARCH64_PAGE_SIZE_KIB}KiB (lg_page=${JEMALLOC_LG_PAGE}, LG_HUGEPAGE=${JEMALLOC_LG_HUGEPAGE})")
+endif ()
 
 option (ENABLE_JEMALLOC_UAF_SAN "Enable jemalloc sanitizer mode: junk fill, guard pages, use-after-free detection")
 if (ENABLE_JEMALLOC_UAF_SAN)
