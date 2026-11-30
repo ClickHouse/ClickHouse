@@ -594,6 +594,9 @@ struct Reader
         std::atomic<bool> holds_top_k_admission {false};
 
         std::atomic<bool> skipped_by_top_k {false};
+
+        /// The decoded dictionaries of the columns of `decode_dictionary_early` that are held, bounded by `max_early_dictionary_bytes`.
+        std::atomic<size_t> early_dictionary_bytes {0};
     };
 
     struct Step
@@ -709,6 +712,8 @@ struct Reader
     /// parallel, see `SharedResourcesExt::getMemoryFractionPerReader`. Set by `ReadManager` before
     /// `prefilterAndInitRowGroups`.
     double memory_fraction_per_reader = 1.;
+    /// The budget of the dictionaries of a row group decoded early, see `ColumnChunk::decode_dictionary_early`.
+    size_t max_early_dictionary_bytes = 0;
 
     /// These methods are listed in the order in which they're used, matching ReadStage order.
 

@@ -278,9 +278,41 @@ struct PruningMemoryReservation
     /// accounts for them even though other threads cannot see them yet.
     size_t in_flight = 0;
 
+    /// An additional budget that the same bytes are charged to, if not nullptr: the decoded dictionaries of a row group
+    /// decoded early only to bound the size of its strings, see `ColumnChunk::decode_dictionary_early`.
+    std::atomic<size_t> * extra_memory = nullptr;
+    size_t extra_limit = 0;
+
+    bool isBounded() const { return (stage_memory != nullptr && watermark != 0) || extra_memory != nullptr; }
+
     /// Reserve `bytes` against the shared budget. Returns true and charges the counter if it fits;
     /// otherwise charges nothing and returns false (skip pruning). Unbounded reservations always fit.
     [[nodiscard]] bool tryReserve(size_t bytes) const
+    {
+        if (!tryReserveStage(bytes))
+            return false;
+        if (extra_memory != nullptr)
+        {
+            const size_t before = extra_memory->fetch_add(bytes, std::memory_order_relaxed);
+            if (bytes > extra_limit || before > extra_limit - bytes)
+            {
+                extra_memory->fetch_sub(bytes, std::memory_order_relaxed);
+                releaseStage(bytes);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void release(size_t bytes) const
+    {
+        releaseStage(bytes);
+        if (extra_memory != nullptr && bytes != 0)
+            extra_memory->fetch_sub(bytes, std::memory_order_relaxed);
+    }
+
+private:
+    [[nodiscard]] bool tryReserveStage(size_t bytes) const
     {
         if (stage_memory == nullptr || watermark == 0)
             return true;
@@ -300,7 +332,7 @@ struct PruningMemoryReservation
         return true;
     }
 
-    void release(size_t bytes) const
+    void releaseStage(size_t bytes) const
     {
         if (stage_memory != nullptr && watermark != 0 && bytes != 0)
             stage_memory->fetch_sub(bytes, std::memory_order_relaxed);

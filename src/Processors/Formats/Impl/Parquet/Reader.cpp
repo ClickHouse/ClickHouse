@@ -2812,7 +2812,7 @@ bool Reader::decodeDictionaryPage(
     /// value set built from the dictionary lives in `hashDictionaryValues`. A default (unbounded)
     /// reservation means the data-read path, where the dictionary is decoded lazily and throttled by the
     /// normal column-data memory accounting.
-    bool bounded = reservation.stage_memory != nullptr && reservation.watermark != 0;
+    bool bounded = reservation.isBounded();
     size_t reserved_bytes = 0;
     if (bounded)
     {
@@ -5909,8 +5909,9 @@ void Reader::initColumnsCache()
     /// limit of the query. The budget is for all the dictionary pages of a row group together, since they are read
     /// in the same stage, all at once, before any of them is decoded (see `ReadStage::Dictionary`). Both limits are for
     /// the whole query, so the files read in parallel split the budget, each taking its share.
+    /// The same budget bounds the decoded dictionaries, see `ReadManager::runTask`: a compressed page may be much smaller.
     const size_t memory_limit = memoryLimitOfCurrentThread();
-    size_t max_early_dictionary_bytes = memoryEstimateLimit();
+    max_early_dictionary_bytes = memoryEstimateLimit();
     if (memory_limit)
         max_early_dictionary_bytes = std::min(max_early_dictionary_bytes, memory_limit / 4);
     max_early_dictionary_bytes = size_t(static_cast<double>(max_early_dictionary_bytes) * memory_fraction_per_reader);

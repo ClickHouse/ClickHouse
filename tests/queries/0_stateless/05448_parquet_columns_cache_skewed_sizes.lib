@@ -57,6 +57,12 @@ elif kind == 'short_strings':
     # 65536 rows: strings of one byte.
     table = pa.table({'s': pa.array([str(i % 10) for i in range(65536)])})
     pq.write_table(table, path, row_group_size=1000000, use_dictionary=False, compression='NONE')
+elif kind == 'compressed_large_dictionary':
+    # 3072 rows: even numbers, and distinct values of 4 KiB in a dictionary page of 12 MiB, compressed to a small part of it.
+    ids = pa.array([2 * i for i in range(3072)], type=pa.uint64())
+    values = pa.array([str(i).rjust(4096, 'x') for i in range(3072)])
+    pq.write_table(pa.table({'id': ids, 's': values}), path, row_group_size=1000000, use_dictionary=['s'],
+                   compression='GZIP', dictionary_pagesize_limit=64 << 20)
 else:
     # 3072 rows: even numbers, and distinct values of 4 KiB in an uncompressed dictionary page of 12 MiB.
     ids = pa.array([2 * i for i in range(3072)], type=pa.uint64())
