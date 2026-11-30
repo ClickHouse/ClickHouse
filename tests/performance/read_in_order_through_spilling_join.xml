@@ -34,8 +34,6 @@
             <values>
                 <value>join_algorithm = 'hash', hash_join_layout = 'serial'</value>
                 <value>join_algorithm = 'parallel_hash', hash_join_layout = 'parallel'</value>
-                <!-- `auto` without spilling builds a `JoinSwitcher`; the build side stays below `default_max_bytes_in_join`, so it does not switch. -->
-                <value>join_algorithm = 'auto', max_bytes_before_external_join = 0</value>
             </values>
         </substitution>
         <substitution>
@@ -89,6 +87,21 @@
         SELECT t, payload FROM ev_inorder_spill INNER JOIN pl_inorder_spill ON ev_inorder_spill.id = pl_inorder_spill.id
         ORDER BY t
         SETTINGS {algo}
+        FORMAT Null
+    </query>
+
+    <!-- `auto` without spilling builds a `JoinSwitcher`; the build side stays below `default_max_bytes_in_join`, so it does not switch. -->
+    <query>
+        SELECT t, payload FROM ev_inorder_spill INNER JOIN pl_inorder_spill ON ev_inorder_spill.id = pl_inorder_spill.id
+        ORDER BY t LIMIT 100
+        SETTINGS join_algorithm = 'auto', max_bytes_before_external_join = 0
+        FORMAT Null
+    </query>
+
+    <query>
+        SELECT t, payload FROM ev_inorder_spill_scattered INNER JOIN pl_inorder_spill ON ev_inorder_spill_scattered.id = pl_inorder_spill.id
+        ORDER BY t LIMIT 100
+        SETTINGS join_algorithm = 'auto', max_bytes_before_external_join = 0
         FORMAT Null
     </query>
 
