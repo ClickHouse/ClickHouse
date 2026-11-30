@@ -90,6 +90,96 @@ db.getSiblingDB("admin").createUser({
 Make sure to replace `clickpipes_user` and `some_secure_password` with your desired username and password.
 </Note>
 
+### Using IAM authentication (optional) {#iam-authentication}
+
+Instead of a password, you can authenticate ClickPipes with an AWS IAM role. ClickPipes then connects to your DocumentDB cluster without storing database credentials.
+
+<Note>
+IAM role authentication requires:
+- An instance-based Amazon DocumentDB 5.0 cluster. Elastic clusters aren't supported.
+- A ClickHouse Cloud service on AWS.
+- A dedicated IAM role. The DocumentDB primary user can't use IAM authentication.
+</Note>
+
+#### Obtain the ClickHouse service IAM role ARN {#obtaining-the-clickhouse-service-iam-role-arn}
+
+1. Log in to your ClickHouse Cloud account.
+2. Select the ClickHouse service you want to connect.
+3. Select the **Settings** tab.
+4. Scroll to the **Network security information** section at the bottom of the page.
+5. Copy the service's **Service role ID (IAM)** value, shown below.
+
+<Frame>
+
+![Service role ID (IAM) value in the Network security information section](/images/cloud/security/secures3_arn.webp)
+
+</Frame>
+
+This value is your `{ClickHouse_IAM_ARN}`, the role ClickPipes uses to assume your IAM role.
+
+#### Create the IAM role {#create-iam-role}
+
+1. Log in to your AWS account with an IAM user that has permission to create and manage IAM roles.
+2. Open the IAM console.
+3. Create a new IAM role with the following trust policy, replacing `{ClickHouse_IAM_ARN}` with the IAM role ARN of your ClickHouse service:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Principal": {
+           "AWS": "{ClickHouse_IAM_ARN}"
+         },
+         "Action": [
+           "sts:AssumeRole",
+           "sts:TagSession"
+         ]
+       }
+     ]
+   }
+   ```
+
+   The role needs no permissions policy.
+
+4. Once the role is created, copy its ARN. This is your `{DOCUMENTDB_IAM_ROLE_ARN}`.
+
+#### Register the role as a DocumentDB user {#register-iam-role}
+
+Connect to your DocumentDB cluster as an admin user. Switch to the `$external` database, which holds users that authenticate through AWS. Run this on its own, without a semicolon:
+
+```javascript
+use $external
+```
+
+Then create a user for the role, with the same roles as the password user:
+
+```javascript
+db.createUser({
+    user: "{DOCUMENTDB_IAM_ROLE_ARN}",
+    mechanisms: ["MONGODB-AWS"],
+    roles: [
+        { role: "readAnyDatabase", db: "admin" },
+        { role: "clusterMonitor", db: "admin" }
+    ]
+})
+```
+
+<Note>
+Register the role ARN without its path, for example `arn:aws:iam::123456789012:role/clickpipes-role` for `arn:aws:iam::123456789012:role/my/path/clickpipes-role`. Login fails otherwise.
+</Note>
+
+When you create your ClickPipe, select the **Amazon DocumentDB** tile, choose **AWS IAM Role** as the authentication method, and enter `{DOCUMENTDB_IAM_ROLE_ARN}`.
+
+#### Switch an existing ClickPipe to IAM role authentication {#switch-to-iam-authentication}
+
+1. Complete the steps above, including registering the role in `$external`.
+2. Pause the ClickPipe, then open its **Settings** tab and click **Edit connection**.
+3. Choose **AWS IAM Role**, enter the role ARN, save, and resume the ClickPipe.
+
+To switch back, choose **Password** and click **Update credentials** to enter a database username and password.
+
 ## What's next? {#whats-next}
 
 You can now [create your ClickPipe](/integrations/clickpipes/mongodb/index) and start ingesting data from your DocumentDB instance into ClickHouse Cloud.
