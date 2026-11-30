@@ -869,7 +869,8 @@ Block DeduplicationInfo::goRetry(SharedHeader && header, Chunk && filtered_data,
 
 void DeduplicationInfo::updateOriginalBlock(const Chunk & chunk, SharedHeader header)
 {
-    chassert(!visited_views.empty());
+    if (visited_views.empty())
+        return;
 
     if (!original_block)
         original_block_view_id = visited_views.back();
