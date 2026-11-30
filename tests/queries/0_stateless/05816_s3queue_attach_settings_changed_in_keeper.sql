@@ -35,6 +35,8 @@ CREATE TABLE q_three (x UInt64)
 ENGINE = S3Queue('http://localhost:11111/test/05816_q/', 'username', 'password', CSV)
 SETTINGS mode = 'ordered', buckets = 3, last_processed_path = 'a.csv', keeper_path = '/clickhouse/{database}/q'; -- { serverError METADATA_MISMATCH }
 
+SELECT 'stored', extract(create_table_query, 'buckets = (\\d+)') FROM system.tables
+WHERE database = currentDatabase() AND name = 'q';
 ALTER TABLE q MODIFY SETTING buckets = 2;
 SELECT 'persisted', extract(create_table_query, 'buckets = (\\d+)') FROM system.tables
 WHERE database = currentDatabase() AND name = 'q';
@@ -50,13 +52,13 @@ CREATE TABLE u_peer (x UInt64)
 ENGINE = S3Queue('http://localhost:11111/test/05816_u/', 'username', 'password', CSV)
 SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/u';
 
-ALTER TABLE u_peer MODIFY SETTING after_processing = 'delete', tracked_files_limit = 7, tracked_file_ttl_sec = 60;
+ALTER TABLE u_peer MODIFY SETTING after_processing = 'delete', tracked_files_limit = 7, tracked_file_ttl_sec = 60, loading_retries = 3;
 
 DETACH TABLE u;
 DETACH TABLE u_peer;
 ATTACH TABLE u;
 SELECT name, value FROM system.s3_queue_settings
-WHERE database = currentDatabase() AND table = 'u' AND name IN ('after_processing', 'tracked_files_limit', 'tracked_file_ttl_sec')
+WHERE database = currentDatabase() AND table = 'u' AND name IN ('after_processing', 'loading_retries', 'tracked_files_limit', 'tracked_file_ttl_sec')
 ORDER BY name;
 
 -- The definition of `u`: a new definition must match Keeper.
@@ -64,14 +66,18 @@ CREATE TABLE u_new (x UInt64)
 ENGINE = S3Queue('http://localhost:11111/test/05816_u/', 'username', 'password', CSV)
 SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/u'; -- { serverError METADATA_MISMATCH }
 
+-- The other direction: the definition of `u_peer` has `delete` and Keeper has `keep`.
+ALTER TABLE u MODIFY SETTING after_processing = 'keep';
 ATTACH TABLE u_peer;
+SELECT 'peer', value FROM system.s3_queue_settings
+WHERE database = currentDatabase() AND table = 'u_peer' AND name = 'after_processing';
 DROP TABLE u_peer;
 DROP TABLE u;
 
 -- A table is still refused when Keeper differs in a setting that needs a setting of each table (`tag` and `move` need
--- the tag or the destination) or that `ALTER` cannot change (`tracked_files_limit` of an `ordered` queue). A table that
--- fails to attach cannot be detached again in a `Replicated` database, so this uses an `Atomic` one, and `PERMANENTLY`
--- keeps a refused table out of the next server start.
+-- the tag or the destination) or that `ALTER` cannot change (`tracked_files_limit` of an `ordered` queue), and when it
+-- reads another source than the queue. A table that fails to attach cannot be detached again in a `Replicated`
+-- database, so this uses an `Atomic` one, and `PERMANENTLY` keeps a refused table out of the next server start.
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic;
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (x UInt64)
 ENGINE = S3Queue('http://localhost:11111/test/05816_t/', 'username', 'password', CSV)
@@ -82,6 +88,20 @@ SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/t';
 DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t PERMANENTLY;
 ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_peer MODIFY SETTING after_processing = 'tag', after_processing_tag_key = 'k', after_processing_tag_value = 'v';
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t; -- { serverError METADATA_MISMATCH }
+
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.s (x UInt64)
+ENGINE = S3Queue('http://localhost:11111/test/05816_s/', 'username', 'password', CSV)
+SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/s';
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.s_peer (x UInt64)
+ENGINE = S3Queue('http://localhost:11111/test/05816_s/', 'username', 'password', CSV)
+SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/s';
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.s PERMANENTLY;
+ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.s_peer MODIFY SETTING after_processing = 'delete';
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.s_peer;
+INSERT INTO system.zookeeper (name, path, value) SELECT name, path, replaceRegexpOne(value, '"source_hash":"[^"]*"', '"source_hash":"00"')
+FROM system.zookeeper WHERE path = '/clickhouse/' || currentDatabase() || '_1/s' AND name = 'metadata';
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.s; -- { serverError METADATA_MISMATCH }
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.s_peer;
 
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.o (x UInt64)
 ENGINE = S3Queue('http://localhost:11111/test/05816_o/', 'username', 'password', CSV)

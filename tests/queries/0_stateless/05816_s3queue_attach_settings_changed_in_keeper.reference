@@ -1,5 +1,8 @@
 attached	2
+stored	1
 persisted	2
 after_processing	delete
+loading_retries	3
 tracked_file_ttl_sec	60
 tracked_files_limit	7
+peer	keep
