@@ -53,12 +53,27 @@ class PromqltestParseError(ValueError):
 
 
 @dataclass
+class HistogramSample:
+    schema: int = 0
+    zero_threshold: float = 0.0
+    zero_count: float = 0.0
+    count: float = 0.0
+    sum: float = 0.0
+    positive: list[tuple[int, float]] = field(default_factory=list)
+    negative: list[tuple[int, float]] = field(default_factory=list)
+    custom_values: list[float] = field(default_factory=list)
+    counter_reset_hint: str = "unknown"
+    counter_reset_hint_set: bool = False
+
+
+@dataclass
 class Sample:
     offset_index: int
     value: Optional[float]
     missing: bool = False
     stale: bool = False
     native_histogram: bool = False
+    histogram: Optional[HistogramSample] = None
     raw: str = ""
 
 
@@ -105,10 +120,6 @@ class EvalCase:
     stale_markers: bool = False
 
     def exclusion_reason(self) -> Optional[str]:
-        if self.load_with_nhcb:
-            return "load_with_nhcb"
-        if self.native_histogram:
-            return "native_histogram_expected_or_loaded"
         if self.stale_markers:
             return "stale_marker"
         if self.expect_string is not None:
@@ -120,12 +131,6 @@ class EvalCase:
         if self.annotation_asserts:
             return "annotation_assertion"
         query_names = set(_METRIC_NAME_RE.findall(self.expr))
-        if any(
-            selector_matches(matchers, labels)
-            for matchers in parse_selectors(self.expr)
-            for labels in self.native_hist_series
-        ):
-            return "query_uses_native_histogram_metric"
         if query_names & self.start_ts_metric_names or self.unparsed_expected:
             return "start_timestamp"
         return None
@@ -358,22 +363,237 @@ def tokenize_samples(raw: str) -> list[str]:
     return tokens
 
 
+_HIST_ITEM_RE = re.compile(r"([a-zA-Z_]+)\s*:\s*(\[[^\]]*\]|[^\s\}]+)")
+_EXP_BOUNDS_0_TO_8 = [
+    [0.5 * (2.0 ** (k / (1 << s))) for k in range(1 << s)] for s in range(9)
+]
+
+
+def _parse_single_histogram(body: str) -> HistogramSample:
+    hist = HistogramSample()
+    pos_buckets: list[float] = []
+    neg_buckets: list[float] = []
+    pos_offset = 0
+    neg_offset = 0
+    pos = 0
+    s = body.strip()
+    while pos < len(s):
+        if s[pos].isspace():
+            pos += 1
+            continue
+        m = _HIST_ITEM_RE.match(s, pos)
+        if not m:
+            raise PromqltestParseError(f"invalid histogram item at {s[pos:]!r} in {body!r}")
+        key, raw_val = m.group(1), m.group(2)
+        pos = m.end()
+        if key == "schema":
+            hist.schema = int(raw_val)
+        elif key == "sum":
+            hist.sum = _parse_number(raw_val)
+        elif key == "count":
+            hist.count = _parse_number(raw_val)
+        elif key == "z_bucket":
+            hist.zero_count = _parse_number(raw_val)
+        elif key == "z_bucket_w":
+            hist.zero_threshold = _parse_number(raw_val)
+        elif key == "offset":
+            pos_offset = int(raw_val)
+        elif key == "n_offset":
+            neg_offset = int(raw_val)
+        elif key == "buckets":
+            pos_buckets = [_parse_number(x) for x in raw_val[1:-1].split()]
+        elif key == "n_buckets":
+            neg_buckets = [_parse_number(x) for x in raw_val[1:-1].split()]
+        elif key == "custom_values":
+            hist.custom_values = [_parse_number(x) for x in raw_val[1:-1].split()]
+        elif key == "counter_reset_hint":
+            if raw_val not in ("unknown", "reset", "not_reset", "gauge"):
+                raise PromqltestParseError(f"unknown counter_reset_hint {raw_val!r}")
+            hist.counter_reset_hint = raw_val
+            hist.counter_reset_hint_set = True
+        else:
+            raise PromqltestParseError(f"unknown histogram key {key!r}")
+    hist.positive = [(pos_offset + i, val) for i, val in enumerate(pos_buckets)]
+    hist.negative = [(neg_offset + i, val) for i, val in enumerate(neg_buckets)]
+    return hist
+
+
+def _get_bound_exponential(idx: int, schema: int) -> float:
+    import sys
+
+    if schema < 0:
+        exp = idx << (-schema)
+        if exp == 1024:
+            return sys.float_info.max
+        if exp > 1024:
+            return float("inf")
+        return math.ldexp(1.0, exp)
+    frac = _EXP_BOUNDS_0_TO_8[schema][idx & ((1 << schema) - 1)]
+    exp = (idx >> schema) + 1
+    if frac == 0.5 and exp == 1025:
+        return sys.float_info.max
+    if exp > 1024:
+        return float("inf")
+    return math.ldexp(frac, exp)
+
+
+def _reduce_histogram_pairs(
+    pairs: list[tuple[int, float]], origin_schema: int, target_schema: int
+) -> list[tuple[int, float]]:
+    acc: dict[int, float] = {}
+    shift = origin_schema - target_schema
+    for idx, val in pairs:
+        target = ((idx - 1) >> shift) + 1
+        acc[target] = acc.get(target, 0.0) + val
+    return sorted(acc.items())
+
+
+def _fold_into_zero_bucket(
+    pairs: list[tuple[int, float]], schema: int, threshold: float
+) -> tuple[list[tuple[int, float]], float]:
+    kept: list[tuple[int, float]] = []
+    folded = 0.0
+    for idx, val in pairs:
+        if _get_bound_exponential(idx, schema) <= threshold:
+            folded += val
+        else:
+            kept.append((idx, val))
+    return kept, folded
+
+
+def _combine_histograms(
+    left: HistogramSample, right: HistogramSample, sign: float, hint_set: bool
+) -> HistogramSample:
+    if left.schema != -53 and right.schema != -53 and left.schema > right.schema:
+        raise PromqltestParseError(
+            f"cannot merge histogram schema {right.schema} into {left.schema}"
+        )
+    if left.counter_reset_hint == right.counter_reset_hint:
+        hint = left.counter_reset_hint
+    elif left.counter_reset_hint == "gauge" or right.counter_reset_hint == "gauge":
+        hint = "gauge"
+    else:
+        hint = "unknown"
+
+    schema = left.schema
+    pos_l, neg_l = list(left.positive), list(left.negative)
+    pos_r, neg_r = list(right.positive), list(right.negative)
+    zero_l = left.zero_count
+    zero_r = right.zero_count
+    zt = 0.0
+
+    if schema != -53:
+        if right.schema < schema:
+            pos_l = _reduce_histogram_pairs(pos_l, schema, right.schema)
+            neg_l = _reduce_histogram_pairs(neg_l, schema, right.schema)
+            schema = right.schema
+        elif right.schema > schema:
+            pos_r = _reduce_histogram_pairs(pos_r, right.schema, schema)
+            neg_r = _reduce_histogram_pairs(neg_r, right.schema, schema)
+        zt = max(left.zero_threshold, right.zero_threshold)
+        if left.zero_threshold < zt:
+            pos_l, add_p = _fold_into_zero_bucket(pos_l, schema, zt)
+            neg_l, add_n = _fold_into_zero_bucket(neg_l, schema, zt)
+            zero_l += add_p + add_n
+        if right.zero_threshold < zt:
+            pos_r, add_p = _fold_into_zero_bucket(pos_r, schema, zt)
+            neg_r, add_n = _fold_into_zero_bucket(neg_r, schema, zt)
+            zero_r += add_p + add_n
+
+    def merge_side(
+        pa: list[tuple[int, float]], pb: list[tuple[int, float]]
+    ) -> list[tuple[int, float]]:
+        merged = {idx: val for idx, val in pa}
+        for idx, val in pb:
+            if schema != -53 and _get_bound_exponential(idx, schema) <= zt:
+                continue
+            merged[idx] = merged.get(idx, 0.0) + sign * val
+        return sorted(merged.items())
+
+    return HistogramSample(
+        schema=schema,
+        zero_threshold=zt,
+        zero_count=(zero_l + sign * zero_r) if schema != -53 else 0.0,
+        count=left.count + sign * right.count,
+        sum=left.sum + sign * right.sum,
+        positive=merge_side(pos_l, pos_r),
+        negative=merge_side(neg_l, neg_r),
+        custom_values=list(left.custom_values),
+        counter_reset_hint=hint,
+        counter_reset_hint_set=hint_set,
+    )
+
+
+def expand_histogram_token(token: str) -> list[HistogramSample]:
+    s = token.strip()
+    m_tail = re.search(r"x([0-9]+)$", s)
+    times = int(m_tail.group(1)) if m_tail else None
+    core = s[: m_tail.start()] if m_tail else s
+    close1 = core.find("}}")
+    if not core.startswith("{{") or close1 < 0:
+        raise PromqltestParseError(f"invalid histogram token {token!r}")
+    first = _parse_single_histogram(core[2:close1])
+    rest = core[close1 + 2 :].strip()
+    if not rest:
+        count = (times + 1) if times is not None else 1
+        return [
+            HistogramSample(
+                schema=first.schema,
+                zero_threshold=first.zero_threshold,
+                zero_count=first.zero_count,
+                count=first.count,
+                sum=first.sum,
+                positive=list(first.positive),
+                negative=list(first.negative),
+                custom_values=list(first.custom_values),
+                counter_reset_hint=first.counter_reset_hint,
+                counter_reset_hint_set=first.counter_reset_hint_set,
+            )
+            for _ in range(count)
+        ]
+    if rest[0] not in "+-" or times is None:
+        raise PromqltestParseError(f"invalid histogram series expression {token!r}")
+    sign = 1.0 if rest[0] == "+" else -1.0
+    second_raw = rest[1:].strip()
+    if not (second_raw.startswith("{{") and second_raw.endswith("}}")):
+        raise PromqltestParseError(f"invalid histogram increment in {token!r}")
+    second = _parse_single_histogram(second_raw[2:-2])
+    hint_set = second.counter_reset_hint_set
+    cur = HistogramSample(
+        schema=first.schema,
+        zero_threshold=first.zero_threshold,
+        zero_count=first.zero_count,
+        count=first.count,
+        sum=first.sum,
+        positive=list(first.positive),
+        negative=list(first.negative),
+        custom_values=list(first.custom_values),
+        counter_reset_hint=first.counter_reset_hint,
+        counter_reset_hint_set=hint_set,
+    )
+    out = [cur]
+    for _ in range(times):
+        cur = _combine_histograms(cur, second, sign, hint_set)
+        out.append(cur)
+    return out
+
+
 def expand_sample_token(token: str) -> list[Sample]:
     if token == "_":
         return [Sample(offset_index=0, value=None, missing=True, raw=token)]
     if token.lower() == "stale":
         return [Sample(offset_index=0, value=float("nan"), stale=True, raw=token)]
     if token.startswith("{{") or "{{" in token:
-        m = re.search(r"x([0-9]+)$", token)
-        count = int(m.group(1)) + 1 if m else 1
+        histograms = expand_histogram_token(token)
         return [
             Sample(
                 offset_index=i,
                 value=None,
                 native_histogram=True,
+                histogram=hist,
                 raw=token,
             )
-            for i in range(count)
+            for i, hist in enumerate(histograms)
         ]
     m = _EXPAND_RE.match(token)
     if m:
@@ -420,6 +640,17 @@ def parse_series_line(line: str) -> SeriesSpec:
         native_histogram=native,
         start_timestamp=start_ts,
     )
+
+
+def nhcb_series_labels(series: SeriesSpec) -> Optional[dict[str, str]]:
+    labels = series.label_map()
+    name = labels.get("__name__", "")
+    base = re.sub(r"_(bucket|count|sum)$", "", name)
+    if base == name:
+        return None
+    labels.pop("le", None)
+    labels["__name__"] = base
+    return labels
 
 
 def parse_expected_scalar_line(line: str) -> Optional[float]:
@@ -546,6 +777,10 @@ def parse_test_file(path: Path) -> list[Scenario]:
                     block.series.append(series)
                     if series.native_histogram:
                         current.native_hist_series.append(series.label_map())
+                    elif with_nhcb and not series.start_timestamp:
+                        nhcb_labels = nhcb_series_labels(series)
+                        if nhcb_labels is not None:
+                            current.native_hist_series.append(nhcb_labels)
                     if series.start_timestamp:
                         current.start_ts_metric_names.add(series.metric)
                     i += 1
@@ -667,40 +902,176 @@ def assert_manifest_complete(scenarios: list[Scenario], snapshot_dir: Path = SNA
         )
 
 
+def _sql_float(value: float) -> str:
+    if math.isnan(value):
+        return "nan"
+    if math.isinf(value):
+        return "inf" if value > 0 else "-inf"
+    return repr(float(value))
+
+
+def _histogram_tuple_sql(ts_ns: int, hist: HistogramSample) -> str:
+    pos_sql = ", ".join(f"({idx}, {_sql_float(cnt)})" for idx, cnt in hist.positive)
+    neg_sql = ", ".join(f"({idx}, {_sql_float(cnt)})" for idx, cnt in hist.negative)
+    custom_sql = ", ".join(_sql_float(v) for v in hist.custom_values)
+    return (
+        f"(fromUnixTimestamp64Nano({ts_ns}), true, '{hist.counter_reset_hint}', "
+        f"{hist.schema}, {_sql_float(hist.zero_threshold)}, {_sql_float(hist.sum)}, "
+        f"0, 0, {_sql_float(hist.count)}, {_sql_float(hist.zero_count)}, "
+        f"[], [], [{pos_sql}], [{neg_sql}], [{custom_sql}])"
+    )
+
+
+def _format_series_row_sql(
+    metric: str,
+    labels: dict[str, str],
+    float_points: list[str],
+    hist_points: list[str],
+) -> str:
+    tags = dict(labels)
+    tags.pop("__name__", None)
+    metric_name = metric or tags.pop("__name__", "")
+    tag_items = ", ".join(
+        f"'{k}': '{v.replace(chr(39), chr(39)+chr(39))}'" for k, v in tags.items()
+    )
+    metric_sql = metric_name.replace("'", "''")
+    return (
+        f"('{metric_sql}', {{{tag_items}}}, "
+        f"[{', '.join(float_points)}], [{', '.join(hist_points)}])"
+    )
+
+
 def series_insert_values(interval_ns: int, series: SeriesSpec) -> Optional[str]:
-    if series.native_histogram or series.start_timestamp:
+    if series.start_timestamp:
         return None
-    points = []
+    float_points = []
+    hist_points = []
     for sample in series.samples:
-        if sample.missing or sample.native_histogram:
+        if sample.missing:
             continue
         ts = sample.offset_index * interval_ns
-        if sample.stale or (sample.value is not None and math.isnan(sample.value)):
+        if sample.native_histogram:
+            if sample.histogram is not None:
+                hist_points.append(_histogram_tuple_sql(ts, sample.histogram))
+            continue
+        if sample.stale:
             val = "nan"
         elif sample.value is None:
             continue
-        elif math.isinf(sample.value):
-            val = "inf" if sample.value > 0 else "-inf"
         else:
-            val = repr(float(sample.value))
-        points.append(f"(fromUnixTimestamp64Nano({ts}), {val})")
-    if not points:
+            val = _sql_float(sample.value)
+        float_points.append(f"(fromUnixTimestamp64Nano({ts}), {val})")
+    if not float_points and not hist_points:
         return None
-    labels = dict(series.labels)
-    labels.pop("__name__", None)
-    metric = series.metric or labels.pop("__name__", "")
-    tag_items = ", ".join(
-        f"'{k}': '{v.replace(chr(39), chr(39)+chr(39))}'" for k, v in labels.items()
-    )
-    metric_sql = metric.replace("'", "''")
-    return f"('{metric_sql}', {{{tag_items}}}, [{', '.join(points)}])"
+    return _format_series_row_sql(series.metric, series.labels, float_points, hist_points)
+
+
+def nhcb_insert_values(block: LoadBlock) -> list[str]:
+    groups: dict[tuple[str, tuple[tuple[str, str], ...]], tuple[str, dict[str, str], dict[int, dict[str, Any]]]] = {}
+    for series in block.series:
+        if series.start_timestamp:
+            continue
+        metric_name = series.metric or series.labels.get("__name__", "")
+        kind = None
+        base_name = ""
+        for suffix in ("_bucket", "_sum", "_count"):
+            if metric_name.endswith(suffix):
+                kind = suffix
+                base_name = metric_name[: -len(suffix)]
+                break
+        if kind is None:
+            continue
+        le_val: Optional[float] = None
+        if kind == "_bucket":
+            if "le" not in series.labels:
+                continue
+            try:
+                le_val = _parse_number(series.labels["le"])
+            except ValueError:
+                continue
+            if math.isnan(le_val):
+                continue
+        base_tags = {
+            k: v for k, v in series.labels.items() if k not in ("le", "__name__")
+        }
+        group_key = (base_name, tuple(sorted(base_tags.items())))
+        if group_key not in groups:
+            groups[group_key] = (base_name, base_tags, {})
+        by_offset = groups[group_key][2]
+        for sample in series.samples:
+            if sample.missing or sample.native_histogram or sample.value is None:
+                continue
+            entry = by_offset.setdefault(
+                sample.offset_index, {"buckets": {}, "count": None, "sum": 0.0}
+            )
+            if kind == "_bucket" and le_val is not None:
+                if le_val not in entry["buckets"]:
+                    entry["buckets"][le_val] = float(sample.value)
+            elif kind == "_count":
+                entry["count"] = float(sample.value)
+            elif kind == "_sum":
+                entry["sum"] = float(sample.value)
+
+    rows: list[str] = []
+    for base_name, base_tags, by_offset in groups.values():
+        hist_points: list[str] = []
+        for offset_index in sorted(by_offset):
+            entry = by_offset[offset_index]
+            sorted_buckets = sorted(entry["buckets"].items(), key=lambda kv: kv[0])
+            count = entry["count"]
+            if count is None:
+                if not sorted_buckets:
+                    continue
+                count = sorted_buckets[-1][1]
+            if (
+                not sorted_buckets
+                or not math.isinf(sorted_buckets[-1][0])
+                or sorted_buckets[-1][0] < 0
+            ):
+                sorted_buckets.append((float("inf"), count))
+            custom_values = [le for le, _ in sorted_buckets[:-1]]
+            positive: list[tuple[int, float]] = []
+            prev = 0.0
+            valid = count >= 0 and count == sorted_buckets[-1][1]
+            for idx, (_, cum) in enumerate(sorted_buckets):
+                delta = cum - prev
+                if delta < 0:
+                    valid = False
+                    break
+                prev = cum
+                if delta != 0.0:
+                    positive.append((idx, delta))
+            if not valid:
+                continue
+            hist = HistogramSample(
+                schema=-53,
+                count=count,
+                sum=float(entry["sum"]),
+                positive=positive,
+                custom_values=custom_values,
+            )
+            hist_points.append(_histogram_tuple_sql(offset_index * block.interval_ns, hist))
+        if hist_points:
+            rows.append(_format_series_row_sql(base_name, base_tags, [], hist_points))
+    return rows
+
+
+def load_insert_values(block: LoadBlock) -> list[str]:
+    values: list[str] = []
+    for series in block.series:
+        row = series_insert_values(block.interval_ns, series)
+        if row is not None:
+            values.append(row)
+    if block.with_nhcb:
+        values.extend(nhcb_insert_values(block))
+    return values
 
 
 def series_insert_sql(table: str, interval_ns: int, series: SeriesSpec) -> Optional[str]:
     values = series_insert_values(interval_ns, series)
     if values is None:
         return None
-    return f"INSERT INTO {table} (metric_name, tags, samples) VALUES {values}"
+    return f"INSERT INTO {table} (metric_name, tags, samples, histograms) VALUES {values}"
 
 
 def sql_literal(expr: str) -> str:
@@ -814,6 +1185,43 @@ def _sql_ts_to_seconds(ts: str) -> Optional[float]:
     return dt.timestamp()
 
 
+def histograms_approx_equal(expected: HistogramSample, actual: HistogramSample) -> bool:
+    if expected.schema != actual.schema:
+        return False
+    if not values_approx_equal(expected.count, actual.count):
+        return False
+    if not values_approx_equal(expected.sum, actual.sum):
+        return False
+    if expected.schema == -53:
+        if len(expected.custom_values) != len(actual.custom_values):
+            return False
+        if not all(
+            values_approx_equal(a, b)
+            for a, b in zip(expected.custom_values, actual.custom_values)
+        ):
+            return False
+    if expected.zero_threshold != actual.zero_threshold:
+        return False
+    if not values_approx_equal(expected.zero_count, actual.zero_count):
+        return False
+    for exp_side, act_side in (
+        (expected.positive, actual.positive),
+        (expected.negative, actual.negative),
+    ):
+        exp_compact = [(idx, cnt) for idx, cnt in exp_side if cnt != 0.0]
+        act_compact = [(idx, cnt) for idx, cnt in act_side if cnt != 0.0]
+        if len(exp_compact) != len(act_compact):
+            return False
+        for (e_idx, e_cnt), (a_idx, a_cnt) in zip(exp_compact, act_compact):
+            if e_idx != a_idx or not values_approx_equal(e_cnt, a_cnt):
+                return False
+    if expected.counter_reset_hint_set and (
+        expected.counter_reset_hint != actual.counter_reset_hint
+    ):
+        return False
+    return True
+
+
 def compare_eval(case: EvalCase, tsv: str, error: Optional[str]) -> tuple[str, str]:
     """Return (status, reason) status in passed/failed/unsupported."""
     if error:
@@ -880,21 +1288,36 @@ def compare_eval(case: EvalCase, tsv: str, error: Optional[str]) -> tuple[str, s
                 return "failed", f"value count mismatch for {dict(key)}"
             if not want_vals:
                 continue
-            if not values_approx_equal(float(got[0]["value"]), float(want_vals[-1].value)):
-                return "failed", f"value mismatch for {dict(key)}: {got[0]['value']} vs {want_vals[-1].value}"
+            want = want_vals[-1]
+            if want.histogram is not None:
+                actual_hist = got[0].get("histogram")
+                if actual_hist is None:
+                    return (
+                        "failed",
+                        f"histogram expected for {dict(key)}, got float {got[0]['value']}",
+                    )
+                if not histograms_approx_equal(want.histogram, actual_hist):
+                    return "failed", f"histogram mismatch for {dict(key)}"
+            else:
+                if got[0].get("histogram") is not None:
+                    return "failed", f"float expected for {dict(key)}, got histogram"
+                if not values_approx_equal(float(got[0]["value"]), float(want.value)):
+                    return (
+                        "failed",
+                        f"value mismatch for {dict(key)}: {got[0]['value']} vs {want.value}",
+                    )
         return "passed", ""
 
     if set(actual_order) != set(expected_order):
         return "failed", f"series set mismatch: {len(actual_order)} vs {len(expected_order)}"
     for key, spec in expected_series.items():
         actual_ts = []
-        actual_values = []
-        for row in actual_series.get(key, []):
+        actual_rows = actual_series.get(key, [])
+        for row in actual_rows:
             sec = _sql_ts_to_seconds(str(row["timestamp"]))
             if sec is None:
                 return "failed", f"unparseable timestamp {row['timestamp']}"
             actual_ts.append(round(sec, 6))
-            actual_values.append(row["value"])
         want_samples = [sample for sample in spec.samples if not sample.missing]
         want_ts = [
             round(case.start_s + sample.offset_index * case.step_s, 6)
@@ -905,9 +1328,21 @@ def compare_eval(case: EvalCase, tsv: str, error: Optional[str]) -> tuple[str, s
                 "failed",
                 f"timestamp mismatch for {dict(key)}: {actual_ts} vs {want_ts}",
             )
-        for ts, value, sample in zip(actual_ts, actual_values, want_samples):
-            if not values_approx_equal(float(value), float(sample.value)):
-                return "failed", f"value mismatch at {ts} for {dict(key)}"
+        for ts, row, sample in zip(actual_ts, actual_rows, want_samples):
+            if sample.histogram is not None:
+                actual_hist = row.get("histogram")
+                if actual_hist is None:
+                    return (
+                        "failed",
+                        f"histogram expected at {ts} for {dict(key)}, got float {row['value']}",
+                    )
+                if not histograms_approx_equal(sample.histogram, actual_hist):
+                    return "failed", f"histogram mismatch at {ts} for {dict(key)}"
+            else:
+                if row.get("histogram") is not None:
+                    return "failed", f"float expected at {ts} for {dict(key)}, got histogram"
+                if not values_approx_equal(float(row["value"]), float(sample.value)):
+                    return "failed", f"value mismatch at {ts} for {dict(key)}"
     return "passed", ""
 
 
@@ -948,14 +1383,20 @@ def update_suite_record(record: dict[str, Any], status: str, reason: str = "") -
     record["pct"] = round((record["passed"] / total * 100) if total else 0.0, 4)
 
 
+def is_native_histogram_eval(case: EvalCase) -> bool:
+    if case.native_histogram:
+        return True
+    if not case.native_hist_series:
+        return False
+    return any(
+        selector_matches(matchers, labels)
+        for matchers in parse_selectors(case.expr)
+        for labels in case.native_hist_series
+    )
+
+
 def classify_eval(case: EvalCase) -> Optional[str]:
     reason = case.exclusion_reason()
-    if reason in {
-        "load_with_nhcb",
-        "native_histogram_expected_or_loaded",
-        "query_uses_native_histogram_metric",
-    }:
-        return "excluded_native_histogram"
     if reason in {
         "string_literal",
         "range_vector_instant",

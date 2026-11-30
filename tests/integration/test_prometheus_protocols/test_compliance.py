@@ -663,6 +663,7 @@ _HTTP_PARAMS = {
     "http_wait_end_of_query": "1",
     # Without a memory budget that buffer is a temporary file, one per statement.
     "http_response_buffer_size": "1048576",
+    "max_query_size": "16777216",
 }
 
 
@@ -690,63 +691,9 @@ def _run_promql_ddl(sql: str):
         raise RuntimeError(f"{sql}: {error}")
 
 
-def test_promql_extended_support():
-    """Score ClickHouse against pinned upstream promqltest expected results."""
-    meta = promqltest.load_snapshot_meta()
-    scenarios = promqltest.parse_all_files()
-    promqltest.assert_manifest_complete(scenarios)
-    seen = []
-    record = promqltest.empty_suite_record(
-        meta["commit"], list(meta.get("excluded_files") or [])
-    )
-
-    table = promqltest.TABLE_NAME
-    node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
-    try:
-        for scenario in scenarios:
-            _run_promql_ddl(f"TRUNCATE TABLE {table}")
-            for command in scenario.commands:
-                if isinstance(command, promqltest.LoadBlock):
-                    insert_values = []
-                    for series in command.series:
-                        values = promqltest.series_insert_values(command.interval_ns, series)
-                        if values is not None:
-                            insert_values.append(values)
-                    if insert_values:
-                        sql = (
-                            f"INSERT INTO {table} (metric_name, tags, samples) VALUES "
-                            + ", ".join(insert_values)
-                        )
-                        _, err = _run_promql_sql(sql)
-                        if err:
-                            raise AssertionError(
-                                f"INSERT failed {scenario.file_name}:{command.line}: {err}"
-                            )
-                    continue
-                seen.append(command.eval_id)
-                excluded = promqltest.classify_eval(command)
-                if excluded:
-                    promqltest.update_suite_record(
-                        record, excluded, command.exclusion_reason() or ""
-                    )
-                    continue
-                sql = promqltest.eval_sql(table, command)
-                tsv, err = _run_promql_sql(sql)
-                status, reason = promqltest.compare_eval(command, tsv, err)
-                promqltest.update_suite_record(record, status, reason)
-    finally:
-        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
-
-    expected_ids = promqltest.manifest_eval_ids(scenarios)
-    missing = [eid for eid in expected_ids if eid not in seen]
-    if missing:
-        raise AssertionError(f"in-scope evals missing from run: {missing[:20]}")
-
-    _SUITE_RESULTS["extended_support"] = record
-    _write_combined_results()
-
+def _print_promqltest_report(title: str, record: dict) -> None:
     print("\n" + "=" * 80)
-    print("PromQL EXTENDED SUPPORT REPORT")
+    print(title)
     print("=" * 80)
     print(f"Upstream:    {record['upstream_sha']}")
     print(f"Total:       {record['total']}")
@@ -762,3 +709,66 @@ def test_promql_extended_support():
         for key, count in sorted(record["breakdown"].items(), key=lambda kv: -kv[1])[:20]:
             print(f"  [{count:3d}] {key}")
     print()
+
+
+def test_promql_extended_support():
+    """Score ClickHouse against pinned upstream promqltest expected results."""
+    meta = promqltest.load_snapshot_meta()
+    scenarios = promqltest.parse_all_files()
+    promqltest.assert_manifest_complete(scenarios)
+    seen = []
+    excluded_files = list(meta.get("excluded_files") or [])
+    extended_record = promqltest.empty_suite_record(meta["commit"], excluded_files)
+    native_histograms_record = promqltest.empty_suite_record(meta["commit"], excluded_files)
+
+    table = promqltest.TABLE_NAME
+    node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
+    try:
+        for scenario in scenarios:
+            _run_promql_ddl(f"TRUNCATE TABLE {table}")
+            for command in scenario.commands:
+                if isinstance(command, promqltest.LoadBlock):
+                    insert_values = promqltest.load_insert_values(command)
+                    batch_size = 25
+                    for start in range(0, len(insert_values), batch_size):
+                        batch = insert_values[start : start + batch_size]
+                        sql = (
+                            f"INSERT INTO {table} (metric_name, tags, samples, histograms) VALUES "
+                            + ", ".join(batch)
+                        )
+                        _, err = _run_promql_sql(sql)
+                        if err:
+                            raise AssertionError(
+                                f"INSERT failed {scenario.file_name}:{command.line}: {err}"
+                            )
+                    continue
+                seen.append(command.eval_id)
+                target_record = (
+                    native_histograms_record
+                    if promqltest.is_native_histogram_eval(command)
+                    else extended_record
+                )
+                excluded = promqltest.classify_eval(command)
+                if excluded:
+                    promqltest.update_suite_record(
+                        target_record, excluded, command.exclusion_reason() or ""
+                    )
+                    continue
+                sql = promqltest.eval_sql(table, command)
+                tsv, err = _run_promql_sql(sql)
+                status, reason = promqltest.compare_eval(command, tsv, err)
+                promqltest.update_suite_record(target_record, status, reason)
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+    expected_ids = promqltest.manifest_eval_ids(scenarios)
+    missing = [eid for eid in expected_ids if eid not in seen]
+    if missing:
+        raise AssertionError(f"in-scope evals missing from run: {missing[:20]}")
+
+    _SUITE_RESULTS["extended_support"] = extended_record
+    _SUITE_RESULTS["native_histograms"] = native_histograms_record
+    _write_combined_results()
+
+    _print_promqltest_report("PromQL EXTENDED SUPPORT REPORT", extended_record)
+    _print_promqltest_report("PromQL NATIVE HISTOGRAMS REPORT", native_histograms_record)

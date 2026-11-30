@@ -14,6 +14,7 @@ from typing import Optional
 from ci.jobs.scripts.job_hooks.promql_compliance_s3 import (
     SUITE_COMPLIANCE,
     SUITE_EXTENDED,
+    SUITE_NATIVE_HISTOGRAMS,
     fetch_baseline_from_s3,
     master_track_commits,
     result_url_for_pr_commit,
@@ -31,6 +32,7 @@ _EPS = 1e-4
 _SUITE_TITLES = {
     SUITE_COMPLIANCE: "Prometheus compliance",
     SUITE_EXTENDED: "Extended support (upstream engine tests)",
+    SUITE_NATIVE_HISTOGRAMS: "Native histograms (upstream engine tests)",
 }
 
 
@@ -176,7 +178,7 @@ def main() -> int:
 
     try:
         rows = []
-        for suite_id in (SUITE_COMPLIANCE, SUITE_EXTENDED):
+        for suite_id in (SUITE_COMPLIANCE, SUITE_EXTENDED, SUITE_NATIVE_HISTOGRAMS):
             current = new_suites.get(suite_id)
             if current is None:
                 continue
