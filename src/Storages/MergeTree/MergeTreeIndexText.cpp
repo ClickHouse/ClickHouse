@@ -582,20 +582,27 @@ DictionaryBlockRanges blocksMatchingTokenKeyRanges(
     return merged_ranges;
 }
 
-/// Below this many dictionary tokens the scan is cheap whatever the readable rows are,
-/// so the cost check below does not bypass it.
+/// Below this many dictionary tokens and compressed dictionary bytes the scan is cheap whatever the readable rows are,
+/// so the cost check below does not bypass it. Both bounds are needed: with the `array` tokenizer a token is a whole
+/// value, so a few tokens may still take many bytes to read and match.
 constexpr size_t MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN = 64 * 1024;
+constexpr size_t MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN = 1024 * 1024;
 
 /// How many uncompressed bytes of the indexed columns take as long to read and filter as one dictionary token takes
 /// to scan. Measured: a token costs 28..35 ns to decode and match, a byte of a `String` column 0.25..0.7 ns.
 constexpr size_t PATTERN_SCAN_TOKEN_COST_IN_COLUMN_BYTES = 100;
 
 /// Whether the dictionary scan over `block_ranges` costs more than reading the rows that are still readable in the
-/// columns the index is built on. The scan decodes and matches every token of the blocks, so its cost is the number
-/// of tokens, estimated as the number of blocks times the dictionary block size of the index. The cost of the rows
-/// is their uncompressed bytes, estimated from the sizes of the indexed columns, which are known only for wide parts.
-/// Returns false when the readable rows or a size are unknown.
-bool isPatternScanCostlierThanReadableRows(const DictionaryBlockRanges & block_ranges, const MergeTreeIndexDeserializationState & state)
+/// columns the index is built on. The scan decodes and matches every token of the blocks, so its cost has two parts:
+/// the per-token cost, estimated from the number of blocks times the dictionary block size of the index, and the
+/// per-byte cost of the tokens. Each dictionary block starts a new compressed block, so the scanned bytes are the
+/// differences of the blocks' offsets in the dictionary file; compressed bytes are a lower bound of the bytes the
+/// matcher reads. The cost of the rows is their uncompressed bytes, estimated from the sizes of the indexed columns,
+/// which are known only for wide parts. Returns false when the readable rows or a size are unknown.
+bool isPatternScanCostlierThanReadableRows(
+    const DictionarySparseIndex & sparse_index,
+    const DictionaryBlockRanges & block_ranges,
+    const MergeTreeIndexDeserializationState & state)
 {
     if (!state.readable_ranges)
         return false;
@@ -605,13 +612,27 @@ bool isPatternScanCostlierThanReadableRows(const DictionaryBlockRanges & block_r
     if (total_rows == 0)
         return false;
 
+    const auto dictionary_substream = getSubstream(state.index, MergeTreeIndexSubstream::Type::TextIndexDictionary);
+    const size_t dictionary_file_size = getIndexStreamFileSize(
+        part_info, state.index.getFileName() + dictionary_substream.suffix, dictionary_substream.extension);
+    if (dictionary_file_size == 0)
+        return false;
+
     size_t blocks_to_scan = 0;
+    size_t dictionary_bytes_to_scan = 0;
     for (const auto & [range_begin, range_end] : block_ranges)
+    {
         blocks_to_scan += range_end - range_begin;
+
+        UInt64 begin_offset = sparse_index.getOffsetInFile(range_begin);
+        UInt64 end_offset = range_end < sparse_index.size() ? sparse_index.getOffsetInFile(range_end) : dictionary_file_size;
+        if (end_offset > begin_offset)
+            dictionary_bytes_to_scan += end_offset - begin_offset;
+    }
 
     const size_t dictionary_block_size = typeid_cast<const MergeTreeIndexText &>(state.index).getParams().dictionary_block_size;
     const size_t tokens_to_scan = blocks_to_scan * dictionary_block_size;
-    if (tokens_to_scan < MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN)
+    if (tokens_to_scan < MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN && dictionary_bytes_to_scan < MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN)
         return false;
 
     size_t indexed_columns_bytes = 0;
@@ -632,7 +653,9 @@ bool isPatternScanCostlierThanReadableRows(const DictionaryBlockRanges & block_r
         readable_rows += index_granularity.getRowsCountInRange(range);
 
     const double readable_bytes = static_cast<double>(indexed_columns_bytes) * static_cast<double>(readable_rows) / static_cast<double>(total_rows);
-    return static_cast<double>(tokens_to_scan) * PATTERN_SCAN_TOKEN_COST_IN_COLUMN_BYTES > readable_bytes;
+    const double scan_cost = static_cast<double>(tokens_to_scan) * PATTERN_SCAN_TOKEN_COST_IN_COLUMN_BYTES
+        + static_cast<double>(dictionary_bytes_to_scan);
+    return scan_cost > readable_bytes;
 }
 
 /// Unique identifier of the text index of a data part in the text index caches.
@@ -910,7 +933,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     /// to match, the scan cannot pay off: skip it and let the filter evaluate the patterns on the readable rows.
     /// The automaton walk may skip blocks inside the ranges, so its cost is not estimated here.
     /// Not cached in the pattern bypass cache: the decision depends on the readable ranges of the query.
-    if (!intersect_dictionary && isPatternScanCostlierThanReadableRows(block_ranges, state))
+    if (!intersect_dictionary && isPatternScanCostlierThanReadableRows(sparse_index, block_ranges, state))
     {
         analyzer->bypassPatternQueries();
         ProfileEvents::increment(ProfileEvents::TextIndexPatternScanSkippedByCost);
