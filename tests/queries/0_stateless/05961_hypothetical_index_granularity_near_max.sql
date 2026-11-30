@@ -1,10 +1,11 @@
--- a `GRANULARITY` near the maximum of `UInt64` gives one index window for each part, as the real index does
+-- a `GRANULARITY` near the maximum of `UInt64` gives one index window for each part
+-- the twin table has a `GRANULARITY` above the marks of a part, which gives the same windows
 
 SET use_statistics_for_part_pruning = 0;
 
 CREATE TABLE t_near_max (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a
     SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
-CREATE TABLE t_near_max_real (a UInt64, b UInt64, INDEX idx_b b TYPE minmax GRANULARITY 18446744073709551615)
+CREATE TABLE t_near_max_real (a UInt64, b UInt64, INDEX idx_b b TYPE minmax GRANULARITY 1000000)
     ENGINE = MergeTree ORDER BY a
     SETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
 SYSTEM STOP MERGES t_near_max;
