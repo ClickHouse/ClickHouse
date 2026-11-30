@@ -853,6 +853,9 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                 res->filesystem_cache_name = ast->as<ASTLiteral>()->value.safeGet<String>();
                 if (ParserKeyword{Keyword::KEY}.ignore(pos, expected))
                 {
+                    /// An empty cache name means "all caches", which would silently ignore `KEY` and `OFFSET`.
+                    if (res->filesystem_cache_name.empty())
+                        return false;
                     if (!ParserIdentifier().parse(pos, ast, expected))
                         return false;
                     res->key_to_drop = ast->as<ASTIdentifier>()->name();
