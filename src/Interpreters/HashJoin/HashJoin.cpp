@@ -1721,13 +1721,23 @@ void visitPartitionSamples(const ScatteredBlock & block, const FingerprintProbeK
         ++offsets[bucket + 1];
     });
     std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
-    auto positions = offsets;
-    std::array<UInt64, SampleSize> ordered;
-    for (size_t i = 0; i < eligible; ++i)
-        ordered[positions[buckets[i]]++] = values[i];
+    auto next = offsets;
     for (size_t bucket = 0; bucket < NUM_HASH_TABLE_BUCKETS; ++bucket)
+    {
+        /// Place each key at the next free position in its bucket. A swap brings back the next key to place.
+        while (next[bucket] < offsets[bucket + 1])
+        {
+            const size_t row = next[bucket];
+            const size_t destination = next[buckets[row]]++;
+            if (row != destination)
+            {
+                std::swap(values[row], values[destination]);
+                std::swap(buckets[row], buckets[destination]);
+            }
+        }
         if (offsets[bucket + 1] != offsets[bucket])
-            visit(bucket, std::span(ordered).subspan(offsets[bucket], offsets[bucket + 1] - offsets[bucket]), source);
+            visit(bucket, std::span(values).subspan(offsets[bucket], offsets[bucket + 1] - offsets[bucket]), source);
+    }
 }
 
 UInt64 sampledProbeBudget(UInt64 budget, size_t eligible, size_t source)
