@@ -2754,6 +2754,30 @@ std::vector<ContextPtr> getNameResolutionContexts(const ContextPtr & context)
     return analysis_contexts;
 }
 
+/// The expressions of an `UPDATE` or `DELETE` in one scope, and its predicate in another one: the affected parts are
+/// found by the predicate alone, where the aliases of the assignments are not visible.
+std::vector<ASTPtr> getUpdateOrDeleteScopes(const ASTAlterCommand & alter)
+{
+    auto expressions = make_intrusive<ASTExpressionList>();
+    if (alter.predicate)
+        expressions->children.push_back(alter.predicate->clone());
+    if (alter.update_assignments)
+        for (const auto & assignment : alter.update_assignments->children)
+            expressions->children.push_back(assignment->as<ASTAssignment &>().expression()->clone());
+
+    std::vector<ASTPtr> scopes;
+    if (expressions->children.empty())
+        return scopes;
+    scopes.push_back(expressions);
+    if (alter.predicate && alter.update_assignments)
+    {
+        auto predicate = make_intrusive<ASTExpressionList>();
+        predicate->children.push_back(alter.predicate->clone());
+        scopes.push_back(std::move(predicate));
+    }
+    return scopes;
+}
+
 }
 
 /// Virtual columns declared with `deterministic = false` (`_table`, `_database`, `_disk_name`, ...)
@@ -2838,16 +2862,8 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
         if (command.type != MutationCommand::UPDATE && command.type != MutationCommand::DELETE)
             continue;
 
-        ASTPtr expressions = make_intrusive<ASTExpressionList>();
-        auto alter = command.ast();
-        if (alter->predicate)
-            expressions->children.push_back(alter->predicate->clone());
-        if (command.type == MutationCommand::UPDATE && alter->update_assignments)
-            for (const auto & assignment : alter->update_assignments->children)
-                expressions->children.push_back(assignment->as<ASTAssignment &>().expression()->clone());
-
-        if (!expressions->children.empty())
-            scopes.push_back(std::move(expressions));
+        for (auto & scope : getUpdateOrDeleteScopes(*command.ast()))
+            scopes.push_back(std::move(scope));
     }
 
     auto storage_snapshot = storage->getStorageSnapshot(metadata_snapshot, context);
@@ -2929,23 +2945,6 @@ void MutationsInterpreter::validateNonDeterministicMutationsForStorage(
         if (command.type != MutationCommand::UPDATE && command.type != MutationCommand::DELETE)
             continue;
 
-        auto alter = command.ast();
-        auto expressions = make_intrusive<ASTExpressionList>();
-        if (alter->update_assignments)
-            for (const auto & assignment : alter->update_assignments->children)
-                expressions->children.push_back(assignment->as<ASTAssignment &>().expression());
-        if (alter->predicate)
-            expressions->children.push_back(alter->predicate->ptr());
-
-        /// The affected parts are found by the predicate alone, where the aliases of the assignments are not visible.
-        std::vector<ASTPtr> scopes{expressions};
-        if (alter->update_assignments && alter->predicate)
-        {
-            auto predicate = make_intrusive<ASTExpressionList>();
-            predicate->children.push_back(alter->predicate->ptr());
-            scopes.push_back(std::move(predicate));
-        }
-
         if (!storage_snapshot)
         {
             auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
@@ -2953,7 +2952,7 @@ void MutationsInterpreter::validateNonDeterministicMutationsForStorage(
             analysis_contexts = getNameResolutionContexts(context);
         }
 
-        for (const auto & scope : scopes)
+        for (const auto & scope : getUpdateOrDeleteScopes(*command.ast()))
         {
             for (const auto & analysis_context : analysis_contexts)
             {
