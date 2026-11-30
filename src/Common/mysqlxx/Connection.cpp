@@ -222,6 +222,7 @@ void Connection::disconnect()
     }
 
     abandon();
+    server_status = 0;
     is_connected = false;
 }
 
@@ -229,7 +230,8 @@ void Connection::abandon() noexcept
 {
     transport->close();
     state = State::Ready;
-    server_status = 0;
+    /// Whether a transaction was open is remembered: it decides if the connection may be opened again by itself.
+    server_status &= ServerStatus::IN_TRANS;
 }
 
 std::string Connection::describeError(const std::string & message, const std::string & query) const
@@ -809,7 +811,8 @@ void Connection::skipResult() noexcept
     }
     catch (...)
     {
-        /// An error which the server has sent ends the result as well. After anything else the stream cannot be trusted.
+        /// Ok: the result is being dropped, so its errors are of no interest. An error which the server has sent
+        /// ends the result as well. After anything else the stream cannot be trusted.
         if (state != State::Ready)
             abandon();
     }
