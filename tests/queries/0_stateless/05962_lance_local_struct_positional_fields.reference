@@ -1,0 +1,14 @@
+Tuple(Int32, Nullable(String))	Tuple(x Int32, inner Tuple(Nullable(Int64)))
+1	(7,'a')	(10,(100))
+2	(8,NULL)	(20,(NULL))
+3	(9,'c')	(30,(300))
+1	(7,'a')	(10,(100))
+2	(8,NULL)	(20,(NULL))
+3	(9,'c')	(30,(300))
+7	a	10	(100)
+8	\N	20	(NULL)
+9	c	30	(300)
+2
+3
+2	\N
+3	300

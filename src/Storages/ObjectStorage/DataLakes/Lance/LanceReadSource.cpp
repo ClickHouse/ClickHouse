@@ -581,17 +581,28 @@ void validateStructNullability(
     for (Int64 row = 0; row < length; ++row)
         child_active_rows[row] = (!active_rows || (*active_rows)[row]) && !isNullAt(array, begin + row);
 
+    /// The fields are matched with the elements of the `Tuple` as the decoder matches them (`ArrowIPC::tupleElementHints`):
+    /// by position, if the struct has field names that a named `Tuple` cannot have (it is read as an unnamed `Tuple`)
+    /// or the `Tuple` is unnamed, and by name otherwise.
+    const bool by_position = field.type.positional_fields || !tuple_type->hasExplicitNames();
     for (size_t index = 0; index < field.type.children.size(); ++index)
     {
         const auto & child_field = field.type.children[index];
-        const auto position = tuple_type->tryGetPositionByName(child_field.name);
+        const String child_name = by_position ? std::to_string(index + 1) : child_field.name;
+
+        std::optional<size_t> position;
+        if (!by_position)
+            position = tuple_type->tryGetPositionByName(child_field.name);
+        else if (index < tuple_type->getElements().size())
+            position = index;
+
         if (!position)
         {
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Lance struct field '{}.{}' is missing from ClickHouse type '{}'",
                 path,
-                child_field.name,
+                child_name,
                 type->getName());
         }
 
@@ -601,7 +612,7 @@ void validateStructNullability(
             array.offset + begin,
             length,
             tuple_type->getElement(*position),
-            path + "." + child_field.name,
+            path + "." + child_name,
             &child_active_rows);
     }
 }
