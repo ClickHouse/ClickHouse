@@ -5,9 +5,8 @@
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <base/defines.h>
-#include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/HashTable/Hash.h>
-#include <absl/container/flat_hash_map.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <atomic>
 #include <mutex>
@@ -68,7 +67,7 @@ public:
     [[nodiscard]] bool stopped() const;
 
 private:
-    /// A file takes about as much memory as 8 ranges: its `ReadRanges`, its slot in the map and the `unique_ptr`.
+    /// A file takes about as much memory as 8 ranges: its `ReadRanges` in a node of the map and its bucket.
     /// Charged against the limit when a new file entry is created.
     static constexpr size_t units_per_file = 8;
 
@@ -84,14 +83,9 @@ private:
     const bool duplicated;
 
     std::mutex mutex;
-    /// By the `sipHash128` of the path, which takes less than the path. The values do not move when the map grows.
-    absl::flat_hash_map<
-        UInt128,
-        std::unique_ptr<ReadRanges>,
-        UInt128TrivialHash,
-        std::equal_to<>,
-        AllocatorWithMemoryTracking<std::pair<const UInt128, std::unique_ptr<ReadRanges>>>>
-        read_ranges_by_path TSA_GUARDED_BY(mutex);
+    /// By the `sipHash128` of the path, which takes less than the path. A map of nodes: the values do not move when it
+    /// grows, and an allocation refused by the memory limit leaves it as it was, which `absl::flat_hash_map` does not.
+    UnorderedMapWithMemoryTracking<UInt128, ReadRanges, UInt128TrivialHash> read_ranges_by_path TSA_GUARDED_BY(mutex);
 };
 
 using ReadRangesRegistryPtr = std::shared_ptr<ReadRangesRegistry>;

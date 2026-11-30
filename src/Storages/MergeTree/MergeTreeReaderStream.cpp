@@ -371,7 +371,7 @@ ReadRangesRegistry::~ReadRangesRegistry()
     {
         size_t bytes = 0;
         for (auto & [_, read_ranges] : read_ranges_by_path)
-            bytes += read_ranges->mergeAndCount();
+            bytes += read_ranges.mergeAndCount();
         (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
     }
     freed.swap(read_ranges_by_path);
@@ -390,12 +390,9 @@ ReadRangesRegistry::ReadRanges * ReadRangesRegistry::getReadRanges(const String 
     {
         std::lock_guard lock(mutex);
         if (auto it = read_ranges_by_path.find(key); it != read_ranges_by_path.end())
-            return it->second.get();
+            return &it->second;
         if (reserve(units_per_file))
-        {
-            auto read_ranges = std::make_unique<ReadRanges>();
-            return read_ranges_by_path.emplace(key, std::move(read_ranges)).first->second.get();
-        }
+            return &read_ranges_by_path.try_emplace(key).first->second;
     }
     releaseAll();
     return nullptr;
@@ -518,7 +515,7 @@ void ReadRangesRegistry::releaseOwn()
 {
     std::lock_guard lock(mutex);
     for (auto & [_, read_ranges] : read_ranges_by_path)
-        read_ranges->release();
+        read_ranges.release();
 }
 
 bool ReadRangesRegistry::stopped() const
