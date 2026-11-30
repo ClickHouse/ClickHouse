@@ -42,5 +42,11 @@ number to date expected	24
 number to date	24
 time of day expected	1
 time of day	1
+joda date expected	4
+joda date	4
+change hour expected	1
+change hour	1
+make date time expected	1
+make date time	1
 date of time uses the index	1
 explicit time zone uses the index	1

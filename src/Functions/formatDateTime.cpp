@@ -981,7 +981,8 @@ public:
     static constexpr FunctionResultSettings result_settings
         = format_syntax == FormatSyntax::MySQL ? FunctionResultSettings(mysql_result_settings) : FunctionResultSettings(joda_result_settings);
 
-    /// Without a time zone argument, a number or a time without an explicit time zone is formatted in `session_timezone`.
+    /// Without a time zone argument, a number or a time without an explicit time zone is formatted in `session_timezone`. The Joda
+    /// syntax writes the time zone of the session for a `Date`, also with one.
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
     {
@@ -990,7 +991,7 @@ public:
         if (arguments.empty())
             return true;
         if (arguments.size() > 2)
-            return false;
+            return format_syntax == FormatSyntax::Joda && isDateOrDate32(removeLowCardinalityAndNullable(arguments[0]));
         const auto * time_zone = dynamic_cast<const TimezoneMixin *>(removeLowCardinalityAndNullable(arguments[0]).get());
         return !time_zone || !time_zone->hasExplicitTimeZone();
     }

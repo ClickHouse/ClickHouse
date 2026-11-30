@@ -23,6 +23,9 @@ DROP TABLE IF EXISTS t_date_plus_time;
 DROP TABLE IF EXISTS t_number_to_date;
 DROP TABLE IF EXISTS t_time_of_day;
 DROP TABLE IF EXISTS t_add_hours;
+DROP TABLE IF EXISTS t_joda_date;
+DROP TABLE IF EXISTS t_change_hour;
+DROP TABLE IF EXISTS t_make_date_time;
 DROP TABLE IF EXISTS t_date_of_time;
 DROP TABLE IF EXISTS t_explicit_time_zone;
 
@@ -81,6 +84,14 @@ CREATE TABLE t_time_of_day (dt DateTime) ENGINE = MergeTree ORDER BY toTime(dt) 
 INSERT INTO t_time_of_day SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(24);
 CREATE TABLE t_add_hours (d Date) ENGINE = MergeTree ORDER BY addHours(d, 1) SETTINGS index_granularity = 1;
 INSERT INTO t_add_hours SELECT toDate('2024-01-01') + number FROM numbers(10);
+-- A `Date` is formatted in the time zone of the session, also with a time zone argument.
+CREATE TABLE t_joda_date (d Date) ENGINE = MergeTree ORDER BY formatDateTimeInJodaSyntax(d, 'zzzz', 'UTC') SETTINGS index_granularity = 1;
+INSERT INTO t_joda_date SELECT toDate('2024-01-01') + number FROM numbers(4);
+CREATE TABLE t_change_hour (d Date) ENGINE = MergeTree ORDER BY changeHour(d, 5) SETTINGS index_granularity = 1;
+INSERT INTO t_change_hour SELECT toDate('2024-01-01') + number FROM numbers(10);
+CREATE TABLE t_make_date_time (y UInt16, mo UInt8, d UInt8, h UInt8, mi UInt8, s UInt8) ENGINE = MergeTree
+    ORDER BY makeDateTime(y, mo, d, h, mi, s) SETTINGS index_granularity = 1;
+INSERT INTO t_make_date_time SELECT 2024, 1, 1, number, 0, 0 FROM numbers(24);
 -- The time zone of a `DateTime64` column is part of its type, and an explicit time zone does not depend on the session.
 CREATE TABLE t_date_of_time (ts DateTime64(3)) ENGINE = MergeTree ORDER BY toDate(ts) SETTINGS index_granularity = 1;
 INSERT INTO t_date_of_time SELECT toDateTime64('2024-01-01 00:00:00', 3) + number * 86400 FROM numbers(10);
@@ -151,6 +162,15 @@ SELECT 'number to date expected', count() FROM t_number_to_date WHERE toDate(n) 
 SELECT 'number to date', count() FROM t_number_to_date WHERE toDate(n) = toDate('2024-01-02');
 SELECT 'time of day expected', count() FROM t_time_of_day WHERE toTime(dt) = toTime('19:00:00') SETTINGS use_primary_key = 0;
 SELECT 'time of day', count() FROM t_time_of_day WHERE toTime(dt) = toTime('19:00:00');
+SELECT 'joda date expected', count() FROM t_joda_date WHERE formatDateTimeInJodaSyntax(d, 'zzzz', 'UTC') = 'Pacific/Kiritimati'
+SETTINGS use_primary_key = 0;
+SELECT 'joda date', count() FROM t_joda_date WHERE formatDateTimeInJodaSyntax(d, 'zzzz', 'UTC') = 'Pacific/Kiritimati';
+SELECT 'change hour expected', count() FROM t_change_hour WHERE changeHour(d, 5) = toDateTime('2024-01-02 05:00:00', 'Pacific/Kiritimati')
+SETTINGS use_primary_key = 0;
+SELECT 'change hour', count() FROM t_change_hour WHERE changeHour(d, 5) = toDateTime('2024-01-02 05:00:00', 'Pacific/Kiritimati');
+SELECT 'make date time expected', count() FROM t_make_date_time
+WHERE makeDateTime(y, mo, d, h, mi, s) = toDateTime('2024-01-01 05:00:00', 'Pacific/Kiritimati') SETTINGS use_primary_key = 0;
+SELECT 'make date time', count() FROM t_make_date_time WHERE makeDateTime(y, mo, d, h, mi, s) = toDateTime('2024-01-01 05:00:00', 'Pacific/Kiritimati');
 SET optimize_time_filter_with_preimage = 1;
 
 SELECT 'date of time uses the index', count() FROM t_date_of_time WHERE toDate(ts) = toDate('2024-01-05') SETTINGS force_primary_key = 1;
@@ -178,5 +198,8 @@ DROP TABLE t_date_plus_time;
 DROP TABLE t_number_to_date;
 DROP TABLE t_time_of_day;
 DROP TABLE t_add_hours;
+DROP TABLE t_joda_date;
+DROP TABLE t_change_hour;
+DROP TABLE t_make_date_time;
 DROP TABLE t_date_of_time;
 DROP TABLE t_explicit_time_zone;
