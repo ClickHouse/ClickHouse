@@ -1,0 +1,27 @@
+<!--
+    `INSERT` into a narrow partitioned Iceberg table, so that splitting the blocks by partition is a visible part of the run:
+    2 M rows per run, 8 identity partitions on a `String` column whose values are too long for the small string optimization.
+    Every run appends to the same table.
+-->
+<test>
+    <settings>
+        <allow_insert_into_iceberg>1</allow_insert_into_iceberg>
+        <iceberg_metadata_log_level>none</iceberg_metadata_log_level>
+        <iceberg_delete_data_on_drop>1</iceberg_delete_data_on_drop>
+    </settings>
+
+    <create_query>DROP TABLE IF EXISTS iceberg_insert_partitioned</create_query>
+    <create_query>
+        CREATE TABLE iceberg_insert_partitioned (id UInt64, region String)
+        ENGINE = IcebergLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/iceberg_insert_partitioned_' || toString(toUnixTimestamp64Micro(now64(6))) || '/', 'Parquet')
+        PARTITION BY (region)
+    </create_query>
+
+    <query>
+        INSERT INTO iceberg_insert_partitioned
+        SELECT number, concat('region-with-a-long-name-', toString(number % 8)) FROM numbers(2000000)
+        SETTINGS max_threads = 1, max_insert_threads = 1
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS iceberg_insert_partitioned</drop_query>
+</test>
