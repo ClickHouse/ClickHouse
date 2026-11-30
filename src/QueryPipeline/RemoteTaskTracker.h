@@ -61,6 +61,23 @@ public:
     bool applyTaskUpdate(const String & unique_task_id, DistributedQueryTaskStatus update);
 
 private:
+    /// A task's status as its worker reports it.
+    enum class WorkerTaskStatus : uint8_t
+    {
+        Running,
+        Failing,
+        Finished,
+        Cancelled,
+        Failed,
+        UnknownTask,
+    };
+
+    /// Throws on a status this coordinator does not know.
+    static WorkerTaskStatus parseWorkerTaskStatus(const String & status);
+
+    /// The task has ended on the worker. A `Failing` task has not: it still frees its resources.
+    static bool isStatusEnded(WorkerTaskStatus status);
+
     /// Record a task's failed status under the worker's error code, so the client sees it and the
     /// record can rank it. A status other than `Failed` or `Failing` carries no code and gets the
     /// generic remote error code, which ranks below a known root cause. A failing task reports its
@@ -86,9 +103,6 @@ private:
     void checkStatusFunc(const String & stage_name, const RunningTaskInfo & task);
 
     void tryForgetTask(const RunningTaskInfo & task) noexcept;
-
-    /// The task has ended on the worker. A `Failing` task has not: it still frees its resources.
-    static bool isTerminalTaskStatus(const String & status);
 
     /// Polls the worker until the task reaches a terminal state or a bounded time budget elapses.
     /// Returns the terminal status when the task is known to be terminal (or already gone from the

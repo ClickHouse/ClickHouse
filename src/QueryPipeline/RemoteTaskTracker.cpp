@@ -27,6 +27,7 @@ namespace ErrorCodes
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
     extern const int CANNOT_SCHEDULE_TASK;
     extern const int LOGICAL_ERROR;
+    extern const int INCORRECT_DATA;
 }
 
 namespace FailPoints
@@ -164,7 +165,8 @@ void RemoteTaskTracker::cancel()
         {
             /// Its failure can be the root cause of the teardown: the initiator often sees an
             /// effect first, e.g. the result reader's socket closing.
-            if (terminal_status->status != "Finished" && terminal_status->status != "Unknown task")
+            const auto status = parseWorkerTaskStatus(terminal_status->status);
+            if (status != WorkerTaskStatus::Finished && status != WorkerTaskStatus::UnknownTask)
                 recordTaskFailureOnce(task, *terminal_status);
         }
         else
@@ -298,11 +300,12 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     if (progress_callback)
         progress_callback(update.progress);
 
-    const bool finished = update.status == "Finished";
-    if (!finished && update.status != "Running")
+    const auto status = parseWorkerTaskStatus(update.status);
+    const bool finished = status == WorkerTaskStatus::Finished;
+    if (!finished && status != WorkerTaskStatus::Running)
         recordTaskFailureOnce(task, update);
 
-    if (!isTerminalTaskStatus(update.status))
+    if (!isStatusEnded(status))
         return false;
 
     /// Forgotten when the query ends, so the query keeps its slot on the worker between its persisted waves. Kept before the
@@ -331,9 +334,37 @@ void RemoteTaskTracker::tryForgetTask(const RunningTaskInfo & task) noexcept
     }
 }
 
-bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)
+RemoteTaskTracker::WorkerTaskStatus RemoteTaskTracker::parseWorkerTaskStatus(const String & status)
 {
-    return status != "Running" && status != "Failing";
+    if (status == "Running")
+        return WorkerTaskStatus::Running;
+    if (status == "Failing")
+        return WorkerTaskStatus::Failing;
+    if (status == "Finished")
+        return WorkerTaskStatus::Finished;
+    if (status == "Cancelled")
+        return WorkerTaskStatus::Cancelled;
+    if (status == "Failed")
+        return WorkerTaskStatus::Failed;
+    if (status == "Unknown task")
+        return WorkerTaskStatus::UnknownTask;
+    throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown status '{}' of a task from a stateless worker", status);
+}
+
+bool RemoteTaskTracker::isStatusEnded(WorkerTaskStatus status)
+{
+    switch (status)
+    {
+        case WorkerTaskStatus::Running:
+        case WorkerTaskStatus::Failing:
+            return false;
+        case WorkerTaskStatus::Finished:
+        case WorkerTaskStatus::Cancelled:
+        case WorkerTaskStatus::Failed:
+        case WorkerTaskStatus::UnknownTask:
+            return true;
+    }
+    UNREACHABLE();
 }
 
 std::optional<DistributedQueryTaskStatus> RemoteTaskTracker::waitForTaskTerminal(const RunningTaskInfo & task) noexcept
@@ -350,10 +381,11 @@ std::optional<DistributedQueryTaskStatus> RemoteTaskTracker::waitForTaskTerminal
             /// through the cleanup polls.
             handleWorkerLogs(task, task_status);
 
-            if (isTerminalTaskStatus(task_status.status))
+            const auto status = parseWorkerTaskStatus(task_status.status);
+            if (isStatusEnded(status))
                 return task_status;
             /// Freeing the resources of a failing task can take longer than this wait.
-            if (task_status.status == "Failing")
+            if (status == WorkerTaskStatus::Failing)
                 recordTaskFailureOnce(task, task_status);
         }
         catch (const Poco::TimeoutException &)
