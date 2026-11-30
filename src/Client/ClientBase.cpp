@@ -3808,10 +3808,14 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
     /// Wait for packets in bounded intervals, to notice Ctrl+C while the server is still producing
     /// the result of `INSERT ... RETURNING` (see `receiveResult`).
     const auto receive_timeout = connection_parameters.timeouts.receive_timeout;
+    /// A zero `receive_timeout` disables the receive deadline (as for a blocking `receivePacket`),
+    /// so poll in default intervals only to notice Ctrl+C.
+    const bool has_receive_deadline = receive_timeout.totalMicroseconds() > 0;
     constexpr size_t default_poll_interval = 1000000; /// in microseconds
     constexpr size_t min_poll_interval = 5000; /// in microseconds
-    const size_t poll_interval
-        = std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval));
+    const size_t poll_interval = has_receive_deadline
+        ? std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval))
+        : default_poll_interval;
     Stopwatch receive_watch(CLOCK_MONOTONIC_COARSE);
 
     while (true)
@@ -3836,7 +3840,7 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
             {
                 /// Keep the receive timeout that a blocking `receivePacket` would apply.
                 double elapsed = receive_watch.elapsedSeconds();
-                if (elapsed > receive_timeout.totalSeconds())
+                if (has_receive_deadline && receive_watch.elapsedMicroseconds() > static_cast<UInt64>(receive_timeout.totalMicroseconds()))
                     throw NetException(ErrorCodes::TIMEOUT_EXCEEDED,
                         "Timeout exceeded while receiving data from server. Waited for {} seconds, timeout is {} seconds.",
                         static_cast<size_t>(elapsed), receive_timeout.totalSeconds());
