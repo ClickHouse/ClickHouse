@@ -5,7 +5,6 @@
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
-#include <Processors/Formats/Impl/ArrowColumnToCHColumn.h>
 #include <Storages/ObjectStorage/DataLakes/Lance/LanceScanDescription.h>
 #include <Storages/ObjectStorage/DataLakes/Lance/LanceWrapper.h>
 #include <Common/Exception.h>
@@ -15,9 +14,6 @@
 #include <Common/Stopwatch.h>
 #include <base/scope_guard.h>
 
-#include <arrow/c/abi.h>
-#include <arrow/c/bridge.h>
-#include <arrow/c/helpers.h>
 #include <ch_lance.h>
 
 #include <fmt/format.h>
@@ -382,45 +378,57 @@ TableStateSnapshot DatasetHandle::currentSnapshot(const CancelHandlePtr & cancel
     return result;
 }
 
+namespace
+{
+
+/// Parses a schema exported by Lance and releases it.
+ArrowIPC::ArrowSchema importExportedSchema(::ArrowSchema & schema)
+{
+    SCOPE_EXIT(
+    {
+        if (schema.release)
+            schema.release(&schema);
+    });
+    return ArrowIPC::importSchemaFromC(schema);
+}
+
+}
+
 NamesAndTypesList DatasetHandle::tableSchema(
     const TableStateSnapshot & snapshot,
     ContextPtr context,
     const CancelHandlePtr & cancel,
     std::unordered_set<String> * utf8_columns) const
 {
-    ArrowSchema schema{};
+    ::ArrowSchema schema{};
     ch_lance_error error{};
     const auto native_snapshot = toNativeSnapshot(snapshot);
     if (!ch_lance_export_schema(raw(), &native_snapshot, &schema, cancel ? cancel->raw() : nullptr, &error))
         throwLanceError(error, fmt::format("Cannot export schema for `Lance` dataset version {}", snapshot.version));
-
-    auto arrow_schema = arrow::ImportSchema(&schema);
-    if (!arrow_schema.ok())
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Failed to import Lance Arrow schema: {}", arrow_schema.status().ToString());
+    const auto arrow_schema = importExportedSchema(schema);
 
     if (utf8_columns)
     {
         utf8_columns->clear();
-        for (const auto & field : (*arrow_schema)->fields())
+        for (const auto & field : arrow_schema.fields)
         {
-            if (field->type()->id() == arrow::Type::STRING || field->type()->id() == arrow::Type::LARGE_STRING)
-                utf8_columns->insert(field->name());
+            const auto kind = field.type.kind;
+            if (kind == ArrowIPC::TypeKind::Utf8 || kind == ArrowIPC::TypeKind::LargeUtf8 || kind == ArrowIPC::TypeKind::Utf8View)
+                utf8_columns->insert(field.name);
         }
     }
 
     const auto format_settings = getFormatSettings(context);
-    const auto header = ArrowColumnToCHColumn::arrowSchemaToCHHeader(
-        **arrow_schema,
-        nullptr,
-        "Lance",
-        format_settings,
-        /* skip_columns_with_unsupported_types */ false,
-        /* allow_arrow_null_type */ false,
-        /* allow_inferring_nullable_columns */ true,
-        /* case_insensitive_matching */ false,
-        /* allow_geoparquet_parser */ false,
-        /* enable_json_parsing */ false);
-    return header.getNamesAndTypesList();
+    NamesAndTypesList result;
+    for (const auto & field : arrow_schema.fields)
+    {
+        if (result.contains(field.name))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Column '{}' is duplicated in the schema of the `Lance` dataset", field.name);
+        result.emplace_back(
+            field.name,
+            ArrowIPC::fieldToCHType(field, format_settings, ArrowIPC::isNullableField(field), /* allow_null_type */ false));
+    }
+    return result;
 }
 
 std::optional<size_t> DatasetHandle::totalRows(const TableStateSnapshot & snapshot, const CancelHandlePtr & cancel) const
@@ -557,20 +565,15 @@ Scan::Scan(DatasetHandle dataset_, ch_lance_scan * scan_)
     , scan(scan_)
 {
     /// `ch_lance_plan_scan` has already spawned the producer. If this constructor exits with an exception
-    /// (including `MEMORY_LIMIT_EXCEEDED` or `std::bad_alloc` thrown by `arrow::ImportSchema`), the destructor
+    /// (including `MEMORY_LIMIT_EXCEEDED` or `std::bad_alloc` thrown while parsing the schema), the destructor
     /// does not run, so free the scan here: `freeScan` cancels the producer and joins it.
     try
     {
-        ArrowSchema schema{};
+        ::ArrowSchema schema{};
         ch_lance_error error{};
         if (!ch_lance_export_scan_schema(scan, &schema, &error))
             throwLanceError(error, "Cannot export planned `Lance` scan schema");
-
-        auto imported_schema = arrow::ImportSchema(&schema);
-        if (!imported_schema.ok())
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA, "Failed to import planned `Lance` Arrow schema: {}", imported_schema.status().ToString());
-        projected_schema = std::move(*imported_schema);
+        projected_schema = std::make_shared<const ArrowIPC::ArrowSchema>(importExportedSchema(schema));
     }
     catch (...)
     {
@@ -621,7 +624,7 @@ void Scan::requestCancel() noexcept
 
 std::optional<Scan::Batch> Scan::nextBatch() const
 {
-    ArrowArray array{};
+    ::ArrowArray array{};
     UInt64 batch_rows = 0;
     UInt64 batch_bytes = 0;
     bool has_batch = false;
@@ -636,39 +639,117 @@ std::optional<Scan::Batch> Scan::nextBatch() const
     if (!has_batch)
         return std::nullopt;
 
-    /// From here, the exported batch is owned by this function until it is handed over to `Batch`. On any exit before
-    /// that, including an exception thrown by `ImportRecordBatch` (e.g. a failed allocation before it adopts `array`),
-    /// release the exported array if it has not been adopted yet and return the batch to the in-flight accounting of
-    /// the scan, so that neither its buffers nor its bytes are leaked. The release callback comes from the Arrow crate
-    /// of Lance, whose CFI type id differs from that of `ArrowArray *`: call it through `ArrowArrayRelease`, which is
-    /// exempt from `cfi-icall` (Arrow releases an adopted batch through it too), not directly.
+    /// From here, the exported batch is owned by `record_batch`, which releases it on any exit. Until the batch is
+    /// handed over to `Batch`, an exception also returns it to the in-flight accounting of the scan, so that its
+    /// bytes are not leaked.
+    ExportedBatch record_batch(array);
     bool transferred = false;
     SCOPE_EXIT(
     {
-        if (transferred)
-            return;
-        ArrowArrayRelease(&array);
-        ch_lance_release_batch(scan, batch_bytes);
+        if (!transferred)
+            ch_lance_release_batch(scan, batch_bytes);
     });
 
-    auto record_batch = arrow::ImportRecordBatch(&array, projected_schema);
-    if (!record_batch.ok())
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Failed to import Lance Arrow record batch: {}", record_batch.status().ToString());
-
-    if (static_cast<UInt64>((*record_batch)->num_rows()) != batch_rows)
+    if (record_batch.empty())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Lance exported a released Arrow record batch");
+    if (record_batch.get().length < 0 || record_batch.rows() != batch_rows)
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
             "Lance Arrow record batch row count {} differs from FFI row count {}",
-            (*record_batch)->num_rows(),
+            record_batch.get().length,
             batch_rows);
 
     Batch batch{
-        .record_batch = std::move(*record_batch),
+        .record_batch = std::move(record_batch),
         .rows = batch_rows,
         .bytes = batch_bytes,
     };
     transferred = true;
     return batch;
+}
+
+namespace
+{
+
+/// The private data of an exported batch moved to a consumer: the batch as Lance exported it.
+struct MovedBatch
+{
+    ::ArrowArray exported{};
+};
+
+void releaseMovedBatch(::ArrowArray * array)
+{
+    auto * moved = static_cast<MovedBatch *>(array->private_data);
+    {
+        /// The buffers were allocated by the Rust producer outside of any query, see `ExportedBatch::reset`.
+        MemoryTrackerBlockerInThread blocker(VariableContext::User);
+        if (moved->exported.release)
+            moved->exported.release(&moved->exported);
+    }
+    delete moved;
+    array->release = nullptr;
+}
+
+}
+
+ExportedBatch::ExportedBatch(::ArrowArray & exported) noexcept
+    : array(exported)
+{
+    exported.release = nullptr;
+}
+
+ExportedBatch::ExportedBatch(ExportedBatch && other) noexcept
+    : array(other.array)
+{
+    other.array.release = nullptr;
+}
+
+ExportedBatch & ExportedBatch::operator=(ExportedBatch && other) noexcept
+{
+    if (this != &other)
+    {
+        reset();
+        array = other.array;
+        other.array.release = nullptr;
+    }
+    return *this;
+}
+
+ExportedBatch::~ExportedBatch()
+{
+    reset();
+}
+
+void ExportedBatch::truncate(UInt64 num_rows)
+{
+    if (empty() || num_rows > rows())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot truncate a `Lance` record batch of {} rows to {} rows", rows(), num_rows);
+    /// The columns keep their length: a record batch whose length is less than the length of its columns is a slice.
+    array.length = static_cast<int64_t>(num_rows);
+}
+
+void ExportedBatch::moveToConsumer(::ArrowArray & out)
+{
+    if (empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot move a released `Lance` record batch");
+    auto moved = std::make_unique<MovedBatch>();
+    /// The consumer reads the buffers and the children of the exported batch, which stay owned by it.
+    out = array;
+    moved->exported = array;
+    array.release = nullptr;
+    out.private_data = moved.release();
+    out.release = releaseMovedBatch;
+}
+
+void ExportedBatch::reset() noexcept
+{
+    if (!array.release)
+        return;
+    /// The buffers were allocated by the Rust producer outside of any query, so freeing them
+    /// must not credit the query and cancel the charge of its live allocations.
+    MemoryTrackerBlockerInThread blocker(VariableContext::User);
+    array.release(&array);
+    array.release = nullptr;
 }
 
 void Scan::releaseBatch(UInt64 bytes) const noexcept

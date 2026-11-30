@@ -58,9 +58,8 @@ else ()
     set (_lance_protoc_depends protoc)
 endif()
 
-# The bundled copies of lz4 (`lz4-sys`) and zstd (`zstd-sys`) are localized, together with the Rust symbols, when the
-# one static library of the workspace is stripped (see `contrib/rust-contrib-workspace`), so the binary, including the
-# Lance crates, uses `contrib/lz4` and `contrib/zstd`.
+# `lz4-sys` and `zstd-sys` link the `lz4` and `zstd` of ClickHouse instead of bundling their own copies (see
+# `contrib/corrosion-cmake/config.toml.in`), so the Lance crates use `contrib/lz4` and `contrib/zstd`.
 clickhouse_add_rust_member(_ch_rust_lance FEATURE lance
     BUILD_DEPENDS ${_lance_protoc_depends}
     ENV

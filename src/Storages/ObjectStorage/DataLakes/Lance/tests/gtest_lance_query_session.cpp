@@ -4,8 +4,10 @@
 
 #include <gtest/gtest.h>
 
+#include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Formats/FormatSettings.h>
 #include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/DataLakes/Lance/LanceQuerySession.h>
 #include <Storages/ObjectStorage/DataLakes/Lance/LanceReadSource.h>
@@ -16,9 +18,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_context.h>
-
-#include <arrow/array/builder_primitive.h>
-#include <arrow/record_batch.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -50,24 +50,41 @@ Lance::TableStateSnapshot makeSnapshot(UInt64 version, UInt8 seed)
     return snapshot;
 }
 
-std::shared_ptr<arrow::RecordBatch> makeBatch(Int64 first_value, size_t rows)
+/// A record batch of `columns`, exported to the Arrow C data interface as Lance exports it.
+Lance::ExportedBatch exportBatch(const Columns & columns, const DataTypes & types, size_t rows)
 {
-    arrow::Int64Builder builder;
-    for (size_t index = 0; index < rows; ++index)
-    {
-        const auto status = builder.Append(first_value + static_cast<Int64>(index));
-        if (!status.ok())
-            throw std::runtime_error(status.ToString());
-    }
+    ::ArrowArray array{};
+    ArrowIPC::exportRecordBatchToC(columns, types, FormatSettings{}, 0, rows, array);
+    return Lance::ExportedBatch(array);
+}
 
-    std::shared_ptr<arrow::Array> array;
-    const auto status = builder.Finish(&array);
-    if (!status.ok())
-        throw std::runtime_error(status.ToString());
-    return arrow::RecordBatch::Make(
-        arrow::schema({arrow::field("id", arrow::int64(), /* nullable */ false)}),
-        static_cast<int64_t>(rows),
-        {std::move(array)});
+Lance::ArrowSchemaPtr makeSchema(const Names & names, const DataTypes & types)
+{
+    ::ArrowSchema schema{};
+    ArrowIPC::exportSchemaToC(names, types, FormatSettings{}, schema);
+    SCOPE_EXIT({ schema.release(&schema); });
+    return std::make_shared<const ArrowIPC::ArrowSchema>(ArrowIPC::importSchemaFromC(schema));
+}
+
+Lance::ArrowSchemaPtr makeInt64Schema()
+{
+    return makeSchema({"id"}, {std::make_shared<DataTypeInt64>()});
+}
+
+Lance::ExportedBatch makeBatch(Int64 first_value, size_t rows)
+{
+    auto column = ColumnInt64::create();
+    for (size_t index = 0; index < rows; ++index)
+        column->insertValue(first_value + static_cast<Int64>(index));
+    return exportBatch({std::move(column)}, {std::make_shared<DataTypeInt64>()}, rows);
+}
+
+/// The value of the row `row` of the single `Int64` column of an exported batch.
+Int64 valueAt(const Lance::ExportedBatch & batch, size_t row)
+{
+    const auto & array = batch.get();
+    const auto & column = *array.children[0];
+    return static_cast<const Int64 *>(column.buffers[1])[column.offset + array.offset + static_cast<Int64>(row)];
 }
 
 Block makeInt64Header()
@@ -78,31 +95,20 @@ Block makeInt64Header()
     return header;
 }
 
-std::shared_ptr<arrow::RecordBatch> makeInt32Batch(Int32 value)
+Lance::ExportedBatch makeDuplicateFieldBatch()
 {
-    arrow::Int32Builder builder;
-    if (const auto status = builder.Append(value); !status.ok())
-        throw std::runtime_error(status.ToString());
-    auto result = builder.Finish();
-    if (!result.ok())
-        throw std::runtime_error(result.status().ToString());
-    return arrow::RecordBatch::Make(
-        arrow::schema({arrow::field("id", arrow::int32(), /* nullable */ false)}),
-        1,
-        {*std::move(result)});
+    auto first = ColumnInt64::create();
+    first->insertValue(1);
+    auto second = ColumnInt64::create();
+    second->insertValue(2);
+    const auto type = std::make_shared<DataTypeInt64>();
+    return exportBatch({std::move(first), std::move(second)}, {type, type}, 1);
 }
 
-std::shared_ptr<arrow::RecordBatch> makeDuplicateFieldBatch()
+Lance::ArrowSchemaPtr makeDuplicateFieldSchema()
 {
-    const auto first = makeBatch(1, 1)->column(0);
-    const auto second = makeBatch(2, 1)->column(0);
-    return arrow::RecordBatch::Make(
-        arrow::schema({
-            arrow::field("id", arrow::int64(), /* nullable */ false),
-            arrow::field("id", arrow::int64(), /* nullable */ false),
-        }),
-        1,
-        {first, second});
+    const auto type = std::make_shared<DataTypeInt64>();
+    return makeSchema({"id", "id"}, {type, type});
 }
 
 struct FakeBatchProviderState
@@ -125,7 +131,7 @@ public:
         std::shared_ptr<FakeBatchProviderState> state_, size_t batch_count, size_t rows_per_batch, bool fail_after_batches_ = false)
         : shared_state(std::move(state_))
         , fail_after_batches(fail_after_batches_)
-        , projected_schema(arrow::schema({arrow::field("id", arrow::int64())}))
+        , projected_schema(makeInt64Schema())
     {
         batches.reserve(batch_count);
         for (size_t index = 0; index < batch_count; ++index)
@@ -140,15 +146,16 @@ public:
 
     FakeBatchProvider(
         std::shared_ptr<FakeBatchProviderState> state_,
-        std::vector<std::shared_ptr<arrow::RecordBatch>> record_batches)
+        std::vector<Lance::ExportedBatch> record_batches,
+        Lance::ArrowSchemaPtr schema_ = makeInt64Schema())
         : shared_state(std::move(state_))
         , fail_after_batches(false)
-        , projected_schema(record_batches.empty() ? arrow::schema({}) : record_batches.front()->schema())
+        , projected_schema(std::move(schema_))
     {
         batches.reserve(record_batches.size());
         for (auto & record_batch : record_batches)
         {
-            const auto rows = static_cast<UInt64>(record_batch->num_rows());
+            const auto rows = record_batch.rows();
             batches.push_back({
                 .record_batch = std::move(record_batch),
                 .rows = rows,
@@ -216,7 +223,7 @@ public:
         shared_state->condition.notify_all();
     }
 
-    [[nodiscard]] const std::shared_ptr<arrow::Schema> & schema() const override { return projected_schema; }
+    [[nodiscard]] const Lance::ArrowSchemaPtr & schema() const override { return projected_schema; }
     [[nodiscard]] Lance::Scan::Stats stats() const noexcept override
     {
         std::lock_guard lock(shared_state->mutex);
@@ -228,7 +235,7 @@ private:
     bool fail_after_batches;
     std::vector<Lance::Scan::Batch> batches;
     size_t next_batch = 0;
-    std::shared_ptr<arrow::Schema> projected_schema;
+    Lance::ArrowSchemaPtr projected_schema;
     Lance::Scan::Stats producer_stats;
 };
 
@@ -346,9 +353,9 @@ TEST(LanceScanCoordinator, ConcurrentConsumersReceiveEveryBatchExactlyOnce)
             {
                 while (auto batch = coordinator->nextBatch())
                 {
-                    const auto array = std::static_pointer_cast<arrow::Int64Array>(batch->recordBatch()->column(0));
+                    const auto id = valueAt(batch->recordBatch(), 0);
                     std::lock_guard lock(result_mutex);
-                    ids.push_back(array->Value(0));
+                    ids.push_back(id);
                 }
             });
     }
@@ -371,18 +378,20 @@ TEST(LanceScanCoordinator, EmptyBatchDoesNotEndScan)
     for (const std::optional<UInt64> row_limit : {std::optional<UInt64>{}, std::optional<UInt64>{10}})
     {
         auto state = std::make_shared<FakeBatchProviderState>();
+        std::vector<Lance::ExportedBatch> batches;
+        batches.push_back(makeBatch(0, 0));
+        batches.push_back(makeBatch(2, 2));
+        batches.push_back(makeBatch(4, 0));
         auto coordinator = Lance::ScanCoordinator::createWithProvider(
-            std::make_unique<FakeBatchProvider>(
-                state, std::vector<std::shared_ptr<arrow::RecordBatch>>{makeBatch(0, 0), makeBatch(2, 2), makeBatch(4, 0)}),
+            std::make_unique<FakeBatchProvider>(state, std::move(batches)),
             false,
             row_limit);
 
         std::vector<Int64> ids;
         while (auto batch = coordinator->nextBatch())
         {
-            const auto array = std::static_pointer_cast<arrow::Int64Array>(batch->recordBatch()->column(0));
-            for (int64_t row = 0; row < array->length(); ++row)
-                ids.push_back(array->Value(row));
+            for (size_t row = 0; row < batch->recordBatch().rows(); ++row)
+                ids.push_back(valueAt(batch->recordBatch(), row));
         }
 
         EXPECT_EQ(ids, (std::vector<Int64>{2, 3}));
@@ -456,7 +465,7 @@ public:
 
     void releaseBatch(UInt64) noexcept override { }
     void requestCancel() noexcept override { }
-    [[nodiscard]] const std::shared_ptr<arrow::Schema> & schema() const override { return projected_schema; }
+    [[nodiscard]] const Lance::ArrowSchemaPtr & schema() const override { return projected_schema; }
     [[nodiscard]] Lance::Scan::Stats stats() const noexcept override
     {
         std::lock_guard lock(mutex);
@@ -470,7 +479,7 @@ public:
     bool release_failure = false;
 
 private:
-    std::shared_ptr<arrow::Schema> projected_schema = arrow::schema({arrow::field("id", arrow::int64())});
+    Lance::ArrowSchemaPtr projected_schema = makeInt64Schema();
     Lance::Scan::Stats producer_stats;
 };
 
@@ -549,7 +558,8 @@ TEST(LanceScanCoordinator, GlobalLimitSlicesLastBatch)
     auto batch = coordinator->nextBatch();
     ASSERT_TRUE(batch.has_value());
     EXPECT_EQ(batch->rows(), 3);
-    EXPECT_EQ(batch->recordBatch()->num_rows(), 3);
+    EXPECT_EQ(batch->recordBatch().rows(), 3);
+    EXPECT_EQ(valueAt(batch->recordBatch(), 2), 2);
     batch.reset();
     EXPECT_EQ(state->released_batches, 1);
     EXPECT_TRUE(state->cancelled);
@@ -647,27 +657,32 @@ TEST(LanceBatchSource, BuildsOneFieldMappingPerActiveSource)
     EXPECT_EQ(CurrentThread::getProfileEvents()[ProfileEvents::LanceBatchesRead] - batches_before, batch_count);
 }
 
-TEST(LanceBatchSource, SchemaMismatchCancelsCoordinatorAndPropagates)
+TEST(LanceBatchSource, ConvertsBatches)
 {
     auto state = std::make_shared<FakeBatchProviderState>();
-    std::vector<std::shared_ptr<arrow::RecordBatch>> batches{makeBatch(1, 1), makeInt32Batch(2)};
-    auto coordinator = Lance::ScanCoordinator::createWithProvider(
-        std::make_unique<FakeBatchProvider>(state, std::move(batches)), false);
+    std::vector<Lance::ExportedBatch> batches;
+    batches.push_back(makeBatch(5, 3));
+    auto coordinator = Lance::ScanCoordinator::createWithProvider(std::make_unique<FakeBatchProvider>(state, std::move(batches)), false);
     const auto header = makeInt64Header();
     Lance::BatchSource source(header, header, coordinator, {}, {}, nullptr, FormatSettings{});
 
-    EXPECT_TRUE(source.generate());
-    EXPECT_THROW(std::ignore = source.generate(), Exception);
-    EXPECT_TRUE(state->cancelled);
-    EXPECT_EQ(coordinator->state(), Lance::ScanCoordinator::State::Cancelled);
+    auto chunk = source.generate();
+    ASSERT_TRUE(chunk);
+    ASSERT_EQ(chunk.getNumColumns(), 1);
+    ASSERT_EQ(chunk.getNumRows(), 3);
+    EXPECT_EQ(chunk.getColumns().front()->getInt(0), 5);
+    EXPECT_EQ(chunk.getColumns().front()->getInt(2), 7);
+    EXPECT_FALSE(source.generate());
+    EXPECT_EQ(state->released_batches, 1);
 }
 
 TEST(LanceBatchSource, DuplicateFieldsCancelCoordinatorAndPropagate)
 {
     auto state = std::make_shared<FakeBatchProviderState>();
-    std::vector<std::shared_ptr<arrow::RecordBatch>> batches{makeDuplicateFieldBatch()};
+    std::vector<Lance::ExportedBatch> batches;
+    batches.push_back(makeDuplicateFieldBatch());
     auto coordinator = Lance::ScanCoordinator::createWithProvider(
-        std::make_unique<FakeBatchProvider>(state, std::move(batches)), false);
+        std::make_unique<FakeBatchProvider>(state, std::move(batches), makeDuplicateFieldSchema()), false);
     const auto header = makeInt64Header();
     Lance::BatchSource source(header, header, coordinator, {}, {}, nullptr, FormatSettings{});
 

@@ -8,7 +8,9 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
-#include <Processors/Formats/Impl/ArrowColumnToCHColumn.h>
+#include <Processors/Formats/Impl/ArrowGeoTypes.h>
+#include <Processors/Formats/Impl/ArrowIPC/ArrowIPCBlockInputFormat.h>
+#include <Processors/Formats/Impl/ArrowIPC/RecordBatchDecoder.h>
 #include <Storages/ObjectStorage/DataLakes/Lance/LanceReadSource.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/CurrentMetrics.h>
@@ -17,10 +19,11 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 
-#include <arrow/array/array_nested.h>
-#include <arrow/record_batch.h>
+#include <fmt/format.h>
 
 #include <limits>
+#include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -104,7 +107,7 @@ public:
     std::optional<Scan::Batch> nextBatch() override { return scan.nextBatch(); }
     void releaseBatch(UInt64 bytes) noexcept override { scan.releaseBatch(bytes); }
     void requestCancel() noexcept override { scan.requestCancel(); }
-    [[nodiscard]] const std::shared_ptr<arrow::Schema> & schema() const override { return scan.schema(); }
+    [[nodiscard]] const ArrowSchemaPtr & schema() const override { return scan.schema(); }
     [[nodiscard]] Scan::Stats stats() const noexcept override { return scan.stats(); }
 
 private:
@@ -114,7 +117,7 @@ private:
 }
 
 ScanCoordinator::Batch::Batch(
-    std::shared_ptr<ScanCoordinator> coordinator_, std::shared_ptr<arrow::RecordBatch> record_batch_, UInt64 rows_, UInt64 bytes_)
+    std::shared_ptr<ScanCoordinator> coordinator_, ExportedBatch record_batch_, UInt64 rows_, UInt64 bytes_)
     : coordinator(std::move(coordinator_))
     , record_batch(std::move(record_batch_))
     , batch_rows(rows_)
@@ -150,12 +153,8 @@ ScanCoordinator::Batch::~Batch()
 
 void ScanCoordinator::Batch::release() noexcept
 {
-    {
-        /// The buffers were allocated by the Rust producer outside of any query, so freeing them
-        /// must not credit the query and cancel the charge of its live allocations.
-        MemoryTrackerBlockerInThread blocker(VariableContext::User);
-        record_batch.reset();
-    }
+    /// Frees the buffers of the producer without crediting the query, see `ExportedBatch::reset`.
+    record_batch.reset();
     if (coordinator)
     {
         coordinator->releaseBatch(batch_bytes);
@@ -285,7 +284,7 @@ std::optional<ScanCoordinator::Batch> ScanCoordinator::nextBatch()
     if (claimed_rows < next->rows)
     {
         ProfileEvents::increment(ProfileEvents::LanceGlobalLimitTruncatedRows, next->rows - claimed_rows);
-        record_batch = record_batch->Slice(0, static_cast<int64_t>(claimed_rows));
+        record_batch.truncate(claimed_rows);
     }
 
     if (has_row_limit && remaining_rows.load(std::memory_order_acquire) == 0)
@@ -406,54 +405,169 @@ namespace
         type.getName());
 }
 
-void validateArrayNullability(
-    const std::shared_ptr<arrow::Array> & array,
-    const DataTypePtr & type,
-    const String & path,
-    const std::vector<UInt8> * active_rows = nullptr);
-
-bool hasActiveNulls(const arrow::Array & array, const std::vector<UInt8> * active_rows)
+[[noreturn]] void throwMalformedArray(const String & path, std::string_view reason)
 {
-    if (array.null_count() == 0)
-        return false;
-    if (!active_rows)
-        return true;
+    throw Exception(ErrorCodes::INCORRECT_DATA, "Lance column '{}' has a malformed Arrow array: {}", path, reason);
+}
 
-    for (int64_t index = 0; index < array.length(); ++index)
+/// The rows of an exported array are addressed by their logical index, before the offset of the array is applied.
+/// `active_rows`, when set, has an element per row of the range being validated: the rows that are not active (e.g.
+/// are below a null struct) may hold anything.
+using ActiveRows = std::vector<UInt8>;
+
+const ::ArrowArray & childArray(const ::ArrowArray & array, size_t index, const String & path)
+{
+    if (array.n_children < 0 || index >= static_cast<size_t>(array.n_children) || !array.children || !array.children[index])
+        throwMalformedArray(path, fmt::format("child {} is missing", index));
+    return *array.children[index];
+}
+
+bool isNullAt(const ::ArrowArray & array, Int64 row)
+{
+    if (array.null_count == 0 || array.n_buffers < 1 || !array.buffers || !array.buffers[0])
+        return false;
+    const auto position = static_cast<UInt64>(array.offset + row);
+    const auto * validity = static_cast<const UInt8 *>(array.buffers[0]);
+    return !((validity[position / 8] >> (position % 8)) & 1);
+}
+
+bool hasActiveNulls(const ::ArrowArray & array, Int64 begin, Int64 length, const ActiveRows * active_rows)
+{
+    if (array.null_count == 0)
+        return false;
+    for (Int64 row = 0; row < length; ++row)
     {
-        if ((*active_rows)[index] && array.IsNull(index))
+        if ((!active_rows || (*active_rows)[row]) && isNullAt(array, begin + row))
             return true;
     }
     return false;
 }
 
-template <typename ArrowListArray>
-void validateListNullability(
-    const std::shared_ptr<arrow::Array> & array, const DataTypePtr & type, const String & path, const std::vector<UInt8> * active_rows)
+/// The rows of the child of a list (or map) array that the active, non-null rows [begin, begin + length) reference.
+struct ListChildRange
 {
-    if (hasActiveNulls(*array, active_rows))
+    Int64 begin = 0;
+    Int64 length = 0;
+    /// Unset when every row of the range is referenced.
+    std::optional<ActiveRows> active_rows;
+};
+
+ListChildRange getListChildRange(
+    const ::ArrowArray & array, bool large_offsets, Int64 begin, Int64 length, const ActiveRows * active_rows, const String & path)
+{
+    if (array.n_buffers < 2 || !array.buffers || !array.buffers[1])
+        throwMalformedArray(path, "the offsets are missing");
+
+    const auto offset_at = [&](Int64 row) -> Int64
+    {
+        const auto position = array.offset + row;
+        return large_offsets ? static_cast<const Int64 *>(array.buffers[1])[position]
+                             : static_cast<const Int32 *>(array.buffers[1])[position];
+    };
+
+    ListChildRange result;
+    result.begin = offset_at(begin);
+    const Int64 end = offset_at(begin + length);
+    if (result.begin < 0 || end < result.begin)
+        throwMalformedArray(path, "the offsets are not monotonic");
+    result.length = end - result.begin;
+
+    if (array.null_count == 0 && !active_rows)
+        return result;
+
+    auto & child_active_rows = result.active_rows.emplace(static_cast<size_t>(result.length), 0);
+    for (Int64 row = 0; row < length; ++row)
+    {
+        const Int64 row_begin = offset_at(begin + row);
+        const Int64 row_end = offset_at(begin + row + 1);
+        if (row_begin < result.begin || row_end < row_begin || row_end > end)
+            throwMalformedArray(path, "the offsets are not monotonic");
+        if ((active_rows && !(*active_rows)[row]) || isNullAt(array, begin + row))
+            continue;
+        std::fill(child_active_rows.begin() + (row_begin - result.begin), child_active_rows.begin() + (row_end - result.begin), 1);
+    }
+    return result;
+}
+
+void validateArrayNullability(
+    const ArrowIPC::ArrowField & field,
+    const ::ArrowArray & array,
+    Int64 begin,
+    Int64 length,
+    const DataTypePtr & type,
+    const String & path,
+    const ActiveRows * active_rows);
+
+void validateListNullability(
+    const ArrowIPC::ArrowField & field,
+    const ::ArrowArray & array,
+    Int64 begin,
+    Int64 length,
+    const DataTypePtr & type,
+    const String & path,
+    const ActiveRows * active_rows)
+{
+    if (hasActiveNulls(array, begin, length, active_rows))
         throwUnsupportedNull(path, *type);
 
     const auto * array_type = dynamic_cast<const DataTypeArray *>(removeNullable(type).get());
     if (!array_type)
-    {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lance column '{}' has Arrow list type but ClickHouse type '{}'", path, type->getName());
-    }
+    if (field.type.children.size() != 1)
+        throwMalformedArray(path, "a list must have one child field");
 
-    const auto & list_array = static_cast<const ArrowListArray &>(*array);
-    auto flattened = list_array.Flatten();
-    if (!flattened.ok())
+    const auto & element_field = field.type.children.front();
+    const auto & child = childArray(array, 0, path);
+    if (field.type.kind == ArrowIPC::TypeKind::FixedSizeList)
     {
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Failed to flatten Lance list column '{}': {}", path, flattened.status().ToString());
+        const Int64 list_size = field.type.list_size;
+        if (list_size < 0)
+            throwMalformedArray(path, "the list size is negative");
+
+        std::optional<ActiveRows> child_active_rows;
+        if (array.null_count != 0 || active_rows)
+        {
+            child_active_rows.emplace(static_cast<size_t>(length * list_size), 0);
+            for (Int64 row = 0; row < length; ++row)
+            {
+                if ((active_rows && !(*active_rows)[row]) || isNullAt(array, begin + row))
+                    continue;
+                std::fill(
+                    child_active_rows->begin() + row * list_size, child_active_rows->begin() + (row + 1) * list_size, 1);
+            }
+        }
+        validateArrayNullability(
+            element_field,
+            child,
+            (array.offset + begin) * list_size,
+            length * list_size,
+            array_type->getNestedType(),
+            path + "[]",
+            child_active_rows ? &*child_active_rows : nullptr);
+        return;
     }
 
-    validateArrayNullability(flattened.ValueOrDie(), array_type->getNestedType(), path + "[]");
+    const auto range = getListChildRange(array, field.type.kind == ArrowIPC::TypeKind::LargeList, begin, length, active_rows, path);
+    validateArrayNullability(
+        element_field,
+        child,
+        range.begin,
+        range.length,
+        array_type->getNestedType(),
+        path + "[]",
+        range.active_rows ? &*range.active_rows : nullptr);
 }
 
 void validateStructNullability(
-    const std::shared_ptr<arrow::Array> & array, const DataTypePtr & type, const String & path, const std::vector<UInt8> * active_rows)
+    const ArrowIPC::ArrowField & field,
+    const ::ArrowArray & array,
+    Int64 begin,
+    Int64 length,
+    const DataTypePtr & type,
+    const String & path,
+    const ActiveRows * active_rows)
 {
-    if (hasActiveNulls(*array, active_rows) && !type->isNullable())
+    if (hasActiveNulls(array, begin, length, active_rows) && !type->isNullable())
         throwUnsupportedNull(path, *type);
 
     const auto * tuple_type = dynamic_cast<const DataTypeTuple *>(removeNullable(type).get());
@@ -463,87 +577,130 @@ void validateStructNullability(
             ErrorCodes::BAD_ARGUMENTS, "Lance column '{}' has Arrow struct type but ClickHouse type '{}'", path, type->getName());
     }
 
-    const auto & struct_array = static_cast<const arrow::StructArray &>(*array);
-    const auto & struct_type = static_cast<const arrow::StructType &>(*array->type());
-    std::vector<UInt8> child_active_rows(static_cast<size_t>(array->length()));
-    for (int64_t index = 0; index < array->length(); ++index)
-    {
-        child_active_rows[index] = (!active_rows || (*active_rows)[index]) && !array->IsNull(index);
-    }
+    ActiveRows child_active_rows(static_cast<size_t>(length));
+    for (Int64 row = 0; row < length; ++row)
+        child_active_rows[row] = (!active_rows || (*active_rows)[row]) && !isNullAt(array, begin + row);
 
-    for (int index = 0; index < struct_type.num_fields(); ++index)
+    for (size_t index = 0; index < field.type.children.size(); ++index)
     {
-        const auto & field = struct_type.field(index);
-        const auto position = tuple_type->tryGetPositionByName(field->name());
+        const auto & child_field = field.type.children[index];
+        const auto position = tuple_type->tryGetPositionByName(child_field.name);
         if (!position)
         {
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Lance struct field '{}.{}' is missing from ClickHouse type '{}'",
                 path,
-                field->name(),
+                child_field.name,
                 type->getName());
         }
 
         validateArrayNullability(
-            struct_array.field(index), tuple_type->getElement(*position), path + "." + field->name(), &child_active_rows);
+            child_field,
+            childArray(array, index, path),
+            array.offset + begin,
+            length,
+            tuple_type->getElement(*position),
+            path + "." + child_field.name,
+            &child_active_rows);
     }
 }
 
 void validateMapNullability(
-    const std::shared_ptr<arrow::Array> & array, const DataTypePtr & type, const String & path, const std::vector<UInt8> * active_rows)
+    const ArrowIPC::ArrowField & field,
+    const ::ArrowArray & array,
+    Int64 begin,
+    Int64 length,
+    const DataTypePtr & type,
+    const String & path,
+    const ActiveRows * active_rows)
 {
-    if (hasActiveNulls(*array, active_rows))
+    if (hasActiveNulls(array, begin, length, active_rows))
         throwUnsupportedNull(path, *type);
 
     const auto * map_type = dynamic_cast<const DataTypeMap *>(removeNullable(type).get());
     if (!map_type)
-    {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lance column '{}' has Arrow map type but ClickHouse type '{}'", path, type->getName());
-    }
+    if (field.type.children.size() != 1 || field.type.children.front().type.children.size() != 2)
+        throwMalformedArray(path, "a map must have one child field with a key and a value");
 
-    const auto & map_array = static_cast<const arrow::MapArray &>(*array);
-    auto flattened = map_array.Flatten();
-    if (!flattened.ok())
-    {
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Failed to flatten Lance map column '{}': {}", path, flattened.status().ToString());
-    }
+    const auto & entries_field = field.type.children.front();
+    const auto & entries = childArray(array, 0, path);
+    const auto range = getListChildRange(array, /* large_offsets */ false, begin, length, active_rows, path);
+    const ActiveRows * entry_active_rows = range.active_rows ? &*range.active_rows : nullptr;
 
-    const auto & entries = static_cast<const arrow::StructArray &>(*flattened.ValueOrDie());
-    if (entries.field(0)->null_count() != 0)
-    {
+    const auto & keys = childArray(entries, 0, path);
+    if (hasActiveNulls(keys, entries.offset + range.begin, range.length, entry_active_rows))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lance map column '{}' contains a NULL key", path);
-    }
 
-    validateArrayNullability(entries.field(0), map_type->getKeyType(), path + ".key");
-    validateArrayNullability(entries.field(1), map_type->getValueType(), path + ".value");
+    validateArrayNullability(
+        entries_field.type.children[0], keys, entries.offset + range.begin, range.length, map_type->getKeyType(), path + ".key", entry_active_rows);
+    validateArrayNullability(
+        entries_field.type.children[1],
+        childArray(entries, 1, path),
+        entries.offset + range.begin,
+        range.length,
+        map_type->getValueType(),
+        path + ".value",
+        entry_active_rows);
 }
 
 void validateArrayNullability(
-    const std::shared_ptr<arrow::Array> & array, const DataTypePtr & type, const String & path, const std::vector<UInt8> * active_rows)
+    const ArrowIPC::ArrowField & field,
+    const ::ArrowArray & array,
+    Int64 begin,
+    Int64 length,
+    const DataTypePtr & type,
+    const String & path,
+    const ActiveRows * active_rows)
 {
-    switch (array->type_id())
+    switch (field.type.kind)
     {
-        case arrow::Type::LIST: validateListNullability<arrow::ListArray>(array, type, path, active_rows); break;
-        case arrow::Type::LARGE_LIST: validateListNullability<arrow::LargeListArray>(array, type, path, active_rows); break;
-        case arrow::Type::FIXED_SIZE_LIST: validateListNullability<arrow::FixedSizeListArray>(array, type, path, active_rows); break;
-        case arrow::Type::STRUCT: validateStructNullability(array, type, path, active_rows); break;
-        case arrow::Type::MAP: validateMapNullability(array, type, path, active_rows); break;
-        default: break;
+        case ArrowIPC::TypeKind::List:
+        case ArrowIPC::TypeKind::LargeList:
+        case ArrowIPC::TypeKind::FixedSizeList:
+            validateListNullability(field, array, begin, length, type, path, active_rows);
+            break;
+        case ArrowIPC::TypeKind::Struct:
+            validateStructNullability(field, array, begin, length, type, path, active_rows);
+            break;
+        case ArrowIPC::TypeKind::Map:
+            validateMapNullability(field, array, begin, length, type, path, active_rows);
+            break;
+        default:
+            break;
     }
 }
 
-void validateRecordBatchNullability(const arrow::RecordBatch & batch, const Block & header)
+/// The native Arrow reader reads a null list, map, or non-nullable struct as an empty or default value. Lance data
+/// with such nulls cannot be represented in the ClickHouse types of the table, so it is rejected instead.
+void validateRecordBatchNullability(const ::ArrowArray & batch, const ArrowIPC::ArrowSchema & schema, const Block & header)
 {
-    for (int index = 0; index < batch.num_columns(); ++index)
-    {
-        const auto & field = batch.schema()->field(index);
-        if (!header.has(field->name()))
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lance column '{}' is missing from the ClickHouse header", field->name());
-        }
+    if (batch.n_children != static_cast<Int64>(schema.fields.size()))
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Lance Arrow record batch has {} columns, but the scan schema has {}",
+            batch.n_children,
+            schema.fields.size());
 
-        validateArrayNullability(batch.column(index), header.getByName(field->name()).type, field->name());
+    for (size_t index = 0; index < schema.fields.size(); ++index)
+    {
+        const auto & field = schema.fields[index];
+        validateArrayNullability(
+            field, childArray(batch, index, field.name), batch.offset, batch.length, header.getByName(field.name).type, field.name, nullptr);
+    }
+}
+
+/// Checks that every field of the scan schema is a distinct column of `header`.
+void checkScanSchema(const ArrowIPC::ArrowSchema & schema, const Block & header)
+{
+    std::unordered_set<std::string_view> names;
+    for (const auto & field : schema.fields)
+    {
+        if (!names.emplace(field.name).second)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Column '{}' is duplicated in the `Lance` scan schema", field.name);
+        if (!header.has(field.name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lance column '{}' is missing from the ClickHouse header", field.name);
     }
 }
 
@@ -727,7 +884,7 @@ Chunk BatchSource::generate()
     if (isCancelled())
         return {};
 
-    const auto & record_batch = batch->recordBatch();
+    auto & record_batch = batch->recordBatch();
     const size_t batch_rows = static_cast<size_t>(batch->rows());
     if (!reported_active)
     {
@@ -739,30 +896,33 @@ Chunk BatchSource::generate()
     try
     {
         Stopwatch convert_watch;
-        if (!converter)
+        const auto & schema = *coordinator->schema();
+        if (!requested_types)
         {
-            converter = std::make_unique<ArrowColumnToCHColumn>(
-                physical_header,
-                "Lance",
-                format_settings,
-                /* parquet_columns_to_clickhouse */ std::nullopt,
-                /* clickhouse_columns_to_parquet */ std::nullopt,
-                /* allow_missing_columns */ false,
-                format_settings.null_as_default,
-                format_settings.date_time_overflow_behavior,
-                /* allow_geoparquet_parser */ false,
-                /* case_insensitive_matching */ false,
-                /* is_stream */ true,
-                /* enable_json_parsing */ false);
+            checkScanSchema(schema, physical_header);
+            const ArrowIPC::DictionaryRegistry no_dictionaries;
+            requested_types = ArrowIPC::RecordBatchDecoder(schema, format_settings, no_dictionaries).bindRequestedTypes(physical_header);
+            ProfileEvents::increment(ProfileEvents::LanceArrowFieldMappingsBuilt);
         }
 
-        const bool build_field_mapping = !converter->hasRecordBatchFieldMapping();
-        auto chunk = converter->arrowRecordBatchToCHChunk(
-            *record_batch, /* metadata */ nullptr, /* block_missing_values */ nullptr);
-        if (build_field_mapping)
-            ProfileEvents::increment(ProfileEvents::LanceArrowFieldMappingsBuilt);
+        validateRecordBatchNullability(record_batch.get(), schema, physical_header);
+
+        ::ArrowArray exported{};
+        record_batch.moveToConsumer(exported);
+        auto decoded = ArrowIPC::importRecordBatchFromC(exported, schema, format_settings, &*requested_types);
+        /// The decoder returns constants for `Null` fields and bufferless structs, while `buildChunk` expects full columns.
+        for (auto & column : decoded)
+            column.column = column.column->convertToFullColumnIfConst();
+        const UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> no_geo_columns;
+        auto chunk = ArrowIPC::buildChunk(
+            physical_header,
+            decoded,
+            batch_rows,
+            format_settings,
+            /* allow_missing_columns */ false,
+            no_geo_columns,
+            /* block_missing_values */ nullptr);
         ProfileEvents::increment(ProfileEvents::LanceArrowConvertMicroseconds, convert_watch.elapsedMicroseconds());
-        validateRecordBatchNullability(*record_batch, physical_header);
 
         const size_t num_rows = chunk.getNumRows();
         auto physical_columns = chunk.detachColumns();

@@ -7,23 +7,17 @@
 #include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
-#include <Processors/Formats/Impl/ArrowColumnToCHColumn.h>
 #include <Processors/ISource.h>
 #include <Storages/ObjectStorage/DataLakes/Lance/LanceScanDescription.h>
 #include <Storages/ObjectStorage/DataLakes/Lance/LanceWrapper.h>
 #include <Common/StopToken.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <atomic>
 #include <exception>
 #include <memory>
 #include <mutex>
 #include <optional>
-
-namespace arrow
-{
-class RecordBatch;
-class Schema;
-}
 
 namespace DB::Lance
 {
@@ -53,7 +47,7 @@ public:
     virtual std::optional<Scan::Batch> nextBatch() = 0;
     virtual void releaseBatch(UInt64 bytes) noexcept = 0;
     virtual void requestCancel() noexcept = 0;
-    [[nodiscard]] virtual const std::shared_ptr<arrow::Schema> & schema() const = 0;
+    [[nodiscard]] virtual const ArrowSchemaPtr & schema() const = 0;
     [[nodiscard]] virtual Scan::Stats stats() const noexcept = 0;
 };
 
@@ -78,18 +72,19 @@ public:
         Batch & operator=(Batch && other) noexcept;
         ~Batch();
 
-        [[nodiscard]] const std::shared_ptr<arrow::RecordBatch> & recordBatch() const { return record_batch; }
+        [[nodiscard]] ExportedBatch & recordBatch() { return record_batch; }
+        [[nodiscard]] const ExportedBatch & recordBatch() const { return record_batch; }
         [[nodiscard]] UInt64 rows() const { return batch_rows; }
         [[nodiscard]] UInt64 bytes() const { return batch_bytes; }
 
     private:
         friend class ScanCoordinator;
         Batch(
-            std::shared_ptr<ScanCoordinator> coordinator_, std::shared_ptr<arrow::RecordBatch> record_batch_, UInt64 rows_, UInt64 bytes_);
+            std::shared_ptr<ScanCoordinator> coordinator_, ExportedBatch record_batch_, UInt64 rows_, UInt64 bytes_);
         void release() noexcept;
 
         std::shared_ptr<ScanCoordinator> coordinator;
-        std::shared_ptr<arrow::RecordBatch> record_batch;
+        ExportedBatch record_batch;
         UInt64 batch_rows = 0;
         UInt64 batch_bytes = 0;
     };
@@ -107,7 +102,7 @@ public:
     std::optional<Batch> nextBatch();
     void cancel() noexcept;
     State state() const;
-    const std::shared_ptr<arrow::Schema> & schema() const { return provider->schema(); }
+    const ArrowSchemaPtr & schema() const { return provider->schema(); }
     bool usesS3() const { return use_s3; }
 
 private:
@@ -195,7 +190,8 @@ private:
     FormatSettings format_settings;
     bool is_finished = false;
     bool reported_active = false;
-    std::unique_ptr<ArrowColumnToCHColumn> converter;
+    /// The types of `physical_header` keyed by the fields of the scan schema, bound when the first batch is read.
+    std::optional<UnorderedMapWithMemoryTracking<String, DataTypePtr>> requested_types;
 };
 
 class CountSource final : public ISource

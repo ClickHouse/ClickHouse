@@ -7,6 +7,8 @@
 #include <Core/NamesAndTypes.h>
 #include <Core/Types.h>
 #include <Interpreters/Context_fwd.h>
+#include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
+#include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
 #include <Storages/ObjectStorage/DataLakes/Lance/LanceTableStateSnapshot.h>
 
 #include <memory>
@@ -18,12 +20,6 @@ namespace DB
 {
 struct FormatSettings;
 struct Settings;
-}
-
-namespace arrow
-{
-class RecordBatch;
-class Schema;
 }
 
 struct ch_lance_dataset;
@@ -74,6 +70,41 @@ struct FragmentInfo
 
 struct ScanDescription;
 class Scan;
+
+/// A record batch exported by Lance through the Arrow C data interface: a struct array whose children are the
+/// columns of the projected schema of the scan. Owns the exported array and releases it when destroyed.
+class ExportedBatch
+{
+public:
+    ExportedBatch() = default;
+    /// Takes over `exported` and marks it released, as a consumer of the C data interface does.
+    explicit ExportedBatch(::ArrowArray & exported) noexcept;
+
+    ExportedBatch(const ExportedBatch &) = delete;
+    ExportedBatch & operator=(const ExportedBatch &) = delete;
+    ExportedBatch(ExportedBatch && other) noexcept;
+    ExportedBatch & operator=(ExportedBatch && other) noexcept;
+    ~ExportedBatch();
+
+    [[nodiscard]] bool empty() const { return array.release == nullptr; }
+    [[nodiscard]] UInt64 rows() const { return empty() ? 0 : static_cast<UInt64>(array.length); }
+    /// The exported array. Importing it moves the data out and marks it released.
+    [[nodiscard]] ::ArrowArray & get() { return array; }
+    [[nodiscard]] const ::ArrowArray & get() const { return array; }
+
+    /// Moves the batch to `out` for a consumer that releases it, such as `ArrowIPC::importRecordBatchFromC`. Releasing
+    /// `out` frees the buffers without crediting the query, as `reset` does.
+    void moveToConsumer(::ArrowArray & out);
+
+    /// Keeps only the first `num_rows` rows, as a slice of the record batch.
+    void truncate(UInt64 num_rows);
+    void reset() noexcept;
+
+private:
+    ::ArrowArray array{};
+};
+
+using ArrowSchemaPtr = std::shared_ptr<const ArrowIPC::ArrowSchema>;
 
 /// Query-scoped cooperative cancel token. Shared across open/plan/count/scan for one unit of work.
 class CancelHandle
@@ -155,7 +186,7 @@ class Scan
 public:
     struct Batch
     {
-        std::shared_ptr<arrow::RecordBatch> record_batch;
+        ExportedBatch record_batch;
         UInt64 rows = 0;
         UInt64 bytes = 0;
     };
@@ -171,7 +202,7 @@ public:
 
     [[nodiscard]] std::optional<Batch> nextBatch() const;
     void releaseBatch(UInt64 bytes) const noexcept;
-    [[nodiscard]] const std::shared_ptr<arrow::Schema> & schema() const { return projected_schema; }
+    [[nodiscard]] const ArrowSchemaPtr & schema() const { return projected_schema; }
 
     struct Stats
     {
@@ -203,7 +234,7 @@ private:
 
     DatasetHandle dataset;
     ch_lance_scan * scan = nullptr;
-    std::shared_ptr<arrow::Schema> projected_schema;
+    ArrowSchemaPtr projected_schema;
 };
 
 void ensureRuntime(UInt32 worker_threads = 0);
