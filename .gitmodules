@@ -155,9 +155,6 @@
 [submodule "contrib/wordnet-blast"]
 	path = contrib/wordnet-blast
 	url = https://github.com/ClickHouse/wordnet-blast
-[submodule "contrib/lemmagen-c"]
-	path = contrib/lemmagen-c
-	url = https://github.com/ClickHouse/lemmagen-c
 [submodule "contrib/libpqxx"]
 	path = contrib/libpqxx
 	url = https://github.com/ClickHouse/libpqxx

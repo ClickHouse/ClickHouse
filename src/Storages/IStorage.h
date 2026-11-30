@@ -10,6 +10,7 @@
 #include <Storages/ColumnDependency.h>
 #include <Storages/ColumnSize.h>
 #include <Storages/IStorage_fwd.h>
+#include <Storages/IStorageWriteSession.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Storages/TableLockHolder.h>
@@ -22,7 +23,7 @@
 #include <expected>
 #include <functional>
 #include <optional>
-#include <list>
+#include <Processors/IProcessor_fwd.h>
 #include <Poco/Timespan.h>
 
 
@@ -49,10 +50,6 @@ using PartitionCommands = std::vector<PartitionCommand>;
 
 class DDLGuard;
 using DDLGuardPtr = std::unique_ptr<DDLGuard>;
-
-class IProcessor;
-using ProcessorPtr = std::shared_ptr<IProcessor>;
-using Processors = std::list<ProcessorPtr>;
 
 class Pipe;
 class QueryPlan;
@@ -592,6 +589,17 @@ public:
         const StorageMetadataPtr & /*metadata_snapshot*/,
         ContextPtr /*context*/,
         bool /*async_insert*/);
+
+    /** Starts one `INSERT` into the table. The arguments are the same as in `write`.
+      * The session creates a sink for every stream of the insert, and its `commit` is called once
+      * after all of them finished, e.g. to commit everything the sinks wrote at once.
+      * By default, the sinks are the ones from `write`, which finish their part of the insert themselves, and `commit` does nothing.
+      */
+    virtual StorageWriteSessionPtr beginWrite(
+        const ASTPtr & query,
+        const StorageMetadataPtr & metadata_snapshot,
+        ContextPtr context,
+        bool async_insert);
 
     /** Checks on the initiator that the current user is allowed to insert into this table, in
       * addition to the `INSERT` privilege on the table name checked by the interpreter.
