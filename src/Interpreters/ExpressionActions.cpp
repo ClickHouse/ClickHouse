@@ -1,7 +1,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Set.h>
 #include <Common/StackWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
 #include <Interpreters/ArrayJoinAction.h>
@@ -406,11 +405,9 @@ static bool isLazilyExecuted(const ActionsDAG::Node * node, const UnorderedSetWi
     return lazy_executed_nodes.contains(node);
 }
 
-static bool hasSharedLazilyExecutedNodes(
+static bool hasLazilyExecutedNodesUsedOutside(
     const ActionsDAG::Node * argument,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
-    const std::unordered_map<const ActionsDAG::Node *, IFunctionBase::ShortCircuitSettings> & short_circuit_nodes,
-    const std::unordered_map<const ActionsDAG::Node *, size_t> & short_circuit_eager_arguments,
     const ActionsDAGReverseInfo & reverse_info)
 {
     auto get_parents = [&](const ActionsDAG::Node * node) -> const auto &
@@ -418,47 +415,28 @@ static bool hasSharedLazilyExecutedNodes(
         return reverse_info.nodes_info[reverse_info.reverse_index.at(node)].parents;
     };
 
-    auto is_executed_separately = [&](const ActionsDAG::Node * node, size_t argument_index)
-    {
-        auto it = short_circuit_nodes.find(node);
-        if (it == short_circuit_nodes.end())
-            return false;
-        if (auto eager = short_circuit_eager_arguments.find(node); eager != short_circuit_eager_arguments.end())
-            return argument_index != eager->second;
-        return !it->second.arguments_with_disabled_lazy_execution.contains(argument_index);
-    };
-
     if (!isLazilyExecuted(argument, lazy_executed_nodes))
         return false;
     if (get_parents(argument).size() != 1)
         return true;
 
-    /// The nodes reduced together execute a node they share once (see `ColumnFunction::reduce`), and a short-circuit function
-    /// reduces each of its lazy arguments separately.
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> reduction_of_node;
-    size_t reductions = 0;
-    StackWithMemoryTracking<std::pair<const ActionsDAG::Node *, size_t>> nodes;
-    nodes.emplace(argument, reductions);
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> part;
+    part.insert(argument);
+    StackWithMemoryTracking<const ActionsDAG::Node *> nodes;
+    nodes.push(argument);
     while (!nodes.empty())
     {
-        auto [node, reduction] = nodes.top();
+        const auto * node = nodes.top();
         nodes.pop();
-        auto [it, inserted] = reduction_of_node.emplace(node, reduction);
-        if (!inserted)
-        {
-            if (it->second != reduction)
-                return true;
-            continue;
-        }
-        for (size_t i = 0; i < node->children.size(); ++i)
-            if (isLazilyExecuted(node->children[i], lazy_executed_nodes))
-                nodes.emplace(node->children[i], is_executed_separately(node, i) ? ++reductions : reduction);
+        for (const auto * child : node->children)
+            if (isLazilyExecuted(child, lazy_executed_nodes) && part.insert(child).second)
+                nodes.push(child);
     }
 
-    for (const auto & [node, _] : reduction_of_node)
+    for (const auto * node : part)
         if (node != argument)
             for (const auto * parent : get_parents(node))
-                if (!reduction_of_node.contains(parent))
+                if (!part.contains(parent))
                     return true;
     return false;
 }
@@ -553,14 +531,13 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCirc
 
     auto lazy_executed_nodes = find_lazy_executed_nodes();
 
-    /// A lazily executed node that is reduced more than once is executed again on the rows of each reduction, so a reordered argument
-    /// with such a node is executed first again. This only shrinks the lazy set.
+    /// A lazily executed node of a reordered argument that is also used outside it is executed again by each use, so such an argument
+    /// is executed first again. This only shrinks the lazy set.
     /// A lazily executed function keeps its `short_circuit_eager_arguments` entry: its heavy argument is lazy in either order.
     bool order_restored = false;
     for (const auto & [node, _] : short_circuit_eager_arguments)
     {
-        if (hasSharedLazilyExecutedNodes(
-                node->children.front(), lazy_executed_nodes, short_circuit_nodes, short_circuit_eager_arguments, reverse_info))
+        if (hasLazilyExecutedNodesUsedOutside(node->children.front(), lazy_executed_nodes, reverse_info))
         {
             short_circuit_nodes.at(node).arguments_with_disabled_lazy_execution = {0};
             order_restored = true;

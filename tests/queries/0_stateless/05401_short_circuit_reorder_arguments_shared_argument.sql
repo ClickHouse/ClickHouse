@@ -69,8 +69,31 @@ SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_ev
     max_threads = 1, max_block_size = 1000, log_comment = '05401_internal_if_1'
 FORMAT Null;
 
--- A short-circuit function inside the heavy argument executes its arguments separately, so a part they share is executed by each
--- of them, and the heavy argument is not moved.
+-- A part shared by the condition and a branch of `if` inside the heavy argument is executed once, for the condition.
+SELECT if(length(repeat(toString(number), 10)) > 25, position(repeat(toString(number), 10), '7'), 0) > 0 AND number % 10 != 1
+FROM numbers(1000)
+SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0, compile_expressions = 0,
+    max_threads = 1, max_block_size = 1000, log_comment = '05401_internal_condition_0'
+FORMAT Null;
+SELECT if(length(repeat(toString(number), 10)) > 25, position(repeat(toString(number), 10), '7'), 0) > 0 AND number % 10 != 1
+FROM numbers(1000)
+SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1, compile_expressions = 0,
+    max_threads = 1, max_block_size = 1000, log_comment = '05401_internal_condition_1'
+FORMAT Null;
+
+-- A part shared by an argument and a branch of `if` after it is executed once, for the argument.
+SELECT length(repeat(toString(number), 10)) + if(number % 2 = 0, position(repeat(toString(number), 10), '7'), 0) > 25 AND number % 10 != 1
+FROM numbers(1000)
+SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0, compile_expressions = 0,
+    max_threads = 1, max_block_size = 1000, log_comment = '05401_internal_sibling_0'
+FORMAT Null;
+SELECT length(repeat(toString(number), 10)) + if(number % 2 = 0, position(repeat(toString(number), 10), '7'), 0) > 25 AND number % 10 != 1
+FROM numbers(1000)
+SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1, compile_expressions = 0,
+    max_threads = 1, max_block_size = 1000, log_comment = '05401_internal_sibling_1'
+FORMAT Null;
+
+-- A part shared by the arguments of `or` inside the heavy argument is executed once, for the first argument.
 SELECT (position(repeat(toString(number), 10), '7') > 0 OR length(repeat(toString(number), 10)) > 25) AND number % 10 != 1
 FROM numbers(1000)
 SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0, compile_expressions = 0,
