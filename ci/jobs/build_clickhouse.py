@@ -921,7 +921,8 @@ def main():
                 # by one process and listed by another, which reloads it from the metadata. The
                 # probe for reserved names must not convert the name through the code page.
                 # `disks --query` exits with zero even when the command fails, so only the
-                # listing tells what happened.
+                # listing tells what happened; it is printed for the report. `clickhouse-disks`
+                # writes through `std::cout`, which ends lines with CRLF on Windows.
                 (
                     "plain_rewritable directory named outside ASCII",
                     f"rm -rf {plain_rewritable_dir} && mkdir -p {plain_rewritable_dir}/objects"
@@ -930,9 +931,11 @@ def main():
                     f"<metadata_type>plain_rewritable</metadata_type><path>{plain_rewritable_dir}/objects/</path>"
                     f"</p></disks></storage_configuration></clickhouse>' > {plain_rewritable_dir}/config.xml"
                     f" && LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe disks"
-                    f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"mkdir резерв\""
-                    f" && test \"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe disks"
-                    f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"list .\")\" = резерв",
+                    f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"mkdir резерв\" 2>&1"
+                    f" && listing=\"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe disks"
+                    f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"list .\" | tr -d '\\r')\""
+                    f" && echo \"listing: [$listing]\" && find {plain_rewritable_dir}/objects"
+                    f" && test \"$listing\" = резерв",
                 ),
                 # The numeric stack traces of `system.errors` must not publish runtime
                 # addresses, which defeat ASLR: a frame in the executable is stored as its
