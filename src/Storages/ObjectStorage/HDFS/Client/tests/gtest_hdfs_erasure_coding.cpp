@@ -14,7 +14,9 @@ using namespace DB::HDFS;
 namespace
 {
 
-constexpr size_t SIZE = 16;
+/// The data repeats every 16 bytes, so the parity repeats too, and the size covers both the vectorized loop and its tail.
+constexpr size_t PERIOD = 16;
+constexpr size_t SIZE = PERIOD * 13;
 
 ErasureCodingPolicy makePolicy(const String & codec, UInt32 data_units, UInt32 parity_units)
 {
@@ -33,7 +35,7 @@ VectorWithMemoryTracking<String> makeData(size_t data_units)
     VectorWithMemoryTracking<String> data(data_units, String(SIZE, '\0'));
     for (size_t j = 0; j < data_units; ++j)
         for (size_t x = 0; x < SIZE; ++x)
-            data[j][x] = static_cast<char>(j * 37 + x * 11 + 5);
+            data[j][x] = static_cast<char>(j * 37 + x % PERIOD * 11 + 5);
     return data;
 }
 
@@ -78,7 +80,7 @@ void checkDecode(const ErasureCoder & coder, const VectorWithMemoryTracking<Stri
 
 }
 
-/// The parity must be the same as with Hadoop. The expected values were computed with
+/// The parity must be the same as with Hadoop. The expected values of a period were computed with
 /// `gf_gen_cauchy1_matrix` and `ec_encode_data` of ISA-L, which Hadoop's `RSRawEncoder` is compatible with.
 TEST(HDFSErasureCoding, ReedSolomonParityIsCompatibleWithHadoop)
 {
@@ -95,7 +97,12 @@ TEST(HDFSErasureCoding, ReedSolomonParityIsCompatibleWithHadoop)
         auto coder = createErasureCoder(makePolicy("RS", data_units, parity_units));
         auto parity = encode(*coder, makeData(data_units), parity_units);
         for (size_t p = 0; p < parity_units; ++p)
-            EXPECT_EQ(toHex(parity[p]), expected[p]) << "RS-" << data_units << "-" << parity_units << ", parity unit " << p;
+        {
+            String expected_unit;
+            for (size_t i = 0; i < SIZE / PERIOD; ++i)
+                expected_unit += expected[p];
+            EXPECT_EQ(toHex(parity[p]), expected_unit) << "RS-" << data_units << "-" << parity_units << ", parity unit " << p;
+        }
     }
 }
 

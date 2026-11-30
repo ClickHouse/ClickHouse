@@ -1,19 +1,13 @@
 #include <Storages/ObjectStorage/HDFS/Client/ErasureCoding.h>
 
 #include <Common/Exception.h>
+#include <Common/TargetSpecific.h>
+#include <base/defines.h>
 
 #include <Poco/String.h>
 
 #include <array>
 #include <cstring>
-
-#if defined(__AVX2__)
-#    include <immintrin.h>
-#elif defined(__SSSE3__)
-#    include <tmmintrin.h>
-#elif defined(__aarch64__) && defined(__ARM_NEON)
-#    include <arm_neon.h>
-#endif
 
 
 namespace DB
@@ -70,6 +64,26 @@ const GaloisField & gf()
     return field;
 }
 
+/// `out ^= coefficient * in` for 64 bytes at once with the vector extensions of clang: the product is linear, so it is the sum of
+/// `powers[b] = coefficient * 2^b` for the bits `b` of a byte.
+MULTITARGET_FUNCTION_X86_V4(
+    MULTITARGET_FUNCTION_HEADER(void NO_INLINE),
+    multiplyAddVectorsImpl,
+    MULTITARGET_FUNCTION_BODY((const UInt8 * powers, const UInt8 * __restrict in, UInt8 * __restrict out, size_t size) /// NOLINT(bugprone-macro-repeated-side-effects)
+    {
+        using Vector = uint8_t __attribute__((vector_size(64)));
+        for (size_t i = 0; i + sizeof(Vector) <= size; i += sizeof(Vector))
+        {
+            Vector x;
+            Vector result;
+            memcpy(&x, in + i, sizeof(x));
+            memcpy(&result, out + i, sizeof(result));
+            for (size_t b = 0; b < 8; ++b)
+                result ^= ((x >> b) & 1) * static_cast<uint8_t>(powers[b]);
+            memcpy(out + i, &result, sizeof(result));
+        }
+    }))
+
 /// `out ^= coefficient * in`
 void multiplyAdd(UInt8 coefficient, const UInt8 * in, UInt8 * out, size_t size)
 {
@@ -81,57 +95,19 @@ void multiplyAdd(UInt8 coefficient, const UInt8 * in, UInt8 * out, size_t size)
             out[i] ^= in[i];
         return;
     }
-    const auto & row = gf().mul[coefficient];
-    size_t i = 0;
 
-    /// The product is linear, so it is the sum of the products with the low and the high nibbles of a byte,
-    /// and a shuffle of 16 bytes looks up 16 of them at once, the same as in ISA-L.
-    alignas(16) UInt8 low[16];
-    alignas(16) UInt8 high[16];
-    for (size_t n = 0; n < 16; ++n)
-    {
-        low[n] = row[n];
-        high[n] = row[n << 4];
-    }
-#if defined(__AVX2__)
-    const __m256i low_table_256 = _mm256_broadcastsi128_si256(_mm_load_si128(reinterpret_cast<const __m128i *>(low)));
-    const __m256i high_table_256 = _mm256_broadcastsi128_si256(_mm_load_si128(reinterpret_cast<const __m128i *>(high)));
-    const __m256i mask_256 = _mm256_set1_epi8(0x0F);
-    for (; i + 32 <= size; i += 32)
-    {
-        const __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(in + i));
-        const __m256i product = _mm256_xor_si256(
-            _mm256_shuffle_epi8(low_table_256, _mm256_and_si256(x, mask_256)),
-            _mm256_shuffle_epi8(high_table_256, _mm256_and_si256(_mm256_srli_epi64(x, 4), mask_256)));
-        __m256i * dst = reinterpret_cast<__m256i *>(out + i);
-        _mm256_storeu_si256(dst, _mm256_xor_si256(_mm256_loadu_si256(dst), product));
-    }
+    const auto & row = gf().mul[coefficient];
+    UInt8 powers[8];
+    for (size_t b = 0; b < 8; ++b)
+        powers[b] = row[1u << b];
+    const size_t vectorized = size - size % 64;
+#if USE_X86_64_MULTITARGET_CODE
+    if (isArchSupported(TargetArch::x86_64_v4))
+        multiplyAddVectorsImpl_x86_64_v4(powers, in, out, vectorized);
+    else
 #endif
-#if defined(__SSSE3__)
-    const __m128i low_table = _mm_load_si128(reinterpret_cast<const __m128i *>(low));
-    const __m128i high_table = _mm_load_si128(reinterpret_cast<const __m128i *>(high));
-    const __m128i mask = _mm_set1_epi8(0x0F);
-    for (; i + 16 <= size; i += 16)
-    {
-        const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in + i));
-        const __m128i product = _mm_xor_si128(
-            _mm_shuffle_epi8(low_table, _mm_and_si128(x, mask)),
-            _mm_shuffle_epi8(high_table, _mm_and_si128(_mm_srli_epi64(x, 4), mask)));
-        __m128i * dst = reinterpret_cast<__m128i *>(out + i);
-        _mm_storeu_si128(dst, _mm_xor_si128(_mm_loadu_si128(dst), product));
-    }
-#elif defined(__aarch64__) && defined(__ARM_NEON)
-    const uint8x16_t low_table = vld1q_u8(low);
-    const uint8x16_t high_table = vld1q_u8(high);
-    const uint8x16_t mask = vdupq_n_u8(0x0F);
-    for (; i + 16 <= size; i += 16)
-    {
-        const uint8x16_t x = vld1q_u8(in + i);
-        const uint8x16_t product = veorq_u8(vqtbl1q_u8(low_table, vandq_u8(x, mask)), vqtbl1q_u8(high_table, vshrq_n_u8(x, 4)));
-        vst1q_u8(out + i, veorq_u8(vld1q_u8(out + i), product));
-    }
-#endif
-    for (; i < size; ++i)
+        multiplyAddVectorsImpl(powers, in, out, vectorized);
+    for (size_t i = vectorized; i < size; ++i)
         out[i] ^= row[in[i]];
 }
 
