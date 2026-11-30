@@ -5,6 +5,7 @@
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
+#include <Interpreters/RowRefs.h>
 #include <Interpreters/Squashing.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -18,6 +19,7 @@
 #include <Core/Settings.h>
 
 #include <numeric>
+#include <optional>
 #include <fmt/format.h>
 
 
@@ -100,10 +102,16 @@ namespace
                             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure in delayed block read");
                         });
 
-                    Block block = reader->read();
+                    Block block = pending ? std::move(*std::exchange(pending, std::nullopt)) : reader->read();
                     if (block.empty())
                     {
                         eof = true;
+                        break;
+                    }
+                    /// `HashJoin` takes at most `RowRef::row_no`'s maximum rows per block.
+                    if (!blocks.empty() && rows_read + block.rows() > std::numeric_limits<decltype(RowRef::row_no)>::max())
+                    {
+                        pending = std::move(block);
                         break;
                     }
                     rows_read += block.rows();
@@ -147,6 +155,7 @@ namespace
         const size_t min_block_bytes;
         const bool inject_read_failure;
         bool eof = false;
+        std::optional<Block> pending;
     };
 
     std::deque<size_t> generateRandomPermutation(size_t from, size_t to)
