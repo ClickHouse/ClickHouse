@@ -7,44 +7,44 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-11-30T16:48:17.335Z",
+          "updatedAt": "2026-11-30T17:12:29.004Z",
           "fileName": "docs.json",
-          "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
+          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "zh": {
-          "updatedAt": "2026-11-30T16:48:17.492Z",
+          "updatedAt": "2026-11-30T17:12:29.199Z",
           "fileName": "docs.json",
-          "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
+          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "fr": {
-          "updatedAt": "2026-11-30T16:48:17.648Z",
+          "updatedAt": "2026-11-30T17:12:29.395Z",
           "fileName": "docs.json",
-          "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
+          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ar": {
-          "updatedAt": "2026-11-30T16:48:17.570Z",
+          "updatedAt": "2026-11-30T17:12:29.297Z",
           "fileName": "docs.json",
-          "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
+          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ko": {
-          "updatedAt": "2026-11-30T16:48:17.252Z",
+          "updatedAt": "2026-11-30T17:12:28.900Z",
           "fileName": "docs.json",
-          "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
+          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ru": {
-          "updatedAt": "2026-11-30T16:48:17.413Z",
+          "updatedAt": "2026-11-30T17:12:29.102Z",
           "fileName": "docs.json",
-          "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
+          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "es": {
-          "updatedAt": "2026-11-30T16:48:17.094Z",
+          "updatedAt": "2026-11-30T17:12:28.655Z",
           "fileName": "docs.json",
-          "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
+          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         },
         "ja": {
-          "updatedAt": "2026-11-30T16:48:17.175Z",
+          "updatedAt": "2026-11-30T17:12:28.796Z",
           "fileName": "docs.json",
-          "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
+          "postProcessHash": "fe31701918f132c185ffe5ad3d43164f2e5c1fcdf430be15b9eb51fe76bfa7ad"
         }
       },
       "fileName": "docs.json"
@@ -69267,47 +69267,47 @@
     },
     {
       "fileId": "e8979a71f738bd93536a8e75543357c5b786077e74ba46da77b43728ef5d8c0a",
-      "versionId": "c4c49c3d765222d8cfc922ff33035f0ee6970ad3624728ea4d0a7b8f322f6a90",
+      "versionId": "a9830f21d357578e3c4bcb7751f7595e04000a960e6fc8e9570905f8573182d6",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:09.029Z",
-          "fileName": "es/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "03ba40be1acd5b16d9d3913da743dcfbcb9dce78fc6398af1cad31ca7a356fd5"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.038Z",
-          "fileName": "ja/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "ce467b3e73359bcba5e1d085bc0b7ba83a78bf64f9130aeff48e9ec9bdabc0fb"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.048Z",
-          "fileName": "ko/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "222e736ed9107e1b498d6e788638e47e2b3d2a8abb099597e4f6d4bb7e03ba0c"
-        },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.056Z",
+          "updatedAt": "2026-11-30T17:12:35.889Z",
           "fileName": "pt-BR/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "36e8acc6431d903139e146d36e54808762f978c2bb76e77753ddaa59ae9a190f"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:09.070Z",
-          "fileName": "ru/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "13739e20345d5382f12e31ecdc287534fb9fb104426f71c5e8b25eb81dbba265"
+          "postProcessHash": "9163e4d5d144207ded1139fa54c98f56d79d6c078422f2d49bed25ee6d3ce51d"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:09.078Z",
+          "updatedAt": "2026-11-30T17:12:35.898Z",
           "fileName": "zh/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "ba7910d455f629d22c9a5ed77dbd12b0e6829d0609793b1c314b04ac71a65220"
+          "postProcessHash": "a1868c9147757bfdd8c1e9a1a3d523747cb7951d36fd335ca22f221103e3276f"
         },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:09.091Z",
-          "fileName": "ar/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "99234c1d99e47b2a77c6f3f8e3dc920dca4b5b42889fc028cd876c4f57741b26"
+        "es": {
+          "updatedAt": "2026-11-30T17:12:35.908Z",
+          "fileName": "es/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "c444df087065b18981a7e8588bf7aa6125f3212a7ba7a5931057ee55c3de5e68"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T17:12:35.919Z",
+          "fileName": "ja/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "79b73e1f17b2c71101d8e5fb41c12284c171e1c27b864ca5055b4da387014d2d"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T17:12:35.932Z",
+          "fileName": "ko/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "c3042b813d988ecd45ea813d1d28d46e002a11db6761d102dfa950ee2ba14df7"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T17:12:35.948Z",
+          "fileName": "ru/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "7bded89df08ab0475d8017263f4995ecb40e9f2ef9d27be72da82d9e23f845f0"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:09.101Z",
+          "updatedAt": "2026-11-30T17:12:35.960Z",
           "fileName": "fr/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "fc23b89c3c990ed3fff81943323c86f5e6de144c46e29e54099a5de2135ba7f1"
+          "postProcessHash": "3bb54da4ee6795f5e024bea9563b21f8ca3bbd722433f86abdc59e90606c1034"
+        },
+        "ar": {
+          "updatedAt": "2026-11-30T17:12:35.976Z",
+          "fileName": "ar/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "043843cbe97faba1b6c738a1c8255ff3c9a70c85547c1ca55150375fc441e2a3"
         }
       },
       "fileName": "resources/changelogs/oss/2026.mdx"
@@ -91318,51 +91318,50 @@
     },
     {
       "fileId": "80a431a1125506b7c75be2b098d0f4879b5cd12a8c7db288c2448e26848e1922",
-      "versionId": "2fac6bceaf54a2e2399239675f14725453e9f1b1a01e522e10fd7f3f76adac54",
+      "versionId": "05fd983974b6114e68fa7bd4baecb586657acedf829e121d8a078d532eb2e03f",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:08.476Z",
-          "fileName": "es/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "e071bd89a5a7c56d868c31d15bcf148a9ab6fe12648d28fbc6c135fd3f9bd78b"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:08.477Z",
-          "fileName": "ja/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "05190d7da75140a6a7e7cafd2343146603238ebed11972a68b2a056e8318efa0"
-        },
         "ko": {
-          "updatedAt": "2026-08-14T10:41:08.477Z",
+          "updatedAt": "2026-11-30T17:12:35.872Z",
           "fileName": "ko/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "82e62e2379bb310d12a6853b96427227cdc4d28f30b3610f9e540c1d78c81e4d"
+          "postProcessHash": "52b6aec735c115ac4d73d8f98f703425ce45bb569a929ae687a84fe24da95980"
         },
         "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:08.477Z",
+          "updatedAt": "2026-11-30T17:12:35.873Z",
           "fileName": "pt-BR/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "5ac65dfdb55baef982af4ce4460168c461559a516e76c6cf1b181d8b0723d94d"
-        },
-        "ru": {
-          "updatedAt": "2026-08-14T10:41:08.477Z",
-          "fileName": "ru/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "49ebed342866006b23c3b7ea373d1a64ff4a33c2a8edda9ca67b50cf83903892"
-        },
-        "zh": {
-          "updatedAt": "2026-08-14T10:41:08.477Z",
-          "fileName": "zh/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "752099eaa996d60f4908f6af8daa85ca77cccde61e85236e8e261c7ac3a518bf"
-        },
-        "ar": {
-          "updatedAt": "2026-08-14T10:41:08.477Z",
-          "fileName": "ar/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "14f412997ab6c9c9cf2e61ee4b1ad9bcf95b3fa1355739145dbf780963fd0170"
+          "postProcessHash": "0ebcc5e5ce1d52890fabb8a62b9fbe8abcf7f1ccd20e92fedb9712fd271144a0"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:08.477Z",
+          "updatedAt": "2026-11-30T17:12:35.873Z",
           "fileName": "fr/resources/support-center/knowledge-base/general-faqs/index.mdx",
-          "postProcessHash": "2360afc8973a054de88dd69c4806a724e31e9eee13a2629f78cfe20f09010354"
+          "postProcessHash": "1a58eb55c2d54334a476a255825ae0e1830dead04c8164e514d3450585b016bf"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T17:12:35.874Z",
+          "fileName": "ru/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "7f6bd778bdfa6649ed4836a1c222869d5cb89f851bdda1eafa629ae81a52d211"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T17:12:35.874Z",
+          "fileName": "ja/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "cf87415041b57785b702c4bd0edbada3c32b70a18a0e0bcdfd11226d2b2c6ce7"
+        },
+        "ar": {
+          "updatedAt": "2026-11-30T17:12:35.875Z",
+          "fileName": "ar/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "c10491114267b3929f670fb6d87988f11e2910edd7cf36d736081bbef957bcff"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T17:12:35.875Z",
+          "fileName": "zh/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "bfe624c09735842fb3026bd20facf85406f15e2641074fe90248a82e1e76031e"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T17:12:35.875Z",
+          "fileName": "es/resources/support-center/knowledge-base/general-faqs/index.mdx",
+          "postProcessHash": "8d576794ad94ef5cd64b0a3f525fbf290f21f4d860a98df205de5fbf51e94787"
         }
       },
-      "fileName": "resources/support-center/knowledge-base/general-faqs/index.mdx",
-      "staged": false
+      "fileName": "resources/support-center/knowledge-base/general-faqs/index.mdx"
     },
     {
       "fileId": "f87dfa302dc98f3d2c5f462e2116498215e5c952f71548ba4239394a59778258",
@@ -103015,47 +103014,47 @@
     },
     {
       "fileId": "b749ae4e6faf6838df2b0bba323bc2b926a113c16aa280174a4d057aba9d3a62",
-      "versionId": "4c309c1468c52f41a5a7e27f6e66a5c5b66f1ee65fb384669d237eec29f984b3",
+      "versionId": "0bddba93c7227376ab45ff862e0222616c8fac0fca8cd5005be64e1ccd66bf2a",
       "translations": {
-        "es": {
-          "updatedAt": "2026-09-24T10:24:08.045Z",
-          "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "edc516de82e0f07d8da09ab423e08cc4e2e8f86123738ead1db611492b7b386b"
-        },
-        "ja": {
-          "updatedAt": "2026-09-24T10:24:08.046Z",
-          "fileName": "snippets/ja/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "6c554cbb4e2de5c7c5b9161f861059836e256442e36795581c89b568b8cde3e4"
-        },
-        "ko": {
-          "updatedAt": "2026-09-24T10:24:08.046Z",
-          "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "2d0b0e75386d1ba2994216906474e99e6dc529a63bb8a7564c3f592578d2297e"
+        "zh": {
+          "updatedAt": "2026-11-30T17:12:35.871Z",
+          "fileName": "snippets/zh/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "a242afc0808576bbf3957c1aaed769060bf1c10e0390b430867a236d6751bbeb"
         },
         "pt-BR": {
-          "updatedAt": "2026-09-24T10:24:08.047Z",
+          "updatedAt": "2026-11-30T17:12:35.872Z",
           "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "2758f648094ecd25c3fc7b1e09fc77fd81fc0943c3cafbdbeb579c48f48a385f"
-        },
-        "ru": {
-          "updatedAt": "2026-09-24T10:24:08.048Z",
-          "fileName": "snippets/ru/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "3e38e5d8fd8f31039e63173f7c2071543a05f839a5d9c1fad46c421d31a963a2"
-        },
-        "zh": {
-          "updatedAt": "2026-09-24T10:24:08.048Z",
-          "fileName": "snippets/zh/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "0acd3085d79b0104f4a9263c018d0f784cb6eb6efe69ed4d7caa9d132c1bae17"
+          "postProcessHash": "3c26956c4d7f4bdb902cab258881f15f220dc60cd13e56ba577787b7faaf5365"
         },
         "ar": {
-          "updatedAt": "2026-09-24T10:24:08.049Z",
+          "updatedAt": "2026-11-30T17:12:35.872Z",
           "fileName": "snippets/ar/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "edd092bdce7f3593f1b3bf4f4c3d8bfabc51e73f483d2869ce88977b53946793"
+          "postProcessHash": "8c5992925b62e8f2c98709f25f1e0495974dbaebbff25ae9a768f71d4f135358"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T17:12:35.873Z",
+          "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "e339dff0aa99654cf84a8bd967ec2cb9156d54a2db7e1da433cd8ea3cabf143b"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T17:12:35.873Z",
+          "fileName": "snippets/ru/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "2c92d4034a837381cfa33a102947c34032813b4d1dc3bc806f74cc897f4c3328"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T17:12:35.874Z",
+          "fileName": "snippets/ja/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "017b16c28144819cb42a319f0e45f3f48e1b23dd3f75a696de52bb813bb0e8bc"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T17:12:35.874Z",
+          "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "92638412aa24764f74953179f87e7525e426d998fb55bbfc3c9b560c42a676e1"
         },
         "fr": {
-          "updatedAt": "2026-09-24T10:24:08.050Z",
+          "updatedAt": "2026-11-30T17:12:35.875Z",
           "fileName": "snippets/fr/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "5e1cedbdb9e7735a41d7f16d0d65c81e11b33dbc646b3daee1b55bbc91218732"
+          "postProcessHash": "4921ad3871d3f9c3f5d9d05d25f14b82742d7e79833c373262ceeb7397c67b50"
         }
       },
       "fileName": "snippets/components/KBExplorer/kb-data.jsx"
@@ -153833,6 +153832,53 @@
         }
       },
       "fileName": "products/bring-your-own-cloud/reference/encryption.mdx"
+    },
+    {
+      "fileId": "4fc6f08124df04b5a3bed19846af3561c0f7c08cbecce607fcfe1f1bb7d10da7",
+      "versionId": "e144b26776a6bca23c7a33fda134c25e797b75de87738b2bf3b67b13c9d09471",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-11-30T17:12:35.876Z",
+          "fileName": "zh/resources/support-center/knowledge-base/general-faqs/distributed-consensus.mdx",
+          "postProcessHash": "ba8e507e9929c166cbc8d030aee343cb80f15ec1b03b5ed3988a45a81bfc4f67"
+        },
+        "fr": {
+          "updatedAt": "2026-11-30T17:12:35.876Z",
+          "fileName": "fr/resources/support-center/knowledge-base/general-faqs/distributed-consensus.mdx",
+          "postProcessHash": "3b0106e7c9309d915d685600a0e06dc9e09acaedfbc6e6f702b09a14ebf266ba"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T17:12:35.877Z",
+          "fileName": "es/resources/support-center/knowledge-base/general-faqs/distributed-consensus.mdx",
+          "postProcessHash": "c2cfda979ea024f214325fa7aaacdbac40b67fedbbd4084889a0e5903c4e6638"
+        },
+        "ru": {
+          "updatedAt": "2026-11-30T17:12:35.877Z",
+          "fileName": "ru/resources/support-center/knowledge-base/general-faqs/distributed-consensus.mdx",
+          "postProcessHash": "392e7a6eba55989653cf525290cc7c516a0a13e2135616eae651cfb28b09b422"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T17:12:35.877Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/general-faqs/distributed-consensus.mdx",
+          "postProcessHash": "075b2ab8223889778e2dca04e530ff8504c8b6c54c0c47cbb7280b120bcd1ef5"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T17:12:35.877Z",
+          "fileName": "ko/resources/support-center/knowledge-base/general-faqs/distributed-consensus.mdx",
+          "postProcessHash": "9f5d3380f06b685a6279b2372c5fea6c3dc4d5e9460c7e38e9eafd7aaf3f7f46"
+        },
+        "ar": {
+          "updatedAt": "2026-11-30T17:12:35.878Z",
+          "fileName": "ar/resources/support-center/knowledge-base/general-faqs/distributed-consensus.mdx",
+          "postProcessHash": "1128591d614a84566c89ce5428aa3fcd10a3445063dc3b0327e35716eeb95242"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T17:12:35.878Z",
+          "fileName": "ja/resources/support-center/knowledge-base/general-faqs/distributed-consensus.mdx",
+          "postProcessHash": "7a69733f9fd57c27a230e74e1c6880441a5be28a965595f791e496a478a14e37"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/general-faqs/distributed-consensus.mdx"
     }
   ]
 }

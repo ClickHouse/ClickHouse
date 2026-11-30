@@ -199,6 +199,7 @@
                 "ko/resources/support-center/knowledge-base/general-faqs/datalake",
                 "ko/resources/support-center/knowledge-base/general-faqs/dbms-naming",
                 "ko/resources/support-center/knowledge-base/general-faqs/dependencies",
+                "ko/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
                 "ko/resources/support-center/knowledge-base/general-faqs/distributed-join",
                 "ko/resources/support-center/knowledge-base/general-faqs/federated",
                 "ko/resources/support-center/knowledge-base/general-faqs/how-do-i-contribute-code-to-clickhouse",

@@ -283,8 +283,8 @@ export const kbIndex = {
     },
     {
       "id": "general-faqs/cost-based",
-      "title": "ClickHouseにはコストベースのオプティマイザがありますか",
-      "description": "ClickHouseには特定のコストベースの最適化メカニズムがあります",
+      "title": "ClickHouse にはオプティマイザがありますか？",
+      "description": "ClickHouse には、自動収集されるカラム STATISTICS に基づいて、JOIN 順序、JOIN のビルド側、PREWHERE 条件の評価順序を最適化するオプティマイザがあります",
       "href": "/ja/resources/support-center/knowledge-base/general-faqs/cost-based",
       "category": "General & FAQs",
       "tags": []
@@ -370,7 +370,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/fix-developer-verification-error-in-macos",
       "title": "macOSの開発者検証エラーを修正する",
-      "description": "システム設定またはターミナルを使用して、ClickHouseコマンドの実行時に発生するmacOSの開発者検証エラーを解決する方法。",
+      "description": "ClickHouse コマンドの実行時に発生する macOS の開発元検証エラーを、システム設定または端末で解決する方法を説明します。",
       "href": "/ja/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -809,7 +809,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "ストレージ障害後にレプリカを復元する方法",
-      "description": "この記事では、ClickHouseのアトミックデータベースでレプリケートテーブルを使用している際に、レプリカの1つのディスク/ストレージが失われた・破損した場合のデータ復旧方法を説明します。",
+      "description": "この記事では、ClickHouse の atomic データベースでレプリケートテーブルを使用していて、いずれかのレプリカのディスクやストレージが失われたり破損したりした場合に、データを復旧する方法を説明します。",
       "href": "/ja/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -1229,6 +1229,16 @@ export const kbIndex = {
       "href": "/ja/resources/support-center/knowledge-base/general-faqs/dependencies",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "general-faqs/distributed-consensus",
+      "title": "ClickHouse は分散合意にどの実装を使用していますか？",
+      "description": "ClickHouse は、NuRaft ライブラリを大幅に改変したフォークを基盤に、ClickHouse Keeper に実装された Raft 合意アルゴリズムを使用しています。このページでは、そのフォークに含まれるすべてのパッチと、各パッチで修正されたバグを一覧で示します。",
+      "href": "/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts"
+      ]
     },
     {
       "id": "general-faqs/dbms-naming",

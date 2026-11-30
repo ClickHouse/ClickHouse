@@ -283,8 +283,8 @@ export const kbIndex = {
     },
     {
       "id": "general-faqs/cost-based",
-      "title": "ClickHouse 是否有基于成本的优化器",
-      "description": "ClickHouse 具有某些基于成本的优化机制",
+      "title": "ClickHouse 是否有基于成本的优化器？",
+      "description": "ClickHouse 提供基于成本的优化器，利用自动收集的列统计信息优化 JOIN 顺序、JOIN 构建侧的选择和 PREWHERE 条件顺序",
       "href": "/zh/resources/support-center/knowledge-base/general-faqs/cost-based",
       "category": "General & FAQs",
       "tags": []
@@ -370,7 +370,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/fix-developer-verification-error-in-macos",
       "title": "修复 macOS 中的开发者验证错误",
-      "description": "了解如何在运行 ClickHouse 命令时解决 macOS 开发者验证错误，可使用系统设置或终端。",
+      "description": "了解如何通过系统设置或终端解决运行 ClickHouse 命令时出现的 macOS 开发者验证错误。",
       "href": "/zh/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -809,7 +809,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "如何在存储故障后恢复副本",
-      "description": "本文介绍在 ClickHouse 中使用原子数据库中的复制表时，当某个副本的磁盘/存储丢失或损坏后如何恢复数据。",
+      "description": "本文介绍在 ClickHouse 的 atomic 数据库中使用复制表时，如何在某个副本的磁盘或存储丢失或损坏后恢复数据。",
       "href": "/zh/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -1229,6 +1229,16 @@ export const kbIndex = {
       "href": "/zh/resources/support-center/knowledge-base/general-faqs/dependencies",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "general-faqs/distributed-consensus",
+      "title": "ClickHouse 使用哪种分布式共识实现？",
+      "description": "ClickHouse 使用 Raft 共识算法，具体由 ClickHouse Keeper 基于经过大量修改的 NuRaft 库分支实现。本页列出了该分支中的所有补丁及其修复的缺陷。",
+      "href": "/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts"
+      ]
     },
     {
       "id": "general-faqs/dbms-naming",

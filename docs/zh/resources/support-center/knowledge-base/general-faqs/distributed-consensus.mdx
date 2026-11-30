@@ -1,0 +1,233 @@
+---
+title: 'ClickHouse 使用哪种分布式共识实现？'
+sidebarTitle: '分布式共识实现'
+slug: /resources/support-center/knowledge-base/general-faqs/distributed-consensus
+description: 'ClickHouse 使用 Raft 共识算法，该算法在 ClickHouse Keeper 中实现，底层基于一个经过大量修改的 NuRaft 库创建分支。本页列出了该创建分支中的所有补丁及其修复的缺陷。'
+doc_type: 'reference'
+date: 2026-11-30
+tags: ['Concepts']
+keywords: ['Raft', 'NuRaft', 'ClickHouse Keeper', 'consensus', 'distributed consensus', 'coordination']
+---
+
+ClickHouse 使用 [Raft](https://raft.github.io/) 共识算法。该算法在 [ClickHouse Keeper](/zh/guides/oss/deployment-and-scaling/keeper/index) 中实现，ClickHouse Keeper 是内置于 `clickhouse` 二进制文件中的协调服务。
+
+ClickHouse Keeper 中的 Raft 实现基于 [NuRaft](https://github.com/eBay/NuRaft) 库，该库最初由 eBay 开发。ClickHouse 并未使用原始库，而是使用[自己的创建分支](https://github.com/ClickHouse/NuRaft)。经过详尽测试后，我们不得不为该创建分支打上大量修复补丁，并针对 ClickHouse 对其进行了大幅修改。
+
+<Warning>
+  **原始 NuRaft 库不适合在生产环境中使用。** 在故障注入和 sanitizers 下进行测试以及在生产环境中运行时，该库暴露出多种缺陷：向跟随者的复制出现停顿、服务器在重启前一直无法接受 Raft 连接、leader 进程被终止，以及已提交的日志条目可能丢失。本页列出的许多修复至今仍未合入原始库。ClickHouse Keeper 的可靠性源于该创建分支，而非原始库。
+</Warning>
+
+## ClickHouse 中的共识机制有何用途？ {#what-is-consensus-used-for}
+
+共识机制用于协调元数据，而非表数据。ClickHouse Keeper 存储 `ReplicatedMergeTree` 表的复制日志和数据分区片段元数据、`Replicated` 数据库的元数据、分布式 DDL 查询队列以及其他类似数据。对这些数据的每次更改都要经过 Raft。数据分区片段本身则直接在副本之间传输。
+
+ClickHouse 也可以搭配 ZooKeeper 使用，后者采用另一种算法 (ZAB) ，但[推荐使用 ClickHouse Keeper](/zh/resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper)。
+
+## 为什么 ClickHouse 要维护一个创建分支？ {#why-does-clickhouse-maintain-a-fork}
+
+ClickHouse Keeper 的开发始于 2020 年底，最初基于原始库进行。五周后，为了引入一个竞态条件的修复，开发转到了一个创建分支上，此后一直沿用该创建分支。测试中或生产环境中发现的问题需要在库中修复，而且 ClickHouse Keeper 还需要一些原始库不具备的功能，例如大于 2 GiB 的快照。
+
+截至 2026-11-30，该创建分支的 `master` 分支共包含 124 个已合并的拉取请求：
+
+| 变更类型                    | 拉取请求数 |
+| ----------------------- | ----- |
+| 缺陷修复                    | 54    |
+| 防御性检查                   | 2     |
+| ClickHouse Keeper 所需的功能 | 29    |
+| 日志与诊断                   | 9     |
+| 构建、可移植性与测试              | 9     |
+| 与原始库同步                  | 21    |
+
+与最近一次同步的原始库修订版本相比，该创建分支在 45 个库代码文件中新增了 4422 行、删除了 1018 行，此外还新增了约 6000 行测试。
+
+在 56 项缺陷修复和防御性检查中，有 10 项是对该创建分支自身早期补丁的后续修复。其余 46 项针对的是原始库的代码，其中 8 项同时涉及我们自己的改动。
+
+该创建分支会定期与原始库同步，部分补丁已回馈给原始项目并被接受，具体见下方各条目的说明。截至 2026-11-30，原始项目中仍缺少约二十项针对原始代码缺陷的修复，其中包括：已提交条目丢失的修复 ([#155](https://github.com/ClickHouse/NuRaft/pull/155)) 、leader 终止自身进程的修复 ([#96](https://github.com/ClickHouse/NuRaft/pull/96)) ，以及服务器停止接受 Raft 连接的修复 ([#128](https://github.com/ClickHouse/NuRaft/pull/128)) 。
+
+同步本身也会引入缺陷：修复 #42、#80、#81、#83 和 #85 所解决的问题，都是在合并原始库时引入的。
+
+## 该创建分支是如何测试的？ {#how-is-the-fork-tested}
+
+该创建分支作为 ClickHouse Keeper 的一部分进行测试：
+
+* **Jepsen 测试。** ClickHouse Keeper 的 [Jepsen](https://jepsen.io/) 测试套件会检查 compare-and-set 寄存器的线性一致性，以及集合、计数器、队列和唯一标识符工作负载的一致性。注入的故障包括强制终止和暂停节点、网络分区，以及最新日志和快照损坏。持续集成每晚都会在节点被强制终止和暂停、网络发生分区的情况下运行集合、计数器、队列和唯一标识符工作负载。寄存器工作负载和损坏类故障不在每晚运行的范围内。
+* **压力测试。** 由一个三节点集群处理接近生产环境的混合请求。这些测试会在拉取请求上运行，并且每周有四个晚上以无故障模式运行。其余三个晚上则会注入网络延迟、磁盘延迟、CPU 资源匮乏和内存压力。相关指标会被记录下来，以便进行长期对比。
+* **集成测试。** 约 90 个测试套件覆盖了多节点集群场景：重启、重新配置、移除和添加服务器、快照转移、quorum 丢失后的恢复，以及 TLS 证书轮换。
+* **Sanitizers。** 集成测试在启用了 AddressSanitizer (ASan)、ThreadSanitizer (TSan)、MemorySanitizer (MSan) 和 UndefinedBehaviorSanitizer (UBSan) 的构建中运行。#54、#55、#103、#106、#108、#119、#128 和 #144 中修复的数据竞争和生命周期错误均由 sanitizers 发现。
+* **创建分支中的回归测试。** 许多修复都附带一个单元测试，用于在模拟网络上复现相应缺陷。该创建分支中此类测试约有 6000 行。
+* **生产环境。** ClickHouse Cloud 为数千个服务运行 ClickHouse Keeper。#102、#118、#121 和 #129 中修复的缺陷均是在生产环境中发现的。
+
+## 补丁列表 {#list-of-patches}
+
+该列表列出了截至 2026-11-30 合并到该创建分支仓库 `master` 分支的所有拉取请求，并注明了合并日期。文中提到的函数名和变量名均指该库源代码中的名称。
+
+以“Follow-up to”开头的条目用于修复该创建分支仓库中较早补丁引入的缺陷。其余修复均针对原始库的代码：有的仅涉及原始代码，有的 (如有注明) 则同时涉及原始代码与我们所做的更改。
+
+### 日志复制与提交 {#log-replication-and-commit}
+
+* [#7](https://github.com/ClickHouse/NuRaft/pull/7)，2021-02-24。**提交线程的唤醒丢失。** `raft_server::commit_in_bg` 在未持有锁的情况下检查是否有待提交的内容，随后在不带谓词的情况下等待条件变量。在这两步之间到达的通知会丢失，提交线程会一直休眠到下一次提交，客户端请求则可能一直等到超时。已被上游接受，即 [eBay/NuRaft#187](https://github.com/eBay/NuRaft/pull/187)。
+* [#8](https://github.com/ClickHouse/NuRaft/pull/8)，2021-02-24。#7 的后续修复：新的等待谓词未包含 `stopping_`，因此在没有待提交内容时，无法唤醒提交线程来执行关闭。
+* [#27](https://github.com/ClickHouse/NuRaft/pull/27)，2021-08-02。**启动时应用的条目被报告为已取消的请求。** 当 leader 在启动时应用其日志中已有的条目时，`commit_app_log` 假定每个条目都会有客户端等待，并为其注册一个无人消费的结果元素。随后，这些条目均被报告为已取消的客户端请求。
+* [#36](https://github.com/ClickHouse/NuRaft/pull/36)，2022-01-21。**批次请求导致内存无限增长。** 包含 N 个条目批次的客户端请求只为最后一个条目设置了等待者，但提交线程为其余 N - 1 个条目各注册了一个结果元素，且始终没有清除。`commit_ret_elems_` 会持续增长，直到服务器失去 leader 身份或内存耗尽。已被上游接受，即 [eBay/NuRaft#278](https://github.com/eBay/NuRaft/pull/278)。
+* [#53](https://github.com/ClickHouse/NuRaft/pull/53)，2023-02-01。**日志追加失败时发生死锁。** 启用 `parallel_log_appending_` 时，跟随者会在持有 `lock_` 的情况下等待日志持久化，而追加失败的通知也需要获取同一个锁，因此始终无法停止服务器。现在，无论在 leader 还是跟随者上，停止服务器时都不再获取该锁。
+* [#79](https://github.com/ClickHouse/NuRaft/pull/79)，2024-11-19。**`commit` 在 `pre_commit` 之前被调用。** 配置变更仅在持有 `lock_` 时推进 pre-commit 索引，而 `handle_cli_req` 仅在持有 `cli_lock_` 时追加客户端条目，二者并发执行。因此，提交线程可能在尚未对某个客户端条目调用 `pre_commit` 时，就调用了状态机的 `commit`。已被上游接受，即 [eBay/NuRaft#554](https://github.com/eBay/NuRaft/pull/554)。
+* [#93](https://github.com/ClickHouse/NuRaft/pull/93)，2026-03-17。**虚假唤醒返回空结果。** `cmd_result::get` 只在条件变量上等待一次，且未使用谓词，因此虚假唤醒会导致其在结果设置之前就返回。原始库在 [eBay/NuRaft#601](https://github.com/eBay/NuRaft/pull/601) 中修复了同一缺陷。
+* [#102](https://github.com/ClickHouse/NuRaft/pull/102)，2026-04-16。**快照转移后复制停顿。** 过期响应与强制重连之间存在竞态条件，可能导致 leader 以每次往返一个条目的速度向后探测跟随者的日志，一直探测到该跟随者刚安装的快照所覆盖的索引之下。在生产环境中，这种情况持续了约 15 分钟，直到日志合并整理强制生成新的快照。现在通过每个对端的下限 `next_log_idx_floor_` 来限定探测范围。
+* [#106](https://github.com/ClickHouse/NuRaft/pull/106)，2026-05-21。**`cmd_result::code_` 上的数据竞争。** `set_result` 写入 `code_` 时未持有锁，而其他所有方法都在该锁的保护下访问它。由 TSan 发现。
+* [#107](https://github.com/ClickHouse/NuRaft/pull/107)，2026-05-19。#101 的后续修复：跟随者会自行决定以管道方式发送响应，而旧版本的 leader 无法处理这种方式，因此滚动升级时必须按特定顺序升级节点。现在改为由 leader 在请求中通过标志位来请求管道化。该补丁还将待处理的响应改由专用互斥锁保护，从而修复了一个死锁问题。
+* [#109](https://github.com/ClickHouse/NuRaft/pull/109)，2026-05-21。**日志探测位置低于跟随者快照。** 当 leader 为某个跟随者记录的下一个索引低于该跟随者已压缩进快照的位置时，拒绝消息中的提示无法让 leader 向前推进，leader 反而会继续回退。现在跟随者会报告其快照边界，leader 从该边界处继续。
+* [#115](https://github.com/ClickHouse/NuRaft/pull/115)，2026-06-01。#98 和 #114 的后续修复：对未提交条目设置上限后，leader 可能拒绝某个管道化请求却接受下一个请求，导致 `client_req_stream` 跳过条目。现在会在第一个请求被拒绝后关闭连接。
+* [#116](https://github.com/ClickHouse/NuRaft/pull/116)，2026-06-01。#101 的后续修复：对于不含条目的 `append_entries` 请求，跟随者会将响应延后到其日志持久化之后。在 ClickHouse Keeper 中，这会在启动时形成循环等待，可能导致领导者选举卡住。该补丁还修复了在检查持久化索引与注册待处理响应之间丢失唤醒的问题。
+* [#137](https://github.com/ClickHouse/NuRaft/pull/137)，2026-11-04。**已提交的条目可能被回滚。** 当收到的 `append_entries` 请求与本地日志在提交索引处或其之前发生冲突时，原有代码会同时降低两个提交索引并回滚已提交的条目。当无效的 leader (例如以空数据目录重启的节点) 发送此类请求时，就会出现这种情况。现在此类请求会被拒绝，并通过新增的 `RejectedCommittedLogRollback` 回调函数通知应用程序。
+* [#141](https://github.com/ClickHouse/NuRaft/pull/141)，2026-11-09。#137 的后续修复：拒绝请求之后，跟随者仍会接受同一任期的下一个请求并重启其选举定时器，导致集群一直保留该无效 leader。现在该任期内的所有 `append_entries` 请求都会被拒绝。
+* [#145](https://github.com/ClickHouse/NuRaft/pull/145)，2026-11-24。**stream 模式下无休止地重发快照。** 在 stream 模式下，下一个请求基于最后一个以流式方式传输的索引构建。当 leader 的日志压缩越过该索引后，它只能发送快照，却没有任何机制重置 stream 的位置。于是 leader 每次心跳都会重发同一个快照，跟随者则拒绝接收，导致对该跟随者的复制停滞。
+* [#155](https://github.com/ClickHouse/NuRaft/pull/155)，2026-11-26。**已提交的条目可能丢失。** `become_leader` 会重置每个 peer 的所有复制字段，唯独 `matched_idx_` 除外。同一服务器先前担任 leader 时遗留的值会让新 leader 误认为某个 peer 持有其实际并不拥有的条目，从而提交一个仅存储在不足半数服务器上的条目。之后的 leader 可能会覆盖该条目。
+
+### 快照 {#snapshots}
+
+* [#47](https://github.com/ClickHouse/NuRaft/pull/47)，2022-08-29。**安装快照期间出现段错误。** 后台提交线程正在从某一范围读取条目时，跟随者压缩了同一范围内的日志。`entry_at` 返回了空指针，而该指针随后被解引用。现在，安装期间会暂停状态机。已作为 [eBay/NuRaft#373](https://github.com/eBay/NuRaft/pull/373) 合入上游。
+* [#77](https://github.com/ClickHouse/NuRaft/pull/77)，2024-10-07。**快照创建过早。** `snapshot_and_compact` 在获取“快照进行中”标志之前就读取了最后一个快照，因此距离检查可能使用过时的值，在另一个线程刚完成快照后立即又启动新的快照。已作为 [eBay/NuRaft#539](https://github.com/eBay/NuRaft/pull/539) 合入上游。
+* [#96](https://github.com/ClickHouse/NuRaft/pull/96)，2026-03-19。**leader 终止了自身进程。** 在 peer 已追上或超过 leader 的最后一个快照后，按 peer 维护的标志 `snapshot_sync_is_needed_` 可能仍处于置位状态。随后 leader 调用 `create_sync_snapshot_req`，该函数找不到合适的快照，便调用了 `system_exit`。现在这两种情况均可恢复。
+* [#118](https://github.com/ClickHouse/NuRaft/pull/118)，2026-06-15。**快照安装与后台快照 I/O 之间出现活锁。** 读取第一个快照对象的请求仍在队列中排队时，leader 的追加环可能会替换或清除该转移的上下文。于是跟随者发回的确认被丢弃，转移不断从第一个对象重新开始，永无止境。该问题发现于一个频繁创建快照的生产环境集群。两个成因之一是 #96 引入的恢复分支。
+* [#121](https://github.com/ClickHouse/NuRaft/pull/121)，2026-08-10。**迟到的快照确认被丢弃。** 单次往返超时后，leader 会销毁该转移的上下文，而最后一次往返恰恰包含跟随者应用整个快照的耗时。因此，成功的最终响应因找不到上下文而被丢弃，leader 始终无法获知跟随者的位置，跟随者一直游离于 quorum 之外，在生产环境中持续了 17.5 分钟。现在，确认中会携带已安装快照的索引。
+* [#144](https://github.com/ClickHouse/NuRaft/pull/144)，2026-11-30。**关闭后仍启动了快照转移。** `shutdown` 释放快照上下文后，若此时才处理某个响应，可能会启动新的转移，而其上下文无人释放。该问题由 LeakSanitizer 发现。
+
+### 领导者选举与领导权转移 {#leader-election-and-leadership-transfer}
+
+* [#70](https://github.com/ClickHouse/NuRaft/pull/70)，2024-02-21。**预投票多次被拒后进程退出。** 移除了 `handle_prevote_resp` 中的一段代码：当 quorum 拒绝预投票达到 `pre_vote_rejection_limit_` 次后，该代码会调用 `send_reconnect_request`。而在 leader 未知时，该函数会以 `N22_unrecoverable_isolation` 终止进程。
+* [#85](https://github.com/ClickHouse/NuRaft/pull/85)，2025-04-08。**`busy_connection_limit_` 无法修改。** `raft_server::limits::operator=` 中遗漏了该字段，因此 `set_raft_limits` 始终无法修改它。该限制决定了节点在繁忙连接上多次预投票失败后何时放弃。该修复已被上游合入，即 [eBay/NuRaft#587](https://github.com/eBay/NuRaft/pull/587)。
+* [#91](https://github.com/ClickHouse/NuRaft/pull/91)，2026-03-09。**服务器成为 leader 时发生段错误。** 服务器被移除后，若一直收不到 leader 的任何消息，就会调用 `cancel_schedulers`，该函数会关闭所有 peer 并重置其心跳任务。如果该服务器之后成为 leader，`enable_hb_for_peer` 就会调度一个空任务。现在会重新打开这些 peer。原始库后来在 [eBay/NuRaft#645](https://github.com/eBay/NuRaft/pull/645) 中以另一种方式修复了同一问题。
+* [#92](https://github.com/ClickHouse/NuRaft/pull/92)，2026-03-18。#91 的后续修复：心跳在 peer 重新打开之前就已启用，而这对已关闭的 peer 不起作用，导致发往重新打开的 peer 的心跳在发出第一次后便停止。
+* [#99](https://github.com/ClickHouse/NuRaft/pull/99)，2026-04-08。**`request_leadership` 静默失效。** 该请求通过 leader 的 peer 对象发送，但未检查其 RPC 客户端是否可用。连接断开时不会发出任何内容，而该函数仍返回 `true`。
+* [#100](https://github.com/ClickHouse/NuRaft/pull/100)，2026-04-09。#99 的后续修复：重连在 peer 被标记为繁忙之后才执行，且其结果被忽略。现在会先执行重连，若重连失败，函数返回 `false`。
+
+### 集群成员组成变更 {#cluster-membership-changes}
+
+ClickHouse Keeper 支持在服务器进程持续运行的情况下，将其从集群中移除后再重新加入。新的 ClickHouse Keeper 节点从其配置文件中获取初始集群配置，因此在加入集群之前，其配置中可能就已列出多台服务器。而节点重启后，则会改为从其快照或日志中恢复最新的配置。原始库会拒绝来自这类服务器的加入请求，即其配置中已列出多台服务器，因此该创建分支禁用了这一检查 (#80) 。#129 至 #135 中的修复确保了曾经是成员的服务器也能正确完成加入流程。
+
+* [#80](https://github.com/ClickHouse/NuRaft/pull/80)，2024-11-28。与原始库同步后的两处修改。带有结果码但不带上下文的响应会被解析为带有空上下文的响应，而空上下文与没有上下文并不相同；该修改已被上游接受，见 [eBay/NuRaft#555](https://github.com/eBay/NuRaft/pull/555)。若服务器的配置中已列出不止一台服务器，原有检查会拒绝其收到的加入请求；该检查现已禁用，因为它会阻止向 ClickHouse Keeper 集群添加节点。
+* [#123](https://github.com/ClickHouse/NuRaft/pull/123)，2026-08-13。**启用后台快照 I/O 时，新服务器始终无法加入。** `sync_log_to_new_srv` 根据 I/O 模式而非其实际准备的内容来选择分派方式。启用 `use_bg_thread_for_snapshot_io_` 时，日志同步请求创建后从未发送，配置变更也始终未提交。
+* [#129](https://github.com/ClickHouse/NuRaft/pull/129)，2026-09-08。**重新加入时提交索引被回退。** 接受加入请求时，会将启动时捕获的提交索引写回服务器。若某台服务器被移除后未经重启又被重新添加，其提交索引会被回退到低于其状态机已应用的位置，leader 随后会重放已应用的条目，而 ClickHouse Keeper 会以逻辑错误异常拒绝这些条目。该问题在生产环境中发现。
+* [#130](https://github.com/ClickHouse/NuRaft/pull/130)，2026-09-16。**重新加入的服务器无法请求投票。** 各 peer 保留了移除前的忙碌标志，导致该服务器在后续选举中无法发送投票请求。现在加入时会重新创建处于忙碌状态的 peer 的 RPC 客户端。已被 #135 取代。
+* [#131](https://github.com/ClickHouse/NuRaft/pull/131)，2026-09-17。**来自已替换连接的响应仍会被处理。** 来自已被替换的 RPC 客户端或已从配置中移除的 peer 的响应，虽被记录为过时，但仍会传递给 `raft_server`。延迟到达的预投票响应可能在服务器追赶数据期间触发选举。现在此类响应会被直接丢弃。
+* [#132](https://github.com/ClickHouse/NuRaft/pull/132)，2026-09-17。对重新加入流程的三项修复。已替换 RPC 客户端的延迟回调函数可能会释放经由新客户端发送的请求的忙碌标志，此项是对 #120 和 #130 的后续修复。现在加入时会重新创建所有 peer 的 RPC 客户端，因为 #130 遗漏了回调函数仍在处理中的客户端。被放弃的加入操作所对应的 peer 对象未被关闭，因此其待处理的响应会更新另一台正在加入的服务器的进度。
+* [#133](https://github.com/ClickHouse/NuRaft/pull/133)，2026-09-18。**已完成的加入操作的延迟响应影响了下一次加入。** 加入完成后，其临时 peer 对象未经关闭便被释放，延迟到达的响应被应用到了后续加入操作所添加的服务器上。
+* [#135](https://github.com/ClickHouse/NuRaft/pull/135)，2026-09-21。**移除前的状态在重新加入后仍然残留。** 服务器被移除期间关闭的 peer 无法重新连接，待处理的自我移除未被取消，且 `srv_to_leave_`、`config_changing_` 和 `uncommitted_config_` 中的离开状态被保留。这可能导致后续选举受阻，后续的移除操作也可能基于过时的配置构建。现在加入时，每个保留的 peer 都会被替换为新对象，该机制取代了 #130 和 #132 的做法。
+* [#136](https://github.com/ClickHouse/NuRaft/pull/136)，2026-11-30。**新加入的服务器在当选后移除了自身。** 如果刚加入的服务器在应用添加自身的配置条目之前就已当选，`become_leader` 会在遇到第一个较旧的配置条目时停止扫描日志，并追加一个不包含自身的配置。随后跟随者将其移除，导致它领导着一个自己并非成员的集群。这一提前停止的行为源自 #37。该补丁还修复了 `config_changing_` 被过早清除的问题，以及已成为 leader 的服务器上历史数据补齐标志始终未被清除的问题。
+
+### 网络传输与 RPC {#network-transport-and-rpc}
+
+* [#4](https://github.com/ClickHouse/NuRaft/pull/4)，2021-02-01。**`peer::config_` 和定时器时长上的数据竞争。** `peer::config_` 的替换与读取未持有同一把锁，`timer_helper::duration_us_` 也存在同样的问题。定时器部分的问题自 [eBay/NuRaft#217](https://github.com/eBay/NuRaft/pull/217) 起就存在于原始库中。
+* [#12](https://github.com/ClickHouse/NuRaft/pull/12)，2021-03-25。**发送请求时修改了共享的日志条目。** `asio_rpc_client::send` 在复制日志条目的缓冲区之前会重置其读取位置，而该缓冲区是与其他线程共享的。该补丁还将缓冲区头部的两种布局统一为一种。
+* [#14](https://github.com/ClickHouse/NuRaft/pull/14)，2021-04-03。#5 的后续修复：在发送前需要建立连接、执行 SSL 握手或进行重试的路径上，转发请求的超时设置会丢失。
+* [#54](https://github.com/ClickHouse/NuRaft/pull/54)，2023-01-24。**`asio_rpc_listener` 中的数据竞争。** 工作线程仍在 `handle_accept` 中使用 acceptor 时，`stop` 就将其关闭。由 TSan 发现。已与 #55 一并作为 [eBay/NuRaft#392](https://github.com/eBay/NuRaft/pull/392) 合入上游。
+* [#55](https://github.com/ClickHouse/NuRaft/pull/55)，2023-01-25。**`asio_rpc_listener` 处理器上的数据竞争。** `listen` 和 `shutdown` 会写入 `handler_`，与此同时工作线程会将其复制到新会话中。现在它也由 #54 引入的锁保护。
+* [#75](https://github.com/ClickHouse/NuRaft/pull/75)，2024-08-02。**线程创建失败时未 join 工作线程。** 如果创建某个工作线程时抛出异常，`asio_service_impl` 的构造函数会直接退出，而不会停止并 join 已在运行的线程。已作为 [eBay/NuRaft#525](https://github.com/eBay/NuRaft/pull/525) 合入上游。
+* [#81](https://github.com/ClickHouse/NuRaft/pull/81)，2024-11-29。**连接定时器上的数据竞争。** 超时定时器在 `async_connect` 启动之后才被设置，与负责取消它的完成处理器并发执行。已作为 [eBay/NuRaft#556](https://github.com/eBay/NuRaft/pull/556) 合入上游。
+* [#83](https://github.com/ClickHouse/NuRaft/pull/83)，2024-12-03。**使用 Boost.Asio 时自定义 SSL 上下文被忽略。** 处理应用程序所提供 SSL 上下文的代码受 `ASIO_VERSION` 宏保护，而 Boost.Asio 并不定义该宏。因此在使用 Boost.Asio 的构建中，这段代码不会被编译，相应的提供方也会被静默忽略。
+* [#103](https://github.com/ClickHouse/NuRaft/pull/103)，2026-05-06。**重写 RPC 客户端的发送和接收路径。** 在流式模式下，同一个定时器由发送路径设置、又由接收路径并发取消；两处竞态条件可能导致请求的完成回调函数被调用两次；客户端在遇到 CRC 不匹配等可恢复错误后可能卡住；`ctx_read` 会忽略读取错误并继续解析缓冲区。这些问题是在 TSan 下运行 #101 时发现的。现在发送和接收各自使用独立的定时器和忙碌标志，且出现任何错误都会放弃该连接。
+* [#108](https://github.com/ClickHouse/NuRaft/pull/108)，2026-05-20。**RPC 客户端与其待处理请求之间的循环引用。** 响应处理器持有指向其所属 RPC 客户端的指针，导致关闭时仍在队列中的请求永远无法释放。该问题在 #103 之后由 LeakSanitizer 报告。该补丁还修复了 SSL 握手处理器捕获裸 `this` 指针的问题。
+* [#119](https://github.com/ClickHouse/NuRaft/pull/119)，2026-06-14。**`peer::config_` 上的数据竞争。** 有六处代码在未持有 #4 所添加互斥锁的情况下读取 `config_`，与配置变更的提交并发执行。由 TSan 发现。
+* [#128](https://github.com/ClickHouse/NuRaft/pull/128)，2026-09-08。**一次测试运行中发现了四个缺陷。** 若连接在 `accept` 之后立即被重置，`remote_endpoint` 抛出的异常会导致 `handle_accept` 在重新启用 acceptor 之前就退出，因此服务器再也不会接受新的 Raft 连接，并一直处于候选状态，直到被重启。对于未设置超时的请求 (即除转发的客户端请求之外的所有 Raft 请求) ，其 TCP 连接和 SSL 握手均没有任何时间上限：如果某个 peer 始终未完成握手，请求就会永远处于处理中状态，leader 也会停止向其复制数据。RPC 客户端的析构函数会在服务的选项被销毁后继续读取这些选项，该问题由 MSan 发现。定时器处理程序捕获了原始 `this` 指针，因此可能在已销毁的客户端上运行。
+
+### 启动与关闭 {#startup-and-shutdown}
+
+* [#9](https://github.com/ClickHouse/NuRaft/pull/9)，2021-03-03。#6 的后续补丁：此前仅当状态机从索引 0 或紧邻日志起始位置之前启动时才会引发回调函数；若状态机是从日志内部某个索引处的快照恢复的，则不会引发回调函数。
+* [#32](https://github.com/ClickHouse/NuRaft/pull/32)，2021-12-15。#30 的后续补丁：启动日志消息中有一个重复的参数，导致其后的所有参数发生移位，从而使一个整数被按 `%s` 格式化，这属于未定义行为。
+* [#42](https://github.com/ClickHouse/NuRaft/pull/42)，2022-07-28。**`parallel_log_appending_` 未初始化。** `raft_params` 中新增的这一字段没有初始化器，因此除非应用程序显式设置，否则该模式的取值不确定。已被上游接受，见 [eBay/NuRaft#366](https://github.com/eBay/NuRaft/pull/366)。
+* [#49](https://github.com/ClickHouse/NuRaft/pull/49)，2022-09-02。**关闭时会等待所有待处理的提交完成。** 提交循环不检查 `stopping_`，因此如果在提交较长日志期间 (例如启动时) 执行关闭，就会一直等到整个日志提交完毕。该补丁还移除了请求大小 1 GiB 的上限：此前超过该上限的请求会被视为已损坏并导致连接关闭，而大型快照会超出这一上限。
+* [#52](https://github.com/ClickHouse/NuRaft/pull/52)，2022-12-02。防御性检查：关闭开始后才到达的日志追加完成通知将被忽略。
+* [#86](https://github.com/ClickHouse/NuRaft/pull/86)，2025-07-07。**关闭开始后请求仍会被处理。** `process_req` 仅在获取 `lock_` 之前检查 `stopping_`，因此在 `shutdown` 期间等待该锁的请求，在关闭之后仍会被处理。现在会在持有锁时再次检查该标志。
+
+### 为 ClickHouse Keeper 添加的功能 {#features-added-for-clickhouse-keeper}
+
+复制与背压：
+
+* [#69](https://github.com/ClickHouse/NuRaft/pull/69)，2024-02-20。`log_store::is_conf`，使启动时以及 `become_leader` 中查找配置条目时无需加载所有日志条目。
+* [#88](https://github.com/ClickHouse/NuRaft/pull/88)，2025-11-17。`max_append_size_bytes_`，用于限制单个 `append_entries` 请求的大小 (以字节为单位) 。
+* [#98](https://github.com/ClickHouse/NuRaft/pull/98)，2026-05-06。`client_req_stream`，通过单个连接以流水线方式将客户端请求从跟随者转发到 leader，并保证这些条目按顺序、无间隙地提交。
+* [#101](https://github.com/ClickHouse/NuRaft/pull/101)，2026-05-06。跟随者上的异步日志追加：跟随者不再在每个 `append_entries` 请求上阻塞等待日志持久化，而是在日志持久化后再响应。
+* [#110](https://github.com/ClickHouse/NuRaft/pull/110)，2026-05-22。`client_req_stream` 会将请求直接传递给同一节点上的 leader，无需经过网络。
+* [#113](https://github.com/ClickHouse/NuRaft/pull/113)，2026-05-29。限制向后探测：若干次探测被拒绝后，leader 每个请求只发送一个日志条目，而非完整批次。
+* [#114](https://github.com/ClickHouse/NuRaft/pull/114)，2026-05-29。`max_uncommitted_log_entries_`，当未提交的条目过多时，leader 会据此拒绝客户端请求。
+* [#120](https://github.com/ClickHouse/NuRaft/pull/120)，2026-08-10。在 `log_entries_ext` 和新增的 `entry_at_ext` 中加入 peer 标识符，用于 ClickHouse Keeper 中按 peer 进行的日志 read-ahead。此外，peer 的忙碌标志现在会在其位置更新之后才释放，以避免并发请求重复发送同一范围的日志。
+* [#126](https://github.com/ClickHouse/NuRaft/pull/126)，2026-09-10。针对慢速成员的背压：leader 可以为最慢的可访问成员暂缓推进提交索引，以便该成员追上进度。该补丁还修复了原始代码中的两个缺陷：`limits::operator=` 未复制其中两个字段；对自定义通知的响应可能导致 peer 的下一个索引发生回退。
+* [#127](https://github.com/ClickHouse/NuRaft/pull/127)，2026-09-10。`log_entry::user_data` 以及 `ext_op_params` 中的日志条目，使 ClickHouse Keeper 能够将已反序列化的条目传递给状态机。
+
+回调函数与集成：
+
+* [#6](https://github.com/ClickHouse/NuRaft/pull/6)，2021-02-19。新增 `InitialBatchCommited` 回调函数，在启动时已存在于日志中的条目提交后引发。
+* [#16](https://github.com/ClickHouse/NuRaft/pull/16)，2021-04-07。新增 `start_server`，支持先构造服务器、稍后再启动。已作为 [eBay/NuRaft#195](https://github.com/eBay/NuRaft/pull/195) 合入上游。
+* [#19](https://github.com/ClickHouse/NuRaft/pull/19)，2021-04-16。新增 `cmd_result::has_result`。
+* [#40](https://github.com/ClickHouse/NuRaft/pull/40)，2022-06-17。新增 `PreAppendLog` 回调函数，在 leader 存储日志条目之前引发，用于计算摘要。
+* [#43](https://github.com/ClickHouse/NuRaft/pull/43)，2022-08-03。新增 `AppendLogFailed` 回调函数，在日志存储抛出异常时引发，以便应用程序撤销已准备的内容。
+* [#44](https://github.com/ClickHouse/NuRaft/pull/44)，2022-08-04。将 `commit_in_bg` 声明为 virtual，以便 ClickHouse Keeper 封装提交线程。
+* [#61](https://github.com/ClickHouse/NuRaft/pull/61)，2023-06-10。新增 `PreAppendLogFollower` 回调函数，在跟随者存储日志条目之前引发。
+* [#73](https://github.com/ClickHouse/NuRaft/pull/73)，2024-04-02。该库的线程可在 ClickHouse 的线程池中运行。
+
+Leader 选举与配置：
+
+* [#5](https://github.com/ClickHouse/NuRaft/pull/5)，2021-02-08。为跟随者转发给 leader 的请求增加超时机制，原始库中没有这一机制。已与 #14 一并作为 [eBay/NuRaft#191](https://github.com/eBay/NuRaft/pull/191) 合入上游。
+* [#37](https://github.com/ClickHouse/NuRaft/pull/37)，2022-04-25。服务器成为 leader 时，应用程序设置的配置优先于较早的未提交配置条目。该功能用于恢复丢失 quorum 的集群。
+* [#46](https://github.com/ClickHouse/NuRaft/pull/46)，2022-09-15。新增 `leader_status_request` 消息，leader 会返回其任期 (term) 和提交索引作为响应。
+* [#89](https://github.com/ClickHouse/NuRaft/pull/89)，2026-03-10。任意节点均可请求 leader 将领导权转移给任意节点；`set_priority_v2` 会将优先级变更转发给 leader，而不再进行广播。
+
+网络与限制：
+
+* [#10](https://github.com/ClickHouse/NuRaft/pull/10)，2021-03-10。监听器可接受 IPv6 连接。原始库仅监听 IPv4。
+* [#17](https://github.com/ClickHouse/NuRaft/pull/17)，2021-04-12。新增选项，支持使用默认证书颁发机构，并可省略根证书文件。自 #72 起已不再生效。
+* [#23](https://github.com/ClickHouse/NuRaft/pull/23)，2021-06-17。支持 64 位缓冲区大小。原始库在缓冲区达到或超过 2 GiB 时会抛出异常，而 ClickHouse Keeper 快照可能超过这一大小。
+* [#28](https://github.com/ClickHouse/NuRaft/pull/28)，2021-10-22。在监听器套接字上启用 `SO_REUSEADDR` 选项。
+* [#35](https://github.com/ClickHouse/NuRaft/pull/35)，2022-01-07。新增在 IPv4 与 IPv6 之间切换的开关。自 #10 起，监听器始终打开 IPv6 套接字，导致 ClickHouse Keeper 无法在禁用 IPv6 的主机上启动。
+* [#45](https://github.com/ClickHouse/NuRaft/pull/45)，2022-08-17。支持多个监听器，每个监听器绑定到指定地址。
+* [#56](https://github.com/ClickHouse/NuRaft/pull/56)，2023-04-12。支持由应用程序为客户端和服务器端提供 SSL 上下文。已作为 [eBay/NuRaft#412](https://github.com/eBay/NuRaft/pull/412) 被上游接受。
+
+### 日志与诊断 {#logging-and-diagnostics}
+
+* [#11](https://github.com/ClickHouse/NuRaft/pull/11)，2021-03-25。状态机提交索引发生回滚时，相关消息会以错误级别记录到日志，并提示这可能意味着数据丢失。已被上游接受，即 [eBay/NuRaft#186](https://github.com/eBay/NuRaft/pull/186)。
+* [#29](https://github.com/ClickHouse/NuRaft/pull/29)，2021-12-14。监听器创建失败的消息中包含端口。
+* [#30](https://github.com/ClickHouse/NuRaft/pull/30)，2021-12-14。服务器启动时输出的消息更加清晰。
+* [#38](https://github.com/ClickHouse/NuRaft/pull/38)，2022-04-28。CRC 不匹配的消息中包含请求的请求头以及 peer 的地址。
+* [#39](https://github.com/ClickHouse/NuRaft/pull/39)，2022-04-28。该消息还以十六进制形式包含请求头。
+* [#48](https://github.com/ClickHouse/NuRaft/pull/48)，2023-04-11。快照安装失败的消息中包含异常文本。
+* [#66](https://github.com/ClickHouse/NuRaft/pull/66)，2024-01-05。新增一个最详细的日志级别，用于每个请求都会记录的消息。
+* [#125](https://github.com/ClickHouse/NuRaft/pull/125)，2026-08-27。每个请求都会记录的十条消息从 debug 级别调整为 trace 级别。
+* [#140](https://github.com/ClickHouse/NuRaft/pull/140)，2026-11-06。日志消息中不再包含指针。日志中的堆地址会让任何能读取日志的人绕过地址空间布局随机化。
+
+### 构建、可移植性与测试 {#build-portability-and-tests}
+
+* [#20](https://github.com/ClickHouse/NuRaft/pull/20)，2021-04-28。支持在 illumos 上构建。
+* [#26](https://github.com/ClickHouse/NuRaft/pull/26)，2021-07-29。某个公共头文件包含了私有头文件 `event_awaiter.h`，导致应用程序无法编译该公共头文件。现已将该私有头文件移至公共目录。
+* [#34](https://github.com/ClickHouse/NuRaft/pull/34)，2021-12-23。支持在不使用 SSL 库的情况下基于 Boost 1.78 构建。
+* [#68](https://github.com/ClickHouse/NuRaft/pull/68)，2024-01-11。移除了对 `regex` 头文件的包含，以及使用 `std::regex` 的无用代码。
+* [#74](https://github.com/ClickHouse/NuRaft/pull/74)，2024-04-04。重命名了 #73 引入的线程类型。
+* [#94](https://github.com/ClickHouse/NuRaft/pull/94)，2026-03-18。移除了 `asio` 子模块。
+* [#97](https://github.com/ClickHouse/NuRaft/pull/97)，2026-03-19。为 #96 新增的快照缺失时的恢复功能添加了测试。
+* [#124](https://github.com/ClickHouse/NuRaft/pull/124)，2026-08-17。#123 添加的测试在遇到超时时会判定为失败，而不再忽略超时。
+* [#142](https://github.com/ClickHouse/NuRaft/pull/142)，2026-11-09。覆盖率构建现已兼容 `lcov` 2.4。
+
+### 与上游原始库同步 {#synchronization-with-the-original-library}
+
+* [#2](https://github.com/ClickHouse/NuRaft/pull/2)，2021-01-31。来自原始库维护者的一个分支，在日志消息中添加 RPC 客户端的地址。
+* [#3](https://github.com/ClickHouse/NuRaft/pull/3)，2021-02-01。合并原始库，其中包括原始库对“未持有锁时清除 peer 忙碌标志”问题的修复。
+* [#13](https://github.com/ClickHouse/NuRaft/pull/13)，2021-04-03。合并原始库，其中包括 #7、#8 和 #11 的上游版本。
+* [#18](https://github.com/ClickHouse/NuRaft/pull/18)，2021-04-16。合并原始库，其中包括 #5、#14 和 #16 的上游版本。
+* [#21](https://github.com/ClickHouse/NuRaft/pull/21)，2021-05-12。合并原始库。
+* [#22](https://github.com/ClickHouse/NuRaft/pull/22)，2021-05-30。合并原始库。
+* [#25](https://github.com/ClickHouse/NuRaft/pull/25)，2021-07-28。合并原始库，其中包括后台快照 I/O 以及用于暂停状态机的 API。
+* [#33](https://github.com/ClickHouse/NuRaft/pull/33)，2021-12-15。合并原始库。
+* [#41](https://github.com/ClickHouse/NuRaft/pull/41)，2022-07-26。合并原始库，其中包括并行日志追加。
+* [#51](https://github.com/ClickHouse/NuRaft/pull/51)，2022-10-17。合并原始库，其中包括 #42 和 #47 的上游版本。
+* [#58](https://github.com/ClickHouse/NuRaft/pull/58)，2023-04-11。合并原始库，其中包括 #54 和 #55 的上游版本。
+* [#59](https://github.com/ClickHouse/NuRaft/pull/59)，2023-04-12。合并原始库，为 #58 的后续。
+* [#63](https://github.com/ClickHouse/NuRaft/pull/63)，2023-06-29。上游变更 [eBay/NuRaft#432](https://github.com/eBay/NuRaft/pull/432)：`set_priority` 返回其状态。
+* [#65](https://github.com/ClickHouse/NuRaft/pull/65)，2023-09-13。上游变更 [eBay/NuRaft#470](https://github.com/eBay/NuRaft/pull/470)：`ServerJoinFailed` 回调函数。
+* [#72](https://github.com/ClickHouse/NuRaft/pull/72)，2024-04-02。合并原始库。
+* [#76](https://github.com/ClickHouse/NuRaft/pull/76)，2024-10-04。合并原始库，其中包括 #75 的上游版本。
+* [#84](https://github.com/ClickHouse/NuRaft/pull/84)，2025-02-18。合并原始库，其中包括 stream 模式以及 #77、#79 和 #81 的上游版本。
+* [#87](https://github.com/ClickHouse/NuRaft/pull/87)，2025-07-07。合并原始库，其中包括 #85 的上游版本。
+* [#117](https://github.com/ClickHouse/NuRaft/pull/117)，2026-06-08。合并原始库。该拉取请求还包含我们自己的三项变更：不再应用已被提交索引覆盖的快照；后台线程读取快照期间，不释放该快照的用户上下文；支持显式关闭 `snapshot_io_mgr`。
+* [#150](https://github.com/ClickHouse/NuRaft/pull/150)，2026-11-26。上游修复 [eBay/NuRaft#668](https://github.com/eBay/NuRaft/pull/668)：整个日志被压缩进快照后，投票请求处理器会以 term 0 来比较候选者的日志，导致日志过时的候选者也可能获得投票。
+* [#168](https://github.com/ClickHouse/NuRaft/pull/168)，2026-11-27。上游修复 [eBay/NuRaft#670](https://github.com/eBay/NuRaft/pull/670)：在阻塞模式下，客户端请求的结果会在锁释放后被再次读取，导致已超时的请求可能被报告为成功，且返回空值。ClickHouse Keeper 未使用此模式。
+
+2021 年另有四个提交未经拉取请求直接推送：一个持续集成工作流、一项沿用自原始库的格式化变更、切换至 C++17，以及一项构建修复。

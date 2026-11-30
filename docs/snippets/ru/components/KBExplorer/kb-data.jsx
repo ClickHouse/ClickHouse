@@ -284,7 +284,7 @@ export const kbIndex = {
     {
       "id": "general-faqs/cost-based",
       "title": "Есть ли в ClickHouse оптимизатор на основе стоимости?",
-      "description": "ClickHouse имеет определённые механизмы оптимизации на основе стоимости",
+      "description": "В ClickHouse есть оптимизатор на основе стоимости, который выбирает порядок соединений, сторону построения JOIN и порядок условий PREWHERE по автоматически собираемой статистике столбцов",
       "href": "/ru/resources/support-center/knowledge-base/general-faqs/cost-based",
       "category": "General & FAQs",
       "tags": []
@@ -370,7 +370,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/fix-developer-verification-error-in-macos",
       "title": "Исправление ошибки проверки разработчика в macOS",
-      "description": "Узнайте, как устранить ошибку проверки разработчика MacOS при выполнении команд ClickHouse с помощью системных настроек или терминала.",
+      "description": "Узнайте, как устранить ошибку проверки разработчика в macOS при выполнении команд ClickHouse с помощью приложения «Системные настройки» или терминала.",
       "href": "/ru/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -809,7 +809,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "Как восстановить реплику после сбоя хранилища",
-      "description": "В этой статье объясняется, как восстановить данные при использовании реплицированных таблиц в атомарных базах данных ClickHouse, если диски/хранилище одной из реплик утеряны или повреждены.",
+      "description": "В этой статье объясняется, как восстановить данные реплицируемых таблиц в базах данных atomic в ClickHouse, если диски или хранилище одной из реплик утрачены или повреждены.",
       "href": "/ru/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -1229,6 +1229,16 @@ export const kbIndex = {
       "href": "/ru/resources/support-center/knowledge-base/general-faqs/dependencies",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "general-faqs/distributed-consensus",
+      "title": "Какую реализацию распределённого консенсуса использует ClickHouse?",
+      "description": "ClickHouse использует алгоритм консенсуса Raft, реализованный в ClickHouse Keeper на основе существенно переработанного форка библиотеки NuRaft. На этой странице перечислены все патчи в этом форке и исправленные ими ошибки.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts"
+      ]
     },
     {
       "id": "general-faqs/dbms-naming",

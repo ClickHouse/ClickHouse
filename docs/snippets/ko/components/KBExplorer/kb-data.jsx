@@ -283,8 +283,8 @@ export const kbIndex = {
     },
     {
       "id": "general-faqs/cost-based",
-      "title": "ClickHouse에 비용 기반 옵티마이저가 있나요?",
-      "description": "ClickHouse에는 특정 비용 기반 최적화 메커니즘이 있습니다.",
+      "title": "ClickHouse는 비용 기반 최적화기(Cost-Based Optimizer)를 제공합니까?",
+      "description": "ClickHouse는 자동으로 수집된 컬럼 통계(Column Statistics)를 기반으로 조인 순서(Join Order), 조인의 빌드 측(build side), PREWHERE 조건의 평가 순서를 결정하는 비용 기반 최적화기(Cost-Based Optimizer)를 제공합니다.",
       "href": "/ko/resources/support-center/knowledge-base/general-faqs/cost-based",
       "category": "General & FAQs",
       "tags": []
@@ -370,7 +370,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/fix-developer-verification-error-in-macos",
       "title": "macOS에서 개발자 확인 오류 수정",
-      "description": "시스템 설정 또는 터미널을 사용하여 ClickHouse 명령 실행 시 발생하는 macOS 개발자 확인 오류를 해결하는 방법을 알아보세요.",
+      "description": "시스템 설정이나 터미널을 사용해 ClickHouse 명령어 실행 시 발생하는 macOS 개발자 확인 오류를 해결하는 방법을 알아보세요.",
       "href": "/ko/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -809,7 +809,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "스토리지 장애 후 복제본을 복원하는 방법",
-      "description": "이 문서에서는 ClickHouse의 원자적 데이터베이스에서 복제된 테이블(Replicated Table)을 사용할 때 복제본 중 하나의 디스크/스토리지가 손실되거나 손상된 경우 데이터를 복구하는 방법을 설명합니다.",
+      "description": "이 문서에서는 ClickHouse의 atomic 데이터베이스에서 복제된 테이블(replicated tables)을 사용할 때, 레플리카 중 하나의 디스크나 저장소가 손실되거나 손상된 경우 데이터를 복구하는 방법을 설명합니다.",
       "href": "/ko/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -1229,6 +1229,16 @@ export const kbIndex = {
       "href": "/ko/resources/support-center/knowledge-base/general-faqs/dependencies",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "general-faqs/distributed-consensus",
+      "title": "ClickHouse는 어떤 분산 합의 구현을 사용합니까?",
+      "description": "ClickHouse는 NuRaft 라이브러리의 포크를 대폭 수정하여 ClickHouse Keeper에 구현한 Raft 합의 알고리즘을 사용합니다. 이 페이지에서는 해당 포크에 적용된 모든 패치와 각 패치로 수정한 버그를 나열합니다.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts"
+      ]
     },
     {
       "id": "general-faqs/dbms-naming",

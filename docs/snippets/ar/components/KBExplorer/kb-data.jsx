@@ -283,8 +283,8 @@ export const kbIndex = {
     },
     {
       "id": "general-faqs/cost-based",
-      "title": "هل يمتلك ClickHouse محسّنًا قائمًا على التكلفة؟",
-      "description": "يمتلك ClickHouse آليات معينة للتحسين القائم على التكلفة",
+      "title": "هل يتضمن ClickHouse مُحسِّنًا قائمًا على التكلفة؟",
+      "description": "يتضمن ClickHouse مُحسِّنًا قائمًا على التكلفة لتحديد ترتيب JOIN وجانب البناء في JOIN وترتيب شروط PREWHERE، بالاعتماد على إحصاءات الأعمدة التي تُجمع تلقائيًا",
       "href": "/ar/resources/support-center/knowledge-base/general-faqs/cost-based",
       "category": "General & FAQs",
       "tags": []
@@ -370,7 +370,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/fix-developer-verification-error-in-macos",
       "title": "إصلاح خطأ التحقق من المطور في macOS",
-      "description": "تعرّف على كيفية حل خطأ التحقق من المطور في MacOS عند تشغيل أوامر ClickHouse، باستخدام إعدادات النظام أو الطرفية.",
+      "description": "تعرّف على كيفية حل خطأ التحقق من المطوّر في macOS عند تشغيل أوامر ClickHouse، باستخدام إعدادات النظام أو الطرفية.",
       "href": "/ar/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
       "category": "استكشاف الأخطاء وإصلاحها",
       "tags": [
@@ -809,7 +809,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "كيفية استعادة نسخة متماثلة بعد فشل التخزين",
-      "description": "يشرح هذا المقال كيفية استرداد البيانات عند استخدام الجداول المتماثلة في قواعد البيانات الذرية في ClickHouse وفقدان الأقراص/التخزين في إحدى النسخ المتماثلة أو تلفها.",
+      "description": "تشرح هذه المقالة كيفية استعادة البيانات عند استخدام جداول منسوخة نسخًا متماثلًا في قواعد بيانات atomic في ClickHouse، في حال فقدان الأقراص أو وحدات التخزين في إحدى النسخ المتماثلة أو تلفها.",
       "href": "/ar/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
       "category": "استكشاف الأخطاء وإصلاحها",
       "tags": [
@@ -1229,6 +1229,16 @@ export const kbIndex = {
       "href": "/ar/resources/support-center/knowledge-base/general-faqs/dependencies",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "general-faqs/distributed-consensus",
+      "title": "ما آلية الإجماع الموزّع التي يستخدمها ClickHouse؟",
+      "description": "يستخدم ClickHouse خوارزمية الإجماع Raft، المنفّذة في ClickHouse Keeper بالاعتماد على نسخة متفرعة من مكتبة NuRaft أُدخلت عليها تعديلات كبيرة. تسرد هذه الصفحة جميع التصحيحات في النسخة المتفرعة والخلل البرمجي الذي عالجه كل منها.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts"
+      ]
     },
     {
       "id": "general-faqs/dbms-naming",

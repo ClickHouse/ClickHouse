@@ -283,8 +283,8 @@ export const kbIndex = {
     },
     {
       "id": "general-faqs/cost-based",
-      "title": "ClickHouse dispose-t-il d'un optimiseur basé sur les coûts ?",
-      "description": "ClickHouse dispose de certains mécanismes d'optimisation basés sur les coûts",
+      "title": "ClickHouse dispose-t-il d’un optimiseur basé sur les coûts ?",
+      "description": "ClickHouse dispose d’un optimiseur basé sur les coûts qui s’appuie sur des statistiques de colonne collectées automatiquement pour déterminer l’ordre des jointures, le côté build des jointures et l’ordre des conditions PREWHERE",
       "href": "/fr/resources/support-center/knowledge-base/general-faqs/cost-based",
       "category": "General & FAQs",
       "tags": []
@@ -370,7 +370,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/fix-developer-verification-error-in-macos",
       "title": "Corriger l'erreur de vérification du développeur dans macOS",
-      "description": "Apprenez à résoudre l'erreur de vérification du développeur MacOS lors de l'exécution de commandes ClickHouse, en utilisant les Paramètres système ou le terminal.",
+      "description": "Découvrez comment résoudre l’erreur de vérification du développeur sous macOS lors de l’exécution de commandes ClickHouse, à l’aide des Réglages système ou du terminal.",
       "href": "/fr/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -809,7 +809,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "Comment restaurer un réplica après une défaillance de stockage",
-      "description": "Cet article explique comment récupérer des données lors de l'utilisation de tables répliquées dans des bases de données atomiques dans ClickHouse lorsque les disques/le stockage d'un des réplicas sont perdus ou corrompus.",
+      "description": "Cet article explique comment récupérer des données en cas de perte ou de corruption des disques ou du stockage d’une réplique, lorsque vous utilisez des tables répliquées dans des bases de données atomic dans ClickHouse.",
       "href": "/fr/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -1229,6 +1229,16 @@ export const kbIndex = {
       "href": "/fr/resources/support-center/knowledge-base/general-faqs/dependencies",
       "category": "General & FAQs",
       "tags": []
+    },
+    {
+      "id": "general-faqs/distributed-consensus",
+      "title": "Quelle implémentation du consensus distribué ClickHouse utilise-t-il ?",
+      "description": "ClickHouse utilise l’algorithme de consensus Raft, implémenté dans ClickHouse Keeper à partir d’une version dérivée et largement modifiée de la bibliothèque NuRaft. Cette page répertorie tous les correctifs apportés à cette version dérivée ainsi que les bogues qu’ils ont corrigés.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
+      "category": "General & FAQs",
+      "tags": [
+        "Concepts"
+      ]
     },
     {
       "id": "general-faqs/dbms-naming",
