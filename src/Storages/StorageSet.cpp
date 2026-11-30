@@ -22,7 +22,7 @@
 #include <Storages/StorageSet.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
 #include <Common/formatReadable.h>
@@ -442,7 +442,7 @@ void StorageSet::publishBackup(const String & backup_file_path, ContextPtr conte
         current_set = buildFromBackups(backup_file_name, context);
 
         /// Table data belongs to the server, not to the query releasing it.
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         std::lock_guard lock(mutex);
         set = current_set;
         live_state_lost = false;
@@ -480,7 +480,7 @@ void StorageSet::publishBackup(const String & backup_file_path, ContextPtr conte
             });
             auto rebuilt_set = buildFromBackups(backup_file_name, context);
 
-            MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+            ServerOwnedMemoryScope table_data_not_charged_to_the_query;
             current_set.reset();
             std::lock_guard lock(mutex);
             set = std::move(rebuilt_set);
@@ -553,7 +553,7 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
     new_set->setHeader(header.getColumnsWithTypeAndName());
     {
         /// Table data belongs to the server, not to the query releasing it.
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         std::lock_guard lock(mutex);
         set = new_set;
         live_state_lost = false;

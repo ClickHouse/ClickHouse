@@ -14,7 +14,7 @@
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/castColumn.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
@@ -218,7 +218,7 @@ void StorageJoin::rebuildLiveStateIfLost(const String & exclude_file_name)
     auto rebuilt_join = buildFromBackups(exclude_file_name);
     {
         /// Table data belongs to the server, not to the query releasing it.
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         join = std::move(rebuilt_join);
     }
     live_state_lost = false;
@@ -299,7 +299,7 @@ void StorageJoin::optimizeUnlocked()
     size_t dummy = current_bytes;
     {
         /// Table data belongs to the server, not to the query releasing it.
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         join->shrinkStoredBlocksToFit(dummy, true);
     }
 
@@ -324,7 +324,7 @@ void StorageJoin::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPt
     increment = 0;
     discarded_backups.clear();
     {
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         join = HashJoin::create(
             table_join, std::make_shared<const Block>(getRightSampleBlock()), HashJoinBuildLayout::oneBucket(1), overwrite);
     }
@@ -488,7 +488,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
             /// The mutation is committed. Publish it before removing the old generation, so that a
             /// failure of the cleanup cannot leave the live state behind the directory.
             {
-                MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+                ServerOwnedMemoryScope table_data_not_charged_to_the_query;
                 join = std::move(new_data);
             }
             setCurrentQueryMemoryDriftExpected();
@@ -513,7 +513,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
     }
 
     {
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         join = std::move(new_data);
     }
     setCurrentQueryMemoryDriftExpected();
@@ -697,7 +697,7 @@ void StorageJoin::publishBackup(const String & backup_file_path, ContextPtr cont
             recoverInterruptedMutation();
             auto rebuilt_join = buildFromBackups(/*exclude_file_name=*/ fs::path(backup_file_path).filename());
             {
-                MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+                ServerOwnedMemoryScope table_data_not_charged_to_the_query;
                 join = std::move(rebuilt_join);
             }
             live_state_lost = false;
