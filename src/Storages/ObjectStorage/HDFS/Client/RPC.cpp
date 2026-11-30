@@ -97,13 +97,14 @@ enum class SaslState : UInt8
     Wrap = 5,
 };
 
-/// `RpcSaslProto.SaslAuth`
+/// `RpcSaslProto.SaslAuth`. The server compares the method chosen by the client with the offered ones as messages,
+/// so the optional fields are sent back as they were received, even if they are empty.
 struct SaslAuth
 {
     String method;
     String mechanism;
-    String protocol;
-    String server_id;
+    std::optional<String> protocol;
+    std::optional<String> server_id;
     std::optional<String> challenge;
 
     void parse(std::string_view data)
@@ -127,10 +128,10 @@ struct SaslAuth
     {
         writer.writeBytes(1, method);
         writer.writeBytes(2, mechanism);
-        if (!protocol.empty())
-            writer.writeBytes(3, protocol);
-        if (!server_id.empty())
-            writer.writeBytes(4, server_id);
+        if (protocol)
+            writer.writeBytes(3, *protocol);
+        if (server_id)
+            writer.writeBytes(4, *server_id);
     }
 };
 
@@ -604,11 +605,8 @@ private:
         if (client.credentials.use_kerberos || (client.token && !client.token->identifier.empty()))
         {
             sendConnectionHeader(AUTH_PROTOCOL_SASL);
-            /// The server may allow the simple authentication, then the connection continues as simple.
-            if (authenticate())
-                sendConnectionContext(/* with_user= */ !client.token || client.token->identifier.empty());
-            else
-                sendConnectionContext(/* with_user= */ true);
+            /// With a token, the server takes the user from it.
+            sendConnectionContext(/* with_user= */ authenticate() != "TOKEN");
         }
         else
         {
@@ -649,14 +647,14 @@ private:
         sendFrame(frame);
     }
 
-    /// Returns false if the server allows the simple authentication instead.
-    bool authenticate()
+    /// Returns the method of the authentication: `TOKEN`, `KERBEROS`, or `SIMPLE` if the server allows it.
+    String authenticate()
     {
-        const bool use_token = client.token && !client.token->identifier.empty();
-        const std::string_view wanted_method = use_token ? "TOKEN" : "KERBEROS";
+        const bool has_token = client.token && !client.token->identifier.empty();
 
         sendSasl(SaslMessage{.state = SaslState::Negotiate, .token = {}, .auths = {}});
         std::unique_ptr<SaslMechanism> mechanism;
+        String chosen_method;
         while (true)
         {
             Response response = receiveResponse();
@@ -669,33 +667,38 @@ private:
             {
                 case SaslState::Negotiate:
                 {
+                    /// The first method offered by the server that the client can use, the same as in Hadoop.
                     const SaslAuth * chosen = nullptr;
-                    bool simple_allowed = false;
+                    String offered;
                     for (const auto & auth : message.auths)
                     {
-                        if (auth.method == wanted_method)
+                        offered += (offered.empty() ? "" : ", ") + auth.method;
+                        if (chosen)
+                            continue;
+                        if ((auth.method == "TOKEN" && has_token) || (auth.method == "KERBEROS" && client.credentials.use_kerberos))
                             chosen = &auth;
-                        if (auth.method == "SIMPLE")
-                            simple_allowed = true;
+                        else if (auth.method == "SIMPLE")
+                            return "SIMPLE";
                     }
-                    if (!chosen && simple_allowed)
-                        return false;
                     if (!chosen)
-                        throw Exception(ErrorCodes::HDFS_ERROR, "HDFS {} does not support the {} authentication", client.getAddress(), wanted_method);
+                        throw Exception(ErrorCodes::HDFS_ERROR, "HDFS {} offers the authentication methods [{}], and the client can use none of them (Kerberos: {}, token: {})",
+                            client.getAddress(), offered, client.credentials.use_kerberos, has_token);
+                    LOG_TEST(client.log, "HDFS {} offers the authentication methods [{}], using {}", client.getAddress(), offered, chosen->method);
 
-                    if (use_token)
+                    if (chosen->method == "TOKEN")
                     {
-                        mechanism = std::make_unique<DigestMD5Mechanism>(*client.token, chosen->protocol, chosen->server_id);
+                        mechanism = std::make_unique<DigestMD5Mechanism>(*client.token, chosen->protocol.value_or(""), chosen->server_id.value_or(""));
                     }
                     else
                     {
 #if USE_KRB5
-                        mechanism = std::make_unique<GSSAPIMechanism>(chosen->protocol, chosen->server_id, client.credentials);
+                        mechanism = std::make_unique<GSSAPIMechanism>(chosen->protocol.value_or(""), chosen->server_id.value_or(""), client.credentials);
 #else
                         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without krb5");
 #endif
                     }
 
+                    chosen_method = chosen->method;
                     SaslMessage reply{.state = SaslState::Initiate, .token = {}, .auths = {}};
                     SaslAuth auth = *chosen;
                     auth.challenge.reset();
@@ -714,10 +717,10 @@ private:
                 case SaslState::Success:
                 {
                     if (!mechanism)
-                        return false;
+                        return "SIMPLE";
                     if (message.token)
                         mechanism->evaluate(*message.token);
-                    return true;
+                    return chosen_method;
                 }
                 default:
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected SASL state {} from HDFS {}", static_cast<int>(message.state), client.getAddress());

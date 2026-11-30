@@ -11,15 +11,11 @@ namespace DB::HDFS
 
 /// Key-value configuration of the client. The keys are the ones of libhdfs3, which was used before,
 /// with dots, for example `rpc.client.connect.timeout`. They are read from the XML file in the format
-/// of `hdfs-site.xml` pointed by the `LIBHDFS3_CONF` environment variable (`hdfs.libhdfs3_conf` in the server
-/// configuration), and then from the `hdfs` and `hdfs_<user>` sections of the server configuration,
-/// which override the file.
+/// of `hdfs-site.xml` from `hdfs.libhdfs3_conf` in the server configuration, and then from the `hdfs` and
+/// `hdfs_<user>` sections of the server configuration, which override the file.
 class Configuration
 {
 public:
-    /// Reads the file pointed by `LIBHDFS3_CONF`, if it is set.
-    static Configuration fromEnvironment();
-
     void loadXML(const String & path);
     void set(const String & key, const String & value) { values[key] = value; }
 

@@ -23,20 +23,6 @@ namespace ErrorCodes
 namespace HDFS
 {
 
-Configuration Configuration::fromEnvironment()
-{
-    Configuration result;
-    if (const char * path = std::getenv("LIBHDFS3_CONF"))  /// NOLINT(concurrency-mt-unsafe): set once at the server startup.
-    {
-        /// The same as in libhdfs3: everything up to the first `=` is ignored.
-        std::string_view value = path;
-        if (auto pos = value.find('='); pos != std::string_view::npos)
-            value = value.substr(pos + 1);
-        result.loadXML(String(value));
-    }
-    return result;
-}
-
 void Configuration::loadXML(const String & path)
 {
     /// The format of `hdfs-site.xml`: <configuration><property><name>...</name><value>...</value></property>...</configuration>.

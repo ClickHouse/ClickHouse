@@ -9,6 +9,7 @@
 #include <IO/parseURI.h>
 #include <Common/logger_useful.h>
 
+#include <filesystem>
 #include <pwd.h>
 #include <unistd.h>
 
@@ -29,6 +30,8 @@ namespace ErrorCodes
     extern const int KERBEROS_ERROR;
     #endif // USE_KRB5
 }
+
+namespace fs = std::filesystem;
 
 static constexpr std::string_view CONFIG_PREFIX = "hdfs";
 static constexpr std::string_view HDFS_URL_REGEXP = "^hdfs://[^/]*/.*";
@@ -145,7 +148,19 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
     if (host.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Illegal HDFS URI: {}", uri.toString());
 
-    HDFS::Configuration configuration = HDFS::Configuration::fromEnvironment();
+    HDFS::Configuration configuration;
+    /// A relative path is relative to the working directory, or, if there is no such file, to the directory
+    /// of the main configuration file.
+    if (String file = config.getString("hdfs.libhdfs3_conf", ""); !file.empty())
+    {
+        if (fs::path(file).is_relative() && !fs::exists(file))
+        {
+            const auto next_to_config = fs::path(config.getString("config-file", "config.xml")).parent_path() / file;
+            if (fs::exists(next_to_config))
+                file = fs::absolute(next_to_config);
+        }
+        configuration.loadXML(file);
+    }
     /// The default read and connect timeouts are an hour, which is too much.
     configuration.set("input.read.timeout", "60000");
     configuration.set("input.write.timeout", "60000");

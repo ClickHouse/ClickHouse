@@ -636,9 +636,10 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
         if (std::find(erased.begin(), erased.end(), index) != erased.end())
             continue;
         /// A unit is shorter than the others in the last stripe, it is padded with zeros for the coding.
+        /// The length is the expected one, also for a unit without a location.
         buffers[index].assign(range_size, '\0');
         const UInt64 offset = stripe * cell_size + range_begin;
-        const UInt64 unit_length = internal[index].present ? internal[index].block.num_bytes : 0;
+        const UInt64 unit_length = getInternalBlockLength(group_length, cell_size, data_units, index);
         const size_t bytes = offset < unit_length ? static_cast<size_t>(std::min<UInt64>(range_size, unit_length - offset)) : 0;
         if (bytes == 0)
         {

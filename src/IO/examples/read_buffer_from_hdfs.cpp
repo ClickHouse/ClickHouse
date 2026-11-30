@@ -13,10 +13,10 @@ using namespace DB;
 
 int mainEntryExampleReadBufferFromHdfs(int, char **)
 {
-    setenv("LIBHDFS3_CONF", "/path/to/hdfs-site.xml", true); /// NOLINT
     String hdfs_uri = "hdfs://cluster_name";
     String hdfs_file_path = "/path/to/hdfs/file";
-    ConfigurationPtr config = Poco::AutoPtr<Poco::Util::MapConfiguration>(new Poco::Util::MapConfiguration());
+    Poco::AutoPtr<Poco::Util::MapConfiguration> config(new Poco::Util::MapConfiguration());
+    config->setString("hdfs.libhdfs3_conf", "/path/to/hdfs-site.xml");
     ReadSettings read_settings;
     ReadBufferFromHDFS read_buffer(createHDFSClient(hdfs_uri, *config), hdfs_uri, hdfs_file_path, read_settings, 2097152UL, false);
 

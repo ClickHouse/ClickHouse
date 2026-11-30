@@ -843,7 +843,7 @@ private:
         return core_path.empty() ? data_path / "cores" : absolute(core_path, logDirectory());
     }
 
-    /// The same lookup as in `Server::main`: a relative path is relative to the working directory, or, if there is no
+    /// The same lookup as in `createHDFSClient`: a relative path is relative to the working directory, or, if there is no
     /// such file, to the directory of the main configuration, if the file is there.
     void addHdfsConfig()
     {

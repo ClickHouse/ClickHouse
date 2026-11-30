@@ -38,6 +38,13 @@ namespace
 
 constexpr auto DATANODE_PROTOCOL = "org.apache.hadoop.hdfs.protocol.ClientDatanodeProtocol";
 
+/// Closes a descriptor that was only read from, so there is nothing to lose on an error.
+void closeDescriptor(int fd)
+{
+    [[maybe_unused]] const int result = ::close(fd);
+    chassert(result == 0 || errno == EINTR);
+}
+
 String describe(const ExtendedBlock & block, const DatanodeInfo & datanode)
 {
     return fmt::format("block {}_{} on {}", block.block_id, block.generation_stamp, datanode.toString());
@@ -173,8 +180,8 @@ public:
 
     ~LocalBlockReader() override
     {
-        ::close(data_fd);
-        ::close(meta_fd);
+        closeDescriptor(data_fd);
+        closeDescriptor(meta_fd);
     }
 
     size_t read(char * to, size_t size) override
@@ -253,7 +260,7 @@ private:
 struct FileDescriptorGuard
 {
     int fd = -1;
-    ~FileDescriptorGuard() { if (fd >= 0) ::close(fd); }
+    ~FileDescriptorGuard() { if (fd >= 0) closeDescriptor(fd); }
     int release() { return std::exchange(fd, -1); }
 };
 
@@ -375,7 +382,7 @@ std::pair<int, int> requestShortCircuitFds(const BlockReaderContext & context, c
             if (received < 2)
                 fds[received] = fd;
             else
-                ::close(fd);
+                closeDescriptor(fd);
             ++received;
         }
     }
