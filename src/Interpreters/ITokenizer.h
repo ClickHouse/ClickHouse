@@ -336,6 +336,10 @@ struct SplitByStringTokenizer final : public ITokenizerHelper<SplitByStringToken
             forEachTokenMultiByte(data, length, callback);
     }
 
+    [[nodiscard]] const ByteSetLookup & getSeparatorFirstBytes() const { return separator_first_bytes; }
+    [[nodiscard]] bool allSeparatorsSingleByte() const { return all_separators_single_byte; }
+
+private:
     /// Returns the length of the separator that starts at `pos`, or 0 if there is none.
     ALWAYS_INLINE size_t matchSeparator(const char * data, size_t length, size_t pos) const
     {
@@ -351,11 +355,6 @@ struct SplitByStringTokenizer final : public ITokenizerHelper<SplitByStringToken
 
         return 0;
     }
-
-    [[nodiscard]] const ByteSetLookup & getSeparatorFirstBytes() const { return separator_first_bytes; }
-    [[nodiscard]] bool allSeparatorsSingleByte() const { return all_separators_single_byte; }
-
-private:
 
     /// Walks the string block by block; the candidate bits of a block are the positions holding a possible
     /// first byte of a separator, and only those are verified with `matchSeparator`. A matched separator may
@@ -740,14 +739,6 @@ private:
 template <Fn<bool(const char *, size_t)> Callback>
 void forEachToken(const ITokenizer & tokenizer, const char * __restrict data, size_t length, Callback && callback);
 
-/// A token of `RegexpMaskedTokenizer`: its byte range in the input and whether it came from a mask.
-struct TokenSpan
-{
-    size_t offset;
-    size_t length;
-    /// True if the token is a mask match, false if it is a base token.
-    bool masked;
-};
 
 /// The tokens of a base tokenizer (`splitByNonAlpha` or `splitByString` with single-byte ASCII separators), with every
 /// match of a mask (see `TokenMasks`) merged into one token. At each base-token start, the longest mask match that ends
@@ -756,7 +747,14 @@ struct TokenSpan
 /// text cut between tokens do not depend on the text around it.
 struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokenizer>
 {
-    /// `base_` must satisfy `isSupportedBase`. The arguments of `TokenMasks` are checked there.
+    struct TokenSpan
+    {
+        size_t offset;
+        size_t length;
+        /// True if the token is a mask match, false if it is a base token.
+        bool masked;
+    };
+
     RegexpMaskedTokenizer(std::shared_ptr<const ITokenizer> base_, const std::vector<String> & builtin_mask_names, const std::vector<String> & custom_masks);
 
     /// `SplitByNonAlphaTokenizer` or `SplitByStringTokenizer` with single-byte ASCII separators.
@@ -764,8 +762,6 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
 
     static const char * getName() { return "regexpMasked"; }
     static const char * getExternalName() { return getName(); }
-
-    /// Canonical: equal descriptions mean equal tokenizers, and the description is parseable by `TokenizerFactory`.
     [[nodiscard]] String getDescription() const override;
 
     /// Scans from `pos` anew on each call, so a loop over it can be quadratic: use `forEachSpan` or the methods below.
@@ -802,7 +798,6 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
                 return false;
 
             /// A match that ends at a base-token end covers the whole base token.
-            /// `matchAt` is out of line, which keeps the loop over base tokens small.
             const size_t match_length = masks->mayStartWith(data[start]) ? masks->matchAt(data + start, length - start, scan_state) : 0;
             if (match_length)
                 end = start + match_length;
