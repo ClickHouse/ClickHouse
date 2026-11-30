@@ -114,7 +114,8 @@ def test_failed_claim_does_not_remove_foreign_active_node(started_cluster):
         assert transaction.commit() == [True, active_path]
         wait_for_log_count(claim_msg, claims)
 
-        node4.stop_clickhouse()
+        # A forced kill would skip DDLWorker::shutdown, where the node is removed.
+        assert node4.stop_clickhouse(stop_wait_sec=90) is True
         data, stat = zk.get(active_path)
         assert data == b"foreign-2"
         assert stat.ephemeralOwner == zk.client_id[0]
