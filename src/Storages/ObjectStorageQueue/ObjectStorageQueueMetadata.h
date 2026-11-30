@@ -118,6 +118,8 @@ public:
     /// Alter settings in keeper metadata
     /// (rewrites what we write in syncWithKeeper()).
     void alterSettings(const SettingsChanges & changes, const ContextPtr & context);
+    /// Take the settings that an `ALTER` on another server can change from the `metadata` node in keeper.
+    void refreshSettings();
 
     /// Get object storage type: s3, azure, local, etc.
     ObjectStorageType getType() const { return storage_type; }
@@ -229,6 +231,13 @@ private:
 
     void migrateToBucketsInKeeper(size_t value);
 
+    void refreshSettingsTask();
+    /// Apply all settings of the `metadata` node `node` with modification `mzxid`. `action_set_here`: an `ALTER` of
+    /// this server has just given a table its action, so `move` or `tag` can run.
+    void applySettingsFromKeeper(ObjectStorageQueueTableMetadata & node, int64_t mzxid, bool action_set_here)
+        TSA_REQUIRES(settings_mutex);
+    String getRefreshKey() const;
+
     void updateRegistryFunc();
     void updateRegistry(const DB::Strings & registered_);
 
@@ -275,6 +284,10 @@ private:
     std::atomic_bool shutdown_called = false;
     std::atomic_bool startup_called = false;
     BackgroundSchedulePoolTaskHolder cleanup_task;
+    BackgroundSchedulePoolTaskHolder refresh_settings_task;
+    std::mutex settings_mutex;
+    /// `mzxid` of the `metadata` node in keeper whose settings `table_metadata` has.
+    int64_t settings_mzxid TSA_GUARDED_BY(settings_mutex) = 0;
 
     FileStatusesCache local_file_statuses;
     std::mutex exclusive_processing_paths_mutex;

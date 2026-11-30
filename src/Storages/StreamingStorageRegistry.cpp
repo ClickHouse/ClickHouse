@@ -208,6 +208,8 @@ ObjectStorageQueueMetadataFactory::FilesMetadataPtr ObjectStorageQueueMetadataFa
     }
     else
     {
+        /// The table was just compared with keeper, which can be newer than the metadata of this server.
+        it->second.metadata->refreshSettings();
         auto & metadata_from_table = metadata->getTableMetadata();
         auto & metadata_from_keeper = it->second.metadata->getTableMetadata();
 

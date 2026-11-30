@@ -1,0 +1,13 @@
+METADATA_MISMATCH
+q	delete
+q_new	delete
+after_processing	delete
+loading_retries	5
+tracked_file_ttl_sec	60
+tracked_files_limit	7
+after_processing	keep
+loading_retries	3
+tracked_file_ttl_sec	60
+tracked_files_limit	7
+METADATA_MISMATCH
+1

@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest, zookeeper
+# no-fasttest: the `S3Queue` engine is not built in the fast test.
+# zookeeper: the settings of the queue are stored in keeper.
+
+CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CURDIR"/../shell_config.sh
+
+# A fuzzed copy of a queue `CREATE` would share its `keeper_path`.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --ast_fuzzer_any_query=0"
+
+# `ALTER TABLE ... MODIFY SETTING` on another server changes the `metadata` node of the queue in keeper; this test
+# changes the node directly. A table of this server takes the new settings, and a new table is compared with them.
+# These tables are in a `Memory` database, so that a restart never loads a definition that differs from keeper.
+db="${CLICKHOUSE_DATABASE_1}"
+keeper_path="/clickhouse/${CLICKHOUSE_DATABASE}/q"
+engine="ENGINE = S3Queue('http://localhost:11111/test/${CLICKHOUSE_DATABASE}_q/', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '${keeper_path}'"
+
+function change_in_keeper()
+{
+    echo "INSERT INTO system.zookeeper (name, path, value) SELECT name, path, replaceOne(value, '$1', '$2') FROM system.zookeeper WHERE path = '${keeper_path}' AND name = 'metadata';"
+}
+
+function wait_for_loading_retries()
+{
+    for _ in {1..300}; do
+        [ "$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.s3_queue_settings WHERE database = '${db}' AND table = 'q' AND name = 'loading_retries'")" = "$1" ] && return
+        sleep 0.1
+    done
+}
+
+function print_settings()
+{
+    $CLICKHOUSE_CLIENT -q "SELECT name, value FROM system.s3_queue_settings WHERE database = '${db}' AND table = 'q' AND name IN ('after_processing', 'loading_retries', 'tracked_files_limit', 'tracked_file_ttl_sec') ORDER BY name"
+}
+
+$CLICKHOUSE_CLIENT -q "CREATE DATABASE ${db} ENGINE = Memory; CREATE TABLE ${db}.q (x UInt64) ${engine}"
+
+# A new table is compared with the settings in keeper, not with the older copy of this server.
+$CLICKHOUSE_CLIENT -q "$(change_in_keeper '"after_processing":"keep"' '"after_processing":"delete"') CREATE TABLE ${db}.q_new (x UInt64) ${engine}, after_processing = 'delete'"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.q_old (x UInt64) ${engine}" 2>&1 | grep -o -m1 'METADATA_MISMATCH'
+$CLICKHOUSE_CLIENT -q "SELECT table, value FROM system.s3_queue_settings WHERE database = '${db}' AND name = 'after_processing' ORDER BY table"
+
+# A table takes the new settings without any query on this server.
+$CLICKHOUSE_CLIENT -q "$(change_in_keeper '"tracked_files_limit":1000' '"tracked_files_limit":7') $(change_in_keeper '"tracked_files_ttl_sec":0' '"tracked_files_ttl_sec":60') $(change_in_keeper '"loading_retries":10' '"loading_retries":5')"
+wait_for_loading_retries 5
+print_settings
+
+# `move` and `tag` also need the destination or the tag of a table, which keeper does not have, so the queue takes
+# `keep`: it neither keeps deleting nor fails to commit.
+$CLICKHOUSE_CLIENT -q "$(change_in_keeper '"after_processing":"delete"' '"after_processing":"tag"') $(change_in_keeper '"loading_retries":5' '"loading_retries":3')"
+wait_for_loading_retries 3
+print_settings
+
+# A new table with the `tag` of keeper would run as `keep` here, so it is refused.
+$CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.q_tag (x UInt64) ${engine}, after_processing = 'tag', after_processing_tag_key = 'k', after_processing_tag_value = 'v', tracked_files_limit = 7, tracked_file_ttl_sec = 60" 2>&1 | grep -o -m1 'METADATA_MISMATCH'
+
+$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}"
+
+# A queue keeps one watch on its `metadata` node however often its table is detached and attached. Its definition is
+# never changed in keeper, so this table can be in the database of the test.
+w_path="/clickhouse/${CLICKHOUSE_DATABASE}/w"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE w (x UInt64) ENGINE = S3Queue('http://localhost:11111/test/${CLICKHOUSE_DATABASE}_w/', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '${w_path}'"
+for _ in {1..5}; do
+    $CLICKHOUSE_CLIENT -q "DETACH TABLE w; ATTACH TABLE w"
+done
+for _ in {1..300}; do
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_watches WHERE path = '${w_path}/metadata'")" -ge 1 ] && break
+    sleep 0.1
+done
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_watches WHERE path = '${w_path}/metadata'"
+$CLICKHOUSE_CLIENT -q "DROP TABLE w"
