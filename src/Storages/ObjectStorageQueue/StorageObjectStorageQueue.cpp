@@ -545,6 +545,16 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     max_files_override.reset();
 }
 
+StorageObjectStorageQueue::~StorageObjectStorageQueue()
+{
+    /// Normally `shutdown` has already deactivated the streaming tasks. But a storage can be destroyed
+    /// without `shutdown` (e.g. when `CREATE TABLE` fails after `startup`), and the holders in
+    /// `streaming_tasks` would deactivate the tasks only after the members used by `threadFunc`
+    /// (declared after them) are destroyed. Deactivate them first, waiting for a running task to finish.
+    for (auto & task : streaming_tasks)
+        task->deactivate();
+}
+
 void StorageObjectStorageQueue::startup()
 {
     if (startup_finished)
