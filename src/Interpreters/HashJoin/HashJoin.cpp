@@ -2254,13 +2254,10 @@ HashJoin::ReleasedJoinedBlocks HashJoin::releaseJoinedBlocks(bool restructure)
     data.reset();
 
     /// `ReleasedJoinedBlocks::next` allocates, so the consumer can throw here with `data` already gone.
-    if (!restructure)
+    fiu_do_on(FailPoints::hash_join_throw_after_data_release,
     {
-        fiu_do_on(FailPoints::hash_join_throw_after_data_release,
-        {
-            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after the join data was released");
-        });
-    }
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after the join data was released");
+    });
 
     return released;
 }
