@@ -133,11 +133,13 @@ const ASTs * tryGetLambdaParameters(const ASTFunction & function)
 /// (see `TableExpressionData::tryGetSubcolumnInfo`): the shortest prefix that names a column whose type has such
 /// a subcolumn. The choice must not depend on the set of columns in the block or on the order of the columns
 /// in the table, otherwise the same default expression would read different columns for different inserts.
+/// Like the analyzer, an `ALIAS` column owns its subcolumns as well: it is never in the block, and it is computed
+/// by its expression as any other missing column.
 std::optional<std::pair<String, String>> tryGetColumnOwningSubcolumn(const ColumnsDescription & columns, const String & name)
 {
     for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
-        auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysical), String(column_name));
+        auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases), String(column_name));
         if (column && column->type->tryGetSubcolumnType(subcolumn_name))
             return std::pair{String(column_name), String(subcolumn_name)};
     }
