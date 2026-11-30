@@ -383,6 +383,12 @@ private:
       */
     const IQueryTreeNode * query_with_deferred_transformer_expressions = nullptr;
 
+    /** Greater than zero while an expression is resolved only to know its result, whose matchers have already registered
+      * their `REPLACE` mappings in the other clauses of the query. `resolveMatcher` does not register them again then.
+      * See `resolveMatcher`.
+      */
+    size_t replace_mappings_registration_suppressions = 0;
+
     /** The definitions of the named windows, as of the time the window function referencing them is passed by `expandProjectionMatchers`.
       * The key is the window node of the function, see `expandMatchersInsideProjectionExpression` and `resolveWindow`.
       */
@@ -395,6 +401,12 @@ private:
       * See `resolveMatcher` and `resolveExpressionNode`.
       */
     std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> transformer_results_before_aggregation;
+
+    /** The results of the `APPLY` and `REPLACE` transformers of a matcher that cannot be resolved as the arguments
+      * of an aggregate function, with the error. It is reported only if an aggregate function takes such a result.
+      * See `transformer_results_before_aggregation`.
+      */
+    std::unordered_map<QueryTreeNodePtr, std::exception_ptr> transformer_results_failed_before_aggregation;
 
     /** The `REPLACE` transformer mappings of the matchers resolved between the first and the second expansion of
       * the projection matchers under `group_by_use_nulls` (in `WHERE`, `GROUP BY`, etc.), which rewrote the `WINDOW` clause.

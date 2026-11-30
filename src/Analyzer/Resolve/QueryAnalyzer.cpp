@@ -3355,12 +3355,21 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         /// The input of the next transformer, resolved as an argument of an aggregate function.
         QueryTreeNodePtr node_before_aggregation = node;
         bool is_before_last_aggregate_apply_transformer = keep_transformer_results_before_aggregation;
+        /** A transformer may be valid only for the Nullable GROUP BY keys, as `x -> getSubcolumn(x, 'null')`, and its result
+          * may be used only outside of the aggregate functions of the following transformers, as in `x -> tuple(x, count())`.
+          * So if it cannot be resolved as an argument of an aggregate function, the error is reported only when an aggregate
+          * function does take its result, see `transformer_results_failed_before_aggregation`.
+          */
+        std::exception_ptr exception_before_aggregation;
         bool apply_transformer_was_used = false;
         bool replace_transformer_was_used = false;
         bool execute_apply_transformer = false;
         bool execute_replace_transformer = false;
         /// A preceding transformer of the chain was deferred, so `node` is not the input of the following one.
         bool transformer_input_is_deferred = false;
+        /// The result of the deferred transformers of the chain, resolved speculatively, or nullptr if it is not known.
+        /// See `resolve_deferred_transformer_speculatively`.
+        QueryTreeNodePtr deferred_transformer_result = node;
 
         auto projection_name_it = node_to_projection_name.find(node);
         if (projection_name_it != node_to_projection_name.end())
@@ -3390,14 +3399,79 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
             /// The result of this transformer, resolved as an argument of an aggregate function.
             QueryTreeNodePtr result_before_aggregation;
-            auto resolve_before_aggregation = [&](auto && resolve)
+
+            /** The matchers qualified by the argument of a deferred `APPLY` lambda, as `x.*` in `x -> tuple(x.* REPLACE (... AS a))`,
+              * expand to the fields of its value, and only the transformers applicable to these fields are executed, once per field.
+              * So the result of a deferred transformer followed by an `APPLY` lambda is resolved here as well, the same way as
+              * without `group_by_use_nulls`, to bind the argument of that lambda in the expanded copy. The `REPLACE` mappings
+              * of the matchers inside it are already registered by the expansion of the deferred transformer, so they are not
+              * registered again. If the transformer is valid only for the Nullable GROUP BY keys, the result is not known,
+              * and the matchers qualified by the argument are not expanded, see `replaceMatchersQualifiedByIdentifier`.
+              */
+            auto resolve_deferred_transformer_speculatively = [&](auto && resolve)
             {
-                if (!is_before_last_aggregate_apply_transformer)
+                if (!deferred_transformer_result)
                     return;
 
+                auto following_transformer_it = std::ranges::find(column_transformers, transformer);
+                const bool is_followed_by_lambda = std::any_of(std::next(following_transformer_it), column_transformers.end(), [](const auto & following_transformer)
+                {
+                    const auto * following_apply_transformer = following_transformer->template as<ApplyColumnTransformerNode>();
+                    return following_apply_transformer && following_apply_transformer->getApplyTransformerType() == ApplyColumnTransformerType::LAMBDA;
+                });
+
+                if (!is_followed_by_lambda)
+                {
+                    deferred_transformer_result = nullptr;
+                    return;
+                }
+
+                const auto * previous_query_with_deferred_transformer_expressions = query_with_deferred_transformer_expressions;
+                query_with_deferred_transformer_expressions = nullptr;
+                ++replace_mappings_registration_suppressions;
+                const size_t saved_insertions_size = projection_nodes_before_matcher_insertions.size();
+                const size_t saved_expressions_stack_size = scope.expressions_in_resolve_process_stack.size();
+                SCOPE_EXIT({
+                    query_with_deferred_transformer_expressions = previous_query_with_deferred_transformer_expressions;
+                    --replace_mappings_registration_suppressions;
+                    rollbackProjectionNodesBeforeMatcher(saved_insertions_size);
+                });
+
+                try
+                {
+                    QueryTreeNodePtr result = resolve();
+                    if (const auto * result_list = result->as<ListNode>())
+                        result = result_list->getNodes().size() == 1 ? result_list->getNodes().front() : nullptr;
+                    deferred_transformer_result = std::move(result);
+                }
+                catch (const Exception &)
+                {
+                    while (scope.expressions_in_resolve_process_stack.size() > saved_expressions_stack_size)
+                        scope.popExpressionNode();
+
+                    deferred_transformer_result = nullptr;
+                }
+            };
+            auto resolve_before_aggregation = [&](auto && resolve)
+            {
+                if (!is_before_last_aggregate_apply_transformer || exception_before_aggregation)
+                    return;
+
+                const size_t saved_expressions_stack_size = scope.expressions_in_resolve_process_stack.size();
                 scope.expressions_in_resolve_process_stack.enterAggregateFunctionArguments();
                 SCOPE_EXIT({ scope.expressions_in_resolve_process_stack.leaveAggregateFunctionArguments(); });
-                result_before_aggregation = resolve();
+
+                try
+                {
+                    result_before_aggregation = resolve();
+                }
+                catch (const Exception &)
+                {
+                    while (scope.expressions_in_resolve_process_stack.size() > saved_expressions_stack_size)
+                        scope.popExpressionNode();
+
+                    exception_before_aggregation = std::current_exception();
+                }
             };
 
             if (auto * apply_transformer = transformer->as<ApplyColumnTransformerNode>())
@@ -3423,7 +3497,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                           */
                         const auto & lambda_argument_names = lambda_copy->getArguments().getNames();
                         auto & lambda_body = lambda_copy->getExpression();
-                        if (lambda_argument_names.size() == 1 && transformer_input_is_deferred)
+                        const auto & lambda_argument = transformer_input_is_deferred ? deferred_transformer_result : node;
+                        if (lambda_argument_names.size() == 1 && !lambda_argument)
                             replaceMatchersQualifiedByIdentifier(lambda_body, lambda_argument_names.front());
 
                         if (lambda_argument_names.size() == 1)
@@ -3431,7 +3506,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             auto & lambda_scope = createIdentifierResolveScope(expression_copy, /*parent_scope=*/&scope);
                             QueryExpressionsAliasVisitor visitor(lambda_scope.aliases, lambda_scope.context);
                             visitor.visit(lambda_body);
-                            lambda_scope.expression_argument_name_to_node.emplace(lambda_argument_names.front(), node);
+                            lambda_scope.expression_argument_name_to_node.emplace(lambda_argument_names.front(), lambda_argument ? lambda_argument : node);
                             /// A matcher at the root of the body, as in `x -> COLUMNS('c') REPLACE (1 AS c)`, is expanded as well.
                             if (lambda_body->as<MatcherNode>())
                                 resolveExpressionNode(lambda_body, lambda_scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
@@ -3445,6 +3520,25 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                         expandMatchersInsideProjectionExpression(expression_copy, scope);
                     }
                     rollbackProjectionNodesBeforeMatcher(saved_insertions_size);
+
+                    resolve_deferred_transformer_speculatively([&]() -> QueryTreeNodePtr
+                    {
+                        if (apply_transformer->getApplyTransformerType() == ApplyColumnTransformerType::LAMBDA)
+                        {
+                            auto lambda_expression = expression_node->clone();
+                            auto & lambda_scope = createIdentifierResolveScope(lambda_expression, /*parent_scope=*/&scope);
+                            resolveLambda(expression_node, lambda_expression, {deferred_transformer_result}, lambda_scope);
+                            return lambda_expression->as<LambdaNode &>().getExpression();
+                        }
+
+                        auto function_expression = expression_node->clone();
+                        function_expression->as<FunctionNode &>().getArguments().getNodes().push_back(deferred_transformer_result);
+                        scope.pushExpressionNode(function_expression);
+                        SCOPE_EXIT({ scope.popExpressionNode(); });
+                        resolveFunction(function_expression, scope);
+                        return function_expression;
+                    });
+
                     transformer_input_is_deferred = true;
                     continue;
                 }
@@ -3500,8 +3594,10 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     auto function_to_resolve_untyped = expression_node->clone();
                     auto & function_to_resolve_typed = function_to_resolve_untyped->as<FunctionNode &>();
                     /// An aggregate function gets the result of the preceding transformers with the GROUP BY keys in their original types.
-                    function_to_resolve_typed.getArguments().getNodes().push_back(
-                        is_aggregate_or_grouping_function(function_to_resolve_typed) ? node_before_aggregation : node);
+                    const bool is_aggregate_function = is_aggregate_or_grouping_function(function_to_resolve_typed);
+                    if (is_aggregate_function && exception_before_aggregation)
+                        std::rethrow_exception(exception_before_aggregation);
+                    function_to_resolve_typed.getArguments().getNodes().push_back(is_aggregate_function ? node_before_aggregation : node);
                     /// Push the function onto the resolve stack so that argument resolution
                     /// sees this scope as being inside the function. This matters for aggregate
                     /// functions: without it, matched columns appended as arguments would be
@@ -3579,6 +3675,14 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     const size_t saved_insertions_size = projection_nodes_before_matcher_insertions.size();
                     expandMatchersInsideProjectionExpression(replace_expression_copy, scope);
                     rollbackProjectionNodesBeforeMatcher(saved_insertions_size);
+
+                    resolve_deferred_transformer_speculatively([&]() -> QueryTreeNodePtr
+                    {
+                        auto replacement = replace_expression->clone();
+                        resolveExpressionNode(replacement, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+                        return replacement;
+                    });
+
                     transformer_input_is_deferred = true;
                     continue;
                 }
@@ -3735,6 +3839,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
                 if (result_before_aggregation && result_before_aggregation != node)
                     transformer_results_before_aggregation[node] = result_before_aggregation;
+                else if (exception_before_aggregation && is_before_last_aggregate_apply_transformer && node.get() != input_node_before_transformer)
+                    transformer_results_failed_before_aggregation[node] = exception_before_aggregation;
 
                 node_before_aggregation = result_before_aggregation ? result_before_aggregation : node;
             }
@@ -3807,8 +3913,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     if (original_ast)
         matcher_node->setOriginalAST(original_ast);
 
-    /// Apply REPLACE transformer mappings to WHERE and HAVING clauses of the current query
-    if (!replace_transformer_mappings.empty())
+    /// Apply REPLACE transformer mappings to WHERE and HAVING clauses of the current query.
+    /// A speculative resolution does not apply them, see `replace_mappings_registration_suppressions`.
+    if (!replace_transformer_mappings.empty() && replace_mappings_registration_suppressions == 0)
     {
         auto * query_scope = scope.getNearestQueryScope();
         if (query_scope && query_scope->scope_node)
@@ -4140,9 +4247,15 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
     };
 
     /// The nodes are visited in `order`, and the expanded ones are put in their original positions.
+    /// The nodes not in `order` are kept as they are.
     auto expand_matchers_in_list = [&](QueryTreeNodes & nodes, bool drops_unqualified, const std::vector<size_t> & order, const std::vector<bool> & may_be_unreachable)
     {
         std::vector<QueryTreeNodes> expanded_nodes_by_position(nodes.size());
+        for (size_t i = 0; i < nodes.size(); ++i)
+        {
+            if (std::ranges::find(order, i) == order.end())
+                expanded_nodes_by_position[i].push_back(nodes[i]);
+        }
 
         for (size_t i : order)
         {
@@ -4205,6 +4318,14 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
     auto & parameters = function_node->getParameters().getNodes();
     std::vector<size_t> parameters_order(parameters.size());
     std::iota(parameters_order.begin(), parameters_order.end(), 0);
+
+    /** `groupConcat(x, sep)` is `groupConcat(sep)(x)`: `resolveFunction` replaces the delimiter parameter with the separator
+      * argument before the parameters are resolved, so the overridden parameter is never resolved, and its matchers
+      * must not register their `REPLACE` mappings. The conditions are the same as in `resolveFunction`.
+      */
+    if (!parameters.empty() && !is_lambda_call && isGroupConcatWithSeparatorArgument(*function_node, scope.context))
+        parameters_order.erase(parameters_order.begin());
+
     expand_matchers_in_list(parameters, false /*drops_unqualified*/, parameters_order, std::vector<bool>(parameters.size(), false));
     expand_matchers_in_list(function_node->getArguments().getNodes(), drops_unqualified_matchers, arguments_order, arguments_may_be_unreachable);
 
@@ -4311,27 +4432,39 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
 
     for (auto & order_by_node : window_node->getOrderBy().getNodes())
     {
-        auto & sort_expression = order_by_node->as<SortNode &>().getExpression();
+        auto & sort_node = order_by_node->as<SortNode &>();
+        auto & sort_expression = sort_node.getExpression();
 
         if (sort_expression->getNodeType() != QueryTreeNodeType::MATCHER)
         {
             expanded |= expandMatchersInsideProjectionExpression(sort_expression, scope);
-            mark_passed(order_by_node);
-            continue;
+        }
+        else
+        {
+            resolveExpressionNode(sort_expression, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+            const auto & matched_nodes = sort_expression->as<ListNode &>().getNodes();
+
+            /// The same restriction as in `resolveSortNodeList`, which resolves the matchers not expanded here.
+            if (matched_nodes.size() != 1)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Expression ORDER BY {} is not supported, matcher expression can only contain single column",
+                    sort_expression->formatASTForErrorMessage());
+
+            sort_expression = matched_nodes.front();
+            expanded = true;
         }
 
-        resolveExpressionNode(sort_expression, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
-        const auto & matched_nodes = sort_expression->as<ListNode &>().getNodes();
-
-        /// The same restriction as in `resolveSortNodeList`, which resolves the matchers not expanded here.
-        if (matched_nodes.size() != 1)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Expression ORDER BY {} is not supported, matcher expression can only contain single column",
-                sort_expression->formatASTForErrorMessage());
-
-        sort_expression = matched_nodes.front();
         mark_passed(order_by_node);
-        expanded = true;
+
+        /** `resolveSortNodeList` resolves the `WITH FILL` expressions after the sort expression, in this order.
+          * They are not rewritten by the `REPLACE` transformers, so the sort node is already marked as passed.
+          * A matcher at the root of such an expression is not a valid constant and is reported by `resolveSortNodeList`.
+          */
+        for (auto * fill_expression : {&sort_node.getFillFrom(), &sort_node.getFillTo(), &sort_node.getFillStep(), &sort_node.getFillStaleness()})
+        {
+            if (*fill_expression)
+                expanded |= expandMatchersInsideProjectionExpression(*fill_expression, scope);
+        }
     }
 
     /// The frame offsets are resolved after `PARTITION BY` and `ORDER BY`, see `resolveWindow`.
@@ -5199,6 +5332,13 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
         auto result_before_aggregation_it = transformer_results_before_aggregation.find(node);
         if (result_before_aggregation_it != transformer_results_before_aggregation.end())
             node = result_before_aggregation_it->second;
+    }
+
+    if (in_aggregate_or_grouping_function_scope && !transformer_results_failed_before_aggregation.empty())
+    {
+        auto failed_it = transformer_results_failed_before_aggregation.find(node);
+        if (failed_it != transformer_results_failed_before_aggregation.end())
+            std::rethrow_exception(failed_it->second);
     }
 
     /// For correlated column references, the relevant `nullable_group_by_keys`
