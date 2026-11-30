@@ -2,7 +2,7 @@
 -- An incremental refresh resumes from the cursor that the bounded read of the previous refresh reports.
 -- A query can stop the read before its end when the rest of the rows cannot change the result (a `DISTINCT` by
 -- constants, a `LIMIT BY` without keys): the read still reports the cursor after all the rows, so the next refresh
--- does not get them again. A query that returns a partial result (the overflow mode `break`) is rejected, because
+-- does not get them again. A query that returns a partial result (the overflow mode `break`, or `any` for `GROUP BY`) is rejected, because
 -- the rows that were not read would be lost.
 -- The source is larger than one chunk of the read, otherwise the read ends before it is stopped.
 
@@ -72,6 +72,13 @@ CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tg
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
     AS SELECT k FROM es_src
     SETTINGS max_execution_time = 1, timeout_overflow_mode = 'break'; -- { serverError NOT_IMPLEMENTED }
+-- With `group_by_overflow_mode` = 'any', the groups after the limit would never be appended.
+CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
+    AS SELECT k, count() AS c FROM es_src GROUP BY k
+    SETTINGS max_rows_to_group_by = 1, group_by_overflow_mode = 'any', max_block_size = 1, max_threads = 1; -- { serverError NOT_IMPLEMENTED }
+CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
+    AS SELECT k, count() AS c FROM es_src GROUP BY k
+    SETTINGS max_rows_to_group_by = 1, group_by_overflow_mode = 'break', max_block_size = 1, max_threads = 1; -- { serverError NOT_IMPLEMENTED }
 SET read_overflow_mode = 'break';
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
     AS SELECT k FROM es_src; -- { serverError NOT_IMPLEMENTED }
