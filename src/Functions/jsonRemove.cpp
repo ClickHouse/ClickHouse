@@ -729,15 +729,23 @@ private:
         return false;
     }
 
+    /// Whether a member is the text of a stored key: without escaping, a stored key has no dot;
+    /// with escaping, the text of a stored key is the key with `%2E` unescaped.
+    [[nodiscard]] bool selectsStoredKey(const String & member_name) const
+    {
+        if (!escape_dots_in_keys)
+            return !member_name.contains('.');
+        return unescapeDotInJSONKey(escapeDotInJSONKey(member_name)) == member_name;
+    }
+
     ColumnPtr removeFromObject(const ColumnPtr & column, const DataTypeObject & type, std::span<const PathStep> steps, const IColumn::Filter * rows) const
     {
         const auto & column_object = assert_cast<const ColumnObject &>(*column);
 
-        /// A stored path is a sequence of keys, so only the leading member steps select stored paths.
-        /// Without escaping, a stored key never contains a dot, so a member with a dot selects no stored path.
+        /// A stored path is a sequence of keys, so only the leading member steps that select stored keys select stored paths.
         size_t num_members = 0;
         while (num_members < steps.size() && steps[num_members].type == PathStep::Type::Member
-               && (escape_dots_in_keys || !steps[num_members].member_name.contains('.')))
+               && selectsStoredKey(steps[num_members].member_name))
             ++num_members;
         if (num_members == 0)
             return column;
