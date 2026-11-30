@@ -183,6 +183,12 @@ SELECT 'count_and_sum',
 SELECT s, count() AS c FROM t_top_k_lc_count GROUP BY s ORDER BY s LIMIT 10
 SETTINGS max_threads = 1, log_queries = 1, log_comment = '05900_skipped' FORMAT Null;
 
+-- A dictionary position is decided once, at its first row, and admitted with all its rows. In this block of six rows
+-- `c` and `b` are admitted before `a` evicts them (LIMIT 1), so none of their three later rows is skipped; row by row
+-- those three rows are skipped.
+SELECT toLowCardinality(['c', 'b', 'a', 'c', 'b', 'c'][number + 1]) AS k, count() AS c FROM numbers(6) GROUP BY k ORDER BY k LIMIT 1
+SETTINGS max_threads = 1, max_block_size = 65536, log_queries = 1, log_comment = '05900_positions' FORMAT Null;
+
 SELECT 'plan', count() > 0 FROM (EXPLAIN actions = 1 SELECT s, count() AS c FROM t_top_k_lc_count GROUP BY s ORDER BY s LIMIT 10)
 WHERE explain LIKE '%Top-K%';
 
@@ -195,5 +201,9 @@ WHERE current_database = currentDatabase() AND log_comment = '05900_skipped' AND
 SELECT 'frozen_engaged', ProfileEvents['AggregationTopKHeapsFrozen'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '05900_frozen' AND type = 'QueryFinish' AND event_date >= yesterday();
+
+SELECT 'positions_decided_once', ProfileEvents['AggregationTopKKeysEvicted'], ProfileEvents['AggregationTopKRowsSkipped']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment = '05900_positions' AND type = 'QueryFinish' AND event_date >= yesterday();
 
 DROP TABLE t_top_k_lc_count;
