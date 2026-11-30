@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <condition_variable>
@@ -33,88 +32,94 @@ namespace DB
     }
 }
 
-/** What is given to the user. */
-template <typename TObject>
-class PoolEntry
-{
-public:
-    PoolEntry() = default;    /// For deferred initialization.
-
-    /** The `Entry` object protects the resource from being used by another thread.
-      * The following methods are forbidden for `rvalue`, so you can not write a similar to
-      *
-      * auto q = pool.get()->query("SELECT .."); // Oops, after this line Entry was destroyed
-      * q.execute (); // Someone else can use this Connection
-      */
-    TObject * operator->() && = delete;
-    const TObject * operator->() const && = delete;
-    TObject & operator*() && = delete;
-    const TObject & operator*() const && = delete;
-
-    TObject * operator->() &             { return data->object; }
-    const TObject * operator->() const & { return data->object; }
-    TObject & operator*() &              { return *data->object; }
-    const TObject & operator*() const &  { return *data->object; }
-
-    /**
-     * Expire an object to make it reallocated later.
-     */
-    void expire()
-    {
-        data->is_expired->store(true);
-    }
-
-    [[nodiscard]] bool isNull() const { return data == nullptr; }
-
-private:
-    template <typename, typename, typename> friend class PoolBase;
-
-    struct PoolEntryHelper
-    {
-        PoolEntryHelper(TObject * object_, std::atomic<bool> * is_expired_, std::function<void()> on_destroy_)
-            : object(object_), is_expired(is_expired_), on_destroy(std::move(on_destroy_)) {}
-        ~PoolEntryHelper() { on_destroy(); }
-
-        TObject * object;
-        std::atomic<bool> * is_expired;
-        std::function<void()> on_destroy;
-    };
-
-    std::shared_ptr<PoolEntryHelper> data;
-
-    explicit PoolEntry(std::shared_ptr<PoolEntryHelper> data_) : data(std::move(data_)) {}
-};
-
 /** A class from which you can inherit and get a pool of something. Used for database connection pools.
   * Descendant class must provide a method for creating a new object to place in the pool.
   */
-template <typename TObject,
-          typename TLocker = std::mutex,
-          typename TWaiter = std::condition_variable>
+
+template <typename TObject>
 class PoolBase : private boost::noncopyable
 {
 public:
     using Object = TObject;
     using ObjectPtr = std::shared_ptr<Object>;
-    using Ptr = std::shared_ptr<PoolBase<TObject, TLocker, TWaiter>>;
-
-    using Entry = PoolEntry<TObject>;
+    using Ptr = std::shared_ptr<PoolBase<TObject>>;
 
 private:
 
     /** The object with the flag, whether it is currently used. */
     struct PooledObject
     {
-        explicit PooledObject(ObjectPtr object_) : object(object_) {}
+        PooledObject(ObjectPtr object_, PoolBase & pool_)
+            : object(object_), pool(pool_)
+        {
+        }
 
         ObjectPtr object;
         bool in_use = false;
         std::atomic<bool> is_expired = false;
+        PoolBase & pool;
     };
 
     using Objects = std::vector<std::shared_ptr<PooledObject>>;
 
+    /** The helper, which sets the flag for using the object, and in the destructor - removes,
+      *  and also notifies the event using condvar.
+      */
+    struct PoolEntryHelper
+    {
+        explicit PoolEntryHelper(PooledObject & data_) : data(data_) { data.in_use = true; }
+        ~PoolEntryHelper()
+        {
+            data.pool.releaseObject(*data.object);
+            std::lock_guard lock(data.pool.mutex);
+            data.in_use = false;
+            data.pool.available.notify_one();
+        }
+
+        PooledObject & data;
+    };
+
 public:
+    /** What is given to the user. */
+    class Entry
+    {
+    public:
+        friend class PoolBase<Object>;
+
+        Entry() = default;    /// For deferred initialization.
+
+        /** The `Entry` object protects the resource from being used by another thread.
+          * The following methods are forbidden for `rvalue`, so you can not write a similar to
+          *
+          * auto q = pool.get()->query("SELECT .."); // Oops, after this line Entry was destroyed
+          * q.execute (); // Someone else can use this Connection
+          */
+        Object * operator->() && = delete;
+        const Object * operator->() const && = delete;
+        Object & operator*() && = delete;
+        const Object & operator*() const && = delete;
+
+        Object * operator->() &             { return &*data->data.object; }
+        const Object * operator->() const & { return &*data->data.object; }
+        Object & operator*() &              { return *data->data.object; }
+        const Object & operator*() const &  { return *data->data.object; }
+
+        /**
+         * Expire an object to make it reallocated later.
+         */
+        void expire()
+        {
+            data->data.is_expired = true;
+        }
+
+        [[nodiscard]] bool isNull() const { return data == nullptr; }
+
+    private:
+        std::shared_ptr<PoolEntryHelper> data;
+
+        explicit Entry(PooledObject & object) : data(std::make_shared<PoolEntryHelper>(object)) {}
+    };
+
     virtual ~PoolBase()
     {
         auto blocker = blockQueryTrackingIfPoolOutlivesQuery();
@@ -138,11 +143,9 @@ public:
             {
                 if (!item->in_use)
                 {
-                    item->in_use = true;
-
                     if (likely(!item->is_expired))
                     {
-                        return makeEntry(*item);
+                        return Entry(*item);
                     }
 
                     {
@@ -151,23 +154,26 @@ public:
                         item->object = allocObject();
                     }
                     item->is_expired = false;
-                    return makeEntry(*item);
+                    return Entry(*item);
                 }
             }
             if (items.size() < max_items)
             {
-                PooledObject * item = nullptr;
                 {
                     auto blocker = blockQueryTrackingIfPoolOutlivesQuery();
-                    item = items.emplace_back(std::make_shared<PooledObject>(allocObject())).get();
+                    items.emplace_back(std::make_shared<PooledObject>(allocObject(), *this));
                 }
-                item->in_use = true;
-                return makeEntry(*item);
+                return Entry(*items.back());
             }
 
             /// Accounted by an RAII guard, so the time spent blocked is still reported when this
             /// scope is left by the deadline throw or by a cancellation.
             DB::ProfileEventTimeIncrement<DB::Time::Microseconds> blocked(ProfileEvents::ConnectionPoolIsFullMicroseconds);
+
+            /// Waiting in slices is what makes cancellation observable: `available` is only notified
+            /// when an object is returned, so a caller holding one would otherwise pin this thread
+            /// for the whole wait. checkIfNotCancelled() is a no-op off-query.
+            auto object_available = [this] { return hasAvailableObjectUnlocked(); };
 
             if (has_deadline)
                 /// A finite wait wakes once per slice, so an unlimited log here floods.
@@ -175,9 +181,6 @@ public:
             else
                 LOG_INFO(log, "No free connections in pool. Waiting indefinitely.");
 
-            /// Waiting in slices is what makes cancellation observable: `available` is only notified
-            /// when an object is returned, so a caller holding one would otherwise pin this thread
-            /// for the whole wait. checkIfNotCancelled() is a no-op off-query.
             while (true)
             {
                 DB::CurrentThread::checkIfNotCancelled();
@@ -196,10 +199,7 @@ public:
                     slice = std::min(slice, deadline - now);
                 }
 
-                /// TWaiter is only required to offer the two-argument wait_for(), so the predicate
-                /// is tested here rather than passed in.
-                available.wait_for(lock, slice);
-                if (hasAvailableObjectUnlocked())
+                if (available.wait_for(lock, slice, object_available))
                     break;
             }
         }
@@ -211,7 +211,7 @@ public:
 
         auto blocker = blockQueryTrackingIfPoolOutlivesQuery();
         while (items.size() < count)
-            items.emplace_back(std::make_shared<PooledObject>(allocObject()));
+            items.emplace_back(std::make_shared<PooledObject>(allocObject(), *this));
     }
 
     size_t size()
@@ -242,21 +242,6 @@ private:
         return std::optional<MemoryTrackerBlockerInThread>(std::in_place);
     }
 
-    Entry makeEntry(PooledObject & item)
-    {
-        bool * in_use = &item.in_use;
-        return Entry(std::make_shared<typename Entry::PoolEntryHelper>(
-            item.object.get(),
-            &item.is_expired,
-            [this, in_use, object = item.object.get()]
-            {
-                releaseObject(*object);
-                std::lock_guard lock(mutex);
-                *in_use = false;
-                available.notify_one();
-            }));
-    }
-
     /** The maximum size of the pool. */
     unsigned max_items;
 
@@ -266,8 +251,8 @@ private:
     Objects items;
 
     /** Lock to access the pool. */
-    TLocker mutex;
-    TWaiter available;
+    std::mutex mutex;
+    std::condition_variable available;
 
 protected:
     LoggerPtr log;
