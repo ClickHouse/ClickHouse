@@ -444,6 +444,18 @@ void ActionsDAG::Node::updateOwnHash(
     if (function)
         updateHashWithString(hash_state, function->getName());
 
+    /// A lambda folded into the value of a constant column, e.g. in `WHERE`.
+    const auto try_get_folded_lambda = [&]() -> const FunctionExpression *
+    {
+        if (!column || !result_type || !WhichDataType(result_type).isFunction())
+            return nullptr;
+        const IColumn * inner = column.get();
+        if (const auto * column_const = typeid_cast<const ColumnConst *>(inner))
+            inner = &column_const->getDataColumn();
+        const auto * column_function = typeid_cast<const ColumnFunction *>(inner);
+        return column_function ? typeid_cast<const FunctionExpression *>(column_function->getFunction().get()) : nullptr;
+    };
+
     /// A lambda's body is not in this node: `function_base->getName()` is only `FunctionCapture`, and the
     /// composed `result_name` that does carry it - `arrayExists(lambda(tuple(v), greater(v, 5)), a)` -
     /// is dropped in build-independent mode. Without this, `v -> v > 5` and `v -> v < 5` hash alike and
@@ -475,22 +487,16 @@ void ActionsDAG::Node::updateOwnHash(
             hash_capture(function_capture->getCapture(), function_capture->getAcionsDAG());
 
         /// The same lambda can arrive as the value of a constant column instead of as the node's function.
-        if (column && result_type && WhichDataType(result_type).isFunction())
-        {
-            const IColumn * inner = column.get();
-            if (const auto * column_const = typeid_cast<const ColumnConst *>(inner))
-                inner = &column_const->getDataColumn();
-            if (const auto * column_function = typeid_cast<const ColumnFunction *>(inner))
-            {
-                if (const auto * function_expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get()))
-                    hash_capture(function_expression->getCapture(), function_expression->getAcionsDAG());
-            }
-        }
+        if (const auto * function_expression = try_get_folded_lambda())
+            hash_capture(function_expression->getCapture(), function_expression->getAcionsDAG());
     }
-    else if (const auto * function_capture = typeid_cast<const FunctionCapture *>(function_base.get()))
+    else
     {
         /// The name of the body is in the exact hash, but not the settings its functions captured, see `IFunctionBase::updateHash`.
-        function_capture->getAcionsDAG().updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values);
+        if (const auto * function_capture = typeid_cast<const FunctionCapture *>(function_base.get()))
+            function_capture->getAcionsDAG().updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values);
+        if (const auto * function_expression = try_get_folded_lambda())
+            function_expression->getAcionsDAG().updateHash(hash_state, build_independent, input_header, with_variable_size_constant_values);
     }
 
     hash_state.update(is_function_compiled);

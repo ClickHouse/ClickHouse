@@ -14,4 +14,11 @@ SETTINGS format_csv_delimiter = ';';
 SELECT 'semicolon without the cache', count() FROM t_condition_cache_lambda
 PREWHERE arrayExists(x -> formatRowNoNewline('CSV', x, x) = '42;42', a) SETTINGS format_csv_delimiter = ';', use_query_condition_cache = 0;
 
+-- In `WHERE` the lambda is folded into a constant.
+SET optimize_move_to_prewhere = 0;
+SELECT 'where comma', count() FROM t_condition_cache_lambda WHERE arrayExists(x -> formatRowNoNewline('CSV', x, x) = '42;42', a)
+SETTINGS format_csv_delimiter = ',';
+SELECT 'where semicolon', count() FROM t_condition_cache_lambda WHERE arrayExists(x -> formatRowNoNewline('CSV', x, x) = '42;42', a)
+SETTINGS format_csv_delimiter = ';';
+
 DROP TABLE t_condition_cache_lambda;
