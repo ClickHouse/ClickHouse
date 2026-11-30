@@ -1,0 +1,49 @@
+where
+499
+1
+prewhere and where
+499
+1
+subquery and outer where
+499
+1
+row policy and where
+499
+1
+longer chain
+499
+1
+lower bound
+0
+500
+1
+equality
+1
+1
+the tightest bound
+300
+1
+cycle
+301
+1
+branch of OR
+500
+1
+string constant
+199
+1
+non-deterministic
+1
+across a join
+10
+1
+4
+1
+below an aggregation
+499
+1
+not executed
+0
+disabled
+499
+1
