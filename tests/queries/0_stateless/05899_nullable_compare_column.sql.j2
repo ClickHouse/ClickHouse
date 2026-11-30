@@ -1,6 +1,7 @@
 -- Comparisons of a `Nullable` column against one value (`IColumn::compareColumn`) in the GROUP BY top-K heap, the
--- ORDER BY ... LIMIT threshold filters and `mapRemove` must give the same rows as an oracle that does not use them.
+-- read-time `__topKFilter` and `mapRemove` must give the same rows as an oracle that does not use them.
 -- Each case stores the result of the query and of its oracle; the last query prints whether they are equal.
+-- The threshold filter of ORDER BY ... LIMIT is tested in 05899_nullable_compare_column_2.
 
 SET serialize_query_plan = 0;
 SET max_rows_to_group_by = 0;
@@ -18,62 +19,38 @@ INSERT INTO results SELECT '{{ name }}', 'oracle', toString(groupArray(r)) FROM 
 {% endmacro -%}
 
 {% set keys = [
-    ('s', "if(number % 97 = 3, NULL, concat(if(cityHash64(number) % 2 = 0, 'Key', 'key'), toString(cityHash64(number) % 100)))", "''", 10),
-    ('u', "if(number % 97 = 3, NULL, toUInt32(cityHash64(number) % 5000))", "0", 10),
-    ('f', "if(number % 97 = 3, NULL, arrayElement([nan, inf, -inf, 1.5, -2.25, 7.], cityHash64(number) % 6 + 1))", "0", 3),
+    ('s', "if(number % 97 = 3, NULL, concat(if(cityHash64(number) % 2 = 0, 'Key', 'key'), toString(cityHash64(number) % 100)))", 10),
+    ('u', "if(number % 97 = 3, NULL, toUInt32(cityHash64(number) % 5000))", 10),
+    ('f', "if(number % 97 = 3, NULL, arrayElement([nan, inf, -inf, 1.5, -2.25, 7.], cityHash64(number) % 6 + 1))", 3),
 ] -%}
 
-{# ORDER BY direction of the test query -> the same order expressed by non-Nullable columns. #}
-{% set directions = [
-    ('ASC NULLS LAST', 'isNull(k), ifNull(k, Z) ASC NULLS LAST'),
-    ('ASC NULLS FIRST', 'isNull(k) DESC, ifNull(k, Z) ASC NULLS FIRST'),
-    ('DESC NULLS FIRST', 'isNull(k) DESC, ifNull(k, Z) DESC NULLS FIRST'),
-    ('DESC NULLS LAST', 'isNull(k), ifNull(k, Z) DESC NULLS LAST'),
-] -%}
+{% set directions = ['ASC NULLS LAST', 'ASC NULLS FIRST', 'DESC NULLS FIRST', 'DESC NULLS LAST'] -%}
 
 {% set heap_on = 'max_threads = 1, max_block_size = 1000, enable_group_by_top_k_optimization = 1' -%}
 {% set heap_off = 'max_threads = 1, max_block_size = 1000, enable_group_by_top_k_optimization = 0' -%}
-{% set sort = 'max_threads = 1, max_block_size = 4000, use_top_k_dynamic_filtering = 0' -%}
 
 -- GROUP BY top-K heap: the skip bitmap compares the key column with `row_indexes`.
-{% for key, expr, zero, limit in keys -%}
-{% for dir, oracle_dir in directions -%}
-{% set q = "SELECT (k, count(), sum(number)) AS r FROM (SELECT " ~ expr ~ " AS k, number FROM numbers(100000)) GROUP BY k ORDER BY k " ~ dir ~ " LIMIT " ~ limit -%}
+{% for key, expr, limit in keys -%}
+{% for dir in directions -%}
+{% set q = "SELECT (k, count(), sum(number)) AS r FROM (SELECT " ~ expr ~ " AS k, number FROM numbers(10000)) GROUP BY k ORDER BY k " ~ dir ~ " LIMIT " ~ limit -%}
 {{ check('heap ' ~ key ~ ' ' ~ dir, q, q, heap_on, heap_off) }}
 {% endfor -%}
 {% endfor -%}
-{% set q = "SELECT (k, count()) AS r FROM (SELECT " ~ keys[0][1] ~ " AS k FROM numbers(100000)) GROUP BY k ORDER BY k LIMIT 5 OFFSET 3" -%}
+{% set q = "SELECT (k, count()) AS r FROM (SELECT " ~ keys[0][1] ~ " AS k FROM numbers(10000)) GROUP BY k ORDER BY k LIMIT 5 OFFSET 3" -%}
 {{ check('heap s offset', q, q, heap_on, heap_off) }}
 
--- GROUP BY top-K heap with a NULL boundary: the first 50 blocks have only NULL keys.
-{% set kb = "if(number < 50000, NULL, toString(number % 100))" -%}
+-- GROUP BY top-K heap with a NULL boundary: the first 5 blocks have only NULL keys.
+{% set kb = "if(number < 5000, NULL, toString(number % 100))" -%}
 {% for dir in ['NULLS FIRST', 'NULLS LAST'] -%}
-{% set q = "SELECT (k, count()) AS r FROM (SELECT " ~ kb ~ " AS k FROM numbers(100000)) GROUP BY k ORDER BY k " ~ dir ~ " LIMIT 1" -%}
+{% set q = "SELECT (k, count()) AS r FROM (SELECT " ~ kb ~ " AS k FROM numbers(10000)) GROUP BY k ORDER BY k " ~ dir ~ " LIMIT 1" -%}
 {{ check('heap null boundary ' ~ dir, q, q, heap_on, heap_off) }}
-{% set q = "SELECT (k, b, count()) AS r FROM (SELECT " ~ kb ~ " AS k, if(number < 50000, number % 7, 5 + number % 2) AS b FROM numbers(100000)) GROUP BY k, b ORDER BY k " ~ dir ~ ", b LIMIT 3" -%}
+{% set q = "SELECT (k, b, count()) AS r FROM (SELECT " ~ kb ~ " AS k, if(number < 5000, number % 7, 5 + number % 2) AS b FROM numbers(10000)) GROUP BY k, b ORDER BY k " ~ dir ~ ", b LIMIT 3" -%}
 {{ check('heap null boundary composite ' ~ dir, q, q, heap_on, heap_off) }}
 {% endfor -%}
-{% set q = "SELECT (b, k, count()) AS r FROM (SELECT number % 7 AS b, " ~ keys[1][1] ~ " AS k FROM numbers(100000)) GROUP BY b, k ORDER BY b, k NULLS FIRST LIMIT 10" -%}
+{% set q = "SELECT (b, k, count()) AS r FROM (SELECT number % 7 AS b, " ~ keys[1][1] ~ " AS k FROM numbers(10000)) GROUP BY b, k ORDER BY b, k NULLS FIRST LIMIT 10" -%}
 {{ check('heap composite nullable second', q, q, heap_on, heap_off) }}
 
--- ORDER BY ... LIMIT >= 1500 without a dynamic filter: the threshold filter of the partial sort.
-{% for key, expr, zero, limit in keys -%}
-{% for dir, oracle_dir in directions -%}
-{% set od = oracle_dir | replace('Z', zero) -%}
-{% set src = "SELECT " ~ expr ~ " AS k, number FROM numbers(100000)" -%}
-{{ check('sort ' ~ key ~ ' ' ~ dir, "SELECT k AS r FROM (" ~ src ~ ") ORDER BY k " ~ dir ~ " LIMIT 2000", "SELECT k AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ " LIMIT 2000", sort, sort) }}
-{{ check('sort ' ~ key ~ ' ' ~ dir ~ ', number', "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY k " ~ dir ~ ", number LIMIT 2000", "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ ", number LIMIT 2000", sort, sort) }}
-{{ check('sort ' ~ key ~ ' number % 3, ' ~ dir, "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY number % 3, k " ~ dir ~ ", number LIMIT 2000", "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY number % 3, " ~ od ~ ", number LIMIT 2000", sort, sort) }}
-{% endfor -%}
-{% endfor -%}
-
--- The same with a NULL threshold: the first two blocks have only NULL keys, the values after them must be kept.
-{% set src = "SELECT if(number < 8000, NULL, number) AS k, number FROM numbers(100000)" -%}
-{% set od = directions[0][1] | replace('Z', '0') -%}
-{{ check('sort null threshold', "SELECT k AS r FROM (" ~ src ~ ") ORDER BY k LIMIT 2000", "SELECT k AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ " LIMIT 2000", sort, sort) }}
-{{ check('sort null threshold, number', "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY k, number LIMIT 2000", "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ ", number LIMIT 2000", sort, sort) }}
-
--- ORDER BY ... LIMIT with the read-time `__topKFilter`: `u` and `s` are NULL in about 70% of rows, `v` only after 60000.
+-- ORDER BY ... LIMIT with the read-time `__topKFilter`: `u` and `s` are NULL in about 70% of rows, `v` only after 12000.
 DROP TABLE IF EXISTS t_memory;
 DROP TABLE IF EXISTS t_merge_tree;
 CREATE TABLE t_memory (u Nullable(UInt32), v Nullable(UInt32), s Nullable(String), number UInt64) ENGINE = Memory;
@@ -83,10 +60,10 @@ SETTINGS index_granularity = 1000, nullable_serialization_version = 'allow_spars
 {% for part in range(4) -%}
 INSERT INTO t_memory SELECT
     if(cityHash64(number) % 10 < 7, NULL, toUInt32(cityHash64(number, 2) % 100000)),
-    if(number >= 60000, NULL, toUInt32(cityHash64(number, 4) % 100000)),
+    if(number >= 12000, NULL, toUInt32(cityHash64(number, 4) % 100000)),
     if(cityHash64(number) % 10 < 7, NULL, toString(cityHash64(number, 3) % 100000)),
     number
-FROM numbers({{ part * 25000 }}, 25000);
+FROM numbers({{ part * 5000 }}, 5000);
 {% endfor -%}
 INSERT INTO t_merge_tree SELECT * FROM t_memory;
 
@@ -94,7 +71,7 @@ INSERT INTO t_merge_tree SELECT * FROM t_memory;
 {% set read_off = 'max_threads = 1, max_block_size = 1000, use_top_k_dynamic_filtering = 0' -%}
 {% for table in ['t_memory', 't_merge_tree'] -%}
 {% for column in ['u', 'v'] -%}
-{% for dir, oracle_dir in directions -%}
+{% for dir in directions -%}
 {% set q = "SELECT (" ~ column ~ ", number) AS r FROM " ~ table ~ " ORDER BY " ~ column ~ " " ~ dir ~ ", number LIMIT 10" -%}
 {{ check('read ' ~ table ~ ' ' ~ column ~ ' ' ~ dir, q, q, read, read_off) }}
 {% endfor -%}
@@ -118,7 +95,7 @@ INSERT INTO t_merge_tree SELECT * FROM t_memory;
 SELECT name, count() = 2 AND uniqExact(r) = 1 FROM results GROUP BY name ORDER BY name;
 
 -- The heap skips rows of a Nullable key.
-SELECT count() FROM (SELECT {{ keys[0][1] }} AS k FROM numbers(100000)) GROUP BY k ORDER BY k LIMIT 10
+SELECT count() FROM (SELECT {{ keys[0][1] }} AS k FROM numbers(10000)) GROUP BY k ORDER BY k LIMIT 10
 SETTINGS max_threads = 1, max_block_size = 1000, enable_group_by_top_k_optimization = 1, log_comment = '05899_heap' FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['AggregationTopKRowsSkipped'] > 0 FROM system.query_log
