@@ -135,7 +135,8 @@ SELECT id,
     arrayFilter((p, x, y) -> x != y, P, JSON_QUERY(j_variant, P), JSON_QUERY(j_variant::String, P)),
     length(arrayFilter(x -> x != '', JSON_QUERY(j, P)))
 FROM t_types ORDER BY id;
-SELECT id, JSON_QUERY(j, '$') FROM t_types ORDER BY id;
+-- U+2028 is shown as <U+2028>, so that the reference has no raw line separator.
+SELECT id, replaceAll(JSON_QUERY(j, '$'), '\xE2\x80\xA8', '<U+2028>') FROM t_types ORDER BY id;
 SELECT JSON_QUERY(CAST('{"a":[1,{"b":2}]}', 'JSON'), '$.a[1].b') FROM numbers(3);
 -- A non-constant extra argument keeps the constant first argument constant in the function.
 SELECT JSON_QUERY(CAST('{"a":[1,{"b":2}]}', 'JSON'), '$.a[1].b', number) FROM numbers(3);
