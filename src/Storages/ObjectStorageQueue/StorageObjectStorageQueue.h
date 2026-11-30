@@ -15,6 +15,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/System/StorageSystemObjectStorageQueueSettings.h>
 #include <Interpreters/Context_fwd.h>
+#include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/IStreamingStorage.h>
 #include <base/defines.h>
@@ -24,6 +25,18 @@ namespace DB
 {
 class ObjectStorageQueueMetadata;
 struct ObjectStorageQueueSettings;
+
+/// The queue lock of a committing SELECT, shared with the source created for it, so the source can release the lock
+/// as soon as it has read and committed its files, without waiting for the pipeline to be destroyed.
+/// Derives from `ICustomResourceHolder`, so that the same object can be held both as a pipeline resource
+/// (released when the pipeline is destroyed) and as the source's handle for an early release.
+class CommittingSelectLockHandle : public ICustomResourceHolder
+{
+public:
+    /// Release the queue lock early. Idempotent: the lock is released again as a fallback
+    /// when the pipeline (and with it the holder) is destroyed.
+    virtual void finishEarly() = 0;
+};
 
 class StorageObjectStorageQueue : public IStreamingStorage, WithContext
 {
@@ -224,7 +237,8 @@ private:
         ContextPtr local_context,
         bool commit_once_processed,
         bool is_direct_select,
-        size_t max_processed_files_override = 0);
+        size_t max_processed_files_override = 0,
+        std::shared_ptr<CommittingSelectLockHandle> committing_select_reading = nullptr);
 
     /// Get number of dependent materialized views.
     size_t getDependencies() const;

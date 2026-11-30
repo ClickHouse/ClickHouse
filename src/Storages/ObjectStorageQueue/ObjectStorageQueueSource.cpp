@@ -1076,7 +1076,8 @@ ObjectStorageQueueSource::ObjectStorageQueueSource(
     bool is_direct_select_,
     bool add_deduplication_info_,
     bool is_deduplication_v2_,
-    IStreamingStorage & streaming_storage_)
+    IStreamingStorage & streaming_storage_,
+    std::shared_ptr<CommittingSelectLockHandle> committing_select_reading_)
     : ISource(std::make_shared<const Block>(read_from_format_info_.source_header))
     , WithContext(context_)
     , name(std::move(name_))
@@ -1099,6 +1100,7 @@ ObjectStorageQueueSource::ObjectStorageQueueSource(
     , storage_id(storage_id_)
     , commit_once_processed(commit_once_processed_)
     , is_direct_select(is_direct_select_)
+    , committing_select_reading(std::move(committing_select_reading_))
     , streaming_storage(streaming_storage_)
     , cancel_epoch(streaming_storage_.currentCancelEpoch())
     , add_deduplication_info(add_deduplication_info_)
@@ -1141,6 +1143,11 @@ Chunk ObjectStorageQueueSource::generate()
             LOG_ERROR(log, "Failed to commit data: {}", getCurrentExceptionMessage(false));
             throw;
         }
+        /// Release the locks of the committing SELECT as soon as the files are committed, so that another reader
+        /// of the query (e.g. a loopback secondary query) can start reading what is left without waiting for
+        /// this pipeline to be destroyed.
+        if (committing_select_reading)
+            committing_select_reading->finishEarly();
     }
 
     return chunk;

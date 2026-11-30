@@ -2897,9 +2897,12 @@ def test_committing_select_reading_ordered_queue_locally_and_remotely(started_cl
     A loopback `remote` read is a secondary query with its own query id. If it
     took the queue lock on its own, it would wait for the queue held by the
     local read of its initial query, which cannot finish before it. It shares
-    the locks of its initial query instead and reads nothing from a queue its
-    initial query reads. It must not fail either: the local read may have
-    committed files by the time it starts. Every row is returned exactly once.
+    the locks of its initial query instead. The local reader holds the locks of
+    its queue until it commits and releases them early, so the loopback branch
+    waits for that release and then reads what is left (nothing, while the
+    local branch claimed every file). It must not fail either: the local read
+    may have committed files by the time it starts. Every row is returned
+    exactly once.
     """
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
     table_name = f"test_read_locally_and_remotely_{generate_random_string()}"
@@ -3070,7 +3073,9 @@ def test_committing_select_waiting_with_break_on_timeout(started_cluster):
             "SETTINGS max_execution_time = 1, timeout_overflow_mode = 'break'",
             timeout=60,
         )
-        # The first SELECT commits a.csv before it releases the queue, so this tells that the second one did not wait.
+        # Give the first SELECT a moment to commit a.csv: it does that before it releases the queue,
+        # so this tells that the second one did not wait.
+        time.sleep(1)
         status_when_returned = node.query(
             f"SELECT status FROM system.s3queue_metadata_cache "
             f"WHERE zookeeper_path ilike '%{table_name}%' AND file_name ilike '%a.csv'"
@@ -3085,5 +3090,190 @@ def test_committing_select_waiting_with_break_on_timeout(started_cluster):
     assert not error, f"first SELECT failed: {error}"
     assert big_rows + small_rows == int(answer)
     assert small_rows == int(node.query(f"SELECT count() FROM {table_name}"))
+
+    node.query(f"DROP TABLE {table_name} SYNC")
+
+
+def test_committing_select_background_yields(started_cluster):
+    """
+    The background ingestion of an unbucketed ordered queue yields to a
+    committing SELECT that reads the same queue: while the SELECT holds the
+    queue (from its read until it commits), a background commit of files it
+    already read is held back, so the background cannot move the single
+    processed pointer past a file the SELECT still reads. After the SELECT
+    commits and releases the queue, no row is lost: every file's rows end up
+    in the table exactly once.
+    The background's own commit of the file it read then finds the processed
+    pointer strictly past that file (the SELECT committed over it), so the
+    strict commit path commits nothing for it: the data is already in the
+    table and the pointer is left untouched. With nothing to commit the file
+    is not finalized by the commit, so when the streaming task ends the
+    iteration the metadata destructor marks it Failed ("Unprocessed
+    exception") and removes the abandoned processing node; the pointer being
+    past the file, it is never reprocessed, and the streaming task keeps
+    ingesting (checked with one more file).
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    table_name = f"test_background_yield_{generate_random_string()}"
+    files_path = f"{table_name}_data"
+    small_rows = 500000
+    big_rows = 3000000
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        additional_settings={
+            "s3queue_processing_threads_num": 1,
+            "commit_on_select": 1,
+            "enable_hash_ring_filtering": 0,
+            "s3queue_polling_max_timeout_ms": 50,
+        },
+    )
+
+    def s3_function(file_name):
+        return (
+            f"s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/"
+            f"{started_cluster.minio_bucket}/{files_path}/{file_name}',"
+            f" 'minio', '{minio_secret_key}')")
+
+    node.query(
+        f"INSERT INTO FUNCTION {s3_function('a.csv')} "
+        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({small_rows})"
+    )
+    node.query(
+        f"INSERT INTO FUNCTION {s3_function('c.csv')} "
+        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({big_rows})"
+    )
+
+    results = {}
+
+    def run_select():
+        results["select"] = node.query_and_get_answer_with_error(
+            f"SELECT count() FROM {table_name}", timeout=300
+        )
+
+    select_thread = threading.Thread(target=run_select)
+
+    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_sleep_in_generate")
+    try:
+        select_thread.start()
+        # The background claims a.csv and parks in it, so it will commit long after the SELECT
+        # (which takes the queue, since no other committing SELECT holds it) starts reading c.csv:
+        # the SELECT skips a.csv, claims c.csv, and keeps the queue locked well past the moment
+        # the background wakes up and tries to commit.
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if int(
+                node.query(
+                    f"SELECT count() FROM system.s3queue_metadata_cache "
+                    f"WHERE zookeeper_path ilike '%{table_name}%' "
+                    f"AND file_name ilike '%a.csv' "
+                    f"AND status = 'Processing' AND rows_processed > 0"
+                )
+            ):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("the background did not start reading a.csv")
+
+        select_thread.join(timeout=300)
+    finally:
+        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_sleep_in_generate")
+
+    answer, error = results["select"]
+    assert not error, f"the committing SELECT failed: {error}"
+    assert big_rows == int(answer), answer
+
+    # While the SELECT held the queue, the background could not commit a.csv, and the SELECT's
+    # commit moved the pointer past it, so the background never marks a.csv as processed.
+    count = 0
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        count = int(node.query(f"SELECT count() FROM {table_name}"))
+        if count == small_rows + big_rows:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError(
+            f"not all rows landed in the table (expected {small_rows + big_rows}, got {count})")
+    assert int(node.query(f"SELECT count() FROM {table_name}")) == small_rows + big_rows
+
+    # The background's commit of a.csv happens after the SELECT's commit moved the pointer past
+    # it, so the strict ordered commit path finds the file strictly overtaken and commits
+    # nothing: the data is already in the table and the pointer is not moved. There being
+    # nothing to commit, the file is not finalized by the commit, so when the streaming task
+    # ends the iteration the metadata destructor marks it Failed ("Unprocessed exception") and
+    # removes the abandoned processing node; the pointer being past the file, it is never
+    # reprocessed.
+    status = ""
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        status = node.query(
+            f"SELECT status FROM system.s3queue_metadata_cache "
+            f"WHERE zookeeper_path ilike '%{table_name}%' AND file_name ilike '%a.csv'"
+        ).strip()
+        if status == "Failed":
+            break
+        time.sleep(0.1)
+    assert status == "Failed", status
+
+    # The streaming task is alive despite the Failed status of the overtaken file: a new file
+    # is ingested and committed normally afterwards.
+    node.query(
+        f"INSERT INTO FUNCTION {s3_function('d.csv')} "
+        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers(10)"
+    )
+    count = 0
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        count = int(node.query(f"SELECT count() FROM {table_name}"))
+        if count == small_rows + big_rows + 10:
+            break
+        time.sleep(0.1)
+    assert count == small_rows + big_rows + 10, count
+
+    node.query(f"DROP TABLE {table_name} SYNC")
+
+
+def test_committing_select_loopback_remote_waits_for_release(started_cluster):
+    """
+    A committing SELECT over an unbucketed ordered queue with a filter, read
+    both locally and through a loopback `remote` (its secondary query). The
+    loopback branch shares the initial query's locks, so it waits for the
+    local reader to commit and release the queue early, and then reads what
+    is left (the local branch claimed every file, so nothing). The query
+    returns the filtered rows, no row is duplicated, and the queue is
+    consumed.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    table_name = f"test_loopback_remote_wait_{generate_random_string()}"
+    files_path = f"{table_name}_data"
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        additional_settings={
+            "s3queue_processing_threads_num": 1,
+            "commit_on_select": 1,
+            "enable_hash_ring_filtering": 0,
+        },
+    )
+    generate_random_files(started_cluster, files_path, 4, start_ind=0, row_num=10)
+
+    remote = f"remote('127.0.0.1', 'default', '{table_name}')"
+    # The filter matches half of the rows of every file.
+    answer = node.query(
+        f"SELECT count() FROM (SELECT * FROM {table_name} UNION ALL SELECT * FROM {remote}) "
+        "WHERE column1 % 2 = 0 SETTINGS prefer_localhost_replica = 0, max_execution_time = 60",
+        timeout=120,
+    )
+    assert 20 == int(answer), answer
+    assert 0 == int(node.query(f"SELECT count() FROM {table_name}"))
 
     node.query(f"DROP TABLE {table_name} SYNC")

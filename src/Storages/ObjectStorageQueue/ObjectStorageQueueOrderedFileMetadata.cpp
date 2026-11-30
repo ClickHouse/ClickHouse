@@ -864,6 +864,21 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
     {
         if (state.is_processed)
         {
+            if (path < *state.last_processed_path)
+            {
+                /// The processed pointer moved strictly past this file after it was claimed:
+                /// another committer already moved it over, so the data was already inserted
+                /// and the file is treated as processed without moving the pointer (like the
+                /// `ignore_if_exists` early return, no pointer request and no processing-node
+                /// removal are added).
+                LOG_WARNING(
+                    log,
+                    "File {} was strictly overtaken by the processed pointer (current max processed file: {}): "
+                    "the data was already inserted and the file is treated as processed without moving the pointer",
+                    path, *state.last_processed_path);
+                return;
+            }
+
             LOG_TRACE(
                 log, "File {} is already processed, current max processed file: {}",
                 path, *state.last_processed_path);
@@ -871,6 +886,7 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
             if (ignore_if_exists)
                 return;
 
+            /// Someone committed this exact file while it was held here: a double-commit, which must not happen.
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "File ({}) is already processed, while expected it not to be (path: {})",

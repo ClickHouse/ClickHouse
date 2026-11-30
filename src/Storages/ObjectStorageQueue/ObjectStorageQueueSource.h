@@ -18,6 +18,7 @@ namespace DB
 {
 
 class IStreamingStorage;
+class CommittingSelectLockHandle;
 struct ObjectMetadata;
 
 class ObjectStorageQueueSource final : public ISource, WithContext
@@ -207,7 +208,8 @@ public:
         bool is_direct_select_,
         bool add_deduplication_info_,
         bool is_deduplication_v2_,
-        IStreamingStorage & streaming_storage_);
+        IStreamingStorage & streaming_storage_,
+        std::shared_ptr<CommittingSelectLockHandle> committing_select_reading = nullptr);
 
     static Block getHeader(Block sample_block, const NamesAndTypes & requested_virtual_columns);
 
@@ -282,6 +284,9 @@ private:
     const StorageID storage_id;
     const bool commit_once_processed;
     const bool is_direct_select;
+    /// The locks of the committing SELECT this source reads for, or nullptr for background reads. The source
+    /// releases them as soon as it has read and committed its files.
+    const std::shared_ptr<CommittingSelectLockHandle> committing_select_reading;
     IStreamingStorage & streaming_storage;
     const UInt64 cancel_epoch;
     const bool add_deduplication_info;
