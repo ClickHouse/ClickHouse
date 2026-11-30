@@ -173,9 +173,12 @@ protected:
             {
                 auto query_tree = subquery->detachQueryTree();
                 createUniqueAliasesIfNecessary(query_tree, execution_context);
+                /// The `Planner` mutates the options it is given (see `Planner::markDistributedPlanContext`),
+                /// so each subquery gets its own copy and cannot affect the planning of its siblings.
+                SelectQueryOptions current_subquery_options = subquery_options;
                 Planner subquery_planner(
                     query_tree,
-                    subquery_options,
+                    current_subquery_options,
                     std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}));
                 subquery_planner.buildQueryPlanIfNeeded();
 
@@ -215,6 +218,7 @@ protected:
             .query_info = query_info,
             .context = context,
             .indexes = *indexes,
+            .index_read_tasks = {},
             .top_k_filter_info = std::nullopt,
             .reader_settings = reader_settings,
             .log = getLogger("MergeTreeAnalyzeIndexSource"),
