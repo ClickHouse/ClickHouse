@@ -871,6 +871,10 @@ void AlterCommand::apply(
     }
     else if (type == DROP_COLUMN)
     {
+        /// The table keeps the virtual columns, and so their implicit indices.
+        if (isClearOfBlockColumns(metadata))
+            return;
+
         metadata.dropImplicitIndicesForColumn(column_name);
 
         /// Otherwise just clear data on disk
@@ -1307,7 +1311,8 @@ void AlterCommand::apply(
     {
         metadata.select = SelectQueryDescription::getSelectQueryFromASTForMatView(select, metadata.refresh != nullptr, context);
 
-        SharedHeader as_select_sample = InterpreterSelectQueryAnalyzer::getSampleBlock(select->clone(), context);
+        SharedHeader as_select_sample = InterpreterSelectQueryAnalyzer::getSampleBlock(
+            select->clone(), context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
 
         /// A comment, unlike the other column attributes, stays valid for any type the new query gives the column.
         ColumnsDescription new_columns;
@@ -1705,7 +1710,8 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
 
     if (type == DROP_COLUMN)
     {
-        decision.requires_mutation = metadata.columns.hasColumnOrNested(GetColumnsOptions::AllPhysical, column_name);
+        decision.requires_mutation = metadata.columns.hasColumnOrNested(GetColumnsOptions::AllPhysical, column_name)
+            || isClearOfBlockColumns(metadata);
         return decision;
     }
 
@@ -1775,6 +1781,11 @@ bool AlterCommand::isRemovingProperty() const
     return to_remove != RemoveProperty::NO_PROPERTY;
 }
 
+bool AlterCommand::isClearOfBlockColumns(const StorageInMemoryMetadata & metadata) const
+{
+    return type == DROP_COLUMN && clear && DB::isClearOfBlockColumns(column_name, metadata);
+}
+
 bool AlterCommand::isDropOrRename() const
 {
     return type == Type::DROP_COLUMN
@@ -1842,6 +1853,7 @@ std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(Storage
     }
 
     result.ast_text = ast->formatWithSecretsOneLine();
+    result.has_partition = isCommandScopedToPartitions(ast->as<const ASTAlterCommand &>());
     const auto & settings = context->getSettingsRef();
     result.max_parser_depth = settings[Setting::max_parser_depth];
     result.max_parser_backtracks = settings[Setting::max_parser_backtracks];
@@ -2049,13 +2061,16 @@ void AlterCommands::apply(
     {
         try
         {
+            /// A codec of `RECOMPRESS` that this `ALTER` defines was checked against the settings of the query when its
+            /// `MODIFY TTL` command was applied; one that was already stored is trusted, as an unchanged column `CODEC` is.
             metadata_copy.table_ttl = TTLTableDescription::getTTLForTableFromAST(
                 metadata_copy.table_ttl.definition_ast,
                 metadata_copy.columns,
                 context,
                 metadata_copy.primary_key,
                 context->getSettingsRef()[Setting::allow_suspicious_ttl_expressions] ? TTLValidationMode::SkipValidation
-                                                                                     : TTLValidationMode::Validate);
+                                                                                     : TTLValidationMode::Validate,
+                /*trust_recompression_codec=*/ true);
         }
         catch (const Exception & exception)
         {
@@ -2218,7 +2233,7 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
                 || command.type == AlterCommand::COMMENT_COLUMN
                 || command.type == AlterCommand::RENAME_COLUMN)
         {
-            if (!has_column && command.if_exists)
+            if (!has_column && command.if_exists && !command.isClearOfBlockColumns(metadata))
                 command.ignore = true;
         }
         else if (command.type == AlterCommand::MODIFY_ORDER_BY)
@@ -2531,13 +2546,19 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         }
         else if (command.type == AlterCommand::DROP_COLUMN)
         {
-            if (all_columns.has(command.column_name) || (share_nested && all_columns.hasNested(command.column_name)))
+            if (command.isClearOfBlockColumns(*metadata))
+            {
+                /// Nothing to check: the columns stay in the table, the mutation only removes them from the parts.
+            }
+            else if (all_columns.has(command.column_name) || (share_nested && all_columns.hasNested(command.column_name)))
             {
                 if (!command.clear) /// CLEAR column is Ok even if there are dependencies.
                 {
                     /// Check if we are going to DROP a column that some other columns depend on.
                     {
                         auto execution_context = Context::createCopy(context);
+                        /// Column defaults are stored SQL: read table names in them as written.
+                        execution_context->setAllowCompoundTableIdentifierQualification(false);
                         auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns);
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)
@@ -2844,6 +2865,7 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
                 .max_parser_depth = max_parser_depth,
                 .max_parser_backtracks = max_parser_backtracks,
                 .type = MutationCommand::Type::ALTER_WITHOUT_MUTATION,
+                .has_partition = isCommandScopedToPartitions(alter_cmd.ast->as<const ASTAlterCommand &>()),
             });
         }
     }
