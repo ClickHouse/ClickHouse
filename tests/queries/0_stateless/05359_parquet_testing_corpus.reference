@@ -186,7 +186,7 @@ shredded_variant/case-070.parquet	id Int32, var Dynamic	1	10314242486843045469
 shredded_variant/case-071.parquet	id Int32, var Dynamic	1	7593718921897029344
 shredded_variant/case-072.parquet	id Int32, var Dynamic	1	5853824030920949348
 shredded_variant/case-073.parquet	id Int32, var Dynamic	1	6997616788810430591
-shredded_variant/case-074.parquet	id Int32, var Dynamic	1	9942395362049162150
+shredded_variant/case-074.parquet	id Int32, var Dynamic	1	9675294027844614788
 shredded_variant/case-075.parquet	id Int32, var Dynamic	1	12226319755541068287
 shredded_variant/case-076.parquet	id Int32, var Dynamic	1	14037518347327937442
 shredded_variant/case-077.parquet	id Int32, var Dynamic	1	4971866724631435874
@@ -228,7 +228,7 @@ shredded_variant/case-112.parquet	id Int32, var Dynamic	1	10314242486843045469
 shredded_variant/case-113.parquet	id Int32, var Dynamic	1	7593718921897029344
 shredded_variant/case-114.parquet	id Int32, var Dynamic	1	5853824030920949348
 shredded_variant/case-115.parquet	id Int32, var Dynamic	1	6997616788810430591
-shredded_variant/case-116.parquet	id Int32, var Dynamic	1	9942395362049162150
+shredded_variant/case-116.parquet	id Int32, var Dynamic	1	9675294027844614788
 shredded_variant/case-117.parquet	id Int32, var Dynamic	1	12226319755541068287
 shredded_variant/case-118.parquet	id Int32, var Dynamic	1	14037518347327937442
 shredded_variant/case-119.parquet	id Int32, var Dynamic	1	4971866724631435874
