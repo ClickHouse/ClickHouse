@@ -75,11 +75,6 @@ public:
         return data_file_byte_counts;
     }
 
-    [[nodiscard]] const DataFileStatistics & getResultStatistics() const
-    {
-        return stats;
-    }
-
     [[nodiscard]] const std::vector<DataFileStatisticsPtr> & getPerFileStatistics() const
     {
         return completed_file_stats;
@@ -93,7 +88,6 @@ private:
     /// every rolled-over data file instead of recomputing it on each rollover.
     ColumnMapperPtr column_mapper;
     std::unordered_set<Int64> required_field_ids;
-    DataFileStatistics stats;
     DataFileStatisticsPtr current_file_stats;
     std::vector<DataFileStatisticsPtr> completed_file_stats;
     std::optional<size_t> current_file_num_rows = std::nullopt;

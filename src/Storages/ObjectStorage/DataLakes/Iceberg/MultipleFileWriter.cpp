@@ -76,7 +76,6 @@ MultipleFileWriter::MultipleFileWriter(
     , max_data_file_num_bytes(max_data_file_num_bytes_)
     , column_mapper(Iceberg::createColumnMapperFromFields(schema_))
     , required_field_ids(DataFileStatistics::getRequiredFieldIds(schema_))
-    , stats(fieldIdsOfWrittenColumns(*column_mapper, *sample_block_), required_field_ids)
     , filename_generator(filename_generator_)
     , data_file_uploads(data_file_uploads_)
     , path_resolver(path_resolver_)
@@ -141,7 +140,6 @@ void MultipleFileWriter::consume(const Chunk & chunk)
     output_format->write(sample_block->cloneWithColumns(chunk.getColumns()));
     output_format->flush();
     *current_file_num_rows += chunk.getNumRows();
-    stats.update(chunk);
     current_file_stats->update(chunk);
 }
 
@@ -156,7 +154,6 @@ void MultipleFileWriter::finalize()
         current_file_stats->addColumnSizesOnDisk(column_sizes_on_disk, *sample_block);
         current_file_stats->setSplitOffsets(output_format->getRowGroupOffsets());
     }
-    stats.addColumnSizesOnDisk(column_sizes_on_disk, *sample_block);
 
     /// A finished format can still hold resources: a Parquet one keeps its idle encoder threads.
     output_format.reset();
