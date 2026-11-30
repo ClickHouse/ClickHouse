@@ -626,6 +626,26 @@ bool conversionResultDependsOnSetting(
         { return is_text(type) || may_hold_any(type) || isDateOrDate32(type) || isTime(type) || isTime64(type); });
 }
 
+bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypePtr & left, const DataTypePtr & right)
+{
+    /// Text compared with a `Bool` is parsed with its spellings. Text compared with text is not parsed.
+    if (setting == FunctionResultSetting(Setting::bool_true_representation)
+        || setting == FunctionResultSetting(Setting::bool_false_representation))
+    {
+        auto has_bool = [](const DataTypePtr & type) { return anyInTypeTree(*type, [](const IDataType & element) { return element.getName() == "Bool"; }); };
+        auto has_text_or_any = [](const DataTypePtr & type)
+        {
+            return anyInTypeTree(*type, [](const IDataType & element)
+                { return isStringOrFixedString(element) || isDynamic(element) || isVariant(element) || isObject(element); });
+        };
+        return (has_bool(left) && has_text_or_any(right)) || (has_bool(right) && has_text_or_any(left));
+    }
+
+    /// A comparison of text with a time parses the text into the type of the time.
+    return conversionResultDependsOnSetting(setting, left, right, /*creates_result_type=*/ false)
+        || conversionResultDependsOnSetting(setting, right, left, /*creates_result_type=*/ false);
+}
+
 bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type)
 {
     auto has_type = [&](const std::function<bool(const IDataType &)> & predicate)

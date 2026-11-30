@@ -22,9 +22,12 @@ extern const SettingsBool use_variant_default_implementation_for_comparisons;
 extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
 extern const SettingsTimezone session_timezone;
+extern const SettingsString bool_true_representation;
+extern const SettingsString bool_false_representation;
 }
 
-constexpr FunctionResultSetting result_settings[] = {Setting::decimal_check_overflow, Setting::validate_enum_literals_in_operators, Setting::use_variant_default_implementation_for_comparisons, Setting::cast_string_to_date_time_mode, Setting::date_time_overflow_behavior, Setting::session_timezone};
+constexpr FunctionResultSetting result_settings[] = {Setting::decimal_check_overflow, Setting::validate_enum_literals_in_operators, Setting::use_variant_default_implementation_for_comparisons, Setting::cast_string_to_date_time_mode, Setting::date_time_overflow_behavior, Setting::session_timezone,
+    Setting::bool_true_representation, Setting::bool_false_representation};
 
 REGISTER_FUNCTION(Equals)
 {
