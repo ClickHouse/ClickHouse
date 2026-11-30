@@ -1215,17 +1215,19 @@ DataTypePtr typeWithoutNullability(const DataTypePtr & type)
     return stripped;
 }
 
-/// `column` of type `type` without the null map of each struct that is requested as a type other than a `Tuple`
-/// and not `Nullable` (`to_type`, null where nothing is requested). Such a struct is decoded as `Nullable` only
+/// `column` of type `type` without the null map of each struct that the requested type `to_type` does not ask
+/// for: the struct is requested as a type other than a `Tuple` and not `Nullable`, or the requested type does not
+/// describe it at all (`to_type` is null), as for the structs below a composite requested as `String`
+/// (`t String`) or the fields a requested `Tuple` does not name. This is the rule by which the decoder keeps the
+/// null map of a struct (see `RecordBatchDecoder::wrapsInNullable`). Such a struct is decoded as `Nullable` only
 /// because another requested column, taken from the same decoded field, asks for its null map
-/// (`T Tuple(s IPv6)` next to `t String`). Without nullable tuples the struct alone is decoded without the null
-/// map, and its null rows read as the values the decoder has materialized for them: these values are kept, where
-/// the cast to the requested type would replace a null row with the default of that type.
+/// (`T Tuple(s IPv6)` or `T Tuple(u Tuple(s IPv6))` next to `t String`). Without nullable tuples the struct
+/// alone is decoded without the null map, and its null rows read as the values the decoder has materialized for
+/// them: these values are kept, where the cast to the requested type would replace a null row with the default
+/// of that type, or serialize it as `NULL`.
 std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
     const ColumnPtr & column, const DataTypePtr & type, const DataTypePtr & to_type, bool case_insensitive)
 {
-    if (!to_type)
-        return {column, type};
     const DataTypePtr to_stripped = ArrowIPC::stripHint(to_type);
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
     {
@@ -1233,7 +1235,8 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
         if (!nullable)
             return {column, type};
         const DataTypePtr & nested_type = nullable_type->getNestedType();
-        if (isTuple(nested_type) && !isTuple(to_stripped) && !to_type->isNullable() && !to_type->isLowCardinalityNullable())
+        if (isTuple(nested_type) && !(to_stripped && isTuple(to_stripped))
+            && !(to_type && (to_type->isNullable() || to_type->isLowCardinalityNullable())))
             return {nullable->getNestedColumnPtr(), nested_type};
         auto [nested, new_nested_type] = dropUnrequestedStructNulls(nullable->getNestedColumnPtr(), nested_type, to_stripped, case_insensitive);
         if (nested.get() == nullable->getNestedColumnPtr().get())
@@ -1277,11 +1280,13 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
     {
         const auto * map = typeid_cast<const ColumnMap *>(column.get());
         const auto * to_map = typeid_cast<const DataTypeMap *>(to_stripped.get());
-        if (!map || !to_map)
+        if (!map)
             return {column, type};
         const auto & entries = map->getNestedData();
-        auto [keys, keys_type] = dropUnrequestedStructNulls(entries.getColumnPtr(0), map_type->getKeyType(), to_map->getKeyType(), case_insensitive);
-        auto [values, values_type] = dropUnrequestedStructNulls(entries.getColumnPtr(1), map_type->getValueType(), to_map->getValueType(), case_insensitive);
+        auto [keys, keys_type] = dropUnrequestedStructNulls(
+            entries.getColumnPtr(0), map_type->getKeyType(), to_map ? to_map->getKeyType() : nullptr, case_insensitive);
+        auto [values, values_type] = dropUnrequestedStructNulls(
+            entries.getColumnPtr(1), map_type->getValueType(), to_map ? to_map->getValueType() : nullptr, case_insensitive);
         if (keys.get() == entries.getColumnPtr(0).get() && values.get() == entries.getColumnPtr(1).get())
             return {column, type};
         return {ColumnMap::create(ColumnArray::create(ColumnTuple::create(Columns{keys, values}), map->getNestedColumn().getOffsetsPtr())),
