@@ -673,13 +673,14 @@ bool referencesAnyAlias(const ASTPtr & ast, const std::unordered_set<String> & a
     {
         if (!ident->isParam())
         {
-            if (aliases.contains(ident->name()) || aliases.contains(ident->shortName()))
+            if (aliases.contains(ident->name()) || aliases.contains(ident->name_parts.front()) || aliases.contains(ident->shortName()))
                 return true;
         }
         else
         {
             const auto parts = substitutedNameParts(ast, query_parameters);
-            if (!parts || aliases.contains(Poco::cat(String("."), parts->begin(), parts->end())) || aliases.contains(parts->back()))
+            if (!parts || aliases.contains(Poco::cat(String("."), parts->begin(), parts->end())) || aliases.contains(parts->front())
+                || aliases.contains(parts->back()))
                 return true;
         }
     }
