@@ -1377,8 +1377,10 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
     /// Only -Distinct and -DistinctIf at the end are dropped: `minDistinctState` keeps its state format.
     /// A `LowCardinality` argument is kept with -Distinct: it adds each used dictionary value once,
     /// while the function without -Distinct would make a full copy of the column without `LowCardinality`.
+    /// Secondary queries keep the names chosen by the initiator, which can be an older server expecting -Distinct states.
     bool has_low_cardinality_argument = std::ranges::any_of(argument_types, [](const DataTypePtr & type) { return type->lowCardinality(); });
-    if (settings[Setting::optimize_redundant_distinct_in_aggregate_functions] && !has_low_cardinality_argument)
+    bool is_secondary_query = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
+    if (settings[Setting::optimize_redundant_distinct_in_aggregate_functions] && !has_low_cardinality_argument && !is_secondary_query)
     {
         for (std::string_view suffix : {"DistinctIf", "Distinct"})
         {
