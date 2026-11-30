@@ -49,6 +49,8 @@ SELECT hierarchicalKMeans(1, 16, 20, 100, 0, 1)([1e-40, 0]::Array(Float32));
 SELECT hierarchicalKMeans(1, 16, 20, 100, 0, 1)([0, 1e-44]::Array(Float64));
 -- Normal-norm rows whose mean is [0, 5e-41].
 SELECT hierarchicalKMeans(1, 16, 20, 100, 0, 1)(v) FROM (SELECT arrayJoin([[1, 1e-40], [-1, 0]])::Array(Float32) AS v);
+-- Normal-norm rows whose mean, [0, 7e-46], is below the smallest Float32.
+SELECT hierarchicalKMeans(1, 16, 20, 100, 0, 1)(v) FROM (SELECT arrayJoin([[1, 1e-45], [-1, 0]])::Array(Float32) AS v);
 SELECT arrayMap(c -> round(L2Norm(c), 5), hierarchicalKMeans(4, 16, 20, 100, 0, 1)(v))
 FROM (SELECT [toFloat32(number + 1) * 1e-41, 1e-41]::Array(Float32) AS v FROM numbers(2));
 SELECT arrayMap(c -> round(L2Norm(c), 5), hierarchicalKMeans(4, 2, 20, 100, 0, 1)(v))

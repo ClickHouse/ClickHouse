@@ -319,28 +319,31 @@ struct KMeansParams
 /// Renormalize centroids to unit length, which turns the L2 argmin into an exact cosine argmin. The
 /// guarantee must be absolute or `assignCentroid` ends up ranking against a direction-less centroid.
 /// Zero-norm inputs are rejected at `add`, so a zero here is an exactly cancelling mean - substitute e0.
+template <typename Source>
+void normalizeCentroid(const Source * source, Float * centroid, size_t dim)
+{
+    double sq_norm = 0;
+    for (size_t coord = 0; coord < dim; ++coord)
+        sq_norm += static_cast<double>(source[coord]) * static_cast<double>(source[coord]);
+
+    if (sq_norm > 0)
+    {
+        /// In double: below a norm of 1 / FLT_MAX the Float32 reciprocal overflows.
+        const double inv_norm = 1.0 / std::sqrt(sq_norm);
+        for (size_t coord = 0; coord < dim; ++coord)
+            centroid[coord] = static_cast<Float>(static_cast<double>(source[coord]) * inv_norm);
+    }
+    else
+    {
+        std::fill(centroid, centroid + dim, 0.0f);
+        centroid[0] = 1.0f;
+    }
+}
+
 void normalizeCentroids(Float * centroids, size_t num_centroids, size_t dim)
 {
     for (size_t cluster = 0; cluster < num_centroids; ++cluster)
-    {
-        Float * centroid = centroids + cluster * dim;
-        double sq_norm = 0;
-        for (size_t coord = 0; coord < dim; ++coord)
-            sq_norm += static_cast<double>(centroid[coord]) * static_cast<double>(centroid[coord]);
-
-        if (sq_norm > 0)
-        {
-            /// In double: below a norm of 1 / FLT_MAX the Float32 reciprocal overflows.
-            const double inv_norm = 1.0 / std::sqrt(sq_norm);
-            for (size_t coord = 0; coord < dim; ++coord)
-                centroid[coord] = static_cast<Float>(static_cast<double>(centroid[coord]) * inv_norm);
-        }
-        else
-        {
-            std::fill(centroid, centroid + dim, 0.0f);
-            centroid[0] = 1.0f;
-        }
-    }
+        normalizeCentroid(centroids + cluster * dim, centroids + cluster * dim, dim);
 }
 
 /// Transpose row-major centroids into the column-major layout `assignRows` wants, and their squared norms.
@@ -489,8 +492,11 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
                 std::copy(points + random_row * dim, points + (random_row + 1) * dim, &centroids[cluster * dim]);
                 continue;
             }
-            for (size_t coord = 0; coord < dim; ++coord)
-                centroids[cluster * dim + coord] = static_cast<Float>(sums[cluster * dim + coord] / static_cast<double>(counts[cluster]));
+            if (params.spherical) /// the sum points like the mean, which can be too small for Float32
+                normalizeCentroid(&sums[cluster * dim], &centroids[cluster * dim], dim);
+            else
+                for (size_t coord = 0; coord < dim; ++coord)
+                    centroids[cluster * dim + coord] = static_cast<Float>(sums[cluster * dim + coord] / static_cast<double>(counts[cluster]));
         }
 
         if (params.spherical)
