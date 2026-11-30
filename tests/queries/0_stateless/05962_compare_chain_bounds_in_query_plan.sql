@@ -1,6 +1,11 @@
 -- A chain of comparisons bounds its other expressions: `a < b AND b < 500` gives `a < 500`.
 -- The query plan derives such bounds for index analysis, over all filters above a table, and does not execute them.
 
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
+
+SET optimize_and_compare_chain = 1;
+
 DROP TABLE IF EXISTS t_chain;
 DROP TABLE IF EXISTS t_chain_by_y;
 DROP TABLE IF EXISTS t_chain_dates;
