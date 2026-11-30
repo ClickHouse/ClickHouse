@@ -86,8 +86,8 @@ ClickHouse Keeper 既可作为 ZooKeeper 的独立替代方案使用，也可作
 | `shutdown_timeout`                                     | 等待内部连接完成并关闭的时间 (毫秒) 。                                                                                                                                                                                                                                                         | `5000`           |
 | `startup_timeout`                                      | 如果服务器未在指定超时时间内连接到其他 quorum 参与者，则会终止 (毫秒) 。                                                                                                                                                                                                                                    | `30000`          |
 | `async_replication`                                    | 启用异步复制。在提升性能的同时保留所有读写保证。此设置默认禁用，以避免破坏向后兼容性。                                                                                                                                                                                                                                   | `false`          |
-| `latest_logs_cache_entry_count_threshold`              | 最新日志条目的内存缓存中条目的最大数量                                                                                                                                                                                                                                                           | `200000`         |
-| `latest_logs_cache_size_threshold`                     | 最新日志条目的内存缓存所占用的最大内存，包含每个条目的分配开销                                                                                                                                                                                                                                               | `1GiB`           |
+| `latest_logs_cache_entry_count_threshold`              | 最新日志条目的内存缓存中条目的最大数量；对已压缩日志 (`compress_logs`) 不生效                                                                                                                                                                                                                              | `200000`         |
+| `latest_logs_cache_size_threshold`                     | 最新日志条目的内存缓存所占用的最大内存，包含每个条目的分配开销；对已压缩日志 (`compress_logs`) 不生效                                                                                                                                                                                                                  | `1GiB`           |
 | `commit_logs_cache_size_threshold`                     | 已弃用。如果未设置 `log_readahead_commit_window_bytes`，则使用此设置。                                                                                                                                                                                                                         | -                |
 | `commit_logs_cache_entry_count_threshold`              | 已弃用，无任何作用。请改用 `log_readahead_commit_window_bytes`。                                                                                                                                                                                                                            | -                |
 | `log_readahead_enabled`                                | 为更新日志追赶读取 (跟随者复制) 启用按 peer 解码的预读。                                                                                                                                                                                                                                             | `false`          |
@@ -757,11 +757,15 @@ Keeper 实例的一种可能存储配置如下所示：
 
 如果默认值过大，可以通过调低这些配置来减少内存使用量。
 
+当 `compress_logs = true` 时，这两个限制都会被忽略，缓存大小不受限制。
+关闭该设置后，只要 Keeper 在启动时仍需读取已压缩的更新日志文件，情况依然如此。
+已压缩更新日志文件中的条目无法从磁盘重新读取，因此永远不会被淘汰。
+
 后续提交所需的日志条目由已解码的预读读取器提供，其大小由
 `log_readahead_commit_window_bytes` 控制 (`0` 会禁用提交预读) 。此设置取代了
 已弃用的 `commit_logs_cache_size_threshold` 和 `commit_logs_cache_entry_count_threshold` 设置，
 后两者仅为保持配置兼容性而保留 (如果未设置前者，它仍会映射到 `log_readahead_commit_window_bytes`；
-后者则不起作用) 。当 `log_readahead_enabled` 为 `true` 时，同一预读机制还会为 follower
+后者则不起作用) 。当 `log_readahead_enabled` 为 `true` 时，同一预读机制还会为 跟随者
 副本追赶读取提供服务；有关 peer 端的调优参数，请参阅[内部协调设置](#internal-coordination-settings)中的
 `log_readahead_window_bytes`、`log_readahead_max_peer_readers`、`log_readahead_eviction_timeout_ms`、
 `log_readahead_pool_threads`、`log_readahead_serve_wait_timeout_ms` 和 `log_readahead_chunk_size`。
