@@ -626,7 +626,7 @@ void Connection::startTLS([[maybe_unused]] const ServerAddress & server)
     if (settings.tls.verify_server)
     {
         const auto * impl = static_cast<const Poco::Net::SecureStreamSocketImpl *>(secure_socket->impl());
-        if (const long result = SSL_get_verify_result(impl->ssl()); result != X509_V_OK)
+        if (const auto result = SSL_get_verify_result(impl->ssl()); result != X509_V_OK)
             fail(fmt::format("the certificate of the server cannot be verified: {}", X509_verify_cert_error_string(result)));
     }
     socket = std::move(secure_socket);
