@@ -385,7 +385,7 @@ float raBitQDistance(const RaBitQQuery & q, const char * code)
 
 /// 'turboquant': TurboQuant_mse at 2 bits (https://arxiv.org/abs/2504.19874). Each rotated coordinate, scaled to ~N(0, 1),
 /// gets the 2-bit Lloyd-Max level SIGN_WEIGHT * s + LOW_WEIGHT * l (s, l = the sign and low bit as +-1). Layout: d/8 sign
-/// bits (the 'rabitq' code), d/8 low bits, then `inv_factor` = 1 / <level, o>, used as in the 'rabitq' estimator.
+/// bits (the 'rabitq' code), d/8 low bits, then -1 / <level, o>: negative, unlike the `gamma` of the previous format.
 constexpr double TURBOQUANT_INNER_LEVEL = 0.4527800346364921;
 constexpr double TURBOQUANT_OUTER_LEVEL = 1.510417608499096;
 constexpr double TURBOQUANT_BOUNDARY = (TURBOQUANT_INNER_LEVEL + TURBOQUANT_OUTER_LEVEL) / 2;
@@ -416,15 +416,21 @@ void encodeTurboQuant(const std::vector<float> & projection, const T * x, size_t
             dst[code_bytes + (i >> 3)] |= static_cast<char>(1u << (i & 7u));
     }
     const float inv_factor = (level_dot > 0.0) ? static_cast<float>(std::sqrt(static_cast<double>(dimensions)) / level_dot) : 0.0f;
-    std::memcpy(dst + 2 * code_bytes, &inv_factor, sizeof(float));
+    const float negated_inv_factor = -inv_factor;
+    std::memcpy(dst + 2 * code_bytes, &negated_inv_factor, sizeof(float));
 }
 
 float turboQuantDistance(const RaBitQQuery & q, const char * code)
 {
     const float sign_dot = raBitQNumerator(q, code);
     const float low_dot = raBitQNumerator(q, code + q.code_bytes);
-    float inv_factor = NAN;
-    std::memcpy(&inv_factor, code + 2 * q.code_bytes, sizeof(float));
+    float negated_inv_factor = NAN;
+    std::memcpy(&negated_inv_factor, code + 2 * q.code_bytes, sizeof(float));
+    if (!std::signbit(negated_inv_factor))
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The codes of Quantized('turboquant') were written in the format of an older version. Re-encode them with "
+            "OPTIMIZE TABLE ... FINAL, or disable the setting vector_search_use_quantized_codes");
+    const float inv_factor = -negated_inv_factor;
     const float cosine = std::clamp(
         (TURBOQUANT_SIGN_WEIGHT * sign_dot + TURBOQUANT_LOW_WEIGHT * low_dot) * q.inv_qnorm * inv_factor, -1.0f, 1.0f);
     return 1.0f - cosine;
