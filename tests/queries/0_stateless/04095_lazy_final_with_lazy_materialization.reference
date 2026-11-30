@@ -13,30 +13,28 @@
 2
 1
 === Full EXPLAIN ===
-Expression ((Project names + (Before ORDER BY + Projection) [lifted up part]))
-  Expression (( + (Before ORDER BY + Projection)))
-    Expression ((WHERE + Change column names to column identifiers))
-      JoinLazyColumnsStep
-        Limit (preliminary LIMIT)
-          Sorting (Sorting for ORDER BY)
-            Expression ((Before ORDER BY + Projection))
-              Filter (((WHERE + Change column names to column identifiers) + Calculate global row index))
-                Union
-                  InputSelector
-                    LazyFinalKeyAnalysis
-                      CreatingSet
-                        Expression
-                          Filter
-                            ReadFromMergeTree (default.t_lazy_both)
-                    Filter
-                      JoinLazyColumnsStep
-                        LazyReadReplacingFinal
+Expression (((Project names + (Before ORDER BY + Projection) [lifted up part]) + (( + (Before ORDER BY + Projection)) + (WHERE + Change column names to column identifiers))))
+  JoinLazyColumnsStep
+    Limit (preliminary LIMIT)
+      Sorting (Sorting for ORDER BY)
+        Expression ((Before ORDER BY + Projection))
+          Filter (((WHERE + Change column names to column identifiers) + Calculate global row index))
+            Union
+              InputSelector
+                LazyFinalKeyAnalysis
+                  CreatingSet
+                    Expression
+                      Filter
+                        ReadFromMergeTree (default.t_lazy_both)
+                Filter
+                  JoinLazyColumnsStep
+                    LazyReadReplacingFinal
+                      Expression
+                        Aggregating
                           Expression
-                            Aggregating
-                              Expression
-                                Expression
-                                  ReadFromMergeTree (default.t_lazy_both)
-                        LazilyReadFromMergeTree
-                    ReadFromMergeTree (default.t_lazy_both)
-                  ReadFromMergeTree (default.t_lazy_both)
-        LazilyReadFromMergeTree
+                            Expression
+                              ReadFromMergeTree (default.t_lazy_both)
+                    LazilyReadFromMergeTree
+                ReadFromMergeTree (default.t_lazy_both)
+              ReadFromMergeTree (default.t_lazy_both)
+    LazilyReadFromMergeTree
