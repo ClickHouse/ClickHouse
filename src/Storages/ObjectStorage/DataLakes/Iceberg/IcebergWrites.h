@@ -240,7 +240,7 @@ private:
 
     /// Best-effort removal of the data files of a writer, at most once; never throws.
     void removeDataFiles(PartitionWriter & partition_writer);
-    /// Best-effort removal of the data files and manifests; never throws.
+    /// Best-effort removal of the data files, manifests, and statistics; never throws.
     void removeDataFilesAndManifests();
     /// Reads the latest committed metadata: when the session begins to write the data files with it,
     /// after a commit lost to a concurrent commit to make it the base of the next attempt.
@@ -267,8 +267,11 @@ private:
     std::list<PartitionWriter> partition_writers;
     std::vector<std::pair<const ChunkPartitioner::PartitionKey *, const MultipleFileWriter *>> writers_to_commit;
 
-    /// The manifests are written once and reused on commit retries.
+    /// Staged manifests and manifest lists eligible for cleanup before a commit or after a confirmed rejection.
     Strings manifest_entries_in_storage;
+    /// Staged statistics eligible for cleanup before a commit or after a confirmed rejection.
+    std::optional<String> statistics_file_path;
+    /// The manifests are written once and reused on commit retries.
     std::vector<Iceberg::IcebergPathFromMetadata> manifest_entries;
     std::vector<Int64> manifest_entry_sizes;
     std::vector<Int64> manifest_entry_row_counts;
