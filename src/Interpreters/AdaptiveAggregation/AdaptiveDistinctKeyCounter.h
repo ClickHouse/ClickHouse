@@ -25,6 +25,13 @@ namespace DB
 /// sampled keys: every key up to 131071, one in 8 at 10^6, one in 2^17 at 10^10. The estimate of such a
 /// count then has a standard error of about 0.9%: 0.8% from the 2^14 buckets of the HyperLogLog and 0.4%
 /// from the sample.
+///
+/// The counter counts distinct hashes, and the table hash of most methods is a CRC32 of 32 bits
+/// (`HashCRC32` for integers, `StringViewHash` for strings). Near 2^32 keys, distinct keys share hashes,
+/// so the estimate falls behind the keys: it exceeds a `precise_count` of 10^9 by the error margin only
+/// at about 1.22 times as many keys, a `precise_count` of 2 * 10^9 only at about 1.47 times, and a
+/// `precise_count` above about 4 * 10^9 never. An estimate that falls behind only defers a throw to the
+/// exact checks of the table and of the merge: it never makes a thread throw under the limit.
 class AdaptiveDistinctKeyCounter
 {
 public:
