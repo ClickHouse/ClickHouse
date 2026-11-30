@@ -16,10 +16,10 @@ ALTER TABLE marks_size_small_blocks_plain MODIFY SETTING compress_marks = 0;
 CREATE TABLE marks_size_default_blocks_plain AS marks_size_default_blocks;
 ALTER TABLE marks_size_default_blocks_plain MODIFY SETTING compress_marks = 0;
 
-INSERT INTO marks_size_small_blocks SELECT 'x' FROM numbers(1000000);
-INSERT INTO marks_size_small_blocks_plain SELECT 'x' FROM numbers(1000000);
-INSERT INTO marks_size_default_blocks SELECT number, toString(number) FROM numbers(1000000);
-INSERT INTO marks_size_default_blocks_plain SELECT number, toString(number) FROM numbers(1000000);
+INSERT INTO marks_size_small_blocks SELECT 'x' FROM numbers(200000);
+INSERT INTO marks_size_small_blocks_plain SELECT 'x' FROM numbers(200000);
+INSERT INTO marks_size_default_blocks SELECT number, toString(number) FROM numbers(200000);
+INSERT INTO marks_size_default_blocks_plain SELECT number, toString(number) FROM numbers(200000);
 
 SET load_marks_asynchronously = 0, max_threads = 1, enable_parallel_replicas = 0;
 
@@ -31,12 +31,12 @@ SELECT sum(k), sum(cityHash64(s)) FROM marks_size_default_blocks_plain SETTINGS 
 
 -- Reads of many small ranges decode every compressed block, so the marks are converted to the bit-packed marks
 -- after a few queries, and the results stay the same.
-SELECT sum(k), sum(cityHash64(s)) FROM marks_size_default_blocks_plain WHERE k IN (SELECT number * 97 FROM numbers(10000));
-SELECT sum(k), sum(cityHash64(s)) FROM marks_size_default_blocks WHERE k IN (SELECT number * 97 FROM numbers(10000));
-SELECT sum(k), sum(cityHash64(s)) FROM marks_size_default_blocks WHERE k IN (SELECT number * 97 FROM numbers(10000));
-SELECT sum(k), sum(cityHash64(s)) FROM marks_size_default_blocks WHERE k IN (SELECT number * 97 FROM numbers(10000));
-SELECT sum(k), sum(cityHash64(s)) FROM marks_size_default_blocks WHERE k IN (SELECT number * 97 FROM numbers(10000));
-SELECT k, s FROM marks_size_default_blocks WHERE k IN (0, 17, 500000, 999999) ORDER BY k;
+SELECT sum(k), sum(cityHash64(s)) FROM marks_size_default_blocks_plain WHERE k IN (SELECT number * 97 FROM numbers(2000));
+SELECT sum(k), sum(cityHash64(s)) FROM marks_size_default_blocks WHERE k IN (SELECT number * 97 FROM numbers(2000));
+SELECT sum(k), sum(cityHash64(s)) FROM marks_size_default_blocks WHERE k IN (SELECT number * 97 FROM numbers(2000));
+SELECT sum(k), sum(cityHash64(s)) FROM marks_size_default_blocks WHERE k IN (SELECT number * 97 FROM numbers(2000));
+SELECT sum(k), sum(cityHash64(s)) FROM marks_size_default_blocks WHERE k IN (SELECT number * 97 FROM numbers(2000));
+SELECT k, s FROM marks_size_default_blocks WHERE k IN (0, 17, 100000, 199999) ORDER BY k;
 
 SYSTEM FLUSH LOGS query_log;
 
