@@ -13,8 +13,6 @@
 #include <Parsers/Access/ASTSettingsProfileElement.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ExpressionListParsers.h>
-#include <Parsers/parseQuery.h>
 #include <Access/AccessControl.h>
 #include <Access/EnabledQuota.h>
 #include <Access/Quota.h>
@@ -26,7 +24,6 @@
 #include <Access/MaskingPolicy.h>
 #include <Columns/ColumnString.h>
 #include <Common/StringUtils.h>
-#include <Core/Defines.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
@@ -67,7 +64,7 @@ namespace
 
         for (const auto & authentication_method : user.authentication_methods)
         {
-            query->authentication_methods.push_back(authentication_method.toAST());
+            query->authentication_methods.push_back(authentication_method.toAST(attach_mode));
         }
 
         if (!user.settings.empty())
@@ -104,7 +101,7 @@ namespace
     ASTPtr getCreateQueryImpl(const Role & role, const AccessControl * access_control, bool attach_mode)
     {
         auto query = make_intrusive<ASTCreateRoleQuery>();
-        query->names.emplace_back(role.getName());
+        query->names = make_intrusive<ASTUserNamesWithHost>(role.getName());
         query->attach = attach_mode;
 
         if (!role.settings.empty())
@@ -166,6 +163,12 @@ namespace
         if (quota.key_type != QuotaKeyType::NONE)
             query->key_type = quota.key_type;
 
+        if (quota.ipv4_prefix_bits)
+            query->ipv4_prefix_bits = quota.ipv4_prefix_bits;
+
+        if (quota.ipv6_prefix_bits)
+            query->ipv6_prefix_bits = quota.ipv6_prefix_bits;
+
         query->all_limits.reserve(quota.all_limits.size());
 
         for (const auto & limits : quota.all_limits)
@@ -178,6 +181,7 @@ namespace
                 auto quota_type_i = static_cast<size_t>(quota_type);
                 create_query_limits.max[quota_type_i] = limits.max[quota_type_i];
             }
+            create_query_limits.profile_events_max = limits.profile_events_max;
             query->all_limits.push_back(create_query_limits);
         }
 
@@ -211,8 +215,7 @@ namespace
             const auto & filter = policy.filters[static_cast<size_t>(type)];
             if (!filter.empty())
             {
-                ParserExpression parser;
-                ASTPtr expr = parseQuery(parser, filter, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+                ASTPtr expr = parseRowPolicyFilter(policy.getName(), type, filter);
                 query->filters.emplace_back(type, std::move(expr));
             }
         }
@@ -306,9 +309,12 @@ std::vector<AccessEntityPtr> InterpreterShowCreateAccessEntityQuery::getEntities
     }
     else if (show_query.current_quota)
     {
-        auto usage = getContext()->getQuotaUsage();
-        if (usage)
-            entities.push_back(access_control.read<Quota>(usage->quota_id));
+        /// A user can be governed by several quotas at once (e.g. one keyed by IP address and another
+        /// by normalized query hash); all of them are enforced, so `SHOW CREATE QUOTA` must list every
+        /// current quota instead of an arbitrary single one (which would be inconsistent with
+        /// enforcement and depend on the unordered iteration over the governing quotas).
+        for (const auto & usage : getContext()->getQuotaUsages())
+            entities.push_back(access_control.read<Quota>(usage.quota_id));
     }
     else if (show_query.type == AccessEntityType::ROW_POLICY)
     {

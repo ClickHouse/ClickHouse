@@ -3,11 +3,18 @@
 #include <Interpreters/FileCache/FileSegment.h>
 #include <Interpreters/Context.h>
 #include <Common/ProfileEvents.h>
+#include <Common/filesystemHelpers.h>
+#include <Interpreters/FileCache/FileCacheUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ErrnoException.h>
+#include <Common/FailPoint.h>
 #include <Common/ThreadPool.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <filesystem>
+#include <unordered_set>
 #include <Interpreters/FileCache/FileSegmentInfo.h>
 
 namespace fs = std::filesystem;
@@ -16,13 +23,15 @@ namespace CurrentMetrics
 {
     extern const Metric FilesystemCacheDownloadQueueElements;
     extern const Metric FilesystemCacheDelayedCleanupElements;
+    extern const Metric FilesystemCacheCleanupHelperThreads;
+    extern const Metric FilesystemCacheCleanupHelperThreadsActive;
+    extern const Metric FilesystemCacheCleanupHelperThreadsScheduled;
     extern const Metric FilesystemCacheKeys;
 }
 
 namespace ProfileEvents
 {
-    extern const Event FilesystemCacheLockKeyMicroseconds;
-    extern const Event FilesystemCacheLockMetadataMicroseconds;
+    extern const Event FilesystemCacheLockOriginPoolMicroseconds;
     extern const Event FilesystemCacheCreatedKeyDirectories;
 }
 
@@ -34,6 +43,32 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int FILECACHE_ACCESS_DENIED;
+    extern const int CANNOT_RMDIR;
+    extern const int MEMORY_LIMIT_EXCEEDED;
+}
+
+namespace FailPoints
+{
+    extern const char file_cache_empty_key_directory_queue_memory_limit[];
+}
+
+namespace
+{
+
+/// Returns false when the directory is missing or not empty.
+bool removeDirectoryIfEmpty(const fs::path & directory)
+{
+    if (0 == ::rmdir(directory.c_str()))
+        return true;
+
+    /// Saved because building the exception message may change `errno`.
+    const int rmdir_errno = errno;
+    if (rmdir_errno == ENOENT || rmdir_errno == ENOTEMPTY || rmdir_errno == EEXIST)
+        return false;
+    ErrnoException::throwFromPathWithErrno(
+        ErrorCodes::CANNOT_RMDIR, directory, rmdir_errno, "Cannot remove directory {}", directory.string());
+}
+
 }
 
 FileSegmentMetadata::FileSegmentMetadata(FileSegmentPtr && file_segment_)
@@ -61,23 +96,29 @@ FileSegmentMetadata::FileSegmentMetadata(FileSegmentPtr && file_segment_)
 
 size_t FileSegmentMetadata::size() const
 {
+    auto metadata = file_segment->tryGetKeyMetadata();
+    if (metadata && metadata->useRealDiskSize())
+        return metadata->alignFileSize(file_segment->getReservedSize());
     return file_segment->getReservedSize();
 }
 
+
 KeyMetadata::KeyMetadata(
     const Key & key_,
-    const OriginInfo & origin_,
+    OriginInfoPtr origin_,
     const CacheMetadata * cache_metadata_,
     bool created_base_directory_)
     : key(key_)
-    , origin(origin_)
+    , origin(std::move(origin_))
     , cache_metadata(cache_metadata_)
     , created_base_directory(created_base_directory_)
 {
-    if (origin_ == FileCache::getInternalOrigin())
+    chassert(origin);
+
+    if (*origin == FileCache::getInternalOrigin())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot create key metadata with internal user id");
 
-    if (!origin_.weight.has_value())
+    if (!origin->weight.has_value())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot create key metadata without user weight");
 
     chassert(!created_base_directory || fs::exists(getPath()));
@@ -85,7 +126,7 @@ KeyMetadata::KeyMetadata(
 
 bool KeyMetadata::checkAccess(const UserID & user_id_) const
 {
-    return user_id_ == origin.user_id || user_id_ == FileCache::getInternalOrigin().user_id;
+    return user_id_ == origin->user_id || user_id_ == FileCache::getInternalOrigin().user_id;
 }
 
 void KeyMetadata::assertAccess(const UserID & user_id_) const
@@ -96,6 +137,34 @@ void KeyMetadata::assertAccess(const UserID & user_id_) const
                         "Metadata for key {} belongs to another user",
                         key.toString());
     }
+}
+
+CacheMetadata::OriginInfoPtr CacheMetadata::getOrCreateSharedOrigin(const OriginInfo & origin)
+{
+    OriginPoolKey pool_key{origin.user_id, origin.weight, origin.segment_type};
+    return origins.withShard(pool_key, [&](auto & map) -> OriginInfoPtr
+    {
+        auto it = map.find(pool_key);
+        if (it == map.end())
+            it = map.emplace(pool_key, std::make_shared<const OriginInfo>(origin)).first;
+        return it->second;
+    });
+}
+
+void CacheMetadata::removeSharedOrigins(const UserID & user_id)
+{
+    /// A single client can own several pool keys (distinct weight / segment_type), which the
+    /// pool spreads across shards by the full key's hash, so scan every shard.
+    origins.forEachShard([&](auto & map)
+    {
+        for (auto it = map.begin(); it != map.end();)
+        {
+            if (it->first.user_id == user_id)
+                it = map.erase(it);
+            else
+                ++it;
+        }
+    });
 }
 
 LockedKeyPtr KeyMetadata::lock()
@@ -120,7 +189,6 @@ LockedKeyPtr KeyMetadata::tryLock()
 
 LockedKeyPtr KeyMetadata::lockNoStateCheck()
 {
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheLockKeyMicroseconds);
     return std::make_unique<LockedKey>(shared_from_this());
 }
 
@@ -130,52 +198,50 @@ KeyMetadata::KeyState KeyMetadata::getState()
     return key_state;
 }
 
-bool KeyMetadata::createBaseDirectory(bool throw_if_failed)
+std::error_code KeyMetadata::createBaseDirectory()
 {
     if (created_base_directory.load())
-        return true;
+        return {};
 
     std::shared_lock lock(cache_metadata->key_prefix_directory_mutex);
 
     if (created_base_directory.load(std::memory_order_relaxed))
-        return true;
+        return {};
 
-    try
+    std::error_code ec;
+    fs::create_directories(getPath(), ec);
+
+    if (!ec)
     {
-        fs::create_directories(getPath());
         created_base_directory.store(true);
         ProfileEvents::increment(ProfileEvents::FilesystemCacheCreatedKeyDirectories);
     }
-    catch (const fs::filesystem_error & e)
-    {
-        created_base_directory = false;
+    else if (ec != std::errc::no_space_on_device && ec != std::errc::too_many_files_open)
+        LOG_TRACE(cache_metadata->log, "Failed to create base directory for key {}, {}", key, ec.message());
 
-        if (!throw_if_failed &&
-            (e.code() == std::errc::no_space_on_device
-                || e.code() == std::errc::read_only_file_system
-                || e.code() == std::errc::permission_denied
-                || e.code() == std::errc::too_many_files_open
-                || e.code() == std::errc::operation_not_permitted))
-        {
-            LOG_TRACE(cache_metadata->log, "Failed to create base directory for key {}, "
-                        "because no space left on device", key);
 
-            return false;
-        }
-        throw;
-    }
-
-    return true;
+    return ec;
 }
 
 std::string KeyMetadata::getPath() const
 {
-    return cache_metadata->getKeyPath(key, origin);
+    return cache_metadata->getKeyPath(key, *origin);
 }
 
 std::string KeyMetadata::getFileSegmentPath(const FileSegment & file_segment) const
 {
-    return cache_metadata->getFileSegmentPath(key, file_segment.offset(), file_segment.getKind(), origin);
+    /// A fully downloaded regular segment carries its size in the file name; until then
+    /// (while downloading) the file is named just by its offset. `hasSizeInFileName` tells
+    /// which of the two names the file currently has on disk.
+    std::optional<size_t> size;
+    if (file_segment.hasSizeInFileName())
+        size = file_segment.range().size();
+    return cache_metadata->getFileSegmentPath(key, file_segment.offset(), file_segment.getKind(), *origin, size);
+}
+
+std::string KeyMetadata::getFileSegmentPath(size_t offset, FileSegmentKind segment_kind, std::optional<size_t> size) const
+{
+    return cache_metadata->getFileSegmentPath(key, offset, segment_kind, *origin, size);
 }
 
 LoggerPtr KeyMetadata::logger() const
@@ -183,43 +249,89 @@ LoggerPtr KeyMetadata::logger() const
     return cache_metadata->log;
 }
 
+size_t KeyMetadata::alignFileSize(size_t file_size) const
+{
+    return cache_metadata->alignFileSize(file_size);
+}
+
+bool KeyMetadata::useRealDiskSize() const
+{
+    return cache_metadata->useRealDiskSize();
+}
+
 CacheMetadata::CacheMetadata(
     const std::string & path_,
     size_t background_download_queue_size_limit_,
     size_t background_download_threads_,
-    bool write_cache_per_user_directory_)
+    bool write_cache_per_user_directory_,
+    bool use_real_disk_size_,
+    size_t background_cleanup_threads_,
+    size_t background_cleanup_elements_per_thread_)
     : path(path_)
     , cleanup_queue(std::make_shared<CleanupQueue>())
     , download_queue(std::make_shared<DownloadQueue>(background_download_queue_size_limit_))
     , write_cache_per_user_directory(write_cache_per_user_directory_)
+    , use_real_disk_size(use_real_disk_size_)
     , log(getLogger("CacheMetadata"))
+    , origins(ProfileEvents::FilesystemCacheLockOriginPoolMicroseconds)
     , download_threads_num(background_download_threads_)
+    , max_cleanup_threads(background_cleanup_threads_)
+    , cleanup_elements_per_thread(background_cleanup_elements_per_thread_)
 {
+
 }
 
 CacheMetadata::~CacheMetadata() = default;
 
-String CacheMetadata::getFileNameForFileSegment(size_t offset, FileSegmentKind segment_kind)
+size_t CacheMetadata::alignFileSize(size_t file_size) const
 {
-    String file_suffix;
+    const size_t block_size = fs_block_size.load(std::memory_order_acquire);
+    if (block_size == 0)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Filesystem block size is not initialized for cache path {}", path);
+    return FileCacheUtils::roundUpToMultiple(file_size, block_size);
+}
+
+bool CacheMetadata::useRealDiskSize() const
+{
+    return use_real_disk_size;
+}
+
+void CacheMetadata::fillStatVFS()
+{
+    const auto stat = getStatVFS(path);
+    /// Use `f_frsize` (the fundamental filesystem block/fragment size), not `f_bsize` (the preferred I/O
+    /// block size), because on-disk space is accounted in `f_frsize` units (`f_blocks`, `f_bfree`, `f_bavail`
+    /// are all counted in `f_frsize`), and `FileCacheSettings` already computes total space via `f_frsize`.
+    /// Fall back to `f_bsize` when `f_frsize` is reported as zero.
+    const size_t block_size = stat.f_frsize != 0 ? stat.f_frsize : stat.f_bsize;
+    fs_block_size.store(block_size, std::memory_order_release);
+}
+
+String CacheMetadata::getFileNameForFileSegment(size_t offset, FileSegmentKind segment_kind, std::optional<size_t> size)
+{
     switch (segment_kind)
     {
         case FileSegmentKind::Ephemeral:
-            file_suffix = "_temporary";
-            break;
+            /// Temporary (ephemeral) segments are removed on startup, so there is no point
+            /// in encoding their size; keep the historic "_temporary" marker instead.
+            return std::to_string(offset) + "_temporary";
         case FileSegmentKind::Regular:
-            break;
+            /// `<offset>_<size>` once the segment is fully downloaded, just `<offset>` while
+            /// it is still being written (final size not yet known).
+            if (size.has_value())
+                return std::to_string(offset) + "_" + std::to_string(*size);
+            return std::to_string(offset);
     }
-    return std::to_string(offset) + file_suffix;
 }
 
 String CacheMetadata::getFileSegmentPath(
     const Key & key,
     size_t offset,
     FileSegmentKind segment_kind,
-    const OriginInfo & origin) const
+    const OriginInfo & origin,
+    std::optional<size_t> size) const
 {
-    return  fs::path(getKeyPath(key, origin)) / getFileNameForFileSegment(offset, segment_kind);
+    return fs::path(getKeyPath(key, origin)) / getFileNameForFileSegment(offset, segment_kind, size);
 }
 
 String CacheMetadata::getKeyPath(const Key & key, const OriginInfo & origin) const
@@ -227,14 +339,18 @@ String CacheMetadata::getKeyPath(const Key & key, const OriginInfo & origin) con
     const auto key_str = key.toString();
     const auto key_type_prefix = getKeyTypePrefix(origin.segment_type);
     if (write_cache_per_user_directory)
+    {
+        /// The id is a single path component: every carrier of a non-internal id rejects a NUL and
+        /// a '/' up front via `DistributedCache::getClientIDRejectionReason`.
+        chassert(!origin.user_id.contains('\0') && !origin.user_id.contains('/'));
         return fs::path(path) / key_type_prefix / fmt::format("{}.{}", origin.user_id, origin.weight.value()) / key_str.substr(0, 3) / key_str;
+    }
 
     return fs::path(path) / key_type_prefix / key_str.substr(0, 3) / key_str;
 }
 
 CacheMetadataGuard::Lock CacheMetadata::MetadataBucket::lock() const
 {
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheLockMetadataMicroseconds);
     return guard.lock();
 }
 
@@ -269,7 +385,7 @@ LockedKeyPtr CacheMetadata::lockKeyMetadata(
         if (key_not_found_policy == KeyNotFoundPolicy::RETURN_NULL)
             return nullptr;
 
-        if (key_state == KeyMetadata::KeyState::REMOVING)
+        if (key_state == KeyMetadata::KeyState::QUEUED_FOR_REMOVAL)
         {
             locked_metadata->removeFromCleanupQueue();
             LOG_DEBUG(log, "Removal of key {} is cancelled", key);
@@ -292,27 +408,47 @@ KeyMetadataPtr CacheMetadata::getKeyMetadata(
     const OriginInfo & origin,
     bool is_initial_load)
 {
-    auto & bucket = getMetadataBucket(key);
-    auto lock = bucket.lock();
-
-    auto it = bucket.find(key);
-    if (it == bucket.end())
+    KeyMetadataPtr result;
     {
-        if (key_not_found_policy == KeyNotFoundPolicy::THROW)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "No such key `{}` in cache", key);
-        if (key_not_found_policy == KeyNotFoundPolicy::THROW_LOGICAL)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "No such key `{}` in cache", key);
-        if (key_not_found_policy == KeyNotFoundPolicy::RETURN_NULL)
-            return nullptr;
+        auto & bucket = getMetadataBucket(key);
+        auto lock = bucket.lock();
 
-        it = bucket.emplace(
-            key, std::make_shared<KeyMetadata>(key, origin, this, is_initial_load)).first;
+        auto it = bucket.find(key);
+        if (it == bucket.end())
+        {
+            if (key_not_found_policy == KeyNotFoundPolicy::THROW)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "No such key `{}` in cache", key);
+            if (key_not_found_policy == KeyNotFoundPolicy::THROW_LOGICAL)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "No such key `{}` in cache", key);
+            if (key_not_found_policy == KeyNotFoundPolicy::RETURN_NULL)
+                return nullptr;
 
-        CurrentMetrics::add(CurrentMetrics::FilesystemCacheKeys);
+            it = bucket.emplace(
+                key, std::make_shared<KeyMetadata>(key, getOrCreateSharedOrigin(origin), this, is_initial_load)).first;
+
+            CurrentMetrics::add(CurrentMetrics::FilesystemCacheKeys);
+        }
+
+        it->second->assertAccess(origin.user_id);
+        result = it->second;
     }
 
-    it->second->assertAccess(origin.user_id);
-    return it->second;
+    /// Refresh idle-client TTL after releasing the bucket lock: prevents
+    /// lock-order inversion with the eviction task. Skip internal/common ids
+    /// and probe-only lookups (result == nullptr). The startup load is not a client
+    /// access, so it must not pass for one (the TTL counts from the load regardless).
+    if (result && on_client_access && !is_initial_load)
+    {
+        const auto & user_id = origin.user_id;
+        if (!user_id.empty()
+            && user_id != FileCache::getInternalOrigin().user_id
+            && user_id != FileCache::getCommonOrigin().user_id)
+        {
+            on_client_access(user_id);
+        }
+    }
+
+    return result;
 }
 
 bool CacheMetadata::isEmpty() const
@@ -341,7 +477,7 @@ void CacheMetadata::iterate(IterateFunc && func, const KeyMetadata::UserID & use
                 func(*locked_key);
                 continue;
             }
-            if (key_state == KeyMetadata::KeyState::REMOVING)
+            if (key_state == KeyMetadata::KeyState::QUEUED_FOR_REMOVAL)
                 continue;
 
             throw Exception(
@@ -508,9 +644,11 @@ CacheMetadata::IteratorPtr CacheMetadata::getIterator(const UserID & user_id)
     return std::make_unique<Iterator>(user_id, metadata_buckets);
 }
 
-void CacheMetadata::removeAllKeys(const UserID & user_id)
+bool CacheMetadata::removeAllKeys(const UserID & user_id, ThreadPool * pool)
 {
-    for (auto & bucket : metadata_buckets)
+    std::atomic<bool> fully_removed = true;
+
+    auto process_bucket = [&](MetadataBucket & bucket)
     {
         auto lock = bucket.lock();
         for (auto it = bucket.begin(); it != bucket.end();)
@@ -530,10 +668,48 @@ void CacheMetadata::removeAllKeys(const UserID & user_id)
                     it = removeEmptyKey(bucket, it, *locked_key, lock);
                     continue;
                 }
+                /// Non-releasable segments remain (held by some FileSegmentsHolder).
+                fully_removed = false;
             }
             ++it;
         }
+    };
+
+    if (pool)
+    {
+        std::atomic<size_t> next_bucket_index = 0;
+        auto worker = [&]
+        {
+            for (size_t i = next_bucket_index.fetch_add(1, std::memory_order_relaxed);
+                 i < metadata_buckets.size();
+                 i = next_bucket_index.fetch_add(1, std::memory_order_relaxed))
+            {
+                process_bucket(metadata_buckets[i]);
+            }
+        };
+
+        ThreadPoolCallbackRunnerLocal<void> runner(*pool, ThreadName::FILESYSTEM_CACHE_DROP);
+        /// The calling thread participates, so schedule one fewer worker.
+        const size_t extra_workers = std::min(pool->getMaxThreads(), metadata_buckets.size()) - 1;
+        for (size_t i = 0; i < extra_workers; ++i)
+            runner.enqueueAndKeepTrack(worker);
+        worker();
+        runner.waitForAllToFinishAndRethrowFirstError();
     }
+    else
+    {
+        for (auto & bucket : metadata_buckets)
+            process_bucket(bucket);
+    }
+
+    /// With all of this client's keys gone, the origins deduplicated for it in the pool are no
+    /// longer referenced by any key, so drop them too; otherwise the pool grows without bound as
+    /// clients come and go (e.g. idle-client TTL eviction). Skip when some segment is still held:
+    /// its key (and thus its shared origin) survives, and a re-access would re-create the entry.
+    if (fully_removed)
+        removeSharedOrigins(user_id);
+
+    return fully_removed;
 }
 
 void CacheMetadata::removeKey(const Key & key, bool if_exists, const UserID & user_id)
@@ -582,16 +758,16 @@ CacheMetadata::removeEmptyKey(
 
     LOG_TEST(log, "Key {} is removed from metadata", key);
 
-    const fs::path key_directory = getKeyPath(key, locked_key.getKeyMetadata()->origin);
+    const fs::path key_directory = getKeyPath(key, *locked_key.getKeyMetadata()->origin);
     const fs::path key_prefix_directory = key_directory.parent_path();
 
     try
     {
-        if (fs::exists(key_directory))
-        {
-            fs::remove_all(key_directory);
+        /// Why remove_all: because of migration to "file size in file name" we can have left over files in certain cases.
+        /// FIXME: Can we get rid of those leftovers?
+        /// Anyway remove_all here is safe since Key level lock is held throughout.
+        if (removeDirectoryIfEmpty(key_directory) || fs::remove_all(key_directory))
             LOG_TEST(log, "Directory ({}) for key {} removed", key_directory.string(), key);
-        }
     }
     catch (...)
     {
@@ -603,13 +779,21 @@ CacheMetadata::removeEmptyKey(
     try
     {
         std::unique_lock mutex(key_prefix_directory_mutex);
-        if (fs::exists(key_prefix_directory) && fs::is_empty(key_prefix_directory))
+        if (removeDirectoryIfEmpty(key_prefix_directory))
         {
-            fs::remove(key_prefix_directory);
             LOG_TEST(log, "Prefix directory ({}) for key {} removed", key_prefix_directory.string(), key);
-        }
 
-        /// TODO: Remove empty user directories.
+            /// Also drop the per-user-id directory once empty. Safe under the
+            /// same mutex: createBaseDirectory takes it as a shared_lock, so
+            /// no other thread can recreate this directory while we hold the
+            /// unique_lock here.
+            if (write_cache_per_user_directory)
+            {
+                const fs::path user_directory = key_prefix_directory.parent_path();
+                if (removeDirectoryIfEmpty(user_directory))
+                    LOG_TEST(log, "User directory ({}) for key {} removed", user_directory.string(), key);
+            }
+        }
     }
     catch (...)
     {
@@ -619,24 +803,102 @@ CacheMetadata::removeEmptyKey(
     return next_it;
 }
 
+void CacheMetadata::removeEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const Key & key)
+{
+    const auto key_directory = fs::path(key_prefix_directory) / key.toString();
+    {
+        auto & bucket = getMetadataBucket(key);
+        auto lock = bucket.lock();
+        if (bucket.contains(key) || !removeDirectoryIfEmpty(key_directory))
+            return;
+    }
+    LOG_DEBUG(log, "Removed empty key directory: {}", key_directory.string());
+}
+
+struct CleanupTask
+{
+    /// A key which has no file segments left.
+    explicit CleanupTask(const FileCacheKey & key_)
+        : key(key_), startup_leftover(false)
+    {
+    }
+
+    /// The key directories of one key prefix directory which the initial load found empty.
+    CleanupTask(std::string && key_prefix_path_, VectorWithMemoryTracking<FileCacheKey> && startup_leftover_keys_)
+        : startup_leftover(true)
+        , key_prefix_path(std::move(key_prefix_path_))
+        , startup_leftover_keys(std::move(startup_leftover_keys_))
+    {
+    }
+
+    /// Not set for a startup leftover.
+    FileCacheKey key{};
+    bool startup_leftover;
+    /// Set only for a startup leftover: its keys have no metadata to take the path from.
+    std::string key_prefix_path;
+    VectorWithMemoryTracking<FileCacheKey> startup_leftover_keys;
+    /// Emptied keys and empty key directories which were still waiting when this task was taken.
+    size_t backlog = 0;
+};
+
 class CleanupQueue
 {
-    friend class CacheMetadata;
 public:
     void add(const FileCacheKey & key)
     {
-        bool inserted = false;
+        {
+            std::lock_guard lock(mutex);
+            if (cancelled || !keys.insert(key).second)
+                return;
+            ++size;
+            CurrentMetrics::add(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
+        }
+        cv.notify_one();
+    }
+
+    void addEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const FileCacheKey & key)
+    {
         {
             std::lock_guard lock(mutex);
             if (cancelled)
                 return;
-            inserted = keys.insert(key).second;
-        }
-        if (inserted)
-        {
+
+            auto it = empty_key_directories_from_startup.try_emplace(key_prefix_directory).first;
+            SCOPE_EXIT({ if (it->second.empty()) empty_key_directories_from_startup.erase(it); });
+            it->second.push_back(key);
+            ++size;
             CurrentMetrics::add(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
-            cv.notify_one();
         }
+        cv.notify_one();
+    }
+
+    /// Waits for a task and returns nothing when the queue is cancelled.
+    std::optional<CleanupTask> waitAndPop()
+    {
+        std::unique_lock lock(mutex);
+        cv.wait(lock, [&] { return cancelled || size != 0; });
+        return popUnlocked();
+    }
+
+    /// Returns nothing when no task is waiting or the queue is cancelled.
+    std::optional<CleanupTask> tryPop()
+    {
+        std::lock_guard lock(mutex);
+        return popUnlocked();
+    }
+
+    /// For a failed initial load: a retried load would queue the same directories again.
+    void dropEmptyKeyDirectoriesFromStartup()
+    {
+        std::lock_guard lock(mutex);
+
+        size_t dropped_elements = 0;
+        for (const auto & [_, keys_from_startup] : empty_key_directories_from_startup)
+            dropped_elements += keys_from_startup.size();
+        size -= dropped_elements;
+        CurrentMetrics::sub(CurrentMetrics::FilesystemCacheDelayedCleanupElements, dropped_elements);
+
+        empty_key_directories_from_startup.clear();
     }
 
     void cancel()
@@ -644,61 +906,152 @@ public:
         {
             std::lock_guard lock(mutex);
             cancelled = true;
+
+            /// No task is taken from the queue after this point, so the ones which are left do not wait for cleanup anymore.
+            CurrentMetrics::sub(CurrentMetrics::FilesystemCacheDelayedCleanupElements, size);
+            size = 0;
+            keys.clear();
+            empty_key_directories_from_startup.clear();
         }
         cv.notify_all();
     }
 
 private:
+    /// Emptied keys go first. A task from startup is a whole key prefix directory, so that
+    /// the cleanup threads remove directories under different parents and take this mutex less often.
+    std::optional<CleanupTask> popUnlocked()
+    {
+        if (cancelled)
+            return {};
+
+        std::optional<CleanupTask> task;
+        size_t taken_elements = 1;
+        if (!keys.empty())
+        {
+            task.emplace(keys.extract(keys.begin()).value());
+        }
+        else if (!empty_key_directories_from_startup.empty())
+        {
+            auto node = empty_key_directories_from_startup.extract(empty_key_directories_from_startup.begin());
+            taken_elements = node.mapped().size();
+            task.emplace(std::move(node.key()), std::move(node.mapped()));
+        }
+        else
+        {
+            return {};
+        }
+
+        size -= taken_elements;
+        task->backlog = size;
+        CurrentMetrics::sub(CurrentMetrics::FilesystemCacheDelayedCleanupElements, taken_elements);
+        return task;
+    }
+
     std::unordered_set<FileCacheKey> keys;
-    mutable std::mutex mutex;
+    /// Key directories that the initial load found empty, by key prefix directory. There can be millions
+    /// of them, so the memory limit applies: the load does not queue a directory which goes over it.
+    UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<FileCacheKey>> empty_key_directories_from_startup;
+    /// Emptied keys plus key directories from startup.
+    size_t size = 0;
+    std::mutex mutex;
     std::condition_variable cv;
     bool cancelled = false;
 };
 
-void CacheMetadata::cleanupThreadFunc()
+void CacheMetadata::removeKeyIfStillQueuedForRemoval(const Key & key)
+{
+    auto & bucket = getMetadataBucket(key);
+    auto lock = bucket.lock();
+
+    auto it = bucket.find(key);
+    if (it == bucket.end())
+        return;
+
+    auto locked_key = it->second->lockNoStateCheck();
+    if (locked_key->getKeyState() == KeyMetadata::KeyState::QUEUED_FOR_REMOVAL)
+    {
+        removeEmptyKey(bucket, it, *locked_key, lock);
+    }
+}
+
+void CacheMetadata::runCleanupTask(const CleanupTask & task)
+{
+    if (!task.startup_leftover)
+    {
+        removeKeyIfStillQueuedForRemoval(task.key);
+        return;
+    }
+
+    for (const auto & key : task.startup_leftover_keys)
+    {
+        try
+        {
+            removeEmptyKeyDirectoryFromStartup(task.key_prefix_path, key);
+        }
+        catch (...)
+        {
+            /// The other directories of this task must still be removed.
+            tryLogCurrentException(log, __PRETTY_FUNCTION__);
+        }
+    }
+}
+
+void CacheMetadata::runCleanupUntilEmpty()
 {
     while (true)
     {
-        Key key;
-        {
-            std::unique_lock lock(cleanup_queue->mutex);
-            if (cleanup_queue->cancelled)
-                return;
-
-            auto & keys = cleanup_queue->keys;
-            if (keys.empty())
-            {
-                cleanup_queue->cv.wait(lock, [&](){ return cleanup_queue->cancelled || !keys.empty(); });
-                if (cleanup_queue->cancelled)
-                    return;
-            }
-
-            auto it = keys.begin();
-            key = *it;
-            keys.erase(it);
-        }
-
-        CurrentMetrics::sub(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
-
         try
         {
+            auto task = cleanup_queue->tryPop();
+            /// No task is waiting, so this helper thread is not needed anymore.
+            if (!task)
+                return;
+            runCleanupTask(*task);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, __PRETTY_FUNCTION__);
+        }
+    }
+}
 
-            auto & bucket = getMetadataBucket(key);
-            auto lock = bucket.lock();
+void CacheMetadata::cleanupThreadFunc()
+{
+    /// Helper threads are started when cleanup tasks pile up; each exits once it finds none left.
+    /// The queue is cancelled before this function returns, so joining them waits for one task at most,
+    /// which can be all the empty key directories of one key prefix directory.
+    /// This thread is one of `max_cleanup_threads`, and the pool needs room for one thread at least.
+    const size_t max_helper_threads = std::max<size_t>(1, max_cleanup_threads - 1);
+    ThreadPool helper_threads(
+        CurrentMetrics::FilesystemCacheCleanupHelperThreads,
+        CurrentMetrics::FilesystemCacheCleanupHelperThreadsActive,
+        CurrentMetrics::FilesystemCacheCleanupHelperThreadsScheduled,
+        /* max_threads */max_helper_threads,
+        /* max_free_threads */0,
+        /* queue_size */max_helper_threads);
 
-            auto it = bucket.find(key);
-            if (it == bucket.end())
-                continue;
+    while (true)
+    {
+        try
+        {
+            auto task = cleanup_queue->waitAndPop();
+            /// Only at shutdown: with an empty queue `waitAndPop` waits, and it returns nothing once cancelled.
+            if (!task)
+                return;
+            runCleanupTask(*task);
 
-            auto locked_key = it->second->lockNoStateCheck();
-            if (locked_key->getKeyState() == KeyMetadata::KeyState::REMOVING)
+            /// This thread counts as the first one.
+            const size_t running_threads = helper_threads.active() + 1;
+            if (running_threads < max_cleanup_threads
+                && task->backlog >= running_threads * cleanup_elements_per_thread
+                && helper_threads.trySchedule([this] { runCleanupUntilEmpty(); }))
             {
-                removeEmptyKey(bucket, it, *locked_key, lock);
+                LOG_DEBUG(log, "Started a helper cleanup thread: {} keys were waiting for cleanup", task->backlog);
             }
         }
         catch (...)
         {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
+            tryLogCurrentException(log, __PRETTY_FUNCTION__);
         }
     }
 }
@@ -892,6 +1245,7 @@ void CacheMetadata::downloadImpl(FileSegment & file_segment, std::optional<Memor
     if (offset != static_cast<size_t>(buf->getPosition()))
         buf->seek(offset, SEEK_SET);
 
+    FileCacheReserveAhead reserve_ahead;
     while (size_to_download && !buf->eof())
     {
         const auto available = buf->available();
@@ -901,7 +1255,11 @@ void CacheMetadata::downloadImpl(FileSegment & file_segment, std::optional<Memor
         size_to_download -= size;
 
         std::string failure_reason;
-        if (!file_segment.reserve(size, reserve_space_lock_wait_timeout_milliseconds, failure_reason))
+        /// Don't reserve ahead past this background pass.
+        const size_t reserve_hint = size + size_to_download;
+        if (!file_segment.reserve(
+                size, reserve_space_lock_wait_timeout_milliseconds, failure_reason,
+                /* reserve_stat */nullptr, reserve_hint, &reserve_ahead))
         {
             LOG_TEST(
                 log, "Failed to reserve space during background download "
@@ -1024,6 +1382,20 @@ bool KeyMetadata::addToDownloadQueue(FileSegmentPtr file_segment)
     return cache_metadata->download_queue->add(file_segment);
 }
 
+void CacheMetadata::addEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const Key & key)
+{
+    fiu_do_on(FailPoints::file_cache_empty_key_directory_queue_memory_limit,
+    {
+        throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint: the queue of empty key directories is over the memory limit");
+    });
+    cleanup_queue->addEmptyKeyDirectoryFromStartup(key_prefix_directory, key);
+}
+
+void CacheMetadata::dropEmptyKeyDirectoriesFromStartup()
+{
+    cleanup_queue->dropEmptyKeyDirectoriesFromStartup();
+}
+
 void KeyMetadata::addToCleanupQueue()
 {
     cache_metadata->cleanup_queue->add(key);
@@ -1046,15 +1418,15 @@ LockedKey::~LockedKey()
     /// will be REMOVED here and we will return in the check above.
     /// See comment near cleanupThreadFunc() for more details.
 
-    key_metadata->key_state = KeyMetadata::KeyState::REMOVING;
+    key_metadata->key_state = KeyMetadata::KeyState::QUEUED_FOR_REMOVAL;
     LOG_TEST(key_metadata->logger(), "Submitting key {} for removal", getKey());
     key_metadata->addToCleanupQueue();
 }
 
 void LockedKey::removeFromCleanupQueue()
 {
-    if (key_metadata->key_state != KeyMetadata::KeyState::REMOVING)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove non-removing");
+    if (key_metadata->key_state != KeyMetadata::KeyState::QUEUED_FOR_REMOVAL)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot cancel the removal of a key which is not queued for removal");
 
     /// Just mark key_state as "not to be removed", the cleanup thread will check it and skip the key.
     key_metadata->key_state = KeyMetadata::KeyState::ACTIVE;
@@ -1106,6 +1478,11 @@ KeyMetadata::iterator LockedKey::removeFileSegmentIfExists(size_t offset, bool c
     if (it == key_metadata->end())
         return {};
 
+    /// A segment still in use (e.g. being downloaded or read) must not be detached out from
+    /// under its holder; only releasable segments can be dropped unless removal is forced.
+    if (!can_be_broken && !it->second->releasable())
+        return {};
+
     auto file_segment = it->second->file_segment;
     return removeFileSegmentImpl(it, file_segment->lock(), can_be_broken, invalidate_queue_entry);
 }
@@ -1115,6 +1492,11 @@ KeyMetadata::iterator LockedKey::removeFileSegment(size_t offset, bool can_be_br
     auto it = key_metadata->find(offset);
     if (it == key_metadata->end())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "There is no offset {}", offset);
+
+    /// A segment still in use (e.g. being downloaded or read) must not be detached out from
+    /// under its holder; only releasable segments can be dropped unless removal is forced.
+    if (!can_be_broken && !it->second->releasable())
+        return {};
 
     auto file_segment = it->second->file_segment;
     return removeFileSegmentImpl(it, file_segment->lock(), can_be_broken, invalidate_queue_entry);

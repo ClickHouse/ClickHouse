@@ -1,3 +1,6 @@
+-- Disable force_primary_key_reverse_order: Tests data skipping index behavior sensitive to sort order
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS map_test_index_map_keys;
 CREATE TABLE map_test_index_map_keys
 (
@@ -17,9 +20,11 @@ SELECT * FROM map_test_index_map_keys WHERE map['K2'] = 'V2' SETTINGS force_data
 SELECT 'Equals with non existing key and default value';
 SELECT * FROM map_test_index_map_keys WHERE map['K3'] = '';
 SELECT 'Not equals with existing key';
-SELECT * FROM map_test_index_map_keys WHERE map['K0'] != 'V0' SETTINGS force_data_skipping_indices='map_bloom_filter_keys';
+SELECT * FROM map_test_index_map_keys WHERE map['K0'] != 'V0' SETTINGS force_data_skipping_indices='map_bloom_filter_keys'; -- { serverError INDEX_NOT_USED }
+SELECT * FROM map_test_index_map_keys WHERE map['K0'] != 'V0';
 SELECT 'Not equals with non existing key';
-SELECT * FROM map_test_index_map_keys WHERE map['K2'] != 'V2' SETTINGS force_data_skipping_indices='map_bloom_filter_keys';
+SELECT * FROM map_test_index_map_keys WHERE map['K2'] != 'V2' SETTINGS force_data_skipping_indices='map_bloom_filter_keys'; -- { serverError INDEX_NOT_USED }
+SELECT * FROM map_test_index_map_keys WHERE map['K2'] != 'V2';
 SELECT 'Not equals with non existing key and default value';
 SELECT * FROM map_test_index_map_keys WHERE map['K3'] != '';
 
@@ -30,9 +35,11 @@ SELECT * FROM map_test_index_map_keys WHERE map['K2'] IN 'V2' SETTINGS force_dat
 SELECT 'IN with non existing key and default value';
 SELECT * FROM map_test_index_map_keys WHERE map['K3'] IN '';
 SELECT 'NOT IN with existing key';
-SELECT * FROM map_test_index_map_keys WHERE map['K0'] NOT IN 'V0' SETTINGS force_data_skipping_indices='map_bloom_filter_keys';
+SELECT * FROM map_test_index_map_keys WHERE map['K0'] NOT IN 'V0' SETTINGS force_data_skipping_indices='map_bloom_filter_keys'; -- { serverError INDEX_NOT_USED }
+SELECT * FROM map_test_index_map_keys WHERE map['K0'] NOT IN 'V0';
 SELECT 'NOT IN with non existing key';
-SELECT * FROM map_test_index_map_keys WHERE map['K2'] NOT IN 'V2' SETTINGS force_data_skipping_indices='map_bloom_filter_keys';
+SELECT * FROM map_test_index_map_keys WHERE map['K2'] NOT IN 'V2' SETTINGS force_data_skipping_indices='map_bloom_filter_keys'; -- { serverError INDEX_NOT_USED }
+SELECT * FROM map_test_index_map_keys WHERE map['K2'] NOT IN 'V2';
 SELECT 'NOT IN with non existing key and default value';
 SELECT * FROM map_test_index_map_keys WHERE map['K3'] NOT IN '';
 
@@ -78,9 +85,11 @@ SELECT * FROM map_test_index_map_values WHERE map['K2'] = 'V2' SETTINGS force_da
 SELECT 'Equals with non existing key and default value';
 SELECT * FROM map_test_index_map_values WHERE map['K3'] = '';
 SELECT 'Not equals with existing key';
-SELECT * FROM map_test_index_map_values WHERE map['K0'] != 'V0' SETTINGS force_data_skipping_indices='map_bloom_filter_values';
+SELECT * FROM map_test_index_map_values WHERE map['K0'] != 'V0' SETTINGS force_data_skipping_indices='map_bloom_filter_values'; -- { serverError INDEX_NOT_USED }
+SELECT * FROM map_test_index_map_values WHERE map['K0'] != 'V0';
 SELECT 'Not equals with non existing key';
-SELECT * FROM map_test_index_map_values WHERE map['K2'] != 'V2' SETTINGS force_data_skipping_indices='map_bloom_filter_values';
+SELECT * FROM map_test_index_map_values WHERE map['K2'] != 'V2' SETTINGS force_data_skipping_indices='map_bloom_filter_values'; -- { serverError INDEX_NOT_USED }
+SELECT * FROM map_test_index_map_values WHERE map['K2'] != 'V2';
 SELECT 'Not equals with non existing key and default value';
 SELECT * FROM map_test_index_map_values WHERE map['K3'] != '';
 SELECT 'IN with existing key';
@@ -90,9 +99,11 @@ SELECT * FROM map_test_index_map_values WHERE map['K2'] IN 'V2' SETTINGS force_d
 SELECT 'IN with non existing key and default value';
 SELECT * FROM map_test_index_map_values WHERE map['K3'] IN '';
 SELECT 'NOT IN with existing key';
-SELECT * FROM map_test_index_map_values WHERE map['K0'] NOT IN 'V0' SETTINGS force_data_skipping_indices='map_bloom_filter_values';
+SELECT * FROM map_test_index_map_values WHERE map['K0'] NOT IN 'V0' SETTINGS force_data_skipping_indices='map_bloom_filter_values'; -- { serverError INDEX_NOT_USED }
+SELECT * FROM map_test_index_map_values WHERE map['K0'] NOT IN 'V0';
 SELECT 'NOT IN with non existing key';
-SELECT * FROM map_test_index_map_values WHERE map['K2'] NOT IN 'V2' SETTINGS force_data_skipping_indices='map_bloom_filter_values';
+SELECT * FROM map_test_index_map_values WHERE map['K2'] NOT IN 'V2' SETTINGS force_data_skipping_indices='map_bloom_filter_values'; -- { serverError INDEX_NOT_USED }
+SELECT * FROM map_test_index_map_values WHERE map['K2'] NOT IN 'V2';
 SELECT 'NOT IN with non existing key and default value';
 SELECT * FROM map_test_index_map_values WHERE map['K3'] NOT IN '';
 

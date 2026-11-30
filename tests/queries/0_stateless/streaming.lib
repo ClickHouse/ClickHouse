@@ -9,7 +9,8 @@ STREAMING_TABLE_SETTINGS="\
     part_minmax_index_columns = 'with_block_number_offset'"
 
 # Default client invocation for streaming-queries tests.
-STREAMING_CLIENT="$CLICKHOUSE_CLIENT --enable_streaming_queries=1 --use_skip_indexes_on_data_read=0"
+# `force_primary_key_reverse_order` is disabled because streaming reads follow the ascending block number order.
+STREAMING_CLIENT="$CLICKHOUSE_CLIENT --enable_streaming_queries=1 --use_skip_indexes_on_data_read=0 --force_primary_key_reverse_order=0"
 
 spawn()
 {
@@ -32,6 +33,7 @@ read_until()
 {
     local fifo="$1"
     local stop_string="$2"
+    local target_count="${3:-1}"
 
     # Check if the FIFO file exists
     if [[ ! -p "$fifo" ]]; then
@@ -39,11 +41,15 @@ read_until()
         return 1
     fi
 
+    local seen=0
     while IFS= read -r line; do
         echo $line
 
         if [[ "$line" == *"$stop_string"* ]]; then
-            break
+            seen=$((seen + 1))
+            if (( seen >= target_count )); then
+                break
+            fi
         fi
     done <"$fifo"
 }
