@@ -60,6 +60,9 @@ SELECT 'number as text uses the index', count() FROM t_number_text WHERE toStrin
 SETTINGS date_time_output_format = 'iso', output_format_decimal_trailing_zeros = 1, force_primary_key = 1;
 SELECT 'integer comparison uses the index', count() FROM t_if_common_type WHERE if(x > 5, x, 0) = 7
 SETTINGS decimal_check_overflow = 0, validate_enum_literals_in_operators = 0, force_primary_key = 1;
+-- The other arguments are not used when the first one cannot be `NULL`, so they need no common type.
+SELECT 'coalesce of intervals', coalesce(toIntervalMonth(number), toIntervalDay(1)), ifNull(toIntervalMonth(number), toIntervalDay(1))
+FROM numbers(1);
 SELECT 'least of two uses the index', count() FROM t_least_two WHERE least(a, b) = 5
 SETTINGS least_greatest_legacy_null_behavior = 1, force_primary_key = 1;
 -- `formatRow` only writes, so the settings of reading formats do not change its result, except the delimiters of `HiveText`.

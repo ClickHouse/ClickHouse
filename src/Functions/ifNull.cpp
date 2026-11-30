@@ -19,6 +19,7 @@ namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace
@@ -32,7 +33,8 @@ class FunctionIfNull final : public IFunction
 public:
     static constexpr auto name = "ifNull";
 
-    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+    static constexpr FunctionResultSetting result_settings[]
+        = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype, Setting::session_timezone};
 
     explicit FunctionIfNull(ContextPtr context, bool use_variant_as_common_type_, bool allow_lossy_numeric_supertype_)
         : is_not_null(FunctionFactory::instance().get("isNotNull", context))
@@ -50,9 +52,20 @@ public:
     }
 
     [[nodiscard]] bool resultDependsOnSetting(
-        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        return commonTypeResultDependsOnSetting(setting, arguments);
+        /// The same types as `getReturnTypeImpl`: the second argument is not used when the first one cannot be `NULL`.
+        DataTypes types = arguments;
+        if (arguments.size() == 2)
+        {
+            if (arguments[0]->onlyNull())
+                types = {arguments[1]};
+            else if (!canContainNull(*arguments[0]))
+                types = {arguments[0]};
+            else
+                types = {removeNullable(arguments[0]), arguments[1]};
+        }
+        return commonTypeResultDependsOnSetting(setting, types, result_type);
     }
 
     [[nodiscard]] std::string getName() const override

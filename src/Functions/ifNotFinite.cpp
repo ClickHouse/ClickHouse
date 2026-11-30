@@ -12,6 +12,7 @@ namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace
@@ -24,7 +25,8 @@ public:
     static constexpr auto name = "ifNotFinite";
 
     /// Of the `if` it is computed with.
-    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+    static constexpr FunctionResultSetting result_settings[]
+        = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype, Setting::session_timezone};
 
     explicit FunctionIfNotFinite(ContextPtr context)
         : is_finite(FunctionFactory::instance().get("isFinite", context))
@@ -38,9 +40,9 @@ public:
     }
 
     [[nodiscard]] bool resultDependsOnSetting(
-        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        return commonTypeResultDependsOnSetting(setting, arguments);
+        return commonTypeResultDependsOnSetting(setting, arguments, result_type);
     }
 
     [[nodiscard]] std::string getName() const override

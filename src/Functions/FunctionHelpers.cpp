@@ -734,12 +734,26 @@ bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, con
     return true;
 }
 
-bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & types)
+bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & types, const DataTypePtr & result_type)
 {
     /// Both settings are used only when the types have no lossless common type.
     if (setting == FunctionResultSetting(Setting::use_variant_as_common_type)
         || setting == FunctionResultSetting(Setting::allow_lossy_numeric_supertype))
         return types.size() > 1 && !tryGetLeastSupertype(types);
+
+    /// A `Date` becomes a time of the common type in the time zone of the session, e.g. `if(c, d, dt)` of a `Date32` and a
+    /// `DateTime64` without an explicit time zone.
+    if (setting == FunctionResultSetting(Setting::session_timezone))
+    {
+        auto has_implicit_time_zone = [](const IDataType & type)
+        {
+            const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
+            return time_zone && !time_zone->hasExplicitTimeZone();
+        };
+        return result_type && anyInTypeTree(*result_type, has_implicit_time_zone)
+            && std::ranges::any_of(types, [](const DataTypePtr & type)
+                { return anyInTypeTree(*type, [](const IDataType & element) { return isDateOrDate32(element); }); });
+    }
     return true;
 }
 

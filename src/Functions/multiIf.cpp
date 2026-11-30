@@ -42,6 +42,7 @@ namespace Setting
     extern const SettingsBool optimize_if_transform_strings_to_enum;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace ErrorCodes
@@ -70,7 +71,8 @@ class FunctionMultiIf final : public FunctionIfBase
 public:
     static constexpr auto name = "multiIf";
 
-    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+    static constexpr FunctionResultSetting result_settings[]
+        = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype, Setting::session_timezone};
 
     static FunctionPtr create(ContextPtr context_)
     {
@@ -101,14 +103,14 @@ public:
 
     /// The branches are the arguments after each condition and the last one.
     [[nodiscard]] bool resultDependsOnSetting(
-        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
         DataTypes branches;
         for (size_t i = 1; i < arguments.size(); i += 2)
             branches.push_back(arguments[i]);
         if (!arguments.empty())
             branches.push_back(arguments.back());
-        return commonTypeResultDependsOnSetting(setting, branches);
+        return commonTypeResultDependsOnSetting(setting, branches, result_type);
     }
 
     [[nodiscard]] String getName() const override { return name; }

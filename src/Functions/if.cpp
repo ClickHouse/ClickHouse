@@ -48,6 +48,7 @@ namespace Setting
     extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
     extern const SettingsBool optimize_if_transform_strings_to_enum;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace ErrorCodes
@@ -285,7 +286,8 @@ class FunctionIf final : public FunctionIfBase
 public:
     static constexpr auto name = "if";
 
-    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+    static constexpr FunctionResultSetting result_settings[]
+        = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype, Setting::session_timezone};
 
     static FunctionPtr create(ContextPtr context)
     {
@@ -304,9 +306,9 @@ public:
     }
 
     [[nodiscard]] bool resultDependsOnSetting(
-        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        return arguments.size() != 3 || commonTypeResultDependsOnSetting(setting, {arguments[1], arguments[2]});
+        return arguments.size() != 3 || commonTypeResultDependsOnSetting(setting, {arguments[1], arguments[2]}, result_type);
     }
 
 private:

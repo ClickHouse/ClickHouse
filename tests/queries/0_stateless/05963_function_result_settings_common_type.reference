@@ -1,6 +1,6 @@
-declared	array	['use_variant_as_common_type','allow_lossy_numeric_supertype']
-declared	if	['use_variant_as_common_type','allow_lossy_numeric_supertype']
-declared	map	['use_variant_as_common_type','allow_lossy_numeric_supertype']
+declared	array	['use_variant_as_common_type','allow_lossy_numeric_supertype','session_timezone']
+declared	if	['use_variant_as_common_type','allow_lossy_numeric_supertype','session_timezone']
+declared	map	['use_variant_as_common_type','allow_lossy_numeric_supertype','session_timezone']
 array lossy expected	1
 array lossy	1
 if lossy expected	1
@@ -13,6 +13,7 @@ empty uses the index	10
 least of three uses the index	1
 number as text uses the index	1
 integer comparison uses the index	1
+coalesce of intervals	0	0
 least of two uses the index	1
 format row input settings	0
 format row output settings	2

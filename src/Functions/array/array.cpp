@@ -24,6 +24,7 @@ namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsTimezone session_timezone;
 }
 
 /// array(c1, c2, ...) - create an array.
@@ -32,7 +33,8 @@ class FunctionArray final : public IFunction
 public:
     static constexpr auto name = "array";
 
-    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+    static constexpr FunctionResultSetting result_settings[]
+        = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype, Setting::session_timezone};
 
     explicit FunctionArray(bool use_variant_as_common_type_ = false, bool allow_lossy_numeric_supertype_ = false)
         : use_variant_as_common_type(use_variant_as_common_type_)
@@ -47,9 +49,9 @@ public:
     }
 
     [[nodiscard]] bool resultDependsOnSetting(
-        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        return commonTypeResultDependsOnSetting(setting, arguments);
+        return commonTypeResultDependsOnSetting(setting, arguments, result_type);
     }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }

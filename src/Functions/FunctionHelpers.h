@@ -240,10 +240,11 @@ bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, con
 /// always applies.
 bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type);
 
-/// For `resultDependsOnSetting` of a function that returns a common type of `types`, e.g. the branches of `if` or the elements of
-/// `array`: `use_variant_as_common_type` and `allow_lossy_numeric_supertype` apply only when `types` have no lossless common type.
-/// Any other setting always applies.
-bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & types);
+/// For `resultDependsOnSetting` of a function that returns `result_type`, a common type of `types`, e.g. the branches of `if` or the
+/// elements of `array`: `use_variant_as_common_type` and `allow_lossy_numeric_supertype` apply only when `types` have no lossless
+/// common type, and `session_timezone` only when a `Date` becomes a time without an explicit time zone. Any other setting always
+/// applies.
+bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & types, const DataTypePtr & result_type);
 
 bool isDecimalOrNullableDecimal(const DataTypePtr & type);
 bool isLowCardinalityType(const IDataType & type);

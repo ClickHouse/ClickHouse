@@ -60,18 +60,18 @@ public:
     }
     /// The values are the arguments after each `WHEN` value and the last one, and the expression is compared with each `WHEN` value.
     [[nodiscard]] bool resultDependsOnSetting(
-        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
+        DataTypes values;
+        for (size_t i = 2; i < arguments.size(); i += 2)
+            values.push_back(arguments[i]);
+        if (!arguments.empty())
+            values.push_back(arguments.back());
         if (setting == FunctionResultSetting(Setting::use_variant_as_common_type)
             || setting == FunctionResultSetting(Setting::allow_lossy_numeric_supertype))
-        {
-            DataTypes values;
-            for (size_t i = 2; i < arguments.size(); i += 2)
-                values.push_back(arguments[i]);
-            if (!arguments.empty())
-                values.push_back(arguments.back());
-            return commonTypeResultDependsOnSetting(setting, values);
-        }
+            return commonTypeResultDependsOnSetting(setting, values, result_type);
+        if (setting == FunctionResultSetting(Setting::session_timezone) && commonTypeResultDependsOnSetting(setting, values, result_type))
+            return true;
 
         for (size_t i = 1; i + 1 < arguments.size(); i += 2)
         {

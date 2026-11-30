@@ -22,6 +22,7 @@ namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace
@@ -35,7 +36,8 @@ class FunctionCoalesce final : public IFunction
 public:
     static constexpr auto name = "coalesce";
 
-    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+    static constexpr FunctionResultSetting result_settings[]
+        = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype, Setting::session_timezone};
 
     static FunctionPtr create(ContextPtr context)
     {
@@ -45,9 +47,21 @@ public:
     }
 
     [[nodiscard]] bool resultDependsOnSetting(
-        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
-        return commonTypeResultDependsOnSetting(setting, arguments);
+        /// The same types as `getReturnTypeImpl`: the arguments after the first one that cannot be `NULL` are not used.
+        DataTypes types;
+        for (const auto & type : arguments)
+        {
+            if (type->onlyNull())
+                continue;
+            types.push_back(type);
+            if (!canContainNull(*type))
+                break;
+        }
+        for (size_t i = 0; i + 1 < types.size(); ++i)
+            types[i] = removeNullable(types[i]);
+        return commonTypeResultDependsOnSetting(setting, types, result_type);
     }
 
     explicit FunctionCoalesce(ContextPtr context, bool use_variant_as_common_type_, bool allow_lossy_numeric_supertype_)
