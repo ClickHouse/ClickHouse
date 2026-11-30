@@ -670,10 +670,11 @@ struct ImplCityHash64
 
     static auto combineHashes(UInt64 h1, UInt64 h2) { return CityHash_v1_0_2::Hash128to64(uint128_t(h1, h2)); }
     static auto apply(const char * s, const size_t len) { return CityHash_v1_0_2::CityHash64(s, len); }
-    /// Values of a fixed size (UUIDs, numbers) are hashed inline, see `CityHash64UpTo16`.
+    /// Values of `UUID`, `IPv6`, `(U)Int128` and `Decimal` of up to 16 bytes are hashed inline, see `CityHash64UpTo16`.
+    /// Integers of up to 8 bytes are hashed with `intHash64` (`use_int_hash_for_pods`).
     template <size_t size>
     requires (size <= 16)
-    static auto applyFixedSize(const char * s) { return CityHash_v1_0_2::CityHash64UpTo16(s, size); }
+    static auto applyFixedSize(const char * s) { return CityHash_v1_0_2::CityHash64UpTo16<size>(s); }
     static constexpr bool use_int_hash_for_pods = true;
     static constexpr bool return_bigint_instead_of_fixedstring = false;
 };
