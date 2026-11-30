@@ -2056,6 +2056,11 @@ Timeouts for interserver HTTP communication. Only available in ClickHouse
 Cloud
 )", 0, \
         {"25.1", 10000, 10000, "Cloud sync"}) \
+    DECLARE(UInt64, shared_merge_tree_metadata_cache_hint_receive_timeout_ms, 1000, R"(
+Timeout for receiving a metadata cache hint for a part from another replica. After it the next replica is asked, and
+then the metadata is read from Keeper. Only available in ClickHouse Cloud
+)", 0, \
+        {"26.12", 10000, 1000, "New setting. The previous value is the timeout that `shared_merge_tree_interserver_http_timeout_ms` gave to these requests."}) \
     DECLARE(UInt64, shared_merge_tree_max_replicas_for_parts_deletion, 10, R"(
 Max replicas which will participate in parts deletion (killer thread). Only
 available in ClickHouse Cloud
