@@ -1494,13 +1494,10 @@ void StorageObjectStorageQueue::commit(
 {
     ProfileEvents::increment(ProfileEvents::ObjectStorageQueueProcessedRows, inserted_rows);
 
-    /// A committing SELECT can still read (and will commit) files of this queue; committing now would move the
-    /// processed pointer past them. Skip the commit: the SELECT commits them, or the next background commit after release.
+    /// A committing SELECT may still hold the queue's locks; wait for its release, then commit normally: files its
+    /// commit overtook are marked processed by the strict commit without moving the pointer.
     if (CommittingSelectLocks::isLocked(&metadata))
-    {
         CommittingSelectLocks::waitUnlocked(&metadata, shutdown_called);
-        return;
-    }
 
     Coordination::Requests requests;
     StoredObjects successful_objects;
@@ -2415,8 +2412,9 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::isLocked(const ObjectStor
 
 void StorageObjectStorageQueue::CommittingSelectLocks::waitUnlocked(const ObjectStorageQueueMetadata * metadata, bool shutdown_called)
 {
+    /// Blocks while a committing SELECT holds the queue's locks; returns once released (or the table is dropped).
     std::unique_lock guard(mutex);
-    while (!locked_queues.contains(metadata))
+    while (locked_queues.contains(metadata))
     {
         if (shutdown_called)
             throw Exception(ErrorCodes::TABLE_IS_DROPPED,
