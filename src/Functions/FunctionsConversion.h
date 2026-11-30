@@ -1495,8 +1495,18 @@ struct ConvertThroughParsing
     {
         /// In case of FixedString, skip zero padding at the end.
         if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
-            while (!in.eof() && *in.position() == 0)
-                ++in.position();
+        {
+            while (!in.eof())
+            {
+                char * pos = in.position();
+                char * end = in.buffer().end();
+                while (pos < end && *pos == 0)
+                    ++pos;
+                in.position() = pos;
+                if (pos != end)
+                    break;
+            }
+        }
 
         if (in.eof())
             return true;
