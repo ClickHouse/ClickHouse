@@ -29,7 +29,11 @@ const FullSortingMergeJoin * getMemberJoin(const QueryPlan::Node & node)
 
     const auto & join = join_step->getJoin();
     const auto * merge_join = typeid_cast<const FullSortingMergeJoin *>(join.get());
-    if (!merge_join || merge_join->isParallel())
+    /// Only plain `full_sorting_merge`. The other algorithms that build this join name their own way of
+    /// parallelizing it: `parallel_full_sorting_merge` scatters by the hash of the keys, `parallel_sorted_merge`
+    /// is sharded by primary key ranges whatever `query_plan_join_shard_by_pk_ranges` says, and `sorted_merge`
+    /// is never sharded. The multiway join is sharded by that setting alone, so it would override them.
+    if (!merge_join || merge_join->getSelectedAlgorithm() != JoinAlgorithm::FULL_SORTING_MERGE)
         return nullptr;
 
     const auto & table_join = join->getTableJoin();
