@@ -27,7 +27,7 @@ namespace DB
   * element types of `GPU::uploadTypeOrThrow`, and of a filter, the rows it keeps. The work that makes them is queued on
   * `stream`, and the memory they view is freed in its order once the chunk is gone.
   *
-  * Between the processors of the steps, a chunk of no columns carries it in its chunk info, see `chunkOf`.
+  * Between the processors of the steps, a chunk of no columns carries it in its chunk info, see `toChunk`.
   */
 class GPUChunk
 {
@@ -56,7 +56,7 @@ public:
 
     /// For the work queued on `to` from now on, which waits on the device for the work queued on the stream of the chunk
     /// until now. The stream of the chunk waits for `to` before it frees the memory. Once.
-    void takeOn(cuda::stream_ref to);
+    void useOn(cuda::stream_ref to);
 
 private:
     /// Outlives what is held, which is freed in its order.
@@ -65,7 +65,7 @@ private:
     std::vector<GPU::DeviceColumnView> device_columns;
     GPU::DeviceBitmask kept_rows;
     std::vector<std::shared_ptr<const void>> held;
-    std::optional<cuda::stream_ref> taken_on;
+    std::optional<cuda::stream_ref> used_on;
 };
 
 using GPUChunkPtr = std::shared_ptr<GPUChunk>;
@@ -92,10 +92,10 @@ private:
 };
 
 /// A chunk of no columns, which carries `chunk`.
-Chunk chunkOf(GPUChunkPtr chunk);
+Chunk toChunk(GPUChunkPtr chunk);
 
 /// The rows on the device that `chunk` carries; `processor` takes them.
-GPUChunkPtr gpuChunkOf(Chunk & chunk, std::string_view processor);
+GPUChunkPtr extractGPUChunk(Chunk & chunk, std::string_view processor);
 
 /// Of a step on the GPU: one that takes each stream on its own, a chunk after a chunk, keeps the streams and the order of
 /// the rows; one that does not, as the lanes and the merges of `GPUAggregatingStep`, keeps neither.

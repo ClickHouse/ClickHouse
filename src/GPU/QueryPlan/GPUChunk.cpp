@@ -38,16 +38,16 @@ GPUChunk::GPUChunk(std::shared_ptr<GPU::StreamPtr> stream_, size_t rows_)
 
 GPUChunk::~GPUChunk()
 {
-    if (taken_on)
+    if (used_on)
     {
         try
         {
-            GPU::GPUPromise<void>(*taken_on).fulfill().waitOn(stream());
+            GPU::GPUPromise<void>(*used_on).fulfill().waitOn(stream());
         }
         catch (...)
         {
             tryLogCurrentException(__PRETTY_FUNCTION__);
-            cudaStreamSynchronize(taken_on->get());
+            cudaStreamSynchronize(used_on->get());
         }
     }
 
@@ -83,15 +83,15 @@ void GPUChunk::hold(std::shared_ptr<const void> memory)
     held.push_back(std::move(memory));
 }
 
-void GPUChunk::takeOn(cuda::stream_ref to)
+void GPUChunk::useOn(cuda::stream_ref to)
 {
-    if (taken_on)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU taken on a stream twice");
+    if (used_on)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU used on a stream twice");
     GPU::GPUPromise<void>(stream()).fulfill().waitOn(to);
-    taken_on = to;
+    used_on = to;
 }
 
-Chunk chunkOf(GPUChunkPtr chunk)
+Chunk toChunk(GPUChunkPtr chunk)
 {
     /// A chunk of no rows is skipped by the transforms, and the rows a filter left out are still in the columns.
     Chunk result(Columns{}, std::max<size_t>(chunk->rows(), 1));
@@ -99,7 +99,7 @@ Chunk chunkOf(GPUChunkPtr chunk)
     return result;
 }
 
-GPUChunkPtr gpuChunkOf(Chunk & chunk, std::string_view processor)
+GPUChunkPtr extractGPUChunk(Chunk & chunk, std::string_view processor)
 {
     const auto info = chunk.getChunkInfos().extract<GPUChunkInfo>();
     if (!info)

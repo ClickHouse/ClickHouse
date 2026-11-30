@@ -39,7 +39,7 @@ public:
 protected:
     void transform(Chunk & chunk) override
     {
-        const GPUChunkPtr device = gpuChunkOf(chunk, getName());
+        const GPUChunkPtr device = extractGPUChunk(chunk, getName());
         chunk.clear();
 
         std::vector<GPU::DeviceColumnView> from;

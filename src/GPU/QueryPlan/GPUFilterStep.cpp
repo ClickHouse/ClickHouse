@@ -58,7 +58,7 @@ public:
 protected:
     void transform(Chunk & chunk) override
     {
-        const GPUChunkPtr device = gpuChunkOf(chunk, getName());
+        const GPUChunkPtr device = extractGPUChunk(chunk, getName());
         const size_t rows = device->rows();
         const std::vector<GPU::GPUExpressionInput> inputs = launches.inputsOn(*device, positions);
 
@@ -68,7 +68,7 @@ protected:
             launches.expression(), {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, words, device->stream());
         device->hold(std::move(mask));
         device->keep({.words = reinterpret_cast<const uint32_t *>(words), .rows = rows});
-        chunk = chunkOf(device);
+        chunk = toChunk(device);
     }
 
 private:
