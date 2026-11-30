@@ -515,7 +515,6 @@ const ObjectColumnJSONParser::Element & ObjectColumnJSONParser::decode(const Ele
     result.parser = this;
     if (binary_type_index == BinaryTypeIndex::String)
     {
-        /// The value is read in place.
         ++buf.position();
         UInt64 size = 0;
         readVarUInt(size, buf);
