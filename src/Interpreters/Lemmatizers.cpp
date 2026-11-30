@@ -114,11 +114,13 @@ Lemmatizer::Lemma Lemmatizer::lemmatize(std::string_view word) const
 
         if (flags & FLAG_SUFFIX)
         {
-            size_t suffix_length = readByte(cur);
+            /// The length is at most 255, keep the arithmetic signed: `pos` may become negative here.
+            ssize_t suffix_length = readByte(cur);
             ++cur;
 
             pos -= suffix_length;
-            if (pos < 0 || read_bytes(cur, suffix_length) != word.substr(static_cast<size_t>(pos), suffix_length))
+            if (pos < 0
+                || read_bytes(cur, static_cast<size_t>(suffix_length)) != word.substr(static_cast<size_t>(pos), static_cast<size_t>(suffix_length)))
             {
                 node = parent;
                 break;
@@ -127,7 +129,7 @@ Lemmatizer::Lemma Lemmatizer::lemmatize(std::string_view word) const
             if (!(flags & FLAG_INTERNAL))
                 break;
 
-            cur += suffix_length;
+            cur += static_cast<size_t>(suffix_length);
         }
 
         if (!(flags & FLAG_INTERNAL))
