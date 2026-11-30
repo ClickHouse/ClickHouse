@@ -575,6 +575,80 @@ DictionaryBlockRanges blocksMatchingTokenKeyRanges(
     return merged_ranges;
 }
 
+/// Marks the blocks in [`range_begin`, `range_end`) whose key range, up to the next block's first token, holds a token accepted by `automaton`.
+void markBlocksAcceptedByAutomaton(
+    const DictionarySparseIndex & sparse_index,
+    const TextIndexDictionaryDFA & automaton,
+    size_t range_begin,
+    size_t range_end,
+    PaddedPODArray<UInt8> & accepted_blocks)
+{
+    using AutomatonResult = TextIndexDictionaryDFA::Cursor::Result;
+    TextIndexDictionaryDFA::Cursor cursor(automaton);
+    String lower_bound;
+
+    size_t block_idx = range_begin;
+    while (block_idx < range_end)
+    {
+        if (accepted_blocks[block_idx])
+        {
+            ++block_idx;
+            continue;
+        }
+
+        std::optional<std::string_view> next_block_token;
+        if (block_idx + 1 < sparse_index.size())
+            next_block_token = sparse_index.getToken(block_idx + 1);
+
+        if (automaton.acceptsInRange(sparse_index.getToken(block_idx), next_block_token))
+        {
+            accepted_blocks[block_idx] = 1;
+            ++block_idx;
+            continue;
+        }
+
+        if (!next_block_token)
+            break;
+
+        /// Skip the blocks which end before the next possible match.
+        auto result = cursor.next(*next_block_token, lower_bound);
+        if (result == AutomatonResult::Exhausted)
+            break;
+
+        ++block_idx;
+        if (result == AutomatonResult::Seek)
+            block_idx = std::max(block_idx, sparse_index.upperBound(lower_bound) - 1);
+    }
+}
+
+/// Ascending, non-overlapping ranges of the blocks in `block_ranges` which can hold a token accepted by one of `automata`.
+DictionaryBlockRanges blocksAcceptedByAutomata(
+    const DictionarySparseIndex & sparse_index,
+    const DictionaryBlockRanges & block_ranges,
+    const std::vector<const TextIndexDictionaryDFA *> & automata)
+{
+    PaddedPODArray<UInt8> accepted_blocks(sparse_index.size(), 0);
+    for (const auto * automaton : automata)
+    {
+        for (const auto & [range_begin, range_end] : block_ranges)
+            markBlocksAcceptedByAutomaton(sparse_index, *automaton, range_begin, range_end, accepted_blocks);
+    }
+
+    DictionaryBlockRanges accepted_ranges;
+    for (size_t block_idx = 0; block_idx < accepted_blocks.size(); ++block_idx)
+    {
+        if (!accepted_blocks[block_idx])
+            continue;
+
+        if (!accepted_ranges.empty() && accepted_ranges.back().second == block_idx)
+            ++accepted_ranges.back().second;
+        else
+            accepted_ranges.emplace_back(block_idx, block_idx + 1);
+    }
+
+    return accepted_ranges;
+}
+
 /// Unique identifier of the text index of a data part in the text index caches.
 String makeIndexIdForCaches(const IMergeTreeDataPartInfoForReader & part_info, const IMergeTreeIndex & index)
 {
@@ -834,11 +908,15 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
         return;
     }
 
-    const auto block_ranges = blocksMatchingTokenKeyRanges(sparse_index, analyzer->getPatternTokenKeyRanges());
     const bool filter_tokens_by_literals = analyzer->canFilterTokensByLiterals();
     const bool intersect_dictionary = analyzer->canIntersectDictionary();
+    auto block_ranges = blocksMatchingTokenKeyRanges(sparse_index, analyzer->getPatternTokenKeyRanges());
+
+    /// Select the blocks from the sparse index before reading any.
+    if (intersect_dictionary)
+        block_ranges = blocksAcceptedByAutomata(sparse_index, block_ranges, analyzer->getPatternAutomata());
+
     using AutomatonResult = TextIndexDictionaryDFA::Cursor::Result;
-    String seek_token;
     String next_token;
     bool dictionary_exhausted = false;
 
@@ -849,25 +927,6 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     {
         for (size_t block_idx = range_begin; block_idx < range_end; ++block_idx)
         {
-            if (intersect_dictionary)
-            {
-                /// The first key bounds the whole block. A rejected prefix can skip
-                /// compressed blocks without reading either tokens or posting metadata.
-                auto first_token = sparse_index.getToken(block_idx);
-                auto probe = std::max(first_token, std::string_view(seek_token));
-                auto result = analyzer->nextPatternToken(probe, next_token);
-                if (result == AutomatonResult::Exhausted)
-                    return;
-                if (result == AutomatonResult::Seek)
-                    seek_token = next_token;
-                else
-                    seek_token = probe;
-                size_t next_block = sparse_index.upperBound(seek_token);
-                block_idx = std::max(block_idx, next_block ? next_block - 1 : 0);
-                if (block_idx >= range_end)
-                    break;
-            }
-
             /// TODO(ahmadov): Include the byte size of token infos into dictionary block to avoid multi-seek.
             UInt64 offset_in_file = sparse_index.getOffsetInFile(block_idx);
             dictionary_stream.seekToMark({offset_in_file, 0});
@@ -895,7 +954,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
                     }
                     return begin;
                 };
-                size_t token_idx = lower_bound(0, seek_token);
+                size_t token_idx = 0;
                 while (token_idx < num_tokens)
                 {
                     auto token = block_tokens.getDataAt(token_idx);
@@ -906,10 +965,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
                         break;
                     }
                     if (result == AutomatonResult::Seek)
-                    {
-                        seek_token = next_token;
-                        token_idx = lower_bound(token_idx + 1, seek_token);
-                    }
+                        token_idx = lower_bound(token_idx + 1, next_token);
                     else
                     {
                         /// Keep the existing matcher authoritative, including its
