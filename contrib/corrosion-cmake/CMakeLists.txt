@@ -534,7 +534,8 @@ function(clickhouse_config_crate_env target_name)
         corrosion_set_env_vars(${target_name}
             "CC_${Rust_CARGO_TARGET}=${RELATIVE_SOURCE_PATH_LAUNCHER} ${CMAKE_C_COMPILER}"
             "CXX_${Rust_CARGO_TARGET}=${RELATIVE_SOURCE_PATH_LAUNCHER} ${CMAKE_CXX_COMPILER}"
-            "CC_KNOWN_WRAPPER_CUSTOM=relative_source_path")
+            "CC_KNOWN_WRAPPER_CUSTOM=relative_source_path"
+            "CLICKHOUSE_BUILD_DIR=${CMAKE_BINARY_DIR}")
     endif()
     corrosion_set_env_vars(${target_name} "RUSTFLAGS=${RUSTFLAGS}")
     corrosion_set_env_vars(${target_name} "RUSTDOCFLAGS=${RUSTFLAGS}")

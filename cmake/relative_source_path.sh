@@ -4,77 +4,95 @@
 #
 #     relative_source_path.sh [<launcher>...] <compiler> <arguments>... -c [<options>...] <source> [<arguments>...]
 #
-# It runs the command with the paths in the source directory, the parent of the directory of this script, given relative to the
-# working directory, if it is in the source directory too: the source file (the first argument after `-c` that is not an
-# option, as in the commands of CMake, `-c <source>`, sometimes followed by options of the source file, and of the `cc` crate,
-# `-c <assembler options> <source>`) and the directories of headers (`-I`, `-isystem`, `--sysroot` and so on).
+# It runs the command with relative paths instead of the absolute paths in the source directory (the parent of the directory of
+# this script): the source file (the first argument after `-c` that is not an option, as in the commands of CMake,
+# `-c <source>`, sometimes followed by options of the source file, and of the `cc` crate, `-c <assembler options> <source>`)
+# and the directories of headers (`-I`, `-isystem`, `--sysroot` and so on).
 #
 # Clang writes the path of the source file, exactly as it is on the command line, into the module as `source_filename`, and
-# `-ffile-prefix-map` does not apply to it. With LTO, the module goes into the object file, and the path into the hashes of the
-# module and of its internal symbols, and so into the names of the internal symbols that ThinLTO promotes, such as
-# `foo.llvm.1234`. CMake gives the compiler absolute paths, so the binary would depend on the directory of the checkout.
+# names the types of lambdas after the paths of their headers as they were found (`(lambda at <path>:<line>:<column>)`).
+# `-ffile-prefix-map` does not apply to either. With LTO, the module goes into the object file, and the paths into the hashes
+# of the module and of its internal symbols, and so into the names of the internal symbols that ThinLTO promotes, such as
+# `foo.llvm.1234`. CMake gives the compiler absolute paths, so the binary would depend on the directories of the checkout and
+# of the build.
 #
-# The prefix of the relative path, such as `../`, is mapped to nothing with `-ffile-prefix-map`, so the debug info,
-# `__FILE__` and `__builtin_FILE` have the same paths, relative to the source directory, as with an absolute path.
+# There are two cases:
 #
-# CMake runs the commands in the build directory, which is usually inside the source directory (`build`, `ci/tmp/build`).
-# The build scripts of Rust crates (the `cc` crate) run in the directory of the crate. For a build directory outside the
-# source directory, the command runs unchanged.
+# 1. The working directory is a build directory: it has the link `.clickhouse-source` to the source directory, made by
+#    CMake. A path in the working directory, such as a generated header, is given relative to it, exactly as CMake names it in
+#    `build.ninja`: otherwise Ninja would see the header in a dependency file as another file than the output of the command
+#    that generates it, and would not rebuild the objects including it after it changes. Another path in the source directory
+#    is given through the link, `.clickhouse-source/src/...`, which is the same wherever the build directory is.
+#
+# 2. The working directory is in the source directory, as for the build scripts of Rust crates (the `cc` crate), which run in
+#    the directory of the crate. A path in the source directory is given relative to the working directory, such as
+#    `../../../contrib/...`. A path in the build directory (`CLICKHOUSE_BUILD_DIR`) is left as is: the flags map it with
+#    `-ffile-prefix-map`.
+#
+# The prefix of the relative paths (`.clickhouse-source/` or `../...`) is mapped to nothing with `-ffile-prefix-map`, so the
+# debug info, `__FILE__` and `__builtin_FILE` have the same paths, relative to the source directory, as with an absolute path.
+# In other cases the command runs unchanged.
 
 source_dir="${BASH_SOURCE[0]%/cmake/relative_source_path.sh}"
 physical_source_dir=$(cd "$source_dir" && pwd -P) || exit 1
 physical_working_dir=$(pwd -P) || exit 1
+logical_working_dir="${PWD:-$physical_working_dir}"
 
-case "$physical_working_dir/" in
-    "$physical_source_dir/"*) ;;
-    *) exec "$@" ;;
-esac
+link_name=".clickhouse-source"
 
-# The path from the working directory to the source directory: `../` for every component of the working directory below it.
-up=""
-rest="${physical_working_dir#"$physical_source_dir"}"
-IFS=/ read -r -a components <<< "$rest"
-for component in "${components[@]}"
-do
-    if [ -n "$component" ]
-    then
-        up+="../"
-    fi
-done
-
-# The working directory relative to the source directory, such as `build/`, or nothing.
-working_dir_in_source="${physical_working_dir#"$physical_source_dir"}"
-working_dir_in_source="${working_dir_in_source#/}"
-if [ -n "$working_dir_in_source" ]
-then
-    working_dir_in_source+="/"
-fi
-
-# The path relative to the working directory for a path in the source directory, or nothing for another path.
-# A path in the working directory (the build directory), such as a generated header, is relative to it without `../`,
-# exactly as CMake names it in `build.ninja`: otherwise Ninja would see the header in the dependency file as another file
-# than the output of the command that generates it, and would not rebuild the objects after the header changes.
-relative_path()
+# Sets `rest` to the path below the directory and returns 0 if the path is the directory or in it.
+path_in()
 {
     case "$1" in
-        "$source_dir") in_source="" ;;
-        "$source_dir/"*) in_source="${1#"$source_dir/"}" ;;
-        "$physical_source_dir") in_source="" ;;
-        "$physical_source_dir/"*) in_source="${1#"$physical_source_dir/"}" ;;
-        *) result=""; return ;;
+        "$2") rest=""; return 0 ;;
+        "$2/"*) rest="${1#"$2/"}"; return 0 ;;
     esac
-    if [ -n "$working_dir_in_source" ] && [[ "$in_source/" == "$working_dir_in_source" ]]
+    return 1
+}
+
+if [ -L "$physical_working_dir/$link_name" ] && [ "$(cd "$physical_working_dir/$link_name" && pwd -P)" = "$physical_source_dir" ]
+then
+    mode=build
+    prefix="$link_name/"
+else
+    case "$physical_working_dir/" in
+        "$physical_source_dir/"*) ;;
+        *) exec "$@" ;;
+    esac
+    mode=source
+    # The path from the working directory to the source directory: `../` for every component below it.
+    prefix=""
+    IFS=/ read -r -a components <<< "${physical_working_dir#"$physical_source_dir"}"
+    for component in "${components[@]}"
+    do
+        if [ -n "$component" ]
+        then
+            prefix+="../"
+        fi
+    done
+fi
+
+# Sets `result` to the path to give to the compiler instead of the argument, or to nothing to keep it.
+relative_path()
+{
+    result=""
+    if path_in "$1" "$logical_working_dir" || path_in "$1" "$physical_working_dir"
     then
-        result="."
-    elif [ -n "$working_dir_in_source" ] && [[ "$in_source" == "$working_dir_in_source"* ]]
+        result="${rest:-.}"
+        return
+    fi
+    if [ "$mode" = source ] && [ -n "$CLICKHOUSE_BUILD_DIR" ] && path_in "$1" "$CLICKHOUSE_BUILD_DIR"
     then
-        result="${in_source#"$working_dir_in_source"}"
-        result="${result:-.}"
-    elif [ -n "$in_source" ]
+        return
+    fi
+    if path_in "$1" "$source_dir" || path_in "$1" "$physical_source_dir"
     then
-        result="$up$in_source"
-    else
-        result="${up:-.}"
+        if [ -n "$rest" ]
+        then
+            result="$prefix$rest"
+        else
+            result="${prefix:-.}"
+        fi
     fi
 }
 
@@ -97,9 +115,7 @@ do
         fi
     else
         case "$arg" in
-            # Options with a path as the next argument. The headers found by them have the paths through which they are
-            # found, and the paths go into the module too, for example, in the names of the types of lambdas
-            # (`(lambda at <path>:<line>:<column>)`).
+            # Options with a path as the next argument: the headers found by them have the paths through which they are found.
             -I|-isystem|-iquote|-idirafter|-include|-imacros|-isysroot|--sysroot)
                 expect_path=1
                 ;;
@@ -147,8 +163,8 @@ then
     exec "$@"
 fi
 
-if [ -n "$up" ]
+if [ -n "$prefix" ]
 then
-    args+=("-ffile-prefix-map=$up=")
+    args+=("-ffile-prefix-map=$prefix=")
 fi
 exec "${args[@]}"

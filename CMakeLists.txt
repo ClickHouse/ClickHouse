@@ -374,11 +374,16 @@ if (ENABLE_BUILD_PATH_MAPPING)
     # Fix DW_AT_comp_dir to "." regardless of the build directory location, then strip the source
     # directory prefix from all file paths (trailing slash ensures the separator is stripped too,
     # leaving bare relative paths like "src/Foo.cpp" that the symbolizer resolves to "./src/Foo.cpp").
-    set (COMPILER_FLAGS "${COMPILER_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/=")
-    set (CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/=")
+    # Then strip the build directory prefix (later maps take precedence), so that files generated in the build directory
+    # have the same paths wherever it is, such as "src/Common/config_version.cpp".
+    set (COMPILER_FLAGS "${COMPILER_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/= -ffile-prefix-map=${CMAKE_BINARY_DIR}/=")
+    set (CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/= -ffile-prefix-map=${CMAKE_BINARY_DIR}/=")
 
-    # `-ffile-prefix-map` does not apply to the path of the source file that Clang writes into the module, which goes
-    # into the hashes of ThinLTO, so the compiler gets it relative to the build directory (see the script).
+    # `-ffile-prefix-map` does not apply to the paths of the source file and of the headers that Clang writes into the
+    # module, which go into the hashes of ThinLTO, so the compiler gets them relative to the build directory, the paths in
+    # the source directory through the link `.clickhouse-source` (see the script): the same wherever the build directory is.
+    file (REMOVE "${CMAKE_BINARY_DIR}/.clickhouse-source")
+    file (CREATE_LINK "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/.clickhouse-source" SYMBOLIC)
     set (RELATIVE_SOURCE_PATH_LAUNCHER "${PROJECT_SOURCE_DIR}/cmake/relative_source_path.sh")
     if (NOT USING_DUMMY_LAUNCHERS AND NOT CMAKE_CXX_COMPILER_LAUNCHER MATCHES "/cmake/relative_source_path.sh")
         set (CMAKE_CXX_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_CXX_COMPILER_LAUNCHER})
