@@ -101,6 +101,22 @@ SELECT JSONRemove(j, '$["a.b"]'), CAST(JSONRemove(j::String, '$["a.b"]'), toType
 FROM (SELECT '{"a.b":1,"a":{"b":2}}'::JSON AS j)
 SETTINGS json_type_escape_dots_in_keys = 1;
 
+-- With escaping, the key a.b is stored as a%2Eb, so the member a%2Eb is not a key of the document and matches nothing.
+SELECT 'a member with %2E, with escaping';
+SET json_type_escape_dots_in_keys = 1;
+DROP TABLE IF EXISTS t_remove_escaped;
+CREATE TABLE t_remove_escaped (j JSON(max_dynamic_paths = 2, `t%2Eu` UInt32)) ENGINE = Memory;
+INSERT INTO t_remove_escaped VALUES ('{"t.u":5,"a.b":1,"s.h":{"x":1},"k.l":2,"arr":[{"a.b":1,"k":2}]}');
+SELECT JSONDynamicPaths(j), JSONSharedDataPaths(j) FROM t_remove_escaped;
+SELECT '$["t%2Eu"]', JSONRemove(j, '$["t%2Eu"]'), CAST(JSONRemove(j::String, '$["t%2Eu"]'), toTypeName(j)) FROM t_remove_escaped;
+SELECT '$["a%2Eb"]', JSONRemove(j, '$["a%2Eb"]'), CAST(JSONRemove(j::String, '$["a%2Eb"]'), toTypeName(j)) FROM t_remove_escaped;
+SELECT '$["s%2Eh"]', JSONRemove(j, '$["s%2Eh"]'), CAST(JSONRemove(j::String, '$["s%2Eh"]'), toTypeName(j)) FROM t_remove_escaped;
+SELECT '$["s%2Eh"].x', JSONRemove(j, '$["s%2Eh"].x'), CAST(JSONRemove(j::String, '$["s%2Eh"].x'), toTypeName(j)) FROM t_remove_escaped;
+SELECT '$["k%2El"]', JSONRemove(j, '$["k%2El"]'), CAST(JSONRemove(j::String, '$["k%2El"]'), toTypeName(j)) FROM t_remove_escaped;
+SELECT '$.arr[0]["a%2Eb"]', JSONRemove(j, '$.arr[0]["a%2Eb"]'), CAST(JSONRemove(j::String, '$.arr[0]["a%2Eb"]'), toTypeName(j)) FROM t_remove_escaped;
+SELECT '$["t.u"], $["s.h"].x, $["k.l"]', JSONRemove(j, '$["t.u"]', '$["s.h"].x', '$["k.l"]'), CAST(JSONRemove(j::String, '$["t.u"]', '$["s.h"].x', '$["k.l"]'), toTypeName(j)) FROM t_remove_escaped;
+SET json_type_escape_dots_in_keys = 0;
+
 SELECT 'INSERT SELECT and ALTER UPDATE';
 DROP TABLE IF EXISTS t_remove_mt;
 CREATE TABLE t_remove_mt (id UInt32, j JSON(max_dynamic_paths = 3, `a.b` UInt32, c Nullable(String))) ENGINE = MergeTree ORDER BY id;
@@ -117,4 +133,5 @@ SELECT JSONRemove(1, '$.a'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 DROP TABLE t_remove;
 DROP TABLE t_remove_variant;
+DROP TABLE t_remove_escaped;
 DROP TABLE t_remove_mt;
