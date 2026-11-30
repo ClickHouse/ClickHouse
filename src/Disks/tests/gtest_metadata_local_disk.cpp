@@ -1977,6 +1977,11 @@ TEST_F(MetadataLocalDiskTest, DeadBlobsQueueEstimateDoesNotWaitForRemovalLog)
     EXPECT_EQ(estimate.get(), 0);
     EXPECT_EQ(metadata->getDeadBlobsQueueEstimate(), 2);
 
+    auto restarted = std::make_shared<DB::MetadataStorageFromDisk>(
+        disk, path, metadata->getKeyGenerator(), /*persist_removal_queue_=*/true, /*removal_log_compaction_threshold_=*/1000);
+    restarted->startup();
+    EXPECT_EQ(restarted->getDeadBlobsQueueEstimate(), 2);
+
     std::unordered_map<DB::Location, DB::LocationInfo> cluster_registry = {{"main", {true, true, ""}}};
     DB::ClusterConfigurationPtr cluster = std::make_shared<DB::ClusterConfiguration>("disk", std::move(cluster_registry));
     DB::StoredObjects removed;
