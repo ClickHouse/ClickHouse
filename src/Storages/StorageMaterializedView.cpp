@@ -35,8 +35,13 @@
 #include <Interpreters/executeQuery.h>
 
 #include <Storages/AlterCommands.h>
+#include <Storages/StorageBuffer.h>
+#include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMemory.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/StorageSet.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/SelectQueryDescription.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -219,9 +224,16 @@ namespace
                 "Incremental refresh source table {} has engine {}, which does not support streaming",
                 source->getStorageID().getNameForLogs(), source->getName());
 
-        /// The cursor is expressed in _block_number/_block_offset, stable across merges only when these are persisted.
+        /// The refresh resumes from the cursor that the read reports through `Context::getStreamingCursor`, and only
+        /// a `MergeTree` read reports it. A source of another engine that supports STREAM (e.g. a queue) would be
+        /// read from the beginning on every refresh, appending the same rows again.
         const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
-        if (merge_tree)
+        if (!merge_tree)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Incremental refresh source table {} has engine {}; only MergeTree tables are supported",
+                source->getStorageID().getNameForLogs(), source->getName());
+
+        /// The cursor is expressed in _block_number/_block_offset, stable across merges only when these are persisted.
         {
             if (merge_tree->merging_params.mode != MergeTreeData::MergingParams::Ordinary)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -599,6 +611,22 @@ void StorageMaterializedView::readImpl(
 
     auto src_table_query_info = query_info;
     src_table_query_info.initial_storage_snapshot = storage_snapshot;
+
+    /// `context` has a query context of its own only for a `DEFINER` / `NONE` view.
+    if (local_context->hasQueryContext() && context->hasQueryContext()
+        && context->getQueryContext() != local_context->getQueryContext())
+    {
+        auto read_query = make_intrusive<ASTSelectQuery>();
+        auto select_list = make_intrusive<ASTExpressionList>();
+        for (const auto & name : column_names)
+            select_list->children.push_back(make_intrusive<ASTIdentifier>(name));
+        read_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list));
+        read_query->replaceDatabaseAndTable(storage_id);
+        local_context->getQueryContext()->addSQLSecurityOverriddenBody(getStorageID(), context, read_query);
+        /// `storage->read` below bypasses the planner, which records what a read accesses.
+        context->getQueryContext()->addQueryAccessInfo(storage_id, column_names);
+    }
+
     storage->read(query_plan, column_names, target_storage_snapshot, src_table_query_info, context, processed_stage, max_block_size, num_streams);
 
     if (query_plan.isInitialized())
@@ -773,6 +801,22 @@ bool StorageMaterializedView::optimize(
     ContextPtr local_context)
 {
     checkStatementCanBeForwarded();
+    if (deduplicate)
+    {
+        /// Reading the view requires `SELECT` on its source table too, see `readImpl`.
+        auto view_metadata = getInMemoryMetadataPtr(local_context, false);
+        const auto & select_table_id = view_metadata->select.select_table_id;
+        if (!select_table_id.empty())
+        {
+            const auto & columns = view_metadata->getColumns();
+            auto context = view_metadata->getSQLSecurityOverriddenContext(local_context);
+            context->checkAccess(
+                AccessType::SELECT,
+                select_table_id,
+                columns.getColumnNamesForSelectAccessCheck(
+                    deduplicate_by_columns.empty() ? columns.getNamesOfPhysical() : deduplicate_by_columns, context, select_table_id));
+        }
+    }
     auto storage_ptr = getTargetTable();
     auto metadata_snapshot = storage_ptr->getInMemoryMetadataPtr(local_context, false);
     return storage_ptr->optimize(query, metadata_snapshot, partition, final, deduplicate, deduplicate_by_columns, cleanup, local_context);
@@ -784,6 +828,8 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
     ClientInfo client_info = table_context->getClientInfo();
     auto view_metadata = getInMemoryMetadataPtr(getContext(), false);
     auto refresh_context = view_metadata->getSQLSecurityOverriddenContext(table_context, &client_info);
+    /// The view query is stored SQL: read table names in it as written.
+    refresh_context->setAllowCompoundTableIdentifierQualification(false);
     /// For `SQL SECURITY DEFINER`, `getSQLSecurityOverriddenContext` fills the empty user names in
     /// the context's `ClientInfo` with the definer. Do not assign the local `client_info` copy to
     /// the context: `setClientInfo` replaces the whole struct and would wipe that identity out.
@@ -867,6 +913,8 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         /// entries. doCreateOrReplaceTable's internal drop inherits these settings via the create context.
         refresh_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
         refresh_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
+        /// The temporary table repeats the stored definition of the existing target.
+        refresh_context->setSetting("allow_reserved_column_names", Field(UInt64{1}));
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
@@ -1014,10 +1062,7 @@ void StorageMaterializedView::alter(
             /// As in InterpreterAlterQuery: the query-scoped cache can hold a snapshot pinned before
             /// this lock, and the alter below reads the inner table's metadata through that cache.
             if (auto metadata_cache = local_context->getQueryMetadataCache())
-            {
-                auto [cache, cache_lock] = metadata_cache->getStorageMetadataCache();
-                cache->clear();
-            }
+                metadata_cache->clear();
             target_table->checkAlterIsPossible(column_comment_commands, local_context);
             /// Not `local_context`: a `Replicated` database has a single ZooKeeper transaction per query
             /// and commits it at the first metadata change made from the query context itself, which has
@@ -1131,7 +1176,9 @@ void StorageMaterializedView::renameInMemory(const StorageID & new_table_id)
         auto rename = make_intrusive<ASTRenameQuery>();
         rename->addElement(inner_table_id.database_name, inner_table_id.table_name, new_table_id.database_name, new_target_table_name);
 
-        InterpreterRenameQuery(rename, getContext()).execute();
+        InterpreterRenameQuery interpreter(rename, getContext());
+        interpreter.setSkipDatabaseLocks(true);
+        interpreter.execute();
         updateTargetTableId(new_table_id.database_name, new_target_table_name);
     }
 
@@ -1146,6 +1193,90 @@ void StorageMaterializedView::renameInMemory(const StorageID & new_table_id)
         refresher->rename(new_table_id, getTargetTableId());
 }
 
+using StorageIDSet = std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
+
+/// Whether the rows written to `table` can be gone after a restart. `nullopt` if that cannot be told yet.
+static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_dependent_views, const ContextPtr & context, StorageIDSet & visited)
+{
+    bool unknown = false;
+    /// `Alias` and a materialized view keep their rows in the table they point to.
+    for (size_t depth = 0; table && depth < max_storage_proxy_depth; ++depth)
+    {
+        /// A `Buffer` holds inserted rows in memory until it flushes them, even with a destination.
+        if (castStorage<StorageMemory>(table, DeferredTable::Load) || castStorage<StorageBuffer>(table, DeferredTable::Load))
+            return true;
+        /// A `TimeSeries` table writes into target tables that need not be loaded yet when this view starts up.
+        if (castStorage<StorageTimeSeries>(table, DeferredTable::Load))
+            return true;
+        /// An insert also writes its rows to the targets of the materialized views over the table.
+        if (follow_dependent_views && visited.insert(table->getStorageID()).second)
+        {
+            for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(table->getStorageID()))
+            {
+                auto view = castStorage<StorageMaterializedView>(DatabaseCatalog::instance().tryGetTable(view_id, context), DeferredTable::Load);
+                if (!view)
+                    continue;
+                auto res = keepsDataOnlyInMemory(view->tryGetTargetTable(), true, context, visited);
+                if (!res)
+                    unknown = true;
+                else if (*res)
+                    return true;
+            }
+        }
+        /// For `Set` and `Join` this is `persistent = 0`.
+        if (auto set_or_join = castStorage<StorageSetOrJoinBase>(table, DeferredTable::Load))
+        {
+            if (!set_or_join->hasUnreplicatedTableDataOnDisk())
+                return true;
+            break;
+        }
+        /// A `Distributed` table inserts into a local shard's table directly and resolves that table only then.
+        if (auto distributed = castStorage<StorageDistributed>(table, DeferredTable::Load))
+        {
+            /// A cluster from cluster discovery is not known until discovery starts, which is after
+            /// the tables are loaded. The answer is not known until then, and neither can a refresh
+            /// insert into the table.
+            ClusterPtr cluster;
+            try
+            {
+                cluster = distributed->tryGetCluster();
+            }
+            catch (...) // NOLINT(bugprone-empty-catch)
+            {
+                /// Ok: a cluster that cannot be looked up is not known yet either.
+            }
+            if (!cluster)
+                unknown = true;
+            else if (cluster->getLocalShardCount() > 0)
+                return true;
+            break;
+        }
+        if (auto view = castStorage<StorageMaterializedView>(table, DeferredTable::Load))
+        {
+            table = view->tryGetTargetTable();
+            continue;
+        }
+        auto underlying = table->getUnderlyingStorages();
+        table = underlying.size() == 1 ? underlying.front() : nullptr;
+    }
+    if (unknown)
+        return std::nullopt;
+    return false;
+}
+
+std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory() const
+{
+    if (!refresher)
+        return false;
+    /// Only an uncoordinated view persists its schedule itself. A non-APPEND refresh fills a new table
+    /// and exchanges it, so the views over the target never see its rows.
+    auto target = refresher->isCoordinated() ? nullptr : tryGetTargetTable();
+    if (!target)
+        return false;
+    StorageIDSet visited;
+    return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited);
+}
+
 void StorageMaterializedView::startup()
 {
     if (const auto configured_delay_ms = getContext()->getServerSettings()[ServerSetting::startup_mv_delay_ms]; configured_delay_ms)
@@ -1157,7 +1288,7 @@ void StorageMaterializedView::startup()
     }
 
     if (refresher)
-        refresher->startup();
+        refresher->startup(refreshTargetKeepsDataOnlyInMemory());
 }
 
 void StorageMaterializedView::flushAndPrepareForShutdown()
@@ -1317,7 +1448,8 @@ void StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(const Stor
         auto view = std::dynamic_pointer_cast<StorageMaterializedView>(catalog.tryGetTable(dependent_id, local_context));
         if (!view)
             continue;
-        auto metadata = view->getInMemoryMetadataPtr(local_context, false);
+        /// The override also looks up the target table, which may be unreachable.
+        auto metadata = view->IStorage::getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
         const auto * refresh_strategy = metadata->refresh ? metadata->refresh->as<ASTRefreshStrategy>() : nullptr;
         if (!refresh_strategy || !refresh_strategy->isIncremental())
             continue;
@@ -1344,12 +1476,13 @@ void StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(const Stor
 void StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(
     const IDatabase & database, const String & database_name, const ContextPtr & local_context, bool is_drop_database)
 {
+    /// External databases cannot hold the `MergeTree` source of an incremental view, and listing their tables may query a remote catalog.
+    if (database.isExternal())
+        return;
+
     for (auto iterator = database.getTablesIterator(local_context); iterator->isValid(); iterator->next())
         checkTableIsNotIncrementalRefreshSource(StorageID(database_name, iterator->name()), local_context, is_drop_database);
 
-    /// External databases do not track detached tables, and cannot hold the `MergeTree` source of an incremental view.
-    if (database.isExternal())
-        return;
     for (auto iterator = database.getDetachedTablesIterator(local_context, {}, false); iterator->isValid(); iterator->next())
         checkTableIsNotIncrementalRefreshSource(StorageID(database_name, iterator->table()), local_context, is_drop_database);
 }

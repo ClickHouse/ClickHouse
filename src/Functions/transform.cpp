@@ -1,10 +1,13 @@
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <base/bit_cast.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnNullable.h>
 #include <Common/SipHash.h>
@@ -14,11 +17,13 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/LowCardinalityOfKnownValues.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
@@ -74,9 +79,10 @@ namespace
         using StringToIdx = HashMap<std::string_view, size_t, StringViewHash>;
         using AnythingToIdx = HashMap<UInt128, size_t>;
 
-        std::unique_ptr<NumToIdx> table_num_to_idx;
-        std::unique_ptr<StringToIdx> table_string_to_idx;
-        std::unique_ptr<AnythingToIdx> table_anything_to_idx;
+        /// Shared with the cache of the `LowCardinality` result, which maps to dictionary indexes instead of values.
+        std::shared_ptr<NumToIdx> table_num_to_idx;
+        std::shared_ptr<StringToIdx> table_string_to_idx;
+        std::shared_ptr<AnythingToIdx> table_anything_to_idx;
 
         ColumnPtr from_column;
         ColumnPtr to_column;
@@ -236,7 +242,113 @@ namespace
             return column_result;
         }
 
+        /// The `LowCardinality` result for a constant default (see `optimize_if_transform_const_strings_to_lowcardinality`).
+        /// The dictionary holds the values of `array_to` and the default, and is built once. Then the mapping runs
+        /// as usual, but with the dictionary indexes in place of the values, instead of inserting every row into a new
+        /// dictionary.
+        [[nodiscard]] ColumnPtr executeForLowCardinalityResultImpl(
+            const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+        {
+            if (arguments.size() != 4)
+                return nullptr;
+
+            /// The default implementation evaluates the function over the dictionary of a `LowCardinality` input,
+            /// which is less work than a lookup for every row.
+            if (arguments[0].type->lowCardinality())
+                return nullptr;
+
+            /// The same conversion as in the default implementation for `LowCardinality`.
+            ColumnsWithTypeAndName args = arguments;
+            for (auto & arg : args)
+            {
+                arg.column = recursiveRemoveLowCardinality(arg.column);
+                arg.type = recursiveRemoveLowCardinality(arg.type);
+            }
+
+            if (isColumnConst(*args[0].column))
+                return nullptr;
+
+            const auto & low_cardinality_type = assert_cast<const DataTypeLowCardinality &>(*result_type);
+            const auto & dictionary_type = low_cardinality_type.getDictionaryType();
+
+            std::call_once(cache_once_flag, [&]
+            {
+                if (!cache)
+                    cache = initializeTransformCache(args, dictionary_type);
+            });
+
+            if (cache->is_empty || !cache->default_column)
+                return nullptr;
+
+            std::call_once(low_cardinality_once_flag, [&] { low_cardinality = buildLowCardinalityResult(low_cardinality_type); });
+
+            auto indexes = FunctionTransform(low_cardinality->index_cache).executeImpl(args, low_cardinality->index_type, input_rows_count);
+            indexes = indexes->convertToFullColumnIfConst();
+            auto result = ColumnLowCardinality::create(low_cardinality->dictionary, indexes, /*is_shared=*/true);
+
+            /// The dictionary of the result holds only the values that some row refers to (see `LowCardinalityOfKnownValues`),
+            /// so the shared dictionary is used only for the blocks that refer to all of its values.
+            /// Not `assert_cast`: it requires the exact type, and `IColumnUnique` is an abstract base class.
+            const auto & dictionary = result->getDictionary();
+            bool all_values_are_referenced = false;
+            if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(indexes.get()))
+                all_values_are_referenced = allDictionaryValuesAreReferenced(dictionary, indexes_uint8->getData());
+            else if (const auto * indexes_uint16 = typeid_cast<const ColumnUInt16 *>(indexes.get()))
+                all_values_are_referenced = allDictionaryValuesAreReferenced(dictionary, indexes_uint16->getData());
+            else
+                all_values_are_referenced = allDictionaryValuesAreReferenced(dictionary, assert_cast<const ColumnUInt32 &>(*indexes).getData());
+
+            if (all_values_are_referenced)
+                return result;
+            return result->cutAndCompact(0, input_rows_count);
+        }
+
     private:
+        struct LowCardinalityResult
+        {
+            /// Shared by the results of all blocks that refer to all of its values.
+            ColumnPtr dictionary;
+            /// Like `cache`, but maps to the indexes in `dictionary`.
+            TransformCachePtr index_cache;
+            DataTypePtr index_type;
+        };
+
+        std::shared_ptr<const LowCardinalityResult> buildLowCardinalityResult(const DataTypeLowCardinality & type) const
+        {
+            const size_t num_mapped_values = cache->to_column->size();
+            auto values = cache->to_column->cloneEmpty();
+            values->reserve(num_mapped_values + 1);
+            values->insertRangeFrom(*cache->to_column, 0, num_mapped_values);
+            values->insertFrom(*cache->default_column, 0);
+
+            LowCardinalityOfKnownValues known_values(type, *values);
+
+            auto result = std::make_shared<LowCardinalityResult>();
+            const size_t dictionary_size = known_values.dictionary->size();
+            if (dictionary_size <= std::numeric_limits<UInt8>::max() + 1)
+                result->index_type = std::make_shared<DataTypeUInt8>();
+            else if (dictionary_size <= std::numeric_limits<UInt16>::max() + 1)
+                result->index_type = std::make_shared<DataTypeUInt16>();
+            else
+                result->index_type = std::make_shared<DataTypeUInt32>();
+
+            auto positions = ColumnUInt64::create();
+            positions->getData().assign(known_values.positions.begin(), known_values.positions.end());
+            auto indexes = castColumn({std::move(positions), std::make_shared<DataTypeUInt64>(), ""}, result->index_type);
+
+            auto index_cache = std::make_shared<TransformCache>();
+            index_cache->table_num_to_idx = cache->table_num_to_idx;
+            index_cache->table_string_to_idx = cache->table_string_to_idx;
+            index_cache->table_anything_to_idx = cache->table_anything_to_idx;
+            index_cache->from_column = cache->from_column;
+            index_cache->to_column = indexes->cut(0, num_mapped_values);
+            index_cache->default_column = indexes->cut(num_mapped_values, 1);
+
+            result->index_cache = std::move(index_cache);
+            result->dictionary = std::move(known_values.dictionary);
+            return result;
+        }
+
         ColumnPtr executeConst(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
         {
             /// Materialize the input column and compute the function as usual.
@@ -386,13 +498,13 @@ namespace
                 if (it)
                 {
                     const auto idx = it->getMapped();
-                    const auto start = to_offsets[idx - 1];
+                    const auto start = to_offsets[static_cast<ssize_t>(idx) - 1];
                     to = &to_data[start];
                     to_size = to_offsets[idx] - start;
                 }
                 else if constexpr (std::is_same_v<DefData, ColumnString::Chars>)
                 {
-                    const auto start = def_offsets[i - 1];
+                    const auto start = def_offsets[static_cast<ssize_t>(i) - 1];
                     to = &def_data[start];
                     to_size = def_offsets[i] - start;
                 }
@@ -587,13 +699,13 @@ namespace
                 if (it)
                 {
                     const auto idx = it->getMapped();
-                    const auto start = to_offsets[idx - 1];
+                    const auto start = to_offsets[static_cast<ssize_t>(idx) - 1];
                     to = &to_data[start];
                     to_size = to_offsets[idx] - start;
                 }
                 else if constexpr (std::is_same_v<DefData, ColumnString::Chars>)
                 {
-                    const auto start = def_offsets[i - 1];
+                    const auto start = def_offsets[static_cast<ssize_t>(i) - 1];
                     to = &def_data[start];
                     to_size = def_offsets[i] - start;
                 }
@@ -670,6 +782,9 @@ namespace
 
         mutable TransformCachePtr cache;
         mutable std::once_flag cache_once_flag;
+
+        mutable std::shared_ptr<const LowCardinalityResult> low_cardinality;
+        mutable std::once_flag low_cardinality_once_flag;
 
     public:
         static void checkAllowedType(const DataTypePtr & type)
@@ -790,14 +905,25 @@ namespace
         const bool cast_checked_enum_membership = isEnum(removeNullable(from_type))
             && isStringOrFixedString(removeNullable(from_array_nested_type));
 
+        /// Conversions within the `String`/`FixedString` family only add (String -> FixedString) or trim
+        /// (FixedString -> String) trailing NULs, and the cast above already produces the value the lookup
+        /// needs. Such values compare equal under `String`/`FixedString` semantics but are not Field-accurate
+        /// equal, so the comparison below would wrongly drop the entry and the lookup would never match.
+        /// Overlong values throw during the cast for non-nullable targets; for a nullable target the cast
+        /// produces NULL instead of throwing, so only successful (non-NULL) conversions are exempted below.
+        /// A conversion that acquired NULL falls through to `accurateEquals`, which rejects it exactly as
+        /// before; a genuine NULL entry is still admitted by that same comparison.
+        const bool cast_is_string_family_conversion = isStringOrFixedString(removeNullable(from_type))
+            && isStringOrFixedString(removeNullable(from_array_nested_type));
+
         /// Field may be of Float type, but for the purpose of bitwise equality we can treat them as UInt64
         if (isNativeNumber(which) || which.isDecimal32() || which.isDecimal64() || which.isEnum())
         {
-            cache->table_num_to_idx = std::make_unique<TransformCache::NumToIdx>();
+            cache->table_num_to_idx = std::make_shared<TransformCache::NumToIdx>();
             auto & table = *cache->table_num_to_idx;
             for (size_t i = 0; i < size; ++i)
             {
-                if (cast_checked_enum_membership || accurateEquals((*cache->from_column)[i], (*from_column_uncast)[i]))
+                if (cast_checked_enum_membership || (cast_is_string_family_conversion && !(*cache->from_column)[i].isNull()) || accurateEquals((*cache->from_column)[i], (*from_column_uncast)[i]))
                 {
                     UInt64 key = 0;
                     auto * dst = reinterpret_cast<char *>(&key);
@@ -816,11 +942,11 @@ namespace
         }
         else if (from_type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion())
         {
-            cache->table_string_to_idx = std::make_unique<TransformCache::StringToIdx>();
+            cache->table_string_to_idx = std::make_shared<TransformCache::StringToIdx>();
             auto & table = *cache->table_string_to_idx;
             for (size_t i = 0; i < size; ++i)
             {
-                if (cast_checked_enum_membership || accurateEquals((*cache->from_column)[i], (*from_column_uncast)[i]))
+                if (cast_checked_enum_membership || (cast_is_string_family_conversion && !(*cache->from_column)[i].isNull()) || accurateEquals((*cache->from_column)[i], (*from_column_uncast)[i]))
                 {
                     std::string_view ref = cache->from_column->getDataAt(i);
                     table.insertIfNotPresent(ref, i);
@@ -829,11 +955,11 @@ namespace
         }
         else
         {
-            cache->table_anything_to_idx = std::make_unique<TransformCache::AnythingToIdx>();
+            cache->table_anything_to_idx = std::make_shared<TransformCache::AnythingToIdx>();
             auto & table = *cache->table_anything_to_idx;
             for (size_t i = 0; i < size; ++i)
             {
-                if (cast_checked_enum_membership || accurateEquals((*cache->from_column)[i], (*from_column_uncast)[i]))
+                if (cast_checked_enum_membership || (cast_is_string_family_conversion && !(*cache->from_column)[i].isNull()) || accurateEquals((*cache->from_column)[i], (*from_column_uncast)[i]))
                 {
                     SipHash hash;
                     cache->from_column->updateHashWithValue(i, hash);
