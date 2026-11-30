@@ -57,9 +57,9 @@ def test_tmp_data_no_leftovers(start_cluster):
     )
     # These never finish, so they still hold their temporary files at the kill
     unbounded = {
-        "ExternalAggregationWritePart": "SELECT * FROM system.numbers GROUP BY ALL",
-        "ExternalDistinctWritePart": "SELECT DISTINCT * FROM system.numbers",
-        "ExternalSetWritePart": "SELECT count() FROM numbers(10) WHERE number IN (SELECT number FROM system.numbers)",
+        "ExternalAggregationCompressedBytes": "SELECT * FROM system.numbers GROUP BY ALL",
+        "ExternalDistinctCompressedBytes": "SELECT DISTINCT * FROM system.numbers",
+        "ExternalSetCompressedBytes": "SELECT count() FROM numbers(10) WHERE number IN (SELECT number FROM system.numbers)",
     }
     query_ids = {event: str(uuid.uuid4()) for event in unbounded}
     for event, query in unbounded.items():
@@ -70,26 +70,26 @@ def test_tmp_data_no_leftovers(start_cluster):
         settings=settings,
     )
 
-    # Wait until each never-ending query has written temporary data to disk
-    for event, query_id in query_ids.items():
-        assert_eq_with_retry(
-            node,
-            f"SELECT ProfileEvents['{event}'] > 0 FROM system.processes WHERE query_id = '{query_id}'",
-            "1",
-            retry_count=100,
-            sleep_time=0.1,
-        )
-
     def temporary_files():
         return set(node.exec_in_container(["ls", "-1", "/var/lib/clickhouse/tmp/"]).split())
 
-    # Hard kill the node and record the temporary files it left behind
-    node.stop_clickhouse(kill=True)
-    leftovers = temporary_files()
+    try:
+        # Wait until each never-ending query has written temporary data to disk
+        for event, query_id in query_ids.items():
+            assert_eq_with_retry(
+                node,
+                f"SELECT ProfileEvents['{event}'] > 0 FROM system.processes WHERE query_id = '{query_id}'",
+                "1",
+                retry_count=100,
+                sleep_time=0.1,
+            )
+    finally:
+        # Hard kill the node and record the temporary files it left behind
+        node.stop_clickhouse(kill=True)
+        leftovers = temporary_files()
+        node.start_clickhouse()
+
     assert leftovers, "The killed server left no temporary files"
-
-    node.start_clickhouse()
-
     # The restarted server can already have temporary files of its own (e.g. a vertical merge)
     survivors = temporary_files() & leftovers
     assert not survivors, f"Temporary files survived the restart: {sorted(survivors)}"
