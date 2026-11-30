@@ -71,6 +71,16 @@ The cache also applies to `Parquet` files read from the local filesystem (the `f
 
 Respect the server's concurrency control (see the `concurrent_threads_soft_limit_num` and `concurrent_threads_soft_limit_ratio_to_cores` global server settings). If disabled, it allows using a larger number of threads even if the server is overloaded (not recommended for normal usage, and needed mostly for tests).
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "New setting to take CPU slots for the threads that analyze indexes. Keep the default regardless of `compatibility`."}]}]}/>
+
+Take CPU slots of the server's concurrency control, or of the workload scheduler if a CPU resource is defined, for the threads that analyze the indexes of `MergeTree` tables (see `max_threads_for_indexes`). A thread is started only for a granted CPU slot, so the analysis uses fewer threads when the server is overloaded. If disabled, the analysis always uses all its threads.
+
+It only applies if `use_concurrency_control` is enabled.
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

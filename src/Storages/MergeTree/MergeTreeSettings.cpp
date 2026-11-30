@@ -318,6 +318,8 @@ cache during merge.
 If enabled along with [exclude_deleted_rows_for_part_size_in_merge](#exclude_deleted_rows_for_part_size_in_merge),
 deleted rows count for existing data parts will be calculated during table
 starting up. Note that it may slow down start up table loading.
+These exact row counts also allow implicit projections to optimize ungrouped
+`count` queries on parts with lightweight deletes.
 
 Possible values:
 - `true`
@@ -1114,6 +1116,9 @@ If enabled, estimated actual size of data parts (i.e., excluding those rows
 that have been deleted through `DELETE FROM`) will be used when selecting
 parts to merge. Note that this behavior is only triggered for data parts
 affected by `DELETE FROM` executed after this setting is enabled.
+The calculated row counts can also optimize ungrouped `count` queries.
+Enabling this setting does not calculate counts for existing parts; use
+`load_existing_rows_count_for_old_parts` when loading those parts.
 
 Possible values:
 - `true`
@@ -2068,6 +2073,11 @@ Timeouts for interserver HTTP communication. Only available in ClickHouse
 Cloud
 )", 0, \
         {"25.1", 10000, 10000, "Cloud sync"}) \
+    DECLARE(UInt64, shared_merge_tree_metadata_cache_hint_receive_timeout_ms, 1000, R"(
+Timeout for receiving a metadata cache hint for a part from another replica. After it the next replica is asked, and
+then the metadata is read from Keeper. Only available in ClickHouse Cloud
+)", 0, \
+        {"26.12", 10000, 1000, "New setting. The previous value is the timeout that `shared_merge_tree_interserver_http_timeout_ms` gave to these requests."}) \
     DECLARE(UInt64, shared_merge_tree_max_replicas_for_parts_deletion, 10, R"(
 Max replicas which will participate in parts deletion (killer thread). Only
 available in ClickHouse Cloud
