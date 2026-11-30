@@ -94,6 +94,7 @@ IMergeTreeReader::IMergeTreeReader(
     for (const auto & column : getColumns())
     {
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
+        subcolumns_of_converted_paths.push_back(std::move(column_and_serialization_in_part.subcolumn_of_converted_path));
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
 
@@ -612,8 +613,55 @@ SerializationPtr IMergeTreeReader::tryGetSerializationFromPart(const NameAndType
     return serialization->supportsPooling() ? serialization : nullptr;
 }
 
+std::optional<IMergeTreeReader::SubcolumnOfConvertedPath> IMergeTreeReader::tryGetSubcolumnOfConvertedPath(const NameAndTypePair & required_column) const
+{
+    if (!required_column.isSubcolumn())
+        return {};
+    const auto * object_in_storage = typeid_cast<const DataTypeObject *>(required_column.getTypeInStorage().get());
+    if (!object_in_storage || object_in_storage->getTypedPaths().empty())
+        return {};
+
+    auto column_in_part = part_columns.tryGetPhysical(getStorageAndSubcolumnNameInPart(required_column).first);
+    const auto * object_in_part = column_in_part ? typeid_cast<const DataTypeObject *>(column_in_part->type.get()) : nullptr;
+    if (!object_in_part || object_in_part->equals(*object_in_storage))
+        return {};
+
+    /// The longest typed path the subcolumn is under: typed paths contain dots (`n.x`).
+    const auto & subcolumn_name = required_column.getSubcolumnName();
+    const auto & typed_paths = object_in_storage->getTypedPaths();
+    const String * path = nullptr;
+    for (const auto & [typed_path, _] : typed_paths)
+    {
+        if (subcolumn_name.size() > typed_path.size() && subcolumn_name[typed_path.size()] == '.' && subcolumn_name.starts_with(typed_path)
+            && (!path || typed_path.size() > path->size()))
+            path = &typed_path;
+    }
+    if (!path)
+        return {};
+
+    const auto & path_type = typed_paths.find(*path)->second;
+    const auto & typed_paths_in_part = object_in_part->getTypedPaths();
+    if (auto it = typed_paths_in_part.find(*path); it != typed_paths_in_part.end() && it->second->equals(*path_type))
+        return {};
+
+    String subcolumn_of_path = subcolumn_name.substr(path->size() + 1);
+    auto subcolumn_type = path_type->tryGetSubcolumnType(subcolumn_of_path);
+    if (!subcolumn_type || !subcolumn_type->equals(*required_column.type))
+        return {};
+
+    return SubcolumnOfConvertedPath{
+        NameAndTypePair(required_column.getNameInStorage(), *path, required_column.getTypeInStorage(), path_type), std::move(subcolumn_of_path)};
+}
+
 IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSerializationInPart(const NameAndTypePair & required_column) const
 {
+    if (auto subcolumn_of_path = tryGetSubcolumnOfConvertedPath(required_column))
+    {
+        auto result = getColumnAndSerializationInPart(subcolumn_of_path->path);
+        result.subcolumn_of_converted_path = std::move(subcolumn_of_path);
+        return result;
+    }
+
     auto name_pair = getStorageAndSubcolumnNameInPart(required_column);
     auto column_in_part = tryGetColumnInPart(name_pair.first, name_pair.second);
 
@@ -924,6 +972,17 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
                 continue;
 
             const auto & column_in_part = columns_to_read[pos];
+            if (const auto & subcolumn_of_path = subcolumns_of_converted_paths[pos])
+            {
+                Block path_block{{res_columns[pos], column_in_part.type, subcolumn_of_path->path.name}};
+                DB::performRequiredConversions(path_block, {subcolumn_of_path->path},
+                    data_part_info_for_read->getContext(),
+                    storage_snapshot->metadata->getColumns().getDefaults());
+                res_columns[pos] = subcolumn_of_path->path.type->getSubcolumn(
+                    subcolumn_of_path->subcolumn_name, path_block.getByPosition(0).column);
+                continue;
+            }
+
             if (column_in_part.type->equals(*name_and_type->type))
                 continue;
             copy_block.insert({res_columns[pos], column_in_part.type, name_and_type->name});
