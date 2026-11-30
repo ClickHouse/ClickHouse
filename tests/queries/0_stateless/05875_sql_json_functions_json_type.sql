@@ -82,7 +82,7 @@ RENAME TABLE t TO t_memory;
 RENAME TABLE t_merge_tree TO t;
 SELECT * FROM oracle ORDER BY id;
 
--- Floating-point and decimal values compared with their source text, where the doubles are written as doubles.
+-- Floating-point and decimal values: a whole one is an integer, as in the text of the cast, not in the source text `s`.
 SELECT 'doubles';
 DROP TABLE IF EXISTS t_doubles;
 CREATE TABLE t_doubles (id UInt32, s String, j JSON(f64 Float64, f32 Float32, dec Decimal(18, 2), a Array(Float64))) ENGINE = Memory;
@@ -95,11 +95,13 @@ INSERT INTO t_doubles SELECT id, s, s FROM VALUES('id UInt32, s String',
     (6, '{"a":[],"dec":0.0,"f32":0.0,"f64":"inf"}'));
 WITH ['$', '$.a', '$.a[*]', '$.a[0]', '$.dec', '$.f32', '$.f64'] AS P
 SELECT id, JSON_QUERY(j, '$'),
-    arrayFilter((p, x, y) -> x != y, P, JSON_EXISTS(j, P), JSON_EXISTS(s, P)),
-    arrayFilter((p, x, y) -> x != y, P, JSON_VALUE(j, P), JSON_VALUE(s, P)),
-    arrayFilter((p, x, y) -> x != y, P, JSON_QUERY(j, P), JSON_QUERY(s, P))
-FROM t_doubles ORDER BY id;
-SELECT JSON_QUERY(j, '$.a'), JSON_QUERY(j::String, '$.a') FROM t_doubles WHERE id = 1;
+    arrayFilter((p, x, y) -> x != y, P, JSON_EXISTS(j, P), JSON_EXISTS(j::String, P)),
+    arrayFilter((p, x, y) -> x != y, P, JSON_VALUE(j, P), JSON_VALUE(j::String, P)),
+    arrayFilter((p, x, y) -> x != y, P, JSON_QUERY(j, P), JSON_QUERY(j::String, P))
+FROM t_doubles ORDER BY id SETTINGS output_format_json_quote_denormals = 1;
+SELECT JSON_QUERY(j, '$.a'), JSON_QUERY(s, '$.a'), JSON_QUERY(j, '$.f64'), JSON_QUERY(s, '$.f64') FROM t_doubles WHERE id IN (1, 2) ORDER BY id;
+-- Without `output_format_json_quote_denormals` the cast writes `inf` as `null`.
+SELECT JSON_VALUE(j, '$.f64'), JSON_VALUE(j::String, '$.f64') FROM t_doubles WHERE id = 6;
 DROP TABLE t_doubles;
 
 -- Values of the other types, in typed paths, dynamic paths, shared data and the shared variant of Dynamic.
