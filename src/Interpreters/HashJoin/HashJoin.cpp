@@ -1593,19 +1593,26 @@ struct FingerprintProbeKeys
 {
     std::string_view data;
     const NullMap * nulls;
+    const ColumnIndex * indexes;
     JoinCommon::JoinMask mask;
     bool narrow;
 
-    [[nodiscard]] bool eligible(size_t source_row) const
+    /// The ON mask addresses source rows. A replicated key's NULL map and values address backing rows.
+    [[nodiscard]] std::optional<size_t> eligibleValueRow(size_t source_row) const
     {
-        return (!nulls || !(*nulls)[source_row]) && !mask.isRowFiltered(source_row);
+        if (mask.isRowFiltered(source_row))
+            return {};
+        const size_t value_row = indexes ? indexes->getIndexAt(source_row) : source_row;
+        if (nulls && (*nulls)[value_row])
+            return {};
+        return value_row;
     }
 
-    [[nodiscard]] UInt64 key(size_t source_row) const
+    [[nodiscard]] UInt64 key(size_t value_row) const
     {
         if (narrow)
-            return unalignedLoad<UInt32>(data.data() + source_row * sizeof(UInt32));
-        return unalignedLoad<UInt64>(data.data() + source_row * sizeof(UInt64));
+            return unalignedLoad<UInt32>(data.data() + value_row * sizeof(UInt32));
+        return unalignedLoad<UInt64>(data.data() + value_row * sizeof(UInt64));
     }
 
     [[nodiscard]] size_t bucket(UInt64 value) const
@@ -1621,7 +1628,7 @@ struct FingerprintProbeKeys
             return block.rows();
         size_t count = 0;
         for (size_t i = 0; i < block.rows(); ++i)
-            count += eligible(block.getSelector()[i]);
+            count += eligibleValueRow(block.getSelector()[i]).has_value();
         return count;
     }
 };
@@ -1634,6 +1641,13 @@ std::optional<FingerprintProbeKeys> fingerprintProbeKeys(
         return {};
     const auto & source = block.getSourceBlock();
     const IColumn * column = source.getByName(clause.key_names_left.front()).column.get();
+    const ColumnIndex * indexes = nullptr;
+    if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column))
+    {
+        indexes = &replicated->getIndexes();
+        column = replicated->getNestedColumn().get();
+    }
+
     const NullMap * nulls = nullptr;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
     {
@@ -1647,7 +1661,7 @@ std::optional<FingerprintProbeKeys> fingerprintProbeKeys(
                : !(typeid_cast<const ColumnUInt64 *>(column) || typeid_cast<const ColumnInt64 *>(column)))
         return {};
 
-    return FingerprintProbeKeys{column->getRawData(), nulls, JoinCommon::getColumnAsMask(source, clause.condColumnNames().first), narrow};
+    return FingerprintProbeKeys{column->getRawData(), nulls, indexes, JoinCommon::getColumnAsMask(source, clause.condColumnNames().first), narrow};
 }
 
 struct FingerprintSample
@@ -1678,8 +1692,8 @@ size_t visitFingerprintSample(const ScatteredBlock & block, const FingerprintPro
         {
             ++sampled;
             const size_t source_row = block.getSelector()[row];
-            if (keys.eligible(source_row))
-                visit(keys.key(source_row));
+            if (auto value_row = keys.eligibleValueRow(source_row))
+                visit(keys.key(*value_row));
         }
         position = (position + 0x9e3779b97f4a7c15ULL) & mask;
     }
@@ -1877,9 +1891,9 @@ void HashJoin::selectPartitionedFingerprints(const ScatteredBlock & block, bool 
         for (size_t i = 0; i < block.rows(); ++i)
         {
             const auto row = block.getSelector()[i];
-            if (keys->eligible(row))
+            if (auto value_row = keys->eligibleValueRow(row))
             {
-                ++local_budgets[keys->bucket(keys->key(row))];
+                ++local_budgets[keys->bucket(keys->key(*value_row))];
                 ++eligible;
             }
         }
