@@ -1,10 +1,15 @@
 #include <gtest/gtest.h>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <future>
+#include <latch>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <thread>
 #include <Core/ServerUUID.h>
 #include <Disks/DiskLocal.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
@@ -111,6 +116,28 @@ private:
     size_t move_directory_calls = 0;
     mutable size_t get_last_modified_calls = 0;
     mutable size_t fired_faults = 0;
+};
+
+/// After `stall` is set, the next write of the removal log waits until `released` is counted down.
+class RemovalLogStallingDiskLocal : public DB::DiskLocal
+{
+public:
+    using DB::DiskLocal::DiskLocal;
+
+    std::unique_ptr<DB::WriteBufferFromFileBase> writeFile(
+        const std::string & path, size_t buf_size, DB::WriteMode mode, const DB::WriteSettings & settings) override
+    {
+        if (path.ends_with("blobs_to_remove.log") && stall.exchange(false))
+        {
+            stalled.count_down();
+            released.wait();
+        }
+        return DB::DiskLocal::writeFile(path, buf_size, mode, settings);
+    }
+
+    std::atomic<bool> stall{false};
+    std::latch stalled{1};
+    std::latch released{1};
 };
 
 class MetadataLocalDiskTest : public testing::Test
@@ -1913,4 +1940,48 @@ TEST_F(MetadataLocalDiskTest, TestRollbackUndoesOnlyWhatAFailedOperationDid)
         if (test_case.check)
             test_case.check(metadata);
     }
+}
+
+/// An INSERT reads the estimate to decide on throttling, so it must not wait for a removal log write.
+TEST_F(MetadataLocalDiskTest, DeadBlobsQueueEstimateDoesNotWaitForRemovalLog)
+{
+    const std::string path = "/DeadBlobsQueueEstimateDoesNotWaitForRemovalLog";
+    auto metadata = getMetadataStorage<RemovalLogStallingDiskLocal>(path);
+    auto disk = std::dynamic_pointer_cast<RemovalLogStallingDiskLocal>(getMetadataDisk(path));
+    ASSERT_TRUE(disk);
+    metadata->startup();
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->addBlobToMetadata("file", DB::StoredObject(DB::ObjectStorageKey::createAsAbsolute("blob-1").serialize(), "file", 100));
+        tx->addBlobToMetadata("file", DB::StoredObject(DB::ObjectStorageKey::createAsAbsolute("blob-2").serialize(), "file", 200));
+        tx->commit(DB::NoCommitOptions{});
+    }
+    EXPECT_EQ(metadata->getDeadBlobsQueueEstimate(), 0);
+
+    disk->stall = true;
+    std::thread remover([&]
+    {
+        auto tx = metadata->createTransaction();
+        tx->unlinkFile("file", /*if_exists=*/false, /*should_remove_objects=*/true);
+        tx->commit(DB::NoCommitOptions{});
+    });
+    disk->stalled.wait();
+
+    auto estimate = std::async(std::launch::async, [&] { return metadata->getDeadBlobsQueueEstimate(); });
+    const bool returned = estimate.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+    disk->released.count_down();
+    remover.join();
+
+    EXPECT_TRUE(returned);
+    EXPECT_EQ(estimate.get(), 0);
+    EXPECT_EQ(metadata->getDeadBlobsQueueEstimate(), 2);
+
+    std::unordered_map<DB::Location, DB::LocationInfo> cluster_registry = {{"main", {true, true, ""}}};
+    DB::ClusterConfigurationPtr cluster = std::make_shared<DB::ClusterConfiguration>("disk", std::move(cluster_registry));
+    DB::StoredObjects removed;
+    for (const auto & [blob, _] : metadata->getBlobsToRemove(cluster, 10000))
+        removed.push_back(blob);
+    EXPECT_EQ(metadata->recordAsRemoved(removed), 2);
+    EXPECT_EQ(metadata->getDeadBlobsQueueEstimate(), 0);
 }
