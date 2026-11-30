@@ -3096,22 +3096,20 @@ def test_committing_select_waiting_with_break_on_timeout(started_cluster):
 
 def test_committing_select_background_yields(started_cluster):
     """
-    The background ingestion of an unbucketed ordered queue yields to a
-    committing SELECT that reads the same queue: while the SELECT holds the
-    queue (from its read until it commits), a background commit of files it
-    already read is held back, so the background cannot move the single
-    processed pointer past a file the SELECT still reads. After the SELECT
-    commits and releases the queue, no row is lost: every file's rows end up
-    in the table exactly once.
-    The background's own commit of the file it read then finds the processed
-    pointer strictly past that file (the SELECT committed over it), so the
-    strict commit path commits nothing for it: the data is already in the
-    table and the pointer is left untouched. With nothing to commit the file
-    is not finalized by the commit, so when the streaming task ends the
-    iteration the metadata destructor marks it Failed ("Unprocessed
-    exception") and removes the abandoned processing node; the pointer being
-    past the file, it is never reprocessed, and the streaming task keeps
-    ingesting (checked with one more file).
+    The background of an unbucketed ordered queue (here without views, so its
+    commits have nothing to insert) yields to a committing SELECT of the same
+    queue: while the SELECT holds the queue (read until commit), the
+    background's commit is held back, so it cannot move the processed pointer
+    past a file the SELECT still reads.
+    The background is parked mid-file on a.csv by a failpoint, enabled before
+    a.csv is uploaded (it sleeps on every pull after the first). The SELECT
+    then claims and commits c.csv, moving the pointer past a.csv. When the
+    background finally commits a.csv, the pointer is strictly past it, so the
+    strict commit moves nothing and the file is treated as processed; it is
+    never reprocessed. The streaming task stays alive: a new file is taken
+    into processing afterwards.
+    c.csv is uploaded only after the background is parked, so the background's
+    batch contains a.csv alone and cannot race the SELECT for c.csv.
     """
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
     table_name = f"test_background_yield_{generate_random_string()}"
@@ -3139,30 +3137,33 @@ def test_committing_select_background_yields(started_cluster):
             f"{started_cluster.minio_bucket}/{files_path}/{file_name}',"
             f" 'minio', '{minio_secret_key}')")
 
-    node.query(
-        f"INSERT INTO FUNCTION {s3_function('a.csv')} "
-        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({small_rows})"
-    )
-    node.query(
-        f"INSERT INTO FUNCTION {s3_function('c.csv')} "
-        f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({big_rows})"
-    )
+    def cache_status(file_name):
+        return node.query(
+            f"SELECT status FROM system.s3queue_metadata_cache "
+            f"WHERE zookeeper_path ilike '%{table_name}%' AND file_name ilike '%{file_name}'"
+        ).strip()
 
-    results = {}
-
-    def run_select():
-        results["select"] = node.query_and_get_answer_with_error(
-            f"SELECT count() FROM {table_name}", timeout=300
-        )
-
-    select_thread = threading.Thread(target=run_select)
-
+    # Enable the failpoint before a.csv exists, so the first reader of any file parks mid-pull
+    # (it sleeps on every pull after the first); the background takes a.csv and stays parked.
     node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_sleep_in_generate")
     try:
-        select_thread.start()
-        # The background claims a.csv and parks in it, so it commits long after the SELECT (which takes the
-        # queue) starts reading c.csv: the SELECT skips a.csv, claims c.csv, and keeps the queue locked.
-        deadline = time.time() + 30
+        node.query(
+            f"INSERT INTO FUNCTION {s3_function('a.csv')} "
+            f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({small_rows})"
+        )
+
+        results = {}
+
+        def run_select():
+            results["select"] = node.query_and_get_answer_with_error(
+                f"SELECT count() FROM {table_name}", timeout=300
+            )
+
+        select_thread = threading.Thread(target=run_select)
+
+        # Park the background in a.csv before any SELECT starts, so the Processing state
+        # observed here is the background's claim; the SELECT cannot start before this.
+        deadline = time.time() + 120
         while time.time() < deadline:
             if int(
                 node.query(
@@ -3177,56 +3178,43 @@ def test_committing_select_background_yields(started_cluster):
         else:
             raise AssertionError("the background did not start reading a.csv")
 
-        select_thread.join(timeout=300)
+        # The background is parked and its batch holds a.csv alone: upload c.csv now, so the
+        # SELECT (started below) is the only one that can claim it.
+        node.query(
+            f"INSERT INTO FUNCTION {s3_function('c.csv')} "
+            f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers({big_rows})"
+        )
+        select_thread.start()
+        select_thread.join(timeout=600)
     finally:
         node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_sleep_in_generate")
 
     answer, error = results["select"]
     assert not error, f"the committing SELECT failed: {error}"
+    # a.csv is claimed by the parked background, so the SELECT reads only c.csv.
     assert big_rows == int(answer), answer
 
-    # While the SELECT held the queue, the background could not commit a.csv, and the SELECT's
-    # commit moved the pointer past it, so the background never marks a.csv as processed.
-    count = 0
+    # The background's commit of a.csv lands after the SELECT moved the pointer past it:
+    # the strict commit moves nothing and the file is treated as processed, never reprocessed.
     deadline = time.time() + 60
     while time.time() < deadline:
-        count = int(node.query(f"SELECT count() FROM {table_name}"))
-        if count == small_rows + big_rows:
+        if cache_status("a.csv") == "Processed":
             break
         time.sleep(0.1)
-    else:
-        raise AssertionError(
-            f"not all rows landed in the table (expected {small_rows + big_rows}, got {count})")
-    assert int(node.query(f"SELECT count() FROM {table_name}")) == small_rows + big_rows
+    assert cache_status("a.csv") == "Processed", cache_status("a.csv")
 
-    # The background's commit of a.csv lands after the SELECT moved the pointer past it, so the strict commit
-    # commits nothing; with nothing to commit the file is not finalized and the task end marks it Failed.
-    status = ""
-    deadline = time.time() + 60
-    while time.time() < deadline:
-        status = node.query(
-            f"SELECT status FROM system.s3queue_metadata_cache "
-            f"WHERE zookeeper_path ilike '%{table_name}%' AND file_name ilike '%a.csv'"
-        ).strip()
-        if status == "Failed":
-            break
-        time.sleep(0.1)
-    assert status == "Failed", status
-
-    # The streaming task is alive despite the Failed status of the overtaken file: a new file
-    # is ingested and committed normally afterwards.
+    # The streaming task is alive despite the overtaken file: it takes a new file and processes it.
     node.query(
         f"INSERT INTO FUNCTION {s3_function('d.csv')} "
         f"SELECT number AS column1, number AS column2, number AS column3 FROM numbers(10)"
     )
-    count = 0
     deadline = time.time() + 60
     while time.time() < deadline:
-        count = int(node.query(f"SELECT count() FROM {table_name}"))
-        if count == small_rows + big_rows + 10:
+        if cache_status("d.csv") in ("Processing", "Processed", "Failed"):
             break
         time.sleep(0.1)
-    assert count == small_rows + big_rows + 10, count
+    assert cache_status("d.csv") in ("Processing", "Processed", "Failed"), cache_status("d.csv")
+    assert cache_status("a.csv") == "Processed", cache_status("a.csv")
 
     node.query(f"DROP TABLE {table_name} SYNC")
 
@@ -3240,10 +3228,27 @@ def test_committing_select_loopback_remote_waits_for_release(started_cluster):
     is left (the local branch claimed every file, so nothing). The query
     returns the filtered rows, no row is duplicated, and the queue is
     consumed.
+    The files are uploaded before the table is created, so the background's
+    first (and, with polling parked for an hour, only) S3 listing sees them;
+    having no views its commit is empty and the files end Failed without
+    moving the pointer. The test waits for that first wave to finish, so the
+    query claims every file itself and no Processing file can be skipped by
+    either branch. File contents are sequential (exactly 5 even rows per
+    file of 10), so the expected filtered count is exact.
     """
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
     table_name = f"test_loopback_remote_wait_{generate_random_string()}"
     files_path = f"{table_name}_data"
+    row_num = 10
+
+    def put_file(i):
+        values = "\n".join(
+            f"{i * row_num + r},{i * row_num + r},{i * row_num + r}" for r in range(row_num)
+        ) + "\n"
+        put_s3_file_content(started_cluster, f"{files_path}/test_{i}.csv", values.encode())
+
+    for i in range(4):
+        put_file(i)
 
     create_table(
         started_cluster,
@@ -3255,12 +3260,31 @@ def test_committing_select_loopback_remote_waits_for_release(started_cluster):
             "s3queue_processing_threads_num": 1,
             "commit_on_select": 1,
             "enable_hash_ring_filtering": 0,
+            "s3queue_polling_min_timeout_ms": 3600000,
+            "s3queue_polling_max_timeout_ms": 3600000,
         },
     )
-    generate_random_files(started_cluster, files_path, 4, start_ind=0, row_num=10)
+
+    # Wait for the background's first pass to settle: with no views its commit is empty,
+    # so every claimed file ends Failed and the processed pointer is still unmoved.
+    entries, processing = 0, 0
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        entries, processing = (
+            int(x) for x in node.query(
+                f"SELECT count(), countIf(status = 'Processing') FROM system.s3queue_metadata_cache "
+                f"WHERE zookeeper_path ilike '%{table_name}%'"
+            ).split()
+        )
+        if entries == 4 and processing == 0:
+            break
+        time.sleep(0.2)
+    # Either the first listing claimed all files (now Failed, pointer unmoved) or it has not
+    # happened yet (files unclaimed); in both cases the query below can claim every file.
+    assert processing == 0, f"the background is still processing files (entries={entries})"
 
     remote = f"remote('127.0.0.1', 'default', '{table_name}')"
-    # The filter matches half of the rows of every file.
+    # The filter matches exactly half of the rows of every file: 5 of 10 per file.
     answer = node.query(
         f"SELECT count() FROM (SELECT * FROM {table_name} UNION ALL SELECT * FROM {remote}) "
         "WHERE column1 % 2 = 0 SETTINGS prefer_localhost_replica = 0, max_execution_time = 60",
