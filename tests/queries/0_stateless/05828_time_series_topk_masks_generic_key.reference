@@ -26,6 +26,9 @@ j4	12	12	1
 -- States of tags keys are mergeable
 1
 1
+-- Many keys, keys which are no longer selected are dropped from the state
+[('9998',[1]),('9999',[1])]
+[('0',[1]),('1',[1])]
 -- Wrong argument types
 -- Ties are broken deterministically, the number of distinct results over 10 runs for each max_threads
 1

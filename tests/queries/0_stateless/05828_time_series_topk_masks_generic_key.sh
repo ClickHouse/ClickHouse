@@ -61,6 +61,10 @@ INSERT INTO topk_generic_states SELECT n % 7, timeSeriesTopKMasksState(3, tags, 
 SELECT timeSeriesTopKMasksMerge(st) = (SELECT timeSeriesTopKMasks(3, tags, v) FROM topk_generic_input) FROM topk_generic_states;
 SELECT finalizeAggregation(timeSeriesTopKMasksState(3, tags, v)) = timeSeriesTopKMasks(3, tags, v) FROM topk_generic_input;
 
+SELECT '-- Many keys, keys which are no longer selected are dropped from the state';
+SELECT timeSeriesTopKMasks(2, toString(number), [toFloat64(number)]) FROM numbers(10000);
+SELECT timeSeriesTopKMasks(2, toString(number), [toFloat64(10000 - number)]) FROM numbers(10000);
+
 SELECT '-- Wrong argument types';
 SELECT timeSeriesTopKMasks(1, n, v, v) FROM topk_generic_input; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT timeSeriesTopKMasks(1, toUInt32(n), v) FROM topk_generic_input; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

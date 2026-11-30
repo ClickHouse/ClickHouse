@@ -56,8 +56,8 @@ namespace
 
         /// UInt64 keys (the group numbers of PromQL queries) are handled by a fast path, keys of any other comparable type (e.g. an array of tags) are stored serialized.
         /// The other integer types are still rejected as before: they are not what a series key is expected to be.
-        const bool generic_key = !isUInt64(argument_types[1]);
-        if (generic_key && (isInteger(argument_types[1]) || !argument_types[1]->isComparable()))
+        const bool is_generic_key = !isUInt64(argument_types[1]);
+        if (is_generic_key && (isInteger(argument_types[1]) || !argument_types[1]->isComparable()))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                             "Illegal type {} of 2nd argument (key) for aggregate function {}, expected UInt64 or a comparable type other than an integer",
                             argument_types[1]->getName(), name);
@@ -81,7 +81,7 @@ namespace
                             (kind == TimeSeriesTopKMasksKind::LimitK) ? "4th" : "3rd", name);
 
         const bool is_float64 = value_type->getTypeId() == TypeIndex::Float64;
-        if (generic_key)
+        if (is_generic_key)
         {
             if (is_float64)
                 return std::make_shared<AggregateFunctionTimeSeriesTopKMasks<kind, Float64, true>>(argument_types);
