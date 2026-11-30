@@ -932,7 +932,10 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
 
 /// True when converting the constant to the element type yields the exact bytes the index holds, so
 /// hashing it is equivalent to the comparison. Floats are excluded: `-0.0` equals but hashes apart.
-static bool bloomFilterHashDomainMatches(const DataTypePtr & value_type, const DataTypePtr & nested_type)
+/// A caller that declines every floating-point zero itself passes `float_zeros_checked`, and then a
+/// float of the same type as the element is exact.
+static bool bloomFilterHashDomainMatches(
+    const DataTypePtr & value_type, const DataTypePtr & nested_type, bool float_zeros_checked = false)
 {
     if (!value_type)
         return false;
@@ -941,7 +944,7 @@ static bool bloomFilterHashDomainMatches(const DataTypePtr & value_type, const D
     auto element = removeLowCardinalityAndNullable(nested_type);
 
     if (isFloat(value) || isFloat(element))
-        return false;
+        return float_zeros_checked && value->equals(*element);
 
     return (isInteger(value) && isInteger(element)) || value->equals(*element);
 }
@@ -961,7 +964,8 @@ static bool isBoolOrBoolCustomization(const IDataType & type)
 /// `Bool` index collapses the element `2` to `1`, while the stored byte `2` matches it at runtime.
 /// Even a `Bool` set over a `Bool` index is not exact, because a `Bool` column can hold a byte other
 /// than 0 and 1 (e.g. through `reinterpret`). The index declines whenever a `Bool` is involved.
-static bool bloomFilterSetHashDomainMatches(const DataTypePtr & set_type, const DataTypePtr & nested_type)
+static bool bloomFilterSetHashDomainMatches(
+    const DataTypePtr & set_type, const DataTypePtr & nested_type, bool float_zeros_checked = false)
 {
     if (!set_type)
         return false;
@@ -969,7 +973,7 @@ static bool bloomFilterSetHashDomainMatches(const DataTypePtr & set_type, const 
     if (anyInTypeTree(*set_type, isBoolOrBoolCustomization) || anyInTypeTree(*nested_type, isBoolOrBoolCustomization))
         return false;
 
-    return bloomFilterHashDomainMatches(set_type, nested_type);
+    return bloomFilterHashDomainMatches(set_type, nested_type, float_zeros_checked);
 }
 
 /// The recipe `equals` uses to hash a constant against an index element: the comparison is
@@ -1269,8 +1273,10 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
         /// `FixedString` element to a `String` index strips the trailing zeros the comparison honours,
         /// so the hash would match no granule and every granule would be pruned. `traverseTreeEquals`
         /// guards the same way. A literal `IN` list is coerced to the left-hand-side type at set build
-        /// and is byte-exact already.
-        if (!bloomFilterSetHashDomainMatches(type, index_type))
+        /// and is byte-exact already. A floating-point set of the index type is exact too, because
+        /// a set with a zero, the only value that compares equal to another representation, is
+        /// declined below.
+        if (!bloomFilterSetHashDomainMatches(type, index_type, /* float_zeros_checked = */ true))
             return false;
 
         /// A NULL of a set built for `toNullable(key)` does not cast to the key type and matches no stored value.
