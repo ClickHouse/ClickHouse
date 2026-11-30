@@ -468,6 +468,23 @@ def main():
         official=official,
         is_private=is_private,
     )
+    # Build with the C++20 header unit to measure it in CI. Not for clang-tidy (it is not meant to
+    # be checked with it), WASM (no compiler cache) and the cross-OS and exotic builds.
+    if build_type not in (
+        BuildTypes.AMD_TIDY,
+        BuildTypes.ARM_TIDY,
+        BuildTypes.ARM_TIDY_CHANGED_FILES,
+        BuildTypes.WASM64,
+        BuildTypes.AMD_DARWIN,
+        BuildTypes.ARM_DARWIN,
+        BuildTypes.AMD_FREEBSD,
+        BuildTypes.AMD_ILLUMOS,
+        BuildTypes.PPC64LE,
+        BuildTypes.RISCV64,
+        BuildTypes.S390X,
+        BuildTypes.LOONGARCH64,
+    ):
+        cmake_cmd += " -DENABLE_CXX_HEADER_UNIT=1"
 
     # PGO/BOLT profile integration for release builds.
     pgo_profile = "/opt/clickhouse-profiles/clickhouse-pgo.profdata"
