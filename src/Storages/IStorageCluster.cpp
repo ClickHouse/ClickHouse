@@ -207,9 +207,12 @@ void IStorageCluster::read(
     ASTPtr query_to_send = queryNodeToDistributedSelectQuery(query_tree_to_send);
 
     PlannerContextPtr planner_context;
+    /// The query is printed from the resolved query tree: read its table names as written.
     /// analyze() is required: without it, planning re-enters this read and recurses.
     InterpreterSelectQueryAnalyzer interpreter(
-        query_to_send, context, SelectQueryOptions(processed_stage).positionalArgumentsAlreadyResolved().analyze());
+        query_to_send,
+        context,
+        SelectQueryOptions(processed_stage).positionalArgumentsAlreadyResolved().allowCompoundTableIdentifierQualification(false).analyze());
     std::tie(sample_block, planner_context) = interpreter.getSampleBlockAndPlannerContext();
 
     /// The nodes that will run the query are the nodes of this storage's own cluster.
