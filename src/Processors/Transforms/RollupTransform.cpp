@@ -2,6 +2,7 @@
 #include <Processors/Transforms/TotalsHavingTransform.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/MapToRange.h>
@@ -157,8 +158,10 @@ Chunks RollupTransform::mergeLevel(Chunks && chunks, size_t num_keys, bool is_in
 
                 const auto & columns = chunk.getColumns();
                 PaddedPODArray<UInt32> hash(num_rows, WEAK_HASH32_INITIAL_VALUE);
+                /// `-0.` and `0.` are the same key for `mergeBlocks`, so they must land in the same part. The input can
+                /// hold both, e.g. the output of `AggregatingInOrderTransform`.
                 for (size_t i = 0; i < num_keys; ++i)
-                    columns[keys[i]]->computeHashInto(0, num_rows, hash.data(), false);
+                    replaceNegativeZeros(columns[keys[i]])->computeHashInto(0, num_rows, hash.data(), false);
 
                 IColumn::Selector selector(num_rows);
                 mapToRange(hash.data(), num_rows, static_cast<UInt32>(num_parts), selector.data());

@@ -31,3 +31,35 @@ SELECT count(), sum(cityHash64(toString((a, b, c, d, s)))) FROM
 ) SETTINGS max_threads = 8, group_by_use_nulls = 1;
 
 DROP TABLE t_parallel_rollup;
+
+-- `-0.` and `0.` are the same key, so they must land in the same part. Aggregation in order keeps both in its output,
+-- here one chunk of 120000 rows.
+DROP TABLE IF EXISTS t_parallel_rollup_negative_zero;
+CREATE TABLE t_parallel_rollup_negative_zero (k Float64, id UInt64) ENGINE = MergeTree ORDER BY (k, id);
+INSERT INTO t_parallel_rollup_negative_zero SELECT if(number % 2, -0., 0.), number FROM numbers(120000);
+
+SELECT 'negative zero';
+SELECT g, k, n FROM
+(
+    SELECT k, id, count() AS n, GROUPING(k, id) AS g FROM t_parallel_rollup_negative_zero GROUP BY k, id WITH ROLLUP
+) WHERE g != 0 ORDER BY g, n
+SETTINGS max_threads = 1, optimize_aggregation_in_order = 1, max_block_size = 200000, aggregation_in_order_max_block_bytes = 1000000000;
+SELECT g, k, n FROM
+(
+    SELECT k, id, count() AS n, GROUPING(k, id) AS g FROM t_parallel_rollup_negative_zero GROUP BY k, id WITH ROLLUP
+) WHERE g != 0 ORDER BY g, n
+SETTINGS max_threads = 8, optimize_aggregation_in_order = 1, max_block_size = 200000, aggregation_in_order_max_block_bytes = 1000000000;
+
+SELECT 'negative zero, group_by_use_nulls';
+SELECT k, n FROM
+(
+    SELECT k, id, count() AS n FROM t_parallel_rollup_negative_zero GROUP BY ROLLUP(k, id)
+) WHERE id IS NULL ORDER BY k NULLS LAST, n
+SETTINGS max_threads = 1, group_by_use_nulls = 1, optimize_aggregation_in_order = 1, max_block_size = 200000, aggregation_in_order_max_block_bytes = 1000000000;
+SELECT k, n FROM
+(
+    SELECT k, id, count() AS n FROM t_parallel_rollup_negative_zero GROUP BY ROLLUP(k, id)
+) WHERE id IS NULL ORDER BY k NULLS LAST, n
+SETTINGS max_threads = 8, group_by_use_nulls = 1, optimize_aggregation_in_order = 1, max_block_size = 200000, aggregation_in_order_max_block_bytes = 1000000000;
+
+DROP TABLE t_parallel_rollup_negative_zero;
