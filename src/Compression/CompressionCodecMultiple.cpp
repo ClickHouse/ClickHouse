@@ -249,8 +249,6 @@ UInt32 CompressionCodecMultiple::doDecompressData(const char * source, UInt32 so
             input = compressed_buf.data();
         }
 
-        /// Versions before 26.10 wrote `CODEC(Delta, Default)` as a chain inside a chain when the default codec was a chain.
-        /// Nothing writes a deeper nesting, and decoding it would recurse as deep as the data says.
         if (compression_method == static_cast<UInt8>(CompressionMethodByte::Multiple) && hasNestedMultiple(input, source_size))
             throw Exception(decompression_error_code, "Codec Multiple is nested inside a nested codec Multiple");
 
