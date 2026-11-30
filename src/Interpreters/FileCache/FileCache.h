@@ -314,12 +314,8 @@ private:
     const size_t drop_cache_threads;
     std::unique_ptr<ThreadPool> drop_cache_pool;
 
-    /// Runs the jobs of the priority and of the cache, added in the constructor.
     /// Declared before `main_priority`, which holds a pointer to it.
     FileCacheMaintenanceTask maintenance_task;
-    const UInt64 invalidated_entries_cleanup_threshold;
-    const UInt64 invalidated_entries_cleanup_interval_ms;
-    const UInt64 invalidated_entries_cleanup_remove_batch;
 
     /// Per-client last-access timestamps live in the overcommit priority's
     /// `CacheUsage` (reached via `main_priority`). The TTL and check interval are

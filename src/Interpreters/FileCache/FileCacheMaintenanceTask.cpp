@@ -35,7 +35,6 @@ void FileCacheMaintenanceTask::start(BackgroundSchedulePool & pool)
 {
     if (task)
     {
-        /// After `stop`, for example when the initialization of the cache is retried.
         task->activateAndSchedule();
         return;
     }
@@ -50,9 +49,8 @@ void FileCacheMaintenanceTask::wake()
     if (wake_requested.load(std::memory_order_relaxed) || wake_requested.exchange(true))
         return;
 
-    ProfileEvents::increment(ProfileEvents::FilesystemCacheMaintenanceTaskWakeUps);
-    if (task)
-        task->schedule();
+    if (task && task->schedule())
+        ProfileEvents::increment(ProfileEvents::FilesystemCacheMaintenanceTaskWakeUps);
 }
 
 void FileCacheMaintenanceTask::stop()
@@ -94,7 +92,7 @@ FileCacheMaintenanceTask::TimePoint FileCacheMaintenanceTask::runJobs(TimePoint 
         }
         catch (...)
         {
-            /// Jobs catch their own exceptions to keep their schedule. This only keeps the other jobs running.
+            /// Keeps the other jobs running.
             tryLogCurrentException("FileCacheMaintenanceTask", "Job `" + named_job.name + "` failed");
         }
     }

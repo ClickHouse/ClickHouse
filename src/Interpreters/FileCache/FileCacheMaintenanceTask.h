@@ -12,8 +12,8 @@ namespace DB
 
 class BackgroundSchedulePool;
 
-/// One background task which runs several independent jobs of the filesystem cache.
-/// It knows nothing about the jobs: each run calls every job and schedules the next run at the earliest time a job asked for.
+/// Runs independent jobs of the filesystem cache in one background task: each run calls every job and sleeps until the
+/// earliest time a job asked for. It knows nothing about what the jobs do.
 class FileCacheMaintenanceTask
 {
 public:
@@ -35,8 +35,7 @@ public:
     /// Runs the jobs at once, so that every job says when it is next due. May be called again after `stop`.
     void start(BackgroundSchedulePool & pool);
 
-    /// Runs the jobs as soon as possible. Takes the lock of the task at most once per run, so hot paths can call it.
-    /// Does nothing before `start`, as the first run serves it anyway.
+    /// Runs the jobs as soon as possible, taking the lock of the task at most once per run. Does nothing before `start`.
     void wake();
 
     /// Waits for the current run to finish. No run starts afterwards, `wake` becomes a no-op.

@@ -121,9 +121,6 @@ namespace FileCacheSetting
     extern const FileCacheSettingsDouble keep_free_space_elements_ratio;
     extern const FileCacheSettingsUInt64 keep_free_space_remove_batch;
     extern const FileCacheSettingsNonZeroUInt64 keep_free_space_eviction_threads;
-    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_interval_ms;
-    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_threshold;
-    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_remove_batch;
     extern const FileCacheSettingsBool enable_bypass_cache_with_threshold;
     extern const FileCacheSettingsUInt64 bypass_cache_threshold;
     extern const FileCacheSettingsUInt64 cache_hits_threshold;
@@ -315,9 +312,6 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , keep_up_free_space_eviction_threads(settings[FileCacheSetting::keep_free_space_eviction_threads])
     , drop_cache_threads(settings[FileCacheSetting::drop_cache_threads])
     , maintenance_task("FileCacheBackgroundMaintenance")
-    , invalidated_entries_cleanup_threshold(settings[FileCacheSetting::invalidated_entries_cleanup_threshold])
-    , invalidated_entries_cleanup_interval_ms(settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms])
-    , invalidated_entries_cleanup_remove_batch(settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch])
     , idle_client_ttl_sec(settings[FileCacheSetting::idle_client_ttl_sec])
     , idle_client_check_interval_sec(settings[FileCacheSetting::idle_client_check_interval_sec])
     , idle_client_eviction_threads(settings[FileCacheSetting::idle_client_eviction_threads])
@@ -449,13 +443,8 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
                          "per-client usage; idle-client eviction is disabled");
 
     /// Here and not in `initializeImpl`, which runs again if it throws.
-    main_priority->registerMaintenanceJobs(
-        maintenance_task,
-        {
-            .threshold = invalidated_entries_cleanup_threshold,
-            .interval = std::chrono::milliseconds(invalidated_entries_cleanup_interval_ms),
-            .max_batch = invalidated_entries_cleanup_remove_batch,
-        });
+    main_priority->setSettings(FileCachePrioritySettings(settings));
+    main_priority->registerMaintenanceJobs(maintenance_task);
     if (client_tracking_possible)
         maintenance_task.addJob("evict idle clients", [this](MaintenanceTimePoint now) { return evictIdleClientsIfDue(now); });
 
@@ -608,7 +597,7 @@ void FileCache::initializeImpl(bool load_metadata)
     }
     catch (...)
     {
-        /// The maintenance task may already be started: it must not keep running on a cache which failed to initialize.
+        /// It must not keep running on a cache which failed to initialize.
         maintenance_task.stop();
         /// The cleanup thread is not started, and a retried load would queue these directories again.
         metadata.dropEmptyKeyDirectoriesFromStartup();
@@ -646,8 +635,9 @@ void FileCache::initializeImpl(bool load_metadata)
     }
 
     is_initialized = true;
-    /// The jobs which wait for `is_initialized` have said that they are never due.
-    maintenance_task.wake();
+    /// `evictIdleClientsIfDue` has said that it is never due, as it waits for `is_initialized`.
+    if (client_tracking_possible)
+        maintenance_task.wake();
     LOG_TEST(log, "Initialized cache from {}", metadata.getBaseDirectory());
 }
 

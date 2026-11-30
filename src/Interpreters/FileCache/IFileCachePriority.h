@@ -5,6 +5,7 @@
 #include <Core/Types.h>
 #include <Interpreters/FileCache/Guards.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
+#include <Interpreters/FileCache/FileCachePrioritySettings.h>
 
 #include <atomic>
 #include <chrono>
@@ -404,17 +405,12 @@ public:
 
     virtual void resetEvictionPos(EvictionCursor cursor) = 0;
 
-    struct InvalidatedEntriesRemovalSettings
-    {
-        /// Invalidated entries are removed once the queue has this many of them, or once per `interval`.
-        size_t threshold = 0;
-        std::chrono::milliseconds interval{0};
-        size_t max_batch = 0;
-    };
+    /// Called by `FileCache` on its top-level priority, before `registerMaintenanceJobs`.
+    void setSettings(const FileCachePrioritySettings & settings);
 
     /// Adds the jobs of this priority to `task` and lets the priority wake it. Called once, by `FileCache` on its
     /// top-level priority, before `task.start`. `task` must be stopped before this priority is destroyed.
-    void registerMaintenanceJobs(FileCacheMaintenanceTask & task, const InvalidatedEntriesRemovalSettings & settings);
+    void registerMaintenanceJobs(FileCacheMaintenanceTask & task);
 
     struct UsageStat
     {
@@ -523,22 +519,23 @@ protected:
     /// return a redirected guard, and by the Overcommit/Split wrappers to throw.
     virtual CachePriorityGuard & getPriorityGuard() const { return priority_guard; }
 
-    /// Lets this priority wake `task` once `threshold` invalidated entries accumulate, without
-    /// adding jobs: the jobs of the top-level priority walk the inner priorities. Wrappers pass it down.
+    /// Lets this priority wake `task` once `threshold` invalidated entries accumulate. Wrappers pass it to their inner
+    /// priorities, which add no jobs: the jobs of the top-level priority walk them.
     virtual void setMaintenanceTask(FileCacheMaintenanceTask & task, size_t threshold);
 
     /// For a wrapper which creates an inner priority after `setMaintenanceTask`.
     void passMaintenanceTaskTo(IFileCachePriority & inner_priority) const;
 
-    /// Called with the number of invalidated entries right after one more is added. Does nothing in a priority without
-    /// a task: a query priority, or one which a test built without a cache.
-    void wakeMaintenanceTaskIfInvalidatedEntriesReached(size_t invalidated_entries_count) const;
+    /// Wakes the task if `invalidated_entries_count` has just reached the threshold. Does nothing in a priority without
+    /// a task, as in a query priority or in a test.
+    void wakeMaintenanceTaskIfInvalidatedEntriesThresholdReached(size_t invalidated_entries_count) const;
 
     /// Remove up to `max_batch` invalidated entries, each under its owning queue's write lock so that the removal
     /// serializes with foreground operations. Returns the number removed. Wrappers remove from all their inner priorities.
     virtual size_t removeInvalidatedEntries(size_t max_batch) = 0;
 
-    /// The number of invalidated entries which `removeInvalidatedEntries` has not removed yet.
+    /// The number of invalidated entries which `removeInvalidatedEntries` has not removed yet. Wrappers must sum it over
+    /// their inner priorities: otherwise the job finds too few entries and ignores the wake-ups of the inner queues.
     virtual size_t getInvalidatedEntriesCountApprox() const = 0;
 
     const QueueType queue_type;
@@ -550,7 +547,7 @@ protected:
     OnEvictCallback on_evict_callback;
 
 private:
-    /// The same as `FileCacheMaintenanceTask::TimePoint`, spelled out so that this header does not include the task.
+    /// Spelled out, so that this header does not include `FileCacheMaintenanceTask.h`.
     using MaintenanceTimePoint = std::chrono::steady_clock::time_point;
 
     /// A job of the maintenance task, added by `registerMaintenanceJobs`.
@@ -558,10 +555,10 @@ private:
 
     /// Owned by `FileCache`. Null if the priority has no task to wake.
     FileCacheMaintenanceTask * maintenance_task = nullptr;
-    std::atomic<size_t> invalidated_entries_removal_threshold = 0;
+    size_t invalidated_entries_removal_threshold = 0;
 
-    /// Used only in the priority which `registerMaintenanceJobs` was called on.
-    InvalidatedEntriesRemovalSettings invalidated_entries_removal_settings;
+    /// Used only in the priority which `setSettings` and `registerMaintenanceJobs` were called on.
+    FileCachePrioritySettings priority_settings;
     MaintenanceTimePoint last_invalidated_entries_removal_time;
     bool maintenance_jobs_registered = false;
 };

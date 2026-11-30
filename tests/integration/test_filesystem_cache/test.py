@@ -1241,8 +1241,9 @@ def test_proactive_invalidated_entries_cleanup(cluster):
     cache_name = "proactive_invalidated_cleanup"
     # keep_free_space_*_ratio are left at their defaults (disabled), so the only
     # thing that purges invalidated (lazily-removed) priority queue entries is the
-    # dedicated background cleanup task. max_size/max_elements are large enough to
+    # background maintenance task. max_size/max_elements are large enough to
     # hold everything, so no eviction happens (eviction would purge them itself).
+    # The interval is an hour, so only reaching the threshold can wake the task in time.
     node.query(
         f"""
 DROP TABLE IF EXISTS test_proactive_cleanup;
@@ -1257,7 +1258,7 @@ SETTINGS disk = disk(type = cache,
             boundary_alignment = 10,
             path = "test_proactive_invalidated_cleanup",
             invalidated_entries_cleanup_threshold = 5,
-            invalidated_entries_cleanup_interval_ms = 500,
+            invalidated_entries_cleanup_interval_ms = 3600000,
             disk = hdd_blob),
         min_bytes_for_wide_part = 10485760;
     """
@@ -1278,15 +1279,16 @@ SETTINGS disk = disk(type = cache,
     # We need clearly more than the cleanup threshold of invalidated entries.
     assert cached > 5
 
-    def removed_count():
+    def event_value(event):
         return int(
-            node.query(
-                "SELECT sum(value) FROM system.events "
-                "WHERE event = 'FilesystemCacheBackgroundRemovedInvalidatedEntries'"
-            )
+            node.query(f"SELECT sum(value) FROM system.events WHERE event = '{event}'")
         )
 
+    def removed_count():
+        return event_value("FilesystemCacheBackgroundRemovedInvalidatedEntries")
+
     before = removed_count()
+    wake_ups_before = event_value("FilesystemCacheMaintenanceTaskWakeUps")
 
     # Removing the segments invalidates their priority queue entries lazily
     # (without taking the priority write lock), leaving them in the queue.
@@ -1300,6 +1302,7 @@ SETTINGS disk = disk(type = cache,
         time.sleep(0.5)
 
     assert removed >= cached
+    assert event_value("FilesystemCacheMaintenanceTaskWakeUps") > wake_ups_before
 
 
 cache_dynamic_resize_config = """
