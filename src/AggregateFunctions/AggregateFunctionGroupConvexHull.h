@@ -43,7 +43,6 @@ struct AggregateFunctionGroupConvexHullData
 {
     MultiPolygon<Point> accumulated;
     bool has_value = false;
-    size_t add_count = 0;
 };
 
 template <typename Point>
@@ -61,17 +60,26 @@ public:
     static constexpr size_t kDefaultPruneInterval = 200;
 
 private:
-    static void pruneAccumulated(Data & state)
+    static MultiPolygon<Point> computeHull(const MultiPolygon<Point> & accumulated)
     {
-        if (!state.has_value || state.accumulated.empty())
-            return;
+        if (accumulated.empty())
+            return {};
 
         Polygon<Point> hull;
-        boost::geometry::convex_hull(state.accumulated, hull);
+        boost::geometry::convex_hull(accumulated, hull);
 
-        state.accumulated.clear();
-        state.accumulated.emplace_back(std::move(hull));
-        state.add_count = 0;
+        MultiPolygon<Point> result;
+        result.emplace_back(std::move(hull));
+        return result;
+    }
+
+    /// Replaces the accumulated polygons by their convex hull once there are too many of them.
+    /// The decision is based on the actual size of the accumulator, so that it also works for the states
+    /// that were merged from deserialized states.
+    void pruneIfNeeded(Data & state) const
+    {
+        if (state.accumulated.size() >= prune_interval)
+            state.accumulated = computeHull(state.accumulated);
     }
 
     /// Returns `std::nullopt` for `Geometry`, whose rows are dispatched by their variant discriminator.
@@ -104,9 +112,9 @@ public:
     {
     }
 
-    String getName() const override { return "groupConvexHull"; }
+    [[nodiscard]] String getName() const override { return "groupConvexHull"; }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// Accumulation helpers — shared by the main switch and the Geometry variant switch.
     static void accumulatePoint(Data & state, Point && point, bool should_correct)
@@ -199,7 +207,7 @@ public:
         Field field;
         columns[0]->get(row_num, field);
 
-        GeometryColumnType geometry_type;
+        GeometryColumnType geometry_type = GeometryColumnType::Null;
         if (input_type)
         {
             geometry_type = *input_type;
@@ -243,8 +251,7 @@ public:
         }
 
         /// Periodically prune interior points to bound memory.
-        if (++state.add_count >= prune_interval)
-            pruneAccumulated(state);
+        pruneIfNeeded(state);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
@@ -267,28 +274,25 @@ public:
         }
 
         /// Prune after merge if the combined state is large.
-        state.add_count += rhs_state.add_count;
-        if (state.add_count >= prune_interval)
-            pruneAccumulated(state);
+        pruneIfNeeded(state);
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
-        /// Prune before serializing to minimise the serialized state size.
-        /// This is semantically a no-op (the logical value is unchanged),
-        /// so the const_cast is safe.
-        auto & state = const_cast<Data &>(this->data(place));
+        /// The state must not be modified here: `serialize` can be called concurrently on a shared state
+        /// (e.g. when the same column of a `Memory` table is read by several queries).
+        /// So the hull, which minimizes the serialized size, is computed into a local geometry.
+        const auto & state = this->data(place);
 
         writeBinaryLittleEndian(state.has_value, buf);
         if (!state.has_value)
             return;
 
-        // prune the accumulated state while serializing, regardless of add_count
-        pruneAccumulated(state);
+        MultiPolygon<Point> hull = computeHull(state.accumulated);
 
         std::stringstream wkt_stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
         wkt_stream.exceptions(std::ios::failbit);
-        wkt_stream << std::setprecision(std::numeric_limits<double>::max_digits10) << boost::geometry::wkt(state.accumulated);
+        wkt_stream << std::setprecision(std::numeric_limits<double>::max_digits10) << boost::geometry::wkt(hull);
         std::string wkt_str = wkt_stream.str();
 
         writeVarUInt(wkt_str.size(), buf);
