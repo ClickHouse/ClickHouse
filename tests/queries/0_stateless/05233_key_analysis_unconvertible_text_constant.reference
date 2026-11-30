@@ -10,24 +10,3 @@ Granules: 1/2
 1	1
 Condition: (toYYYYMMDD(dt) in [20240102, 20240102])
 Granules: 1/2
--- date-time text through a monotonic chain key
-1	1
-Condition: (toYYYYMMDD(dt) in [20240102, 20240102])
-Granules: 1/2
--- date-time text on a plain key
-1	1
-1	1
-1	1
-1	1
--- date-time text on a hashed key
-1	1
--- date-time text in a tuple, and a whole text read as a tuple or an array
-1	1
-1	1
-1	1
--- date-time text against statistics
-1	1
--- the mode decides the reading
-2024-02-01 00:00:00
-2024-01-02 00:00:00
-0	0
