@@ -39,7 +39,7 @@ result -q "INSERT INTO alias SETTINGS async_insert = 0 VALUES (4)"
 result -q "INSERT INTO alias SETTINGS async_insert = 1, wait_for_async_insert = 0 VALUES (5)"
 result -q "INSERT INTO alias SETTINGS async_insert = 1, wait_for_async_insert = 1 VALUES (6)"
 
-$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH ASYNC INSERT QUEUE"
+$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH ASYNC INSERT QUEUE alias, target"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM target ORDER BY a"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $user"
