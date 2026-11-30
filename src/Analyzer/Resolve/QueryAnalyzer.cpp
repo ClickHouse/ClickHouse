@@ -2010,8 +2010,15 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
 
 /// Resolve query tree nodes functions implementation
 
-std::vector<std::string> QueryAnalyzer::getColumnQualificationParts(const TableExpressionNodePtr & table_expression_node) const
+/** Qualify column nodes with projection names.
+  *
+  * Example: SELECT * FROM test_table AS t1, test_table AS t2;
+  */
+void QueryAnalyzer::qualifyColumnNodesWithProjectionNames(const QueryTreeNodes & column_nodes,
+    const TableExpressionNodePtr & table_expression_node,
+    const IdentifierResolveScope & scope)
 {
+    /// Build additional column qualification parts array
     std::vector<std::string> additional_column_qualification_parts;
 
     if (table_expression_node->hasAlias())
@@ -2041,20 +2048,6 @@ std::vector<std::string> QueryAnalyzer::getColumnQualificationParts(const TableE
         additional_column_qualification_parts = {query_node->getCTEName()};
     else if (auto * union_node = table_expression_node->as<UnionNode>(); union_node && union_node->isCTE())
         additional_column_qualification_parts = {union_node->getCTEName()};
-
-    return additional_column_qualification_parts;
-}
-
-/** Qualify column nodes with projection names.
-  *
-  * Example: SELECT * FROM test_table AS t1, test_table AS t2;
-  */
-void QueryAnalyzer::qualifyColumnNodesWithProjectionNames(const QueryTreeNodes & column_nodes,
-    const TableExpressionNodePtr & table_expression_node,
-    const IdentifierResolveScope & scope)
-{
-    /// Build additional column qualification parts array
-    std::vector<std::string> additional_column_qualification_parts = getColumnQualificationParts(table_expression_node);
 
     size_t additional_column_qualification_parts_size = additional_column_qualification_parts.size();
     const auto & table_expression_data = scope.getTableExpressionDataOrThrow(table_expression_node);
@@ -4985,26 +4978,10 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
                 if (!column_source || !scope.table_expression_node_to_data.contains(column_source))
                     continue;
 
-                /// The name must be the column name under a qualifier taken from the written identifier or the qualification parts.
+                /// The name must be `<qualifier>.<column name>`, with the written qualifier for an identifier.
                 const auto & name = expression_node_projection_names[i];
-                bool is_qualified_reference = false;
-                if (is_identifier_reference)
-                {
-                    is_qualified_reference = (written_identifier == name || written_identifier.ends_with("." + name))
-                        && name.ends_with("." + column_name);
-                }
-                else
-                {
-                    auto qualification_parts = getColumnQualificationParts(column_source);
-                    String qualified_name = column_name;
-                    for (auto it = qualification_parts.rbegin(); it != qualification_parts.rend() && !is_qualified_reference; ++it)
-                    {
-                        qualified_name = *it + "." + qualified_name;
-                        is_qualified_reference = qualified_name == name;
-                    }
-                }
-
-                if (is_qualified_reference)
+                if (name.ends_with("." + column_name)
+                    && (is_matcher_reference || written_identifier == name || written_identifier.ends_with("." + name)))
                     bare_column_name = column_name;
             }
         }

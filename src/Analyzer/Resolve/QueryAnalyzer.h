@@ -385,9 +385,6 @@ private:
         return it == table_expression_to_inlined_view_name.end() ? nullptr : &it->second;
     }
 
-    /// The qualifier parts a column of the table expression is named with when it needs qualification, e.g. `[database, table]`.
-    std::vector<std::string> getColumnQualificationParts(const TableExpressionNodePtr & table_expression_node) const;
-
     /// Function name to user defined lambda map
     std::unordered_map<std::string, QueryTreeNodePtr> function_name_to_user_defined_lambda;
 

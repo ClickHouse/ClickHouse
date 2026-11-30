@@ -112,3 +112,7 @@ a.id	b.v
 -- case 16: an unqualified outer reference can match the renamed column
 a
 d
+-- case 17: a COLUMNS item with the table name of an aliased table
+id
+1
+1

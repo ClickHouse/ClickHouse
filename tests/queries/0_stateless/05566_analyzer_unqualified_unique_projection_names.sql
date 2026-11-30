@@ -108,5 +108,9 @@ SELECT v FROM (SELECT a.k, a.v FROM values('id Int32, k Int32, v String', (1, 7,
 SELECT v FROM (SELECT a.k, a.v FROM values('id Int32, k Int32, v String', (1, 7, 'a')) a JOIN values('id Int32, v String', (1, 'b')) b ON a.id = b.id JOIN values('id Int32, v String', (1, 'c')) c ON a.id = c.id) AS s JOIN values('k Int32, v String', (7, 'd')) d ON s.k = d.k SETTINGS analyzer_compatibility_qualify_ambiguous_column_names = 1;
 SELECT v FROM (SELECT a.k, a.v FROM values('id Int32, k Int32, v String', (1, 7, 'a')) a JOIN values('id Int32, v String', (1, 'b')) b ON a.id = b.id JOIN values('id Int32, v String', (1, 'c')) c ON a.id = c.id) AS s JOIN values('k Int32, v String', (7, 'd')) d ON s.k = d.k JOIN values('k Int32', 7) e ON s.k = e.k; -- { serverError AMBIGUOUS_IDENTIFIER }
 
+SELECT '-- case 17: a COLUMNS item with the table name of an aliased table';
+SELECT COLUMNS(t_a.id) FROM t_a AS a JOIN t_b AS b ON a.id = b.id JOIN t_c AS c ON a.id = c.id FORMAT TSVWithNames;
+SELECT s.id FROM (SELECT COLUMNS(t_a.id) FROM t_a AS a JOIN t_b AS b ON a.id = b.id JOIN t_c AS c ON a.id = c.id) AS s;
+
 DROP TABLE rmv;
 DROP TABLE mv;
