@@ -566,13 +566,14 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
     bool strict,
     LoggerPtr log)
 {
-    ObjectStorageQueueTableMetadata table_metadata(settings, columns, format, source);
+    std::optional<ObjectStorageQueueTableMetadata> table_metadata;
+    table_metadata.emplace(settings, columns, format, source);
 
     std::vector<std::string> metadata_paths;
     size_t buckets_num = 0;
     if (settings[ObjectStorageQueueSetting::mode] == ObjectStorageQueueMode::ORDERED)
     {
-        buckets_num = table_metadata.getBucketsNum();
+        buckets_num = table_metadata->getBucketsNum();
         if (buckets_num == 0)
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
@@ -605,6 +606,8 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
         zk_retries.resetFailures();
         zk_retries.retryLoop([&]
         {
+            /// Each attempt starts from the definition: an earlier one may have taken settings from an older state of Keeper.
+            table_metadata.emplace(settings, columns, format, source);
             auto zk_client = getZooKeeper(log, zookeeper_name);
             std::optional<ObjectStorageQueueTableMetadata> metadata_from_zk;
             Coordination::Stat stat;
@@ -616,15 +619,15 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
             }
             if (metadata_from_zk.has_value())
             {
-                table_metadata.adjustFromKeeper(metadata_from_zk.value(), strict);
+                table_metadata->adjustFromKeeper(metadata_from_zk.value(), strict);
                 /// A named collection can change without an `ALTER` of the table, so its source is always checked.
                 if (!strict && !source.from_named_collection && !metadata_from_zk->source_hash.empty()
-                    && table_metadata.source_hash != metadata_from_zk->source_hash)
+                    && table_metadata->source_hash != metadata_from_zk->source_hash)
                 {
                     LOG_WARNING(log, "The source of this table differs from the source of the queue");
-                    table_metadata.source_hash = metadata_from_zk->source_hash;
+                    table_metadata->source_hash = metadata_from_zk->source_hash;
                 }
-                table_metadata.checkEquals(metadata_from_zk.value());
+                table_metadata->checkEquals(metadata_from_zk.value());
                 if (metadata_from_zk->source_hash.empty())
                 {
                     if (strict)
@@ -633,9 +636,9 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
                             "Existing table metadata in ZooKeeper has no source, as an older version wrote it. "
                             "Attach the main table (following the same `keeper_path`) of this queue on an upgraded server, or use another `keeper_path`");
 
-                    if (!table_metadata.source_hash.empty())
+                    if (!table_metadata->source_hash.empty())
                     {
-                        metadata_from_zk->source_hash = table_metadata.source_hash;
+                        metadata_from_zk->source_hash = table_metadata->source_hash;
                         code = zk_client->trySet(table_metadata_path, metadata_from_zk->toString(), stat.version);
                     }
                 }
@@ -644,8 +647,8 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
 
             const auto & settings_ref = context->getSettingsRef();
             if (!warned && settings_ref[Setting::cloud_mode]
-                && table_metadata.getMode() == ObjectStorageQueueMode::ORDERED
-                && table_metadata.buckets <= 1 && table_metadata.processing_threads_num <= 1)
+                && table_metadata->getMode() == ObjectStorageQueueMode::ORDERED
+                && table_metadata->buckets <= 1 && table_metadata->processing_threads_num <= 1)
             {
                 const auto message = PreformattedMessage::create("Ordered mode in cloud without "
                     "either `buckets`>1 or `processing_threads_num`>1 (works as `buckets` if it's not specified) "
@@ -664,7 +667,7 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
 
             requests.emplace_back(zkutil::makeCreateRequest(zookeeper_path, "", zkutil::CreateMode::Persistent));
             requests.emplace_back(zkutil::makeCreateRequest(
-                                    table_metadata_path, table_metadata.toString(), zkutil::CreateMode::Persistent));
+                                    table_metadata_path, table_metadata->toString(), zkutil::CreateMode::Persistent));
 
             for (const auto & path : metadata_paths)
             {
@@ -672,33 +675,33 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
                 requests.emplace_back(zkutil::makeCreateRequest(zk_path, "", zkutil::CreateMode::Persistent));
             }
 
-            if (!table_metadata.last_processed_path.empty())
+            if (!table_metadata->last_processed_path.empty())
             {
                 std::atomic<size_t> noop = 0;
 
                 /// Create parser for regex partitioning mode.
                 /// Parser is needed to correctly compute partition keys and bucket assignments.
                 std::unique_ptr<ObjectStorageQueueFilenameParser> parser;
-                if (table_metadata.getPartitioningMode() == ObjectStorageQueuePartitioningMode::REGEX)
+                if (table_metadata->getPartitioningMode() == ObjectStorageQueuePartitioningMode::REGEX)
                 {
                     parser = std::make_unique<ObjectStorageQueueFilenameParser>(
-                        table_metadata.partition_regex,
-                        table_metadata.partition_component);
+                        table_metadata->partition_regex,
+                        table_metadata->partition_component);
                 }
 
                 ObjectStorageQueueOrderedFileMetadata(
                     zookeeper_path,
-                    table_metadata.last_processed_path,
-                    std::make_shared<ObjectStorageQueueIFileMetadata::FileStatus>(table_metadata.last_processed_path),
+                    table_metadata->last_processed_path,
+                    std::make_shared<ObjectStorageQueueIFileMetadata::FileStatus>(table_metadata->last_processed_path),
                     /* bucket_info */nullptr,
                     buckets_num,
-                    table_metadata.loading_retries,
+                    table_metadata->loading_retries,
                     noop,
                     /* use_persistent_processing_nodes */false, /// Processing nodes will not be created.
                     noop,
                     zookeeper_name,
-                    table_metadata.getBucketingMode(),
-                    table_metadata.getPartitioningMode(),
+                    table_metadata->getBucketingMode(),
+                    table_metadata->getPartitioningMode(),
                     parser.get(),
                     log).prepareProcessedAtStartRequests(requests);
             }
@@ -724,7 +727,7 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
                 zkutil::KeeperMultiException::check(*code, requests, responses);
         }
 
-        return table_metadata;
+        return *table_metadata;
     }
 
     throw Exception(
