@@ -3746,7 +3746,13 @@ Additionally, exact equality predicates of the form `nullIf(key, sentinel) = con
 )", 0, \
         {"26.5", false, true, "New setting to rewrite predicates of the form `coalesce(a_1, ..., a_N) <op> const` (and equivalently `ifNull`, or with the constant on the left) into a disjunction before index analysis, so per-column primary key and skip indexes on each `a_i` can be used. Partial-constant forms such as `coalesce(a, 42, b)` and `coalesce(a, b, 42)` are also handled."}) \
     DECLARE(Bool, joined_subquery_requires_alias, true, R"(
-Force joined subqueries and table functions to have aliases for correct name qualification.
+Require an alias for a subquery or table function used in a JOIN when the alias is needed for name qualification.
+
+The alias is required only when a name is actually ambiguous: an identifier resolves to different columns of several joined table expressions, or `*` produces several columns with the same name, and one of these columns belongs to a subquery or table function without an alias. Such a column cannot be qualified, so the query fails with `ALIAS_REQUIRED` instead of being resolved silently or failing with `AMBIGUOUS_IDENTIFIER`. Unambiguous queries do not need the alias.
+
+Before v26.12, the old query analysis (`enable_analyzer = 0`) required an alias for every subquery or table function in a JOIN of several table expressions.
+
+Set to `0` to disable the restriction.
 )", 0) \
     DECLARE(Bool, empty_result_for_aggregation_by_empty_set, false, R"(
 Return empty result when aggregating without keys on empty set.
@@ -8239,9 +8245,9 @@ Possible values:
     DECLARE(Bool, query_plan_aggregation_bucket_top_k, true, R"(
 Toggles a query-plan-level optimization which, when a final aggregation feeds `ORDER BY` over the aggregation's outputs with `LIMIT n` and the plan proves the per-bucket selection exact, keeps only each two-level bucket's best n groups during the aggregation's final merge or conversion. The result is exact: a group outside its own bucket's best n has at least n groups ahead of it globally, so it cannot be in the global top n.
 
-For ordering by `count`, the optimization can select the best groups during the final conversion. For aggregates whose merged values can be bounded from their partial states, it can instead use a threshold merge (Fagin's Threshold Algorithm), which skips merging groups that cannot reach the top n. This supports `count`, `sum` of unsigned integers whose result is `UInt64` (`UInt8` to `UInt64` arguments; wide unsigned integers such as `UInt128` are excluded), and `uniqExact` in descending order, and `max` in descending and `min` in ascending order for integer, date, date-time, decimal, and enum types (floating point, `UUID`, `IPv4`, `IPv6`, `String`, `FixedString`, and other types are excluded). The `If` and `Null` combinators keep the threshold merge only for `count`, unsigned `sum`, and `uniqExact`, and only when the result is not nullable (for example `countIf`, `sumIf` of a non-`Nullable` argument, or `uniqExact` of a `Nullable` argument); `sum` and `sumIf` of a `Nullable` argument (whose result is `Nullable`), `maxIf`, `minIf`, and `max` or `min` of a `Nullable` argument use the ordinary merge. The algorithm is chosen automatically according to the aggregate, query shape, and distribution of partial states.
+For ordering by `count` or `uniqExact`, the optimization can select the best groups during the final conversion by their counts, and for ordering by any other aggregate whose result is comparable (for example `sum`, `avg`, `uniq` or `max`, without `COLLATE`) by that aggregate's finalized result: in every bucket when the limit plus the offset is at most 50, and above that only in a bucket that holds at least 64 times as many groups as the limit plus the offset. For aggregates whose merged values can be bounded from their partial states, it can instead use a threshold merge (Fagin's Threshold Algorithm), which skips merging groups that cannot reach the top n. This supports `count`, `sum` of unsigned integers whose result is `UInt64` (`UInt8` to `UInt64` arguments; wide unsigned integers such as `UInt128` are excluded), and `uniqExact` in descending order, and `max` in descending and `min` in ascending order for integer, date, date-time, decimal, and enum types (floating point, `UUID`, `IPv4`, `IPv6`, `String`, `FixedString`, and other types are excluded). The `If` and `Null` combinators keep the threshold merge only for `count`, unsigned `sum`, and `uniqExact`, and only when the result is not nullable (for example `countIf`, `sumIf` of a non-`Nullable` argument, or `uniqExact` of a `Nullable` argument); `sum` and `sumIf` of a `Nullable` argument (whose result is `Nullable`), `maxIf`, `minIf`, and `max` or `min` of a `Nullable` argument use the ordinary merge. The algorithm is chosen automatically according to the aggregate, query shape, and distribution of partial states.
 
-A group outside its bucket's best n is neither merged nor finalized, so this is not only a performance toggle: the other aggregates of the query stop being merged and finalized on the groups that cannot reach the top n. A query that raised an exception while merging or finalizing one of those aggregates on such a group can return rows instead. Setting this to 0 keeps the previous behavior.
+A group outside its bucket's best n is not finalized, except for the rank aggregate when the selection is by its finalized result, and the threshold merge does not merge it either. So this is not only a performance toggle: the other aggregates of the query can stop being merged or finalized on the groups that cannot reach the top n. A query that raised an exception while merging or finalizing one of those aggregates on such a group can return rows instead. Setting this to 0 keeps the previous behavior.
 
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
 
@@ -9640,6 +9646,11 @@ SELECT * FROM test_table
 Avoid repeated inverse dictionary lookup by doing faster lookups into a precomputed set of possible key values.
 )", 0, \
         {"25.12", false, true, "New setting"}) \
+    DECLARE(Bool, throw_on_unknown_storage_setting, true, R"(
+Throw an exception when the `SETTINGS` clause of `CREATE TABLE` for the `File`, `URL`, `S3`, `AzureBlobStorage`, `HDFS` engines and the `Log` family contains a name that is neither a setting of the table engine nor a query setting, for example a typo or a `MergeTree` setting. If disabled, such a name is ignored with a warning in the server log, as before version 26.10. The check applies only to new table definitions: tables that already have such a name are loaded regardless of this setting.
+)", 0, \
+        {"26.12", true, true, "New setting to restore the behavior before 26.10 with the `compatibility` setting."}, \
+        {"26.10", false, true, "Reject a name in the `SETTINGS` clause of `File`, `URL`, `S3` and `Log`-family tables that is not a setting at all"}) \
     DECLARE(Bool, throw_if_no_data_to_insert, true, R"(
 Allows or forbids empty INSERTs, enabled by default (throws an error on an empty insert). Only applies to INSERTs using [`clickhouse-client`](/concepts/features/interfaces/client) or using the [gRPC interface](/concepts/features/interfaces/grpc).
 )", 0) \
@@ -10412,11 +10423,10 @@ Enable distributed index analysis even for non SharedMergeTree (cloud only engin
 Runs distributed index analysis on stateless workers in an initial query that runs as a distributed plan (`make_distributed_plan`) and holds or can lease workers, independently of `distributed_index_analysis`. The workers analyze the tables on object storage of a shared table. For now enabling this setting turns off index analysis on the replicas (`distributed_index_analysis`), so the reads the workers do not take, and the reads of other queries, are analyzed locally. The workers need streaming exchanges: with `Persisted` ones (`distributed_plan_force_exchange_kind`, or no streaming listener configured) the reads are analyzed locally. The MergeTree settings `distributed_index_analysis_min_parts_to_activate` and `distributed_index_analysis_min_indexes_bytes_to_activate` apply.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting"}) \
-    DECLARE_WITH_ALIAS(Bool, allow_database_iceberg, false, R"(
+    DECLARE_WITH_ALIAS(Bool, allow_database_iceberg, true, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'iceberg'`
-
-Cloud default value: `1`.
-)", BETA, allow_experimental_database_iceberg, \
+)", 0, allow_experimental_database_iceberg, \
+        {"26.12", false, true, "DataLakeCatalog with Iceberg catalogs is now GA. This also applies to the alias `allow_experimental_database_iceberg`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_iceberg`"}, \
         {"24.12", false, false, "New setting. At the time the setting was named `allow_experimental_database_iceberg`, which is now an alias of it."}) \
     DECLARE(Bool, enable_table_namespaces, false, R"(
@@ -10476,18 +10486,16 @@ When the setting is enabled, the analyzer additionally:
   `db.ns.table.column` refer to a column of table `ns.table`.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New experimental setting for namespace-aware resolution of dotted table identifiers."}) \
-    DECLARE_WITH_ALIAS(Bool, allow_database_unity_catalog, false, R"(
+    DECLARE_WITH_ALIAS(Bool, allow_database_unity_catalog, true, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'unity'`
-
-Cloud default value: `1`.
-)", BETA, allow_experimental_database_unity_catalog, \
+)", 0, allow_experimental_database_unity_catalog, \
+        {"26.12", false, true, "DataLakeCatalog with the Unity catalog is now GA. This also applies to the alias `allow_experimental_database_unity_catalog`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_unity_catalog`"}, \
         {"25.3", false, false, "Allow experimental database engine DataLakeCatalog with catalog_type = 'unity'. At the time the setting was named `allow_experimental_database_unity_catalog`, which is now an alias of it."}) \
-    DECLARE_WITH_ALIAS(Bool, allow_database_glue_catalog, false, R"(
+    DECLARE_WITH_ALIAS(Bool, allow_database_glue_catalog, true, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'glue'`
-
-Cloud default value: `1`.
-)", BETA, allow_experimental_database_glue_catalog, \
+)", 0, allow_experimental_database_glue_catalog, \
+        {"26.12", false, true, "DataLakeCatalog with the Glue catalog is now GA. This also applies to the alias `allow_experimental_database_glue_catalog`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_glue_catalog`"}, \
         {"25.3", false, false, "Allow experimental database engine DataLakeCatalog with catalog_type = 'glue'. At the time the setting was named `allow_experimental_database_glue_catalog`, which is now an alias of it."}) \
     DECLARE_WITH_ALIAS(Bool, allow_experimental_analyzer, true, R"(

@@ -895,10 +895,19 @@ def test_rabbitmq_insert_reuses_producer_connection(rabbitmq_cluster, db, unique
     # With rabbitmq_max_idle_producer_connections an insert publishes over the connection and channel of a previous
     # insert instead of connecting to RabbitMQ again. A dedicated vhost isolates the connections of this table.
     def rabbitmqctl(*args):
-        return rabbitmq_cluster.exec_in_container(
-            rabbitmq_cluster.rabbitmq_docker_id,
-            ["env", f"RABBITMQ_ERLANG_COOKIE={rabbitmq_cluster.rabbitmq_cookie}", "rabbitmqctl", *args],
-        )
+        # A rabbitmqctl call occasionally never returns, so give up on it and run it again. The repeated reads of an
+        # idle producer must still finish before the pool expires it, after half the heartbeat timeout of 60 s.
+        for attempt in range(3):
+            try:
+                return rabbitmq_cluster.exec_in_container(
+                    rabbitmq_cluster.rabbitmq_docker_id,
+                    ["env", f"RABBITMQ_ERLANG_COOKIE={rabbitmq_cluster.rabbitmq_cookie}", "rabbitmqctl", *args],
+                    timeout=10,
+                )
+            except Exception as e:
+                if attempt == 2 or not isinstance(e.__cause__, subprocess.TimeoutExpired):
+                    raise
+                logging.warning(f"rabbitmqctl {' '.join(args)} did not return within 10 s, running it again")
 
     def list_in_vhost(command, *columns):
         # The vhost is the first column and the name, which contains spaces, the last one.
@@ -4042,17 +4051,18 @@ def test_rabbitmq_default_mode_nack_on_parse_error(rabbitmq_cluster, db, unique)
             ch.stop_consuming()
 
     channel.basic_consume(deadletter_queue, on_dead_letter, auto_ack=True)
+    min_expected = 2
     deadline = time.monotonic() + 30
-    while len(dead_letters) < 1 and time.monotonic() < deadline:
+    while len(dead_letters) < min_expected and time.monotonic() < deadline:
         connection.process_data_events(time_limit=1)
 
-    # In DEFAULT mode each streaming iteration processes one bad message before
-    # the exception aborts the pipeline, so collecting all 10 takes many cycles.
-    # Asserting >= 1 is sufficient: before the fix we would get 0 (messages
-    # stayed permanently unacked instead of being nack'd to the DLX).
-    assert len(dead_letters) >= 1, (
-        "No dead-lettered messages received within 30 seconds. "
-        "Messages were likely left permanently unacked instead of being nack'd."
+    # Requiring more than one dead letter is what makes this test catch a wedged
+    # channel: a single nack can go out even when no further frame ever will, so
+    # the second dead letter is the one that proves the channel still transmits.
+    assert len(dead_letters) >= min_expected, (
+        f"Only {len(dead_letters)} dead-lettered messages received within 30 seconds, "
+        f"expected at least {min_expected}. Messages were likely left permanently "
+        "unacked instead of being nack'd, or the consumer channel stopped transmitting."
     )
 
     # Now publish good messages and verify they are consumed
@@ -4406,6 +4416,10 @@ def test_rabbitmq_backlog_larger_than_received_queue(rabbitmq_cluster, db, uniqu
     channel.queue_declare(queue=unique, durable=True)
     for i in range(num_messages):
         channel.basic_publish(exchange="", routing_key=unique, body=json.dumps({"key": i}))
+    # A passive queue.declare is answered ahead of deliveries the queue process has not handled yet.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while channel.queue_declare(queue=unique, passive=True).method.message_count < num_messages and time.monotonic() < deadline:
+        time.sleep(0.1)
     assert num_messages == channel.queue_declare(queue=unique, passive=True).method.message_count
     connection.close()
 
