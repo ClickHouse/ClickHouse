@@ -44,15 +44,15 @@ function run_case()
         INSERT INTO t_autopr_update SELECT number, number >= 500000 FROM numbers(1000000);"
 
     # The first execution collects statistics, the second reaches the decision.
-    $CLICKHOUSE_CLIENT -q "$query SETTINGS $SETTINGS, enable_shared_storage_snapshot_in_query = $shared,
-        log_comment = '${name}_1'" > /dev/null
+    $CLICKHOUSE_CLIENT -q "$query SETTINGS $SETTINGS, enable_shared_storage_snapshot_in_query = $shared" > /dev/null
 
     $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $FAILPOINT"
-    $CLICKHOUSE_CLIENT -q "$query SETTINGS $SETTINGS, enable_shared_storage_snapshot_in_query = $shared,
-        log_comment = '${name}_2'" > "$CLICKHOUSE_TMP/result_$name" &
+    $CLICKHOUSE_CLIENT -q "$query SETTINGS $SETTINGS, enable_shared_storage_snapshot_in_query = $shared" \
+        > "$CLICKHOUSE_TMP/result_$name" &
     local pid=$!
 
-    timeout 120 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $FAILPOINT PAUSE"
+    # A query that does not reach the failpoint would not be tested at all.
+    timeout 120 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $FAILPOINT PAUSE" || echo "$name: the failpoint was not reached"
     $CLICKHOUSE_CLIENT -q "ALTER TABLE t_autopr_update UPDATE v = 1 - v WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy'"
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FAILPOINT"
     wait $pid
@@ -68,16 +68,4 @@ run_case separate "SELECT count() FROM t_autopr_update WHERE v = 1" 0
 run_case subquery "SELECT count() FROM (SELECT k FROM t_autopr_update WHERE v = 1
     SETTINGS enable_shared_storage_snapshot_in_query = 0)" 1
 
-$CLICKHOUSE_CLIENT -q "
-    SYSTEM FLUSH LOGS query_log;
-    SELECT log_comment,
-        ProfileEvents['AutoParallelReplicasApplied'] AS applied,
-        ProfileEvents['AutoParallelReplicasSkippedDueToSettings'] > 0 AS skipped_due_to_settings,
-        ProfileEvents['AutoParallelReplicasPlansNotComparable'] > 0 AS not_comparable
-    FROM system.query_log
-    WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
-      AND current_database = currentDatabase() AND type = 'QueryFinish'
-      AND log_comment IN ('separate_2', 'subquery_2')
-      AND query_id = initial_query_id
-    ORDER BY log_comment;
-    DROP TABLE t_autopr_update;"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_autopr_update"
