@@ -27,6 +27,7 @@ done
 # A repeated address is answered from the cache with the same value.
 
 ${CLICKHOUSE_CLIENT} --allow_introspection_functions 1 --query "
-    SELECT uniqExact(addressToLine(a)), uniqExact(addressToLineWithInlines(a))
-    FROM (SELECT arrayJoin([address_begin, address_begin, address_begin]) AS a FROM system.symbols WHERE address_begin != 0 LIMIT 1)
+    SELECT count(), uniqExact(addressToLine(a)), uniqExact(addressToLineWithInlines(a))
+    FROM (SELECT arrayJoin([address_begin, address_begin, address_begin]) AS a
+        FROM (SELECT address_begin FROM system.symbols WHERE address_begin != 0 LIMIT 1))
 "
