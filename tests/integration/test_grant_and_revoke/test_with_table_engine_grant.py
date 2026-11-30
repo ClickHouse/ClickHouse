@@ -702,7 +702,8 @@ def test_grant_current_grants_with_partial_revoke():
     assert instance.query("SHOW GRANTS FOR C") == TSV(
         [
             "GRANT SELECT ON *.* TO C",
-            "GRANT CREATE TABLE ON test.`table` TO C",
+            "REVOKE SELECT ON test.* FROM C",
+            "GRANT SELECT, CREATE TABLE ON test.`table` TO C",
         ]
     )
 
