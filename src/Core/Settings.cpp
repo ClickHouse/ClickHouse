@@ -9646,6 +9646,11 @@ SELECT * FROM test_table
 Avoid repeated inverse dictionary lookup by doing faster lookups into a precomputed set of possible key values.
 )", 0, \
         {"25.12", false, true, "New setting"}) \
+    DECLARE(Bool, throw_on_unknown_storage_setting, true, R"(
+Throw an exception when the `SETTINGS` clause of `CREATE TABLE` for the `File`, `URL`, `S3`, `AzureBlobStorage`, `HDFS` engines and the `Log` family contains a name that is neither a setting of the table engine nor a query setting, for example a typo or a `MergeTree` setting. If disabled, such a name is ignored with a warning in the server log, as before version 26.10. The check applies only to new table definitions: tables that already have such a name are loaded regardless of this setting.
+)", 0, \
+        {"26.12", true, true, "New setting to restore the behavior before 26.10 with the `compatibility` setting."}, \
+        {"26.10", false, true, "Reject a name in the `SETTINGS` clause of `File`, `URL`, `S3` and `Log`-family tables that is not a setting at all"}) \
     DECLARE(Bool, throw_if_no_data_to_insert, true, R"(
 Allows or forbids empty INSERTs, enabled by default (throws an error on an empty insert). Only applies to INSERTs using [`clickhouse-client`](/concepts/features/interfaces/client) or using the [gRPC interface](/concepts/features/interfaces/grpc).
 )", 0) \
@@ -10418,11 +10423,10 @@ Enable distributed index analysis even for non SharedMergeTree (cloud only engin
 Runs distributed index analysis on stateless workers in an initial query that runs as a distributed plan (`make_distributed_plan`) and holds or can lease workers, independently of `distributed_index_analysis`. The workers analyze the tables on object storage of a shared table. For now enabling this setting turns off index analysis on the replicas (`distributed_index_analysis`), so the reads the workers do not take, and the reads of other queries, are analyzed locally. The workers need streaming exchanges: with `Persisted` ones (`distributed_plan_force_exchange_kind`, or no streaming listener configured) the reads are analyzed locally. The MergeTree settings `distributed_index_analysis_min_parts_to_activate` and `distributed_index_analysis_min_indexes_bytes_to_activate` apply.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting"}) \
-    DECLARE_WITH_ALIAS(Bool, allow_database_iceberg, false, R"(
+    DECLARE_WITH_ALIAS(Bool, allow_database_iceberg, true, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'iceberg'`
-
-Cloud default value: `1`.
-)", BETA, allow_experimental_database_iceberg, \
+)", 0, allow_experimental_database_iceberg, \
+        {"26.12", false, true, "DataLakeCatalog with Iceberg catalogs is now GA. This also applies to the alias `allow_experimental_database_iceberg`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_iceberg`"}, \
         {"24.12", false, false, "New setting. At the time the setting was named `allow_experimental_database_iceberg`, which is now an alias of it."}) \
     DECLARE(Bool, enable_table_namespaces, false, R"(
@@ -10482,18 +10486,16 @@ When the setting is enabled, the analyzer additionally:
   `db.ns.table.column` refer to a column of table `ns.table`.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New experimental setting for namespace-aware resolution of dotted table identifiers."}) \
-    DECLARE_WITH_ALIAS(Bool, allow_database_unity_catalog, false, R"(
+    DECLARE_WITH_ALIAS(Bool, allow_database_unity_catalog, true, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'unity'`
-
-Cloud default value: `1`.
-)", BETA, allow_experimental_database_unity_catalog, \
+)", 0, allow_experimental_database_unity_catalog, \
+        {"26.12", false, true, "DataLakeCatalog with the Unity catalog is now GA. This also applies to the alias `allow_experimental_database_unity_catalog`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_unity_catalog`"}, \
         {"25.3", false, false, "Allow experimental database engine DataLakeCatalog with catalog_type = 'unity'. At the time the setting was named `allow_experimental_database_unity_catalog`, which is now an alias of it."}) \
-    DECLARE_WITH_ALIAS(Bool, allow_database_glue_catalog, false, R"(
+    DECLARE_WITH_ALIAS(Bool, allow_database_glue_catalog, true, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'glue'`
-
-Cloud default value: `1`.
-)", BETA, allow_experimental_database_glue_catalog, \
+)", 0, allow_experimental_database_glue_catalog, \
+        {"26.12", false, true, "DataLakeCatalog with the Glue catalog is now GA. This also applies to the alias `allow_experimental_database_glue_catalog`."}, \
         {"25.8", false, false, "Added an alias for setting `allow_experimental_database_glue_catalog`"}, \
         {"25.3", false, false, "Allow experimental database engine DataLakeCatalog with catalog_type = 'glue'. At the time the setting was named `allow_experimental_database_glue_catalog`, which is now an alias of it."}) \
     DECLARE_WITH_ALIAS(Bool, allow_experimental_analyzer, true, R"(
