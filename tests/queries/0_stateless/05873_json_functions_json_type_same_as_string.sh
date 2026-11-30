@@ -297,6 +297,51 @@ for name in tb tbn; do
     } | build_queries $name "$settings" j_w o_w | $CLICKHOUSE_CLIENT
 done
 
+# The other stored types: as typed paths, in the shared data (`max_dynamic_paths = 0`) and in the shared variant of `Dynamic`
+# (`max_dynamic_types = 1`, the types of a path change between the rows). A canonical row lists every typed path in sorted
+# order; a whole decimal is a Double, as in the source document.
+X="aj Array(JSON(k Int64)), at Array(Tuple(a Int64, b String)), d32 Date32, dec Decimal(10, 2), dt DateTime('UTC'), dy Dynamic,
+    e Enum8('x' = 1, 'y' = 2), fs FixedString(3), i128 Int128, ip IPv4, ip6 IPv6, ma Map(String, Array(Int64)), u UUID, u256 UInt256,
+    v Variant(Int64, String)"
+$CLICKHOUSE_CLIENT <<EOF
+CREATE TABLE tx_0 (id UInt32, canon UInt8, s String) ENGINE = Memory;
+INSERT INTO tx_0 VALUES
+    (1, 1, '{"aj":[{"k":1},{"k":2,"z":"w"}],"at":[{"a":1,"b":"x"},{"a":2,"b":"y"}],"d32":"2020-01-01","dec":3.0,"dt":"2020-01-02 13:04:05","dy":7,"e":"y","fs":"abc","i128":5,"ip":"1.2.3.4","ip6":"::1","ma":{"k":[1,2],"m":[3]},"u":"61f0c404-5cb3-11e7-907b-a6006ad3dba0","u256":12,"v":5}'),
+    (2, 1, '{"aj":[],"at":[],"d32":"2000-02-29","dec":-0.5,"dt":"2020-06-15 12:00:00","dy":"str","e":"x","fs":"x\\\\"z","i128":-170141183460469231731687303715884105728,"ip":"255.255.255.255","ip6":"2001:db8::1","ma":{"k":[]},"u":"00000000-0000-0000-0000-000000000001","u256":115792089237316195423570985008687907853269984665640564039457584007913129639935,"v":"s"}'),
+    (3, 1, '{"aj":[{"k":-5}],"at":[{"a":0,"b":""}],"d32":"2299-12-31","dec":12.34,"dt":"2001-09-09 12:46:40","dy":[1,"a",null],"e":"y","fs":"\\\\u00e9q","i128":9223372036854775808,"ip":"0.0.0.1","ip6":"::ffff:1.2.3.4","ma":{"a":[-1],"b":[0,0]},"u":"ffffffff-ffff-ffff-ffff-ffffffffffff","u256":18446744073709551616,"v":-3}'),
+    (4, 0, '{"v":null,"dy":null,"dec":0.25,"ma":{},"aj":[{}],"x":{"y":null}}'),
+    (5, 0, '{"d32":"1900-01-01","e":"x","i128":-1,"u256":0,"dec":-12.5,"v":"5","dy":1.5,"aj":[{"k":-1,"n":{"m":"deep"}}],"at":[{"a":-1,"b":"q"}],"ma":{"z":[-1]}}');
+CREATE TABLE tx_1 (id UInt32, canon UInt8, s String, j_t JSON($X), j_s JSON(max_dynamic_paths = 0), j_v JSON(max_dynamic_types = 1)) ENGINE = Memory;
+INSERT INTO tx_1 SELECT id, canon, s, s, s, s FROM tx_0;
+CREATE TABLE tx (id UInt32, canon UInt8, s String, j_t JSON($X), j_s JSON(max_dynamic_paths = 0), j_v JSON(max_dynamic_types = 1),
+    o_t String, o_s String, o_v String) ENGINE = Memory;
+INSERT INTO tx SELECT id, canon, s, j_t, j_s, j_v, if(canon, s, j_t::String), if(canon, s, j_s::String), if(canon, s, j_v::String) FROM tx_1;
+SELECT 'tx', count(), countIf(canon AND (JSONExtractRaw(s) != JSONExtractRaw(j_t::String) OR JSONExtractRaw(s) != JSONExtractRaw(j_s::String)
+    OR JSONExtractRaw(s) != JSONExtractRaw(j_v::String))) FROM tx;
+EOF
+{
+    for f in JSONType JSONLength JSONExtractString JSONExtractRaw JSONExtractKeys JSONExtractInt JSONExtractFloat; do
+        for p in "" "'aj'" "'at'" "'d32'" "'dec'" "'dt'" "'dy'" "'e'" "'fs'" "'i128'" "'ip'" "'ip6'" "'ma'" "'u'" "'u256'" "'v'" "'at', 1, 'b'" \
+            "'aj', -1, 'k'" "'ma', 'k', 2" "'ma', 1" "'aj', 1, 'n'" "'dy', 2" "materialize('i128')"; do printf '%s|%s|\n' "$f" "${p:+, $p}"; done
+    done
+    for ty in Dynamic String "Enum8('a' = 1, 'b' = 2, 'c' = 44)" "FixedString(2)"; do
+        for p in "" "'aj'" "'at'" "'dec'" "'dt'" "'dy'" "'e'" "'fs'" "'i128'" "'ip6'" "'ma'" "'u'" "'u256'" "'v'"; do
+            printf 'JSONExtract|%s|%s\n' "${p:+, $p}" "$ty"
+        done
+    done
+} | build_queries tx "SETTINGS allow_simdjson = 1" "j_t j_s j_v" "o_t o_s o_v" | $CLICKHOUSE_CLIENT
+
+# A JSON column is read without a JSON parser, so the parser chosen for the String input does not change its results.
+$CLICKHOUSE_CLIENT -q "
+CREATE TABLE ta (simdjson UInt8, id UInt32, r String) ENGINE = Memory;
+INSERT INTO ta SELECT 0, id, toString(tuple(JSONExtractRaw(j_dyn), JSONExtractKeys(j_shared), JSONType(j_typed, 'a'), JSONExtract(j_dyn, 'Dynamic'),
+    JSONExtractFloat(j_shared, 'f'), JSONExtractString(j_dyn, 'big'), JSONExtractKeysAndValuesRaw(j_typed, 'a'))) FROM t SETTINGS allow_simdjson = 0;
+INSERT INTO ta SELECT 1, id, toString(tuple(JSONExtractRaw(j_dyn), JSONExtractKeys(j_shared), JSONType(j_typed, 'a'), JSONExtract(j_dyn, 'Dynamic'),
+    JSONExtractFloat(j_shared, 'f'), JSONExtractString(j_dyn, 'big'), JSONExtractKeysAndValuesRaw(j_typed, 'a'))) FROM t SETTINGS allow_simdjson = 1;
+SELECT '-- allow_simdjson: rows, rows with different results';
+SELECT count(), countIf(x.r != y.r) FROM ta AS x INNER JOIN ta AS y ON x.id = y.id AND x.simdjson = 0 AND y.simdjson = 1;
+"
+
 $CLICKHOUSE_CLIENT -q "
 SELECT '-- comparisons, calls, distinct String results, mismatches';
 SELECT tbl, count(), uniqExact(call), uniqExact(e), countIf(r != e) FROM res GROUP BY tbl ORDER BY tbl;
@@ -304,7 +349,7 @@ SELECT '-- mismatches';
 SELECT tbl, call, id, r, e FROM res WHERE r != e ORDER BY ALL FORMAT TSVRaw;
 "
 
-# A constant JSON document with non-constant keys is serialized once, not once per row (256 copies go over the memory limit).
+# A constant JSON document with non-constant keys is not copied for each row (256 copies go over the memory limit).
 $CLICKHOUSE_CLIENT -q "
 SELECT '-- constant JSON argument';
 WITH concat('{\"a\":7,\"d\":[1,2,3],\"pad\":\"', repeat('x', 1000000), '\"}') AS s, s::JSON AS j
@@ -314,12 +359,11 @@ SELECT count(), countIf(JSONExtractInt(j, materialize(['a', 'd', 'zz'][number % 
 FROM numbers(256) SETTINGS max_execution_time = 10, max_memory_usage = '100M';
 "
 
-# A path of plain constant keys reads the subcolumn of the path, so the other paths of the row are not written; JSONHas
-# and the extraction of a typed String value, also a LowCardinality one, do not write the value either, with or without
-# `type_json_skip_null_typed_paths`. The whole-row route (a CaseInsensitive call) writes them and goes over the same
-# memory limit.
+# No call writes the row or a value as JSON text, so with a 5 MB value in the row each call stays under a memory limit that the
+# text of the row goes over. A path of plain constant keys reads the subcolumn of the path; a String value is copied only
+# where it is the result.
 $CLICKHOUSE_CLIENT -q "
-SELECT '-- a constant path does not write the row';
+SELECT '-- a call does not write the row';
 CREATE TABLE tm (j JSON, jt JSON(pad String), jl JSON(pad LowCardinality(String))) ENGINE = Memory;
 INSERT INTO tm SELECT s, s, s FROM (SELECT concat('{\"a\":7,\"pad\":\"', repeat(repeat('x', 1000000), 5), '\"}') AS s);
 SELECT JSONExtractInt(j, 'a'), JSONHas(j, 'a'), JSONExtractRaw(j, 'a'), JSONExtract(j, 'a', 'Nullable(Int64)')
@@ -329,9 +373,12 @@ FROM tm SETTINGS max_memory_usage = '20M';
 SELECT JSONHas(jt, 'pad'), length(JSONExtractString(jt, 'pad')), length(JSONExtract(jt, 'pad', 'String'))
 FROM tm SETTINGS type_json_skip_null_typed_paths = 1, max_memory_usage = '20M';
 SELECT length(JSONExtractString(jl, 'pad')), length(JSONExtract(jl, 'pad', 'String')) FROM tm SETTINGS max_memory_usage = '20M';
+SELECT JSONExtractIntCaseInsensitive(j, 'A'), JSONExtractIntCaseInsensitive(j, 'zz'), JSONLength(j), length(JSONExtractKeys(j)), isValidJSON(j),
+    JSONType(j, materialize('pad')), JSONHas(j, materialize('pad'))
+FROM tm SETTINGS max_memory_usage = '20M';
+SELECT length(JSONExtractString(j, 'pad')) FROM tm SETTINGS max_memory_usage = '20M';
+SELECT length(JSONExtractString(j, materialize('pad'))) FROM tm SETTINGS max_memory_usage = '20M';
 "
-$CLICKHOUSE_CLIENT -q "SELECT JSONExtractIntCaseInsensitive(j, 'a') FROM tm SETTINGS max_memory_usage = '20M'" 2>&1 \
-    | grep -c -m1 'MEMORY_LIMIT_EXCEEDED'
 
 # Prints each call on the JSON document, then on the same document as String (and with a third column: as `j::String`).
 examples()

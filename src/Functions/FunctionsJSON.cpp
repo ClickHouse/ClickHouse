@@ -5,6 +5,7 @@
 
 #include <Formats/JSONExtractTree.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/ObjectColumnJSONParser.h>
 
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
@@ -26,8 +27,10 @@
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnVariant.h>
+#include <Columns/ColumnsCommon.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -41,6 +44,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/getLeastSupertype.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
@@ -149,7 +153,7 @@ public:
                                 "{}", String(Name::name), first_column.type->getName());
 
             /// For JSON/Object type input: use the Impl's own traversal of the column if it has one,
-            /// otherwise subcolumn extraction (constant string keys only).
+            /// otherwise the Impl reads the column through `ObjectColumnJSONParser`.
             if (is_object_input)
             {
                 if constexpr (ExecutableForObjectColumn<Impl<JSONParser>>)
@@ -160,7 +164,7 @@ public:
                     return impl.executeForObjectColumn(first_column, result_type, input_rows_count, format_settings);
                 }
                 else
-                    return runForObjectColumn<Name, Impl>(arguments, result_type, input_rows_count, format_settings);
+                    return runForObjectColumn<Name, Impl, case_insensitive>(arguments, result_type, input_rows_count, format_settings);
             }
 
             /// String input: parse JSON and extract values.
@@ -240,157 +244,192 @@ public:
             }
             return to;
         }
-
-    private:
-        /// Helper to process ColumnObject directly using subcolumns.
-        /// Only supports constant string path keys (no indexes or non-const keys).
-        /// - Extract literal subcolumn (json.path) for scalar values
-        /// - Extract subobject subcolumn (json.^`path`) for nested objects
-        /// - Merge them row-by-row, preferring literal over subobject
-        /// - Cast the result to the function's return type
-        template <typename TName, template <typename> typename TImpl>
-        static ColumnPtr runForObjectColumn(
-            const ColumnsWithTypeAndName & arguments,
-            const DataTypePtr & result_type,
-            size_t input_rows_count,
-            const FormatSettings & format_settings)
-        {
-            const auto & first_column = arguments[0];
-            const auto & data_type_object = assert_cast<const DataTypeObject &>(*first_column.type);
-
-            const auto * col_const = typeid_cast<const ColumnConst *>(first_column.column.get());
-            const auto * col_object = typeid_cast<const ColumnObject *>(
-                col_const ? col_const->getDataColumnPtr().get() : first_column.column.get());
-
-            if (!col_object)
-                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Invalid column type for Object parsing");
-
-            /// Determine number of path arguments (parser type doesn't matter for this).
-            size_t num_index_arguments = TImpl<DummyJSONParser>::getNumberOfIndexArguments(arguments);
-
-            /// Build a dotted path from constant string key arguments only.
-            /// During constant folding (scalar queries without tables), arguments may not be
-            /// wrapped in ColumnConst even if they're effectively constant (single-row columns).
-            String path;
-            for (size_t i = 1; i <= num_index_arguments; ++i)
-            {
-                const auto & arg = arguments[i];
-                if (!isString(arg.type) || !arg.column)
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "Function {} with JSON type input supports only constant string path arguments",
-                        String(TName::name));
-
-                String key;
-                if (const auto * col_const_arg = typeid_cast<const ColumnConst *>(arg.column.get()))
-                {
-                    key = col_const_arg->getValue<String>();
-                }
-                else if (input_rows_count <= 1 && !arg.column->empty())
-                {
-                    /// Constant folding: single-row column that isn't wrapped in ColumnConst.
-                    key = (*arg.column)[0].safeGet<String>();
-                }
-                else
-                {
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "Function {} with JSON type input supports only constant string path arguments",
-                        String(TName::name));
-                }
-
-                if (format_settings.json.json_type_escape_dots_in_keys)
-                    key = escapeDotInJSONKey(key);
-
-                if (!path.empty())
-                    path += '.';
-                path += key;
-            }
-
-            /// Expand ColumnConst to full column if needed.
-            ColumnPtr object_column = col_const ? col_const->convertToFullColumn() : first_column.column;
-
-            /// Root case (no path specified) return defaults for most functions.
-            if (path.empty())
-                return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
-
-            /// Use combined `@` subcolumn that merges literal value and sub-object.
-            /// For typed paths getSubcolumn returns only the literal value. For non-typed paths it returns
-            /// a Dynamic column: literal if present, sub-object as JSON if not, NULL otherwise.
-            /// When type_json_skip_null_typed_paths is enabled, use extractCombinedSubcolumn for every path
-            /// (including typed ones) so a NULL typed literal still surfaces a non-empty sub-object, and
-            /// a parent whose typed descendants are all NULL is treated as absent.
-            String combined_name = DataTypeObject::getCombinedSubcolumnName(path);
-            const bool skip_null = format_settings.json.type_json_skip_null_typed_paths;
-            bool is_typed_path = data_type_object.getTypedPaths().contains(path);
-            bool treat_typed_as_always_present = is_typed_path && !skip_null;
-
-            auto merged = skip_null
-                ? data_type_object.extractCombinedSubcolumn(path, object_column, true)
-                : data_type_object.getSubcolumn(combined_name, object_column);
-            auto merged_type = skip_null
-                ? data_type_object.getDynamicType()
-                : data_type_object.getSubcolumnType(combined_name);
-
-            /// JSONHas must be UInt8 {0,1} from path presence. The generic `else` below would
-            /// cast the extracted value to UInt8 and silently return the value itself.
-            constexpr bool is_has = std::string_view(TName::name) == std::string_view("JSONHas");
-
-            if constexpr (is_has)
-            {
-                if (treat_typed_as_always_present)
-                    return DataTypeUInt8().createColumnConst(input_rows_count, 1u)->convertToFullColumnIfConst();
-
-                auto result = ColumnVector<UInt8>::create(input_rows_count);
-                auto & data = result->getData();
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    data[i] = merged->isNullAt(i) ? 0 : 1;
-                return result;
-            }
-
-            /// JSONExtractBool must return UInt8 {0,1} with boolean semantics. Cast to `Bool` instead
-            /// of `UInt8` so that `convertToBool` normalizes any non-zero numeric value to 1.
-            constexpr bool is_extract_bool = std::string_view(TName::name) == std::string_view("JSONExtractBool")
-                        || std::string_view(TName::name) == std::string_view("JSONExtractBoolCaseInsensitive");
-
-            if constexpr (is_extract_bool)
-            {
-                auto casted = castColumnAccurateOrNull({merged, merged_type, ""}, DataTypeFactory::instance().get("Bool"));
-                return removeNullable(casted);
-            }
-
-            /// For JSONExtractRaw: serialize each value as a JSON string
-            constexpr bool is_extract_raw = std::string_view(TName::name) == std::string_view("JSONExtractRaw")
-                        || std::string_view(TName::name) == std::string_view("JSONExtractRawCaseInsensitive");
-
-            if constexpr (is_extract_raw)
-            {
-                auto raw_col = ColumnString::create();
-                auto serialization = merged_type->getDefaultSerialization();
-                for (size_t i = 0; i < input_rows_count; ++i)
-                {
-                    if (!treat_typed_as_always_present && merged->isNullAt(i))
-                    {
-                        raw_col->insertDefault();
-                    }
-                    else
-                    {
-                        WriteBufferFromOwnString buf;
-                        serialization->serializeTextJSON(*merged, i, buf, format_settings);
-                        raw_col->insert(buf.str());
-                    }
-                }
-                return raw_col;
-            }
-            else
-            {
-                auto casted = castColumnAccurateOrNull({merged, merged_type, ""}, result_type);
-                return result_type->isNullable() ? casted : removeNullable(casted);
-            }
-        }
     };
 
 private:
+    /// For a `JSON` column: the loop of `Executor::run` over the rows of the column, read by `ObjectColumnJSONParser` instead of
+    /// parsed. It does not depend on the parser of the `String` input, so it is instantiated once.
+    template <typename Name, template <typename> typename Impl, bool case_insensitive>
+    static NO_INLINE ColumnPtr runForObjectColumn(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        size_t input_rows_count,
+        const FormatSettings & format_settings)
+    {
+        const auto & first_column = arguments[0];
+        const auto & data_type_object = assert_cast<const DataTypeObject &>(*first_column.type);
+
+        const auto * col_const = typeid_cast<const ColumnConst *>(first_column.column.get());
+        const ColumnPtr object_column = col_const ? col_const->getDataColumnPtr() : first_column.column;
+        const auto * column_object = typeid_cast<const ColumnObject *>(object_column.get());
+        if (!column_object)
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Invalid column type for Object parsing");
+
+        /// Every row of the column is a valid JSON document.
+        if constexpr (std::string_view(Name::name) == "isValidJSON")
+            return DataTypeUInt8().createColumnConst(input_rows_count, 1u)->convertToFullColumnIfConst();
+
+        if (auto result = readPathColumn<Name>(
+                arguments, result_type, input_rows_count, format_settings, data_type_object, object_column, col_const != nullptr))
+            return result;
+
+        MutableColumnPtr to{result_type->createColumn()};
+        to->reserve(input_rows_count);
+
+        size_t num_index_arguments = Impl<ObjectColumnJSONParser>::getNumberOfIndexArguments(arguments);
+        VectorWithMemoryTracking<Move> moves = prepareMoves(Name::name, arguments, 1, num_index_arguments);
+
+        ObjectColumnJSONParser parser;
+        parser.prepare(*column_object, data_type_object, format_settings, Name::name);
+
+        Impl<ObjectColumnJSONParser> impl;
+        if constexpr (Preparable<Impl<ObjectColumnJSONParser>>)
+            impl.prepare(Name::name, arguments, result_type);
+
+        String error;
+        const bool trivial_default = result_type->isDefaultInsertTrivial();
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            auto document = parser.getDocument(col_const ? 0 : i);
+            ObjectColumnJSONParser::Element element;
+            std::string_view last_key;
+            bool added_to_column = performMoves<ObjectColumnJSONParser, case_insensitive>(arguments, i, document, moves, element, last_key)
+                && impl.insertResultToColumn(*to, element, last_key, format_settings, error);
+
+            if (!added_to_column)
+            {
+                if (trivial_default)
+                    to->insertDefault();
+                else
+                    result_type->insertDefaultInto(*to);
+            }
+        }
+        return to;
+    }
+
+    /// For a path of plain constant keys, `JSONHas` is the presence of the value at the path, and the extraction of a typed
+    /// `String` or integer value as a type that holds it is a cast of the column of the path. Returns nullptr otherwise.
+    template <typename Name>
+    static ColumnPtr readPathColumn(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        size_t input_rows_count,
+        const FormatSettings & format_settings,
+        const DataTypeObject & data_type_object,
+        const ColumnPtr & object_column,
+        bool is_const)
+    {
+        constexpr std::string_view name = Name::name;
+        constexpr bool is_has = name == "JSONHas";
+        if constexpr (!is_has && name != "JSONExtract" && name != "JSONExtractString" && name != "JSONExtractInt" && name != "JSONExtractUInt")
+            return nullptr;
+        else
+        {
+            size_t num_keys = arguments.size() - (name == "JSONExtract" ? 2 : 1);
+            if (num_keys == 0)
+                return nullptr;
+
+            /// The value at a path is the value of the key lookup only for non-empty keys without `.` or `%`.
+            Strings prefixes;
+            for (size_t i = 1; i <= num_keys; ++i)
+            {
+                const auto * key_column = typeid_cast<const ColumnConst *>(arguments[i].column.get());
+                if (!key_column || !isString(arguments[i].type))
+                    return nullptr;
+                String key = key_column->getValue<String>();
+                if (key.empty() || key.find_first_of(".%") != String::npos)
+                    return nullptr;
+                prefixes.push_back(prefixes.empty() ? key : prefixes.back() + "." + key);
+            }
+
+            const String & path = prefixes.back();
+            for (const auto & [typed_path, _] : data_type_object.getTypedPaths())
+            {
+                if (path.size() > typed_path.size() && path.starts_with(typed_path) && path[typed_path.size()] == '.')
+                    return nullptr;
+            }
+
+            const bool skip_null = format_settings.json.type_json_skip_null_typed_paths;
+            const auto typed_it = data_type_object.getTypedPaths().find(path);
+            /// `type_json_skip_null_typed_paths` skips only NULL values, so a typed path that cannot be NULL is always present.
+            const bool always_present = typed_it != data_type_object.getTypedPaths().end()
+                && (!skip_null || !canContainNull(*typed_it->second));
+
+            /// The parser returns a `String` value, or an integer of a type that holds it exactly, as it is stored.
+            DataTypePtr from_type;
+            DataTypePtr to_type;
+            if constexpr (!is_has)
+            {
+                if (!always_present)
+                    return nullptr;
+                from_type = removeNullable(removeLowCardinality(typed_it->second));
+                to_type = removeNullable(result_type);
+                DataTypePtr supertype;
+                if (isNativeInteger(from_type) && isNativeInteger(to_type) && !isBool(from_type) && !isBool(to_type)
+                    && !isSimpleAggregateFunctionOfBool(*from_type) && !isSimpleAggregateFunctionOfBool(*to_type))
+                    supertype = tryGetLeastSupertype(DataTypes{from_type, to_type});
+                if (!(isString(from_type) && isString(to_type)) && !(supertype && supertype->equals(*to_type)))
+                    return nullptr;
+            }
+
+            const size_t num_rows = is_const ? 1 : input_rows_count;
+
+            /// The literal at the path, else the sub-object, else NULL, read by path and not by subcolumn name.
+            auto value = always_present
+                ? data_type_object.extractLiteralSubcolumn(path, object_column)
+                : data_type_object.extractCombinedSubcolumn(path, object_column, skip_null);
+
+            /// The text has a literal at a shorter prefix before the object with the path, and the lookup stops at it.
+            Columns prefix_literals;
+            for (size_t k = 0; k + 1 < prefixes.size(); ++k)
+                prefix_literals.push_back(data_type_object.extractLiteralSubcolumn(prefixes[k], object_column));
+
+            auto present = ColumnUInt8::create(num_rows);
+            auto & present_data = present->getData();
+            for (size_t i = 0; i < num_rows; ++i)
+            {
+                present_data[i] = always_present || !value->isNullAt(i);
+                for (const auto & literal : prefix_literals)
+                    present_data[i] = present_data[i] && literal->isNullAt(i);
+            }
+
+            ColumnPtr result;
+            if constexpr (is_has)
+            {
+                result = std::move(present);
+            }
+            else
+            {
+                ColumnPtr values = castColumn({removeNullable(value->convertToFullColumnIfLowCardinality()), from_type, ""}, to_type);
+                auto null_map = ColumnUInt8::create(num_rows);
+                auto & null_data = null_map->getData();
+                for (size_t i = 0; i < num_rows; ++i)
+                    null_data[i] = !present_data[i] || value->isNullAt(i);
+                if (!memoryIsZero(null_data.data(), 0, num_rows))
+                {
+                    auto with_defaults = to_type->createColumn();
+                    with_defaults->reserve(num_rows);
+                    for (size_t i = 0; i < num_rows; ++i)
+                    {
+                        if (null_data[i])
+                            with_defaults->insertDefault();
+                        else
+                            with_defaults->insertFrom(*values, i);
+                    }
+                    values = std::move(with_defaults);
+                }
+
+                result = values;
+                if (result_type->isNullable())
+                    result = ColumnNullable::create(values, std::move(null_map));
+            }
+
+            if (is_const)
+                return ColumnConst::create(result, input_rows_count);
+            return result;
+        }
+    }
+
     /// Represents a move of a JSON iterator described by a single argument passed to a JSON function.
     /// For example, the call JSONExtractInt('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 1)
     /// contains two moves: {MoveType::ConstKey, "b"} and {MoveType::ConstIndex, 1}.
