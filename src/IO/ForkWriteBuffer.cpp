@@ -1,5 +1,6 @@
 #include <IO/ForkWriteBuffer.h>
 #include <Common/Exception.h>
+#include <base/arithmeticOverflow.h>
 
 namespace DB
 {
@@ -42,7 +43,8 @@ void ForkWriteBuffer::nextImpl()
         /// The primary may retain an unwritten suffix (see WriteBufferFromFileDescriptor) that
         /// stays in the working buffer. WriteBuffer::next() adds the whole flushed size to
         /// `bytes`, so subtract the retained part to avoid counting it twice in count().
-        bytes -= secondary_buffer_offset;
+        /// The subtraction may wrap around temporarily; that addition undoes it.
+        bytes = common::subIgnoreOverflow(bytes, secondary_buffer_offset);
     }
     catch (Exception & exception)
     {

@@ -14,6 +14,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Stopwatch.h>
+#include <base/arithmeticOverflow.h>
 #include <base/scope_guard.h>
 
 #include <IO/WriteBufferFromFileDescriptor.h>
@@ -254,7 +255,7 @@ void WriteBufferFromFileDescriptor::nextImpl()
         /// count() stays the number of bytes written into this buffer (formats such as ORC and
         /// Parquet use it as the file offset). Unsigned wrap-around here is intentional and
         /// is undone by that addition.
-        bytes -= bytes_left;
+        bytes = common::subIgnoreOverflow(bytes, bytes_left);
     };
     while (bytes_written != offset())
     {
