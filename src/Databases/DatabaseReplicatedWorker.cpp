@@ -457,7 +457,7 @@ bool DatabaseReplicatedDDLWorker::waitForReplicaToProcessAllEntries(UInt64 timeo
             return zookeeper->expired() || current_task >= max_log || stop_flag;
         });
 
-        if (!processed || stop_flag)
+        if (!processed || stop_flag || zookeeper->expired())
             return false;
     }
 
