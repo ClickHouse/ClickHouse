@@ -828,7 +828,8 @@ REVOKE ALTER USER SELF AUTHENTICATION FROM alice;
 
 The privilege authorizes an `ALTER USER` statement only if:
 
-- the statement names only the current user and has no `IN <storage>` clause;
+- the statement names only the current user and has no `ON CLUSTER` or `IN <storage>` clause;
+- the current user is the one who logged in, not one impersonated with `EXECUTE AS`;
 - the statement changes only authentication methods and has no user-level `VALID UNTIL` or `VALID FOR` clause.
 
 The current password is not required, and existing sessions are not disconnected. Any authentication method can be set, including `no_password` and `plaintext_password`. If the server disallows them (`allow_no_password`, `allow_plaintext_password`), the statement still succeeds, but such a method cannot be used to log in, so replacing all methods with it locks the account.
@@ -837,7 +838,7 @@ A new authentication method cannot outlive the account. If every existing method
 
 A session authenticated with a method which expires earlier than another authentication method of the account cannot use this privilege, so that a short-lived credential can neither add a longer-lived one nor remove one. Log in with the longest-lived authentication method of the account instead.
 
-With `ON CLUSTER`, accounts on other servers are matched by name, and the deadline is computed on the server which initiates the query.
+Changing authentication methods with `ON CLUSTER` requires `ALTER USER`.
 
 Older ClickHouse versions cannot load grants that list this privilege. Revoke it before downgrading.
 
