@@ -351,7 +351,8 @@ namespace Net
         NonBlockingFilterBIO * _nonBlockingFilter = nullptr;
         /// Owned by the BIO of `_pSSL`.
         int _nowWriteLength = 0;
-        /// The length of an `SSL_write` that wants to read: OpenSSL needs it repeated.
+        /// The length of an `SSL_write` of `sendNow` that wants to read: OpenSSL needs it repeated.
+        /// Whether the write still needs data is `SSL_in_init`, not this length.
         bool _nowReceiveEnded = false;
     };
 

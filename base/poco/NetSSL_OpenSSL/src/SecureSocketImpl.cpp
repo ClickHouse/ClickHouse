@@ -471,6 +471,9 @@ int SecureSocketImpl::sendBytes(const void* buffer, int length, int flags)
 	}
 
 	_pSocket->useSendThrottlerBudget(rc);
+	/// A pending write of `sendNow` is done, if there was one.
+	if (rc > 0)
+		_nowWriteLength = 0;
 
 	return rc;
 }
@@ -580,8 +583,9 @@ int SecureSocketImpl::waitForSendOrReceive(Poco::Timespan& timeout, int mode)
 
 	const bool wantReceive = (mode & SocketImpl::SELECT_READ) != 0;
 	const bool wantSend = (mode & SocketImpl::SELECT_WRITE) != 0;
-	/// A write that wants to read can go on only when data from the peer arrives.
-	const int sendWaitsFor = _nowWriteLength != 0 ? SocketImpl::SELECT_READ : SocketImpl::SELECT_WRITE;
+	/// A write that wants to read needs data from the peer while the handshake runs. A read can end the
+	/// handshake first: then the write can go on, and only its length is still kept for the repeat.
+	const int sendWaitsFor = _nowWriteLength != 0 && SSL_in_init(_pSSL) ? SocketImpl::SELECT_READ : SocketImpl::SELECT_WRITE;
 
 	while (true)
 	{
