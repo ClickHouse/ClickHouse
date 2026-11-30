@@ -4209,26 +4209,47 @@ def test_comparison_operators_with_bool_modifier():
         ],
     )
 
-    # group_right(__name__) with bool: bool always drops __name__ unconditionally,
-    # so __name__ in group_right(__name__) is ignored.
+    # group_right(__name__) with bool: since Prometheus 3.11 (prometheus/prometheus#17159), `bool` drops `__name__` before
+    # `group_right(__name__)` copies it from the one side, so the result keeps `__name__="foo"`. ClickHouse still drops it:
+    # the first check pins that, and the second adds the label back to compare the rest with Prometheus.
+    # When ClickHouse keeps the label, the first check fails: remove it and `label_replace` from the second one.
+    bool_group_right_name = "(foo >= bool on(size) group_right(__name__) bar)[50:10]"
+    actual = execute_query_in_clickhouse_sql(bool_group_right_name, 150)
+    expected = [
+        [
+            "[('shape','circle'),('size','l')]",
+            "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
+        ],
+        [
+            "[('shape','rectangle'),('size','l')]",
+            "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
+        ],
+        [
+            "[('shape','square'),('size','s')]",
+            "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
+        ],
+    ]
+    assert tsv_close_to(actual, expected), f"actual result: {actual}, expected: {expected}"
+
     do_query_test(
-        "(foo >= bool on(size) group_right(__name__) bar)[50:10]",
+        'label_replace(foo >= bool on(size) group_right(__name__) bar, "__name__", "foo", "", "")[50:10]',
         150,
-        '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "rectangle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
+        '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"__name__": "foo", "shape": "rectangle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "[('__name__','foo'),('shape','circle'),('size','l')]",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','rectangle'),('size','l')]",
+                "[('__name__','foo'),('shape','rectangle'),('size','l')]",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "[('__name__','foo'),('shape','square'),('size','s')]",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
         ],
+        prometheus_query=bool_group_right_name,
     )
 
     # on(__name__, shape) uses __name__ as part of the join key.
