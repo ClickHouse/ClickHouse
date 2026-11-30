@@ -838,7 +838,12 @@ void SchemaConverter::processSubtree(TraversalNode & node, size_t depth)
     auto add_levels_only_primitive_if_no_leaves = [&]
     {
         if (sample_block && output_columns[*node.output_idx].primitive_start == primitive_columns.size())
-            addLevelsOnlyPrimitive(leaves_start, leaves_in_arrays.size(), levels.back().rep, node.name);
+        {
+            /// The arrays made below take the dependencies of their element, so the levels-only
+            /// primitive is decoded before the column is formed, e.g. in a `PREWHERE` step.
+            if (auto primitive_idx = addLevelsOnlyPrimitive(leaves_start, leaves_in_arrays.size(), levels.back().rep, node.name))
+                addPrimitiveDependency(output_columns[*node.output_idx], *primitive_idx);
+        }
     };
 
     if (node.element->repetition_type == parq::FieldRepetitionType::REPEATED)
@@ -2569,8 +2574,9 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node, size_t depth)
     bool no_leaf_rejects_group_nulls = !nullable_group && tuple_type_hint;
     for (size_t i = primitive_start; i < primitive_columns.size() && no_leaf_rejects_group_nulls; ++i)
         no_leaf_rejects_group_nulls = primitive_columns[i].output_nullable;
+    std::optional<size_t> group_nulls_primitive;
     if (group_null_map_from_leaf && (primitive_start == primitive_columns.size() || no_leaf_rejects_group_nulls))
-        addLevelsOnlyPrimitive(leaves_start, leaves_in_arrays.size(), levels.back().rep, node.name, /*group_nulls=*/ true);
+        group_nulls_primitive = addLevelsOnlyPrimitive(leaves_start, leaves_in_arrays.size(), levels.back().rep, node.name, /*group_nulls=*/ true);
     /// A group without a decodable leaf has no null map in the file.
     if (nullable_group && primitive_start == primitive_columns.size())
         throw Exception(ErrorCodes::TYPE_MISMATCH,
@@ -2596,6 +2602,8 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node, size_t depth)
         if (element_idx != UINT64_MAX && output_columns.at(element_idx).variant_preserve_empty_typed_fields)
             output.variant_preserve_empty_typed_fields = true;
     }
+    if (group_nulls_primitive)
+        addPrimitiveDependency(output, *group_nulls_primitive);
 }
 
 /// Decodes the values as stored, ignoring the logical type, whose conversion can reject valid values.
@@ -2776,7 +2784,10 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
         = addLevelsOnlyPrimitive(tuple->leaves_start, tuple->leaves_end, tuple->levels.back().rep, tuple->name);
     if (!levels_only_primitive.has_value())
         return false;
+    /// The missing columns are found after `prepareForReading` registered the dependent outputs of
+    /// the primitives, so register this one here.
     primitive_columns[*levels_only_primitive].idx_in_output_block = pos;
+    primitive_columns[*levels_only_primitive].dependent_output_idxs_in_block.push_back(pos);
 
     size_t output_idx = output_columns.size();
     OutputColumnInfo & missing_output = output_columns.emplace_back();
@@ -2785,6 +2796,9 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
     missing_output.output_type = element_type;
     missing_output.is_missing_column = true;
     missing_output.missing_column_default = std::move(missing_default);
+    /// The arrays below take their sizes from the levels-only primitive, so it must be decoded
+    /// before the column is formed, e.g. in a `PREWHERE` step.
+    addPrimitiveDependency(missing_output, *levels_only_primitive);
 
     for (size_t i = tuple->levels.size() - 1; i > 0; --i)
     {
@@ -2798,6 +2812,7 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
         array.input_type = array_type;
         array.output_type = array_type;
         array.nested_columns = {output_idx};
+        array.primitive_dependencies = {*levels_only_primitive};
         array.rep = tuple->levels[i].rep;
         output_idx = output_columns.size() - 1;
     }
