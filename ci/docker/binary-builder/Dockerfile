@@ -10,6 +10,8 @@ ENV CXX=clang++-${LLVM_VERSION}
 #non-functional change
 
 COPY --from=cctools /cctools /cctools
+# QEMU user-mode emulators for ci/jobs/scripts/qemu_smoke.py
+COPY --from=cctools /opt/qemu/ /usr/local/bin/
 
 # We need OpenSSL FIPS in permissive mode for build on MasterCI
 COPY --from=cctools \
@@ -35,7 +37,6 @@ RUN apt-get update \
         yasm \
         zstd \
         zip \
-        qemu-user-static \
         bolt-${LLVM_VERSION} \
     && ln -sf /usr/bin/llvm-profdata-${LLVM_VERSION} /usr/bin/llvm-profdata \
     && ln -sf /usr/bin/llvm-cov-${LLVM_VERSION} /usr/bin/llvm-cov \
