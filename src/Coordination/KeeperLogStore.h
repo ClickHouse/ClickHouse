@@ -83,6 +83,9 @@ public:
     /// Get entry with latest config in logstore
     nuraft::ptr<nuraft::log_entry> getLatestConfigChange() const;
 
+    /// Get entry with latest config in logstore with log index below `index`, or nullptr if there is no such entry
+    nuraft::ptr<nuraft::log_entry> getLatestConfigChangeBefore(uint64_t index);
+
     void setRaftServer(const nuraft::ptr<nuraft::raft_server> & raft_server);
 
     void getKeeperLogInfo(KeeperLogInfo & log_info) const;

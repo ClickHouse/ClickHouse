@@ -326,6 +326,8 @@ struct LogEntryStorage
     LogEntryPtr getEntry(uint64_t index) const;
     void clear();
     LogEntryPtr getLatestConfigChange() const;
+    /// Entry with the largest log index below `index` that contains a config, or nullptr if there is no such entry.
+    LogEntryPtr getLatestConfigChangeBefore(uint64_t index) const;
     uint64_t termAt(uint64_t index) const;
 
     using IndexWithLogLocation = std::pair<uint64_t, LogLocation>;
@@ -598,6 +600,9 @@ public:
 
     /// Get entry with latest config in logstore
     LogEntryPtr getLatestConfigChange() const;
+
+    /// Get entry with latest config in logstore with log index below `index`, or nullptr if there is no such entry
+    LogEntryPtr getLatestConfigChangeBefore(uint64_t index) const;
 
     /// Must be called under changelog_lock.
     LogReadPlan getReadPlan(uint64_t start, uint64_t end, int64_t max_size_bytes = 0);

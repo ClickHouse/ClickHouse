@@ -1787,6 +1787,12 @@ void KeeperStateMachine::commit_config(const uint64_t log_idx, nuraft::ptr<nuraf
     keeper_context->setLastCommitIndex(log_idx);
 }
 
+void KeeperStateMachine::rollback_config(const uint64_t log_idx, nuraft::ptr<nuraft::cluster_config> & /*conf*/)
+{
+    if (rollback_config_callback)
+        rollback_config_callback(log_idx);
+}
+
 void KeeperStateMachine::rollback(uint64_t log_idx, nuraft::buffer & data)
 {
     /// Don't rollback anything until the first commit because nothing was preprocessed

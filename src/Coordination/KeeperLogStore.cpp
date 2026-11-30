@@ -225,6 +225,13 @@ nuraft::ptr<nuraft::log_entry> KeeperLogStore::getLatestConfigChange() const
     return changelog.getLatestConfigChange();
 }
 
+nuraft::ptr<nuraft::log_entry> KeeperLogStore::getLatestConfigChangeBefore(uint64_t index)
+{
+    /// Exclusive: getEntry may mutate LogEntryStorage::first_log_entry.
+    ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
+    return changelog.getLatestConfigChangeBefore(index);
+}
+
 void KeeperLogStore::shutdownChangelog()
 {
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);

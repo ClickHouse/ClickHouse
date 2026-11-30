@@ -97,6 +97,9 @@ public:
     /// Read all log entries in log store from the begging and return latest config (with largest log_index)
     ClusterConfigPtr getLatestConfigFromLogStore() const;
 
+    /// Return the config with the largest log index below `log_idx` from the log store, or nullptr if there is no such config
+    ClusterConfigPtr getLatestConfigFromLogStoreBefore(uint64_t log_idx) const;
+
     // TODO (myrrc) This should be removed once "reconfig" is stabilized
     ClusterUpdateActions getRaftConfigurationDiff(const Poco::Util::AbstractConfiguration & config, const CoordinationSettings & coordination_settings) const;
 

@@ -516,6 +516,8 @@ void KeeperServer::KeeperRaftServer::applyPeerHealthToMembers(
 
 void KeeperServer::loadLatestConfig()
 {
+    initial_config = state_manager->load_config();
+
     auto latest_snapshot_config = state_machine->getClusterConfig();
     auto latest_log_store_config = state_manager->getLatestConfigFromLogStore();
     auto async_replication = keeper_context->getCoordinationSettings()[CoordinationSetting::async_replication];
@@ -551,6 +553,53 @@ void KeeperServer::loadLatestConfig()
     {
         LOG_INFO(log, "No config in log store and snapshot, probably it's initial run. Will use config from .xml on disk");
     }
+}
+
+/// `loadLatestConfig` installs the latest config of the log store, also when it is not committed.
+/// NuRaft itself installs only committed configs: when it rolls back a config entry, it does not change
+/// the installed config, and `commit_conf` later does not install a config with the same log index.
+/// So if the leader overwrites the entry of the config that we installed at startup, we must install
+/// the config that is still valid ourselves: the config that `loadLatestConfig` would choose if the log
+/// ended before the rolled back entry. Otherwise this server keeps the members of a config that was never
+/// committed, and it can even commit that config if it becomes leader.
+void KeeperServer::onConfigRolledBack(uint64_t log_idx)
+{
+    /// In recovery mode `enterRecoveryMode` installs a config that is not in the log on purpose.
+    /// Also, recovery mode does not accept requests from other servers, see the `ProcessReq` callback.
+    if (is_recovering)
+        return;
+
+    if (raft_instance->get_config()->get_log_idx() != log_idx)
+        return;
+
+    /// The state machine has the config of the snapshot or of a committed log entry.
+    /// NuRaft never rolls back a committed entry, so this config is below `log_idx`.
+    auto previous_config = state_machine->getClusterConfig();
+    auto log_store_config = state_manager->getLatestConfigFromLogStoreBefore(log_idx);
+    if (log_store_config && (!previous_config || log_store_config->get_log_idx() > previous_config->get_log_idx()))
+        previous_config = log_store_config;
+
+    /// Nothing below `log_idx` in the log store and in the snapshot, so `loadLatestConfig`
+    /// would have kept the config from the XML config file.
+    if (!previous_config)
+        previous_config = ClusterConfig::deserialize(*initial_config->serialize());
+
+    if (previous_config->get_log_idx() >= log_idx)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "The config at log index {} was rolled back, but the previous config has log index {}",
+            log_idx,
+            previous_config->get_log_idx());
+
+    LOG_INFO(
+        log,
+        "The config at log index {} that this server uses was rolled back, will use the config with log index {}",
+        log_idx,
+        previous_config->get_log_idx());
+
+    previous_config->set_async_replication(keeper_context->getCoordinationSettings()[CoordinationSetting::async_replication]);
+    state_manager->save_config(*previous_config);
+    raft_instance->forceReconfigure(previous_config);
 }
 
 void KeeperServer::enterRecoveryMode(nuraft::raft_params & params)
@@ -780,6 +829,8 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
             && state_machine->last_commit_index() < last_log_idx_on_disk
             && raft_instance->get_target_committed_log_idx() >= last_log_idx_on_disk;
     });
+
+    state_machine->setRollbackConfigCallback([this](uint64_t log_idx) { onConfigRolledBack(log_idx); });
 
     state_manager->getLogStore()->setRaftServer(raft_instance);
 
