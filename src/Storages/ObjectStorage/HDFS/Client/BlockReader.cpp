@@ -441,10 +441,11 @@ BlockReaderPtr openBlockReader(
                 : requestShortCircuitFds(context, datanode, block, token);
             return std::make_unique<LocalBlockReader>(std::move(data_fd), std::move(meta_fd), offset, length, describe(block, datanode));
         }
-        catch (const Exception & e)
+        catch (...)
         {
             /// The same as in Hadoop: the short-circuit read is an optimization, and the datanode can refuse it.
-            LOG_INFO(getLogger("HDFSBlockReader"), "Cannot read {} locally, reading it over the network: {}", describe(block, datanode), e.message());
+            LOG_INFO(getLogger("HDFSBlockReader"), "Cannot read {} locally, reading it over the network: {}",
+                describe(block, datanode), getCurrentExceptionMessage(false));
         }
     }
     return std::make_unique<RemoteBlockReader>(context, datanode, block, token, offset, length);

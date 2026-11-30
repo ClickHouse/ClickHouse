@@ -9,6 +9,7 @@
 #include <boost/algorithm/string/trim.hpp>
 
 #include <cstdlib>
+#include <limits>
 
 
 namespace DB
@@ -92,12 +93,15 @@ Poco::Timespan Configuration::getMilliseconds(const String & key, Int64 default_
     return Poco::Timespan(milliseconds * 1000);
 }
 
-static size_t getPositive(const Configuration & config, const String & key, Int64 default_value)
+/// A positive value that fits into `T`.
+template <typename T = size_t>
+static T getPositive(const Configuration & config, const String & key, Int64 default_value)
 {
     Int64 value = config.getInt(key, default_value);
-    if (value <= 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The HDFS configuration parameter {} must be positive, got {}", key, value);
-    return static_cast<size_t>(value);
+    if (value <= 0 || static_cast<UInt64>(value) > std::numeric_limits<T>::max())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The HDFS configuration parameter {} must be positive and at most {}, got {}",
+            key, std::numeric_limits<T>::max(), value);
+    return static_cast<T>(value);
 }
 
 ClientSettings::ClientSettings(const Configuration & config_)
@@ -136,14 +140,14 @@ ClientSettings::ClientSettings(const Configuration & config_)
     domain_socket_path = config.getString("dfs.domain.socket.path", "");
     use_legacy_local_block_reader = config.getBool("dfs.client.use.legacy.blockreader.local", false);
 
-    default_replication = static_cast<UInt32>(getPositive(config, "dfs.default.replica", 3));
+    default_replication = getPositive<UInt32>(config, "dfs.default.replica", 3);
     default_block_size = getPositive(config, "dfs.default.blocksize", 64 * 1024 * 1024);
-    chunk_size = static_cast<UInt32>(getPositive(config, "output.default.chunksize", 512));
+    chunk_size = getPositive<UInt32>(config, "output.default.chunksize", 512);
     if (chunk_size % 512 != 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "output.default.chunksize must be a multiple of 512, got {}", chunk_size);
     if (default_block_size % chunk_size != 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "dfs.default.blocksize ({}) must be a multiple of output.default.chunksize ({})", default_block_size, chunk_size);
-    packet_size = static_cast<UInt32>(getPositive(config, "output.default.packetsize", 64 * 1024));
+    packet_size = getPositive<UInt32>(config, "output.default.packetsize", 64 * 1024);
     write_attempts = getPositive(config, "output.default.write.retry", 10);
     replace_datanode_on_failure = config.getBool("output.replace-datanode-on-failure", true);
     output_connect_timeout = config.getMilliseconds("output.connect.timeout", 600 * 1000);

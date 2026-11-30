@@ -142,10 +142,8 @@ String getProcessUserName()
 
 HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::AbstractConfiguration & config)
 {
-    const Poco::URI uri = parseURI(uri_str);
-    const auto & host = uri.getHost();
-    auto port = uri.getPort();
-    if (host.empty())
+    Poco::URI uri = parseURI(uri_str);
+    if (uri.getHost().empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Illegal HDFS URI: {}", uri.toString());
 
     HDFS::Configuration configuration;
@@ -166,6 +164,20 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
     configuration.set("input.write.timeout", "60000");
     configuration.set("input.connect.timeout", "60000");
 
+    KerberosParameters kerberos;
+    loadFromConfig(config, std::string(CONFIG_PREFIX), false, configuration, kerberos);
+
+    /// The same as in libhdfs3: the namenode `default` is the one of `dfs.default.uri`, also with its user,
+    /// if the URI has none.
+    if (uri.getHost() == "default")
+    {
+        const Poco::URI default_uri(configuration.getString("dfs.default.uri", "hdfs://localhost:9000"));
+        uri.setHost(default_uri.getHost());
+        uri.setPort(default_uri.getPort());
+        if (uri.getUserInfo().empty())
+            uri.setUserInfo(String(default_uri.getUserInfo()));
+    }
+
     std::string_view user_info = uri.getUserInfo();
     String user;
     if (!user_info.empty() && user_info.front() != ':')
@@ -177,8 +189,6 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
             user = user_info;
     }
 
-    KerberosParameters kerberos;
-    loadFromConfig(config, std::string(CONFIG_PREFIX), false, configuration, kerberos);
     if (!user.empty())
     {
         String user_config_prefix = std::string(CONFIG_PREFIX) + "_" + user;
@@ -211,7 +221,7 @@ HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::Abstr
         credentials.user = user.empty() ? getProcessUserName() : user;
     }
 
-    return HDFS::Client::create(host, port, std::move(credentials), configuration);
+    return HDFS::Client::create(uri.getHost(), uri.getPort(), std::move(credentials), configuration);
 }
 
 String getNameNodeUrl(const String & hdfs_url)

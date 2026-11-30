@@ -282,7 +282,8 @@ private:
         try
         {
             transmit(unacked.back());
-            while (connection->hasDataToRead())
+            /// After the last acknowledgement of a block, the datanode closes the connection, which is not an error.
+            while (!unacked.empty() && connection->hasDataToRead())
                 receiveAck();
             while (unacked.size() > MAX_PACKETS_IN_FLIGHT)
                 receiveAck();

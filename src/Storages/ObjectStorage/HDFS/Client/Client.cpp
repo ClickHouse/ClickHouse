@@ -6,7 +6,6 @@
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
 #include <Common/setThreadName.h>
-#include <Poco/URI.h>
 #include <Common/thread_local_rng.h>
 #include <base/sleep.h>
 
@@ -52,19 +51,9 @@ bool isErasureCoded(const std::optional<ErasureCodingPolicy> & policy)
 }
 
 
-std::shared_ptr<Client> Client::create(const String & uri_host, UInt16 uri_port, Credentials credentials, const Configuration & configuration)
+std::shared_ptr<Client> Client::create(const String & host, UInt16 port, Credentials credentials, const Configuration & configuration)
 {
     auto settings = std::make_shared<const ClientSettings>(configuration);
-
-    /// The same as in libhdfs3: the namenode `default` is the one of `dfs.default.uri`.
-    String host = uri_host;
-    UInt16 port = uri_port;
-    if (host == "default")
-    {
-        const Poco::URI default_uri(configuration.getString("dfs.default.uri", "hdfs://localhost:9000"));
-        host = default_uri.getHost();
-        port = default_uri.getPort();
-    }
 
     VectorWithMemoryTracking<std::pair<String, UInt16>> namenodes;
     if (port != 0)
