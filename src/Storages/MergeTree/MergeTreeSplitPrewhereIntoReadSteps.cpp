@@ -31,8 +31,8 @@ struct NodeInfo
     /// Names of the indexes whose readers fill the virtual columns required to compute this node.
     /// One reader fills all virtual columns of an index, so they count as one.
     NameSet required_indexes;
-    /// True if computing this node may throw an exception or is expensive, so it must not be evaluated
-    /// on rows that a preceding condition rejects.
+    /// True if computing this node may throw an exception or is expensive, so it may only be worth evaluating
+    /// on the rows that the preceding conditions keep.
     bool may_throw = false;
 
     /// True if both nodes read the same columns and indexes, so their conditions may share a step.
@@ -137,17 +137,60 @@ struct ConditionGroup
 {
     ActionsDAG::NodeRawConstPtrs nodes;
     bool needs_filtered_input;
+    /// Reads the columns of the previous group, cannot throw and executes a function the previous groups do not: the step
+    /// in front of it keeps the block whole, and this step evaluates it in an AND with the filter of that step.
+    bool split_for_cost = false;
 };
 
 using NodesInfo = std::unordered_map<const ActionsDAG::Node *, NodeInfo>;
+
+/// The functions of the condition that the AND of one step executes on every row (neither they nor their arguments are
+/// lazy, see NodeInfo::may_throw) and that no previous condition computes: a step of its own skips them on empty blocks.
+bool hasOwnEagerFunction(
+    const ActionsDAG::Node * condition, const std::unordered_set<const ActionsDAG::Node *> & computed, const NodesInfo & info)
+{
+    return !visitReachableNodes({condition}, [&](const ActionsDAG::Node * node)
+    {
+        if (computed.contains(node) || node->column)
+            return VisitResult::SkipChildren;
+        if (node->type == ActionsDAG::ActionType::FUNCTION && !info.at(node).may_throw)
+            return VisitResult::Stop;
+        return VisitResult::Continue;
+    });
+}
+
+/// The AND of one step may execute a later cheap condition before the heavy ones in front of it
+/// (`short_circuit_function_evaluation_reorder_arguments`), which separate steps would prevent.
+bool cheapConditionFollows(const ActionsDAG::NodeRawConstPtrs & nodes, size_t index, const NodesInfo & info)
+{
+    const auto & current = info.at(nodes[index]);
+    for (size_t i = index + 1; i < nodes.size(); ++i)
+    {
+        const auto & next = info.at(nodes[i]);
+        if (!next.readsSameColumns(current)
+            || isDynamicRuntimePrewhereFilter(nodes[i]) != isDynamicRuntimePrewhereFilter(nodes[index])
+            || (next.may_throw && !prewhereConditionCannotThrow(nodes[i])))
+            return false;
+        if (!next.may_throw)
+            return true;
+    }
+    return false;
+}
 
 /// Group adjacent atoms from one conjunction; a later refinement may split an existing
 /// group but must never merge its last atom with the next group's first atom.
 void appendGroups(
     std::vector<ConditionGroup> & groups,
     const ActionsDAG::NodeRawConstPtrs & nodes,
-    const NodesInfo & info)
+    const NodesInfo & info,
+    bool can_split_for_cost)
 {
+    /// The nodes the previous conditions compute, see hasOwnEagerFunction.
+    ActionsDAG::NodeRawConstPtrs previous;
+    for (const auto & group : groups)
+        previous.insert(previous.end(), group.nodes.begin(), group.nodes.end());
+    auto computed = findReachableNodes(previous);
+
     for (size_t i = 0; i < nodes.size(); ++i)
     {
         const auto * node = nodes[i];
@@ -160,11 +203,15 @@ void appendGroups(
             && isDynamicRuntimePrewhereFilter(node) != isDynamicRuntimePrewhereFilter(groups.back().nodes.front());
 
         const bool may_throw = current.may_throw && !prewhereConditionCannotThrow(node);
+        const bool can_share_step = same_columns && !crosses_dynamic_filter_boundary;
+        const bool split_for_cost = can_share_step && !may_throw && can_split_for_cost && current.may_throw
+            && hasOwnEagerFunction(node, computed, info) && !cheapConditionFollows(nodes, i, info);
 
-        if (same_columns && !may_throw && !crosses_dynamic_filter_boundary)
+        if (can_share_step && !may_throw && !split_for_cost)
             groups.back().nodes.push_back(node);
         else
-            groups.push_back({{node}, may_throw});
+            groups.push_back({{node}, may_throw, split_for_cost});
+        computed.merge(findReachableNodes({node}));
     }
 }
 
@@ -231,7 +278,7 @@ public:
     /// Refine the original schedule within its existing filter boundaries.
     /// A group with an unguarded, possibly throwing expression may see rows from before
     /// the accumulated filter is applied. Keep all steps up to that group as they were.
-    void splitAliases(std::vector<ConditionGroup> & groups, const NodesInfo & nodes_info)
+    void splitAliases(std::vector<ConditionGroup> & groups, const NodesInfo & nodes_info, bool can_split_for_cost)
     {
         auto can_expand = [&](const ConditionGroup & group)
         {
@@ -268,18 +315,11 @@ public:
             for (const auto * node : group.nodes)
                 flatten(node, atoms, true);
             const size_t first = refined.size();
-            appendGroups(refined, atoms, nodes_info);
+            appendGroups(refined, atoms, nodes_info, can_split_for_cost);
             refined[first].needs_filtered_input |= group.needs_filtered_input;
         }
         groups.swap(refined);
     }
-
-private:
-    const PrewhereInfo & info;
-    const ExpressionActionsSettings & settings;
-    std::optional<bool> can_split_aliases;
-    std::unordered_map<const ActionsDAG::Node *, bool> safe_nodes;
-    std::unordered_map<const ActionsDAG::Node *, size_t> uses;
 
     /// Splitting changes the blocks on which an argument runs. In particular, a PREWHERE
     /// filter discards NULL, whereas a short-circuit AND still evaluates later arguments on NULL.
@@ -303,6 +343,13 @@ private:
         safe_nodes.emplace(node, safe);
         return safe;
     }
+
+private:
+    const PrewhereInfo & info;
+    const ExpressionActionsSettings & settings;
+    std::optional<bool> can_split_aliases;
+    std::unordered_map<const ActionsDAG::Node *, bool> safe_nodes;
+    std::unordered_map<const ActionsDAG::Node *, size_t> uses;
 
     bool hasSingleUse(const ActionsDAG::Node * node)
     {
@@ -577,6 +624,9 @@ bool tryBuildPrewhereSteps(
         fillRequiredColumns(node, nodes_info, index_read_tasks, force_lazy_execution);
     }
 
+    /// A condition gets a step of its own for its cost only where the reader can defer the filter in front of it.
+    const bool can_split_for_cost = read_ahead_columns && (!force_short_circuit_execution || prewhere_info->need_filter);
+
     /// 3. Sort condition nodes by the number of columns used in them and the overall size of those columns
     /// TODO: not sorting for now because the conditions are already sorted by Where Optimizer
 
@@ -600,11 +650,22 @@ bool tryBuildPrewhereSteps(
     /// a throwing predicate over the same column adjacent, so the may_throw check below is what keeps
     /// the guard effective.
     std::vector<ConditionGroup> condition_groups;
-    appendGroups(condition_groups, condition_nodes, nodes_info);
-    splitter.splitAliases(condition_groups, nodes_info);
+    appendGroups(condition_groups, condition_nodes, nodes_info, can_split_for_cost);
+    splitter.splitAliases(condition_groups, nodes_info, can_split_for_cost);
+
+    /// A condition split only for its cost may see the rows the step before it rejects, unless that can change its result.
+    for (auto & group : condition_groups)
+    {
+        if (group.split_for_cost
+            && !std::ranges::all_of(group.nodes, [&](const auto * node) { return splitter.canEvaluateOnDifferentRows(node); }))
+        {
+            group.split_for_cost = false;
+            group.needs_filtered_input = true;
+        }
+    }
 
     /// For every group, the index of the group whose step reads its columns. A group that was split
-    /// from the previous one only because it may throw reads the same columns, so with
+    /// from the previous one only because it may throw or is worth evaluating lazily reads the same columns, so with
     /// `read_ahead_columns` its columns are read by the first step of that run and only the evaluation
     /// waits for the filter. Otherwise every such step would deserialize the same columns again
     /// (for example a whole `Map` for each of its keys). Reading is safe only when the reader does not
@@ -640,6 +701,8 @@ bool tryBuildPrewhereSteps(
         const ActionsDAG::Node * original_node;
         /// Result condition node
         const ActionsDAG::Node * result_node;
+        /// The next step takes the filter of this one, see split_for_cost.
+        bool filter_taken_by_next = false;
     };
     std::vector<Step> steps;
 
@@ -654,6 +717,19 @@ bool tryBuildPrewhereSteps(
         const ActionsDAG::Node * result_node = nullptr;
 
         std::vector<const ActionsDAG::Node *> new_condition_nodes;
+
+        /// As in one step, the lazy part of the condition runs only on the rows the previous steps keep: the step takes the
+        /// filter of the previous step, which keeps it in the block, as the first argument of its AND.
+        if (condition_groups[step_index].split_for_cost)
+        {
+            auto & previous = steps.back();
+            const auto & previous_filter = previous.original_node
+                ? addClonedDAGToDAG(step_index, previous.original_node, step_dag, node_remap, node_to_step)
+                : step_dag->addInput(previous.result_node->result_name, previous.result_node->result_type);
+            previous.filter_taken_by_next = previous_filter.type == ActionsDAG::ActionType::INPUT;
+            new_condition_nodes.push_back(&previous_filter);
+        }
+
         for (const auto * node : condition_group)
         {
             const auto & node_in_new_dag = addClonedDAGToDAG(step_index, node, step_dag, node_remap, node_to_step);
@@ -729,7 +805,8 @@ bool tryBuildPrewhereSteps(
             auto & step = steps[step_index];
             const size_t next = step_index + 1;
             const bool next_step_can_see_rejected_rows = can_skip_forced_filters && next < steps.size()
-                && std::ranges::all_of(condition_groups[next].nodes, canBeMovedToTheFrontOfAndChain)
+                && (condition_groups[next].split_for_cost
+                    || std::ranges::all_of(condition_groups[next].nodes, canBeMovedToTheFrontOfAndChain))
                 && (next + 1 < steps.size() || std::ranges::all_of(outputs_computed_in_last_step, canBeMovedToTheFrontOfAndChain));
 
             /// Count the step toward the PREWHERE-effectiveness events only when every one of its conditions is
@@ -740,21 +817,24 @@ bool tryBuildPrewhereSteps(
             const bool step_is_query_prewhere = std::ranges::none_of(
                 condition_groups[step_index].nodes, [](const auto * node) { return isDynamicRuntimePrewhereFilter(node); });
 
+            /// A step that precedes a may_throw condition must materialize its filter, so that
+            /// the throwing condition is not evaluated on the rows this step rejects.
+            const bool need_filter = (next < condition_groups.size() && condition_groups[next].needs_filtered_input)
+                || (force_short_circuit_execution && !next_step_can_see_rejected_rows);
+
             PrewhereExprStep new_step
             {
                 .type = PrewhereExprStep::Filter,
                 .actions = std::make_shared<ExpressionActions>(std::move(*step.actions), actions_settings),
                 .filter_column_name = step.result_node->result_name,
                 /// Don't remove a condition that is an original output or that a later step uses.
-                /// An AND of several conditions is a node the steps create, nothing else references it.
+                /// An AND of several conditions is a node the steps create: only the next step may take it.
                 /// A stored column used as the condition stays: a later step may read it as the parent of a subcolumn.
-                .remove_filter_column = !step.original_node
-                    || (step.original_node->type != ActionsDAG::ActionType::INPUT && !all_outputs.contains(step.original_node)
-                        && node_to_step[step.original_node] <= step_index),
-                /// A step that precedes a may_throw condition must materialize its filter, so that
-                /// the throwing condition is not evaluated on the rows this step rejects.
-                .need_filter = (next < condition_groups.size() && condition_groups[next].needs_filtered_input)
-                    || (force_short_circuit_execution && !next_step_can_see_rejected_rows),
+                .remove_filter_column = !step.filter_taken_by_next
+                    && (!step.original_node
+                        || (step.original_node->type != ActionsDAG::ActionType::INPUT && !all_outputs.contains(step.original_node)
+                            && node_to_step[step.original_node] <= step_index)),
+                .need_filter = need_filter,
                 .perform_alter_conversions = true,
                 .columns_overwritten_by_chain = {},
                 .mutation_version = std::nullopt,
@@ -762,6 +842,7 @@ bool tryBuildPrewhereSteps(
                 /// A split step that is not entirely a user predicate carries a synthesized dynamic filter: the
                 /// only non-user conjuncts the splitter sees come from the query predicate's dynamic filters.
                 .is_synthesized_dynamic_filter = !step_is_query_prewhere,
+                .defer_filter_to_next_step = !need_filter && next < steps.size() && condition_groups[next].split_for_cost,
             };
 
             prewhere.steps.push_back(std::make_shared<PrewhereExprStep>(std::move(new_step)));
