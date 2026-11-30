@@ -5,6 +5,8 @@
 
 SET enable_analyzer = 1;
 SET query_plan_optimize_join_order_algorithm = 'dpsub';
+-- The test runner randomizes the limit, and with 0 the join order optimizer does not run and plans no algorithm.
+SET query_plan_optimize_join_order_limit = 10;
 SET query_plan_join_order_use_interesting_orders = 1;
 -- `query_plan_join_order_use_interesting_orders` requires transitive predicates; the test runner randomizes them.
 SET enable_join_transitive_predicates = 1;
