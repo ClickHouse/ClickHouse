@@ -1,6 +1,7 @@
 <test>
     <settings>
         <deduplicate_blocks_in_dependent_materialized_views>1</deduplicate_blocks_in_dependent_materialized_views>
+        <async_insert>0</async_insert>
     </settings>
     <create_query>
         CREATE TABLE dst (`key` Int64, `value` String)

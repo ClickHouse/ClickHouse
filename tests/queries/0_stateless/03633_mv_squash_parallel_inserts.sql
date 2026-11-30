@@ -6,6 +6,7 @@ SET parallel_view_processing=1;
 -- The free-memory limiters would lower `max_threads` and `max_insert_threads` under load.
 SET max_threads_min_free_memory_per_thread = 0;
 SET max_insert_threads_min_free_memory_per_thread = 0;
+SET async_insert=0;
 
 -- { echo }
 
