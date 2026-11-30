@@ -1,12 +1,18 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnString.h>
-#include <Columns/ColumnStringHelpers.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <Formats/FormatFactory.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionFactory.h>
@@ -23,6 +29,7 @@
 #include "config.h"
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <span>
 
@@ -163,6 +170,11 @@ namespace
         return *column_string;
     }
 
+    std::string_view memberName(const TrackedValue::Member & member)
+    {
+        return {member.name.GetString(), member.name.GetStringLength()};
+    }
+
     /// The same conversion as `createInternalCast` with the query context.
     ColumnPtr castColumnTo(const ColumnPtr & column, const DataTypePtr & from, const DataTypePtr & to, const FunctionConvertSettingsPtr & convert_settings)
     {
@@ -173,6 +185,145 @@ namespace
         return cast->execute(arguments, to, column->size(), /* dry_run = */ false);
     }
 
+    bool isAtOrBelow(std::string_view path, std::string_view prefix)
+    {
+        return path.starts_with(prefix) && (path.size() == prefix.size() || path[prefix.size()] == '.');
+    }
+
+    class JSONPatchPaths;
+
+    /// Which members of an object a patch sets.
+    struct PatchShape
+    {
+        /// The object of a `String` patch.
+        const TrackedValue * node = nullptr;
+        /// The paths of a `JSON` patch below `path` in row `row`.
+        const JSONPatchPaths * paths = nullptr;
+        StringWithMemoryTracking path;
+        size_t row = 0;
+        /// With neither, the patch sets every member, as a whole value of a `JSON` patch does.
+
+        static PatchShape ofNode(const TrackedValue * node)
+        {
+            PatchShape shape;
+            shape.node = node;
+            return shape;
+        }
+
+        static PatchShape ofPaths(const JSONPatchPaths * paths, std::string_view path, size_t row)
+        {
+            PatchShape shape;
+            shape.paths = paths;
+            shape.path.assign(path.data(), path.size());
+            shape.row = row;
+            return shape;
+        }
+
+        [[nodiscard]] bool isSet(std::string_view name) const;
+        [[nodiscard]] PatchShape member(std::string_view name) const;
+        /// The member `name`, or the member at `index` if the name is not known.
+        [[nodiscard]] PatchShape memberAt(size_t index, std::optional<std::string_view> name) const;
+    };
+
+    /// The paths a patch of the `JSON` type sets in a row: its typed paths, its dynamic paths that are not NULL and the
+    /// paths in its shared data. A patch that is a value inside another patch sets only the typed paths that one sets.
+    class JSONPatchPaths
+    {
+    public:
+        JSONPatchPaths(const ColumnObject & patch_, const PatchShape * parent_) : patch(patch_), parent(parent_) {}
+
+        template <typename F>
+        void forEach(size_t row, F && f) const
+        {
+            for (const auto & [path, _] : patch.getTypedPaths())
+            {
+                if (isTypedPathSet(path))
+                    f(std::string_view(path));
+            }
+            for (const auto & [path, column] : patch.getDynamicPaths())
+            {
+                if (!column->isNullAt(row))
+                    f(std::string_view(path));
+            }
+            const auto [shared_paths, _] = patch.getSharedDataPathsAndValues();
+            const auto & shared_offsets = patch.getSharedDataOffsets();
+            for (size_t j = shared_offsets[static_cast<ssize_t>(row) - 1]; j < shared_offsets[row]; ++j)
+                f(shared_paths->getDataAt(j));
+        }
+
+        /// Whether the patch sets `prefix` or a path below it, or `prefix` exactly.
+        [[nodiscard]] bool sets(size_t row, std::string_view prefix, bool exactly) const
+        {
+            auto matches = [&](std::string_view path) { return exactly ? path == prefix : isAtOrBelow(path, prefix); };
+            for (const auto & [path, _] : patch.getTypedPaths())
+            {
+                if (matches(path) && isTypedPathSet(path))
+                    return true;
+            }
+            for (const auto & [path, column] : patch.getDynamicPaths())
+            {
+                if (matches(path) && !column->isNullAt(row))
+                    return true;
+            }
+            const auto [shared_paths, _] = patch.getSharedDataPathsAndValues();
+            const auto & shared_offsets = patch.getSharedDataOffsets();
+            const size_t end = shared_offsets[row];
+            for (size_t j = ColumnObject::findPathLowerBoundInSharedData(prefix, *shared_paths, shared_offsets[static_cast<ssize_t>(row) - 1], end);
+                 j < end && shared_paths->getDataAt(j).starts_with(prefix); ++j)
+            {
+                if (matches(shared_paths->getDataAt(j)))
+                    return true;
+            }
+            return false;
+        }
+
+    private:
+        [[nodiscard]] bool isTypedPathSet(std::string_view path) const { return !parent || parent->isSet(path); }
+
+        const ColumnObject & patch;
+        const PatchShape * parent;
+    };
+
+    bool PatchShape::isSet(std::string_view name) const
+    {
+        if (node)
+            return std::any_of(node->MemberBegin(), node->MemberEnd(), [&](const auto & member) { return memberName(member) == name; });
+        if (!paths || paths->sets(row, path, /* exactly = */ true))
+            return true;
+        StringWithMemoryTracking member_path = path;
+        member_path += '.';
+        member_path += name;
+        return paths->sets(row, member_path, /* exactly = */ false);
+    }
+
+    PatchShape PatchShape::member(std::string_view name) const
+    {
+        if (node)
+        {
+            for (auto it = node->MemberBegin(); it != node->MemberEnd(); ++it)
+            {
+                if (memberName(*it) == name)
+                    return ofNode(&it->value);
+            }
+            return {};
+        }
+        if (!paths || paths->sets(row, path, /* exactly = */ true))
+            return {};
+        PatchShape result = ofPaths(paths, path, row);
+        result.path += '.';
+        result.path += name;
+        return result;
+    }
+
+    PatchShape PatchShape::memberAt(size_t index, std::optional<std::string_view> name) const
+    {
+        if (name)
+            return member(*name);
+        if (node && index < node->MemberCount())
+            return ofNode(&(node->MemberBegin() + index)->value);
+        return {};
+    }
+
     /// The paths of a `JSON` value that one patch object changes.
     struct PatchOps
     {
@@ -180,10 +331,16 @@ namespace
         VectorWithMemoryTracking<StringWithMemoryTracking> replaced;
         /// Paths the patch sets to an object: a value at exactly such a path is replaced by the object.
         VectorWithMemoryTracking<StringWithMemoryTracking> dropped;
-        /// The patch cannot be applied path by path, so the row is merged in its text form.
-        bool fallback = false;
+        /// Typed paths holding an object that the object of the patch is merged into.
+        VectorWithMemoryTracking<std::pair<StringWithMemoryTracking, PatchShape>> merged;
+        /// The parsed patch, while `merged` points into it or it is split into its members.
+        std::unique_ptr<TrackedDocument> document;
+        /// The patch sets a path twice or a path below a value it replaces, so its members are applied one by one.
+        bool member_by_member = false;
+        /// Objects that change no element of a `Tuple` typed path were removed from the patch.
+        bool pruned = false;
 
-        [[nodiscard]] bool changesNothing() const { return !fallback && replaced.empty() && dropped.empty(); }
+        [[nodiscard]] bool changesNothing() const { return replaced.empty() && dropped.empty() && merged.empty(); }
 
         [[nodiscard]] bool isReplaced(std::string_view path) const { return std::binary_search(replaced.begin(), replaced.end(), path); }
 
@@ -200,83 +357,145 @@ namespace
                     return false;
             }
         }
+
+        [[nodiscard]] const PatchShape * findMerged(std::string_view path) const
+        {
+            auto it = std::lower_bound(merged.begin(), merged.end(), path, [](const auto & lhs, std::string_view rhs) { return lhs.first < rhs; });
+            return it != merged.end() && it->first == path ? &it->second : nullptr;
+        }
     };
 
     /// Merges patches into a column of the `JSON` type path by path, by RFC 7396 on the stored paths. The values of a
-    /// patch are parsed by the same CAST as `::JSON`.
+    /// patch are converted to the type by CAST, as `::JSON` parses a `String` patch.
     class ObjectMergePatcher
     {
     public:
-        ObjectMergePatcher(const DataTypePtr & type_, const FunctionConvertSettingsPtr & convert_settings_, const FormatSettings & format_settings)
+        ObjectMergePatcher(const DataTypePtr & type_, const FunctionConvertSettingsPtr & convert_settings_, bool escape_dots_in_keys_, bool descend_into_typed_paths_)
             : type(type_)
             , typed_paths(assert_cast<const DataTypeObject &>(*type_).getTypedPaths())
             , convert_settings(convert_settings_)
-            , round_trip_format_settings(getJSONRoundTripFormatSettingsForValues(format_settings))
-            , escape_dots_in_keys(format_settings.json.json_type_escape_dots_in_keys)
-            , descend_into_typed_paths(format_settings.json.type_json_allow_duplicated_key_with_literal_and_nested_object)
+            , escape_dots_in_keys(escape_dots_in_keys_)
+            , descend_into_typed_paths(descend_into_typed_paths_)
         {
         }
 
+        /// Applies a column of `String` patches.
         [[nodiscard]] ColumnPtr apply(const ColumnPtr & column, const ColumnPtr & patches_column, size_t rows) const
         {
-            const auto & object = assert_cast<const ColumnObject &>(*column);
             const auto * patches_const = typeid_cast<const ColumnConst *>(patches_column.get());
-            const auto & patches = getStringColumn(patches_const ? patches_const->getDataColumn() : *patches_column);
+            const ColumnPtr patches_data = patches_const ? patches_const->getDataColumnPtr() : patches_column;
+            const auto & patches = getStringColumn(*patches_data);
             const bool patch_is_const = patches_const != nullptr;
 
             VectorWithMemoryTracking<PatchOps> ops(patch_is_const ? 1 : rows);
             bool changes_anything = false;
-            bool has_fallback = false;
+            bool has_member_by_member = false;
+            /// The patches without the removed objects, if some are removed.
+            ColumnString::MutablePtr pruned_patches;
             String path;
             for (size_t i = 0; i < ops.size(); ++i)
             {
                 TrackedDocument document;
                 parseJSONDocument(patches.getDataAt(i), document);
                 auto & row_ops = ops[i];
-                row_ops.fallback = !collectPatchOps(document, path, true, row_ops) || !sortAndCheck(row_ops);
+                row_ops.member_by_member = !collectPatchOps(document, path, true, row_ops) || !sortAndCheck(row_ops);
                 path.clear();
+                if (row_ops.pruned && !pruned_patches)
+                {
+                    pruned_patches = ColumnString::create();
+                    pruned_patches->insertRangeFrom(patches, 0, i);
+                }
+                if (pruned_patches)
+                {
+                    if (row_ops.pruned)
+                        writeJSONDocument(document, *pruned_patches);
+                    else
+                        pruned_patches->insertFrom(patches, i);
+                }
+                /// The members of the document stay where they are when it is moved, so `merged` still points into it.
+                if (row_ops.member_by_member || !row_ops.merged.empty())
+                    row_ops.document = std::make_unique<TrackedDocument>(std::move(document));
                 changes_anything |= !row_ops.changesNothing();
-                has_fallback |= row_ops.fallback;
+                has_member_by_member |= row_ops.member_by_member;
+            }
+
+            if (has_member_by_member)
+                return applyMemberByMember(column, patches, ops, patch_is_const, rows);
+
+            if (!changes_anything)
+                return column;
+
+            const ColumnPtr texts = pruned_patches ? ColumnPtr(std::move(pruned_patches)) : patches_data;
+            const auto values = castColumnTo(texts, std::make_shared<DataTypeString>(), type, convert_settings);
+            return compose(column, ops, *values, patch_is_const, rows);
+        }
+
+        /// Applies a column of patches of the `JSON` type `patch_type`: their paths overlay the stored paths.
+        [[nodiscard]] ColumnPtr applyObjectPatch(
+            const ColumnPtr & column, const ColumnPtr & patches_column, const DataTypePtr & patch_type, size_t rows, const PatchShape * parent) const
+        {
+            const auto * patches_const = typeid_cast<const ColumnConst *>(patches_column.get());
+            const ColumnPtr patches_data = dropNoOpTuplePaths(patches_const ? patches_const->getDataColumnPtr() : patches_column);
+            const bool patch_is_const = patches_const != nullptr;
+            const JSONPatchPaths paths(assert_cast<const ColumnObject &>(*patches_data), parent);
+
+            VectorWithMemoryTracking<PatchOps> ops(patch_is_const ? 1 : rows);
+            bool changes_anything = false;
+            for (size_t i = 0; i < ops.size(); ++i)
+            {
+                auto & row_ops = ops[i];
+                paths.forEach(i, [&](std::string_view path) { addObjectPatchPath(path, i, paths, row_ops); });
+                sortUnique(row_ops);
+
+                /// A typed path below a path the patch replaces takes its value from the patch.
+                VectorWithMemoryTracking<StringWithMemoryTracking> replaced_below;
+                for (const auto & [typed_path, _] : typed_paths)
+                {
+                    if (row_ops.isReplaced(typed_path) || row_ops.findMerged(typed_path))
+                        continue;
+                    for (size_t dot = typed_path.find('.'); dot != String::npos; dot = typed_path.find('.', dot + 1))
+                    {
+                        if (row_ops.isReplaced(std::string_view(typed_path).substr(0, dot)))
+                        {
+                            replaced_below.emplace_back(typed_path);
+                            break;
+                        }
+                    }
+                }
+                if (!replaced_below.empty())
+                {
+                    row_ops.replaced.insert(row_ops.replaced.end(), replaced_below.begin(), replaced_below.end());
+                    std::sort(row_ops.replaced.begin(), row_ops.replaced.end());
+                }
+
+                changes_anything |= !row_ops.changesNothing();
             }
 
             if (!changes_anything)
                 return column;
 
-            auto get_ops = [&](size_t row) -> const PatchOps & { return ops[patch_is_const ? 0 : row]; };
+            const auto values = castColumnTo(patches_data, patch_type, type, convert_settings);
+            return compose(column, ops, *values, patch_is_const, rows);
+        }
 
-            /// The values of the patch, or of the whole merged row for a fallback row, parsed into the type.
-            const bool values_are_const = patch_is_const && !has_fallback;
-            auto value_texts = ColumnString::create();
-            if (values_are_const)
-            {
-                value_texts->insertFrom(patches, 0);
-            }
-            else
-            {
-                const auto fallback_texts = mergeFallbackRows(column, get_ops, patches, patch_is_const, rows);
-                value_texts->reserve(rows);
-                size_t next_fallback_row = 0;
-                for (size_t i = 0; i < rows; ++i)
-                {
-                    if (get_ops(i).fallback)
-                        value_texts->insertFrom(*fallback_texts, next_fallback_row++);
-                    else
-                        value_texts->insertFrom(patches, patch_is_const ? 0 : i);
-                }
-            }
-
-            const auto values_column = castColumnTo(std::move(value_texts), std::make_shared<DataTypeString>(), type, convert_settings);
-            const auto & values = assert_cast<const ColumnObject &>(*values_column);
+    private:
+        [[nodiscard]] ColumnPtr compose(
+            const ColumnPtr & column, const VectorWithMemoryTracking<PatchOps> & ops, const IColumn & values_column, bool values_are_const, size_t rows) const
+        {
+            const auto & object = assert_cast<const ColumnObject &>(*column);
+            const auto & values = assert_cast<const ColumnObject &>(values_column);
+            auto get_ops = [&](size_t row) -> const PatchOps & { return ops[values_are_const ? 0 : row]; };
             auto get_value_row = [&](size_t row) { return values_are_const ? 0 : row; };
 
-            /// A typed path takes the value of the patch, or the default value of its type if the patch removes it.
+            /// A typed path takes the value of the patch, merged into its value if it holds an object, or the default value
+            /// of its type if the patch removes it.
             UnorderedMapWithMemoryTracking<String, MutableColumnPtr> new_typed_columns;
             for (const auto & [typed_path, typed_column] : object.getTypedPaths())
             {
                 const auto & path_type = typed_paths.at(typed_path);
                 const auto & value_column = *values.getTypedPaths().find(typed_path)->second;
                 MutableColumnPtr result;
-                if (values_are_const)
+                if (values_are_const && !ops[0].findMerged(typed_path))
                 {
                     if (ops[0].isReplaced(typed_path))
                     {
@@ -294,8 +513,9 @@ namespace
                     for (size_t i = 0; i < rows; ++i)
                     {
                         const auto & row_ops = get_ops(i);
-                        const bool from_patch = row_ops.fallback || row_ops.isReplaced(typed_path);
-                        if (!from_patch && !row_ops.removes(typed_path))
+                        const auto * merged = row_ops.findMerged(typed_path);
+                        const bool from_patch = row_ops.isReplaced(typed_path);
+                        if (!merged && !from_patch && !row_ops.removes(typed_path))
                         {
                             if (result)
                                 result->insertFrom(*typed_column, i);
@@ -309,7 +529,9 @@ namespace
                             result->insertRangeFrom(*typed_column, 0, i);
                         }
 
-                        if (from_patch)
+                        if (merged)
+                            mergeValue(path_type, *typed_column, i, value_column, get_value_row(i), *merged, *result);
+                        else if (from_patch)
                             result->insertFrom(value_column, get_value_row(i));
                         else
                             path_type->insertDefaultInto(*result);
@@ -401,7 +623,7 @@ namespace
                                 continue;
                             }
 
-                            if ((row_ops.fallback || row_ops.removes(dynamic_path)) && !dynamic_column->isNullAt(i))
+                            if (row_ops.removes(dynamic_path) && !dynamic_column->isNullAt(i))
                             {
                                 ensure_result();
                                 result->insertDefault();
@@ -514,13 +736,10 @@ namespace
                         collect_added(i);
 
                     kept.clear();
-                    if (!row_ops.fallback)
+                    for (size_t j = start; j < end; ++j)
                     {
-                        for (size_t j = start; j < end; ++j)
-                        {
-                            if (!row_ops.removes(shared_paths->getDataAt(j)))
-                                kept.push_back(j);
-                        }
+                        if (!row_ops.removes(shared_paths->getDataAt(j)))
+                            kept.push_back(j);
                     }
                     row_changed = !added.empty() || kept.size() != end - start;
                 }
@@ -605,28 +824,109 @@ namespace
                 object.getMaxDynamicTypes());
         }
 
-        /// Writes each row as JSON text that is parsed back into the same values.
-        [[nodiscard]] ColumnPtr serializeToText(const IColumn & column, const DataTypePtr & from) const
+        /// Applies each patch that sets a path twice or a path below a value it replaces as a series of patches of one
+        /// member each, in order. Each patch of the series sets each path once.
+        [[nodiscard]] ColumnPtr applyMemberByMember(
+            ColumnPtr column, const ColumnString & patches, const VectorWithMemoryTracking<PatchOps> & ops, bool patch_is_const, size_t rows) const
         {
-            auto texts = ColumnString::create();
-            ColumnStringHelpers::WriteHelper<ColumnString> write_helper(*texts, column.size());
-            auto & write_buffer = write_helper.getWriteBuffer();
-            const auto serialization = from->getDefaultSerialization();
-            for (size_t i = 0; i < column.size(); ++i)
+            auto pieces = ColumnString::create();
+            VectorWithMemoryTracking<size_t> pieces_offsets;
+            pieces_offsets.reserve(ops.size());
+            VectorWithMemoryTracking<const TrackedValue::Member *> chain;
+            size_t num_passes = 1;
+            for (size_t i = 0; i < ops.size(); ++i)
             {
-                serialization->serializeTextJSON(column, i, write_buffer, round_trip_format_settings);
-                write_helper.finishRow();
+                const size_t start = pieces->size();
+                if (ops[i].member_by_member)
+                {
+                    nullReplacedMembers(*ops[i].document);
+                    splitMembers(*ops[i].document, chain, *pieces);
+                }
+                else
+                    pieces->insertFrom(patches, i);
+                pieces_offsets.push_back(pieces->size());
+                num_passes = std::max(num_passes, pieces->size() - start);
             }
-            write_helper.finalize();
-            return texts;
+
+            for (size_t pass = 0; pass < num_passes; ++pass)
+            {
+                auto pass_patches = ColumnString::create();
+                for (size_t i = 0; i < ops.size(); ++i)
+                {
+                    const size_t start = i == 0 ? 0 : pieces_offsets[i - 1];
+                    if (start + pass < pieces_offsets[i])
+                        pass_patches->insertFrom(*pieces, start + pass);
+                    else
+                        pass_patches->insertData("{}", 2);
+                }
+
+                ColumnPtr pass_column = patch_is_const ? ColumnPtr(ColumnConst::create(std::move(pass_patches), rows)) : ColumnPtr(std::move(pass_patches));
+                column = apply(column, pass_column, rows);
+            }
+            return column;
         }
 
-    private:
-        /// Collects the paths the members of `object` change, assigning them to paths as the parser of the type does.
-        /// Returns false if the row has to be merged in its text form.
-        bool collectPatchOps(const TrackedValue & object, String & path, bool is_root, PatchOps & ops) const
+        /// Sets to null each member that a later member with the same name replaces, so that the series of patches
+        /// never reads a value as the type that the patch itself replaces. A null keeps the position of the member.
+        static void nullReplacedMembers(TrackedValue & object)
+        {
+            /// The last member with each name, and the last one with a value which is not an object.
+            UnorderedMapWithMemoryTracking<std::string_view, std::pair<size_t, std::optional<size_t>>> last;
+            size_t index = 0;
+            for (auto it = object.MemberBegin(); it != object.MemberEnd(); ++it, ++index)
+            {
+                auto & [last_member, last_value] = last[memberName(*it)];
+                last_member = index;
+                if (!it->value.IsObject())
+                    last_value = index;
+            }
+
+            index = 0;
+            for (auto it = object.MemberBegin(); it != object.MemberEnd(); ++it, ++index)
+            {
+                const auto & [last_member, last_value] = last.at(memberName(*it));
+                if (last_member > index && (!it->value.IsObject() || (last_value && *last_value > index)))
+                    it->value.SetNull();
+                else if (it->value.IsObject())
+                    nullReplacedMembers(it->value);
+            }
+        }
+
+        /// Appends to `pieces` the members of `object`, reached through the members `chain`, as patches of one member
+        /// each. A member whose object sets a path twice or a path below a value it replaces is split further.
+        void splitMembers(const TrackedValue & object, VectorWithMemoryTracking<const TrackedValue::Member *> & chain, ColumnString & pieces) const
         {
             for (auto it = object.MemberBegin(); it != object.MemberEnd(); ++it)
+            {
+                chain.push_back(&*it);
+
+                TrackedDocument piece(rapidjson::kObjectType);
+                auto & allocator = piece.GetAllocator();
+                TrackedValue * level = &piece;
+                for (size_t k = 0; k < chain.size(); ++k)
+                {
+                    TrackedValue key(chain[k]->name, allocator);
+                    TrackedValue value = k + 1 < chain.size() ? TrackedValue(rapidjson::kObjectType) : TrackedValue(chain[k]->value, allocator);
+                    level->AddMember(key, value, allocator);
+                    level = &(level->MemberEnd() - 1)->value;
+                }
+
+                PatchOps piece_ops;
+                String path;
+                if (it->value.IsObject() && (!collectPatchOps(piece, path, true, piece_ops) || !sortAndCheck(piece_ops)))
+                    splitMembers(it->value, chain, pieces);
+                else
+                    writeJSONDocument(piece, pieces);
+
+                chain.pop_back();
+            }
+        }
+
+        /// Collects the paths the members of `object` change, assigning them to paths as the parser of the type does.
+        /// Returns false if the patch has to be applied member by member.
+        bool collectPatchOps(TrackedValue & object, String & path, bool is_root, PatchOps & ops) const
+        {
+            for (auto it = object.MemberBegin(); it != object.MemberEnd();)
             {
                 const size_t parent_size = path.size();
                 if (!is_root)
@@ -634,17 +934,32 @@ namespace
                 String key(it->name.GetString(), it->name.GetStringLength());
                 path += escape_dots_in_keys ? escapeDotInJSONKey(key) : key;
 
-                const auto & value = it->value;
+                auto & value = it->value;
                 if (!value.IsObject())
                 {
                     ops.replaced.emplace_back(std::string_view(path));
                 }
                 else if (const auto * path_type = findTypedValuePath(path))
                 {
-                    /// The text form merges the patch into the object stored at this path.
+                    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(path_type->get());
+                    if (tuple_type && tuple_type->hasExplicitNames() && pruneTupleObject(value, *tuple_type, ops.pruned))
+                    {
+                        ops.pruned = true;
+                        it = object.EraseMember(it);
+                        path.resize(parent_size);
+                        continue;
+                    }
+
                     if (canHoldObject(*path_type))
-                        return false;
-                    ops.replaced.emplace_back(std::string_view(path));
+                    {
+                        ops.merged.emplace_back(std::string_view(path), PatchShape::ofNode(&value));
+                        if (hasDuplicateMembers(value))
+                            return false;
+                    }
+                    else
+                    {
+                        ops.replaced.emplace_back(std::string_view(path));
+                    }
                 }
                 else
                 {
@@ -654,30 +969,184 @@ namespace
                 }
 
                 path.resize(parent_size);
+                ++it;
             }
             return true;
         }
 
-        /// A path the patch sets twice (a duplicate key, or a key with a dot and the same nested key), or a value it
-        /// replaces together with a path below it (a key with a dot), is left to the text form, which applies the
-        /// members in order.
+        /// Removes the objects that change no element of a named `Tuple` from an object set on it, and returns whether
+        /// the object itself changes no element. The parser of the type cannot read such an object.
+        static bool pruneTupleObject(TrackedValue & object, const DataTypeTuple & tuple_type, bool & pruned)
+        {
+            bool sets_element = false;
+            for (auto it = object.MemberBegin(); it != object.MemberEnd();)
+            {
+                if (const auto position = tuple_type.tryGetPositionByName(memberName(*it)))
+                {
+                    const auto * element_type = typeid_cast<const DataTypeTuple *>(tuple_type.getElement(*position).get());
+                    if (element_type && element_type->hasExplicitNames() && it->value.IsObject() && pruneTupleObject(it->value, *element_type, pruned))
+                    {
+                        pruned = true;
+                        it = object.EraseMember(it);
+                        continue;
+                    }
+                    sets_element = true;
+                }
+                ++it;
+            }
+            return !sets_element;
+        }
+
+        /// Whether `path` is below a named `Tuple` typed path and names no element at some level. Such a path changes
+        /// nothing, and the parser of the type cannot read an object without elements of the tuple.
+        [[nodiscard]] bool namesNoTupleElement(std::string_view path) const
+        {
+            for (size_t dot = path.find('.'); dot != std::string_view::npos; dot = path.find('.', dot + 1))
+            {
+                auto typed = typed_paths.find(String(path.substr(0, dot)));
+                if (typed == typed_paths.end())
+                    continue;
+
+                const auto * tuple_type = typeid_cast<const DataTypeTuple *>(typed->second.get());
+                for (std::string_view rest = path.substr(dot + 1); tuple_type && tuple_type->hasExplicitNames();)
+                {
+                    const size_t next = rest.find('.');
+                    const auto position = tuple_type->tryGetPositionByName(rest.substr(0, next));
+                    if (!position)
+                        return true;
+                    if (next == std::string_view::npos)
+                        break;
+                    tuple_type = typeid_cast<const DataTypeTuple *>(tuple_type->getElement(*position).get());
+                    rest.remove_prefix(next + 1);
+                }
+                return false;
+            }
+            return false;
+        }
+
+        /// Removes from a patch of the `JSON` type the dynamic paths and the paths in the shared data that name no element
+        /// of a `Tuple` typed path.
+        [[nodiscard]] ColumnPtr dropNoOpTuplePaths(const ColumnPtr & patches) const
+        {
+            const auto & patch = assert_cast<const ColumnObject &>(*patches);
+            const auto [shared_paths, shared_values] = patch.getSharedDataPathsAndValues();
+            bool drops_anything = std::ranges::any_of(patch.getDynamicPaths(), [&](const auto & entry) { return namesNoTupleElement(entry.first); });
+            for (size_t j = 0; !drops_anything && j < shared_paths->size(); ++j)
+                drops_anything = namesNoTupleElement(shared_paths->getDataAt(j));
+            if (!drops_anything)
+                return patches;
+
+            UnorderedMapWithMemoryTracking<String, ColumnPtr> dynamic_paths;
+            for (const auto & [path, column] : patch.getDynamicPaths())
+            {
+                if (!namesNoTupleElement(path))
+                    dynamic_paths.emplace(path, column);
+            }
+
+            auto shared_data = patch.getSharedDataPtr()->cloneEmpty();
+            auto [new_shared_paths, new_shared_values, new_shared_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets(*shared_data);
+            const auto & shared_offsets = patch.getSharedDataOffsets();
+            for (size_t i = 0; i < patch.size(); ++i)
+            {
+                for (size_t j = shared_offsets[static_cast<ssize_t>(i) - 1]; j < shared_offsets[i]; ++j)
+                {
+                    if (!namesNoTupleElement(shared_paths->getDataAt(j)))
+                    {
+                        new_shared_paths->insertFrom(*shared_paths, j);
+                        new_shared_values->insertFrom(*shared_values, j);
+                    }
+                }
+                new_shared_offsets->push_back(new_shared_paths->size());
+            }
+
+            UnorderedMapWithMemoryTracking<String, ColumnPtr> typed_paths_of_patch;
+            for (const auto & [path, column] : patch.getTypedPaths())
+                typed_paths_of_patch.emplace(path, column);
+            return ColumnObject::create(
+                typed_paths_of_patch,
+                dynamic_paths,
+                std::move(shared_data),
+                patch.getMaxDynamicPaths(),
+                patch.getMaxDynamicPathsUpperBound(),
+                patch.getGlobalMaxDynamicPaths(),
+                patch.getMaxDynamicTypes());
+        }
+
+        /// Collects a path that a patch of the `JSON` type sets. The paths at or below a typed path that holds an object
+        /// are merged into its value.
+        void addObjectPatchPath(std::string_view path, size_t row, const JSONPatchPaths & paths, PatchOps & ops) const
+        {
+            String prefix;
+            for (size_t dot = path.find('.');; dot = path.find('.', dot + 1))
+            {
+                prefix = path.substr(0, dot);
+                if (isObjectValuePath(prefix))
+                {
+                    ops.merged.emplace_back(std::string_view(prefix), PatchShape::ofPaths(&paths, prefix, row));
+                    path = prefix;
+                    break;
+                }
+                if (dot == std::string_view::npos)
+                {
+                    ops.replaced.emplace_back(path);
+                    break;
+                }
+            }
+
+            /// An object over a value drops the value.
+            for (size_t dot = path.find('.'); dot != std::string_view::npos; dot = path.find('.', dot + 1))
+                ops.dropped.emplace_back(path.substr(0, dot));
+        }
+
+        static void sortUnique(PatchOps & ops)
+        {
+            auto sort_unique = [](auto & paths)
+            {
+                std::sort(paths.begin(), paths.end());
+                paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+            };
+            sort_unique(ops.replaced);
+            sort_unique(ops.dropped);
+            auto by_path = [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; };
+            std::sort(ops.merged.begin(), ops.merged.end(), by_path);
+            ops.merged.erase(
+                std::unique(ops.merged.begin(), ops.merged.end(), [](const auto & lhs, const auto & rhs) { return lhs.first == rhs.first; }),
+                ops.merged.end());
+        }
+
+        /// Whether the patch sets a path twice (a duplicate key, or a key with a dot and the same nested key), or a value
+        /// together with a path below it (a key with a dot).
         static bool sortAndCheck(PatchOps & ops)
         {
             std::sort(ops.replaced.begin(), ops.replaced.end());
             std::sort(ops.dropped.begin(), ops.dropped.end());
+            std::sort(ops.merged.begin(), ops.merged.end(), [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
             if (std::adjacent_find(ops.replaced.begin(), ops.replaced.end()) != ops.replaced.end()
-                || std::adjacent_find(ops.dropped.begin(), ops.dropped.end()) != ops.dropped.end())
+                || std::adjacent_find(ops.dropped.begin(), ops.dropped.end()) != ops.dropped.end()
+                || std::adjacent_find(ops.merged.begin(), ops.merged.end(), [](const auto & lhs, const auto & rhs) { return lhs.first == rhs.first; })
+                    != ops.merged.end())
                 return false;
 
-            auto replaced_it = ops.replaced.begin();
-            auto dropped_it = ops.dropped.begin();
-            while (replaced_it != ops.replaced.end() && dropped_it != ops.dropped.end())
+            auto intersect = [](const auto & lhs, const auto & rhs)
             {
-                if (*replaced_it < *dropped_it)
-                    ++replaced_it;
-                else if (*dropped_it < *replaced_it)
-                    ++dropped_it;
-                else
+                auto lhs_it = lhs.begin();
+                auto rhs_it = rhs.begin();
+                while (lhs_it != lhs.end() && rhs_it != rhs.end())
+                {
+                    if (*lhs_it < *rhs_it)
+                        ++lhs_it;
+                    else if (*rhs_it < *lhs_it)
+                        ++rhs_it;
+                    else
+                        return true;
+                }
+                return false;
+            };
+            if (intersect(ops.replaced, ops.dropped))
+                return false;
+            for (const auto & [merged_path, _] : ops.merged)
+            {
+                if (ops.isReplaced(merged_path) || std::binary_search(ops.dropped.begin(), ops.dropped.end(), merged_path))
                     return false;
             }
 
@@ -687,14 +1156,43 @@ namespace
                 auto it = std::lower_bound(paths.begin(), paths.end(), prefix);
                 return it != paths.end() && it->starts_with(prefix);
             };
+            auto has_merged_below = [&]
+            {
+                auto it = std::lower_bound(
+                    ops.merged.begin(), ops.merged.end(), prefix, [](const auto & lhs, const auto & rhs) { return lhs.first < rhs; });
+                return it != ops.merged.end() && it->first.starts_with(prefix);
+            };
             for (const auto & replaced_path : ops.replaced)
             {
                 prefix = replaced_path;
                 prefix += '.';
-                if (has_path_below(ops.replaced) || has_path_below(ops.dropped))
+                if (has_path_below(ops.replaced) || has_path_below(ops.dropped) || has_merged_below())
                     return false;
             }
             return true;
+        }
+
+        /// Whether an object of the patch, merged into a typed path, has two members with the same name at some level.
+        static bool hasDuplicateMembers(const TrackedValue & root)
+        {
+            VectorWithMemoryTracking<const TrackedValue *> to_visit{&root};
+            VectorWithMemoryTracking<std::string_view> names;
+            while (!to_visit.empty())
+            {
+                const auto * object = to_visit.back();
+                to_visit.pop_back();
+                names.clear();
+                for (auto it = object->MemberBegin(); it != object->MemberEnd(); ++it)
+                {
+                    names.push_back(memberName(*it));
+                    if (it->value.IsObject())
+                        to_visit.push_back(&it->value);
+                }
+                std::sort(names.begin(), names.end());
+                if (std::adjacent_find(names.begin(), names.end()) != names.end())
+                    return true;
+            }
+            return false;
         }
 
         [[nodiscard]] bool hasTypedPathWithPrefix(std::string_view prefix) const
@@ -725,170 +1223,183 @@ namespace
             return isObject(nested_type) || isMap(nested_type) || isTuple(nested_type) || isDynamic(nested_type) || isVariant(nested_type);
         }
 
-        /// Merges a patch into the text form of a stored row as mergeObjects does, except that a key with a dot sets the
-        /// nested path, as the parser of the type reads it, and that a value stored at both `x` and `x.y` is two members
-        /// named `x`, a literal and an object: the member of the other kind than the patch value is dropped. An object
-        /// that is the value of a typed path is merged by mergeObjects.
-        void mergeIntoStoredRow(TrackedValue & dest, const TrackedValue & src, String & path, bool is_root, TrackedPoolAllocator & allocator) const
+        /// Whether the values of the type are JSON objects in the text form.
+        static bool isObjectType(const IDataType & value_type)
         {
-            for (auto it = src.MemberBegin(); it != src.MemberEnd(); ++it)
-            {
-                const size_t parent_size = path.size();
-                TrackedValue * level = &dest;
-                bool level_is_root = is_root;
-                std::string_view name = memberName(*it);
-                if (!escape_dots_in_keys && name.contains('.') && !crossesTypedPath(path, is_root, name))
-                {
-                    for (size_t dot = name.find('.'); dot != std::string_view::npos; dot = name.find('.'))
-                    {
-                        if (!level_is_root)
-                            path += '.';
-                        path += name.substr(0, dot);
-                        level = &getObjectMember(*level, name.substr(0, dot), allocator);
-                        level_is_root = false;
-                        name.remove_prefix(dot + 1);
-                    }
-                }
-                mergeMember(*level, name, it->value, path, level_is_root, allocator);
-                path.resize(parent_size);
-            }
+            if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&value_type))
+                return tuple_type->hasExplicitNames();
+            return isMap(value_type) || isObject(value_type);
         }
 
-        /// Merges the patch member `name` into the object `dest`.
-        void mergeMember(TrackedValue & dest, std::string_view name, const TrackedValue & value, String & path, bool is_root, TrackedPoolAllocator & allocator) const
+        static bool isObjectValue(const IDataType & value_type, const IColumn & column, size_t row)
         {
-            const bool is_object = value.IsObject();
-
-            auto target = dest.MemberEnd();
-            for (auto member = dest.MemberBegin(); member != dest.MemberEnd(); ++member)
+            if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&value_type))
             {
-                if (memberName(*member) != name)
-                    continue;
-                if (member->value.IsObject() == is_object)
-                {
-                    target = member;
-                    break;
-                }
-                if (target == dest.MemberEnd())
-                    target = member;
+                const auto & nullable = assert_cast<const ColumnNullable &>(column);
+                return !nullable.isNullAt(row) && isObjectValue(*nullable_type->getNestedType(), nullable.getNestedColumn(), row);
             }
-
-            if (target == dest.MemberEnd())
+            if (isDynamic(value_type))
             {
-                TrackedValue key(name.data(), static_cast<rapidjson::SizeType>(name.size()), allocator);
-                TrackedValue copy(value, allocator);
-                dest.AddMember(key, copy, allocator);
+                const auto stored_type = assert_cast<const ColumnDynamic &>(column).getTypeAt(row);
+                return stored_type && isObjectType(*stored_type);
+            }
+            if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&value_type))
+            {
+                const auto discriminator = assert_cast<const ColumnVariant &>(column).globalDiscriminatorAt(row);
+                return discriminator != ColumnVariant::NULL_DISCRIMINATOR && isObjectType(*variant_type->getVariant(discriminator));
+            }
+            return isObjectType(value_type);
+        }
+
+        /// Inserts into `result` the value `patch[patch_row]` merged into `stored[stored_row]` as RFC 7396 merges their
+        /// text forms: a `Map` by key, a `Tuple` by element, a `JSON` path by path. A value that is not an object
+        /// replaces the other one.
+        void mergeValue(
+            const DataTypePtr & value_type, const IColumn & stored, size_t stored_row, const IColumn & patch, size_t patch_row,
+            const PatchShape & shape, IColumn & result) const
+        {
+            if ((shape.node && !shape.node->IsObject()) || !isObjectValue(*value_type, stored, stored_row)
+                || !isObjectValue(*value_type, patch, patch_row))
+            {
+                result.insertFrom(patch, patch_row);
                 return;
             }
 
-            if (is_object && target->value.IsObject())
+            if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(value_type.get()))
             {
-                const size_t parent_size = path.size();
-                if (!is_root)
-                    path += '.';
-                String key(name);
-                path += escape_dots_in_keys ? escapeDotInJSONKey(key) : key;
-                if (isObjectValuePath(path))
-                    mergeObjects(target->value, value, allocator);
+                auto & result_nullable = assert_cast<ColumnNullable &>(result);
+                mergeValue(
+                    nullable_type->getNestedType(), assert_cast<const ColumnNullable &>(stored).getNestedColumn(), stored_row,
+                    assert_cast<const ColumnNullable &>(patch).getNestedColumn(), patch_row, shape, result_nullable.getNestedColumn());
+                result_nullable.getNullMapData().push_back(false);
+            }
+            else if (const auto * map_type = typeid_cast<const DataTypeMap *>(value_type.get()))
+            {
+                mergeMaps(*map_type, assert_cast<const ColumnMap &>(stored), stored_row, assert_cast<const ColumnMap &>(patch), patch_row, shape, assert_cast<ColumnMap &>(result));
+            }
+            else if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(value_type.get()))
+            {
+                const auto & stored_tuple = assert_cast<const ColumnTuple &>(stored);
+                const auto & patch_tuple = assert_cast<const ColumnTuple &>(patch);
+                auto & result_tuple = assert_cast<ColumnTuple &>(result);
+                for (size_t k = 0; k < tuple_type->getElements().size(); ++k)
+                {
+                    const auto & name = tuple_type->getElementNames()[k];
+                    if (shape.isSet(name))
+                        mergeValue(tuple_type->getElement(k), stored_tuple.getColumn(k), stored_row, patch_tuple.getColumn(k), patch_row, shape.member(name), result_tuple.getColumn(k));
+                    else
+                        result_tuple.getColumn(k).insertFrom(stored_tuple.getColumn(k), stored_row);
+                }
+                result_tuple.addSize(1);
+            }
+            else if (isObject(value_type))
+            {
+                const ObjectMergePatcher patcher(value_type, convert_settings, escape_dots_in_keys, descend_into_typed_paths);
+                ColumnPtr merged;
+                if (shape.node)
+                {
+                    auto object_patch = ColumnString::create();
+                    writeJSONDocument(*shape.node, *object_patch);
+                    merged = patcher.apply(stored.cut(stored_row, 1), std::move(object_patch), 1);
+                }
                 else
-                    mergeIntoStoredRow(target->value, value, path, false, allocator);
-                path.resize(parent_size);
+                {
+                    merged = patcher.applyObjectPatch(stored.cut(stored_row, 1), patch.cut(patch_row, 1), value_type, 1, &shape);
+                }
+                result.insertFrom(*merged, 0);
+            }
+            else if (isDynamic(value_type))
+            {
+                /// A value of another type replaces the stored one.
+                const auto stored_type = assert_cast<const ColumnDynamic &>(stored).getTypeAt(stored_row);
+                if (!stored_type->equals(*assert_cast<const ColumnDynamic &>(patch).getTypeAt(patch_row)))
+                {
+                    result.insertFrom(patch, patch_row);
+                    return;
+                }
+                const auto stored_value = castColumnTo(stored.cut(stored_row, 1), value_type, stored_type, convert_settings);
+                const auto patch_value = castColumnTo(patch.cut(patch_row, 1), value_type, stored_type, convert_settings);
+                auto merged = stored_type->createColumn();
+                mergeValue(stored_type, *stored_value, 0, *patch_value, 0, shape, *merged);
+                result.insertFrom(*castColumnTo(std::move(merged), stored_type, value_type, convert_settings), 0);
             }
             else
             {
-                TrackedValue copy(value, allocator);
-                target->value = copy;
-            }
-
-            for (auto member = dest.MemberBegin(); member != dest.MemberEnd();)
-            {
-                if (memberName(*member) == name && member->value.IsObject() != is_object)
-                    member = dest.EraseMember(member);
-                else
-                    ++member;
-            }
-        }
-
-        /// Whether the path of a key with dots passes through the object value of a typed path, whose text form is ambiguous.
-        [[nodiscard]] bool crossesTypedPath(const String & parent, bool is_root, std::string_view key) const
-        {
-            String full = parent;
-            if (!is_root)
-                full += '.';
-            full += key;
-            for (size_t dot = full.find('.'); dot != String::npos; dot = full.find('.', dot + 1))
-            {
-                if (isObjectValuePath(full.substr(0, dot)))
-                    return true;
-            }
-            return false;
-        }
-
-        static std::string_view memberName(const TrackedValue::Member & member)
-        {
-            return {member.name.GetString(), member.name.GetStringLength()};
-        }
-
-        /// The object member named `name`, added if there is none.
-        static TrackedValue & getObjectMember(TrackedValue & object, std::string_view name, TrackedPoolAllocator & allocator)
-        {
-            for (auto member = object.MemberBegin(); member != object.MemberEnd(); ++member)
-            {
-                if (memberName(*member) == name && member->value.IsObject())
-                    return member->value;
-            }
-
-            TrackedValue key(name.data(), static_cast<rapidjson::SizeType>(name.size()), allocator);
-            TrackedValue value(rapidjson::kObjectType);
-            object.AddMember(key, value, allocator);
-            return (object.MemberEnd() - 1)->value;
-        }
-
-        template <typename GetOps>
-        [[nodiscard]] ColumnString::MutablePtr mergeFallbackRows(
-            const ColumnPtr & column, const GetOps & get_ops, const ColumnString & patches, bool patch_is_const, size_t rows) const
-        {
-            IColumn::Filter filter(rows, 0);
-            size_t num_fallback_rows = 0;
-            for (size_t i = 0; i < rows; ++i)
-            {
-                if (get_ops(i).fallback)
+                const auto & variant_type = assert_cast<const DataTypeVariant &>(*value_type);
+                const auto & stored_variant = assert_cast<const ColumnVariant &>(stored);
+                const auto & patch_variant = assert_cast<const ColumnVariant &>(patch);
+                const auto discriminator = stored_variant.globalDiscriminatorAt(stored_row);
+                if (discriminator != patch_variant.globalDiscriminatorAt(patch_row))
                 {
-                    filter[i] = 1;
-                    ++num_fallback_rows;
+                    result.insertFrom(patch, patch_row);
+                    return;
                 }
+                const auto & alternative = variant_type.getVariant(discriminator);
+                auto merged = alternative->createColumn();
+                mergeValue(
+                    alternative, stored_variant.getVariantByGlobalDiscriminator(discriminator), stored_variant.offsetAt(stored_row),
+                    patch_variant.getVariantByGlobalDiscriminator(discriminator), patch_variant.offsetAt(patch_row), shape, *merged);
+                assert_cast<ColumnVariant &>(result).insertIntoVariantFrom(discriminator, *merged, 0);
             }
+        }
 
-            auto result = ColumnString::create();
-            if (num_fallback_rows == 0)
-                return result;
+        /// Merges by key, as the members of an object: an entry of the patch updates the first entry with its key, or is
+        /// added after the others.
+        void mergeMaps(
+            const DataTypeMap & map_type, const ColumnMap & stored, size_t stored_row, const ColumnMap & patch, size_t patch_row,
+            const PatchShape & shape, ColumnMap & result) const
+        {
+            const auto & stored_entries = stored.getNestedData();
+            const auto & patch_entries = patch.getNestedData();
+            const auto & stored_offsets = stored.getNestedColumn().getOffsets();
+            const auto & patch_offsets = patch.getNestedColumn().getOffsets();
+            const auto & patch_keys = patch_entries.getColumn(0);
+            const auto & patch_values = patch_entries.getColumn(1);
+            const bool keys_are_names = isString(removeLowCardinality(map_type.getKeyType()));
 
-            const auto texts_column = serializeToText(*column->filter(filter, num_fallback_rows), type);
-            const auto & texts = assert_cast<const ColumnString &>(*texts_column);
-            result->reserve(num_fallback_rows);
-            size_t next_text = 0;
-            String path;
-            for (size_t i = 0; i < rows; ++i)
+            struct Entry
             {
-                if (!filter[i])
-                    continue;
+                const IColumn * keys;
+                size_t key_row;
+                const IColumn * values;
+                size_t value_row;
+            };
+            VectorWithMemoryTracking<Entry> entries;
+            for (size_t k = stored_offsets[static_cast<ssize_t>(stored_row) - 1]; k < stored_offsets[stored_row]; ++k)
+                entries.push_back({&stored_entries.getColumn(0), k, &stored_entries.getColumn(1), k});
 
-                TrackedDocument merged;
-                parseJSONDocument(texts.getDataAt(next_text++), merged);
-                TrackedDocument patch;
-                parseJSONDocument(patches.getDataAt(patch_is_const ? 0 : i), patch);
-                mergeIntoStoredRow(merged, patch, path, /* is_root = */ true, merged.GetAllocator());
-                /// Keys with dots add levels.
-                checkJSONDepth(merged);
-                writeJSONDocument(merged, *result);
+            /// The merged values, and copies of those that are merged again.
+            MutableColumns merged_values;
+            const size_t patch_start = patch_offsets[static_cast<ssize_t>(patch_row) - 1];
+            for (size_t j = patch_start; j < patch_offsets[patch_row]; ++j)
+            {
+                auto it = std::find_if(entries.begin(), entries.end(), [&](const Entry & entry) { return entry.keys->compareAt(entry.key_row, j, patch_keys, 1) == 0; });
+                if (it == entries.end())
+                {
+                    entries.push_back({&patch_keys, j, &patch_values, j});
+                    continue;
+                }
+
+                const std::optional<std::string_view> name = keys_are_names ? std::optional(patch_keys.getDataAt(j)) : std::nullopt;
+                auto & merged = merged_values.emplace_back(patch_values.cloneEmpty());
+                mergeValue(map_type.getValueType(), *it->values, it->value_row, patch_values, j, shape.memberAt(j - patch_start, name), *merged);
+                it->values = merged.get();
+                it->value_row = 0;
             }
-            return result;
+
+            auto & result_entries = result.getNestedData();
+            for (const auto & entry : entries)
+            {
+                result_entries.getColumn(0).insertFrom(*entry.keys, entry.key_row);
+                result_entries.getColumn(1).insertFrom(*entry.values, entry.value_row);
+            }
+            result_entries.addSize(entries.size());
+            result.getNestedColumn().getOffsets().push_back(result_entries.size());
         }
 
         const DataTypePtr type;
         const DataTypeObject::TypedPathsMap & typed_paths;
         const FunctionConvertSettingsPtr convert_settings;
-        const FormatSettings round_trip_format_settings;
         const bool escape_dots_in_keys;
         const bool descend_into_typed_paths;
     };
@@ -991,19 +1502,17 @@ namespace
             if (input_rows_count == 0)
                 return result;
 
-            const ObjectMergePatcher patcher(arguments[0].type, convert_settings, format_settings);
+            const ObjectMergePatcher patcher(
+                arguments[0].type,
+                convert_settings,
+                format_settings.json.json_type_escape_dots_in_keys,
+                format_settings.json.type_json_allow_duplicated_key_with_literal_and_nested_object);
             for (size_t i = 1; i < arguments.size(); ++i)
             {
-                ColumnPtr patches = arguments[i].column;
-                /// A patch of the `JSON` type is applied as its text.
                 if (isObject(arguments[i].type))
-                {
-                    if (const auto * patches_const = typeid_cast<const ColumnConst *>(patches.get()))
-                        patches = ColumnConst::create(patcher.serializeToText(patches_const->getDataColumn(), arguments[i].type), input_rows_count);
-                    else
-                        patches = patcher.serializeToText(*patches, arguments[i].type);
-                }
-                result = patcher.apply(result, patches, input_rows_count);
+                    result = patcher.applyObjectPatch(result, arguments[i].column, arguments[i].type, input_rows_count, /* parent = */ nullptr);
+                else
+                    result = patcher.apply(result, arguments[i].column, input_rows_count);
             }
             return result;
         }
@@ -1022,9 +1531,9 @@ REGISTER_FUNCTION(JSONMergePatch)
 Returns the merged JSON object string which is formed by merging multiple JSON objects.
 
 If the first argument has the `JSON` type, the result has the same type.
-Most patches update the stored paths directly, without converting the value to text.
+The patches update the stored paths directly, without converting the value to text.
 For a `JSON` first argument, `null` in a patch removes the path; a typed path, a key in a `Map` typed path, or an element of a `Tuple` typed path gets the default value instead.
-A patch of the `JSON` type is applied as its text.
+A patch of the `JSON` type is merged path by path.
     )";
     FunctionDocumentation::Syntax syntax = "JSONMergePatch(json1[, json2, ...])";
     FunctionDocumentation::Arguments arguments = {

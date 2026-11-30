@@ -91,21 +91,35 @@ FROM (SELECT CAST('{"m":{"x":1,"x":{"a":2},"y":0}}', 'JSON(m Map(String, Variant
 SELECT JSONMergePatch(c, '{"u":{"a":null},"v":{"a":null}}') AS r, toString(r) = toString(CAST(JSONMergePatch(c::String, '{"u":{"a":null},"v":{"a":null}}'), toTypeName(c)))
 FROM (SELECT CAST('{"u":{"a":1,"b":"z"},"v":{"a":1,"b":"z"}}', 'JSON(u Tuple(a UInt8, b String), v Tuple(a Nullable(UInt8), b String))') AS c);
 
-SELECT 'round-trip settings';
+SELECT 'JSON patches on typed paths';
+SELECT id, p, toString(JSONMergePatch(c, p::JSON)) AS r, r = toString(JSONMergePatch(c, p))
+FROM t_map, (SELECT arrayJoin(['{"m":{"y":2}}', '{"u":{"a":9}}', '{"m":{"x":3},"k":5}', '{"other":{"o":1}}']) AS p) AS patches ORDER BY id, p;
+SELECT id, toString(JSONMergePatch(c, CAST('{"m":{"y":2},"u":{"a":9,"b":"q"},"k":5}', 'JSON(m Map(String, UInt8), u Tuple(a UInt8, b String), k UInt8)'))) AS r,
+    r = toString(JSONMergePatch(c, '{"m":{"y":2},"u":{"a":9,"b":"q"},"k":5}'))
+FROM t_map ORDER BY id;
+
+SELECT 'objects on JSON, Dynamic and Variant typed paths';
+SELECT p, JSONMergePatch(c, p) AS r, toString(r) = toString(CAST(JSONMergePatch(c::String, p), toTypeName(c)))
+FROM (SELECT CAST('{"j":{"x":1,"p":{"q":1}},"a":{"x":1,"y":{"z":2}},"v":{"x":1},"n":{"x":{"a":1}},"u":{"a":1,"t":{"c":2,"d":"w"}}}',
+    'JSON(j JSON(x UInt8), a Dynamic, v Variant(UInt8, Map(String, UInt8)), n Map(String, Map(String, UInt8)), u Tuple(a UInt8, t Tuple(c UInt8, d String)))') AS c) AS src,
+    (SELECT arrayJoin(['{"j":{"x":null,"p":{"r":2}}}', '{"a":{"y":{"z":null,"w":3}}}', '{"a":7}', '{"v":{"y":2}}', '{"v":5}', '{"n":{"x":{"b":2}}}',
+        '{"u":{"t":{"d":"e"}}}', '{"u":{"q":1}}']) AS p) AS patches
+ORDER BY p;
+SELECT p, JSONMergePatch(c, p) AS r, toString(r) = toString(CAST(JSONMergePatch(c::String, p), toTypeName(c)))
+FROM (SELECT CAST('{"m":{"x":1},"a":{"x":1}}', 'JSON(m Map(String, UInt8), a Dynamic)') AS c) AS src,
+    (SELECT arrayJoin(['{"m":{"x":{"z":1},"x":2}}', '{"a":{"x":1,"x":{"y":2}},"a":{"z":3}}', '{"m":"s","m":{"y":2}}']) AS p) AS patches ORDER BY p;
+
+SELECT 'output settings';
 SELECT JSONAllPathsWithTypes(JSONMergePatch(c, '{"m":{"y":2}}'))['n'] FROM (SELECT CAST('{"m":{"x":1},"n":42}', 'JSON(m Map(String, UInt8))') AS c) SETTINGS output_format_json_quote_64bit_integers = 1;
 SELECT JSONAllPathsWithTypes(JSONMergePatch('{"a":1}'::JSON, '{"k":5}'::JSON))['k'] SETTINGS output_format_json_quote_64bit_integers = 1;
 SELECT JSONAllPathsWithTypes(JSONMergePatch('{"a":1}'::JSON, '{"k":0.5}'::JSON))['k'] SETTINGS output_format_json_quote_64bit_floats = 1;
 SELECT id, r.u FROM (SELECT id, JSONMergePatch(c, '{"u":{"a":9}}') AS r FROM t_map) ORDER BY id SETTINGS output_format_json_named_tuples_as_objects = 0;
 SELECT id, r.m FROM (SELECT id, JSONMergePatch(c, '{"m":{"y":2}}') AS r FROM t_map) ORDER BY id SETTINGS output_format_json_map_as_array_of_tuples = 1;
 SELECT JSONAllPathsWithTypes(r)['t'] FROM (SELECT JSONMergePatch(c, '{"m":{"y":2}}') AS r FROM (SELECT CAST('{"t":"2020-01-01 10:00:00","m":{"x":1}}', 'JSON(m Map(String, UInt8))') AS c)) SETTINGS date_time_output_format = 'unix_timestamp';
-SELECT JSONAllPathsWithTypes(CAST(c, 'JSON(b UInt32)'))['a'] FROM (SELECT '{"a":0.5,"b":1}'::JSON AS c) SETTINGS json_use_optimized_type_conversion = 0, output_format_json_quote_64bit_floats = 1;
 SELECT r.d, r.d = o.d FROM (SELECT JSONMergePatch(c, '{"m":{"y":2}}') AS r, JSONMergePatch(c::String, '{"m":{"y":2}}')::JSON(d Decimal(30, 2), m Map(String, UInt8)) AS o FROM (SELECT CAST('{"d":"9007199254740993.01","m":{"x":1}}', 'JSON(d Decimal(30, 2), m Map(String, UInt8))') AS c)) SETTINGS output_format_json_quote_decimals = 1;
 SELECT JSONMergePatch(CAST('{}', 'JSON(d Decimal(30, 2))'), CAST('{"d":"9007199254740993.01"}', 'JSON(d Decimal(30, 2))')).d SETTINGS output_format_json_quote_decimals = 1;
-SELECT CAST(c, 'JSON(d Decimal(30, 2), x UInt8)').d, CAST(c, 'JSON(d Decimal(38, 4))').d FROM (SELECT CAST('{"d":"9007199254740993.01"}', 'JSON(d Decimal(30, 2))') AS c) SETTINGS json_use_optimized_type_conversion = 0, output_format_json_quote_decimals = 1;
-SELECT CAST(c, 'JSON(d Decimal(30, 2), x UInt8)').d, CAST(c, 'JSON(d Decimal(38, 4))').d FROM (SELECT CAST('{"d":"9007199254740993.01"}', 'JSON(d Decimal(30, 2))') AS c) SETTINGS json_use_optimized_type_conversion = 1, output_format_json_quote_decimals = 1;
 SELECT hex(r.s) FROM (SELECT JSONMergePatch(CAST('{}', 'JSON(s String)'), CAST('{"s":"x"}', 'JSON(s FixedString(2))')) AS r) SETTINGS output_format_trim_fixed_string = 1;
 SELECT hex(r.s) FROM (SELECT JSONMergePatch(CAST('{}', 'JSON(s String)'), CAST('{"s":"x"}', 'JSON(s FixedString(2))')) AS r) SETTINGS output_format_trim_fixed_string = 0;
-SELECT hex(CAST(c, 'JSON').s::String) FROM (SELECT CAST('{"s":"x"}', 'JSON(s FixedString(2))') AS c) SETTINGS output_format_trim_fixed_string = 1;
 
 SELECT 'stored types of untouched paths';
 SET input_format_try_infer_dates = 0, input_format_try_infer_datetimes = 0;
@@ -144,7 +158,7 @@ SELECT 'escaped dots in keys';
 SELECT JSONMergePatch(c, '{"a.b":5}') AS r, toString(r) = toString(JSONMergePatch(c::String, '{"a.b":5}')::JSON)
 FROM (SELECT '{"a.b":1,"a":{"b":2}}'::JSON AS c) SETTINGS json_type_escape_dots_in_keys = 1;
 
-SELECT 'keys with dots in rows merged as text';
+SELECT 'keys with dots next to objects on typed paths';
 SELECT JSONMergePatch(c, '{"a.b":5,"m":{"y":2}}') AS r, toString(r) = toString(JSONMergePatch(c, '{"a.b":5}', '{"m":{"y":2}}'))
 FROM (SELECT CAST('{"a":{"b":1},"m":{"x":1}}', 'JSON(m Map(String, UInt8))') AS c);
 SELECT JSONMergePatch(c, '{"a.b":5,"m":{"y":2}}') AS r, toString(r) = toString(JSONMergePatch(c, '{"a.b":5}', '{"m":{"y":2}}'))
