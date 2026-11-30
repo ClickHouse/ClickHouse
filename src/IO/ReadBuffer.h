@@ -13,7 +13,7 @@ namespace DB
 
 class ByteRangeSet;
 
-inline constexpr auto DEFAULT_PREFETCH_PRIORITY = Priority{0};
+static constexpr auto DEFAULT_PREFETCH_PRIORITY = Priority{0};
 
 /** A simple abstract class for buffered data reading (char sequences) from somewhere.
   * Unlike std::istream, it provides access to the internal buffer,

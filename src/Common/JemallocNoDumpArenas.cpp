@@ -188,7 +188,7 @@ void JemallocNoDumpArenas::deallocate(void * ptr) noexcept
 
 void * Poco::allocateNoDump(std::size_t bytes)
 {
-    return DB::JemallocNoDumpArenas::allocate(bytes, 0);
+    return DB::JemallocNoDumpArenas::allocate(bytes);
 }
 
 void Poco::deallocateNoDump(void * ptr) noexcept

@@ -1,10 +1,10 @@
 #pragma once
 #include <cstddef>
 
-inline constexpr size_t KiB = 1024;
-inline constexpr size_t MiB = 1024 * KiB;
-inline constexpr size_t GiB = 1024 * MiB;
-inline constexpr size_t TiB = 1024 * GiB;
+constexpr size_t KiB = 1024;
+constexpr size_t MiB = 1024 * KiB;
+constexpr size_t GiB = 1024 * MiB;
+constexpr size_t TiB = 1024 * GiB;
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wreserved-identifier"

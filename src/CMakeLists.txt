@@ -1148,3 +1148,6 @@ endif ()
 if (TARGET ch_contrib::jwt-cpp)
     add_object_library(clickhouse_client_jwt Client/jwt)
 endif()
+
+# The header unit is compiled with the options of this directory (see cmake/cxx_header_unit.cmake).
+cxx_header_unit_create ()

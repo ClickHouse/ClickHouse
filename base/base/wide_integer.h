@@ -132,13 +132,13 @@ private:
 };
 
 template <typename T>
-constexpr bool ArithmeticConcept() noexcept;
+static constexpr bool ArithmeticConcept() noexcept;
 
 template <class T1, class T2>
 using _only_arithmetic = typename std::enable_if<ArithmeticConcept<T1>() && ArithmeticConcept<T2>()>::type;
 
 template <typename T>
-constexpr bool IntegralConcept() noexcept;
+static constexpr bool IntegralConcept() noexcept;
 
 template <class T, class T2>
 using _only_integer = typename std::enable_if<IntegralConcept<T>() && IntegralConcept<T2>()>::type;

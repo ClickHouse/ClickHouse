@@ -9,7 +9,7 @@
 /// I think it is possible to mount the cgroups hierarchy somewhere else (e.g. when in containers).
 /// /sys/fs/cgroup was still symlinked to the actual mount in the cases that I have seen.
 /// A string rather than a `std::filesystem::path`, so that including this header costs no static initializer.
-inline constexpr std::string_view default_cgroups_mount = "/sys/fs/cgroup";
+constexpr std::string_view default_cgroups_mount = "/sys/fs/cgroup";
 #endif
 
 /// Is cgroups v2 enabled on the system?

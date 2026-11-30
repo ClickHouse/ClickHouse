@@ -1,4 +1,4 @@
-# ClickHouse headers in the global module fragment of the module `clickhouse` (see README.md), in order.
+# ClickHouse headers of the header unit (see README.md), in order.
 base/base/AlignedUnion.h
 base/base/argsToConfig.h
 base/base/arithmeticOverflow.h
@@ -38,7 +38,6 @@ base/base/MemorySanitizer.h
 base/base/move_extend.h
 base/base/MoveOrCopyIfThrow.h
 base/base/Numa.h
-base/base/openpty.h
 base/base/PackedStringRef.h
 base/base/phdr_cache.h
 base/base/preciseExp10.h

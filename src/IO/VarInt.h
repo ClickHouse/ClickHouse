@@ -22,7 +22,7 @@ namespace DB
 
 
 /// The most bytes writeVarUInt emits for a UInt64: nine continuation bytes plus a final one.
-inline constexpr size_t VAR_UINT_MAX_SIZE = 10;
+constexpr size_t VAR_UINT_MAX_SIZE = 10;
 
 inline void writeVarUInt(UInt64 x, WriteBuffer & ostr)
 {

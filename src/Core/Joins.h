@@ -20,7 +20,7 @@ enum class JoinKind : uint8_t
     Paste, /// Used to join parts without `ON` clause.
 };
 
-inline constexpr uint8_t JoinKindMax = static_cast<uint8_t>(JoinKind::Paste);
+constexpr uint8_t JoinKindMax = static_cast<uint8_t>(JoinKind::Paste);
 
 void serializeJoinKind(JoinKind kind, WriteBuffer & out);
 JoinKind deserializeJoinKind(ReadBuffer & in);
@@ -53,7 +53,7 @@ enum class JoinStrictness : uint8_t
     Anti, /// LEFT or RIGHT. Same as SEMI JOIN but filter values that are NOT exists in other table.
 };
 
-inline constexpr uint8_t JoinStrictnessMax = static_cast<uint8_t>(JoinStrictness::Anti);
+constexpr uint8_t JoinStrictnessMax = static_cast<uint8_t>(JoinStrictness::Anti);
 
 void serializeJoinStrictness(JoinStrictness strictness, WriteBuffer & out);
 JoinStrictness deserializeJoinStrictness(ReadBuffer & in);
@@ -68,7 +68,7 @@ enum class JoinLocality : uint8_t
     Global, /// Collect and merge data from remote servers, and broadcast it to each server.
 };
 
-inline constexpr uint8_t JoinLocalityMax = static_cast<uint8_t>(JoinLocality::Global);
+constexpr uint8_t JoinLocalityMax = static_cast<uint8_t>(JoinLocality::Global);
 
 void serializeJoinLocality(JoinLocality locality, WriteBuffer & out);
 JoinLocality deserializeJoinLocality(ReadBuffer & in);
@@ -83,7 +83,7 @@ enum class JoinSetOperation : uint8_t
     ExceptDistinct,
 };
 
-inline constexpr uint8_t JoinSetOperationMax = static_cast<uint8_t>(JoinSetOperation::ExceptDistinct);
+constexpr uint8_t JoinSetOperationMax = static_cast<uint8_t>(JoinSetOperation::ExceptDistinct);
 
 void serializeJoinSetOperation(JoinSetOperation set_operation, WriteBuffer & out);
 JoinSetOperation deserializeJoinSetOperation(ReadBuffer & in);

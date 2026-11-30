@@ -69,8 +69,8 @@ namespace UUIDHelpers
     /// Generate UUID from hash of a string.
     UUID makeUUIDv4FromHash(const String & string);
 
-    inline constexpr size_t HighBytes = (std::endian::native == std::endian::little) ? 0 : 1;
-    inline constexpr size_t LowBytes = (std::endian::native == std::endian::little) ? 1 : 0;
+    constexpr size_t HighBytes = (std::endian::native == std::endian::little) ? 0 : 1;
+    constexpr size_t LowBytes = (std::endian::native == std::endian::little) ? 1 : 0;
 
     inline uint64_t getHighBytes(const UUID & uuid)
     {
@@ -92,7 +92,7 @@ namespace UUIDHelpers
         return uuid.toUnderType().items[LowBytes];
     }
 
-    inline const UUID Nil{};
+    const UUID Nil{};
 }
 
 }

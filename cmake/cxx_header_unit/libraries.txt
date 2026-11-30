@@ -1,4 +1,4 @@
-# Headers of other libraries in the global module fragment of the module `clickhouse`, as written in `#include`.
+# Headers of other libraries of the header unit, as written in `#include`.
 <Poco/Base64Encoder.h>
 <Poco/BinaryReader.h>
 <Poco/ByteOrder.h>
@@ -82,9 +82,6 @@
 <azure/core/http/policies/policy.hpp>
 <azure/core/http/transport.hpp>
 <azure/core/response.hpp>
-<azure/identity/client_secret_credential.hpp>
-<azure/identity/managed_identity_credential.hpp>
-<azure/identity/workload_identity_credential.hpp>
 <azure/storage/blobs.hpp>
 <azure/storage/blobs/blob_client.hpp>
 <azure/storage/blobs/blob_options.hpp>
@@ -110,9 +107,6 @@
 <boost/dynamic_bitset.hpp>
 <boost/dynamic_bitset/dynamic_bitset.hpp>
 <boost/functional/hash.hpp>
-<boost/geometry.hpp>
-<boost/geometry/geometries/geometries.hpp>
-<boost/geometry/geometries/point_xy.hpp>
 <boost/heap/priority_queue.hpp>
 <boost/intrusive/list.hpp>
 <boost/intrusive/list_hook.hpp>
@@ -133,24 +127,19 @@
 <boost/range/algorithm_ext/push_back.hpp>
 <boost/range/iterator_range_core.hpp>
 <boost/smart_ptr/atomic_shared_ptr.hpp>
-<brotli/encode.h>
 <bsoncxx/builder/basic/array.hpp>
 <cctz/civil_time.h>
 <cctz/time_zone.h>
 <cctz/zone_info_source.h>
 <consistent_hashing.h>
-<constants.h>
 <fast_float/fast_float.h>
-<fastops/fastops.h>
 <fiu-control.h>
 <fmt/args.h>
 <fmt/core.h>
 <fmt/ostream.h>
 <fmt/ranges.h>
-<h3api.h>
 <hdfs/hdfs.h>
 <hs.h>
-<ipcrypt2.h>
 <libdivide-config.h>
 <libdivide.h>
 <libnuraft/log_store.hxx>
@@ -167,8 +156,6 @@
 <mongocxx/database.hpp>
 <mongocxx/instance.hpp>
 <mongocxx/logger.hpp>
-<morton-nd/mortonND_BMI2.h>
-<morton-nd/mortonND_LUT.h>
 <nats.h>
 <openssl/bio.h>
 <openssl/core_names.h>
@@ -196,9 +183,7 @@
 <s2/s2latlng_rect.h>
 <s2/s2point.h>
 <sparsehash/dense_hash_map>
-<sqids/sqids.hpp>
 <stringzilla/stringzilla.h>
 <usearch/index_plugins.hpp>
-<uv.h>
 <xray/xray_interface.h>
 <experimental/type_traits>

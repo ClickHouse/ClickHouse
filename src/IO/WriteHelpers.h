@@ -85,7 +85,7 @@ inline void writeNBytes(const char * input, size_t size, WriteBuffer & buf)
 
 /// Largest value for which __builtin_memcpy still beats a call. Above it clang emits a memcpy call
 /// anyway, so the inline path would only add branches.
-inline constexpr size_t MAX_INLINE_WRITE_SIZE = 64;
+constexpr size_t MAX_INLINE_WRITE_SIZE = 64;
 
 /// Write POD-type in native format. It's recommended to use only with packed (dense) data types.
 template <typename T>
@@ -928,7 +928,7 @@ inline void writeDateTime64FractionalText(typename DecimalType::NativeType fract
     }
 }
 
-inline const char digits100[201] =
+static const char digits100[201] =
     "00010203040506070809"
     "10111213141516171819"
     "20212223242526272829"

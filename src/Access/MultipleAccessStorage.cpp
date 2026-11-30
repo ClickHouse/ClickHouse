@@ -6,9 +6,9 @@
 #include <base/range.h>
 #include <base/insertAtEnd.h>
 #include <boost/range/adaptor/map.hpp>
+#include <boost/range/adaptor/reversed.hpp>
 #include <boost/range/algorithm/copy.hpp>
 #include <boost/range/algorithm/find.hpp>
-#include <ranges>
 
 
 namespace DB
@@ -44,7 +44,7 @@ void MultipleAccessStorage::shutdown()
 {
     /// It's better to shutdown the storages in the reverse order because they could depend on each other somehow.
     const auto storages = getStoragesPtr();
-    for (const auto & storage : *storages | std::views::reverse)
+    for (const auto & storage : *storages | boost::adaptors::reversed)
     {
         storage->shutdown();
     }
@@ -84,7 +84,7 @@ void MultipleAccessStorage::removeAllStorages()
 {
     /// It's better to remove the storages in the reverse order because they could depend on each other somehow.
     const auto storages = getStoragesPtr();
-    for (const auto & storage : *storages | std::views::reverse)
+    for (const auto & storage : *storages | boost::adaptors::reversed)
     {
         removeStorage(storage);
     }
@@ -307,7 +307,7 @@ void MultipleAccessStorage::moveAccessEntities(const std::vector<UUID> & ids, co
             rollback_errors += getCurrentExceptionMessage(false);
         };
 
-        for (size_t i : inserted | std::views::reverse)
+        for (size_t i : inserted | boost::adaptors::reversed)
         {
             try
             {

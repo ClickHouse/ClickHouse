@@ -973,7 +973,7 @@ endif ()
 option(CHECK_LARGE_OBJECT_SIZES "Check that there are no large object files after build." ${CHECK_LARGE_OBJECT_SIZES_DEFAULT})
 
 add_subdirectory (base)
-include (cmake/cxx_modules.cmake)
+include (cmake/cxx_header_unit.cmake)
 add_subdirectory (src)
 if (LEXER_STANDALONE_BUILD)
     add_subdirectory(tests/lexer)

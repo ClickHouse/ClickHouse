@@ -8,8 +8,8 @@
 #include <Storages/ColumnsDescription.h>
 #include <Common/NamePrompter.h>
 
-inline constexpr auto IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX = "auto_minmax_index_";
-inline constexpr auto TEXT_INDEX_NAME = "text";
+constexpr auto IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX = "auto_minmax_index_";
+constexpr auto TEXT_INDEX_NAME = "text";
 
 namespace DB
 {

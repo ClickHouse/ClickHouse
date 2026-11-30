@@ -96,13 +96,13 @@ struct IsWideInteger<wide::integer<Bits, Signed>>
 };
 
 template <typename T>
-constexpr bool ArithmeticConcept() noexcept
+static constexpr bool ArithmeticConcept() noexcept
 {
     return std::is_arithmetic_v<T> || IsWideInteger<T>::value;
 }
 
 template <typename T>
-constexpr bool IntegralConcept() noexcept
+static constexpr bool IntegralConcept() noexcept
 {
     return std::is_integral_v<T> || IsWideInteger<T>::value;
 }
