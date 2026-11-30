@@ -4,7 +4,6 @@ import json
 import logging
 import os
 import random
-import threading
 import time
 import uuid
 
@@ -19,7 +18,6 @@ from helpers.cluster import (
 )
 from helpers.config_cluster import minio_secret_key
 from helpers.mock_servers import start_mock_servers
-from helpers.network import PartitionManager
 from helpers.s3_tools import prepare_s3_bucket
 from helpers.test_tools import assert_eq_with_retry, exec_query_with_retry
 from helpers.s3_queue_common import generate_random_string
@@ -1200,8 +1198,15 @@ def test_request_payer(started_cluster):
         )
         == "1\n"
     )
+    # `DROP TABLE ... SYNC` does not wait for the removal of the blobs (`disk_transaction_wait_for_blob_removal` is
+    # disabled in the tests): the disk removes them in background, with requests through the mock. Wait for them,
+    # otherwise the mock records them during `test_request_payer_does_not_send_endpoint_headers`.
+    disk_name = node.query(
+        "SELECT DISTINCT disk_name FROM system.parts WHERE table IN ('t_request_payer_src', 't_request_payer_restored')"
+    ).strip()
     node.query("DROP TABLE t_request_payer_src SYNC")
     node.query("DROP TABLE t_request_payer_restored SYNC")
+    node.query(f"SYSTEM WAIT BLOBS CLEANUP '{disk_name}'")
 
     # `<http_forbid_headers>` refuses the header before any request is sent.
     other = started_cluster.instances["s3_non_default"]
@@ -1567,63 +1572,22 @@ def test_predefined_connection_configuration(started_cluster):
     instance.query(f"DROP TABLE {name}")
 
 
-result = ""
-
-
 def test_url_reconnect_in_the_middle(started_cluster):
-    bucket = started_cluster.minio_bucket
     instance = started_cluster.instances["dummy"]
-    table_format = "id String, data String"
-    filename = "test_url_reconnect_{}.tsv".format(random.randint(0, 1000))
-
-    instance.query(
-        f"""insert into table function
-                   s3('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{bucket}/{filename}', 'TSV', '{table_format}')
-                   select number, randomPrintableASCII(number % 1000) from numbers(1000000)"""
+    table_format = "column1 Int64, column2 Int64, column3 Int64, column4 Int64"
+    query_id = uuid.uuid4().hex
+    # The mock cuts every response after at most 1.3 MB and a cut range resumes only in whole MiB, hence 2 MiB ranges and 30 tries.
+    result = instance.query(
+        f"SELECT count(), sum(column3), sum(column4) FROM url('http://resolver:8081/{started_cluster.minio_bucket}/test.csv', 'CSV', '{table_format}') "
+        "SETTINGS http_max_tries = 30, http_retry_max_backoff_ms = 2000, max_download_threads = 4, max_download_buffer_size = 2097152 FORMAT CSV",
+        query_id=query_id,
     )
-
-    with PartitionManager() as pm:
-        pm_rule_reject = {
-            "instance": instance,
-            "chain": "INPUT",
-            "probability": 0.02,
-            "destination": instance.ip_address,
-            "source_port": started_cluster.minio_port,
-            "action": "REJECT --reject-with tcp-reset",
-            "protocol": "tcp",
-        }
-        pm_rule_drop_all = {
-            "instance": instance,
-            "chain": "INPUT",
-            "destination": instance.ip_address,
-            "source_port": started_cluster.minio_port,
-            "action": "DROP",
-            "protocol": "tcp",
-        }
-
-        pm.add_rule(pm_rule_reject)
-
-        def select():
-            global result
-            result = instance.query(
-                f"""select count(), sum(cityHash64(x)) from (select toUInt64(id) + sleep(0.1) as x from
-                url('http://{started_cluster.minio_host}:{started_cluster.minio_port}/{bucket}/{filename}', 'TSV', '{table_format}')
-                settings http_max_tries = 10, http_retry_max_backoff_ms=2000, http_send_timeout=1, http_receive_timeout=1)"""
-            )
-            assert result == "1000000\t3914219105369203805\n"
-
-        thread = threading.Thread(target=select)
-        thread.start()
-        time.sleep(4)
-        pm.add_rule(pm_rule_drop_all)
-
-        time.sleep(2)
-        pm.delete_rule(pm_rule_drop_all)
-        pm.delete_rule(pm_rule_reject)
-
-        thread.join()
-
-        assert result == "1000000\t3914219105369203805\n"
+    assert result.splitlines() == ["500001,500000,0"]
+    assert instance.contains_in_log(
+        f"{query_id}.*Using ParallelReadBuffer with 4 workers with chunks of 2097152 bytes"
+    )
+    assert instance.contains_in_log(f"{query_id}.*Parallel reading is used")
+    assert instance.contains_in_log(f"{query_id}.*Unexpected EOF")
 
 
 # At the time of writing the actual read bytes are respectively 148 and 169, so -10% to not be flaky
@@ -1649,7 +1613,7 @@ def test_seekable_formats(started_cluster, format_name, expected_bytes_read):
     )
     assert int(result) == expected_lines
 
-    instance.query(f"SELECT * FROM {table_function} FORMAT Null")
+    instance.query(f"SELECT * FROM {table_function} SETTINGS use_page_cache_for_object_storage = 0 FORMAT Null")
 
     instance.query("SYSTEM FLUSH LOGS")
     result = instance.query(
@@ -3353,9 +3317,7 @@ def test_archive(started_cluster):
     )
 
     query_id = f"query_{uuid.uuid4()}"
-    # Implementation with whole archive sending can have duplicates,
-    # this is was a mistake in implementation.
-    assert expected_count <= int(
+    assert expected_count == int(
         node2.query(f"SELECT count() FROM {cluster_function_old}", query_id=query_id)
     )
     node2.query("SYSTEM FLUSH LOGS")
@@ -4181,3 +4143,26 @@ def test_row_policy_over_csv(started_cluster):
     finally:
         run_query(instance, "DROP ROW POLICY test_row_policy_csv_p ON test_row_policy_csv")
         run_query(instance, "DROP TABLE test_row_policy_csv")
+
+
+def test_hive_partition_key_named_headers_with_map_value(started_cluster):
+    # The storage type, not the registered type, says who owns `_headers`: only `Web` object storage
+    # serves it as a response-header `Map`, and a Hive key of that name can infer as `Map` too, so on
+    # `s3` the path value must win. The key holds `{`, which is a glob in SQL, hence the direct put.
+    instance = started_cluster.instances["dummy"]
+    bucket = started_cluster.minio_bucket
+    prefix = f"test_hive_headers_map_{generate_random_string()}"
+
+    put_s3_file_content(
+        started_cluster, bucket, f"{prefix}/_headers={{1:2}}/data.tsv", b"1\n"
+    )
+
+    url = f"http://{started_cluster.minio_host}:{started_cluster.minio_port}/{bucket}/{prefix}/_headers=*/data.tsv"
+    assert (
+        run_query(
+            instance,
+            f"SELECT toTypeName(_headers), _headers FROM s3('{url}', 'TSV', 'x UInt64')",
+            settings={"use_hive_partitioning": 1},
+        )
+        == "Map(Int64, Int64)\t{1:2}\n"
+    )
