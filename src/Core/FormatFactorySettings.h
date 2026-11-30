@@ -307,7 +307,7 @@ Return the rows of a Vortex file in file order. By default the row splits of a f
 )", 0, \
         {"26.11", false, false, "New setting to return the rows of a Vortex file in file order; by default the file is decoded in parallel and the row order is not guaranteed."}) \
     DECLARE(NonZeroUInt64, input_format_vortex_max_block_size, DEFAULT_BLOCK_SIZE, R"(
-The maximum number of rows in a block that the Vortex reader returns. The reader converts each split of the file into blocks of at most this many rows.
+The maximum number of rows in a block that the Vortex reader returns. The reader converts each split of the file into blocks of at most this many rows. If a column that the query reads has the type `IPv6`, `Int128`, `UInt128`, `Int256` or `UInt256`, also inside another type, each split is one block, because the reader decides from all values of a block if strings are the raw bytes of these types or text.
 )", 0, \
         {"26.12", DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE, "New setting for the maximum number of rows in a block that the Vortex reader returns."}) \
     DECLARE(Bool, input_format_parquet_allow_missing_columns, true, R"(

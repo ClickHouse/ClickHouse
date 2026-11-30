@@ -840,19 +840,6 @@ pub unsafe extern "C" fn vortex_ffi_column_child(
     unsafe { &*view.column }.child_view(view.offset..view.offset + view.rows, index)
 }
 
-/// Returns whether every visible value of a string column is `width` bytes long, in the whole split
-/// and not only in the rows of the view.
-///
-/// # Safety
-/// `view` must be an unmodified view of a live split.
-#[no_mangle]
-pub unsafe extern "C" fn vortex_ffi_column_values_have_width(
-    view: FFI_VortexColumnView,
-    width: usize,
-) -> bool {
-    unsafe { &*view.column }.values_have_width(width)
-}
-
 /// Fills the host column's value storage, end offsets and byte null map.
 ///
 /// # Safety

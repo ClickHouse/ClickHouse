@@ -135,11 +135,8 @@ struct ColumnExporter
                 strings->getOffsets().resize(view.rows);
                 strings->getChars().resize(view.value_bytes);
                 write(strings->getChars(), strings->getOffsets());
-                /// The strings are the raw bytes of the type only if every visible value of the split has its width, so
-                /// that the result does not depend on how the split is cut into blocks.
                 const auto raw_hint = stripHint(hint);
-                const size_t raw_width = raw_hint ? rawByteWidth(WhichDataType(raw_hint)) : 0;
-                if (raw_width && vortex_ffi_column_values_have_width(view, raw_width))
+                if (raw_hint && rawByteWidth(WhichDataType(raw_hint)))
                     column = reinterpretStringLeaf(*strings, invisibleRows(), raw_hint);
                 if (!column)
                     column = std::move(strings);

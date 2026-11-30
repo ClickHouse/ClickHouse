@@ -2,6 +2,7 @@
 
 #if USE_VORTEX
 
+#include <DataTypes/TypeTree.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/SchemaInferenceUtils.h>
 #include <IO/ReadBuffer.h>
@@ -9,6 +10,7 @@
 #include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCBlockInputFormat.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCSchemaReader.h>
+#include <Processors/Formats/Impl/ArrowIPC/RecordBatchDecoder.h>
 #include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
 #include <Columns/ColumnsNumber.h>
 #include <Processors/Formats/Impl/Vortex/VortexColumnExporter.h>
@@ -28,6 +30,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <shared_mutex>
 
 #include <vortex_ffi.h>
@@ -329,8 +332,9 @@ int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_i
             /// All blocks are converted here, on the thread that decoded the split, so that the
             /// conversion runs in parallel. `read` only hands out the finished pieces.
             bool last = false;
+            const size_t max_rows = one_block_per_split ? std::numeric_limits<size_t>::max() : format_settings.vortex.max_block_size;
             while (!last)
-                exportBlock(vortex_ffi_split_next(source, format_settings.vortex.max_block_size, &last), split);
+                exportBlock(vortex_ffi_split_next(source, max_rows, &last), split);
         }
         else
         {
@@ -494,6 +498,13 @@ void VortexBlockInputFormat::prepareReader()
     }
     const ArrowIPC::DictionaryRegistry no_dictionaries;
     requested_types = ArrowIPC::RecordBatchDecoder(*file_schema, format_settings, no_dictionaries).bindRequestedTypes(getPort().getHeader());
+
+    /// Strings read as `IPv6` or as a 128-bit or 256-bit integer are raw bytes only if all values in the block have the
+    /// width of the type (see `ArrowIPC::reinterpretStringLeaf`). For the result not to depend on
+    /// `input_format_vortex_max_block_size`, such a read converts each split as one block.
+    const auto is_raw_byte_type = [](const IDataType & type) { return ArrowIPC::rawByteWidth(WhichDataType(type)) != 0; };
+    for (const auto & column : getPort().getHeader())
+        one_block_per_split |= anyInTypeTree(*column.type, is_raw_byte_type);
 
     const VortexScanPlan plan = planVortexScan(getPort().getHeader(), *file_schema, format_filter_info.get(), format_settings, log);
 

@@ -231,6 +231,8 @@ private:
     std::atomic<int> is_stopped{0};
     bool preserve_order = false;
     bool row_index_column = false;
+    /// See `prepareReader`.
+    bool one_block_per_split = false;
 };
 
 class VortexSchemaReader final : public ISchemaReader

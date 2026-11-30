@@ -276,13 +276,6 @@ FFI_VortexColumnView vortex_ffi_split_next(FFI_VortexSplit *split, size_t max_ro
 /// `view` must be an unmodified view of a live split and `index` must be below `num_children`.
 FFI_VortexColumnView vortex_ffi_column_child(FFI_VortexColumnView view, size_t index);
 
-/// Returns whether every visible value of a string column is `width` bytes long, in the whole split
-/// and not only in the rows of the view.
-///
-/// # Safety
-/// `view` must be an unmodified view of a live split.
-bool vortex_ffi_column_values_have_width(FFI_VortexColumnView view, size_t width);
-
 /// Fills the host column's value storage, end offsets and byte null map.
 ///
 /// # Safety
