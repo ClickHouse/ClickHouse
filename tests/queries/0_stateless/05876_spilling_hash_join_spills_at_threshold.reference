@@ -8,6 +8,7 @@ parallel spills, 1 thread	1000000	1499998500000
 grace_hash fits	1000000	1499998500000
 grace_hash spills	1000000	1499998500000
 grace_hash splits several times	4000000	23999994000000
+grace_hash splits, key only	2200000	2419998900000
 grace_hash at the bucket limit	600000	179999700000
 right fits	1000000	1499998500000	499999500000
 right spills	1000000	1499998500000	499999500000
@@ -21,6 +22,8 @@ repeated FixedString keys fit	1000	0
 repeated blocks fit	1000	0
 repeated blocks fit, grace_hash	1000	0
 repeated blocks fit, full table	2048	0
+repeated blocks, then a new key	1001	1
+repeated blocks, then a new key, grace_hash	1001	1
 one key, any left	1	0
 one key, left semi	1	0
 one key, grace_hash	1000000	499999500000
@@ -37,6 +40,7 @@ parallel1_spills	1	1
 grace_fits	0	0
 grace_spills	0	1
 grace_splits	0	1
+grace_splits_key_only	0	1
 grace_bucket_limit	0	0
 right_fits	0	0
 right_spills	1	1
@@ -50,6 +54,8 @@ repeated_fixed_string_keys_fits	0	0
 repeated_blocks_fits	0	0
 repeated_blocks_grace_fits	0	0
 repeated_blocks_full_table_fits	0	0
+new_key_after_repeated_blocks	1	1
+new_key_after_repeated_blocks_grace	0	1
 one_key_then_nulls	0	1
 nulls_then_one_key	0	1
 nulls_then_one_key_semi	0	0
@@ -66,3 +72,4 @@ repeated_blocks_fits	1
 repeated_blocks_grace_fits	1
 repeated_blocks_full_table_fits	1
 grace_splits	1
+grace_splits_key_only	1

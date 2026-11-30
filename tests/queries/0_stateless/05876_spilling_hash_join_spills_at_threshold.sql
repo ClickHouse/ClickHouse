@@ -67,6 +67,13 @@ FROM (SELECT number AS k FROM numbers(4000000)) AS l
 INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(4000000)) AS r ON l.k = r.k
 SETTINGS join_algorithm = 'grace_hash', max_threads = 2, max_bytes_before_external_join = 60000000, log_comment = 'spill_at_threshold_grace_splits';
 
+-- No payload column and 100 MiB: a split keeps about 1.1M keys, more than a reserve capped at the threshold would size the
+-- table for, so a table that started smaller would grow 4x to 128 MiB.
+SELECT 'grace_hash splits, key only', count(), sum(l.k)
+FROM (SELECT number AS k FROM numbers(2200000)) AS l
+INNER JOIN (SELECT number AS k FROM numbers(2200000)) AS r ON l.k = r.k
+SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 104857600, log_comment = 'spill_at_threshold_grace_splits_key_only';
+
 -- One bucket at most, so a block the budget refuses goes in unchecked: the refusal must leave no key that references it.
 SELECT 'grace_hash at the bucket limit', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(600000)) AS l
@@ -140,6 +147,18 @@ FROM (SELECT number AS k FROM numbers(2048)) AS l
 ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(2048) UNION ALL SELECT number % 2048 AS k, toUInt64(0) AS v FROM numbers(1000000)) AS r USING (k)
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_bytes_before_external_join = 300000, log_comment = 'spill_at_threshold_repeated_blocks_full_table_fits';
 
+-- The first later block brings one new key, so the map keeps that block, which does not fit: the join switches after the
+-- key went in. Only the rows of that key have `v = 1`.
+SELECT 'repeated blocks, then a new key', count(), sum(r.v)
+FROM (SELECT number AS k FROM numbers(1001)) AS l
+ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL SELECT number % 1001 AS k, toUInt64(number % 1001 = 1000) AS v FROM numbers(1000000)) AS r USING (k)
+SETTINGS hash_join_layout = 'serial', max_threads = 1, max_bytes_before_external_join = 200000, log_comment = 'spill_at_threshold_new_key_after_repeated_blocks';
+
+SELECT 'repeated blocks, then a new key, grace_hash', count(), sum(r.v)
+FROM (SELECT number AS k FROM numbers(1001)) AS l
+ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL SELECT number % 1001 AS k, toUInt64(number % 1001 = 1000) AS v FROM numbers(1000000)) AS r USING (k)
+SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 200000, log_comment = 'spill_at_threshold_new_key_after_repeated_blocks_grace';
+
 -- One key in every right row: a split cannot separate it, so the bucket goes over the threshold instead of
 -- splitting until it runs out of buckets. `v` is 0 in every row, so `sum` does not depend on the row that
 -- `ANY` and `SEMI` keep.
@@ -187,15 +206,17 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'spill\_at\_threshold\_%'
 ORDER BY event_time_microseconds;
 
--- What the join holds when it switches: below the threshold, and above half of it. The row lists of `duplicate keys spill`
--- are counted after each insert, so it can switch above the threshold.
+-- What the join holds when it switches: below the threshold, and above 0.7 of it. The row lists of `duplicate keys spill`
+-- are counted after each insert, so it can switch above the threshold. `new key after repeated blocks` switches on a block
+-- larger than the threshold, holding the 1000 keys of its first block.
 SELECT
     replaceOne(log_comment, 'spill_at_threshold_', '') AS query,
     ProfileEvents['JoinSpillingHashJoinBytesAtSwitch'] < toUInt64(Settings['max_bytes_before_external_join']) AS below_threshold,
-    ProfileEvents['JoinSpillingHashJoinBytesAtSwitch'] > toUInt64(Settings['max_bytes_before_external_join']) / 2 AS above_half
+    ProfileEvents['JoinSpillingHashJoinBytesAtSwitch'] > toUInt64(Settings['max_bytes_before_external_join']) * 0.7 AS above_0_7
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'spill\_at\_threshold\_%'
-    AND ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] > 0 AND log_comment != 'spill_at_threshold_duplicate_keys_spills'
+    AND ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] > 0
+    AND log_comment NOT IN ('spill_at_threshold_duplicate_keys_spills', 'spill_at_threshold_new_key_after_repeated_blocks')
 ORDER BY event_time_microseconds;
 
 -- A join that spills switches before it holds its whole right side (about 72 MiB), so its query peak stays below that.
@@ -218,3 +239,8 @@ ORDER BY event_time_microseconds;
 SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 108000000 AS sized_after_split
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_grace_splits';
+
+-- The split's table holds its 1.1M keys without growing, so the peak stays below the threshold.
+SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 104857600 AS sized_after_split
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_grace_splits_key_only';
