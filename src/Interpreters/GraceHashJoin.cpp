@@ -300,7 +300,8 @@ GraceHashJoin::GraceHashJoin(
     TemporaryDataOnDiskScopePtr tmp_data_,
     bool any_take_last_row_,
     size_t external_join_threshold_,
-    size_t max_threads_)
+    size_t max_threads_,
+    size_t reserve_num_)
     : log{getLogger("GraceHashJoin")}
     , table_join{std::move(table_join_)}
     , left_sample_block{left_sample_block_}
@@ -319,7 +320,7 @@ GraceHashJoin::GraceHashJoin(
             .num_files = ProfileEvents::ExternalJoinWritePart,
             .spilled_to_disk_operator = "join",
         }, table_join->temporaryFilesBufferSize(), table_join->temporaryFilesCodec()))
-    , hash_join(makeInMemoryJoin("grace0"))
+    , hash_join(makeInMemoryJoin("grace0", reserve_num_))
     , hash_join_sample_block(hash_join->savedBlockSample())
 {
     if (!GraceHashJoin::isSupported(table_join))

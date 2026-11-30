@@ -74,6 +74,7 @@ public:
 
     /// `external_join_threshold_` comes from `max_bytes_before_external_join` (or the ratio): we rehash the
     /// buckets once the in-memory table reaches half of it. Only legacy mode passes 0.
+    /// `reserve_num_` is the number of keys the hash table of the first bucket in memory reserves for.
     GraceHashJoin(
         size_t initial_num_buckets_,
         size_t max_num_buckets_,
@@ -82,7 +83,8 @@ public:
         TemporaryDataOnDiskScopePtr tmp_data_,
         bool any_take_last_row_,
         size_t external_join_threshold_,
-        size_t max_threads_);
+        size_t max_threads_,
+        size_t reserve_num_ = 0);
 
     ~GraceHashJoin() override;
 

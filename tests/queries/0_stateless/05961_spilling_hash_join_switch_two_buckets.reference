@@ -9,6 +9,9 @@ full	220000	11313568464477908521
 any inner	80000	6126255795253899628
 any inner	80000	6126255795253899628
 buckets, rehashes	2.00	0.00
+reserved: buckets, rehashes	2.00	0.00
+max 2 buckets: buckets, rehashes	2.00	1.00
+max 2 buckets, 2 keys: buckets, rehashes	2.00	1.00
 one key	100000	398016012112111328
 one key	100000	398016012112111328
 one key: buckets, rehashes	1.00	0.00

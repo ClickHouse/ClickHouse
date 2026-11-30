@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 
 namespace ProfileEvents
 {
@@ -244,11 +245,16 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             return merge_join;
         }
 
-        /// The threshold switch comes near the split point of `GraceHashJoin::hasMemoryOverflow`, so one bucket splits
-        /// right after it unless the build is nearly done; a requested spill must free memory. One key cannot be split.
-        const size_t num_buckets = spill_immediately || hash_join->getTotalRowCount() >= 2
-            ? std::max<size_t>(initial_num_buckets, 2)
-            : initial_num_buckets;
+        /// A requested spill must free memory. The threshold switch comes near the split point of
+        /// `GraceHashJoin::hasMemoryOverflow`, so one bucket splits right after it unless the build is nearly done; 2 buckets
+        /// replace that split, unless one key cannot be split or the cap leaves no room for another split.
+        const size_t held_keys = hash_join->getTotalRowCount();
+        const bool split_at_switch = !spill_immediately && initial_num_buckets == 1 && held_keys >= 2 && max_num_buckets >= 4;
+        const size_t num_buckets
+            = spill_immediately || split_at_switch ? std::max<size_t>(initial_num_buckets, 2) : initial_num_buckets;
+        /// That split comes once the table is full, at a power-of-two number of keys, and reserves half of them for the
+        /// bucket it keeps (`GraceHashJoin::repartitionCurrentBucket`).
+        const size_t reserve_num = split_at_switch ? std::bit_floor(held_keys) / 2 : 0;
 
         grace_join = std::make_shared<GraceHashJoin>(
             num_buckets,
@@ -259,7 +265,8 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             tmp_data,
             any_take_last_row,
             max_bytes_before_external_join,
-            getMaxBuildThreads());
+            getMaxBuildThreads(),
+            reserve_num);
         grace_join->initialize(*left_sample_block);
         return grace_join;
     };
