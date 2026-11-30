@@ -1,4 +1,5 @@
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/CurrentThread.h>
@@ -7,9 +8,15 @@
 namespace DB
 {
 
+namespace FailPoints
+{
+    extern const char thread_group_switcher_post_attach_failure[];
+}
+
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int FAULT_INJECTED;
 }
 
 ThreadGroupPtr getCurrentThreadGroup()
@@ -19,23 +26,12 @@ ThreadGroupPtr getCurrentThreadGroup()
     return current_thread->getThreadGroup();
 }
 
-ThreadGroupSwitcher::ThreadGroupSwitcher(ThreadGroupPtr thread_group_, ThreadName thread_name, bool allow_existing_group) noexcept
-    : ThreadGroupSwitcher(std::move(thread_group_), allow_existing_group)
+bool hasThreadStatus()
 {
-    if (!thread_group)
-        return;
-
-    try
-    {
-        setThreadName(thread_name);
-    }
-    catch (...)
-    {
-        DB::tryLogCurrentException(__PRETTY_FUNCTION__);
-    }
+    return current_thread != nullptr;
 }
 
-ThreadGroupSwitcher::ThreadGroupSwitcher(ThreadGroupPtr thread_group_, bool allow_existing_group) noexcept
+ThreadGroupSwitcher::ThreadGroupSwitcher(ThreadGroupPtr thread_group_, ThreadName thread_name, bool allow_existing_group) noexcept
     : thread_group(std::move(thread_group_))
 {
     try
@@ -54,22 +50,60 @@ ThreadGroupSwitcher::ThreadGroupSwitcher(ThreadGroupPtr thread_group_, bool allo
                 return;
             }
             else if (!allow_existing_group)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Thread is already attached to a group (master_thread_id {})", prev_thread_group->master_thread_id);
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Thread ({}) is already attached to a group (master_thread_id {})", thread_name, prev_thread_group->master_thread_id);
             else
+            {
+                /// Borrowing a thread that owns a group: remember its name (even UNKNOWN) before the
+                /// setThreadName below renames it, so we can restore it with the group.
+                if (prev_thread && prev_thread->boundToOSThread())
+                {
+                    prev_thread_name = getThreadName();
+                    should_restore_prev_thread_name = true;
+                }
                 CurrentThread::detachFromGroupIfNotDetached();
+            }
         }
 
         if (!prev_thread)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Tried to attach thread to a group, but the ThreadStatus is not initialized");
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Tried to attach thread ({}) to a group, but the ThreadStatus is not initialized", thread_name);
 
         LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
 
         CurrentThread::attachToGroup(thread_group);
+        /// A fiber has no OS thread of its own: the name belongs to the scheduler thread it runs on.
+        if (prev_thread->boundToOSThread())
+            setThreadName(thread_name);
+
+        /// Simulate a failure after the attach succeeded (e.g. setThreadName throwing),
+        /// to verify the catch block detaches from the target group and restores the
+        /// previous one instead of leaving the thread attached to the failed target.
+        fiu_do_on(FailPoints::thread_group_switcher_post_attach_failure,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after attachToGroup");
+        });
     }
     catch (...)
     {
         /// Unexpected. For caller's convenience avoid throwing exceptions.
         DB::tryLogCurrentException(__PRETTY_FUNCTION__);
+        try
+        {
+            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+            /// The attach may have succeeded before a later step (e.g. setThreadName) threw,
+            /// leaving the thread on the target group. Detach it first.
+            if (CurrentThread::getGroup() == thread_group)
+                CurrentThread::detachFromGroupIfNotDetached();
+            /// Restore the borrowed group and name here: the destructor early-returns on this path
+            /// (both groups are nulled below).
+            if (prev_thread_group && !CurrentThread::getGroup())
+                CurrentThread::attachToGroup(prev_thread_group);
+            if (should_restore_prev_thread_name)
+                setThreadName(prev_thread_name);
+        }
+        catch (...)
+        {
+            DB::tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
         thread_group = nullptr;
         prev_thread_group = nullptr;
     }
@@ -96,6 +130,10 @@ ThreadGroupSwitcher::~ThreadGroupSwitcher()
         {
             LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
             CurrentThread::attachToGroup(prev_thread_group);
+            /// Restore the borrowed thread's original name, else it keeps the async-pool name and
+            /// misattributes later logs, traces, /proc names and jemalloc thread profiles.
+            if (should_restore_prev_thread_name)
+                setThreadName(prev_thread_name);
         }
     }
     catch (...)

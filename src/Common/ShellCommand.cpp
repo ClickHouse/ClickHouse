@@ -10,37 +10,50 @@
 #   pragma clang diagnostic pop
 #endif
 
+#include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
-#include <dlfcn.h>
 #include <unistd.h>
 
-#include <csignal>
+#if defined(OS_DARWIN)
+#    include <dlfcn.h>
+#endif
 
+#include <algorithm>
+#include <csignal>
+#include <limits>
+
+#include <base/sleep.h>
 #include <Common/logger_useful.h>
 #include <base/errnoToString.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/ShellCommand.h>
+#include <Common/UDFProcessRegistry.h>
 #include <Common/PipeFDs.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 #include <Common/waitForPid.h>
+#include <Common/Stopwatch.h>
 
 
 namespace
 {
-    /// By these return codes from the child process, we learn (for sure) about errors when creating it.
-    enum class ReturnCodes : int
+    /// What the child writes to the parent if it cannot run the program.
+    struct ChildFailure
     {
-        CANNOT_DUP_STDIN            = 0x55555555,   /// The value is not important, but it is chosen so that it's rare to conflict with the program return code.
-        CANNOT_DUP_STDOUT           = 0x55555556,
-        CANNOT_DUP_STDERR           = 0x55555557,
-        CANNOT_EXEC                 = 0x55555558,
-        CANNOT_DUP_READ_DESCRIPTOR  = 0x55555559,
-        CANNOT_DUP_WRITE_DESCRIPTOR = 0x55555560,
+        int fd; /// The descriptor that `dup2` could not set up, or -1 if `execv` failed.
+        int error;
     };
+
+    /// Called in the child after `vfork`, so only async-signal-safe functions.
+    [[noreturn]] void reportChildFailure(int pipe_fd, int fd)
+    {
+        ChildFailure failure{fd, errno};
+        while (-1 == ::write(pipe_fd, &failure, sizeof(failure)) && errno == EINTR) {}
+        _exit(127);
+    }
 }
 
 namespace ProfileEvents
@@ -53,18 +66,19 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_DLSYM;
     extern const int CANNOT_FORK;
+    extern const int CANNOT_DLSYM;
     extern const int CANNOT_WAITPID;
     extern const int CHILD_WAS_NOT_EXITED_NORMALLY;
     extern const int CANNOT_CREATE_CHILD_PROCESS;
+    extern const int CANNOT_FCNTL;
+    extern const int BAD_ARGUMENTS;
 }
 
-ShellCommand::ShellCommand(pid_t pid_, int & in_fd_, int & out_fd_, int & err_fd_, const ShellCommand::Config & config_)
+ShellCommand::ShellCommand(int & in_fd_, int & out_fd_, int & err_fd_, const ShellCommand::Config & config_)
     : in(in_fd_)
     , out(out_fd_)
     , err(err_fd_)
-    , pid(pid_)
     , config(config_)
 {
 }
@@ -74,8 +88,28 @@ LoggerPtr ShellCommand::getLogger()
     return ::getLogger("ShellCommand");
 }
 
+UInt64 ShellCommand::remainingTerminationTimeoutMs()
+{
+    const UInt64 now_ns = clock_gettime_ns();
+
+    /// Arm the shared deadline once, on the first waiter (cleanup, or the destructor when
+    /// cleanup never ran). Every later waiter subtracts the time already spent so both the
+    /// cleanup poll and the destructor wait draw from one `command_termination_timeout`.
+    if (termination_deadline_ns == 0)
+        termination_deadline_ns
+            = now_ns + config.terminate_in_destructor_strategy.wait_for_normal_exit_before_termination_seconds * 1000000000ULL;
+
+    if (now_ns >= termination_deadline_ns)
+        return 0;
+
+    return (termination_deadline_ns - now_ns) / 1000000ULL;
+}
+
 ShellCommand::~ShellCommand()
 {
+    if (pid == -1)
+        return;
+
     if (do_not_terminate)
         return;
 
@@ -84,7 +118,12 @@ ShellCommand::~ShellCommand()
 
     if (config.terminate_in_destructor_strategy.terminate_in_destructor)
     {
-        size_t try_wait_timeout = config.terminate_in_destructor_strategy.wait_for_normal_exit_before_termination_seconds;
+        /// Draw from the shared deadline: the cleanup-side wait may have already spent
+        /// most of `command_termination_timeout`, so this wait gets only what remains and
+        /// the configured grace period is honored once, not doubled. `waitForPid` is
+        /// second-granular, so round the remainder up to keep at least one poll when any
+        /// budget is left.
+        size_t try_wait_timeout = (remainingTerminationTimeoutMs() + 999) / 1000;
         bool process_terminated_normally = tryWaitProcessWithTimeout(try_wait_timeout);
 
         if (process_terminated_normally)
@@ -125,7 +164,12 @@ bool ShellCommand::tryWaitProcessWithTimeout(size_t timeout_in_seconds)
     for (auto & [_, fd] : read_fds)
         fd.close();
 
-    return waitForPid(pid, timeout_in_seconds);
+    bool process_terminated_normally = waitForPid(pid, timeout_in_seconds);
+
+    if (process_terminated_normally && config.register_in_udf_process_registry)
+        UDFProcessRegistry::instance().removeIfGenerationMatches(pid, udf_registry_generation);
+
+    return process_terminated_normally;
 }
 
 void ShellCommand::logCommand(const char * filename, char * const argv[])
@@ -150,21 +194,6 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
     logCommand(filename, argv);
     ProfileEvents::increment(ProfileEvents::ExecuteShellCommand);
 
-#if !defined(USE_MUSL)
-    /** Here it is written that with a normal call `vfork`, there is a chance of deadlock in multithreaded programs,
-      *  because of the resolving of symbols in the shared library
-      * http://www.oracle.com/technetwork/server-storage/solaris10/subprocess-136439.html
-      * Therefore, separate the resolving of the symbol from the call.
-      */
-    static void * real_vfork = dlsym(RTLD_DEFAULT, "vfork");
-#else
-    /// If we use Musl with static linking, there is no dlsym and no issue with vfork.
-    static void * real_vfork = reinterpret_cast<void *>(&vfork);
-#endif
-
-    if (!real_vfork)
-        throw ErrnoException(ErrorCodes::CANNOT_DLSYM, "Cannot find symbol vfork in myself");
-
     PipeFDs pipe_stdin;
     PipeFDs pipe_stdout;
     PipeFDs pipe_stderr;
@@ -181,64 +210,33 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
     for (size_t i = 0; i < config.write_fds.size(); ++i)
         write_pipe_fds.emplace_back(std::make_unique<PipeFDs>());
 
-    pid_t pid = reinterpret_cast<pid_t(*)()>(real_vfork)();
-
-    if (pid == -1)
-        throw ErrnoException(ErrorCodes::CANNOT_FORK, "Cannot vfork");
-
-    if (0 == pid)
+    if (config.pipe_capacity)
     {
-        /// We are in the freshly created process.
+        if (config.pipe_capacity > static_cast<size_t>(std::numeric_limits<int>::max()))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Pipe capacity {} exceeds maximum supported value {}",
+                config.pipe_capacity,
+                std::numeric_limits<int>::max());
 
-        /// Why `_exit` and not `exit`? Because `exit` calls `atexit` and destructors of thread local storage.
-        /// And there is a lot of garbage (including, for example, mutex is blocked). And this can not be done after `vfork` - deadlock happens.
+        int pipe_capacity = static_cast<int>(config.pipe_capacity);
 
-        /// Replace the file descriptors with the ends of our pipes.
-        if (STDIN_FILENO != dup2(pipe_stdin.fds_rw[0], STDIN_FILENO))
-            _exit(static_cast<int>(ReturnCodes::CANNOT_DUP_STDIN));
+        pipe_stdin.tryIncreaseSize(pipe_capacity);
 
         if (!config.pipe_stdin_only)
         {
-            if (STDOUT_FILENO != dup2(pipe_stdout.fds_rw[1], STDOUT_FILENO))
-                _exit(static_cast<int>(ReturnCodes::CANNOT_DUP_STDOUT));
-
-            if (STDERR_FILENO != dup2(pipe_stderr.fds_rw[1], STDERR_FILENO))
-                _exit(static_cast<int>(ReturnCodes::CANNOT_DUP_STDERR));
+            pipe_stdout.tryIncreaseSize(pipe_capacity);
+            pipe_stderr.tryIncreaseSize(pipe_capacity);
         }
 
-        for (size_t i = 0; i < config.read_fds.size(); ++i)
-        {
-            auto & fds = *read_pipe_fds[i];
-            auto fd = config.read_fds[i];
+        for (const auto & fds : read_pipe_fds)
+            fds->tryIncreaseSize(pipe_capacity);
 
-            if (fd != dup2(fds.fds_rw[1], fd))
-                _exit(static_cast<int>(ReturnCodes::CANNOT_DUP_READ_DESCRIPTOR));
-        }
-
-        for (size_t i = 0; i < config.write_fds.size(); ++i)
-        {
-            auto & fds = *write_pipe_fds[i];
-            auto fd = config.write_fds[i];
-
-            if (fd != dup2(fds.fds_rw[0], fd))
-                _exit(static_cast<int>(ReturnCodes::CANNOT_DUP_WRITE_DESCRIPTOR));
-        }
-
-        // Reset the signal mask: it may be non-empty and will be inherited
-        // by the child process, which might not expect this.
-        sigset_t mask;
-        sigemptyset(&mask);
-        sigprocmask(0, nullptr, &mask); // NOLINT(concurrency-mt-unsafe)
-        sigprocmask(SIG_UNBLOCK, &mask, nullptr); // NOLINT(concurrency-mt-unsafe)
-
-        execv(filename, argv);
-        /// If the process is running, then `execv` does not return here.
-
-        _exit(static_cast<int>(ReturnCodes::CANNOT_EXEC));
+        for (const auto & fds : write_pipe_fds)
+            fds->tryIncreaseSize(pipe_capacity);
     }
 
     std::unique_ptr<ShellCommand> res(new ShellCommand(
-        pid,
         pipe_stdin.fds_rw[1],
         pipe_stdout.fds_rw[0],
         pipe_stderr.fds_rw[0],
@@ -257,6 +255,118 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         auto fd = config.write_fds[i];
         res->write_fds.emplace(fd, fds.fds_rw[1]);
     }
+
+    /// The child reports through this pipe why it could not run the program; no `dup2` in the child may replace its write end.
+    PipeFDs pipe_child_failure;
+    int lowest_fd = STDERR_FILENO + 1;
+    for (int fd : config.read_fds)
+        lowest_fd = std::max(lowest_fd, fd + 1);
+    for (int fd : config.write_fds)
+        lowest_fd = std::max(lowest_fd, fd + 1);
+    if (pipe_child_failure.fds_rw[1] < lowest_fd)
+    {
+        int fd = fcntl(pipe_child_failure.fds_rw[1], F_DUPFD_CLOEXEC, lowest_fd);
+        if (fd == -1)
+            throw ErrnoException(ErrorCodes::CANNOT_FCNTL, "Cannot duplicate a file descriptor");
+        [[maybe_unused]] int err = ::close(pipe_child_failure.fds_rw[1]);
+        pipe_child_failure.fds_rw[1] = fd;
+    }
+
+#if defined(OS_DARWIN)
+    /// x86_64 macOS binds library symbols lazily (there is no `-z now` there), and binding `vfork` in the call itself
+    /// can deadlock in a multithreaded program. So resolve it before the call. Elsewhere everything is bound at startup.
+    static void * real_vfork = dlsym(RTLD_DEFAULT, "vfork");
+    if (!real_vfork)
+        throw ErrnoException(ErrorCodes::CANNOT_DLSYM, "Cannot find symbol vfork in myself");
+    pid_t pid = reinterpret_cast<pid_t (*)()>(real_vfork)();
+#else
+    pid_t pid = vfork(); // NOLINT(bugprone-unsafe-functions,cert-msc24-c,cert-msc33-c,clang-analyzer-security.insecureAPI.vfork)
+#endif
+
+    if (pid == -1)
+        throw ErrnoException(ErrorCodes::CANNOT_FORK, "Cannot vfork");
+
+    /// The child only calls async-signal-safe functions before `exec`.
+    // NOLINTBEGIN(clang-analyzer-unix.Vfork)
+    if (0 == pid)
+    {
+        /// We are in the freshly created process.
+
+        /// Why `_exit` and not `exit`? Because `exit` calls `atexit` and destructors of thread local storage.
+        /// And there is a lot of garbage (including, for example, mutex is blocked). And this can not be done after `vfork` - deadlock happens.
+
+        /// Replace the file descriptors with the ends of our pipes.
+        if (STDIN_FILENO != dup2(pipe_stdin.fds_rw[0], STDIN_FILENO))
+            reportChildFailure(pipe_child_failure.fds_rw[1], STDIN_FILENO);
+
+        if (!config.pipe_stdin_only)
+        {
+            if (STDOUT_FILENO != dup2(pipe_stdout.fds_rw[1], STDOUT_FILENO))
+                reportChildFailure(pipe_child_failure.fds_rw[1], STDOUT_FILENO);
+
+            if (STDERR_FILENO != dup2(pipe_stderr.fds_rw[1], STDERR_FILENO))
+                reportChildFailure(pipe_child_failure.fds_rw[1], STDERR_FILENO);
+        }
+
+        for (size_t i = 0; i < config.read_fds.size(); ++i)
+        {
+            auto & fds = *read_pipe_fds[i];
+            auto fd = config.read_fds[i];
+
+            if (fd != dup2(fds.fds_rw[1], fd))
+                reportChildFailure(pipe_child_failure.fds_rw[1], fd);
+        }
+
+        for (size_t i = 0; i < config.write_fds.size(); ++i)
+        {
+            auto & fds = *write_pipe_fds[i];
+            auto fd = config.write_fds[i];
+
+            if (fd != dup2(fds.fds_rw[0], fd))
+                reportChildFailure(pipe_child_failure.fds_rw[1], fd);
+        }
+
+        // Reset the signal mask: it may be non-empty and will be inherited
+        // by the child process, which might not expect this.
+        sigset_t mask;
+        sigemptyset(&mask);
+        sigprocmask(0, nullptr, &mask); // NOLINT(concurrency-mt-unsafe)
+        sigprocmask(SIG_UNBLOCK, &mask, nullptr); // NOLINT(concurrency-mt-unsafe)
+
+        execv(filename, argv);
+        /// If the process is running, then `execv` does not return here.
+
+        reportChildFailure(pipe_child_failure.fds_rw[1], -1);
+    }
+    // NOLINTEND(clang-analyzer-unix.Vfork)
+
+    res->pid = pid;
+
+    /// The write end is closed on exec, so the read returns 0 once the child is running the program.
+    [[maybe_unused]] int err = ::close(pipe_child_failure.fds_rw[1]);
+    pipe_child_failure.fds_rw[1] = -1;
+
+    ChildFailure failure{};
+    ssize_t bytes_read = 0;
+    do
+        bytes_read = ::read(pipe_child_failure.fds_rw[0], &failure, sizeof(failure));
+    while (bytes_read == -1 && errno == EINTR);
+
+    if (bytes_read == static_cast<ssize_t>(sizeof(failure)))
+    {
+        /// The child has exited without running the program: reap it so that the destructor does not wait for it.
+        int status = 0;
+        while (-1 == waitpid(pid, &status, 0) && errno == EINTR) {}
+        res->pid = -1;
+
+        if (failure.fd == -1)
+            ErrnoException::throwWithErrno(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, failure.error, "Cannot execute {}", filename);
+        ErrnoException::throwWithErrno(
+            ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, failure.error, "Cannot set up file descriptor {} of child process", failure.fd);
+    }
+
+    if (config.register_in_udf_process_registry)
+        res->udf_registry_generation = UDFProcessRegistry::instance().add(pid);
 
     LOG_TRACE(
         getLogger(),
@@ -350,6 +460,8 @@ ShellCommand::tryWaitResult ShellCommand::tryWaitImpl(bool blocking, bool check_
             /// moment the child is reaped — before any operation that can throw — so the
             /// destructor never waits on or signals an unrelated process.
             wait_called = true;
+            if (config.register_in_udf_process_registry)
+                UDFProcessRegistry::instance().removeIfGenerationMatches(pid, udf_registry_generation);
             if (config.collect_resource_usage)
             {
                 child_user_time_us = static_cast<UInt64>(local_rusage.ru_utime.tv_sec) * 1000000ULL
@@ -407,25 +519,7 @@ ShellCommand::tryWaitResult ShellCommand::tryWaitImpl(bool blocking, bool check_
 void ShellCommand::handleProcessRetcode(int retcode) const
 {
     if (retcode != EXIT_SUCCESS)
-    {
-        switch (retcode)
-        {
-            case static_cast<int>(ReturnCodes::CANNOT_DUP_STDIN):
-                throw Exception(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, "Cannot dup2 stdin of child process");
-            case static_cast<int>(ReturnCodes::CANNOT_DUP_STDOUT):
-                throw Exception(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, "Cannot dup2 stdout of child process");
-            case static_cast<int>(ReturnCodes::CANNOT_DUP_STDERR):
-                throw Exception(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, "Cannot dup2 stderr of child process");
-            case static_cast<int>(ReturnCodes::CANNOT_EXEC):
-                throw Exception(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, "Cannot execv in child process");
-            case static_cast<int>(ReturnCodes::CANNOT_DUP_READ_DESCRIPTOR):
-                throw Exception(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, "Cannot dup2 read descriptor of child process");
-            case static_cast<int>(ReturnCodes::CANNOT_DUP_WRITE_DESCRIPTOR):
-                throw Exception(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, "Cannot dup2 write descriptor of child process");
-            default:
-                throw Exception(ErrorCodes::CHILD_WAS_NOT_EXITED_NORMALLY, "Child process was exited with return code {}", toString(retcode));
-        }
-    }
+        throw Exception(ErrorCodes::CHILD_WAS_NOT_EXITED_NORMALLY, "Child process was exited with return code {}", toString(retcode));
 }
 
 bool ShellCommand::waitIfProccesTerminated()
@@ -439,9 +533,29 @@ bool ShellCommand::waitIfProccesTerminated()
 }
 
 
-bool ShellCommand::tryReapWithoutStatusCheck()
+bool ShellCommand::tryWaitWithoutStatusCheck()
 {
-    return tryWaitImpl(/*blocking=*/false, /*check_exit_status=*/false).is_process_terminated;
+    /// A child that closed stdout but has only just called `_exit` is not yet a
+    /// zombie, so a single `wait4(WNOHANG)` can miss it and lose its `rusage`. Poll
+    /// until the shared termination deadline (`remainingTerminationTimeoutMs`), collecting the
+    /// child's usage here via `wait4` instead of leaving it to the destructor's
+    /// `waitForPid`, which collects none. The deadline is shared with the destructor,
+    /// so a child that lingers past it is not double-charged: the destructor's own wait
+    /// gets only the time remaining. A configured timeout of 0 means a single
+    /// non-blocking attempt, so this never stalls a query beyond the configuration.
+    static constexpr UInt64 poll_step_ms = 5;
+
+    while (true)
+    {
+        if (tryWaitImpl(/*blocking=*/false, /*check_exit_status=*/false).is_process_terminated)
+            return true;
+
+        const UInt64 remaining_ms = remainingTerminationTimeoutMs();
+        if (remaining_ms == 0)
+            return false;
+
+        sleepForMilliseconds(std::min(poll_step_ms, remaining_ms));
+    }
 }
 
 
