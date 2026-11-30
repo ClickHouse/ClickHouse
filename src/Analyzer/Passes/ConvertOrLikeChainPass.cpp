@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -127,6 +128,54 @@ struct PatternData
     bool may_have_end_anchor = false;   /// True if the regexp may end with `$`. Assumed for raw `match()`
                                         /// regexps, which are not parsed.
 };
+
+/// Returns the pattern of an `isPatternBranch` node, or nothing for a malformed `LIKE`/`ILIKE` pattern.
+std::optional<PatternData> getPatternData(const FunctionNode & branch)
+{
+    const bool is_ilike = branch.getFunctionName() == "ilike";
+    const String & pattern_str = branch.getArguments().getNodes()[1]->as<ConstantNode &>().getValue().safeGet<String>();
+
+    PatternData data;
+    data.is_case_insensitive = is_ilike;
+
+    if (branch.getFunctionName() == "match")
+    {
+        /// match() already has a regexp pattern - use as is.
+        /// A regexp can never be a pure substring, so it always falls through to the
+        /// `multiMatchAny`/combined-`match` path; case-insensitivity flags inside the pattern
+        /// (e.g. `(?i)`, `(?mi:...)`) are preserved verbatim. Mark it as a raw regexp so the
+        /// rewrite keeps it on the RE2 (`match`) path instead of `multiMatchAny`, which uses
+        /// Vectorscan and rejects RE2-only syntax such as `\C`, see `hasRawRegexp`.
+        data.regexp = pattern_str;
+        data.is_raw_regexp = true;
+        data.may_have_end_anchor = true;
+        return data;
+    }
+
+    /// Check if LIKE pattern is a simple substring search (never throws).
+    data.is_substring = likePatternIsSubstring(pattern_str, data.substring);
+
+    /// Convert the LIKE/ILIKE pattern to a regexp. `likePatternToRegexp` throws
+    /// `CANNOT_PARSE_ESCAPE_SEQUENCE` for a malformed pattern (e.g. a trailing backslash).
+    /// The optimizer must not surface that error eagerly: the original `OR` chain may never
+    /// evaluate this branch at runtime (short-circuit), or the group may be below the
+    /// rewrite threshold and stay unchanged. On a parse failure we mark the whole group to
+    /// keep its original branches, preserving the query's runtime error / short-circuit
+    /// behavior. Only the expected parse error is swallowed; anything else propagates.
+    try
+    {
+        data.regexp = likePatternToRegexp(pattern_str, &data.may_have_end_anchor);
+        if (is_ilike)
+            data.regexp = "(?i)" + data.regexp;
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE)
+            throw;
+        return {};
+    }
+    return data;
+}
 
 /// Tracks information about patterns for a single identifier/expression
 struct PatternInfo
@@ -389,54 +438,8 @@ public:
             }
 
             const auto & argument_function = argument->as<FunctionNode &>();
-            const bool is_ilike = argument_function.getFunctionName() == "ilike";
-            const bool is_match = argument_function.getFunctionName() == "match";
             const auto & like_first_argument = argument_function.getArguments().getNodes()[0];
-            const String & pattern_str = argument_function.getArguments().getNodes()[1]->as<ConstantNode &>().getValue().safeGet<String>();
-
-            PatternData data;
-            data.is_case_insensitive = is_ilike;
-            data.is_substring = false;
-
-            bool conversion_failed = false;
-            if (is_match)
-            {
-                /// match() already has a regexp pattern - use as is.
-                /// A regexp can never be a pure substring, so it always falls through to the
-                /// `multiMatchAny`/combined-`match` path; case-insensitivity flags inside the pattern
-                /// (e.g. `(?i)`, `(?mi:...)`) are preserved verbatim. Mark it as a raw regexp so the
-                /// rewrite keeps it on the RE2 (`match`) path instead of `multiMatchAny`, which uses
-                /// Vectorscan and rejects RE2-only syntax such as `\C` — see `hasRawRegexp`.
-                data.regexp = pattern_str;
-                data.is_substring = false;
-                data.is_raw_regexp = true;
-                data.may_have_end_anchor = true;
-            }
-            else
-            {
-                /// Check if LIKE pattern is a simple substring search (never throws).
-                data.is_substring = likePatternIsSubstring(pattern_str, data.substring);
-
-                /// Convert the LIKE/ILIKE pattern to a regexp. `likePatternToRegexp` throws
-                /// `CANNOT_PARSE_ESCAPE_SEQUENCE` for a malformed pattern (e.g. a trailing backslash).
-                /// The optimizer must not surface that error eagerly: the original `OR` chain may never
-                /// evaluate this branch at runtime (short-circuit), or the group may be below the
-                /// rewrite threshold and stay unchanged. On a parse failure we mark the whole group to
-                /// keep its original branches, preserving the query's runtime error / short-circuit
-                /// behavior. Only the expected parse error is swallowed; anything else propagates.
-                try
-                {
-                    data.regexp = likePatternToRegexp(pattern_str, &data.may_have_end_anchor);
-                    if (is_ilike)
-                        data.regexp = "(?i)" + data.regexp;
-                }
-                catch (const Exception & e)
-                {
-                    if (e.code() != ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE)
-                        throw;
-                    conversion_failed = true;
-                }
-            }
+            auto data = getPatternData(argument_function);
 
             auto it = key_to_index.find(like_first_argument);
             size_t idx = 0;
@@ -455,8 +458,9 @@ public:
             }
 
             per_key_data[idx].originals.push_back(argument);
-            per_key_data[idx].info.patterns.push_back(std::move(data));
-            if (conversion_failed)
+            if (data)
+                per_key_data[idx].info.patterns.push_back(std::move(*data));
+            else
                 per_key_data[idx].keep_originals = true;
         }
 
@@ -652,7 +656,7 @@ public:
     }
 private:
     /// The node being entered/left is an argument of an `or`: the top of `visit_stack` is that `or`'s argument list.
-    bool isArgumentOfOr() const
+    [[nodiscard]] bool isArgumentOfOr() const
     {
         if (visit_stack.size() < 2)
             return false;
@@ -660,17 +664,32 @@ private:
         return parent && parent->getFunctionName() == "or" && parent->getArgumentsNode().get() == visit_stack.back();
     }
 
-    bool canFlattenChain(const QueryTreeNodePtr & or_node) const
+    [[nodiscard]] bool canFlattenChain(const QueryTreeNodePtr & or_node) const
     {
         const auto & or_function = or_node->as<FunctionNode &>();
         if (!std::ranges::any_of(or_function.getArguments().getNodes(), isOrFunction))
             return true;
 
-        /// A chain with another branch gets no `indexHint`, so such a tree keeps its shape and its pattern groups keep theirs.
         QueryTreeNodes branches;
         collectFlattenedLogicalArguments(or_function, "or", branches);
-        if (!std::ranges::all_of(branches, isPatternBranch))
-            return false;
+        QueryTreeNodePtrWithHashMap<size_t> substrings_per_lhs;
+        for (const auto & branch : branches)
+        {
+            /// A chain with another branch gets no `indexHint`, so such a tree keeps its shape and its pattern groups keep theirs.
+            if (!isPatternBranch(branch))
+                return false;
+
+            /// Grouping moves a branch up to the first branch with the same left-hand side, where a `match` or a malformed pattern could throw instead of being skipped.
+            const auto & branch_function = branch->as<FunctionNode &>();
+            const auto data = getPatternData(branch_function);
+            if (!data || data->is_raw_regexp)
+                return false;
+
+            /// Parenthesized groups that each fit one `multiSearchAny` would merge into a group that does not.
+            if (data->is_substring
+                && ++substrings_per_lhs[branch_function.getArguments().getNodes()[0]] > std::numeric_limits<UInt8>::max())
+                return false;
+        }
 
         /// After `GROUP BY` a key is read from the aggregation result, so a tree that is or contains a key keeps its shape.
         const auto & keys = group_by_keys_stack.back();
