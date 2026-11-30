@@ -9,6 +9,10 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
+import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+<ExperimentalBadge />
+
 <Note>
 Integration with the Lakekeeper Catalog works with Iceberg tables only.
 This integration supports both AWS S3 and other cloud storage providers.
@@ -22,10 +26,8 @@ Lakekeeper is an open-source REST catalog implementation for Apache Iceberg that
 - **Cloud storage** integration with S3-compatible storage
 
 <Note>
-This catalog is enabled by default from version 26.12. On earlier versions, or when the `compatibility` setting is set to a version older than 26.12, enable it with:
-`SET allow_database_iceberg = 1;`
-
-On versions before 25.8, where the feature is experimental, use `SET allow_experimental_database_iceberg = 1;` instead.
+As this feature is experimental, you will need to enable it using:
+`SET allow_experimental_database_iceberg = 1;`
 </Note>
 
 ## Local Development Setup {#local-development-setup}
@@ -236,6 +238,8 @@ docker exec -it lakekeeper-clickhouse clickhouse-client
 Then create the database connection to the Lakekeeper catalog:
 
 ```sql
+SET allow_experimental_database_iceberg = 1;
+
 CREATE DATABASE demo
 ENGINE = DataLakeCatalog('http://lakekeeper:8181/catalog', 'minio', 'ClickHouse_Minio_P@ssw0rd')
 SETTINGS catalog_type = 'rest', storage_endpoint = 'http://minio:9002/warehouse-rest', warehouse = 'demo'

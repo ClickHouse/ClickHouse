@@ -1,4 +1,5 @@
 #include <Core/Settings.h>
+#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
@@ -14,6 +15,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_analyzer;
 }
 
 namespace ErrorCodes
@@ -52,9 +54,12 @@ ColumnsDescription TableFunctionView::getActualTableStructure(ContextPtr context
     chassert(create.children.size() == 1);
     chassert(create.children[0]->as<ASTSelectWithUnionQuery>());
 
-    /// The query argument is a part of the calling query, unless the call creates a table.
-    SharedHeader sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(
-        create.children[0], context, SelectQueryOptions().allowCompoundTableIdentifierQualification(!creates_table));
+    SharedHeader sample_block;
+
+    if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
+        sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(create.children[0], context);
+    else
+        sample_block = InterpreterSelectWithUnionQuery::getSampleBlock(create.children[0], context);
 
     return ColumnsDescription(sample_block->getNamesAndTypesList());
 }
@@ -63,9 +68,7 @@ StoragePtr TableFunctionView::executeImpl(
     const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool is_insert_query) const
 {
     auto columns = getActualTableStructure(context, is_insert_query);
-    auto res = std::make_shared<StorageView>(
-        StorageID(getDatabaseName(), table_name), create, columns, "", /* is_parameterized_view_ = */ false,
-        /* query_is_table_function_argument_ = */ !creates_table);
+    auto res = std::make_shared<StorageView>(StorageID(getDatabaseName(), table_name), create, columns, "");
     res->startup();
     return res;
 }
@@ -128,7 +131,7 @@ SELECT * FROM cluster(`cluster_name`, view(SELECT a, b, c FROM table_name));
 ## Related {#related}
 
 - [View Table Engine](/reference/engines/table-engines/special/view)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{}, {.allow_readonly = true});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, {.allow_readonly = true});
 }
 
 }

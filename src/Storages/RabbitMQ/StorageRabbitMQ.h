@@ -189,8 +189,6 @@ private:
     void startLoop();
     void stopLoop();
     void stopLoopIfNoReaders();
-    /// `loop_lock` is the caller's lock of `loop_mutex`.
-    bool restoreConnection(std::lock_guard<std::mutex> & loop_lock);
 
     static Names parseSettings(String settings_list);
     static AMQP::ExchangeType defineExchangeType(String exchange_type_);
@@ -202,7 +200,6 @@ private:
 
     void initRabbitMQ();
     void cleanupRabbitMQ() const;
-    void waitForConsumerChannelsToClose(const std::vector<std::weak_ptr<RabbitMQConsumer>> & consumers_snapshot) const;
 
     void bindExchange(AMQP::TcpChannel & rabbit_channel);
     void bindQueue(size_t queue_id, AMQP::TcpChannel & rabbit_channel);
