@@ -58,6 +58,7 @@ namespace Setting
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
     extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsUInt64 input_format_json_max_depth;
+    extern const SettingsBool input_format_json_infer_incomplete_types_as_strings;
     extern const SettingsBool input_format_json_try_infer_numbers_from_strings;
     extern const SettingsBool input_format_read_datetime_number_as_raw_value;
     extern const SettingsBool input_format_try_infer_dates;
@@ -821,6 +822,10 @@ public:
             return true;
         if (setting == FunctionResultSetting(Setting::allow_simdjson))
             return !functionIgnoresAllowSimdjson<Impl>() && isStringOrFixedString(removeNullable(removeLowCardinality(arguments[0])));
+        /// Text deeper than the limit is not parsed, and the result is the default value.
+        if (setting == FunctionResultSetting(Setting::input_format_json_max_depth)
+            && isStringOrFixedString(removeNullable(removeLowCardinality(arguments[0]))))
+            return true;
         return conversionResultDependsOnSetting(setting, arguments[0], getResultType());
     }
 
@@ -1850,7 +1855,7 @@ constexpr FunctionResultSetting json_typed_settings[] = {
     Setting::input_format_read_datetime_number_as_raw_value, Setting::input_format_json_try_infer_numbers_from_strings,
     Setting::input_format_try_infer_dates, Setting::input_format_try_infer_datetimes,
     Setting::input_format_try_infer_datetimes_only_datetime64, Setting::schema_inference_make_columns_nullable,
-    Setting::precise_float_parsing, Setting::date_time_input_format, Setting::cast_string_to_date_time_mode,
+    Setting::input_format_json_infer_incomplete_types_as_strings, Setting::precise_float_parsing, Setting::date_time_input_format, Setting::cast_string_to_date_time_mode,
     Setting::json_extract_use_cast_string_to_date_time_mode, Setting::json_extract_named_tuples_as_objects,
     Setting::session_timezone, Setting::date_time_overflow_behavior, Setting::allow_simdjson};
 
