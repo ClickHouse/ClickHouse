@@ -2422,9 +2422,11 @@ void registerStorageDeltaLake(StorageFactory & factory)
                         configuration = std::make_shared<StorageS3DeltaLakeConfiguration>(storage_settings);
                         break;
                     }
+#if USE_AZURE_BLOB_STORAGE
                     case ObjectStorageType::Azure:
                         configuration = std::make_shared<StorageAzureDeltaLakeConfiguration>(storage_settings);
                         break;
+#endif
                     case ObjectStorageType::Local:
                         configuration = std::make_shared<StorageLocalDeltaLakeConfiguration>(storage_settings);
                         break;
