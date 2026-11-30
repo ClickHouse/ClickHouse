@@ -5509,10 +5509,12 @@ struct ToStringMonotonicity
         if (const auto * low_cardinality_type = checkAndGetDataType<DataTypeLowCardinality>(type_ptr))
             type_ptr = low_cardinality_type->getDictionaryType().get();
 
-        /// Enum values are ordered by their numeric codes, even when wrapped in `Nullable`.
+        if (const auto * nullable_type = checkAndGetDataType<DataTypeNullable>(type_ptr))
+            type_ptr = nullable_type->getNestedType().get();
+
+        /// Enum values are ordered by their numeric codes.
         /// Their string labels need not have the same order.
-        const auto * nullable_type = checkAndGetDataType<DataTypeNullable>(type_ptr);
-        if (WhichDataType(nullable_type ? *nullable_type->getNestedType() : *type_ptr).isEnum())
+        if (WhichDataType(*type_ptr).isEnum())
             return not_monotonic;
 
         if (checkDataTypes<DataTypeFixedString>(type_ptr))
