@@ -118,7 +118,6 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 <Note>
 Lightweight updates are currently beta.
-Deleted rows can reappear after backup and restore when `lightweight_delete_mode = 'lightweight_update'` ([#90811](https://github.com/ClickHouse/ClickHouse/issues/90811)).
 If you run into problems, kindly open an issue in the [ClickHouse repository](https://github.com/clickhouse/clickhouse/issues).
 </Note>
 
