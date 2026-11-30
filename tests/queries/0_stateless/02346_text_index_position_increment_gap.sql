@@ -1,5 +1,9 @@
 -- `position_increment_gap` separates the elements of an `Array` row, so `hasPhrase` is exact and does not span elements.
 
+-- `row_id` of `mergeTreeTextIndex` is the physical row position, which a descending key
+-- (`force_primary_key_reverse_order`) reverses relative to `id`, so keep the key ascending.
+SET force_primary_key_reverse_order = 0;
+
 SET enable_analyzer = 1;
 SET enable_full_text_index = 1;
 SET use_skip_indexes = 1;
