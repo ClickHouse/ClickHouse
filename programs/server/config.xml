@@ -909,7 +909,7 @@
              however you can change this behaviour by setting this to true -->
         <table_engines_require_grant>false</table_engines_require_grant>
 
-        <!-- Whether SET ROLE is refused when the session or the query is readonly.
+        <!-- Whether `SET ROLE` and `SET DEFAULT ROLE` are refused when the session or the query is readonly.
              By default this setting is false. -->
         <readonly_restricts_set_role>false</readonly_restricts_set_role>
 
@@ -1859,7 +1859,6 @@
     <cpu_slot_preemption>true</cpu_slot_preemption>
     <cpu_slot_quantum_ns>10000000</cpu_slot_quantum_ns>
     <cpu_slot_preemption_timeout_ms>1000</cpu_slot_preemption_timeout_ms>
-    <cpu_slot_parking>true</cpu_slot_parking>
     -->
 
     <!-- Settings to tune cpu and memory overload warnings for system.warnings.
