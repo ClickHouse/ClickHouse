@@ -30,7 +30,7 @@ protected:
     void unsubscribeImpl() override;
     std::optional<NATSClient::Message> receiveImpl(UInt64 timeout_ms) override;
     std::optional<NATSClient::Message> acceptMessage(NATSClient::Message message) override;
-    std::vector<String> drainBeforeUnsubscribe() override;
+    void drainBeforeUnsubscribe(std::vector<String> & replies) override;
     void keepReceivingWhileIdle() override;
 
 private:

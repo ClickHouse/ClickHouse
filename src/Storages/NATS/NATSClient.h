@@ -203,7 +203,7 @@ private:
     UInt64 next_sid = 1;
     String inbox_prefix;
     UInt64 next_inbox = 0;
-    /// The subscription to `<inbox_prefix>.*` for the replies of `request`, created on its first use.
+    /// The subscription to `<inbox_prefix>.r.*` for the replies of `request`, created on its first use.
     UInt64 replies_sid = 0;
     /// The reply subject that `request` waits for. Other messages on `replies_sid` are dropped.
     String awaited_reply;

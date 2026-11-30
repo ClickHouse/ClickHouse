@@ -1115,7 +1115,9 @@ void Connection::skipBytes(size_t size, Clock::time_point deadline)
 
 String Connection::newInbox()
 {
-    return fmt::format("{}.{}", inbox_prefix, next_inbox++);
+    /// Not under `<inbox_prefix>.r.*`, the subscription for the replies of `request`: a message that matched both would be
+    /// delivered twice.
+    return fmt::format("{}.i.{}", inbox_prefix, next_inbox++);
 }
 
 Message Connection::request(const String & subject, std::string_view data, Poco::Timespan timeout)
@@ -1124,7 +1126,7 @@ Message Connection::request(const String & subject, std::string_view data, Poco:
     {
         /// Confirmed before the request is published: if the server refuses the subscription (e.g. no permission for the
         /// inbox), the request fails without having been published, so that a retry does not publish it twice.
-        replies_sid = subscribe(inbox_prefix + ".*", "");
+        replies_sid = subscribe(inbox_prefix + ".r.*", "");
         try
         {
             flush();
@@ -1136,7 +1138,7 @@ Message Connection::request(const String & subject, std::string_view data, Poco:
         }
     }
 
-    const String reply_subject = newInbox();
+    const String reply_subject = fmt::format("{}.r.{}", inbox_prefix, next_inbox++);
     publish(subject, reply_subject, data);
     awaited_reply = reply_subject;
     SCOPE_EXIT({

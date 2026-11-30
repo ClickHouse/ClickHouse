@@ -91,6 +91,7 @@ extern const NATSSettingsString nats_username;
 }
 
 static const auto RESCHEDULE_MS = 500;
+static constexpr size_t KEEPALIVE_DURING_STREAMING_MS = 200;
 static const auto MAX_THREAD_WORK_DURATION_MS = 60000;
 
 
@@ -1111,6 +1112,16 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
 
     {
         CompletedPipelineExecutor executor(block_io.pipeline);
+        /// The pipeline runs in other threads, and this one keeps the connections of the consumers alive meanwhile: the
+        /// tasks of the schedule pool that do it otherwise may have no thread while streaming tasks occupy all of them.
+        executor.setCancelCallback(
+            [this]
+            {
+                for (const auto & consumer : getCreatedConsumers())
+                    consumer->keepAlive();
+                return false;
+            },
+            KEEPALIVE_DURING_STREAMING_MS);
         executor.execute();
     }
 

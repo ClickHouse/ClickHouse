@@ -449,8 +449,7 @@ void INATSConsumer::finishAndReturnUnprocessed(SkippedMessages skipped_messages_
     {
         try
         {
-            auto drained = drainBeforeUnsubscribe();
-            unprocessed.insert(unprocessed.end(), drained.begin(), drained.end());
+            drainBeforeUnsubscribe(unprocessed);
         }
         catch (...)
         {
