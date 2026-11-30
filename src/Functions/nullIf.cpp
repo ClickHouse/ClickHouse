@@ -1,6 +1,8 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Core/ColumnNumbers.h>
@@ -9,6 +11,12 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+COMPARISON_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
+}
+
 namespace
 {
 
@@ -19,6 +27,9 @@ class FunctionNullIf final : public IFunction
 {
 public:
     static constexpr auto name = "nullIf";
+
+    /// Of the `equals` it is computed with.
+    static constexpr FunctionResultSetting result_settings[] = {COMPARISON_RESULT_SETTINGS(LIST_RESULT_SETTING)};
 
     static FunctionPtr create(ContextPtr context)
     {
@@ -34,6 +45,12 @@ public:
     [[nodiscard]] std::string getName() const override
     {
         return name;
+    }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return arguments.size() != 2 || comparisonResultDependsOnSetting(setting, arguments[0], arguments[1]);
     }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }

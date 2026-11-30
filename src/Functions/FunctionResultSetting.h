@@ -75,6 +75,22 @@ struct CapturedResultSettings
     M(Bool, output_format_trim_fixed_string) \
     M(Bool, output_format_values_escape_quote_with_quote)
 
+/// The settings of comparisons, also of the functions that compare their arguments, e.g. `nullIf`. See `comparisonResultDependsOnSetting`.
+#define COMPARISON_RESULT_SETTINGS(M) \
+    M(Bool, decimal_check_overflow) \
+    M(Bool, validate_enum_literals_in_operators) \
+    M(Bool, use_variant_default_implementation_for_comparisons) \
+    M(DateTimeInputFormat, cast_string_to_date_time_mode) \
+    M(DateTimeOverflowBehavior, date_time_overflow_behavior) \
+    M(Timezone, session_timezone) \
+    M(String, bool_true_representation) \
+    M(String, bool_false_representation) \
+    M(Bool, precise_float_parsing)
+
+/// For the lists of settings of the form `M(TYPE, NAME)`.
+#define DECLARE_RESULT_SETTING(TYPE, NAME) extern const Settings##TYPE NAME;
+#define LIST_RESULT_SETTING(TYPE, NAME) Setting::NAME,
+
 #define DECLARE_TEXT_WRITING_RESULT_SETTING(TYPE, NAME) extern const Settings##TYPE NAME;
 #define LIST_TEXT_WRITING_RESULT_SETTING(TYPE, NAME) Setting::NAME,
 #define LIST_JSON_WRITING_RESULT_SETTING(NAME) Setting::NAME,
