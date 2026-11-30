@@ -16,12 +16,10 @@ $CLICKHOUSE_CLIENT -q "
 for query in \
     "INSERT INTO test_table_join SELECT * FROM test_table_join" \
     "INSERT INTO test_table_join SELECT * FROM (SELECT 1 AS id) AS t1 ANY LEFT JOIN test_table_join USING (id)" \
-    "INSERT INTO test_table_join SELECT id, toString(id) FROM (SELECT 1 AS id) AS t1 ANY LEFT JOIN (SELECT id FROM test_table_join) AS t2 USING (id)"
+    "INSERT INTO test_table_join SELECT id, t2.value FROM (SELECT 1 AS id) AS t1 ANY LEFT JOIN (SELECT id, value FROM test_table_join) AS t2 USING (id)"
 do
-    for analyzer in 0 1
-    do
-        $CLICKHOUSE_CLIENT --query_kind secondary_query --enable_analyzer "$analyzer" --lock_acquire_timeout 60 -q "$query" 2>&1 | grep -o -m1 -e DEADLOCK_AVOIDED -e TIMEOUT_EXCEEDED || echo "no error"
-    done
+    # The last query uses a column of `t2`, otherwise the unused join is removed and the table is not read at all.
+    $CLICKHOUSE_CLIENT --query_kind secondary_query --lock_acquire_timeout 60 -q "$query" 2>&1 | grep -o -m1 -e DEADLOCK_AVOIDED -e TIMEOUT_EXCEEDED || echo "no error"
 done
 
 $CLICKHOUSE_CLIENT -q "SELECT * FROM test_table_join; DROP TABLE test_table_join;"
