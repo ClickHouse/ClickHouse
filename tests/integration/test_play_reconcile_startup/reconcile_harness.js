@@ -398,7 +398,7 @@ function makeHistory(initialState, location) {
 
 /// ----- Context assembly -------------------------------------------------------------------
 
-function makeContext({ href, historyState, seedTabs, seedMeta, openDelayMs, wasmInstantiateDelayMs, disableWasm }) {
+function makeContext({ href, historyState, seedTabs, seedMeta, openDelayMs, wasmInstantiateDelayMs, disableWasm, autofillDetection }) {
     const document = makeDocument();
     const location = makeLocation(href);
     const history = makeHistory(historyState, location);
@@ -461,6 +461,9 @@ function makeContext({ href, historyState, seedTabs, seedMeta, openDelayMs, wasm
         /// `disableWasm` removes `WebAssembly` outright (`wasmAvailable()` is false), so the
         /// lexer NEVER becomes available — the window where even the debounced persist and a
         /// later reload cannot rebuild the parameter snapshot.
+        /// `autofillDetection` gives the page `CSS.supports` for `:autofill`, so `isAutofilled` asks
+        /// the field (`matches`); without it no field is ever reported as autofilled.
+        CSS: autofillDetection ? { supports: (condition) => condition === 'selector(:autofill)' } : undefined,
         WebAssembly: disableWasm
             ? undefined
             : wasmInstantiateDelayMs
@@ -1937,6 +1940,62 @@ async function main() {
                 new URL(r.sandbox.location.href).searchParams.get('run') === null, r.sandbox.location.href);
             check('run-link-silent-refill', `the query stays in the editor (${what})`,
                 vm.runInContext('query_area.value', r.sandbox) === q, vm.runInContext('query_area.value', r.sandbox));
+        }
+    }
+
+    /// Guard (silent refill of an obsolete password before a `run=1` link of an implicit run): the
+    /// password manager may refill the linked account together with an old password although the
+    /// login is remembered as passwordless. The launch drops such a password
+    /// (`dropAutofilledStalePassword`), so the verification of the refilled login must drop it too,
+    /// or the server rejects the old password and the auto-run is refused although the launch would
+    /// authenticate. A password of a login not remembered as passwordless is kept and verified.
+    for (const [remembered_passwordless, expect_run, what] of [
+        [true, true, 'the login is remembered as passwordless'],
+        [false, false, 'the login is not remembered as passwordless'],
+    ]) {
+        const q = 'SELECT 7';
+        const run_passwords = [];
+        const probes = [];
+        const r = await runScenario(js, {
+            href: base + '?run=1&implicit_user=alice#' + Buffer.from(q, 'utf8').toString('base64'),
+            historyState: null,
+            seedTabs: [],
+            seedMeta: null,
+            autofillDetection: true,
+            afterBoot: (sandbox) => {
+                vm.runInContext(`
+                    user_elem.value = 'alice';
+                    password_elem.value = 'old';
+                    password_elem.matches = (selector) => selector === ':autofill';
+                    if (${remembered_passwordless})
+                        localStorage.setItem(PASSWORDLESS_LOGINS_KEY, JSON.stringify([passwordlessLoginKey(url_elem.value, 'alice')]));
+                `, sandbox);
+                sandbox.postAll = async () => { run_passwords.push(vm.runInContext('password_elem.value', sandbox)); };
+                sandbox.fetch = async (url, options) => {
+                    probes.push({ url: String(url), body: options && options.body });
+                    /// The server accepts alice only without a password.
+                    const accepted = !/[?&]password=/.test(String(url));
+                    return {
+                        ok: accepted,
+                        status: accepted ? 200 : 403,
+                        headers: { get: () => null },
+                        text: async () => '',
+                        json: async () => ({ v: 'test', t: 0, u: 'alice' }),
+                    };
+                };
+            },
+        });
+        await sleep(50);
+        const verifications = probes.filter(p => String(p.body).includes('currentUser()') && /[?&]user=alice(&|$)/.test(p.url));
+        check('run-link-stale-password-refill', `the refilled login is verified (${what})`,
+            verifications.length > 0, probes);
+        check('run-link-stale-password-refill', `the verification sends the password only if the launch keeps it (${what})`,
+            verifications.every(p => /[?&]password=/.test(p.url) === !remembered_passwordless), verifications);
+        check('run-link-stale-password-refill', `the query is auto-run only when the verification authenticates (${what})`,
+            JSON.stringify(run_passwords) === JSON.stringify(expect_run ? [''] : []), run_passwords);
+        if (!expect_run) {
+            check('run-link-stale-password-refill', `the refused link no longer carries run=1 (${what})`,
+                new URL(r.sandbox.location.href).searchParams.get('run') === null, r.sandbox.location.href);
         }
     }
 

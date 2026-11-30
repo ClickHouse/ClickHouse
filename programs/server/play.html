@@ -22249,6 +22249,11 @@ function runDeferredStartupQuery() {
         postAll();   /// saves history itself on completion
         return;
     }
+    /// The verification below is a request with the live credentials, so it must check the ones the
+    /// launch (`postAll`) will send: an autofilled password for a login remembered as passwordless is
+    /// dropped first (see `dropAutofilledStalePassword`), or the server would reject the stale password
+    /// and the auto-run would be refused although the launch itself would authenticate.
+    dropAutofilledStalePassword();
     const tab = getActiveTab();
     const explicit_user = effectiveConnectionUser(url_elem.value, user_elem.value);
     if (explicit_user && explicit_user !== implicit_user_from_url) {
