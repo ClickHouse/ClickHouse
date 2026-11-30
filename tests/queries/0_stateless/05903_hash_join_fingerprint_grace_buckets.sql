@@ -22,11 +22,11 @@ SETTINGS experimental_join_fingerprint_mode = 0, log_comment = '05903_ordinary';
 SELECT count(), sum(b.v) FROM fp_grace_probe AS p ALL INNER JOIN fp_grace_build AS b USING (k)
 SETTINGS experimental_join_fingerprint_mode = 4, log_comment = '05903_auto';
 
--- The query still has many probe rows, but splitting every input block leaves too few local lookups.
+-- Even if a bucket receives all 2,048 probes together, it cannot fill the admission sample.
 SELECT count(), sum(b.v)
-FROM (SELECT intHash64(if(number = 262143, 4, 2 * number + 1)) AS k FROM numbers(262144)) AS p
+FROM (SELECT intHash64(if(number = 2047, 4, 2 * number + 1)) AS k FROM numbers(2048)) AS p
 ALL INNER JOIN fp_grace_build AS b USING (k)
-SETTINGS experimental_join_fingerprint_mode = 4, max_block_size = 1024, log_comment = '05903_small_blocks';
+SETTINGS experimental_join_fingerprint_mode = 4, log_comment = '05903_short_probe';
 
 SYSTEM FLUSH LOGS query_log;
 WITH (SELECT lower(value) IN ('aarch64', 'arm64') FROM system.build_options WHERE name = 'SYSTEM_PROCESSOR') AS is_arm
@@ -37,7 +37,7 @@ SELECT log_comment,
        ProfileEvents['HashJoinFingerprintTables'] = if(is_arm AND log_comment = '05903_auto', 2, 0)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-  AND log_comment IN ('05903_auto', '05903_ordinary', '05903_small_blocks')
+  AND log_comment IN ('05903_auto', '05903_ordinary', '05903_short_probe')
 ORDER BY log_comment, event_time_microseconds DESC LIMIT 1 BY log_comment;
 DROP TABLE fp_grace_probe;
 DROP TABLE fp_grace_build;

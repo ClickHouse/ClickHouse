@@ -797,6 +797,13 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions
     return estimateRelationStatsUnderFilter(node, /*filter=*/nullptr, options);
 }
 
+static bool isUnrestrictedFingerprintRead(const ReadFromMergeTree & reading)
+{
+    return !reading.isParallelReadingFromReplicas() && !reading.getDistributedReadBucketCount()
+        && !(reading.getInputOrder() && reading.getInputOrder()->limit) && !readMayFilterRows(reading)
+        && !reading.isSelectedForTopKFilterOptimization() && reading.getJoinRuntimeFiltersForIndexAnalysis().empty();
+}
+
 /// Both planning and late invalidation follow the same physical input. Rechecking its shape after
 /// rewrites must not repeat range analysis or scan the parts of an unrelated build table.
 static const IQueryPlanStep * fingerprintProbeSource(const QueryPlan::Node & probe)
@@ -826,11 +833,7 @@ static const IQueryPlanStep * fingerprintProbeSource(const QueryPlan::Node & pro
         return memory->getExactReadRows() ? memory : nullptr;
 
     const auto * reading = typeid_cast<const ReadFromMergeTree *>(node->step.get());
-    if (!reading || reading->isParallelReadingFromReplicas() || reading->getDistributedReadBucketCount()
-        || (reading->getInputOrder() && reading->getInputOrder()->limit) || readMayFilterRows(*reading)
-        || reading->isSelectedForTopKFilterOptimization() || !reading->getJoinRuntimeFiltersForIndexAnalysis().empty())
-        return nullptr;
-    return reading;
+    return reading && isUnrestrictedFingerprintRead(*reading) ? reading : nullptr;
 }
 
 bool hasUnfilteredFingerprintProbeSource(const QueryPlan::Node & probe)
@@ -838,7 +841,7 @@ bool hasUnfilteredFingerprintProbeSource(const QueryPlan::Node & probe)
     return fingerprintProbeSource(probe) != nullptr;
 }
 
-std::optional<UInt64> getFingerprintProbeRows(const QueryPlan::Node & probe)
+std::optional<UInt64> getFingerprintProbeRows(const QueryPlan::Node & probe, const FindSingleNodeRead & find_single_node_read)
 {
     const auto * source = fingerprintProbeSource(probe);
     if (!source)
@@ -846,11 +849,18 @@ std::optional<UInt64> getFingerprintProbeRows(const QueryPlan::Node & probe)
     if (const auto * memory = typeid_cast<const ReadFromMemoryStorageStep *>(source))
         return memory->getExactReadRows();
     const auto * reading = assert_cast<const ReadFromMergeTree *>(source);
-    /// The range analysis counts rows directly. A local full read can use that count without deriving
-    /// column statistics or consulting cardinality hints used by the join-order optimizer.
+    /// A parallel-replicas probe plan can lack index conditions until it adopts the single-node read.
+    /// Only use cached range counts from these reads: choosing a lookup method need not analyze indexes.
     auto analysis = reading->getAnalyzedResult();
+    if (!analysis && find_single_node_read)
+    {
+        reading = find_single_node_read(*reading);
+        if (!reading || !isUnrestrictedFingerprintRead(*reading))
+            return std::nullopt;
+        analysis = reading->getAnalyzedResult();
+    }
     if (!analysis)
-        analysis = analyzeRangesForRowEstimate(*reading);
+        analysis = reading->getAnalyzedResultForEstimation();
     if (!analysis || analysis->exact_ranges_excluded || analysis->index_analysis_was_already_done_on_initiator)
         return std::nullopt;
     if (analyzeReadCoverage(*reading, analysis->parts_with_ranges, /*has_plan_time_filter=*/false).mayDropRows(analysis->selected_rows))

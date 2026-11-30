@@ -55,7 +55,8 @@ SELECT log_comment, ProfileEvents['HashJoinBuiltWithParallelLayout'] = 1,
        ProfileEvents['HashJoinFingerprintTables'] = (expected_buckets > 0),
        ProfileEvents['HashJoinAutoFingerprintDisabledBuckets'] = 0
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, '05904_')
+WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+  AND log_comment IN ('05904_k32_0', '05904_k32_1', '05904_k32_2', '05904_k32_4', '05904_k64_4', '05904_uniform_4')
 ORDER BY log_comment, event_time_microseconds DESC LIMIT 1 BY log_comment;
 
 DROP TABLE fp_parts_probe;

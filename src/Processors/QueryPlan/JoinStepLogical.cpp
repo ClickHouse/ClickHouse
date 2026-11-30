@@ -2833,7 +2833,8 @@ void JoinStepLogical::buildPhysicalJoin(
         /// Index preparation needs enough physical probes to repay its cost. Join-order estimates can include
         /// assumed array lengths or an upper bound on the number of groups.
         if (!join_step->auto_fingerprint_probe_estimate_disabled && join_settings.experimental_join_fingerprint_mode == 4)
-            join_step->join_algorithm_params->probe_rows_estimation = QueryPlanOptimizations::getFingerprintProbeRows(*node.children[0]);
+            join_step->join_algorithm_params->probe_rows_estimation
+                = QueryPlanOptimizations::getFingerprintProbeRows(*node.children[0], optimization_settings.find_single_node_read);
 #endif
 
         join_step->join_algorithm_params->sender_estimated_small_right_side = join_step->sender_estimated_small_right_side;
