@@ -1,7 +1,8 @@
--- Tags: zookeeper, no-parallel, no-fasttest, no-replicated-database, no-random-merge-tree-settings
+-- Tags: zookeeper, no-parallel, no-fasttest, no-replicated-database, no-random-merge-tree-settings, no-shared-merge-tree
 -- Tag no-parallel: the failpoint is global and would fail the settings `ALTER`s of concurrent tests
 -- Tag no-fasttest: tests that enable a failpoint must run alone, and such tests are kept out of the fast test
 -- Tag no-replicated-database: `ALTER`s of replicated and non-replicated types cannot be mixed in one query
+-- Tag no-shared-merge-tree: the failpoint `rmt_alter_settings_fail_before_metadata_install` exists only in `StorageReplicatedMergeTree`
 
 -- A settings `ALTER` of `ReplicatedMergeTree` publishes the new live settings, then installs the metadata
 -- recomputed from them (here: without `auto_minmax_index__block_number`), then commits the definition.
