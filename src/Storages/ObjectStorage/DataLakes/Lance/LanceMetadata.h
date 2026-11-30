@@ -47,7 +47,9 @@ public:
     std::optional<DataLakeTableStateSnapshot> getTableStateSnapshot(ContextPtr local_context) const override;
     std::unique_ptr<StorageInMemoryMetadata> buildStorageMetadataFromState(
         const DataLakeTableStateSnapshot & state, ContextPtr local_context) const override;
-    bool shouldReloadSchemaForConsistency(ContextPtr) const override { return true; }
+    /// A table keeps the columns it was created with, unless `lance_reload_schema_for_consistency` is enabled.
+    /// The columns that a query reads are checked against the pinned dataset version in `makeReadPipe`.
+    bool shouldReloadSchemaForConsistency(ContextPtr local_context) const override;
     bool supportsDistributedReadWithExplicitSchema() const override { return true; }
 
     ReadFromFormatInfo prepareReadingFromFormat(

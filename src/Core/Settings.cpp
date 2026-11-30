@@ -7318,6 +7318,14 @@ If enabled, schema is reloaded from the DeltaLake metadata before each query exe
 consistency between the schema used during query analysis and the schema used during execution.
 )", 0, \
         {"26.3", false, false, "New setting to control whether DeltaLake reloads schema before each query for consistency."}) \
+    DECLARE(Bool, lance_reload_schema_for_consistency, false, R"(
+If enabled, the columns of a `LanceLocal` or `LanceS3` table are reloaded from the Lance dataset before each query, so the
+table follows the schema changes of the dataset and exposes all of its columns.
+
+By default, the table keeps the columns it was created with, which can be a subset of the columns of the dataset. A query
+that uses a column which is missing from the dataset version it reads, or has another type there, returns an exception.
+)", 0, \
+        {"26.12", false, false, "New setting to control whether a Lance table reloads its columns from the dataset before each query."}) \
     DECLARE(Bool, lance_query_dataset_reuse, true, R"(
 If enabled, Lance reuses a single dataset handle (and the process-wide Tokio runtime) within one query
 for snapshot pin, schema load, and scan. Disable only for debugging.

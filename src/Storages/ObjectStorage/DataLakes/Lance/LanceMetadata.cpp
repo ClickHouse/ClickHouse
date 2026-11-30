@@ -17,7 +17,9 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/Set.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/SelectQueryInfo.h>
 #include <algorithm>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
@@ -81,6 +83,7 @@ extern const SettingsUInt64 lance_batch_queue_bytes;
 extern const SettingsUInt64 lance_max_batch_sources;
 extern const SettingsBool lance_enable_fragment_parallelism;
 extern const SettingsBool lance_enable_predicate_pushdown;
+extern const SettingsBool lance_reload_schema_for_consistency;
 extern const SettingsString lance_fragment_pack_mode;
 extern const SettingsUInt64 lance_max_fragment_packs;
 extern const SettingsUInt64 lance_min_rows_per_pack;
@@ -849,6 +852,39 @@ void validateExplicitLanceSchema(const NamesAndTypesList & explicit_schema, cons
     }
 }
 
+/// A table keeps the columns it was created with (see `lance_reload_schema_for_consistency`), and a distributed
+/// worker reads with the columns sent by the initiator, so the columns of a query are not necessarily the columns of
+/// the dataset version it reads. The predicate pushdown, the scan and the decoding of the batches all assume that a
+/// column has the type it has in that version, so a column that is missing there or has another type is refused
+/// by `throwNoColumnInDatasetVersion` and `checkColumnTypeInDatasetVersion`.
+constexpr auto column_differs_from_dataset_hint
+    = "Recreate the table, or enable the setting `lance_reload_schema_for_consistency` to reload its columns from the dataset";
+
+[[noreturn]] void throwNoColumnInDatasetVersion(const String & name, UInt64 version)
+{
+    throw Exception(
+        ErrorCodes::BAD_ARGUMENTS,
+        "Column `{}` does not exist in version {} of the Lance dataset. {}",
+        name,
+        version,
+        column_differs_from_dataset_hint);
+}
+
+void checkColumnTypeInDatasetVersion(const String & name, const DataTypePtr & type, const DataTypePtr & type_in_dataset, UInt64 version)
+{
+    if (type_in_dataset->equals(*type))
+        return;
+
+    throw Exception(
+        ErrorCodes::BAD_ARGUMENTS,
+        "Column `{}` has type `{}` in the table, but type `{}` in version {} of the Lance dataset. {}",
+        name,
+        type->getName(),
+        type_in_dataset->getName(),
+        version,
+        column_differs_from_dataset_hint);
+}
+
 }
 
 LanceMetadata::LanceMetadata(ObjectStoragePtr object_storage_, StorageObjectStorageConfigurationWeakPtr configuration_)
@@ -886,6 +922,11 @@ void LanceMetadata::createInitial(
 bool LanceMetadata::operator==(const IDataLakeMetadata & other) const
 {
     return typeid(other) == typeid(LanceMetadata);
+}
+
+bool LanceMetadata::shouldReloadSchemaForConsistency(ContextPtr local_context) const
+{
+    return local_context->getSettingsRef()[Setting::lance_reload_schema_for_consistency];
 }
 
 NamesAndTypesList LanceMetadata::getTableSchema(ContextPtr local_context) const
@@ -1220,40 +1261,37 @@ Pipe LanceMetadata::makeReadPipe(
         if (names_to_read.emplace(column_name).second)
             columns_to_read.emplace_back(column_name, column_type);
     };
+
+    /// The columns of the query are checked against the pinned dataset version, see `checkColumnTypeInDatasetVersion`.
+    const auto get_pinned_physical_columns = [&]() -> const NamesAndTypesList &
+    {
+        if (!pinned_physical_columns)
+            pinned_physical_columns = dataset.tableSchema(snapshot, local_context, cancel_handle);
+        return *pinned_physical_columns;
+    };
+
     if (!effective_need_only_count)
     {
         for (const auto & column : read_from_format_info.requested_columns)
-            add_column_to_read(column.getNameInStorage(), column.getTypeInStorage());
+        {
+            const String name_in_storage = column.getNameInStorage();
+            const auto column_in_dataset = get_pinned_physical_columns().tryGetByName(name_in_storage);
+            if (!column_in_dataset)
+                throwNoColumnInDatasetVersion(name_in_storage, snapshot.version);
+            checkColumnTypeInDatasetVersion(name_in_storage, column.getTypeInStorage(), column_in_dataset->type, snapshot.version);
+            add_column_to_read(name_in_storage, column.getTypeInStorage());
+        }
     }
 
     const auto residual_physical_columns = collectResidualPhysicalColumns(
         format_filter_info, requested_virtual_columns, predicate_pushdown.is_complete);
-    if (!residual_physical_columns.empty())
+    for (const auto & column : residual_physical_columns)
     {
-        if (!pinned_physical_columns)
-            pinned_physical_columns = dataset.tableSchema(snapshot, local_context, cancel_handle);
-        for (const auto & column : residual_physical_columns)
-        {
-            const auto resolved = Lance::tryResolveColumnInDataset(column.name, *pinned_physical_columns);
-            if (!resolved)
-            {
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "Residual `Lance` predicate requires missing physical column '{}'",
-                    column.name);
-            }
-            const auto resolved_type = resolved->getType();
-            if (!resolved_type->equals(*column.type))
-            {
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "Residual `Lance` predicate requires column '{}' with type '{}', but the pinned dataset schema has type '{}'",
-                    column.name,
-                    column.type->getName(),
-                    resolved_type->getName());
-            }
-            add_column_to_read(resolved->name_in_storage, resolved->type_in_storage);
-        }
+        const auto resolved = Lance::tryResolveColumnInDataset(column.name, get_pinned_physical_columns());
+        if (!resolved)
+            throwNoColumnInDatasetVersion(column.name, snapshot.version);
+        checkColumnTypeInDatasetVersion(column.name, column.type, resolved->getType(), snapshot.version);
+        add_column_to_read(resolved->name_in_storage, resolved->type_in_storage);
     }
     const Names scan_projection = columns_to_read.getNames();
     const bool use_row_count_source = scan_projection.empty() && residual_physical_columns.empty();

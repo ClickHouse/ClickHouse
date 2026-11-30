@@ -94,6 +94,24 @@ ENGINE = LanceS3(lance_conf, filename = 'dataset.lance');
 
 If an explicit column is missing from the dataset or has an incompatible type, ClickHouse returns `BAD_ARGUMENTS`.
 
+The explicit schema can list a subset of the columns of the dataset. The table then has only these columns:
+
+```sql
+CREATE TABLE lance_table_ids
+(
+    id UInt64
+)
+ENGINE = LanceS3(lance_conf, filename = 'dataset.lance');
+```
+
+## Schema changes of the dataset {#schema-changes-of-the-dataset}
+
+A table keeps the columns it was created with, whether they were specified explicitly or inferred from the dataset. It does not follow the schema changes of the dataset: a column added to the dataset later is not visible in the table. If a query uses a column that is missing from the dataset version it reads, or has another type there, ClickHouse returns `BAD_ARGUMENTS`. Queries that use only the other columns keep working.
+
+To make a table follow the dataset, enable the `lance_reload_schema_for_consistency` setting. The columns of the table are then reloaded from the dataset before each query, so the table exposes all the columns of the dataset, including the ones that are not in its explicit schema.
+
+The `lanceLocal`, `lanceS3`, and `lanceS3Cluster` table functions infer the schema from the dataset version they read, so they always see the current columns of the dataset.
+
 ## Data types {#data-types}
 
 `LanceS3` supports primitive numeric and string types, decimals, `Date32`, timestamps, time and duration types, `Array`, named `Tuple`, and `Map`. Nullability is preserved recursively where the corresponding ClickHouse type can represent it.
