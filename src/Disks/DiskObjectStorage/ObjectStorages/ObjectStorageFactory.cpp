@@ -274,8 +274,11 @@ static void registerHDFSObjectStorage(ObjectStorageFactory & factory)
             {
                 /// `libhdfs3` resolves the name node by itself, so it is registered together with its port.
                 /// The data nodes are discovered by the library and stay subject to `remote_url_allow_hosts`.
+                /// A URI without a port names an HA name service: `libhdfs3` takes its name nodes from its own
+                /// configuration, which is not known here, so they stay subject to `remote_url_allow_hosts` as well.
                 const Poco::URI endpoint_uri = parseURI(uri);
-                NameResolutionFilter::addInternalEndpoint(endpoint_uri.getHost(), endpoint_uri.getPort());
+                if (endpoint_uri.getPort() != 0)
+                    NameResolutionFilter::addInternalEndpoint(endpoint_uri.getHost(), endpoint_uri.getPort());
             }
 
             std::unique_ptr<HDFSObjectStorageSettings> settings = std::make_unique<HDFSObjectStorageSettings>(
