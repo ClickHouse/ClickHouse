@@ -2,6 +2,9 @@ import pytest
 import datetime
 import logging
 import time
+
+import pika
+import requests
 from helpers.cluster import ClickHouseCluster
 from . import poll_direct_select_result
 
@@ -236,56 +239,58 @@ def test_attach_detach_rabbitmq_with_materialized_view(started_cluster):
 
 def test_idle_loop_shutdown_completes_promptly(started_cluster):
     """
-    When the consumers are idle (no pending messages), shutdown/deactivation must
-    complete promptly, also while a source waits for messages.
+    Shutdown must complete promptly while a source waits for messages: one message is delivered and the block waits for
+    more until the flush interval of a minute, so the restart happens while the source is in its wait.
     """
+
+    queue = "test_idle_shutdown_queue"
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    connection = pika.BlockingConnection(
+        pika.ConnectionParameters(started_cluster.rabbitmq_ip, started_cluster.rabbitmq_port, "/", credentials)
+    )
+    channel = connection.channel()
+    channel.queue_delete(queue=queue)
+    channel.queue_declare(queue=queue, durable=True)
 
     instance.query("DROP DATABASE IF EXISTS test SYNC")
     instance.query("DROP DATABASE IF EXISTS test_idle SYNC")
     instance.query("CREATE DATABASE test_idle ENGINE=Atomic")
 
     instance.query(
-        """
-        CREATE TABLE test_idle.destination (
-            key UInt64,
-            value String
-        ) ENGINE = MergeTree()
-        ORDER BY key
-    """
-    )
-
-    instance.query(
-        """
-        CREATE TABLE test_idle.rabbitmq_queue (
-            key UInt64,
-            value String
-        ) ENGINE = RabbitMQ
-        SETTINGS
-            rabbitmq_host_port = 'rabbitmq1:5672',
-            rabbitmq_exchange_name = 'test_idle_shutdown_exchange',
-            rabbitmq_exchange_type = 'fanout',
-            rabbitmq_format = 'JSONEachRow',
-            rabbitmq_username = 'root',
-            rabbitmq_password = 'clickhouse',
-            rabbitmq_flush_interval_ms = 100,
-            rabbitmq_max_block_size = 100
-    """
-    )
-
-    instance.query(
-        """
+        f"""
+        CREATE TABLE test_idle.destination (key UInt64) ENGINE = MergeTree() ORDER BY key;
+        CREATE TABLE test_idle.rabbitmq_queue (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS
+                rabbitmq_host_port = 'rabbitmq1:5672',
+                rabbitmq_queue_consume = 1,
+                rabbitmq_queue_base = '{queue}',
+                rabbitmq_format = 'JSONEachRow',
+                rabbitmq_username = 'root',
+                rabbitmq_password = 'clickhouse',
+                rabbitmq_flush_interval_ms = 60000,
+                rabbitmq_max_block_size = 1000;
         CREATE MATERIALIZED VIEW test_idle.consumer TO test_idle.destination AS
-        SELECT key, value FROM test_idle.rabbitmq_queue
-    """
+            SELECT key FROM test_idle.rabbitmq_queue;
+        """
     )
-
-    # Wait for streaming to start; the consumers are idle (no messages).
     instance.wait_for_log_line("Started streaming to .* attached views")
+    channel.basic_publish(exchange="", routing_key=queue, body='{"key": 1}')
 
-    # Restart without publishing any messages.
+    # The broker counts the message as delivered and not acknowledged: the source has it and waits for more.
+    deadline = time.monotonic() + 60
+    while True:
+        info = requests.get(
+            f"http://{started_cluster.rabbitmq_ip}:{started_cluster.rabbitmq_management_port}/api/queues/%2F/{queue}",
+            auth=("root", "clickhouse"),
+            timeout=30,
+        ).json()
+        if info.get("messages_unacknowledged") == 1:
+            break
+        assert time.monotonic() < deadline, f"the message was not delivered to the source: {info}"
+        time.sleep(0.2)
+
     instance.restart_clickhouse()
-
-    instance.query("SYSTEM FLUSH LOGS")
 
     registry_shutdown_time = get_last_event_time(
         "StreamingStorageRegistry", "Will shutdown 1 queue storages"
@@ -303,17 +308,19 @@ def test_idle_loop_shutdown_completes_promptly(started_cluster):
     assert registry_shutdown_time < rabbit_shutdown_time
     assert rabbit_shutdown_time < registry_already_shutdown_time
 
-    # The idle loop must not block shutdown for a long time.
+    # The waiting source must not hold back the shutdown until the flush interval of a minute.
     shutdown_duration = (
         rabbit_shutdown_time - registry_shutdown_time
     ).total_seconds()
-    logging.info(f"Idle loop shutdown took {shutdown_duration:.2f}s")
+    logging.info(f"Shutdown with a waiting source took {shutdown_duration:.2f}s")
     assert shutdown_duration < 15, (
-        f"Idle loop shutdown took {shutdown_duration:.2f}s, expected < 15s: "
+        f"Shutdown with a waiting source took {shutdown_duration:.2f}s, expected < 15s: "
         "a consumer waiting for messages may not have noticed the shutdown."
     )
 
     instance.query("DROP DATABASE test_idle SYNC")
+    channel.queue_delete(queue=queue)
+    connection.close()
 
 
 @pytest.mark.skip(

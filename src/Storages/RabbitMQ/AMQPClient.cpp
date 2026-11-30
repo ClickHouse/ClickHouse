@@ -1295,6 +1295,12 @@ void Connection::publish(const String & exchange, const String & routing_key, st
     if (flags & Property::MESSAGE_ID)
         writeShortString(header, properties.message_id);
 
+    /// Also the limit that received messages have.
+    if (body.size() > MAX_MESSAGE_SIZE)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "The message of {} bytes is larger than the maximum of {} bytes of a RabbitMQ message",
+            body.size(), MAX_MESSAGE_SIZE);
+
     /// Only the body can be split into several frames: the method and the content header (with the headers of the
     /// message) must fit into one, otherwise the broker closes the connection, and publishing again would fail the same way.
     const size_t max_frame_payload = frame_max - FRAME_OVERHEAD;
