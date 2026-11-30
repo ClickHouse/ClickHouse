@@ -231,7 +231,8 @@ void LRUFileCachePriority::addInvalidatedRef(std::weak_ptr<Entry> entry, LRUQueu
     }
 
     /// Outside `invalidated_mutex`, so that it does not call into the schedule pool under it.
-    wakeMaintenanceTaskIfInvalidatedEntriesThresholdReached(prev + 1);
+    if (maintenance_task && prev + 1 == invalidated_entries_removal_threshold)
+        maintenance_task->wake();
 }
 
 LRUFileCachePriority::LRUIterator::LRUIterator(

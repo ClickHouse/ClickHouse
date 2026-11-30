@@ -51,18 +51,6 @@ void IFileCachePriority::setMaintenanceTask(FileCacheMaintenanceTask & task, siz
     maintenance_task = &task;
 }
 
-void IFileCachePriority::passMaintenanceTaskTo(IFileCachePriority & inner_priority) const
-{
-    if (maintenance_task)
-        inner_priority.setMaintenanceTask(*maintenance_task, invalidated_entries_removal_threshold);
-}
-
-void IFileCachePriority::wakeMaintenanceTaskIfInvalidatedEntriesThresholdReached(size_t invalidated_entries_count) const
-{
-    if (maintenance_task && invalidated_entries_count == invalidated_entries_removal_threshold)
-        maintenance_task->wake();
-}
-
 IFileCachePriority::MaintenanceTimePoint IFileCachePriority::removeInvalidatedEntriesIfDue(MaintenanceTimePoint now)
 {
     /// Each queue wakes the task at its own threshold, while this compares the count of all queues of the priority.

@@ -32,7 +32,7 @@ public:
     /// Jobs run in the order they were added. Not thread-safe: add all jobs before `start`.
     void addJob(String job_name, Job job);
 
-    /// Runs the jobs at once, so that every job says when it is next due. May be called again after `stop`.
+    /// Runs the jobs at once, so that every job says when it is next due.
     void start(BackgroundSchedulePool & pool);
 
     /// Runs the jobs as soon as possible, taking the lock of the task at most once per run. Does nothing before `start`.

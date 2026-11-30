@@ -34,10 +34,7 @@ void FileCacheMaintenanceTask::addJob(String job_name, Job job)
 void FileCacheMaintenanceTask::start(BackgroundSchedulePool & pool)
 {
     if (task)
-    {
-        task->activateAndSchedule();
-        return;
-    }
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Maintenance task `{}` was already started", log_name);
 
     task = pool.createTask(StorageID::createEmpty(), log_name, [this] { run(); });
     task->schedule();

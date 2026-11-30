@@ -587,9 +587,6 @@ void FileCache::initializeImpl(bool load_metadata)
         if (client_tracking_possible)
             metadata.setClientAccessCallback([this](const std::string & user_id) { main_priority->touchClientAccess(user_id); });
 
-        /// Before loadMetadata, which can invalidate entries and so wake the task.
-        maintenance_task.start(*Context::getGlobalContextInstance()->getSchedulePool());
-
         if (load_metadata)
             loadMetadata();
 
@@ -597,8 +594,6 @@ void FileCache::initializeImpl(bool load_metadata)
     }
     catch (...)
     {
-        /// It must not keep running on a cache which failed to initialize.
-        maintenance_task.stop();
         /// The cleanup thread is not started, and a retried load would queue these directories again.
         metadata.dropEmptyKeyDirectoriesFromStartup();
         init_exception = std::current_exception();
@@ -635,9 +630,8 @@ void FileCache::initializeImpl(bool load_metadata)
     }
 
     is_initialized = true;
-    /// `evictIdleClientsIfDue` has said that it is never due, as it waits for `is_initialized`.
-    if (client_tracking_possible)
-        maintenance_task.wake();
+    /// Last, so that its jobs see an initialized cache. Wake-ups before it do nothing, and its first run catches up.
+    maintenance_task.start(*Context::getGlobalContextInstance()->getSchedulePool());
     LOG_TEST(log, "Initialized cache from {}", metadata.getBaseDirectory());
 }
 
@@ -1875,9 +1869,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
 
 FileCache::MaintenanceTimePoint FileCache::evictIdleClientsIfDue(MaintenanceTimePoint now)
 {
-    /// Evicting a client while metadata is loading could race with a key which is still being loaded.
-    /// The end of initialization wakes the task.
-    if (!is_initialized || shutdown)
+    if (shutdown)
         return FileCacheMaintenanceTask::never;
 
     /// The TTL is reloadable, zero disables eviction. Changing it from zero wakes the task.
@@ -2968,7 +2960,7 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
         if (new_ttl > 0 && !client_tracking_possible)
             LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                              "per-client usage; idle-client eviction is disabled");
-        /// Just enabled: `evictIdleClientsIfDue` has said that it is never due.
+        /// The idle-client job is not scheduled while the TTL is 0, so wake it now.
         else if (new_ttl > 0 && !was_enabled && client_tracking_possible)
             maintenance_task.wake();
     }
