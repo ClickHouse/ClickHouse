@@ -32,9 +32,9 @@ public:
     [[nodiscard]] bool isTransformation() const override { return false; }
 
 protected:
-    std::vector<GroupExpressionPtr> applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override
+    GroupExpressions applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override
     {
-        std::vector<GroupExpressionPtr> result;
+        GroupExpressions result;
         addPhysicalToMemo(std::make_shared<GroupExpression>(*expression), required_properties, memo, result);
 
         if (!typeid_cast<const UnionStep &>(*expression->getQueryPlanStep()).isNarrowingAllowed())

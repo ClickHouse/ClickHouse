@@ -1,13 +1,14 @@
 -- the union runs on every node, so the aggregation over it is split into partial and merge
-Expression ((Project names + Projection))
-  MergingAggregated
-    GatherExchange
-      Aggregating
-        Union
-          Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
-            ReadFromMergeTree (ParallelRead default.t_union_agg_left)
-          Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
-            ReadFromMergeTree (ParallelRead default.t_union_agg_right)
+GatherExchange
+  Expression ((Project names + Projection))
+    MergingAggregated
+      ShuffleExchange
+        Aggregating
+          Union
+            Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+              ReadFromMergeTree (ParallelRead default.t_union_agg_left)
+            Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+              ReadFromMergeTree (ParallelRead default.t_union_agg_right)
 -- overlapping keys, NULL values and several aggregates
 0	49500000000	99000	10	999990	99000
 1	49999600000	100000	1	999991	100000
@@ -28,7 +29,7 @@ Expression ((Project names + Projection))
 15	-499500000	2000000
 -- UNION DISTINCT
 15	105
--- the union counts the rows of every branch: the plan does not depend on the branch order
+-- the union counts the rows of every branch: a high-NDV branch keeps the same plan on either side
 Expression ((Project names + Projection))
   Aggregating
     Union
