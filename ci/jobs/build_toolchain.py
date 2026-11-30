@@ -269,7 +269,7 @@ def clean_dirs(*dirs):
 
 def lld_training(name, compiler_c, compiler_cxx, linker, build_dir, toolchain_file, ninja, env=""):
     """Links LLD_TRAINING_TARGETS with `linker` in a ThinLTO build of ClickHouse, with `env` added to the links.
-    LLD_IN_TEST=1 makes lld return from `main` instead of calling `_Exit`, so its profile gets written."""
+    LLD_IN_TEST=1 makes lld return from `main` instead of calling `_Exit`, so its PGO profile gets written."""
     results = [
         Result.from_commands_run(
             name=f"{name} CMake (lld, ThinLTO)",
@@ -1201,6 +1201,7 @@ def main():
         os.makedirs(LLD_BOLT_INSTRUMENTED_DIR, exist_ok=True)
         lld_results = []
         if os.path.isfile(lld_binary):
+            # As for clang, a watcher process writes the profile; ninja waits for it, as it holds the link's output pipe.
             lld_results.append(
                 Result.from_commands_run(
                     name="BOLT instrument lld",
@@ -1210,6 +1211,8 @@ def main():
                         f" -instrument"
                         f" --instrumentation-file-append-pid"
                         f" --instrumentation-file={LLD_BOLT_PROFILES_DIR}/prof"
+                        f" --instrumentation-sleep-time=3600"
+                        f" --instrumentation-no-counters-clear"
                     ),
                 )
             )
