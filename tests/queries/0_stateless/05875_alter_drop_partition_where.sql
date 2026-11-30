@@ -134,6 +134,11 @@ SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITIO
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE 1'), '"all":false', '"all":true')); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE 1'), '"all":false', '"all":false,"fields_count":1')); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE 1'), '"all":false', '"all":false,"id":{"type":"Literal","value":{"field_type":"String","value":"1"}}')); -- { serverError BAD_ARGUMENTS }
+-- The predicate must be an expression, also inside it.
+SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE _partition_id IN (SELECT \'1\') AND arrayExists(x -> x = {p:UInt8}, [_partition_value.1])'));
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE 1'), '"predicate":{"type":"Literal","value":{"field_type":"UInt64","value":1}}', '"predicate":{"type":"Partition","all":true}')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE not(1)'), '"children":[{"type":"Literal","value":{"field_type":"UInt64","value":1}}]', '"children":[{"type":"Partition","all":true}]')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP PARTITION WHERE 1'), '"predicate":{"type":"Literal","value":{"field_type":"UInt64","value":1}}', '"predicate":{"type":"OrderByElement","direction":1,"nulls_direction":1,"expression":{"type":"Identifier","name":"x"}}')); -- { serverError BAD_ARGUMENTS }
 
 -- Errors.
 DROP TABLE IF EXISTS t_dpw_errors;

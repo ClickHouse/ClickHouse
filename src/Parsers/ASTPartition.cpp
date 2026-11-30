@@ -1,12 +1,16 @@
 #include <Parsers/ASTPartition.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
+#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTQueryParameter.h>
+#include <Parsers/ASTSubquery.h>
 
 namespace DB
 {
@@ -15,6 +19,28 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+/// Whether `ast` has the shape `ParserExpression` produces for the predicate of `PARTITION WHERE`. The contents of
+/// a subquery are a query, which its own `readJSON` validates.
+bool isPartitionPredicateExpression(const IAST & ast)
+{
+    if (ast.as<ASTSubquery>())
+        return true;
+
+    if (!ast.as<ASTExpressionList>() && !ast.as<ASTLiteral>() && !ast.as<ASTIdentifier>() && !ast.as<ASTFunction>()
+        && !ast.as<ASTQueryParameter>() && !ast.as<ASTAsterisk>() && !ast.as<ASTQualifiedAsterisk>())
+        return false;
+
+    for (const auto & child : ast.children)
+        if (!child || !isPartitionPredicateExpression(*child))
+            return false;
+    return true;
+}
+
 }
 
 void ASTPartition::setPartitionID(const ASTPtr & ast)
@@ -110,7 +136,10 @@ void ASTPartition::readJSON(const Poco::JSON::Object & json)
 
     auto val_child = r.readChild("value");
     auto id_child = r.readChild("id");
-    auto predicate_child = r.readChild("predicate");
+    auto predicate_child = r.readExpressionChild("predicate");
+    if (predicate_child && !isPartitionPredicateExpression(*predicate_child))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`Partition` AST 'predicate' must be an expression during AST JSON deserialization");
 
     /// The parser produces exactly one shape: `PARTITION ALL` (`all = true`, no value/id),
     /// `PARTITION <expr>` (only `value`), `PARTITION ID '<id>'` (only `id`), or
