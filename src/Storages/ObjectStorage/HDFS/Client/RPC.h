@@ -62,6 +62,11 @@ struct Credentials
     std::function<void()> refresh_kerberos_ticket;
 };
 
+/// The ids of the calls are unique in the process: the namenode keeps the results of the calls that are not idempotent
+/// by the id of the client and the id of the call (the retry cache), and returns the result for a retry with the same ids
+/// instead of executing the call again.
+Int32 nextRPCCallId();
+
 /// Returns the principal of the default credentials in the Kerberos ticket cache.
 String getKerberosPrincipalFromCache(const String & ticket_cache_path);
 
@@ -91,7 +96,8 @@ public:
     /// Calls a method and returns its serialized response.
     /// Throws `RemoteException` if the server returned an error, and `ConnectionException` if it cannot be reached
     /// or the connection broke. A broken call of an `idempotent` method is repeated once on a new connection.
-    String call(const String & method, std::string_view request, bool idempotent);
+    /// The retries of a call have the same `call_id` (a new one by default) and increasing `retry_count`.
+    String call(const String & method, std::string_view request, bool idempotent, std::optional<Int32> call_id = {}, Int32 retry_count = 0);
 
     const String & getHost() const { return host; }
     UInt16 getPort() const { return port; }

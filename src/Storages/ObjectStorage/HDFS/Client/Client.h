@@ -78,6 +78,7 @@ private:
     std::mutex lease_mutex;
     std::condition_variable lease_condition;
     size_t files_being_written = 0;
+    bool lease_renewer_running = false;
     bool shutdown = false;
     std::unique_ptr<ThreadFromGlobalPool> lease_renewer;
 };

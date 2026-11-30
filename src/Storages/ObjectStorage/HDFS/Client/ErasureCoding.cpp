@@ -243,7 +243,8 @@ private:
 
 void checkErasureCodingPolicy(const ErasureCodingPolicy & policy)
 {
-    if (policy.data_units == 0 || policy.data_units + policy.parity_units > 32 || policy.cell_size == 0)
+    /// The sum is computed in 64 bits, so it does not wrap around for the values from the server.
+    if (policy.data_units == 0 || policy.parity_units == 0 || static_cast<UInt64>(policy.data_units) + policy.parity_units > 32 || policy.cell_size == 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid erasure coding policy {} (id {}): {} data units, {} parity units, cell size {}",
             policy.name, policy.id, policy.data_units, policy.parity_units, policy.cell_size);
 }

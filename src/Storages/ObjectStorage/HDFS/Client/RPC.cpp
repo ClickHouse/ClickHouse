@@ -191,14 +191,7 @@ const String & getClientId()
     return client_id;
 }
 
-Int32 nextCallId()
-{
-    static std::atomic<UInt32> counter = 0;
-    /// The ids are non-negative, the negative ones are special.
-    return static_cast<Int32>(++counter & 0x7FFFFFFF);
-}
-
-String serializeRequestHeader(Int32 call_id)
+String serializeRequestHeader(Int32 call_id, Int32 retry_count = -1)
 {
     String result;
     ProtobufWireWriter writer(result);
@@ -206,7 +199,7 @@ String serializeRequestHeader(Int32 call_id)
     writer.writeVarint(2, 0); /// RPC_FINAL_PACKET
     writer.writeSignedVarint(3, call_id);
     writer.writeBytes(4, getClientId());
-    writer.writeSignedVarint(5, -1); /// retryCount
+    writer.writeSignedVarint(5, retry_count);
     return result;
 }
 
@@ -245,6 +238,8 @@ public:
     virtual ~SaslMechanism() = default;
     /// Processes a challenge from the server and returns the response.
     virtual String evaluate(std::string_view challenge) = 0;
+    /// Whether the exchange is finished and the server is authenticated.
+    virtual bool isComplete() const = 0;
 };
 
 /// `DIGEST-MD5` with the `auth` quality of protection: https://www.rfc-editor.org/rfc/rfc2831
@@ -261,9 +256,14 @@ public:
 
     String evaluate(std::string_view challenge) override
     {
-        /// The second challenge is `rspauth=...`, the authentication of the server, which needs no response.
+        /// The second challenge is `rspauth=...`, the proof that the server knows the password, which needs no response.
         if (responded)
+        {
+            if (challenge != "rspauth=" + expected_rspauth)
+                throw Exception(ErrorCodes::HDFS_ERROR, "The HDFS server failed the DIGEST-MD5 authentication: invalid rspauth");
+            complete = true;
             return {};
+        }
         responded = true;
 
         String realm;
@@ -311,6 +311,8 @@ public:
         const String ha1 = md5Hex(a1);
         const String ha2 = md5Hex("AUTHENTICATE:" + digest_uri);
         const String response = md5Hex(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":auth:" + ha2);
+        /// The same with the A2 without `AUTHENTICATE`, RFC 2831, 2.1.3.
+        expected_rspauth = md5Hex(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":auth:" + md5Hex(":" + digest_uri));
 
         String result = fmt::format("charset=utf-8,username=\"{}\",", user);
         if (!realm.empty())
@@ -349,10 +351,15 @@ private:
             out.push_back(std::move(current));
     }
 
+    bool isComplete() const override { return complete; }
+
+private:
     const String user;
     const String password;
     const String digest_uri;
     bool responded = false;
+    String expected_rspauth;
+    bool complete = false;
 };
 
 #if USE_KRB5
@@ -456,10 +463,13 @@ public:
                 &minor, credentials, &context, target, const_cast<gss_OID>(gss_mech_krb5),
                 GSS_C_MUTUAL_FLAG | GSS_C_SEQUENCE_FLAG | GSS_C_INTEG_FLAG | GSS_C_CONF_FLAG,
                 0, GSS_C_NO_CHANNEL_BINDINGS, challenge.empty() ? GSS_C_NO_BUFFER : &input,
-                nullptr, &output, nullptr, nullptr);
+                nullptr, &output, &flags, nullptr);
             if (GSS_ERROR(major))
                 throwGSSError("Kerberos authentication to HDFS failed", major, minor);
             established = !(major & GSS_S_CONTINUE_NEEDED);
+            /// The server is authenticated by the mutual authentication of the context.
+            if (established && !(flags & GSS_C_MUTUAL_FLAG))
+                throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos context with HDFS has no mutual authentication");
             return String(static_cast<const char *>(output.value), output.length);
         }
 
@@ -487,14 +497,19 @@ public:
         major = gss_wrap(&minor, context, 0, GSS_C_QOP_DEFAULT, &selection_buffer, nullptr, &wrapped);
         if (GSS_ERROR(major))
             throwGSSError("Cannot wrap the security layer selection for HDFS", major, minor);
+        complete = true;
         return String(static_cast<const char *>(wrapped.value), wrapped.length);
     }
+
+    bool isComplete() const override { return complete; }
 
 private:
     gss_name_t target = GSS_C_NO_NAME;
     gss_cred_id_t credentials = GSS_C_NO_CREDENTIAL;
     gss_ctx_id_t context = GSS_C_NO_CONTEXT;
+    OM_uint32 flags = 0;
     bool established = false;
+    bool complete = false;
 };
 
 #endif
@@ -558,10 +573,9 @@ public:
 
     /// Returns the response, or throws `RemoteException`. If the server returned an error, but not a fatal one,
     /// `reusable` stays true: the connection is fine.
-    String call(const String & method, std::string_view request, bool & reusable)
+    String call(const String & method, std::string_view request, Int32 call_id, Int32 retry_count, bool & reusable)
     {
         reusable = false;
-        const Int32 call_id = nextCallId();
 
         String request_header;
         ProtobufWireWriter writer(request_header);
@@ -570,7 +584,7 @@ public:
         writer.writeVarint(3, 1); /// clientProtocolVersion
 
         String frame;
-        appendDelimited(frame, serializeRequestHeader(call_id));
+        appendDelimited(frame, serializeRequestHeader(call_id, retry_count));
         appendDelimited(frame, request_header);
         appendDelimited(frame, request);
         sendFrame(frame);
@@ -720,6 +734,9 @@ private:
                         return "SIMPLE";
                     if (message.token)
                         mechanism->evaluate(*message.token);
+                    if (!mechanism->isComplete())
+                        throw Exception(ErrorCodes::HDFS_ERROR, "HDFS {} finished the {} authentication before the client authenticated the server",
+                            client.getAddress(), chosen_method);
                     return chosen_method;
                 }
                 default:
@@ -810,15 +827,24 @@ String RPCClient::getAddress() const
     return fmt::format("{}:{}", host, port);
 }
 
-String RPCClient::call(const String & method, std::string_view request, bool idempotent)
+Int32 nextRPCCallId()
 {
-    for (size_t attempt = 0;; ++attempt)
+    static std::atomic<UInt32> counter = 0;
+    /// The ids are non-negative, the negative ones are special.
+    return static_cast<Int32>(++counter & 0x7FFFFFFF);
+}
+
+String RPCClient::call(const String & method, std::string_view request, bool idempotent, std::optional<Int32> call_id, Int32 retry_count)
+{
+    if (!call_id)
+        call_id = nextRPCCallId();
+    for (Int32 attempt = 0;; ++attempt)
     {
         ConnectionPtr connection = acquire();
         bool reusable = false;
         try
         {
-            String response = connection->call(method, request, reusable);
+            String response = connection->call(method, request, *call_id, retry_count + attempt, reusable);
             release(std::move(connection));
             return response;
         }

@@ -105,9 +105,16 @@ Client::~Client()
 void Client::startLeaseRenewal()
 {
     std::lock_guard lock(lease_mutex);
-    ++files_being_written;
-    if (!lease_renewer)
+    if (!lease_renewer_running)
+    {
+        /// The previous thread finished when there were no files to write, and it no longer needs the mutex.
+        if (lease_renewer)
+            lease_renewer->join();
+        lease_renewer.reset();
         lease_renewer = std::make_unique<ThreadFromGlobalPool>([this] { renewLeases(); });
+        lease_renewer_running = true;
+    }
+    ++files_being_written;
 }
 
 void Client::stopLeaseRenewal()
@@ -123,8 +130,12 @@ void Client::renewLeases()
     std::unique_lock lock(lease_mutex);
     while (!lease_condition.wait_for(lock, LEASE_RENEWAL_INTERVAL, [this] { return shutdown; }))
     {
+        /// The thread does not stay in the pool while nothing is written.
         if (files_being_written == 0)
-            continue;
+        {
+            lease_renewer_running = false;
+            return;
+        }
         lock.unlock();
         try
         {

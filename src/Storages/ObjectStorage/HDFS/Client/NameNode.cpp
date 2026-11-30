@@ -47,13 +47,17 @@ String NameNode::call(const String & method, std::string_view request, bool idem
     if (namenodes.size() == 1)
         return namenodes.front()->call(method, request, idempotent);
 
+    /// The same call on another namenode has the same id, so a call that is not idempotent is not executed twice
+    /// if the first namenode executed it, but the connection broke before the response.
+    const Int32 call_id = nextRPCCallId();
     for (size_t attempt = 0;; ++attempt)
     {
         const size_t index = active.load(std::memory_order_relaxed);
         const auto & namenode = namenodes[index];
         try
         {
-            return namenode->call(method, request, idempotent);
+            /// Each attempt on a namenode may retry once more.
+            return namenode->call(method, request, idempotent, call_id, static_cast<Int32>(attempt * 2));
         }
         catch (const RemoteException & e)
         {

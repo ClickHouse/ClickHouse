@@ -152,20 +152,34 @@ private:
 };
 
 
+/// Owns a file descriptor.
+class FileDescriptor
+{
+public:
+    explicit FileDescriptor(int fd_ = -1) : fd(fd_) {}
+    FileDescriptor(FileDescriptor && other) noexcept : fd(std::exchange(other.fd, -1)) {}
+    ~FileDescriptor() { if (fd >= 0) closeDescriptor(fd); }
+
+    int get() const { return fd; }
+
+private:
+    int fd;
+};
+
 /// Reads a block from the files of the datanode: the data file and the meta file with a header and the checksums.
 class LocalBlockReader : public BlockReader
 {
 public:
-    LocalBlockReader(int data_fd_, int meta_fd_, UInt64 offset, UInt64 length, String description_)
-        : data_fd(data_fd_)
-        , meta_fd(meta_fd_)
+    LocalBlockReader(FileDescriptor data_fd_, FileDescriptor meta_fd_, UInt64 offset, UInt64 length, String description_)
+        : data_fd(std::move(data_fd_))
+        , meta_fd(std::move(meta_fd_))
         , description(std::move(description_))
         , position(offset)
         , end(offset + length)
     {
         /// The header of the meta file: the version (2 bytes), the checksum type (1 byte) and the bytes per checksum (4 bytes).
         char header[7];
-        preadFull(meta_fd, header, sizeof(header), 0);
+        preadFull(meta_fd.get(), header, sizeof(header), 0);
         const UInt16 version = unalignedLoadBigEndian<UInt16>(header);
         if (version != 1)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unsupported version {} of the meta file of {}", version, description);
@@ -176,12 +190,6 @@ public:
         bytes_per_checksum = unalignedLoadBigEndian<UInt32>(header + 3);
         if (bytes_per_checksum == 0)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid bytes per checksum 0 in the meta file of {}", description);
-    }
-
-    ~LocalBlockReader() override
-    {
-        closeDescriptor(data_fd);
-        closeDescriptor(meta_fd);
     }
 
     size_t read(char * to, size_t size) override
@@ -201,24 +209,29 @@ public:
 private:
     static constexpr size_t BUFFER_SIZE = 1024 * 1024;
 
-    /// Reads and verifies the chunks from the one that contains the position.
+    /// Reads and verifies the chunks from the one that contains the position. The checksums cover whole chunks,
+    /// so the chunks are read whole, also beyond the end of the range, except the last chunk of the block.
     void fillBuffer()
     {
         const UInt64 chunk = position / bytes_per_checksum;
         const UInt64 start = chunk * bytes_per_checksum;
-        const size_t chunks = BUFFER_SIZE / bytes_per_checksum;
-        const size_t size = std::min<UInt64>(chunks * bytes_per_checksum, end - start);
+        const UInt64 chunks = std::max<UInt64>(1, BUFFER_SIZE / bytes_per_checksum);
+        const UInt64 aligned_end = (end + bytes_per_checksum - 1) / bytes_per_checksum * bytes_per_checksum;
+        const size_t size = std::min<UInt64>(chunks * bytes_per_checksum, aligned_end - start);
 
         buffer.resize(size);
-        const size_t read = preadFull(data_fd, buffer.data(), size, start);
-        if (read != size)
+        const size_t read = preadFull(data_fd.get(), buffer.data(), size, start);
+        const size_t needed = std::min<UInt64>(size, end - start);
+        if (read < needed)
             throw Exception(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "The data file of {} is shorter than expected: {} bytes at {}, expected {}",
-                description, read, start, size);
+                description, read, start, needed);
+        buffer.resize(read);
 
         if (checksum_type != ChecksumType::Null)
         {
-            String checksums((size + bytes_per_checksum - 1) / bytes_per_checksum * 4, '\0');
-            preadFull(meta_fd, checksums.data(), checksums.size(), 7 + chunk * 4);
+            String checksums((read + bytes_per_checksum - 1) / bytes_per_checksum * 4, '\0');
+            if (preadFull(meta_fd.get(), checksums.data(), checksums.size(), 7 + chunk * 4) != checksums.size())
+                throw Exception(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "The meta file of {} is shorter than expected", description);
             verifyChecksums(checksum_type, bytes_per_checksum, start, buffer, checksums, description);
         }
         buffer_start = start;
@@ -243,8 +256,8 @@ private:
         return done;
     }
 
-    const int data_fd;
-    const int meta_fd;
+    const FileDescriptor data_fd;
+    const FileDescriptor meta_fd;
     const String description;
     ChecksumType checksum_type = ChecksumType::Null;
     UInt32 bytes_per_checksum = 0;
@@ -255,14 +268,6 @@ private:
     UInt64 buffer_start = 0;
 };
 
-
-/// Closes a file descriptor unless it is released.
-struct FileDescriptorGuard
-{
-    int fd = -1;
-    ~FileDescriptorGuard() { if (fd >= 0) closeDescriptor(fd); }
-    int release() { return std::exchange(fd, -1); }
-};
 
 void setTimeout(int fd, int option, Poco::Timespan timeout)
 {
@@ -303,7 +308,7 @@ UInt8 readByte(int fd, const String & path)
 }
 
 /// `REQUEST_SHORT_CIRCUIT_FDS`: the datanode sends the open data and meta files of the block over the Unix domain socket.
-std::pair<int, int> requestShortCircuitFds(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
+std::pair<FileDescriptor, FileDescriptor> requestShortCircuitFds(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
 {
     const String path = boost::replace_all_copy(context.settings->domain_socket_path, "_PORT", std::to_string(datanode.xfer_port));
 
@@ -313,13 +318,13 @@ std::pair<int, int> requestShortCircuitFds(const BlockReaderContext & context, c
         throw Exception(ErrorCodes::NETWORK_ERROR, "The path of the Unix domain socket {} is too long", path);
     memcpy(address.sun_path, path.data(), path.size());
 
-    FileDescriptorGuard socket{::socket(AF_UNIX, SOCK_STREAM, 0)};
-    if (socket.fd < 0)
+    FileDescriptor socket(::socket(AF_UNIX, SOCK_STREAM, 0));
+    if (socket.get() < 0)
         throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot create a Unix domain socket");
-    ::fcntl(socket.fd, F_SETFD, FD_CLOEXEC);
-    setTimeout(socket.fd, SO_RCVTIMEO, context.settings->input_read_timeout);
-    setTimeout(socket.fd, SO_SNDTIMEO, context.settings->input_write_timeout);
-    if (::connect(socket.fd, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) != 0)
+    ::fcntl(socket.get(), F_SETFD, FD_CLOEXEC);
+    setTimeout(socket.get(), SO_RCVTIMEO, context.settings->input_read_timeout);
+    setTimeout(socket.get(), SO_SNDTIMEO, context.settings->input_write_timeout);
+    if (::connect(socket.get(), reinterpret_cast<const sockaddr *>(&address), sizeof(address)) != 0)
         throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot connect to the Unix domain socket {}", path);
 
     String message;
@@ -333,7 +338,7 @@ std::pair<int, int> requestShortCircuitFds(const BlockReaderContext & context, c
     request.push_back(static_cast<char>(DataTransferOp::RequestShortCircuitFds));
     ProtobufWireWriter::appendRawVarint(request, message.size());
     request += message;
-    writeFull(socket.fd, request, path);
+    writeFull(socket.get(), request, path);
 
     /// The response is read without buffering, because the file descriptors come with the byte after it.
     UInt64 size = 0;
@@ -341,14 +346,14 @@ std::pair<int, int> requestShortCircuitFds(const BlockReaderContext & context, c
     {
         if (shift >= 35)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed response from the Unix domain socket {}", path);
-        UInt8 byte = readByte(socket.fd, path);
+        UInt8 byte = readByte(socket.get(), path);
         size |= static_cast<UInt64>(byte & 0x7F) << shift;
         if (!(byte & 0x80))
             break;
     }
     String response_data;
     for (size_t i = 0; i < size; ++i)
-        response_data.push_back(static_cast<char>(readByte(socket.fd, path)));
+        response_data.push_back(static_cast<char>(readByte(socket.get(), path)));
     BlockOpResponse response;
     response.parse(response_data);
     checkResponse(response, datanode, "request the files of a block for the short-circuit read");
@@ -364,7 +369,7 @@ std::pair<int, int> requestShortCircuitFds(const BlockReaderContext & context, c
 
     ssize_t res = 0;
     do
-        res = ::recvmsg(socket.fd, &msg, 0);
+        res = ::recvmsg(socket.get(), &msg, 0);
     while (res < 0 && errno == EINTR);
     if (res < 0)
         throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot receive the file descriptors from the Unix domain socket {}", path);
@@ -386,17 +391,17 @@ std::pair<int, int> requestShortCircuitFds(const BlockReaderContext & context, c
             ++received;
         }
     }
-    FileDescriptorGuard data{fds[0]};
-    FileDescriptorGuard meta{fds[1]};
+    FileDescriptor data(fds[0]);
+    FileDescriptor meta(fds[1]);
     if (received != 2)
         throw Exception(ErrorCodes::NETWORK_ERROR, "Received {} file descriptors from the Unix domain socket {}, expected 2", received, path);
-    ::fcntl(data.fd, F_SETFD, FD_CLOEXEC);
-    ::fcntl(meta.fd, F_SETFD, FD_CLOEXEC);
-    return {data.release(), meta.release()};
+    ::fcntl(data.get(), F_SETFD, FD_CLOEXEC);
+    ::fcntl(meta.get(), F_SETFD, FD_CLOEXEC);
+    return {std::move(data), std::move(meta)};
 }
 
 /// `getBlockLocalPathInfo`: the datanode returns the paths of the files of the block.
-std::pair<int, int> openLocalBlockFiles(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
+std::pair<FileDescriptor, FileDescriptor> openLocalBlockFiles(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
 {
     RPCClient rpc(datanode.ip_address, static_cast<UInt16>(datanode.ipc_port), DATANODE_PROTOCOL, context.credentials,
         context.settings, token, /* connect_attempts= */ 1);
@@ -420,13 +425,13 @@ std::pair<int, int> openLocalBlockFiles(const BlockReaderContext & context, cons
         }
     }
 
-    FileDescriptorGuard data{::open(data_path.c_str(), O_RDONLY | O_CLOEXEC)};
-    if (data.fd < 0)
+    FileDescriptor data(::open(data_path.c_str(), O_RDONLY | O_CLOEXEC));
+    if (data.get() < 0)
         throw ErrnoException(ErrorCodes::CANNOT_OPEN_FILE, "Cannot open the local data file {} of a block", data_path);
-    FileDescriptorGuard meta{::open(meta_path.c_str(), O_RDONLY | O_CLOEXEC)};
-    if (meta.fd < 0)
+    FileDescriptor meta(::open(meta_path.c_str(), O_RDONLY | O_CLOEXEC));
+    if (meta.get() < 0)
         throw ErrnoException(ErrorCodes::CANNOT_OPEN_FILE, "Cannot open the local meta file {} of a block", meta_path);
-    return {data.release(), meta.release()};
+    return {std::move(data), std::move(meta)};
 }
 
 bool isLocalDatanode(const DatanodeInfo & datanode)
@@ -458,7 +463,7 @@ BlockReaderPtr openBlockReader(
             auto [data_fd, meta_fd] = settings.domain_socket_path.empty()
                 ? openLocalBlockFiles(context, datanode, block, token)
                 : requestShortCircuitFds(context, datanode, block, token);
-            return std::make_unique<LocalBlockReader>(data_fd, meta_fd, offset, length, describe(block, datanode));
+            return std::make_unique<LocalBlockReader>(std::move(data_fd), std::move(meta_fd), offset, length, describe(block, datanode));
         }
         catch (const Exception & e)
         {
