@@ -1237,7 +1237,10 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
         const DataTypePtr & nested_type = nullable_type->getNestedType();
         if (isTuple(nested_type) && !(to_stripped && isTuple(to_stripped))
             && !(to_type && (to_type->isNullable() || to_type->isLowCardinalityNullable())))
-            return {nullable->getNestedColumnPtr(), nested_type};
+        {
+            /// The structs below the dropped one may keep null maps requested only by another column too.
+            return dropUnrequestedStructNulls(nullable->getNestedColumnPtr(), nested_type, to_stripped, case_insensitive);
+        }
         auto [nested, new_nested_type] = dropUnrequestedStructNulls(nullable->getNestedColumnPtr(), nested_type, to_stripped, case_insensitive);
         if (nested.get() == nullable->getNestedColumnPtr().get())
             return {column, type};
