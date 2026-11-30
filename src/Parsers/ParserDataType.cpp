@@ -265,6 +265,150 @@ private:
     }
 };
 
+/// The result of `parseTupleFastPath`.
+enum class TupleFastPathResult : uint8_t
+{
+    /// `node` is the parsed `ASTTupleDataType`.
+    Parsed,
+    /// The argument list is not a valid tuple.
+    Failed,
+    /// An element has a `DEFAULT` expression: `expr_list_args` holds the elements parsed so far,
+    /// and the generic argument parser continues with the next one.
+    ContinueWithGenericParser,
+};
+
+/// The fast path for `Tuple(...)` of `ParserDataType::parseImpl`, see the comment there. It is kept
+/// out of line, because `parseImpl` recurses once per nesting level of every data type, e.g.
+/// `Array(Array(...))`, and the locals of this path would otherwise enlarge each of its frames. The
+/// WebAssembly build of the parser has little stack, so its frame size limits the nesting depth.
+NO_INLINE TupleFastPathResult parseTupleFastPath(
+    IParser::Pos & pos, const String & type_name, ASTPtr & node, ASTPtr & expr_list_args, Expected & expected)
+{
+    ++pos;
+
+    auto tuple_node = make_intrusive<ASTTupleDataType>();
+    tuple_node->name = type_name;
+    auto arguments = make_intrusive<ASTExpressionList>();
+    tuple_node->children.push_back(arguments);
+
+    bool has_named_elements = false;
+    bool has_element_default = false;
+    Strings element_names_tmp;
+    ASTPtr default_element_identifier;
+    ASTPtr default_element_type;
+    bool first_element = true;
+
+    while (true)
+    {
+        if (!first_element)
+        {
+            if (pos->type == TokenType::Comma)
+                ++pos;
+            else
+                break;
+        }
+        first_element = false;
+
+        /// Try to parse: identifier Type (named element)
+        /// or just: Type (unnamed element)
+        ParserIdentifier identifier_parser;
+        ParserDataType type_parser;
+        ASTPtr identifier_node;
+        ASTPtr type_node;
+
+        auto element_pos = pos;
+        if (identifier_parser.parse(pos, identifier_node, expected) && type_parser.parse(pos, type_node, expected))
+        {
+            if (ParserKeyword(Keyword::DEFAULT).checkWithoutMoving(pos, expected))
+            {
+                has_element_default = true;
+                default_element_identifier = std::move(identifier_node);
+                default_element_type = std::move(type_node);
+                break;
+            }
+
+            /// Named element: name Type
+            String elem_name;
+            tryGetIdentifierNameInto(identifier_node, elem_name);
+            element_names_tmp.push_back(elem_name);
+            arguments->children.push_back(type_node);
+            has_named_elements = true;
+        }
+        else
+        {
+            /// Try just Type (unnamed element)
+            pos = element_pos;
+            if (type_parser.parse(pos, type_node, expected))
+            {
+                /// Empty placeholder needed to detect mixed named/unnamed tuples.
+                /// The factory validates that all names are non-empty when element_names is set.
+                element_names_tmp.push_back("");
+                arguments->children.push_back(type_node);
+            }
+            else
+            {
+                /// Could not parse element
+                break;
+            }
+        }
+    }
+
+    if (!has_element_default)
+    {
+        if (pos->type == TokenType::ClosingRoundBracket && !arguments->children.empty())
+        {
+            ++pos;
+            /// Only store element_names if tuple has any named elements
+            if (has_named_elements)
+            {
+                element_names_tmp.shrink_to_fit();
+                tuple_node->element_names = std::move(element_names_tmp);
+            }
+            arguments->children.shrink_to_fit();
+            node = tuple_node;
+            return TupleFastPathResult::Parsed;
+        }
+
+        return TupleFastPathResult::Failed;
+    }
+
+    /// An element carries a `DEFAULT` expression. Convert the elements parsed so far to the
+    /// representation of the generic parser (the same nodes it would have produced for them),
+    /// finish the current element with its default, and let the generic parser below continue
+    /// with the next one.
+    for (size_t i = 0; i < arguments->children.size(); ++i)
+    {
+        if (element_names_tmp[i].empty())
+        {
+            expr_list_args->children.push_back(arguments->children[i]);
+        }
+        else
+        {
+            auto name_type_pair = make_intrusive<ASTNameTypePair>();
+            name_type_pair->name = element_names_tmp[i];
+            name_type_pair->type = arguments->children[i];
+            name_type_pair->children.push_back(name_type_pair->type);
+            expr_list_args->children.push_back(std::move(name_type_pair));
+        }
+    }
+
+    auto name_type_pair = make_intrusive<ASTNameTypePair>();
+    tryGetIdentifierNameInto(default_element_identifier, name_type_pair->name);
+    name_type_pair->type = default_element_type;
+    name_type_pair->children.push_back(name_type_pair->type);
+
+    ParserKeyword(Keyword::DEFAULT).ignore(pos, expected);
+    ParserExpression expr_parser;
+    ASTPtr default_expression;
+    if (!expr_parser.parse(pos, default_expression, expected))
+        return TupleFastPathResult::Failed;
+    name_type_pair->default_expression = default_expression;
+    name_type_pair->children.push_back(std::move(default_expression));
+    expr_list_args->children.push_back(std::move(name_type_pair));
+
+    return TupleFastPathResult::ContinueWithGenericParser;
+}
+
 }
 
 bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
@@ -451,130 +595,17 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
     if (use_tuple_fast_path)
     {
-        ++pos;
-
-        auto tuple_node = make_intrusive<ASTTupleDataType>();
-        tuple_node->name = type_name;
-        auto arguments = make_intrusive<ASTExpressionList>();
-        tuple_node->children.push_back(arguments);
-
-        bool has_named_elements = false;
-        bool has_element_default = false;
-        Strings element_names_tmp;
-        ASTPtr default_element_identifier;
-        ASTPtr default_element_type;
-        bool first_element = true;
-
-        while (true)
+        switch (parseTupleFastPath(pos, type_name, node, expr_list_args, expected))
         {
-            if (!first_element)
-            {
-                if (pos->type == TokenType::Comma)
-                    ++pos;
-                else
-                    break;
-            }
-            first_element = false;
-
-            /// Try to parse: identifier Type (named element)
-            /// or just: Type (unnamed element)
-            ParserIdentifier identifier_parser;
-            ParserDataType type_parser;
-            ASTPtr identifier_node;
-            ASTPtr type_node;
-
-            auto element_pos = pos;
-            if (identifier_parser.parse(pos, identifier_node, expected) && type_parser.parse(pos, type_node, expected))
-            {
-                if (ParserKeyword(Keyword::DEFAULT).checkWithoutMoving(pos, expected))
-                {
-                    has_element_default = true;
-                    default_element_identifier = std::move(identifier_node);
-                    default_element_type = std::move(type_node);
-                    break;
-                }
-
-                /// Named element: name Type
-                String elem_name;
-                tryGetIdentifierNameInto(identifier_node, elem_name);
-                element_names_tmp.push_back(elem_name);
-                arguments->children.push_back(type_node);
-                has_named_elements = true;
-            }
-            else
-            {
-                /// Try just Type (unnamed element)
-                pos = element_pos;
-                if (type_parser.parse(pos, type_node, expected))
-                {
-                    /// Empty placeholder needed to detect mixed named/unnamed tuples.
-                    /// The factory validates that all names are non-empty when element_names is set.
-                    element_names_tmp.push_back("");
-                    arguments->children.push_back(type_node);
-                }
-                else
-                {
-                    /// Could not parse element
-                    break;
-                }
-            }
-        }
-
-        if (!has_element_default)
-        {
-            if (pos->type == TokenType::ClosingRoundBracket && !arguments->children.empty())
-            {
-                ++pos;
-                /// Only store element_names if tuple has any named elements
-                if (has_named_elements)
-                {
-                    element_names_tmp.shrink_to_fit();
-                    tuple_node->element_names = std::move(element_names_tmp);
-                }
-                arguments->children.shrink_to_fit();
-                node = tuple_node;
+            case TupleFastPathResult::Parsed:
                 return true;
-            }
-
-            return false;
+            case TupleFastPathResult::Failed:
+                return false;
+            case TupleFastPathResult::ContinueWithGenericParser:
+                arg_num = expr_list_args->children.size();
+                continue_tuple_with_generic_parser = true;
+                break;
         }
-
-        /// An element carries a `DEFAULT` expression. Convert the elements parsed so far to the
-        /// representation of the generic parser (the same nodes it would have produced for them),
-        /// finish the current element with its default, and let the generic parser below continue
-        /// with the next one.
-        for (size_t i = 0; i < arguments->children.size(); ++i)
-        {
-            if (element_names_tmp[i].empty())
-            {
-                expr_list_args->children.push_back(arguments->children[i]);
-            }
-            else
-            {
-                auto name_type_pair = make_intrusive<ASTNameTypePair>();
-                name_type_pair->name = element_names_tmp[i];
-                name_type_pair->type = arguments->children[i];
-                name_type_pair->children.push_back(name_type_pair->type);
-                expr_list_args->children.push_back(std::move(name_type_pair));
-            }
-        }
-
-        auto name_type_pair = make_intrusive<ASTNameTypePair>();
-        tryGetIdentifierNameInto(default_element_identifier, name_type_pair->name);
-        name_type_pair->type = default_element_type;
-        name_type_pair->children.push_back(name_type_pair->type);
-
-        ParserKeyword(Keyword::DEFAULT).ignore(pos, expected);
-        ParserExpression expr_parser;
-        ASTPtr default_expression;
-        if (!expr_parser.parse(pos, default_expression, expected))
-            return false;
-        name_type_pair->default_expression = default_expression;
-        name_type_pair->children.push_back(std::move(default_expression));
-        expr_list_args->children.push_back(std::move(name_type_pair));
-
-        arg_num = expr_list_args->children.size();
-        continue_tuple_with_generic_parser = true;
     }
 
     if (!continue_tuple_with_generic_parser)
