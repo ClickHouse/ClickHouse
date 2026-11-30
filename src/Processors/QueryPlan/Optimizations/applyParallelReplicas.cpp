@@ -773,12 +773,13 @@ private:
         if (stack.size() < 3)
             return std::nullopt;
 
-        /// A projection lifted above the sort (`liftUpFunctions`) does not change the rows.
+        /// A projection lifted above the sort (`liftUpFunctions`) does not change the rows. A stateful one
+        /// (`rowNumberInAllBlocks`, `runningDifference`) does depend on them: the per-replica limit would leave it fewer rows.
         size_t index = stack.size() - 3;
         while (index > 0)
         {
             const auto * expression = typeid_cast<const ExpressionStep *>(stack[index].node->step.get());
-            if (!expression || expression->getExpression().hasArrayJoin())
+            if (!expression || expression->getExpression().hasArrayJoin() || isSensitiveToEvaluationCount(expression->getExpression()))
                 break;
             --index;
         }

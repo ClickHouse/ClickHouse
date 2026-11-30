@@ -29,4 +29,10 @@ SETTINGS parallel_replicas_local_plan = 1;
 SELECT '', id * 2 FROM t_pr_rows_before_limit WHERE id < 30 ORDER BY id LIMIT -1 OFFSET 3 FORMAT Template
 SETTINGS parallel_replicas_local_plan = 1;
 
+-- A stateful projection lifted above the sort sees every sorted row, so no per-replica limit is put below it.
+SELECT id, rowNumberInAllBlocks() FROM t_pr_rows_before_limit WHERE id < 3000 ORDER BY id LIMIT -1 OFFSET 3 FORMAT TSV
+SETTINGS parallel_replicas_local_plan = 0;
+SELECT id, rowNumberInAllBlocks() FROM t_pr_rows_before_limit WHERE id < 3000 ORDER BY id LIMIT -1 OFFSET 3 FORMAT TSV
+SETTINGS parallel_replicas_local_plan = 1;
+
 DROP TABLE t_pr_rows_before_limit;
