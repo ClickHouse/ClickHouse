@@ -68,6 +68,7 @@
               ]
             },
             "concepts/features/performance/lazy-materialization",
+            "concepts/features/performance/query-plan-logging",
             {
               "group": "Troubleshooting",
               "pages": [

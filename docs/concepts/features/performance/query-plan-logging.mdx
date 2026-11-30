@@ -1,0 +1,490 @@
+---
+description: 'Record the executed query plan of every query, with per-step runtime statistics, in system.query_log, and analyze it with SQL'
+sidebarTitle: 'Query plan logging'
+slug: /concepts/features/performance/query-plan-logging
+title: 'Query plan logging'
+doc_type: 'guide'
+keywords: ['query plan', 'EXPLAIN ANALYZE', 'query_log', 'log_query_plans', 'profiling', 'planToASCII', 'plan hash']
+---
+
+<Warning>
+Query plan logging is an [experimental feature](/reference/settings/beta-and-experimental-features). The settings and the layout of the logged plan can change between releases.
+</Warning>
+
+[`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze) runs one query and shows how its plan executed: rows and bytes per step, time, parallelism, index usage and join statistics. Query plan logging records the same information for the queries that the server runs anyway. With the [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) setting enabled, the executed plan of every `SELECT` query is stored in the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log), next to the rest of the row.
+
+Since the column has the [`JSON`](/reference/data-types/newjson) type, the plans can be queried like any other data. Use it to:
+
+- see how a slow query from production actually ran, without running it again;
+- find which steps take the most time or produce the most rows across a workload;
+- check how much of a table the primary key and the skipping indexes let queries skip;
+- find queries whose plan changed;
+- see which step of a failed query threw, and how far it got.
+
+## Enabling query plan logging {#enabling}
+
+Enable `log_query_plans` for a session, a user or a settings profile:
+
+```sql
+SET log_query_plans = 1;
+```
+
+A plan is stored only where its `system.query_log` row is written, so [`log_queries`](/reference/settings/session-settings/log-queries#log_queries) must be enabled too (it is by default). The plan is captured for:
+
+- `SELECT` queries. Other statements, `INSERT ... SELECT` included, store no plan.
+- the initial query of a distributed query. Each shard writes a row of its own for its secondary query, without a plan.
+
+It is not captured for internal queries the server runs, for queries with secret arguments (such as the key of `encrypt`), for queries in which a [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) rule matches (see [Masking](#masking)), with [`make_distributed_plan`](/reference/settings/session-settings/other#make_distributed_plan) enabled, and for queries answered from the [query cache](/concepts/features/performance/caches/query-cache), which execute no plan. To see why a plan was not captured, run the query with `send_logs_level = 'trace'`: the server logs a `QueryPlanLogCapture` message with the reason.
+
+The column is empty (`{}`) on `QueryStart` rows, because no plan exists when they are written, and on the rows of queries whose plan was not captured.
+
+<Note>
+The settings are in the `EXPERIMENTAL` tier. If the server sets [`allow_feature_tier`](/reference/settings/server-settings/settings/allow#allow_feature_tier) to `1` or higher, users cannot change them. They can still be set in a settings profile in the server configuration.
+</Note>
+
+## Reading a logged plan {#reading-a-plan}
+
+Run a query with plan logging, flush the log and read the plan back:
+
+```sql
+SELECT URL, count() AS c
+FROM hits
+WHERE UserID < 100
+GROUP BY URL
+ORDER BY c DESC
+LIMIT 3
+SETTINGS log_query_plans = 1
+FORMAT Null;
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT query_plan
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query LIKE 'SELECT URL, count() AS c%'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT Vertical;
+```
+
+The plan is a flat list of nodes, one per plan step, linked by their ids. The example below is abridged: it shows two of the seven nodes of this plan, and leaves out the stages of the second one:
+
+```json
+{
+    "Collected": {
+        "JoinMatches": false,
+        "Time": false
+    },
+    "ExecutionTimeNs": 7790456,
+    "MaxThreads": 1,
+    "Nodes": [
+        {
+            "Children": [13],
+            "Details": ["Keys: URL","Aggregates: count()","Skip merging: 0","Bucket top-K: 3 descending"],
+            "NodeId": 4,
+            "NodeType": "Aggregating",
+            "Statistics": {
+                "IO": {
+                    "InputBytes": 2980000,
+                    "InputRows": 100000,
+                    "OutputBytes": 1890,
+                    "OutputRows": 50
+                },
+                "Memory": {
+                    "Bytes": 11152
+                },
+                "Stages": [
+                    {
+                        "GroupId": 0,
+                        "Name": "partial aggregation",
+                        "ProcessorTimeNs": {"Max": 809452, "Median": 809452, "Min": 809452, "Sum": 809452},
+                        "Processors": 1,
+                        "WallClockTimeNs": 809922
+                    },
+                    {
+                        "GroupId": 1,
+                        "Name": "final aggregation",
+                        "ProcessorTimeNs": {"Max": 52570, "Median": 52570, "Min": 52570, "Sum": 52570},
+                        "Processors": 1,
+                        "WallClockTimeNs": 52670
+                    }
+                ]
+            }
+        },
+        {
+            "Children": [],
+            "Description": "default.hits",
+            "Details": ["Read type: Default","Parts: 1 | Granules: 13","Output: URL","Prewhere filter","Prewhere filter column:  UserID < 100"],
+            "Indexes": [
+                {
+                    "Condition": "(UserID in (-Inf, 99])",
+                    "Initial Granules": 123,
+                    "Initial Parts": 1,
+                    "Keys": ["UserID"],
+                    "Search Algorithm": "binary search",
+                    "Selected Granules": 13,
+                    "Selected Parts": 1,
+                    "Type": "PrimaryKey"
+                }
+            ],
+            "NodeId": 0,
+            "NodeType": "ReadFromMergeTree",
+            "Statistics": {
+                "IO": {
+                    "InputBytes": 0,
+                    "InputRows": 0,
+                    "OutputBytes": 2980000,
+                    "OutputRows": 100000
+                },
+                "Stages": [...]
+            }
+        }
+    ],
+    "Output": ["URL","count()"],
+    "Root": 9,
+    "Version": 1
+}
+```
+
+### Layout of the document {#document-layout}
+
+The top level of the document holds:
+
+| Key | Meaning |
+|---|---|
+| `Version` | The version of the layout. Readers should check it. |
+| `Root` | The `NodeId` of the root step, the one that produces the result. |
+| `Nodes` | The steps of the plan, in no guaranteed order. |
+| `Output` | The names of the result columns. |
+| `MaxThreads` | The number of threads the query could use. |
+| `ExecutionTimeNs` | The execution time of the plan, in nanoseconds. Absent when the plan did not execute. |
+| `Collected` | Which optional statistics were collected: `Time` and `JoinMatches` (see [Choosing what is collected](#profiling-settings)). |
+| `ExecutionTimeBreakdown` | With `log_query_plans_time` only: `InStepsNs`, `OutsideStepsNs` and `IdleNs`, the same split as the `Execution` line of the `EXPLAIN ANALYZE` summary. |
+| `ShapeHash` | The hash of the shape of the plan (see [Grouping queries by plan shape](#shape-hash)). |
+| `Failure` | For a failed query: the processor that threw, and its step and stage (see [Failed queries](#failed-queries)). |
+| `Error` | Present instead of every other key when the plan could not be stored (see [Size limit](#size-limit)). |
+
+Each node of `Nodes` holds:
+
+| Key | Meaning |
+|---|---|
+| `NodeId` | The id of the step, unique within the plan. Ids are numbers, `0` included. |
+| `NodeType` | The step type, as in `EXPLAIN PLAN`: `ReadFromMergeTree`, `Filter`, `Aggregating`, `Join`, ... |
+| `Description` | The step description, as `EXPLAIN PLAN` prints it in parentheses. Absent when the step has none. |
+| `Details` | The lines `EXPLAIN PLAN` prints under the step, such as keys, filter columns and the join algorithm. |
+| `Children` | The `NodeId`s of the steps whose output this step reads. |
+| `Indexes` | For steps that read a table: one object per index applied (`PrimaryKey`, `Partition`, `Skip`, ...), with the parts and granules before and after it. |
+| `Projections` | For steps that read a table: the projections considered, and whether they were used. |
+| `Statistics` | The runtime statistics of the step, in groups. Absent when no statistics were collected, such as for a query that failed before it executed. |
+
+The groups of `Statistics` are the numbers `EXPLAIN ANALYZE` prints:
+
+| Group | Meaning |
+|---|---|
+| `IO` | `InputRows`, `InputBytes`, `OutputRows` and `OutputBytes` of the step. |
+| `Stages` | One object per stage of the step, such as `build` and `probe` of a join: `Processors` (how many ran it), `WallClockTimeNs` and the distribution of the time across processors (`ProcessorTimeNs` with `Min`, `Median`, `Max` and `Sum`), as with `EXPLAIN ANALYZE processors = 1`. |
+| `Memory`, `HashTable`, `Spill`, ... | Step-specific metrics, such as the memory of an aggregation or the hash table of a join. |
+| `Cost`, `Output`, `Left`, `Right`, `Selectivity` | For joins: estimated and actual rows, q-errors, matched rows, match rate and fanout. See [Join steps](/reference/statements/explain#explain-analyze-join-steps). |
+| `Time`, `Concurrency` | With `log_query_plans_time` only: the wall-clock time of the step and of its branch, their share of the execution time, and the concurrency levels. See [Step and branch wall-clock time and concurrency levels](/reference/statements/explain#explain-analyze-concurrency). |
+
+Times are in nanoseconds and sizes in bytes. A metric that was not measured is left out rather than stored as `0`, so test whether a key exists before you treat it as zero.
+
+### Reading paths of the JSON column {#json-paths}
+
+Read a value with its path and cast it to its type: `query_plan.ExecutionTimeNs::UInt64`. Read an array of objects, such as `Nodes`, with the `[]` suffix: `query_plan.Nodes[]` has the type `Array(JSON)`, and `ARRAY JOIN query_plan.Nodes[] AS node` gives one row per step. Read a whole sub-object with the `^` prefix: `query_plan.^Collected`. See [Reading JSON paths as sub-columns](/reference/data-types/newjson#reading-json-paths-as-sub-columns) and [Handling arrays of JSON objects](/reference/data-types/newjson#handling-arrays-of-json-objects).
+
+## Rendering a plan as text {#plan-to-ascii}
+
+The `planToASCII` function renders a logged plan as the text tree that `EXPLAIN ANALYZE` prints:
+
+```sql
+SELECT planToASCII(query_plan)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query LIKE 'SELECT URL, count() AS c%'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT TSVRaw;
+```
+
+```text
+Output: URL, count()
+
+Expression (Project names)
+│  I/O: rows 3 → 3 · 113 B → 113 B
+│    time 980.00 ns (0.01%) · parallelism 0.94/1
+└──Limit (preliminary LIMIT)
+   │  Limit 3
+   │  Offset 0
+   │  I/O: rows 3 → 3 · 113 B → 113 B
+   └──Sorting (Sorting for ORDER BY)
+      │  Sort description: count() DESC
+      │  Limit 3
+      │  I/O: rows 50 → 3 (6.00%) · 1.89 KB → 113 B
+      │    Stage (sorting): time 46.71 us (0.60%) · parallelism 1.00/1
+      └──Expression ((Before ORDER BY + Projection))
+         │  I/O: rows 50 → 50 · 1.89 KB → 1.89 KB
+         │    time 1.47 us (0.02%) · parallelism 0.97/1
+         └──Aggregating
+            │  Keys: URL
+            │  Aggregates: count()
+            │  Skip merging: 0
+            │  Bucket top-K: 3 descending
+            │  Memory: bytes 11.15 KB
+            │  I/O: rows 100.00 thousand → 50 (0.05%) · 2.98 MB → 1.89 KB
+            │    Stage (partial aggregation): time 809.92 us (10.40%) · parallelism 1.00/1
+            │    Stage (final aggregation): time 52.67 us (0.68%) · parallelism 1.00/1
+            └──Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+               │  I/O: rows 100.00 thousand → 100.00 thousand · 2.98 MB → 2.98 MB
+               │    time 5.73 us (0.07%) · parallelism 0.93/1
+               └──ReadFromMergeTree (default.hits)
+                     Read type: Default
+                     Parts: 1 | Granules: 13
+                     Output: URL
+                     Prewhere filter
+                     Prewhere filter column:  UserID < 100
+                     Indexes:
+                       PrimaryKey
+                         Keys:
+                           UserID
+                         Condition: (UserID in (-Inf, 99])
+                         Parts: 1/1
+                         Granules: 13/123
+                         Search Algorithm: binary search
+                     I/O: rows 0 → 100.00 thousand · 0 B → 2.98 MB
+                       time 6.74 ms (86.49%) · parallelism 1.00/1
+```
+
+Use the `TSVRaw` format, or another format that does not escape line breaks, to see the tree. The query summary that `EXPLAIN ANALYZE` prints above the tree is not shown: its numbers, such as the rows read and the peak memory usage, are in other columns of `system.query_log`. An empty plan renders as an empty string, and a plan that could not be stored renders as `Error: ` followed by the reason.
+
+## Choosing what is collected {#profiling-settings}
+
+By default, a captured query collects what is cheap to collect: rows and bytes per step, the processor time of each stage, index usage, and the join statistics that can be derived from what the join produces. Two settings collect more, at a cost, the same as the corresponding options of `EXPLAIN ANALYZE`:
+
+| Setting | `EXPLAIN ANALYZE` option | Adds |
+|---|---|---|
+| [`log_query_plans_time`](/reference/settings/session-settings/log-query#log_query_plans_time) | `time` | `Time` and `Concurrency` groups on every step, and `ExecutionTimeBreakdown` at the root. Costs memory and CPU in proportion to the number of processor tasks the query runs. |
+| [`log_query_plans_join_matches`](/reference/settings/session-settings/log-query#log_query_plans_join_matches) | `matches` | Exact matched rows, match rate and fanout for the joins where they cannot be derived otherwise. Costs extra bookkeeping in the join. |
+
+The `Collected` object at the root of the plan records which of them were enabled, so you can tell a metric that was not collected from one that was not applicable:
+
+```sql
+SELECT u.Country, count()
+FROM hits AS h
+INNER JOIN users AS u ON h.UserID = u.UserID
+GROUP BY u.Country
+ORDER BY u.Country
+SETTINGS log_query_plans = 1, log_query_plans_time = 1, log_query_plans_join_matches = 1
+FORMAT Null;
+```
+
+The join step of this plan then carries, among others:
+
+```json
+"Statistics": {
+    "Concurrency": {
+        "Branch": {"Denominator": 16, "Numerator": 6.674480608580972},
+        "Step": {"Denominator": 16, "Numerator": 7.1391093198014834}
+    },
+    "Left": {"Fanout": 1, "MatchRate": 100, "Matched": 1000000, "QError": 1, "Rows": 1000000, "RowsEstimated": 1000000},
+    "Right": {"Fanout": 1000, "MatchRate": 100, "Matched": 1000, "QError": 1, "Rows": 1000, "RowsEstimated": 1000},
+    "Time": {
+        "BranchTimeNs": 9676806,
+        "BranchTimeShare": 44.20020440206686,
+        "StepTimeNs": 7935845,
+        "StepTimeShare": 36.248114419481
+    },
+    ...
+}
+```
+
+## Capturing a sample of queries {#sampling}
+
+Capturing a plan costs the query its profiling: `log_query_plans` turns on the per-processor timing that [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) also uses. To bound that cost on a busy server, capture only a random share of the queries with [`log_query_plans_probability`](/reference/settings/session-settings/log-query#log_query_plans_probability):
+
+```sql
+SET log_query_plans = 1, log_query_plans_probability = 0.01;
+```
+
+About one in a hundred queries then has its plan captured. The others pay nothing for it, and their rows are still written, with an empty `query_plan`. The choice is made before the query runs, so it cannot prefer slow queries: with [`log_queries_min_query_duration_ms`](/reference/settings/session-settings/log-queries#log_queries_min_query_duration_ms), every query that runs long enough writes its row, but only the same share of those rows carries a plan.
+
+Sampling applies on top of [`log_queries_probability`](/reference/settings/session-settings/log-queries#log_queries_probability): a query whose row is not written has no plan captured either.
+
+## Size limit {#size-limit}
+
+A query decides how much text its plan holds: a long `IN` list or a large folded constant are rendered into it. [`log_query_plans_max_size`](/reference/settings/session-settings/log-query#log_query_plans_max_size) bounds the size of the stored document, 1 MiB by default. A plan that does not fit is not stored truncated. The column holds the reason instead:
+
+```json
+{
+    "Error": "The query plan does not fit in 100 bytes, the limit set by log_query_plans_max_size"
+}
+```
+
+## Failed queries {#failed-queries}
+
+The `ExceptionBeforeStart` and `ExceptionWhileProcessing` rows of a failed query carry the plan that the query had built when it threw, if it had built one. A query that failed before it executed has a plan without `Statistics`.
+
+A query that failed while running carries the statistics measured until it failed, so you can see how far each step got. When the processor that threw is known, the plan also has a `Failure` object at its root:
+
+```json
+"Failure": {
+    "GroupId": 0,
+    "NodeId": 6,
+    "Processor": "ExpressionTransform"
+}
+```
+
+`Processor` is the name of the processor that threw. `NodeId` is the step it belongs to, and `GroupId` the stage of that step, the same as `GroupId` in `Stages`. Both are absent when the processor belongs to no step of the plan, such as the output of the query. A query that failed from outside its execution while the execution was still running, such as a cancelled query, carries neither statistics nor `Failure`.
+
+To find the step that threw in recent failed queries:
+
+```sql
+WITH arrayFirst(n -> n.NodeId::UInt64 = query_plan.Failure.NodeId::UInt64, query_plan.Nodes[]) AS node
+SELECT
+    query_id,
+    exception_code,
+    query_plan.Failure.Processor::String AS processor,
+    node.NodeType::String AS step,
+    node.Description::String AS step_description
+FROM system.query_log
+WHERE type = 'ExceptionWhileProcessing' AND event_date >= yesterday()
+    AND query_plan.Failure.NodeId IS NOT NULL
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+query_id:         ef08dd53-2bc0-48e6-a61f-c4210b3a15e5
+exception_code:   395
+processor:        ExpressionTransform
+step:             Expression
+step_description: (Before GROUP BY + Change column names to column identifiers)
+```
+
+## Grouping queries by plan shape {#shape-hash}
+
+The plan carries a `ShapeHash` at its root: a hash of the choices that planning and optimization made, such as the step types, the shape of the expressions, the keys, the tables and indexes read, and the join algorithms. It ignores constants, so queries that differ only in their literals have the same `ShapeHash`, while a different plan for the same query has a different one. It is a 16-digit hexadecimal string.
+
+Group queries by the plan they ran:
+
+```sql
+SELECT
+    query_plan.ShapeHash::String AS shape,
+    count() AS queries,
+    any(query) AS example
+FROM system.query_log
+WHERE type = 'QueryFinish' AND event_date >= yesterday() AND query_plan.ShapeHash IS NOT NULL
+GROUP BY shape
+ORDER BY queries DESC
+LIMIT 3;
+```
+
+```text
+   ┌─shape────────────┬─queries─┬─example─────────────────────────────────────────────────────────────────────────┐
+1. │ 7151271349ab148b │       3 │ SELECT URL, count() FROM hits WHERE UserID < 100 GROUP BY URL FORMAT Null       │
+2. │ b4c9d9b2a9a6671b │       1 │ SELECT UserID, count() FROM hits WHERE UserID < 300 GROUP BY UserID FORMAT Null │
+3. │ cc779f55a3b8a31b │       1 │ SELECT UserID, count() FROM hits WHERE UserID < 500 GROUP BY UserID FORMAT Null │
+   └──────────────────┴─────────┴─────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Combined with `normalized_query_hash`, which ignores the literals of the query text, it shows the queries whose plan changed, for example after a change of settings, of the data or of the table. Here, the last two queries above differ only in the `optimize_aggregation_in_order` setting:
+
+```sql
+SELECT
+    normalized_query_hash,
+    uniqExact(query_plan.ShapeHash::String) AS shapes,
+    groupUniqArray(query_plan.ShapeHash::String) AS shape_hashes
+FROM system.query_log
+WHERE type = 'QueryFinish' AND event_date >= yesterday() AND query_plan.ShapeHash IS NOT NULL
+GROUP BY normalized_query_hash
+HAVING shapes > 1;
+```
+
+```text
+   ┌─normalized_query_hash─┬─shapes─┬─shape_hashes────────────────────────────┐
+1. │  10429460961180641136 │      2 │ ['b4c9d9b2a9a6671b','cc779f55a3b8a31b'] │
+   └───────────────────────┴────────┴─────────────────────────────────────────┘
+```
+
+The hash is not stable across releases: a release that changes what the optimizer does changes the plans, and their hashes with them. Compare hashes of the same server version only.
+
+## Analyzing many plans {#analyzing-plans}
+
+Because the statistics are stored as numbers, a single query can aggregate them over a whole workload.
+
+Which step types spent the most wall-clock time:
+
+```sql
+SELECT
+    node.NodeType::String AS step,
+    count() AS steps,
+    sum(node.Statistics.IO.OutputRows::UInt64) AS output_rows,
+    round(sum(arraySum(s -> s.WallClockTimeNs::UInt64, node.Statistics.Stages[])) / 1e6, 2) AS wall_clock_ms
+FROM system.query_log
+ARRAY JOIN query_plan.Nodes[] AS node
+WHERE type = 'QueryFinish' AND event_date >= yesterday() AND query_plan.Version IS NOT NULL
+GROUP BY step
+ORDER BY wall_clock_ms DESC
+LIMIT 5;
+```
+
+```text
+   ┌─step──────────────┬─steps─┬─output_rows─┬─wall_clock_ms─┐
+1. │ ReadFromMergeTree │     9 │     5301000 │         32.26 │
+2. │ Aggregating       │     8 │         207 │         12.57 │
+3. │ Join              │     1 │     1000000 │          7.94 │
+4. │ Filter            │     4 │     2989850 │          1.45 │
+5. │ Expression        │    21 │     5292064 │          0.17 │
+   └───────────────────┴───────┴─────────────┴───────────────┘
+```
+
+How much of each table the primary key let queries skip:
+
+```sql
+SELECT
+    node.Description::String AS table,
+    sum(idx.`Initial Granules`::UInt64) AS initial_granules,
+    sum(idx.`Selected Granules`::UInt64) AS selected_granules,
+    round(selected_granules / initial_granules, 3) AS fraction_read
+FROM system.query_log
+ARRAY JOIN query_plan.Nodes[] AS node
+ARRAY JOIN node.Indexes[] AS idx
+WHERE type = 'QueryFinish' AND event_date >= yesterday()
+    AND node.NodeType = 'ReadFromMergeTree' AND idx.Type = 'PrimaryKey'
+GROUP BY table
+ORDER BY initial_granules DESC;
+```
+
+```text
+   ┌─table─────────┬─initial_granules─┬─selected_granules─┬─fraction_read─┐
+1. │ default.hits  │              984 │               653 │         0.664 │
+2. │ default.users │                1 │                 1 │             1 │
+   └───────────────┴──────────────────┴───────────────────┴───────────────┘
+```
+
+## Masking {#masking}
+
+The plan holds the texts of the query in the form the analyzer made of them: filter conditions, `IN` lists, constants and column aliases. It is masked with the server's [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules), like the `query` column, before it is stored. A query in which a rule matches, in its text or in a query parameter, stores no plan at all, because constant folding can carry the masked text into the plan in a form that no rule matches. A query with secret arguments stores no plan either.
+
+Access to the plans is access to `system.query_log`: grant it as you would grant access to the query texts.
+
+## Cost {#cost}
+
+A captured query collects per-processor timings, and the rendered plan is written with its row. The cost is decided when the query starts, so it is paid even when the row is dropped afterwards by [`log_queries_min_type`](/reference/settings/session-settings/log-queries#log_queries_min_type) or `log_queries_min_query_duration_ms`. Queries whose plan is not captured, because of the probability or for any other reason, pay nothing. `log_query_plans_time` and `log_query_plans_join_matches` add their own cost on top.
+
+Enabling `log_query_plans` also keeps the step descriptions produced by plan optimizations, such as merged expressions, which makes them visible in [`system.processors_profile_log`](/reference/system-tables/processors_profile_log) too.
+
+## Limitations {#limitations}
+
+- Only the main plan of the query is recorded. The plans of subqueries that are executed separately, such as the sets of `IN (SELECT ...)` and scalar subqueries, are not in it.
+- Distributed queries: the initiator records its own plan, in which the remote part appears as one reading step. The shards record no plans.
+- Queries with `make_distributed_plan` enabled are not captured.
+- The layout of the plan document is identified by `Version`. Tools that read the plans should check it.
+
+## See also {#see-also}
+
+- [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze)
+- [`system.query_log`](/reference/system-tables/query_log)
+- [`system.processors_profile_log`](/reference/system-tables/processors_profile_log)
+- [Sampling query profiler](/operations/optimizing-performance/sampling-query-profiler)
