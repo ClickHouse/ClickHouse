@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <algorithm>
 #include <limits>
 #include <thread>
@@ -2262,7 +2263,7 @@ RefreshTask::LocalStateLocation RefreshTask::resolveLocalStateLocation(const Sto
         return {};
 
     /// Replicas sharing an object-storage database disk hold the same view UUID, yet schedule separately.
-    const String path = DatabaseCatalog::getStoreDirPath(id.uuid) / fmt::format("refresh_state.{}.txt", server_uuid);
+    const String path = pathToGenericString(DatabaseCatalog::getStoreDirPath(id.uuid) / fmt::format("refresh_state.{}.txt", server_uuid));
     return {std::move(disk), path};
 }
 
@@ -2299,7 +2300,7 @@ bool RefreshTask::saveLocalCoordinationState(const ContextPtr & context, const L
     const String tmp_path = location.path + ".tmp";
     try
     {
-        location.disk->createDirectories(fs::path(location.path).parent_path());
+        location.disk->createDirectories(pathToGenericString(pathFromString(location.path).parent_path()));
         writeMetadataFile(location.disk, tmp_path, data, context->getSettingsRef()[Setting::fsync_metadata]);
         try
         {
