@@ -2,6 +2,7 @@ name: Enqueue Reviewed PRs
 
 # Adds small test-only PRs approved by the AI review to the merge queue,
 # see `ci/jobs/scripts/enqueue_reviewed_prs.py`.
+# A separate job syncs the OSS changelog and only reports queue eligibility.
 
 on:
   schedule:
@@ -26,3 +27,21 @@ jobs:
           GH_TOKEN: ${{ secrets.ROBOT_CLICKHOUSE_COMMIT_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: python3 ./ci/jobs/scripts/enqueue_reviewed_prs.py
+
+  sync-oss-changelog:
+    if: github.repository == 'ClickHouse/ClickHouse' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: master
+          fetch-depth: 0
+          sparse-checkout: |
+            ci/jobs/scripts
+            docs/_site/scripts
+            docs/resources/changelogs/oss
+          token: ${{ secrets.ROBOT_CLICKHOUSE_COMMIT_TOKEN }}
+      - name: Sync changelog and report queue eligibility (dry run)
+        env:
+          GH_TOKEN: ${{ secrets.ROBOT_CLICKHOUSE_COMMIT_TOKEN }}
+        run: python3 ci/jobs/scripts/sync_oss_changelog.py

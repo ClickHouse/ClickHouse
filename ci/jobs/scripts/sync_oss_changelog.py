@@ -12,6 +12,8 @@ import runpy
 import subprocess
 import tempfile
 
+from enqueue_reviewed_prs import gh, graphql
+
 REPO = "ClickHouse/ClickHouse"
 BASE = "master"
 BRANCH = "robot/oss-changelog-sync"
@@ -30,6 +32,8 @@ OSS = "docs/resources/changelogs/oss"
 
 
 def command(*args):
+    if args[0] == "gh":
+        return gh(list(args[1:])).strip()
     return subprocess.check_output(args, text=True).strip()
 
 
@@ -119,11 +123,7 @@ def report_queue(pr, head, master):
         }
       }
     }"""
-    data = json.loads(command("gh", "api", "graphql", "-f", f"query={query}",
-                              "-F", f"number={pr['number']}"))
-    if data.get("errors"):
-        raise RuntimeError(data["errors"])
-    state = data["data"]["repository"]["pullRequest"]
+    state = graphql(query, number=pr["number"])["repository"]["pullRequest"]
     checks = json.loads(command("gh", "pr", "view", str(pr["number"]), "--repo", REPO,
                                 "--json", "headRefOid,statusCheckRollup"))
     if state["headRefOid"] != head or checks["headRefOid"] != head:
