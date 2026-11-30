@@ -105,6 +105,8 @@ namespace Setting
 {
     extern const SettingsBool optimize_constant_columns_after_filter;
     extern const SettingsBool rewrite_in_to_join;
+    extern const SettingsBool parallel_replicas_for_queries_with_multiple_tables;
+    extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsUInt64 aggregation_in_order_max_block_bytes;
     extern const SettingsUInt64 aggregation_memory_efficient_merge_threads;
     extern const SettingsBool distributed_aggregation_memory_efficient;
@@ -696,14 +698,25 @@ void addInToJoinStepsIfPossible(
     const SelectQueryOptions & select_query_options,
     UsefulSets & useful_sets)
 {
-    /// A set checks the totals row of the stream against the subquery like any other row, and a join does not.
-    /// Decorrelation does not support a join above a step that reads a correlated column.
-    if (!planner_context->getQueryContext()->getSettingsRef()[Setting::rewrite_in_to_join]
-        || QueryPlanOptimizations::canProduceTotals(*query_plan.getRootNode())
-        || planHasCorrelatedExpressions(query_plan))
+    const auto & settings = planner_context->getQueryContext()->getSettingsRef();
+
+    /// The checks below walk the whole plan, so they run only for a step with an `IN` subquery.
+    if (!settings[Setting::rewrite_in_to_join] || !findInnermostUncorrelatedInSubquery(actions, /*skipped=*/ {}))
         return;
 
-    auto header_before_joins = query_plan.getCurrentHeader();
+    /// Parallel replicas should have been disabled for a query whose steps may evaluate an `IN` with a join. If they were not,
+    /// the `IN`s keep their sets, because with parallel replicas the query must not join.
+    if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+        && settings[Setting::allow_experimental_parallel_reading_from_replicas])
+        return;
+
+    /// A set checks the totals row of the stream against the subquery like any other row, and a join does not.
+    /// Decorrelation does not support a join above a step that reads a correlated column.
+    if (QueryPlanOptimizations::canProduceTotals(*query_plan.getRootNode()) || planHasCorrelatedExpressions(query_plan))
+        return;
+
+    const auto names_without_joins = actions.updateHeader(*query_plan.getCurrentHeader()).getNameSet();
+
     NameSet kept_sets;
     while (auto in_subquery = findInnermostUncorrelatedInSubquery(actions, kept_sets))
     {
@@ -748,14 +761,16 @@ void addInToJoinStepsIfPossible(
         actions = std::move(rest_actions);
     }
 
-    /// The step consumes the columns the joins added for themselves, so that they do not pass through it.
+    /// Drop the extra columns the joins output, such as the key of the `IN`.
     NameSet input_names;
     for (const auto * input : actions.getInputs())
         input_names.insert(input->result_name);
 
     for (const auto & column : *query_plan.getCurrentHeader())
-        if (!header_before_joins->has(column.name) && !input_names.contains(column.name))
+        if (!names_without_joins.contains(column.name) && !input_names.contains(column.name))
             actions.addInput(column);
+
+    chassert(actions.updateHeader(*query_plan.getCurrentHeader()).getNameSet() == names_without_joins);
 }
 
 }
@@ -1765,7 +1780,7 @@ void addPreliminarySortOrDistinctOrLimitStepsIfNeeded(
             select_query_options,
             "Before LIMIT BY",
             useful_sets,
-            /*allow_in_to_join=*/ !query_node.hasOrderBy() && !query_node.isShuffle());
+            /*allow_in_to_join=*/ limitByAllowsInToJoin(query_node));
         /// We don't apply LIMIT BY on remote nodes at all in the old infrastructure.
         /// https://github.com/ClickHouse/ClickHouse/blob/67c1e89d90ef576e62f8b1c68269742a3c6f9b1e/src/Interpreters/InterpreterSelectQuery.cpp#L1697-L1705
         /// Let's be optimistic and only don't skip offset (it will be skipped on the initiator).

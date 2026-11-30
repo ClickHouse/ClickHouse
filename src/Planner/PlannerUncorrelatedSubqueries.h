@@ -9,18 +9,14 @@
 namespace DB
 {
 
-struct SelectQueryOptions;
-
 class IQueryTreeNode;
 using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
 
+class QueryNode;
 class QueryPlan;
 
 class PlannerContext;
 using PlannerContextPtr = std::shared_ptr<PlannerContext>;
-
-class GlobalPlannerContext;
-using GlobalPlannerContextPtr = std::shared_ptr<GlobalPlannerContext>;
 
 class FutureSet;
 using FutureSetPtr = std::shared_ptr<FutureSet>;
@@ -36,6 +32,13 @@ struct UncorrelatedInSubquery
 };
 
 [[nodiscard]] bool canRewriteInToJoin(const ActionsDAG::Node & in_node, const QueryTreeNodePtr & subquery);
+
+/// Whether the step of `LIMIT BY` may evaluate an `IN` with a join. It may not after `ORDER BY` or `SHUFFLE`, because a join
+/// does not keep the order of the rows it reads.
+[[nodiscard]] bool limitByAllowsInToJoin(const QueryNode & query_node);
+
+/// Whether a step of the query may evaluate an `IN` with a join. Its subqueries decide for themselves when they are planned.
+[[nodiscard]] bool mayEvaluateInWithJoin(const QueryNode & query_node);
 
 /// Finds an `IN` with a subquery that is not skipped. If one such `IN` is in the left argument of another, it finds the
 /// inner one first, because the key of the outer one reads its result.

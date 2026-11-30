@@ -108,6 +108,7 @@
 #include <Planner/PlannerSorting.h>
 #include <Planner/PlannerSteps.h>
 #include <Planner/PlannerStreaming.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/PlannerWindowFunctions.h>
 #include <Planner/QueryAnalysisResult.h>
 #include <Planner/Utils.h>
@@ -1563,7 +1564,7 @@ void Planner::buildPlanForQueryNode()
                 /*correlated_subtrees=*/{},
                 select_query_options,
                 "Before LIMIT BY",
-                useful_sets, /*allow_in_to_join=*/ !query_node.hasOrderBy() && !query_node.isShuffle());
+                useful_sets, /*allow_in_to_join=*/ limitByAllowsInToJoin(query_node));
             addLimitByStep(
                 query_plan,
                 limit_by_analysis_result,

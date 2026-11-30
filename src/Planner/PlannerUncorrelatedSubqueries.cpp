@@ -1,13 +1,9 @@
-#include <Core/NamesAndTypes.h>
 #include <Planner/PlannerUncorrelatedSubqueries.h>
 
 #include <algorithm>
 #include <ranges>
 
-#include <Analyzer/ColumnNode.h>
-#include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
-#include <Analyzer/HashUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
@@ -20,6 +16,7 @@
 #include <Core/Block.h>
 
 #include <Core/Joins.h>
+#include <Core/NamesAndTypes.h>
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -37,9 +34,7 @@
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/PreparedSets.h>
-#include <Interpreters/SelectQueryOptions.h>
 
-#include <Planner/Planner.h>
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/Utils.h>
@@ -50,6 +45,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+extern const SettingsBool rewrite_in_to_join;
+}
 
 namespace ErrorCodes
 {
@@ -247,6 +247,50 @@ struct JoinKeyActions
     return {std::move(actions), std::move(key_column_names)};
 }
 
+/// Whether the expression has an `IN` with a subquery that a step may evaluate with a join. A lambda and `indexHint` keep
+/// their `IN`s, and a subquery is a query of its own.
+bool hasInWithSubquery(const QueryTreeNodePtr & node)
+{
+    const auto node_type = node->getNodeType();
+    if (node_type == QueryTreeNodeType::LAMBDA || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
+        return false;
+
+    if (const auto * function = node->as<FunctionNode>())
+    {
+        const auto & function_name = function->getFunctionName();
+        if (function_name == "indexHint")
+            return false;
+
+        if (function_name == "in" || function_name == "notIn")
+        {
+            const auto right_type = function->getArguments().getNodes().at(1)->getNodeType();
+            if (right_type == QueryTreeNodeType::QUERY || right_type == QueryTreeNodeType::UNION || right_type == QueryTreeNodeType::TABLE)
+                return true;
+        }
+    }
+
+    return std::ranges::any_of(node->getChildren(), [](const auto & child) { return child && hasInWithSubquery(child); });
+}
+
+}
+
+bool limitByAllowsInToJoin(const QueryNode & query_node)
+{
+    return !query_node.hasOrderBy() && !query_node.isShuffle();
+}
+
+bool mayEvaluateInWithJoin(const QueryNode & query_node)
+{
+    if (!query_node.getContext()->getSettingsRef()[Setting::rewrite_in_to_join])
+        return false;
+
+    /// The clauses whose steps allow the rewrite.
+    for (const auto & clause : {query_node.getWhere(), query_node.getProjectionNode(), query_node.getGroupByNode(),
+                                query_node.getHaving(), query_node.getWindowNode(), query_node.getQualify(), query_node.getOrderByNode()})
+        if (clause && hasInWithSubquery(clause))
+            return true;
+
+    return query_node.hasLimitBy() && limitByAllowsInToJoin(query_node) && hasInWithSubquery(query_node.getLimitByNode());
 }
 
 bool canRewriteInToJoin(const ActionsDAG::Node & in_node, const QueryTreeNodePtr & subquery)
