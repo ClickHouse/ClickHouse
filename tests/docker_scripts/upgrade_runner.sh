@@ -237,6 +237,14 @@ timeout 2m clickhouse-client --query "KILL QUERY WHERE 1 SYNC" ||:
 # and it is reported instead of being read as "nothing is detached".
 echo "Restart the server if the stress phase left detached databases or tables"
 
+# The previous release's copy of `05816_kafka_server_local_file_properties` detaches its Kafka tables without
+# `PERMANENTLY`, and an interrupted run leaves one that the old server cannot attach, either detached itself or in a
+# database that could not be attached again. Its failed load at the restart below would fail every query over the
+# tables of its database (`ASYNC_LOAD_WAIT_FAILED`), so mark every leftover of these tables detached permanently, as
+# the test does on master. Removable once the previous release's copy of the test does it.
+find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
+    \( -name kafka_altered_table.sql -o -name kafka_altered_null_table.sql \) -exec touch {}.detached \; ||:
+
 detached_objects=unknown
 if database_metadata_files=$(find /var/lib/clickhouse/metadata -maxdepth 1 -name '*.sql' -printf '%f ' 2> /test_output/detached_objects_error.txt)
 then
@@ -998,10 +1006,6 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       it does not match. That scope is needed because the count line carries no error text of its own and
 #       `Authentication failed` above can already remove its partner line. Removable once the previous
 #       release's copies of these tests stop deleting a topic whose table may survive.
-# `Code: 669` + a `05816_kafka_server_local_file_properties_` collection + `kafka_altered_table` or `kafka_altered_null_table`
-#       is that test's table left detached: when a statement between its `DETACH` and the last `ATTACH` does not reach the
-#       server (stress worker 1 injects memory faults), the cleanup drops the collection but not the detached table, and the
-#       upgrade restart cannot attach it. Removable once the previous release's copy of the test detaches it `PERMANENTLY`.
 # `No stream (column1_renamedcolumn1.bin) file checksum for column column1_renamed` is the unique signature of
 #       issue #102259 (`getFileNameForRenamedColumnStream` uses `substr(0, N)` instead of `substr(N)`, producing
 #       `<renamed><original>.bin` instead of `<renamed>.bin`). The fix is in PR #102689; until it lands, the
@@ -1112,7 +1116,8 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 # `StorageFileLog` + `The absolute data path should be inside` is expected:
 #       `04202_filelog_attach_path_outside_user_files` has an explicit `ATTACH` query for a path outside `user_files_path`.
 # `StorageFileLog::StorageFileLog` + `neither a regular file, nor a directory` (a file path) or
-#       `The directory ... of the path ... does not exist` (a glob path) is a `FileLog` table left behind without its
+#       `The directory ... of the path ... does not exist` or `Globs are supported only in the file name of the path`
+#       (a glob path; the second when the directory name has glob characters) is a `FileLog` table left behind without its
 #       files by an interrupted test. Scoped to the tests that do this, so a missing path of any other table still fails.
 # `PartMovesBetweenShardsOrchestrator` + `NO_SUCH_DATA_PART` on the shard of `05565_part_move_to_shard_source_part_removed`
 #       is that test's move, whose part it removes on purpose: the stress phase can stop the file before its
@@ -1198,7 +1203,6 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "StorageKafka2.*Exception during get topic partitions from Kafka: Local: Broker transport failure" \
     | grep -av -e "StorageKafka.*\.\`[0-9]\{5\}_kafka.*Consumer error: Broker: Unknown topic or partition" \
     | grep -av -e "StorageKafka.*\.\`[0-9]\{5\}_kafka.*There were [0-9][0-9]* messages with an error" \
-    | grep -av -e "Code: 669\. DB::Exception: There is no named collection \`05816_kafka_server_local_file_properties_[^\`]*\`: Cannot attach table \`[^\`]*\`\.\`kafka_altered\(_null\)\?_table\` " \
     | grep -av -e "wrong_metadata.*Detaching broken part.*backward incompatibility" \
     | grep -av -e "RaftInstance: session.*failed to read rpc header from socket.*due to error" \
     | grep -av -e "SystemLog.*Failed to flush system log system\.metric_log.*DEADLOCK_AVOIDED" \
@@ -1214,7 +1218,8 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "backup_database.*Detaching broken part.*backward incompatibility" \
     | grep -av -e "03277_database_backup_database_file_engine.*_restore.*Detaching broken part.*backward incompatibility" \
     | grep -av -e "StorageFileLog (.*): The absolute data path should be inside" \
-    | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The path .*/user_files/\(05316_file_log_copytruncate\|05316_file_log_error_does_not_lock_table\|05317_file_log_partial_last_line\|05318_file_log_one_bad_file\|05394_filelog_engine_file_source_grant\|05395_filelog_drop_idle_while_other_busy\)_.* neither a regular file, nor a directory" \
+    | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The path .*/user_files/\(02889_file_log_save_errors\|05316_file_log_copytruncate\|05316_file_log_error_does_not_lock_table\|05316_file_log_relative_path\|05317_file_log_partial_last_line\|05318_file_log_one_bad_file\|05319_file_log_rename_in_reused_inode\|05394_file_log_modify_after_rename_recreate\|05394_filelog_engine_file_source_grant\|05395_filelog_drop_idle_while_other_busy\)_.* neither a regular file, nor a directory" \
+    | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: Globs are supported only in the file name of the path .*/user_files/05316_file_log_globs_" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The directory .*/user_files/05316_file_log_globs_.* of the path .* does not exist" \
     | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/05565_part_move_to_shard_source_part_removed_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
