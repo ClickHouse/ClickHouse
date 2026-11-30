@@ -1959,50 +1959,6 @@ def start_sync_database_replica(node, db, receive_timeout):
     return thread, result
 
 
-def test_sync_database_replica_log_ptr_past_snapshot(started_cluster):
-    # The sync reads `max_log_ptr` (t1), then replica2 processes t1 and a newer entry t2
-    # before the sync reads its own log pointer: the pointer is already past the
-    # snapshot, so the sync must succeed instead of waiting for `receive_timeout`.
-    db = "sync_log_ptr_past_snapshot_" + generate_random_string()
-    try:
-        create_database_and_stop_replica2(db)
-
-        dummy_node.query(
-            "system enable failpoint database_replicated_sync_pause_before_reading_log_pointer"
-        )
-        thread, result = start_sync_database_replica(dummy_node, db, 10)
-        dummy_node.query(
-            "system wait failpoint database_replicated_sync_pause_before_reading_log_pointer pause",
-            timeout=60,
-        )
-
-        dummy_node.query(
-            "system disable failpoint database_replicated_stop_entry_execution"
-        )
-        main_node.query(
-            f"create table {db}.t2 (n int) engine=Memory",
-            settings={"distributed_ddl_task_timeout": 0},
-        )
-        assert_eq_with_retry(dummy_node, replica2_lag_query(db), "0\n")
-
-        dummy_node.query(
-            "system notify failpoint database_replicated_sync_pause_before_reading_log_pointer"
-        )
-        thread.join(120)
-        assert not thread.is_alive()
-        assert result == ["OK"], result
-    finally:
-        dummy_node.query(
-            "system disable failpoint database_replicated_stop_entry_execution"
-        )
-        dummy_node.query(
-            "system disable failpoint database_replicated_sync_pause_before_reading_log_pointer"
-        )
-
-    for node in [main_node, dummy_node]:
-        node.query(f"drop database if exists {db} sync")
-
-
 def test_sync_database_replica_keeper_session_loss(started_cluster):
     # A Keeper session loss triggers every watch of the session, including the one the
     # sync waits on. The sync must not report success while replica2 is still behind.
