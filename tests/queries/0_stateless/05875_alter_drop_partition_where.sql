@@ -206,3 +206,16 @@ ALTER TABLE t_dpw_shadow DROP PARTITION WHERE _partition_value.1 = 1;
 SELECT 'shadow', p FROM t_dpw_shadow ORDER BY p;
 
 DROP TABLE t_dpw_shadow;
+
+-- The same for an `ALIAS` column: `SELECT` resolves the name to the alias, so the virtual column is not available.
+DROP TABLE IF EXISTS t_dpw_shadow_alias;
+CREATE TABLE t_dpw_shadow_alias (p UInt32, _partition_id String ALIAS 'x', _partition_value String ALIAS 'y') ENGINE = MergeTree ORDER BY p PARTITION BY p;
+INSERT INTO t_dpw_shadow_alias (p) VALUES (1), (2);
+
+ALTER TABLE t_dpw_shadow_alias DROP PARTITION WHERE _partition_id = '1'; -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t_dpw_shadow_alias DETACH PARTITION WHERE _partition_id = '1'; -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t_dpw_shadow_alias DROP PARTITION WHERE _partition_value.1 = 1; -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t_dpw_shadow_alias DETACH PARTITION WHERE _partition_value.1 = 1; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT 'shadow alias', groupArray(p) FROM (SELECT p FROM t_dpw_shadow_alias ORDER BY p);
+
+DROP TABLE t_dpw_shadow_alias;

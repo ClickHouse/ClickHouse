@@ -31,3 +31,4 @@ ALTER TABLE t (DROP PARTITION WHERE (quantile(0.5)(_partition_value.1) > 1) OR (
 errors	3
 mv	1	1
 shadow	2
+shadow alias	[1,2]

@@ -10290,15 +10290,16 @@ void MergeTreeData::removePartContributionToColumnAndSecondaryIndexSizes(const D
 namespace
 {
 
-/// The columns a `PARTITION WHERE` predicate may refer to. A physical column shadowing one of the virtual
-/// columns is left out, so that the predicate cannot refer to a value of a row.
+/// The columns a `PARTITION WHERE` predicate may refer to. A virtual column shadowed by a declared column of any
+/// kind, including `ALIAS`, is left out: `SELECT` resolves the name to the declared column, so the predicate would
+/// match other partitions than the same predicate in a `SELECT`, and it cannot refer to a value of a row.
 Block getHeaderForPartitionPredicate(const StorageMetadataPtr & metadata_snapshot)
 {
-    const auto columns = metadata_snapshot->getColumns().getAllPhysical();
+    const auto & columns = metadata_snapshot->getColumns();
     Block header;
     for (const auto & name : {PartitionIdColumn::name, PartitionValueColumn::name})
     {
-        if (columns.contains(name))
+        if (columns.has(name))
             continue;
         if (auto column = metadata_snapshot->virtuals.tryGet(name, VirtualsKind::All, VirtualsMaterializationPlace::Reader))
             header.insert({column->type->createColumn(), column->type, name});
