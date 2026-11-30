@@ -117,8 +117,9 @@ class VM:
         return cls(name)
 
     def start(self):
+        # Virtualization.framework needs the user's launchd session to read its host key
         logf = open(self.home / f"{self.name}.log", "w")
-        self.proc = subprocess.Popen([tart_bin(), "run", "--no-graphics", self.name], stdout=logf, stderr=subprocess.STDOUT)
+        self.proc = subprocess.Popen(["launchctl", "asuser", str(os.getuid()), tart_bin(), "run", "--no-graphics", self.name], stdout=logf, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
             assert self.proc.poll() is None, f"`tart run {self.name}` exited with {self.proc.returncode}:\n{self.run_log()}"
