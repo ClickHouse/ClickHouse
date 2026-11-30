@@ -184,8 +184,7 @@ std::future<IAsynchronousReader::Result> ThreadPoolReader::submit(Request reques
                 throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read from file {}", fd);
             }
 
-            if (res > 0)
-                bytes_read += res;
+            bytes_read += res;
         }
 
         watch.stop();

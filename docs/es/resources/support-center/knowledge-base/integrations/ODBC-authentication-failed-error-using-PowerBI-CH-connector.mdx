@@ -6,7 +6,9 @@ tags: ['Clientes nativos e interfaces', 'Errores y excepciones']
 keywords: ['ODBC', 'Conector ClickHouse para Power BI', 'Autenticación fallida']
 ---
 
-## Pregunta {#question}
+<div id="question">
+  ## Pregunta
+</div>
 
 Al intentar conectarse desde PowerBI a ClickHouse mediante el conector, se produce un error de autenticación.
 
@@ -24,13 +26,17 @@ ClickHouse is installed.
 ```
 
 <div className="ch-image-md">
-  <Frame>
-    ![Cuadro de diálogo de error de autenticación ODBC de Power BI](/images/knowledgebase/powerbi_odbc_authentication_error.webp)
-  </Frame>
+
+<Frame>
+
+![Cuadro de diálogo de error de autenticación de ODBC en Power BI](/images/knowledgebase/powerbi_odbc_authentication_error.webp)
+
+</Frame>
+
 </div>
 
 <div id="answer">
-  ## Respuesta {#answer}
+  ## Respuesta
 </div>
 
 Actualice el ClickHouse ODBC Driver a la versión [1.4.1](https://github.com/ClickHouse/clickhouse-odbc/releases/tag/1.4.1.20250523).

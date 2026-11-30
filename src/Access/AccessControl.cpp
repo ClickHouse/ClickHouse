@@ -970,19 +970,20 @@ See also /etc/clickhouse-server/users.xml on the server where ClickHouse is inst
     }
 }
 
-AccessControl::StoragePtr AccessControl::getStorageForRestore()
+void AccessControl::restoreFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup)
 {
+    StoragePtr destination;
     for (const auto & storage : getStorages())
     {
         if (storage->isRestoreAllowed())
-            return storage;
+        {
+            destination = storage;
+            break;
+        }
     }
-    throwRestoreNotAllowed();
-}
 
-void AccessControl::restoreFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup)
-{
-    StoragePtr destination = getStorageForRestore();
+    if (!destination)
+        throwRestoreNotAllowed();
 
     if (destination->isReplicated())
     {

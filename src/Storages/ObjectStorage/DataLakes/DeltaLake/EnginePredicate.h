@@ -19,10 +19,10 @@ using ContextPtr = std::shared_ptr<const Context>;
 namespace DeltaLake
 {
 
-/// EnginePredicate used in ::scan.
+/// EnginePredicate used in ffi::scan.
 /// A predicate which allows to implement internal delta-kernel-rs filtering
 /// based on statistics and partitions pruning.
-class EnginePredicate : public ::EnginePredicate
+class EnginePredicate : public ffi::EnginePredicate
 {
     friend struct EngineIteratorData;
 public:
@@ -65,7 +65,7 @@ private:
     DB::ContextPtr context;
     const DB::FormatSettings format_settings;
 
-    static uintptr_t visitPredicate(void * data, ::KernelExpressionVisitorState * state);
+    static uintptr_t visitPredicate(void * data, ffi::KernelExpressionVisitorState * state);
 };
 
 std::shared_ptr<EnginePredicate> getEnginePredicate(

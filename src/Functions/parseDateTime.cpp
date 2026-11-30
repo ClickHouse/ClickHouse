@@ -24,10 +24,7 @@
 
 #include <boost/algorithm/string/case_conv.hpp>
 
-#include <base/sanitizer_defs.h>
-
 #include <expected>
-#include <limits>
 
 
 namespace DB
@@ -582,7 +579,6 @@ namespace
         }
 
         [[nodiscard]]
-        NO_SANITIZE_UNSIGNED_OVERFLOW
         Int64OrError buildDateTime(const DateLUTImpl & time_zone)
         {
             /// The hour of a half-day clock is stored in [0, 11], and PM adds 12 hours to it. They are added to a copy: for a
@@ -861,13 +857,7 @@ namespace
                     if (result = datetime.buildDateTime(time_zone); result.has_value())
                     {
                         if constexpr (return_type == ReturnType::DateTime)
-                        {
-                            if (*result > std::numeric_limits<UInt32>::max()) [[unlikely]]
-                                result = std::unexpected(ErrorCodeAndMessage(
-                                    ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Seconds since epoch exceeds the maximum DateTime value"));
-                            else
-                                res_data[i] = static_cast<UInt32>(*result);
-                        }
+                            res_data[i] = static_cast<UInt32>(*result);
                         else
                             res_data[i] = static_cast<Int64>(*result) * multiplier + datetime.microsecond;
                     }

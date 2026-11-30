@@ -73,7 +73,6 @@ namespace DB
 {
 
 struct FormatSettings;
-struct CollectedStatistics;
 class ASTSelectQuery;
 
 class SystemLogs;
@@ -976,8 +975,7 @@ public:
     void setUserScriptsPath(const String & path);
     void setDynamicUserDefinedExecutableFunctionsPath(const String & path);
 
-    /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for.
-    void enablePlanLogCapture(const CollectedStatistics & collected);
+    void enablePlanLogCapture();
     QueryPlanLogCapturePtr getPlanLogCapture() const;
 
     void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size);

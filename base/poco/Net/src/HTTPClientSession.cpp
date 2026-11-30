@@ -702,12 +702,16 @@ void HTTPClientSession::reconnect(uint64_t * connect_time)
     try
     {
         connect_watch.restart();
-        _connect_address.clear();
-        const auto address = (_proxyConfig.host.empty() || bypassProxy())
-            ? SocketAddress(_resolved_host.empty() ? _host : _resolved_host, _port)
-            : SocketAddress(_proxyConfig.host, _proxyConfig.port);
-        _connect_address = address.toString();
-        connect(address);
+        if (_proxyConfig.host.empty() || bypassProxy())
+        {
+            SocketAddress addr(_resolved_host.empty() ? _host : _resolved_host, _port);
+            connect(addr);
+        }
+        else
+        {
+            SocketAddress addr(_proxyConfig.host, _proxyConfig.port);
+            connect(addr);
+        }
         if (connect_time)
             *connect_time = connect_watch.elapsed();
     }
@@ -771,7 +775,7 @@ void HTTPClientSession::proxyAuthenticateImpl(HTTPRequest& request)
 }
 
 
-StreamSocket HTTPClientSession::proxyConnect(const SocketAddress * resolvedProxyAddress)
+StreamSocket HTTPClientSession::proxyConnect()
 {
 	URI proxyUri;
 	proxyUri.setScheme(getProxyProtocol());
@@ -779,11 +783,6 @@ StreamSocket HTTPClientSession::proxyConnect(const SocketAddress * resolvedProxy
 	proxyUri.setPort(getProxyPort());
 
 	SharedPtr<HTTPClientSession> proxySession (_proxySessionFactory.createClientSession(proxyUri));
-
-	_connect_address.clear();
-	const SocketAddress proxyAddress = resolvedProxyAddress ? *resolvedProxyAddress : SocketAddress(getProxyHost(), getProxyPort());
-	_connect_address = proxyAddress.toString();
-	proxySession->setResolvedHost(proxyAddress.host().toString());
 
 	proxySession->setTimeout(getTimeout());
 	std::string targetAddress(_host);
@@ -832,7 +831,6 @@ void HTTPClientSession::assign(Poco::Net::HTTPClientSession & session)
     poco_assert(!connected());
 
     setResolvedHost(session.getResolvedHost());
-    _connect_address = session._connect_address;
     setProxyConfig(session.getProxyConfig());
 
     setTimeout(session.getConnectionTimeout(), session.getSendTimeout(), session.getReceiveTimeout());

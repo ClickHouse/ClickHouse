@@ -11,7 +11,6 @@
 #include <vector>
 #include <Processors/ProcessorsProfileLogInfo.h>
 #include <Processors/IProcessor_fwd.h>
-#include <Processors/QueryPlan/PlanStepIndex.h>
 #include <fmt/format.h>
 
 class EventCounter;
@@ -333,8 +332,7 @@ public:
     void inheritQueryPlanStepFromParent(const IProcessor & parent, size_t group);
 
     const IQueryPlanStep * getQueryPlanStep() const { return query_plan_step; }
-    /// `IQueryPlanStep::getStepIndex` of the step, or `PlanStepIndex::NONE` if there is none.
-    [[nodiscard]] UInt64 getQueryPlanStepIndex() const { return query_plan_step_index; }
+    const String & getStepUniqID() const { return step_uniq_id; }
     size_t getQueryPlanStepGroup() const { return query_plan_step_group; }
     const String & getPlanStepName() const { return plan_step_name; }
     const String & getPlanStepDescription() const { return plan_step_description; }
@@ -437,7 +435,9 @@ private:
     size_t stream_number = NO_STREAM;
 
     const IQueryPlanStep * query_plan_step = nullptr;
-    UInt64 query_plan_step_index = PlanStepIndex::NONE;
+    String step_uniq_id;
+    /// One plus `IQueryPlanStep::getStepIndex` of `query_plan_step`, or 0 without a step.
+    size_t query_plan_step_id = 0;
     size_t query_plan_step_group = 0;
     StepWallClock * query_plan_step_wall_clock_ptr = nullptr;
 
