@@ -82,6 +82,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/digits10.h>
+#include <Common/escapeString.h>
 #include <Common/quoteString.h>
 #include <base/wide_integer_to_string.h>
 
@@ -143,13 +144,15 @@ struct FunctionConvertSettings
     const bool cast_keep_nullable;
     const bool json_use_optimized_type_conversion;
     const FormatSettings::DateTimeInputFormat cast_string_to_date_time_mode;
-    const FormatSettings format_settings;
+    FormatSettings format_settings;
     /// `format_settings` has too many members to hash one by one; this hashes the session settings it
     /// was derived from instead (see `getFormatSettingsHash`).
     const UInt64 format_settings_hash;
+    const TupleElementsMatching tuple_elements_matching;
 
     /// Note: context may be nullptr (i.e. via castColumn())
-    explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_)
+    explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_,
+        TupleElementsMatching tuple_elements_matching_ = TupleElementsMatching::Default)
         /// Only use context settings if the overflow behavior was not explicitly via createFromSettings
         : date_time_overflow_behavior(context && datetime_overflow_behavior_ == default_date_time_overflow_behavior ? context->getSettingsRef()[Setting::date_time_overflow_behavior].value : datetime_overflow_behavior_)
         , precise_float_parsing(context && context->getSettingsRef()[Setting::precise_float_parsing])
@@ -165,6 +168,7 @@ struct FunctionConvertSettings
         , cast_string_to_date_time_mode(context ? context->getSettingsRef()[Setting::cast_string_to_date_time_mode] : FormatSettings::DateTimeInputFormat::Basic)
         , format_settings(context ? getFormatSettings(context) : FormatSettings{})
         , format_settings_hash(context ? getFormatSettingsHash(context->getSettingsRef()) : 0)
+        , tuple_elements_matching(tuple_elements_matching_)
     {
     }
 
@@ -205,6 +209,7 @@ struct FunctionConvertSettings
         , cast_string_to_date_time_mode(cast_string_to_date_time_mode_)
         , format_settings(normalizeNestedConversionFormatSettings(base.format_settings))
         , format_settings_hash(base.format_settings_hash)
+        , tuple_elements_matching(base.tuple_elements_matching)
     {
     }
 
@@ -232,6 +237,7 @@ struct FunctionConvertSettings
         hash.update(json_use_optimized_type_conversion);
         hash.update(cast_string_to_date_time_mode);
         hash.update(format_settings_hash);
+        hash.update(static_cast<UInt8>(tuple_elements_matching));
     }
 };
 
@@ -298,7 +304,12 @@ struct ToDateTimeImpl
             if (d < 0 || d > MAX_DATETIME_DAY_NUM) [[unlikely]]
                 throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type DateTime", d);
         }
-        return static_cast<UInt32>(time_zone.fromDayNum(ExtendedDayNum(d)));
+        /// The start of 1970-01-01 is negative ahead of UTC. Even `throw` clamps it to the epoch:
+        /// day 0 is also the value behind a NULL, and conversions run on those values too.
+        const Int64 seconds = time_zone.fromDayNum(ExtendedDayNum(d));
+        if constexpr (date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore)
+            return static_cast<UInt32>(std::max<Int64>(seconds, 0));
+        return static_cast<UInt32>(seconds);
     }
 
     static UInt32 execute(UInt32 dt, const DateLUTImpl & /*time_zone*/)
@@ -1227,7 +1238,8 @@ struct ConvertImplGenericToString
             auto serialization = type.getDefaultSerialization();
             for (size_t row = 0; row < size; ++row)
             {
-                serialization->serializeText(col_from, row, write_buffer, format_settings);
+                if (!null_map || !null_map->getData()[row])
+                    serialization->serializeText(col_from, row, write_buffer, format_settings);
                 write_helper.finishRow();
             }
 
@@ -1435,13 +1447,13 @@ inline bool tryParseImpl<DataTypeIPv6>(DataTypeIPv6::FieldType & x, ReadBuffer &
 [[noreturn]] inline void throwExceptionForIncompletelyParsedValue(ReadBuffer & read_buffer, const IDataType & result_type)
 {
     WriteBufferFromOwnString message_buf;
-    message_buf << "Cannot parse string " << quote << String(read_buffer.buffer().begin(), read_buffer.buffer().size())
+    message_buf << "Cannot parse string " << escapeNonPrintableCharacters(quoteString({read_buffer.buffer().begin(), read_buffer.buffer().size()}))
                 << " as " << result_type.getName()
                 << ": syntax error";
 
     if (read_buffer.offset())
         message_buf << " at position " << read_buffer.offset()
-                    << " (parsed just " << quote << String(read_buffer.buffer().begin(), read_buffer.offset()) << ")";
+                    << " (parsed just " << escapeNonPrintableCharacters(quoteString({read_buffer.buffer().begin(), read_buffer.offset()})) << ")";
     else
         message_buf << " at begin of string";
 
@@ -2628,14 +2640,18 @@ struct ConvertImpl
         else if constexpr (std::is_same_v<FromDataType, DataTypeDateTime64>
             && std::is_same_v<ToDataType, DataTypeDate>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, TransformDateTime64<ToDateImpl<date_time_overflow_behavior>>, false>::template execute<Additions>(
-                arguments, result_type, input_rows_count, additions);
+            using DateTransform = TransformDateTime64<ToDateImpl<date_time_overflow_behavior>>;
+            const UInt32 from_scale = assert_cast<const DataTypeDateTime64 &>(*arguments[0].type).getScale();
+            return DateTimeTransformImpl<FromDataType, ToDataType, DateTransform, false>::template execute<Additions>(
+                arguments, result_type, input_rows_count, DateTransform(from_scale));
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeDateTime64>
             && std::is_same_v<ToDataType, DataTypeDateTime>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, TransformDateTime64<ToDateTimeImpl<date_time_overflow_behavior>>, false>::template execute<Additions>(
-                arguments, result_type, input_rows_count, additions);
+            using DateTimeTransform = TransformDateTime64<ToDateTimeImpl<date_time_overflow_behavior>>;
+            const UInt32 from_scale = assert_cast<const DataTypeDateTime64 &>(*arguments[0].type).getScale();
+            return DateTimeTransformImpl<FromDataType, ToDataType, DateTimeTransform, false>::template execute<Additions>(
+                arguments, result_type, input_rows_count, DateTimeTransform(from_scale));
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeDateTime64>
             && std::is_same_v<ToDataType, DataTypeTime>)
@@ -3029,6 +3045,18 @@ struct ConvertImpl
                 scale = additions.scale;
             else
                 scale = additions;
+
+            /// With the same scale only the time zone can differ, which keeps the ticks.
+            if constexpr (std::is_same_v<FromDataType, DataTypeDateTime64> && std::is_same_v<ToDataType, DataTypeDateTime64>)
+            {
+                if (col_from->getScale() == scale)
+                {
+                    if constexpr (std::is_same_v<Additions, AccurateOrNullConvertStrategyAdditions>)
+                        return ColumnNullable::create(named_from.column, ColumnUInt8::create(input_rows_count, false));
+                    else
+                        return named_from.column;
+                }
+            }
 
             auto col_to = ColVecTo::create(0, scale);
             const auto & vec_from = col_from->getData();
@@ -6108,7 +6136,8 @@ public:
             , const DataTypes & argument_types_
             , const DataTypePtr & return_type_
             , std::optional<CastDiagnostic> diagnostic_
-            , CastType cast_type_)
+            , CastType cast_type_
+            , bool nulls_from_source_only_)
         : settings(settings_)
         , cast_name(cast_name_)
         , monotonicity_for_range(std::move(monotonicity_for_range_))
@@ -6116,6 +6145,7 @@ public:
         , return_type(return_type_)
         , diagnostic(std::move(diagnostic_))
         , cast_type(cast_type_)
+        , nulls_from_source_only(nulls_from_source_only_)
     {
     }
 
@@ -6126,7 +6156,11 @@ public:
 
     String getName() const override { return cast_name; }
 
-    void updateHash(SipHash & hash) const override { settings.updateHash(hash); }
+    void updateHash(SipHash & hash) const override
+    {
+        settings.updateHash(hash);
+        hash.update(nulls_from_source_only);
+    }
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
@@ -6158,6 +6192,7 @@ private:
 
     std::optional<CastDiagnostic> diagnostic;
     CastType cast_type;
+    bool nulls_from_source_only;
 
     static WrapperType createFunctionAdaptor(FunctionPtr function, const DataTypePtr & from_type)
     {
@@ -6319,10 +6354,20 @@ private:
     /// of the conversions of its elements and takes the NULLs out into its own null map (see
     /// `createTupleWrapper`). The elements of an array or a map could not keep such NULLs, so their
     /// conversions are not asked and convert strictly.
-    WrapperType prepareUnpackDictionaries(const DataTypePtr & from_type, const DataTypePtr & to_type, bool report_failures_as_null = false) const;
+    /// With `result_nulls_from_source_only`, a Nullable `to_type` holds only the NULLs of `from_type`: any
+    /// other value converts as for the non-Nullable type. Only the outermost conversion is asked this.
+    WrapperType prepareUnpackDictionaries(
+        const DataTypePtr & from_type,
+        const DataTypePtr & to_type,
+        bool report_failures_as_null = false,
+        bool result_nulls_from_source_only = false) const;
 
     WrapperType prepareRemoveNullable(
-        const DataTypePtr & from_type, const DataTypePtr & to_type, bool skip_not_null_check, bool report_failures_as_null) const;
+        const DataTypePtr & from_type,
+        const DataTypePtr & to_type,
+        bool skip_not_null_check,
+        bool report_failures_as_null,
+        bool result_nulls_from_source_only) const;
 
     /// `from_type` and `to_type` have their outer `Nullable` wrappers removed.
     /// `requested_result_is_nullable` includes declared nullable targets and intermediate
@@ -6336,7 +6381,8 @@ private:
 /// `context` may be nullptr.
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
-    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior);
+    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
+    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default);
 
 FunctionBasePtr createFunctionBaseCast(
     const FunctionConvertSettingsPtr & settings,
@@ -6344,6 +6390,7 @@ FunctionBasePtr createFunctionBaseCast(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & return_type,
     std::optional<CastDiagnostic> diagnostic,
-    CastType cast_type);
+    CastType cast_type,
+    bool nulls_from_source_only);
 
 }
