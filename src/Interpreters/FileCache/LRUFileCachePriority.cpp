@@ -1,6 +1,5 @@
 #include <Interpreters/FileCache/EvictionCandidates.h>
 #include <Interpreters/FileCache/FileCache.h>
-#include <Interpreters/FileCache/FileCachePrioritySettings.h>
 #include <Interpreters/FileCache/LRUFileCachePriority.h>
 #include <pcg-random/pcg_random.hpp>
 #include <Common/CurrentMetrics.h>
@@ -233,9 +232,9 @@ void LRUFileCachePriority::addInvalidatedRef(std::weak_ptr<Entry> entry, LRUQueu
 
     /// `wake` is called outside `invalidated_mutex`, because it can take the lock of the schedule pool task.
     /// It is called once, when the count reaches the threshold: the run which it starts sees the later entries too.
-    if (maintenance_task
-        && prev + 1 == priority_settings->invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed))
-        maintenance_task->wake();
+    if (maintenance
+        && prev + 1 == maintenance->settings.invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed))
+        maintenance->invalidated_entries_cleanup_job.wake();
 }
 
 LRUFileCachePriority::LRUIterator::LRUIterator(

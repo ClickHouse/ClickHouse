@@ -9,8 +9,8 @@ namespace DB
 
 struct FileCacheSettings;
 
-/// The settings which a priority queue reads, taken from the settings of its cache. Owned by `FileCache`, which
-/// changes them on a settings reload while the queues read them.
+/// The settings which a priority queue reads, taken from the settings of its cache. A settings reload changes them
+/// while the queues read them.
 struct FileCachePrioritySettings
 {
     explicit FileCachePrioritySettings(const FileCacheSettings & settings);

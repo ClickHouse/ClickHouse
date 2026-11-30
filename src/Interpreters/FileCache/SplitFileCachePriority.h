@@ -132,10 +132,10 @@ public:
 protected:
     [[noreturn]] CachePriorityGuard & getPriorityGuard() const override;
 
-    void setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings) override
+    void setMaintenance(const Maintenance & maintenance_) override
     {
-        getPriority(SegmentType::Data).setMaintenanceTask(task, settings);
-        getPriority(SegmentType::System).setMaintenanceTask(task, settings);
+        getPriority(SegmentType::Data).setMaintenance(maintenance_);
+        getPriority(SegmentType::System).setMaintenance(maintenance_);
     }
 
     size_t removeInvalidatedEntries(size_t max_batch) override

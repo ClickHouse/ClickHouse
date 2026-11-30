@@ -5,6 +5,8 @@
 #include <Core/Types.h>
 #include <Interpreters/FileCache/Guards.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
+#include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
+#include <Interpreters/FileCache/FileCachePrioritySettings.h>
 
 #include <atomic>
 #include <chrono>
@@ -17,8 +19,7 @@
 namespace DB
 {
 
-struct FileCachePrioritySettings;
-class FileCacheMaintenanceTask;
+struct FileCacheSettings;
 struct FileCacheReserveStat;
 class EvictionCandidates;
 class FileSegment;
@@ -406,9 +407,12 @@ public:
 
     virtual void resetEvictionPos(EvictionCursor cursor) = 0;
 
-    /// Adds the jobs of this priority to `task` and lets the priority wake it. Called once, by `FileCache` on its
-    /// top-level priority, before `task.start`. `task` and `settings` must outlive this priority.
-    void registerMaintenanceJobs(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings);
+    /// Adds the jobs of this priority to `task`, which must outlive this priority. Called once, by `FileCache` on its
+    /// top-level priority, before `task.start`.
+    void registerMaintenanceJobs(FileCacheMaintenanceTask & task, const FileCacheSettings & settings);
+
+    /// Applies the settings of this priority which can be changed at runtime. Called on the top-level priority.
+    void reloadSettings(const FileCacheSettings & settings);
 
     struct UsageStat
     {
@@ -517,9 +521,19 @@ protected:
     /// return a redirected guard, and by the Overcommit/Split wrappers to throw.
     virtual CachePriorityGuard & getPriorityGuard() const { return priority_guard; }
 
-    /// Lets this priority wake `task` once the threshold of invalidated entries from `settings` is reached in a queue.
-    /// A wrapper must pass the call on to its inner priorities. Only the top-level priority adds jobs.
-    virtual void setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings);
+    /// What the queues of a cache need for its background jobs. Owned by the top-level priority.
+    struct Maintenance
+    {
+        explicit Maintenance(const FileCacheSettings & settings_) : settings(settings_) {}
+
+        FileCachePrioritySettings settings;
+        /// Woken by a queue in which the number of invalidated entries reaches the threshold.
+        FileCacheMaintenanceTask::JobHandle invalidated_entries_cleanup_job;
+    };
+
+    /// Gives this priority the `Maintenance` of its top-level priority. A wrapper must pass the call on to its
+    /// inner priorities.
+    virtual void setMaintenance(const Maintenance & maintenance_) { maintenance = &maintenance_; }
 
     /// Removes up to `max_batch` invalidated entries and returns the number removed. Each entry is removed under the
     /// write lock of its queue. A wrapper removes from all its inner priorities.
@@ -533,10 +547,12 @@ protected:
 
     OnEvictCallback on_evict_callback;
 
-    /// Owned by `FileCache`. Null in a priority without a task, as in a query priority or in a test.
-    FileCacheMaintenanceTask * maintenance_task = nullptr;
-    /// Owned by `FileCache`. Set together with `maintenance_task`.
-    const FileCachePrioritySettings * priority_settings = nullptr;
+    /// Null in a priority without a cache, as in a query priority or in a test.
+    const Maintenance * maintenance = nullptr;
+
+private:
+    /// Set only in the top-level priority of a cache.
+    std::unique_ptr<Maintenance> maintenance_holder;
 };
 
 using IFileCachePriorityPtr = std::unique_ptr<IFileCachePriority>;

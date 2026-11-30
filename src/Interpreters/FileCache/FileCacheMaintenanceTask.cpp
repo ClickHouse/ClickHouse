@@ -18,13 +18,13 @@ FileCacheMaintenanceTask::FileCacheMaintenanceTask(BackgroundSchedulePool & pool
     , task(pool.createTask(StorageID::createEmpty(), log_name, [this] { run(); }))
 {
     /// A `wake` during the load of the cache metadata must not run the jobs before `start`: on a deactivated task
-    /// it only sets the flag.
+    /// it only marks the job.
     task->deactivate();
 }
 
-void FileCacheMaintenanceTask::addJob(String job_name, Job job)
+FileCacheMaintenanceTask::JobHandle FileCacheMaintenanceTask::addJob(String job_name, Job job)
 {
-    jobs.push_back({std::move(job_name), std::move(job)});
+    return JobHandle(*this, jobs.emplace_back(std::move(job_name), std::move(job)));
 }
 
 void FileCacheMaintenanceTask::start()
@@ -32,12 +32,12 @@ void FileCacheMaintenanceTask::start()
     task->activateAndSchedule();
 }
 
-void FileCacheMaintenanceTask::wake()
+void FileCacheMaintenanceTask::JobHandle::wake() const
 {
-    if (wake_requested.exchange(true))
+    if (job->wake_requested.exchange(true))
         return;
 
-    if (task->schedule())
+    if (task->task->schedule())
         ProfileEvents::increment(ProfileEvents::FilesystemCacheMaintenanceTaskWakeUps);
 }
 
@@ -67,13 +67,11 @@ void FileCacheMaintenanceTask::run()
 
 FileCacheMaintenanceTask::TimePoint FileCacheMaintenanceTask::runJobs(TimePoint now)
 {
-    /// The flag is reset before the jobs run, so that a `wake` during the run schedules one more run.
-    /// After a `wake` every job is called, as it is not known which job it was meant for.
-    const bool woken = wake_requested.exchange(false);
-
     TimePoint earliest_next_due_time = until_next_wake;
     for (auto & named_job : jobs)
     {
+        /// The flag is reset before the job is called, so that a `wake` during the call schedules one more run.
+        const bool woken = named_job.wake_requested.exchange(false);
         if (woken || named_job.next_due_time <= now)
         {
             try
@@ -83,7 +81,7 @@ FileCacheMaintenanceTask::TimePoint FileCacheMaintenanceTask::runJobs(TimePoint 
             catch (...)
             {
                 tryLogCurrentException(log_name.c_str(), fmt::format("Job `{}` failed", named_job.name));
-                /// A job which threw before it set its next due time is not called again at once, only on the next `wake`.
+                /// A job which threw before it set its next due time is not called again at once, only on its next `wake`.
                 if (named_job.next_due_time <= now)
                     named_job.next_due_time = until_next_wake;
             }
