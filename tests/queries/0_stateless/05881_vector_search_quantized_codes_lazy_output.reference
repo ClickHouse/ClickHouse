@@ -44,10 +44,6 @@ Rows
 123	row-123-
 3160	row-3160
 2587	row-2587
-Query condition cache
-JoinLazyColumnsStep
-05881_qcc_cold	0
-05881_qcc_warm	1
 Rows, setting disabled
 123	row-123-	0
 3160	row-3160	4.824
