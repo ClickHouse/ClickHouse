@@ -6,6 +6,10 @@
 #include <Storages/StorageInput.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/Utils.h>
 #include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -36,6 +40,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/stripQuerySettings.h>
+#include <Planner/findQueryForParallelReplicas.h>
 #include <Processors/Sinks/EmptySink.h>
 #include <Processors/Transforms/CountingTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -425,6 +430,8 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
 
     pipeline.dropTotalsAndExtremes();
 
+    std::vector<bool> nulls_from_source_only(query_sample_block.columns(), false);
+
     /// Allow to insert Nullable into non-Nullable columns, NULL values will be added as defaults values.
     if (context_->getSettingsRef()[Setting::insert_null_as_default])
     {
@@ -450,6 +457,7 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
                             makeNullableOrLowCardinalityNullable(query_columns[col_idx].column),
                             makeNullableOrLowCardinalityNullable(query_columns[col_idx].type),
                             query_columns[col_idx].name));
+                    nulls_from_source_only[col_idx] = true;
                 }
             }
         }
@@ -459,7 +467,13 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
             pipeline.getHeader().getColumnsWithTypeAndName(),
             query_sample_block.getColumnsWithTypeAndName(),
             ActionsDAG::MatchColumnsMode::Position,
-            context_);
+            context_,
+            /*ignore_constant_values=*/ false,
+            /*add_cast_columns=*/ false,
+            /*new_names=*/ nullptr,
+            /*columns_contain_compiled_function=*/ nullptr,
+            /*materialize_constants=*/ true,
+            &nulls_from_source_only);
     auto actions = std::make_shared<ExpressionActions>(std::move(actions_dag), ExpressionActionsSettings(context_, CompileExpressions::yes));
 
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
@@ -686,6 +700,7 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
 
     VectorWithMemoryTracking<Chain> sink_chains
         = insert_dependencies->createChainWithDependenciesForAllStreams(query.returning ? &returning_output : nullptr);
+    ProcessorPtr commit_sink = insert_dependencies->createCommitSink(sink_chains.front().getOutputSharedHeader());
 
     pipeline.resize(insert_dependencies->getSinkStreamSize());
 
@@ -721,8 +736,13 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     // resize() does not lower, so limitMaxThreads is needed even after resize(sink_stream_size).
     pipeline.limitMaxThreads(insert_dependencies->getViewProcessingNumThreads());
 
-    pipeline.setSinks([&](const SharedHeader & cur_header, QueryPipelineBuilder::StreamType) -> ProcessorPtr
+    /// All the streams go to the commit sink.
+    pipeline.resize(1);
+
+    pipeline.setSinks([&](const SharedHeader & cur_header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
     {
+        if (stream_type == QueryPipelineBuilder::StreamType::Main)
+            return std::exchange(commit_sink, nullptr);
         return std::make_shared<EmptySink>(cur_header);
     });
 
@@ -882,6 +902,29 @@ static bool isInsertSelectTrivialEnoughForDistributedExecution(const ASTInsertQu
             && !select_query->limitUntil()
             && !hasAggregateFunctions(select_query));
     }
+    return false;
+}
+
+/// Whether the analyzed query reads a subquery, including one the analysis folded into a constant or `__getScalar`.
+static bool hasSubqueryAfterAnalysis(const QueryTreeNodePtr & node)
+{
+    if (isQueryOrUnionNode(node))
+        return true;
+    if (const auto * function = node->as<FunctionNode>())
+    {
+        if (function->getFunctionName() == "__getScalar")
+            return true;
+        const auto & arguments = function->getArguments().getNodes();
+        if (isNameOfInFunction(function->getFunctionName()) && arguments.size() >= 2
+            && (arguments[1]->getNodeType() == QueryTreeNodeType::TABLE || arguments[1]->getNodeType() == QueryTreeNodeType::TABLE_FUNCTION))
+            return true;
+    }
+    if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression()
+        && hasSubqueryAfterAnalysis(constant->getSourceExpression()))
+        return true;
+    for (const auto & child : node->getChildren())
+        if (child && hasSubqueryAfterAnalysis(child))
+            return true;
     return false;
 }
 
@@ -1190,6 +1233,7 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
     const Settings & settings = context_->getSettingsRef();
 
     auto sink_chains = insert_dependencies->createChainWithDependenciesForAllStreams(returning_output);
+    auto commit_sink = insert_dependencies->createCommitSink(sink_chains.front().getOutputSharedHeader());
     const size_t sink_stream_size = insert_dependencies->getSinkStreamSize();
     chassert(sink_chains.size() == sink_stream_size);
     chassert(sink_stream_size >= 1);
@@ -1290,23 +1334,29 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
 
     chassert(stream_outputs.size() == sink_chains.size());
 
-    /// Connect each parallel stream to its sink chain and terminate it with an empty sink.
+    /// Connect each parallel stream to its sink chain and terminate all of them with the commit sink.
+    auto commit_resize = std::make_shared<ResizeProcessor>(sink_chains.front().getOutputSharedHeader(), sink_chains.size(), 1);
+    connect(commit_resize->getOutputs().front(), commit_sink->getInputs().front());
+
     QueryPlanResourceHolder resources;
     size_t stream_index = 0;
+    auto commit_resize_input = commit_resize->getInputs().begin();
     for (auto & sink_chain : sink_chains)
     {
         connect(*stream_outputs[stream_index], sink_chain.getInputPort());
         ++stream_index;
 
-        auto sink = std::make_shared<EmptySink>(sink_chain.getOutputSharedHeader());
-        connect(sink_chain.getOutputPort(), sink->getPort());
+        connect(sink_chain.getOutputPort(), *commit_resize_input);
+        ++commit_resize_input;
 
         for (auto processor : sink_chain.getProcessors())
             processors->emplace_back(std::move(processor));
-        processors->emplace_back(std::move(sink));
 
         resources = sink_chain.detachResources();
     }
+
+    processors->emplace_back(std::move(commit_resize));
+    processors->emplace_back(std::move(commit_sink));
 
     QueryPipeline pipeline(std::move(resources), std::move(processors), pipeline_input);
 
@@ -1322,7 +1372,7 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
 }
 
 std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(
-    const ASTInsertQuery & query, ContextPtr local_context)
+    const ASTInsertQuery & query, const ASTPtr & original_select, ContextPtr local_context)
 {
     if (query.table_id.empty())
         return {};
@@ -1367,6 +1417,17 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     if (settings[Setting::max_distributed_depth]
         && local_context->getClientInfo().distributed_depth >= settings[Setting::max_distributed_depth])
         throw Exception(ErrorCodes::TOO_LARGE_DISTRIBUTED_DEPTH, "Maximum distributed depth exceeded");
+
+    /// Each node runs the forwarded SELECT on its share of the files: it must neither read anything else nor need the other shares.
+    /// Analyzed as the ordinary path analyzes it: the rewrite above loses CTE column aliases.
+    InterpreterSelectQueryAnalyzer interpreter(
+        original_select->clone(), local_context, SelectQueryOptions(QueryProcessingStage::Complete).ignoreASTOptimizations());
+    const auto * analyzed_select = interpreter.getQueryTree()->as<QueryNode>();
+    if (!analyzed_select || !canRunQueryOnEachReplicaShare(*analyzed_select))
+        return {};
+    for (const auto & child : analyzed_select->getChildren())
+        if (child && hasSubqueryAfterAnalysis(child))
+            return {};
 
     /// query will be executed on all nodes of the cluster
     auto src_cluster = src_storage_cluster->getCluster(local_context);
@@ -1631,7 +1692,7 @@ BlockIO InterpreterInsertQuery::execute()
             }
             if (!res.pipeline.initialized())
             {
-                if (auto pipeline = distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(query, context); pipeline)
+                if (auto pipeline = distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(query, saved_select, context); pipeline)
                     res.pipeline = std::move(*pipeline);
             }
             if (!res.pipeline.initialized())
