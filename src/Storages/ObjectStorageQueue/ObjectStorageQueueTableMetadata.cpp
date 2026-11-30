@@ -260,9 +260,8 @@ void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueT
         processing_threads_num = from_zk.processing_threads_num.load();
     }
 
-    /// An `ALTER` of any table on the `keeper_path` changes these settings in Keeper, but not the stored definitions
-    /// of the other tables, so a replayed definition takes them from Keeper. A new definition must match Keeper, and a
-    /// table that reads another source than the queue takes nothing, as the action would apply to its own source.
+    /// An `ALTER` on the `keeper_path` changes these settings in Keeper, not in the stored definitions of other tables.
+    /// A replayed definition takes them, unless it reads another source, where the action would apply to that source.
     if (strict || (!from_zk.source_hash.empty() && source_hash != from_zk.source_hash))
         return;
 
