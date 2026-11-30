@@ -30,6 +30,8 @@ def test_shutdown_ends_sleep_before_commit(started_cluster):
     node.wait_for_log_line(
         "triggered sleep_before_commit_local_part_in_replicated_table_ms"
     )
+    # The flush is held in the sleep, so its part is not committed yet.
+    assert node.query("SELECT count() FROM t") == "0\n"
 
     assert node.stop_clickhouse(stop_wait_sec=60) is True
 
