@@ -1200,15 +1200,6 @@ void MergeTreeReaderWide::FileStreams::attachRangesSinks()
         stream->setRangesReadSink(&ranges_read[stream_name].ranges);
 }
 
-void MergeTreeReaderWide::FileStreams::detachRangesSinks()
-{
-    std::lock_guard lock(mutex);
-    count_ranges = false;
-    for (const auto & [_, stream] : streams)
-        stream->setRangesReadSink(nullptr);
-    ranges_read.clear();
-}
-
 void MergeTreeReaderWide::FileStreams::forEachRangesRead(const std::function<void(const String & stream_name, RangesRead & ranges_read)> & callback)
 {
     std::lock_guard lock(mutex);
@@ -1240,13 +1231,6 @@ void MergeTreeReaderWide::registerReadRanges()
     });
     /// Out of the mutex of the streams, and at once for all of them. No task runs now, so the map does not change.
     read_ranges_registry->registerRanges(getReadRangesPartHash(), ranges_read_to_register);
-
-    if (read_ranges_registry->stopped())
-    {
-        /// The streams created later get no sink either.
-        read_ranges_registry.reset();
-        streams.detachRangesSinks();
-    }
 }
 
 bool MergeTreeReaderWide::FileStreams::isPrefetched(const String & stream_name) const

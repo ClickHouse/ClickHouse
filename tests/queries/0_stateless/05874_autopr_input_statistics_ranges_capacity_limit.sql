@@ -1,9 +1,7 @@
 -- `automatic_parallel_replicas_max_counted_ranges` is charged by the ranges of compressed blocks a query keeps: a
--- budget that admits the first ranges of both files of the read is exhausted by their disjoint ranges, the
--- query still completes, and no statistics are recorded. As after any collection that ends without a decision, the run
--- that follows collects them again, and the next one skips building the plan with parallel replicas. A run with no
--- limit has another key, so it collects the statistics at once, they measure the input, and the next run is decided by
--- the cost model.
+-- budget that admits the first ranges of both files of the read is exhausted by their disjoint ranges. The ranges are
+-- then counted and freed, and the counting goes on. No block of a disjoint range is read again, so the input measured
+-- is the same as with no limit, and the statistics are recorded: the next run is decided by the cost model.
 
 DROP TABLE IF EXISTS t_autopr_ranges_capacity;
 
@@ -26,22 +24,17 @@ SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
 SET automatic_parallel_replicas_min_bytes_per_replica = 0;
 -- The runs must select the same granules, see `05332_autopr_min_bytes_per_replica_events`.
 SET use_query_condition_cache = 0;
-SET automatic_parallel_replicas_undecided_retry_after_executions = 10;
 -- The filter is written as `PREWHERE`: under `parallel_replicas_plan_based = 1`, a filter that `optimize_move_to_prewhere`
 -- moves makes the plans not comparable, and no statistics are collected.
 
 -- The two files read yield hundreds of disjoint ranges, which is more than the limit.
 SELECT key % 10 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null
-SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, log_comment = 'autopr_ranges_capacity_1_collect';
+SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, log_comment = 'autopr_ranges_capacity_1_limited_collect';
 SELECT key % 10 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null
-SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, log_comment = 'autopr_ranges_capacity_2_collect_again';
-SELECT key % 10 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null
-SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, log_comment = 'autopr_ranges_capacity_3_skipped';
-
-SELECT key % 10 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null
-SETTINGS automatic_parallel_replicas_max_counted_ranges = 0, log_comment = 'autopr_ranges_capacity_4_recollect';
-SELECT key % 10 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null
-SETTINGS automatic_parallel_replicas_max_counted_ranges = 0, log_comment = 'autopr_ranges_capacity_5_evaluated';
+SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, log_comment = 'autopr_ranges_capacity_2_limited_evaluated';
+-- Another query, with statistics of its own, over the same read.
+SELECT key % 11 AS k, max(value) FROM t_autopr_ranges_capacity PREWHERE key % 256 < 128 GROUP BY k FORMAT Null
+SETTINGS automatic_parallel_replicas_max_counted_ranges = 0, log_comment = 'autopr_ranges_capacity_3_unlimited_collect';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
@@ -49,13 +42,22 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT log_comment,
        ProfileEvents['AutoParallelReplicasNoStatistics'] AS collected,
-       ProfileEvents['AutoParallelReplicasRejectedByUnmeasuredInput'] AS rejected,
-       ProfileEvents['AutoParallelReplicasCostModelEvaluated'] AS evaluated
+       ProfileEvents['AutoParallelReplicasCostModelEvaluated'] AS evaluated,
+       ProfileEvents['RuntimeDataflowStatisticsCountedRangesFreed'] > 0 AS freed
 FROM system.query_log
 WHERE (event_date >= yesterday()) AND (event_time >= (NOW() - toIntervalMinute(15)))
     AND (current_database = currentDatabase())
     AND startsWith(log_comment, 'autopr_ranges_capacity_')
     AND (type = 'QueryFinish') AND is_initial_query
-ORDER BY event_time_microseconds;
+ORDER BY log_comment;
+
+SELECT sumIf(ProfileEvents['RuntimeDataflowStatisticsInputBytes'], log_comment = 'autopr_ranges_capacity_1_limited_collect')
+    = sumIf(ProfileEvents['RuntimeDataflowStatisticsInputBytes'], log_comment = 'autopr_ranges_capacity_3_unlimited_collect')
+    AND sumIf(ProfileEvents['RuntimeDataflowStatisticsInputBytes'], log_comment = 'autopr_ranges_capacity_3_unlimited_collect') > 0
+FROM system.query_log
+WHERE (event_date >= yesterday()) AND (event_time >= (NOW() - toIntervalMinute(15)))
+    AND (current_database = currentDatabase())
+    AND startsWith(log_comment, 'autopr_ranges_capacity_')
+    AND (type = 'QueryFinish') AND is_initial_query;
 
 DROP TABLE t_autopr_ranges_capacity;

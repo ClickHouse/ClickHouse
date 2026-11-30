@@ -177,14 +177,13 @@ struct RuntimeDataflowStatisticsBlock
 
     std::atomic_bool unsupported_case{false};
 
+    /// The ranges the registries keep, by the memory they take, see `ReadRangesRegistry`.
     std::atomic_size_t read_ranges{0};
-    std::atomic_bool counted_ranges_limit_exceeded{false};
 
-    /// The registries of the reads, whose ranges are all freed when the counting stops, see `ReadRangesRegistry`. Locked
-    /// before the mutex of a registry.
+    /// The registries of the reads, whose ranges are all counted and freed past `max_counted_ranges`, see
+    /// `ReadRangesRegistry`. Locked before the mutexes of a registry.
     std::mutex read_ranges_registries_mutex;
     VectorWithMemoryTracking<ReadRangesRegistry *> read_ranges_registries TSA_GUARDED_BY(read_ranges_registries_mutex);
-    std::atomic_bool read_ranges_released{false};
 
     /// The compressed bytes the readers loaded, see `ReadRangesRegistry`.
     std::atomic_size_t input_bytes_read{0};

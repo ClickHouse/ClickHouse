@@ -60,14 +60,6 @@ void MergeTreeReaderCompactSingleBuffer::registerReadRanges()
         ranges_read.file = getReadRangesFileKey(MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
     ReadRangesRegistry::StreamRanges * const streams[] = {&ranges_read};
     read_ranges_registry->registerRanges(getReadRangesPartHash(), streams);
-
-    if (read_ranges_registry->stopped())
-    {
-        if (stream)
-            stream->setRangesReadSink(nullptr);
-        CompressedBlockRanges().swap(ranges_read.ranges);
-        read_ranges_registry.reset();
-    }
 }
 
 void MergeTreeReaderCompactSingleBuffer::readGranule(
