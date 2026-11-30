@@ -151,8 +151,9 @@ protected:
     [[nodiscard]] virtual bool needsAck() const { return false; }
 
     /// Before unsubscribing: waits until nothing more is going to be delivered, and appends the reply subjects of what was
-    /// to `replies` (as they arrive, so that they are kept also if a later read fails).
-    virtual void drainBeforeUnsubscribe(std::vector<String> & /* replies */) {}
+    /// to `replies`, or to `empty_replies` for the messages without data, which are acknowledged as in `addReceived`
+    /// (as they arrive, so that they are kept also if a later read fails).
+    virtual void drainBeforeUnsubscribe(std::vector<String> & /* replies */, std::vector<String> & /* empty_replies */) {}
 
     /// Called for a subscribed consumer that nobody reads from, which has nothing buffered.
     virtual void keepReceivingWhileIdle() {}

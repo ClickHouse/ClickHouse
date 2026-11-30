@@ -438,6 +438,7 @@ void INATSConsumer::finishAndReturnUnprocessed(SkippedMessages skipped_messages_
     /// (JetStream), or is kept to be inserted after the consumer subscribes again (core NATS, which cannot redeliver).
     salvageReceived();
     std::vector<String> unprocessed;
+    std::vector<String> unprocessed_empty;
     DequeWithMemoryTracking<MessageData> kept;
     for (auto & message : buffered)
     {
@@ -453,7 +454,7 @@ void INATSConsumer::finishAndReturnUnprocessed(SkippedMessages skipped_messages_
     {
         try
         {
-            drainBeforeUnsubscribe(unprocessed);
+            drainBeforeUnsubscribe(unprocessed, unprocessed_empty);
         }
         catch (...)
         {
@@ -468,6 +469,8 @@ void INATSConsumer::finishAndReturnUnprocessed(SkippedMessages skipped_messages_
     respond(consumed_messages, "-NAK");
     respond(skipped_messages, skipped_messages_action == SkippedMessages::Acknowledge ? "+ACK" : "-NAK");
     respond(unprocessed, "-NAK");
+    /// A message without data yields nothing: it is acknowledged, as when it is received normally, see `addReceived`.
+    respond(unprocessed_empty, "+ACK");
 }
 
 void INATSConsumer::ackConsumed()

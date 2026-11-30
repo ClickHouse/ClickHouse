@@ -140,7 +140,7 @@ void NATSJetStreamConsumer::unsubscribeImpl()
     pull_outstanding = false;
 }
 
-void NATSJetStreamConsumer::drainBeforeUnsubscribe(std::vector<String> & replies)
+void NATSJetStreamConsumer::drainBeforeUnsubscribe(std::vector<String> & replies, std::vector<String> & empty_replies)
 {
     /// A pull request cannot be cancelled, and the server keeps delivering to it, also the messages that are returned
     /// right after this, until it expires. So wait for its end: then the returned messages go to the next pull request.
@@ -160,7 +160,7 @@ void NATSJetStreamConsumer::drainBeforeUnsubscribe(std::vector<String> & replies
         if (message->status == 0 || !message->data.empty())
         {
             if (!message->reply.empty())
-                replies.push_back(message->reply);
+                (message->data.empty() ? empty_replies : replies).push_back(message->reply);
             if (--pull_remaining == 0)
                 pull_outstanding = false;
         }
