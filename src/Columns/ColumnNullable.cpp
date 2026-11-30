@@ -518,8 +518,11 @@ void ColumnNullable::compareColumn(
     const auto & rhs_nullable = assert_cast<const ColumnNullable &>(rhs);
     const bool rhs_is_null = rhs_nullable.isNullAt(rhs_row_num);
 
-    /// A zero hint makes NULL tie every value. The generic loop skips NULL rows, so it is cheaper unless the nested column is numeric.
-    if (nan_direction_hint == 0 || (!row_indexes && !rhs_is_null && !getNestedColumn().isNumeric()))
+    /// A zero hint makes NULL tie every value. The generic loop skips NULL rows, so it is cheaper unless the nested column
+    /// is a number of at most 8 bytes.
+    const IColumn & nested = getNestedColumn();
+    const bool compare_every_row = nested.isNumeric() && nested.sizeOfValueIfFixed() <= 8;
+    if (nan_direction_hint == 0 || (!row_indexes && !rhs_is_null && !compare_every_row))
     {
         IColumnHelper<ColumnNullable>::compareColumn(rhs, rhs_row_num, row_indexes, compare_results, direction, nan_direction_hint);
         return;
