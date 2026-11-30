@@ -1,4 +1,5 @@
 #include <Client/BuzzHouse/Generator/StatementGenerator.h>
+#include <algorithm>
 #include <fmt/ranges.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
@@ -166,7 +167,8 @@ std::vector<std::pair<String, String>> StatementGenerator::parallelReplicasSetti
     }
     if (rg.nextSmallNumber() < 4)
     {
-        add("optimize_const_name_size", std::to_string(rg.randomInt<int32_t>(0, 64)));
+        /// -1 keeps every constant literal, also over 1 KiB
+        add("optimize_const_name_size", rg.nextBool() ? "-1" : std::to_string(rg.randomInt<int32_t>(0, 64)));
     }
     if (rg.nextSmallNumber() < 4)
     {
@@ -563,6 +565,27 @@ private:
         return fmt::format("materialize(repeat('x', {})) != ''", rg.pickRandomly(lengths));
     }
 
+    /// Automatic parallel replicas pair the plans with and without parallel replicas on keys that leave out a constant
+    /// over 1 KiB. The plan with parallel replicas is built with `automatic_parallel_replicas_mode = 0`, so a constant
+    /// computed from it differs between the plans, and the index analysis handed from one plan to the other must not
+    /// select ranges for the other value. Kept literal with `optimize_const_name_size = -1`
+    String settingDependentConstant(const ShapeTable & t, const String & alias)
+    {
+        if (std::find(t.cols.begin(), t.cols.end(), "`s`") == t.cols.end())
+        {
+            return longConstant();
+        }
+        static const std::vector<uint32_t> lengths = {1000, 1023, 1024, 1025, 2000};
+        static const DB::Strings ops = {"<", "<=", ">", ">="};
+
+        return fmt::format(
+            "{}`s` {} concat(toString({} - getSetting('automatic_parallel_replicas_mode')), repeat('0', {}))",
+            alias.empty() ? "" : alias + ".",
+            rg.pickRandomly(ops),
+            rg.randomInt<uint32_t>(1, 9),
+            rg.pickRandomly(lengths));
+    }
+
     String constantList(const uint32_t m)
     {
         static const std::vector<uint32_t> lengths = {1, 3, 10, 33, 100, 300};
@@ -667,7 +690,7 @@ private:
             case 0:
                 return fmt::format("{} < {}", key(column(t, alias, virtuals), m), rg.randomInt<uint32_t>(0, m));
             case 1:
-                return longConstant();
+                return rg.nextBool() ? longConstant() : settingDependentConstant(t, alias);
             case 2:
                 return fmt::format("NOT ({} = {})", key(column(t, alias, virtuals), m), rg.randomInt<uint32_t>(0, m));
             case 3:
@@ -794,8 +817,8 @@ private:
 }
 
 /// Tables the shapes create and fill themselves, so there is always data to read whatever the catalog holds
-static constexpr uint32_t num_shape_tables = 3;
-static const std::array<String, num_shape_tables> shape_sorting_keys = {"k", "g, k", ""};
+static constexpr uint32_t num_shape_tables = 4;
+static const std::array<String, num_shape_tables> shape_sorting_keys = {"k", "g, k", "", "s"};
 
 static String createShapeTable(RandomGenerator & rg, const uint32_t i)
 {
