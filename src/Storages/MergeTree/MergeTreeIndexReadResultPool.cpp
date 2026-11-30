@@ -57,7 +57,6 @@ MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     MergeTreeReaderSettings reader_settings_,
     DynamicPredicateBuilder dynamic_predicate_builder_,
     bool prune_primary_key_,
-    bool prune_statistics_,
     MergeTreeIndices dynamic_skip_indexes_,
     DynamicSkipIndexFilter dynamic_skip_index_filter_,
     ContextPtr context_,
@@ -72,7 +71,6 @@ MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     , reader_settings(std::move(reader_settings_))
     , dynamic_predicate_builder(std::move(dynamic_predicate_builder_))
     , prune_primary_key(prune_primary_key_)
-    , prune_statistics(prune_statistics_)
     , dynamic_skip_indexes(std::move(dynamic_skip_indexes_))
     , dynamic_skip_index_filter(std::move(dynamic_skip_index_filter_))
     , context(std::move(context_))
@@ -225,104 +223,104 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 "Read-time dynamic predicate pruning is not supported for part {}, which has no concrete data part",
                 part_info->getPartName());
 
-        std::shared_ptr<const ActionsDAG> predicate_dag = use_dynamic_predicate ? dynamic_predicate_builder() : nullptr;
-        const ActionsDAG::Node * predicate
-            = (predicate_dag && !predicate_dag->getOutputs().empty()) ? predicate_dag->getOutputs().front() : nullptr;
-        std::shared_ptr<const ActionsDAG> global_row_index_predicate_dag
-            = use_global_row_index ? global_row_index_predicate_builder() : nullptr;
+        ActionsDAG predicate_dag;
+        const ActionsDAG::Node * predicate = use_dynamic_predicate ? dynamic_predicate_builder(predicate_dag) : nullptr;
+        ActionsDAG global_row_index_predicate_dag;
         const ActionsDAG::Node * global_row_index_predicate
-            = (global_row_index_predicate_dag && !global_row_index_predicate_dag->getOutputs().empty())
-                ? global_row_index_predicate_dag->getOutputs().front()
-                : nullptr;
+            = use_global_row_index ? global_row_index_predicate_builder(global_row_index_predicate_dag) : nullptr;
 
         if (predicate || global_row_index_predicate)
         {
             const size_t granules_before = ranges.getNumberOfMarks();
-
-            if (!ranges.empty())
+            std::optional<ActionsDAGWithInversionPushDown> filter_dag;
+            auto get_filter_dag = [&]() -> const ActionsDAGWithInversionPushDown &
             {
-                ActionsDAGWithInversionPushDown filter_dag(predicate, context, /*boolean_context=*/true);
-                ActionsDAGWithInversionPushDown global_row_index_filter_dag(global_row_index_predicate, context, /*boolean_context=*/true);
+                if (!filter_dag)
+                    filter_dag.emplace(predicate, context, /*boolean_context=*/true);
+                return *filter_dag;
+            };
 
-                if ((prune_primary_key && predicate) || global_row_index_predicate)
+            if ((prune_primary_key && predicate) || global_row_index_predicate)
+            {
+                /// Both conditions are checked in one pass over the ranges. Without its own predicate, the primary key
+                /// condition is always unknown and keeps every granule.
+                const ActionsDAGWithInversionPushDown no_predicate(nullptr, context, /*boolean_context=*/true);
+                const auto & primary_key = metadata_snapshot->getPrimaryKey();
+                KeyCondition dynamic_key_condition(prune_primary_key && predicate ? get_filter_dag() : no_predicate, context, primary_key);
+
+                /// The condition has a single key: the global row index (see `setGlobalRowIndexPruning`). It is passed as
+                /// the total offset condition: `markRangesFromPKRange` checks it against the range of global row indexes
+                /// of each granule.
+                std::optional<KeyCondition> total_offset_condition;
+                if (global_row_index_predicate)
                 {
-                    /// Both conditions are checked in one pass over the ranges. Without its own predicate, the primary key
-                    /// condition is always unknown and keeps every granule.
-                    const ActionsDAGWithInversionPushDown no_predicate(nullptr, context, /*boolean_context=*/true);
-                    const auto & primary_key = metadata_snapshot->getPrimaryKey();
-                    KeyCondition dynamic_key_condition(prune_primary_key ? filter_dag : no_predicate, context, primary_key);
-
-                    /// The condition has a single key: the global row index (see `setGlobalRowIndexPruning`). It is passed as
-                    /// the total offset condition: `markRangesFromPKRange` checks it against the range of global row indexes
-                    /// of each granule.
-                    std::optional<KeyCondition> total_offset_condition;
-                    if (global_row_index_predicate)
-                        total_offset_condition.emplace(
-                            global_row_index_filter_dag,
-                            context,
-                            Names{String(runtime_filter_global_row_index_node_name)},
-                            global_row_index_key_expression);
-
-                    ranges = MergeTreeDataSelectExecutor::markRangesFromPKRange(
-                        data_part,
-                        ranges,
-                        input.part_starting_offset_in_query,
-                        metadata_snapshot,
-                        dynamic_key_condition,
-                        /*part_offset_condition=*/nullptr,
-                        total_offset_condition ? &*total_offset_condition : nullptr,
-                        /*exact_ranges=*/nullptr,
-                        /*pk_to_minmax_slot=*/nullptr,
-                        context->getSettingsRef(),
-                        log);
-                    total_granules = ranges.getNumberOfMarks();
+                    ActionsDAGWithInversionPushDown global_row_index_filter_dag(global_row_index_predicate, context, /*boolean_context=*/true);
+                    total_offset_condition.emplace(
+                        global_row_index_filter_dag,
+                        context,
+                        Names{String(runtime_filter_global_row_index_node_name)},
+                        global_row_index_key_expression);
                 }
 
-                /// The primary key and the global row index need no statistics I/O. Let them narrow the ranges first,
-                /// so an empty or small enough read does not load statistics that cannot prune anything else.
-                if (prune_statistics && predicate && !ranges.empty() && !part_info->isProjectionPart()
-                    && !MergeTreeDataSelectExecutor::canPartMatchFilterByStatistics(
-                        data_part, ranges.getNumberOfMarks(), metadata_snapshot, *predicate, context, log))
-                {
-                    ranges.clear();
-                    total_granules = 0;
-                }
+                ranges = MergeTreeDataSelectExecutor::markRangesFromPKRange(
+                    data_part,
+                    ranges,
+                    input.part_starting_offset_in_query,
+                    metadata_snapshot,
+                    dynamic_key_condition,
+                    /*part_offset_condition=*/nullptr,
+                    total_offset_condition ? &*total_offset_condition : nullptr,
+                    /*exact_ranges=*/nullptr,
+                    /*pk_to_minmax_slot=*/nullptr,
+                    context->getSettingsRef(),
+                    log);
+                total_granules = ranges.getNumberOfMarks();
+            }
 
-                MergeTreeDataSelectExecutor::PartialDisjunctionResult no_disjunctions;
-                for (const auto & index_helper : dynamic_skip_indexes)
-                {
-                    if (!predicate || ranges.empty())
-                        break;
-                    if (dynamic_skip_index_filter && !dynamic_skip_index_filter(*index_helper))
-                        continue;
-                    if (auto can_use = MergeTreeDataSelectExecutor::canUseIndex(index_helper, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()); !can_use)
-                        continue;
+            /// The primary key and the global row index need no statistics I/O. Let them narrow the ranges first,
+            /// so an empty or small enough read does not load statistics that cannot prune anything else.
+            if (prune_statistics && predicate && !ranges.empty() && !part_info->isProjectionPart()
+                && !MergeTreeDataSelectExecutor::canPartMatchFilterByStatistics(
+                    data_part, ranges.getNumberOfMarks(), metadata_snapshot, *predicate, context, log))
+            {
+                ranges.clear();
+                total_granules = 0;
+            }
 
-                    auto condition = index_helper->createIndexCondition(filter_dag.predicate, context);
-                    if (!condition || condition->alwaysUnknownOrTrue())
-                        continue;
+            MergeTreeDataSelectExecutor::PartialDisjunctionResult no_disjunctions;
+            for (const auto & index_helper : dynamic_skip_indexes)
+            {
+                if (!predicate || ranges.empty())
+                    break;
+                if (dynamic_skip_index_filter && !dynamic_skip_index_filter(*index_helper))
+                    continue;
+                if (auto can_use = MergeTreeDataSelectExecutor::canUseIndex(index_helper, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()); !can_use)
+                    continue;
 
-                    auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
-                        index_helper,
-                        condition,
-                        /*index_read_task=*/ nullptr,
-                        /*key_condition_rpn_template=*/nullptr,
-                        part_info,
-                        ranges,
-                        input.read_hints,
-                        reader_settings,
-                        mark_cache.get(),
-                        uncompressed_cache.get(),
-                        vector_similarity_index_cache.get(),
-                        /*use_skip_indexes_for_disjunctions=*/false,
-                        no_disjunctions,
-                        context->getProcessListElementSafe(),
-                        log);
-                    ranges = std::move(filtered_ranges);
-                    if (ranges.getNumberOfMarks() < total_granules)
-                        add_used_index(index_helper->index.name);
-                    total_granules = ranges.getNumberOfMarks();
-                }
+                auto condition = index_helper->createIndexCondition(get_filter_dag().predicate, context);
+                if (!condition || condition->alwaysUnknownOrTrue())
+                    continue;
+
+                auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
+                    index_helper,
+                    condition,
+                    /*index_read_task=*/ nullptr,
+                    /*key_condition_rpn_template=*/nullptr,
+                    part_info,
+                    ranges,
+                    input.read_hints,
+                    reader_settings,
+                    mark_cache.get(),
+                    uncompressed_cache.get(),
+                    vector_similarity_index_cache.get(),
+                    /*use_skip_indexes_for_disjunctions=*/false,
+                    no_disjunctions,
+                    context->getProcessListElementSafe(),
+                    log);
+                ranges = std::move(filtered_ranges);
+                if (ranges.getNumberOfMarks() < total_granules)
+                    add_used_index(index_helper->index.name);
+                total_granules = ranges.getNumberOfMarks();
             }
 
             const size_t granules_after = ranges.getNumberOfMarks();

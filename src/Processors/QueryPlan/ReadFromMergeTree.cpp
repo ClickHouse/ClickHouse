@@ -6480,17 +6480,17 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             return [pred = std::move(cached_predicate),
                     lookup = runtime_filter_lookup,
                     descs = std::move(descriptors_),
-                    ctx = context]() -> std::shared_ptr<const ActionsDAG>
+                    ctx = context](ActionsDAG & dag) -> const ActionsDAG::Node *
             {
                 if (auto ready_dag = pred->tryGet())
-                    return *ready_dag;
-                auto dag = std::make_shared<ActionsDAG>();
-                if (const auto * predicate = buildRuntimeRangePredicate(*lookup, descs, *dag, ctx))
                 {
-                    dag->getOutputs() = {predicate};
-                    return dag;
+                    /// `pred` is owned by this builder inside `MergeTreeSkipIndexReader` and never mutates
+                    /// its cached DAG once built, so the returned node stays valid for every `read` call.
+                    if (*ready_dag && !(*ready_dag)->getOutputs().empty())
+                        return (*ready_dag)->getOutputs().front();
+                    return nullptr;
                 }
-                return nullptr;
+                return buildRuntimeRangePredicate(*lookup, descs, dag, ctx);
             };
         };
 
@@ -6546,7 +6546,6 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                 reader_settings,
                 dynamic_predicate_builder,
                 runtime_prune_primary_key,
-                runtime_prune_statistics,
                 runtime_skip_indexes,
                 dynamic_skip_index_filter,
                 context,
@@ -6570,7 +6569,6 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             reader_settings,
             dynamic_predicate_builder,
             runtime_prune_primary_key,
-            runtime_prune_statistics,
             runtime_skip_indexes,
             dynamic_skip_index_filter,
             context,
@@ -6591,12 +6589,14 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             reader_settings,
             MergeTreeSkipIndexReader::DynamicPredicateBuilder{},
             /*prune_primary_key=*/false,
-            /*prune_statistics=*/false,
             MergeTreeIndices{},
             MergeTreeSkipIndexReader::DynamicSkipIndexFilter{},
             context,
             getLogger("MergeTreeSkipIndexReader"));
     }
+
+    if (skip_index_reader && runtime_prune_statistics)
+        skip_index_reader->setStatisticsPruning();
 
     if (skip_index_reader && runtime_prune_global_row_index && global_row_index_predicate_builder)
         skip_index_reader->setGlobalRowIndexPruning(std::move(global_row_index_predicate_builder));

@@ -47,8 +47,8 @@ using SkipIndexReadResultPtr = std::shared_ptr<SkipIndexReadResult>;
 class MergeTreeSkipIndexReader
 {
 public:
-    /// Returns a single-output DAG whose output is a predicate to prune granules at read time, or nullptr for none.
-    using DynamicPredicateBuilder = std::function<std::shared_ptr<const ActionsDAG>()>;
+    /// Builds a predicate into the DAG to prune granules at read time, or nullptr for none.
+    using DynamicPredicateBuilder = std::function<const ActionsDAG::Node *(ActionsDAG &)>;
 
     /// Whether a dynamic skip index should be applied at read time.
     using DynamicSkipIndexFilter = std::function<bool(const IMergeTreeIndex &)>;
@@ -64,7 +64,6 @@ public:
         MergeTreeReaderSettings reader_settings_,
         DynamicPredicateBuilder dynamic_predicate_builder_,
         bool prune_primary_key_,
-        bool prune_statistics_,
         MergeTreeIndices dynamic_skip_indexes_,
         DynamicSkipIndexFilter dynamic_skip_index_filter_,
         ContextPtr context_,
@@ -88,6 +87,9 @@ public:
 
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
+
+    /// Lets the dynamic predicate prune whole parts using column statistics.
+    void setStatisticsPruning() { prune_statistics = true; }
 
     void cancel() noexcept { is_cancelled = true; }
 
