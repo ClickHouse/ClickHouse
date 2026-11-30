@@ -3041,7 +3041,7 @@ These codecs are designed to make compression more effective by exploiting speci
 
 ### Delta {#delta}
 
-`Delta(delta_bytes)` — Compression approach in which raw values are replaced by the difference of two neighboring values, except for the first value that stays unchanged. `delta_bytes` is the maximum size of raw values, the default value is `sizeof(type)`. Specifying `delta_bytes` as an argument is deprecated and support will be removed in a future release. Delta is a data preparation codec, i.e. it cannot be used stand-alone.
+`Delta(delta_bytes)` — Compression approach in which raw values are replaced by the difference of two neighboring values, except for the first value that stays unchanged. `delta_bytes` is the maximum size of raw values, the default value is `sizeof(type)`. Specifying `delta_bytes` as an argument is deprecated and support will be removed in a future release. Applicable to any fixed-size data type of 1, 2, 4, 8, 16 or 32 bytes. This includes the wide types such as `UInt128`, `Int256` and `Decimal256`, and also `UUID`, `IPv6` and `FixedString` of such a size. Delta is a data preparation codec, i.e. it cannot be used stand-alone.
 
 ### DoubleDelta {#doubledelta}
 
@@ -3680,7 +3680,7 @@ SYSTEM REFRESH VIEW current_batch_v;
 
 Longer chains work as well.
 
-This only works well when refresh coordination is enabled, i.e. the views are in Replicated or Shared database. Without coordination, server restart breaks the cycle, requiring a manual `SYSTEM REFRESH VIEW` after each restart rather than once after creating the views.
+This only works well when refresh coordination is enabled, i.e. the views are in Replicated or Shared database. Without coordination the cycle survives a server restart too, but only once every view in it has persisted the state of a completed refresh: a restart that finds none leaves every view waiting for the others, so the manual `SYSTEM REFRESH VIEW` above is needed again. Views in an `Ordinary`, `Memory` or `Lazy` database, and views whose target keeps its data only in memory, is a `TimeSeries` table, or is a `Distributed` table with a local shard, never persist it, so for them it is needed after every restart rather than once after creating the views.
 
 ### Refresh Settings {#refresh-settings}
 
