@@ -12,12 +12,12 @@ node = cluster.add_instance(
     stay_alive=True,
     with_installed_binary=True,
 )
-# Stays on an older version, one that accepts `NULL` after the type in `ALTER`.
+# Stays on an older version, one that accepts `NULL` after the type in `ALTER` and writes missing-column markers.
 old = cluster.add_instance(
     "old",
     with_zookeeper=True,
     image="clickhouse/clickhouse-server",
-    tag="26.8",
+    tag="26.9",
     stay_alive=True,
     with_installed_binary=True,
 )
@@ -56,8 +56,7 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
     )
     # The type is also kept in a typed path of `JSON` and in an element of an unflattened `Nested`.
     node.query(
-        "CREATE TABLE j (j JSON(x Nullable(SimpleAggregateFunction(sum, UInt64)))) ENGINE = MergeTree ORDER BY tuple()",
-        settings={"enable_json_type": 1},
+        "CREATE TABLE j (j JSON(x Nullable(SimpleAggregateFunction(sum, UInt64)))) ENGINE = MergeTree ORDER BY tuple()"
     )
     node.query("""INSERT INTO j VALUES ('{"x" : 42}')""")
     node.query(
@@ -65,34 +64,27 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
         settings={"flatten_nested": 0},
     )
     node.query("INSERT INTO nested SELECT [tuple(42)]")
-    variant = {"allow_experimental_variant_type": 1, "allow_experimental_dynamic_type": 1}
     node.query(
-        "CREATE TABLE v (k UInt32, v Variant(SimpleAggregateFunction(any, UInt64), String)) ENGINE = MergeTree ORDER BY k",
-        settings=variant,
+        "CREATE TABLE v (k UInt32, v Variant(SimpleAggregateFunction(any, UInt64), String)) ENGINE = MergeTree ORDER BY k"
     )
     node.query(
-        "INSERT INTO v SELECT 1, CAST(5, 'SimpleAggregateFunction(any, UInt64)')",
-        settings=variant,
+        "INSERT INTO v SELECT 1, CAST(5, 'SimpleAggregateFunction(any, UInt64)')"
     )
-    node.query("INSERT INTO v VALUES (2, 'x')", settings=variant)
+    node.query("INSERT INTO v VALUES (2, 'x')")
     # A `Variant` alternative or a `Dynamic` value keeps its stored name, which locates its data.
     node.query("CREATE DATABASE bad")
     node.query(
         "CREATE TABLE bad.v (v Variant(LowCardinality(SimpleAggregateFunction(any, String)), UInt64)) "
-        "ENGINE = MergeTree ORDER BY tuple() SETTINGS min_bytes_for_wide_part = 0",
-        settings=variant,
+        "ENGINE = MergeTree ORDER BY tuple() SETTINGS min_bytes_for_wide_part = 0"
     )
     node.query(
-        "INSERT INTO bad.v SELECT CAST('a', 'LowCardinality(SimpleAggregateFunction(any, String))')",
-        settings=variant,
+        "INSERT INTO bad.v SELECT CAST('a', 'LowCardinality(SimpleAggregateFunction(any, String))')"
     )
     node.query(
-        "CREATE TABLE bad.d (d Dynamic) ENGINE = MergeTree ORDER BY tuple() SETTINGS min_bytes_for_wide_part = 0",
-        settings=variant,
+        "CREATE TABLE bad.d (d Dynamic) ENGINE = MergeTree ORDER BY tuple() SETTINGS min_bytes_for_wide_part = 0"
     )
     node.query(
-        "INSERT INTO bad.d SELECT CAST([CAST(1, 'Nullable(SimpleAggregateFunction(sum, UInt64))')], 'Dynamic')",
-        settings=variant,
+        "INSERT INTO bad.d SELECT CAST([CAST(1, 'Nullable(SimpleAggregateFunction(sum, UInt64))')], 'Dynamic')"
     )
 
     for replica in [old, node]:
@@ -105,6 +97,16 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
         "ENGINE = ReplicatedMergeTree('/clickhouse/tables/f', '1') ORDER BY k"
     )
     old.query("INSERT INTO f1 VALUES (1, 42)")
+    # The marker of a column omitted by `skip_empty_columns_on_insert` keeps the type of the older version.
+    empty_columns = (
+        "SETTINGS skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns', "
+        "min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0"
+    )
+    old.query(
+        "CREATE TABLE e1 (k UInt32, m Nullable(SimpleAggregateFunction(sum, UInt64))) "
+        f"ENGINE = ReplicatedMergeTree('/clickhouse/tables/e', '1') ORDER BY k {empty_columns}"
+    )
+    old.query("INSERT INTO e1 VALUES (1, NULL), (2, NULL)")
 
     # Queued by the older version while `node` is down, replayed by `node` after the upgrade.
     def alter_while_stopped(_):
@@ -176,6 +178,12 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
         "ENGINE = ReplicatedMergeTree('/clickhouse/tables/f', '2') ORDER BY k"
     )
     assert_eq_with_retry(node, "SELECT k, m FROM f2", "1\t42")
+    node.query(
+        "CREATE TABLE e2 (k UInt32, m SimpleAggregateFunction(sum, Nullable(UInt64))) "
+        f"ENGINE = ReplicatedMergeTree('/clickhouse/tables/e', '2') ORDER BY k {empty_columns}"
+    )
+    node.query("SYSTEM SYNC REPLICA e2")
+    assert node.query("SELECT k, m.null FROM e2 ORDER BY k") == "1\t1\n2\t1\n"
     old.query("DROP TABLE f1 SYNC")
     old.query(
         "CREATE TABLE f3 (k UInt32, m Nullable(SimpleAggregateFunction(sum, UInt64))) "
