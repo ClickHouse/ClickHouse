@@ -78,7 +78,7 @@ WHERE current_database = currentDatabase() AND is_initial_query AND type != 'Que
 ORDER BY log_comment
 SETTINGS enable_parallel_replicas = 0;
 
--- D plans a parallel replicas read, so the row limit it hits is not the single-node one.
+-- D is planned for parallel replicas, so it reaches its row limit after the replica-count estimate.
 SELECT ProfileEvents['ParallelReplicasQueryCount'] > 0 AS parallel_replicas_planned
 FROM system.query_log
 WHERE current_database = currentDatabase() AND is_initial_query AND type != 'QueryStart'
