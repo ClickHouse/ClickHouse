@@ -1784,6 +1784,7 @@ class FailureReason(enum.Enum):
     BUILD = "not running for current build"
     NO_PARALLEL_REPLICAS = "smth is not supported with parallel replicas"
     NO_ASYNC_INSERT = "test is not supported with async inserts enabled"
+    NO_DISTRIBUTED_PLAN = "test is not supported with make_distributed_plan enabled"
     NO_LLVM_COVERAGE = "test is not supported with llvm coverage enabled"
     SHARED_MERGE_TREE = "no-shared-merge-tree"
     REQUIRE_REPLICATED_TO_SHARED_MERGE_TREE_REPLACEMENT = "Test with shared_merge_tree in name require option --replace-replicated-with-shared for clickhouse-test"
@@ -1803,7 +1804,7 @@ class FailureReason(enum.Enum):
     NO_REFERENCE = "no reference file"
     INTERNAL_ERROR = "Test internal error: "
     NOT_FAILED = (
-        "The test succeeded, but it is listed in parallel_replicas_blacklist.txt, parallel_replicas_plan_based_blacklist.txt or async_insert_blacklist.txt. "
+        "The test succeeded, but it is listed in parallel_replicas_blacklist.txt, parallel_replicas_plan_based_blacklist.txt, async_insert_blacklist.txt or distributed_plan_blacklist.txt. "
         "Please remove it from the list"
     )
 
@@ -2078,6 +2079,7 @@ class SettingsRandomizer:
         "optimize_functions_to_subcolumns": lambda: random.randint(0, 1),
         "parallel_replicas_local_plan": lambda: random.randint(0, 1),
         "query_plan_join_swap_table": lambda: random.choice(["auto", "false"]), # true forces swap, which is harmful for some tests
+        "serialize_query_plan": lambda: random.randint(0, 1),
         "enable_vertical_final": lambda: random.randint(0, 1),
         "optimize_extract_common_expressions": lambda: random.randint(0, 1),
         "optimize_move_to_prewhere_if_final": lambda: random.randint(0, 1),
@@ -2912,15 +2914,21 @@ class TestCase:
     FEATURE_TAG_OVERRIDES = {
         "no-parallel-replicas": "enable_parallel_replicas",
         "no-async-insert": "async_insert",
+        "no-distributed-plan": "make_distributed_plan",
     }
 
     def feature_tag_override_settings(self) -> Dict[str, int]:
         tags = self.tags or set()
-        return {
+        overrides = {
             setting: 0
             for tag, setting in self.FEATURE_TAG_OVERRIDES.items()
             if tag in tags
         }
+        # Only the server profile of `--no-distributed-plan` enables it. Elsewhere sending it is useless,
+        # and a constraint on the setting (as in the cloud) would skip the test.
+        if not self.testcase_args.no_distributed_plan:
+            overrides.pop("make_distributed_plan", None)
+        return overrides
 
     def feature_tag_overrides(self) -> str:
         return self.cli_format_settings(self.feature_tag_override_settings())
@@ -3627,6 +3635,9 @@ class TestCase:
 
         if "no-async-insert" in tags and args.no_async_insert:
             return FailureReason.NO_ASYNC_INSERT
+
+        if "no-distributed-plan" in tags and args.no_distributed_plan:
+            return FailureReason.NO_DISTRIBUTED_PLAN
 
         if "no-darwin" in tags and platform.system() == "Darwin":
             return FailureReason.NOT_SUPPORTED_ON_DARWIN
@@ -7727,6 +7738,11 @@ ORDER BY (test_name, callee_offset)
         )
         blacklist_check.extend(skip_list_async_inserts)
 
+    if args.no_distributed_plan is True:
+        blacklist_check.extend(
+            try_get_skip_list(base_dir, "../distributed_plan_blacklist.txt")
+        )
+
     if os.getenv("CLOUD_ENABLE_PARALLEL_REPLICAS", "0") == "1":
         private_skip_list_parallel_replicas = try_get_skip_list(
             base_dir, "../queries-no-cloud-no-pr-tests.txt"
@@ -8569,6 +8585,12 @@ def parse_args():
         action="store_true",
         default=False,
         help="Do not include tests that are not supported with async insert feature",
+    )
+    parser.add_argument(
+        "--no-distributed-plan",
+        action="store_true",
+        default=False,
+        help="The server profile enables `make_distributed_plan` (tests/config/users.d/distributed_plan.xml): skip the tests tagged `no-distributed-plan` and apply distributed_plan_blacklist.txt",
     )
     parser.add_argument(
         "--replace-replicated-with-shared",

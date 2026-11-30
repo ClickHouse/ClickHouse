@@ -1,0 +1,1 @@
+    Tests that fail with `make_distributed_plan` enabled (tests/config/users.d/distributed_plan.xml), one name per line.
