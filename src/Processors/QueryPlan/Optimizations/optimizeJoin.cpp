@@ -916,7 +916,7 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
     size_t lhs_count = addChildQueryGraph(
         lhs_graph, lhs_plan, nodes, lhs_label, allow_left_subgraph ? join_steps_limit - 1 : 0, lhs_below_null_supplying,
         /*relation_index=*/ 0, lhs_child);
-    size_t rhs_count = addChildQueryGraph(
+    addChildQueryGraph(
         rhs_graph, rhs_plan, nodes, rhs_label, allow_right_subgraph ? static_cast<int>(join_steps_limit - lhs_count) : 0,
         rhs_below_null_supplying, /*relation_index=*/ lhs_count, rhs_child);
 
@@ -924,7 +924,7 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
     /// solved on its own, and it keeps its sides, as a swap needs the row counts of both inputs.
     const bool keep_inputs = hasRelationWithoutRowCount(lhs_graph) || hasRelationWithoutRowCount(rhs_graph);
     lhs_count = finishChildQueryGraph(lhs_graph, lhs_child, lhs_label, nodes, keep_inputs);
-    rhs_count = finishChildQueryGraph(rhs_graph, rhs_child, rhs_label, nodes, keep_inputs);
+    const size_t rhs_count = finishChildQueryGraph(rhs_graph, rhs_child, rhs_label, nodes, keep_inputs);
     uniteGraphs(query_graph, std::move(lhs_graph));
     uniteGraphs(query_graph, std::move(rhs_graph));
 
