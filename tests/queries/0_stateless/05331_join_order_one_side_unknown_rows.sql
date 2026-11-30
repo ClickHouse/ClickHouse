@@ -22,6 +22,7 @@ SET query_plan_convert_outer_join_to_inner_join = 1;
 SET query_plan_merge_filter_into_join_condition = 1;
 SET query_plan_merge_filters = 1;
 SET query_plan_remove_unused_columns = 1;
+SET optimize_move_to_prewhere = 1;
 SET max_rows_in_join = 0;
 SET max_bytes_in_join = 0;
 

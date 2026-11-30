@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <limits>
 
 namespace DB
@@ -40,6 +41,18 @@ struct ColumnDistinctValues
     UInt64 upper_bound = 0;
 };
 
+/// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
+constexpr double DISTINCT_COUNT_SKETCH_ERROR = 0.05;
+
+/// A measured key count within the sketch error of the row count, or above it, is the row count: the key is unique.
+inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UInt64> rows)
+{
+    if (stats.ndv_provenance.origin == ColumnStatsOrigin::MeasuredStatistics && rows && *rows > 0
+        && static_cast<double>(stats.num_distinct_values) >= (1.0 - DISTINCT_COUNT_SKETCH_ERROR) * static_cast<double>(*rows))
+        return *rows;
+    return stats.num_distinct_values;
+}
+
 /// Number of distinct values of a join-key column.
 inline ColumnDistinctValues getColumnStats(
     const QueryGraph & query_graph,
@@ -56,7 +69,10 @@ inline ColumnDistinctValues getColumnStats(
         {
             auto col_it = it->second->column_stats.find(column_name);
             if (col_it != it->second->column_stats.end())
-                return {col_it->second.num_distinct_values, col_it->second.num_distinct_values};
+            {
+                const UInt64 ndv = joinKeyDistinctValues(col_it->second, it->second->estimated_rows);
+                return {ndv, ndv};
+            }
             return {{}, it->second->estimated_rows.value_or(0)};
         }
         return {};
@@ -64,7 +80,10 @@ inline ColumnDistinctValues getColumnStats(
 
     const auto & relation_stat = relation_stats.at(rel_id.value());
     if (auto it = relation_stat.column_stats.find(column_name); it != relation_stat.column_stats.end())
-        return {it->second.num_distinct_values, it->second.num_distinct_values};
+    {
+        const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
+        return {ndv, ndv};
+    }
     return {{}, relation_stat.estimated_rows.value_or(0)};
 }
 
@@ -259,6 +278,18 @@ inline double computeHashJoinWork(UInt64 left_rows, UInt64 right_rows, double pr
     const auto build = static_cast<double>(std::min(left_rows, right_rows));
     const auto probe = static_cast<double>(std::max(left_rows, right_rows));
     return HASH_BUILD_ROW_COST * build + HASH_PROBE_ROW_COST * probe_fraction * probe;
+}
+
+/// Costs closer than this, relative to the smaller one, are a tie: the same terms summed in another order differ in the last bits.
+constexpr double PLAN_COST_TIE_TOLERANCE = 1e-9;
+
+/// Whether a plan of `cost` beats a stored plan of `stored_cost`. A tie goes to the plan with the smaller `rows_cost`, the
+/// cost without the work of the joins, so that the work changes a plan only where it tells the plans apart.
+inline bool isCheaperPlan(double cost, double rows_cost, double stored_cost, double stored_rows_cost)
+{
+    if (std::abs(cost - stored_cost) > PLAN_COST_TIE_TOLERANCE * std::min(cost, stored_cost))
+        return cost < stored_cost;
+    return rows_cost < stored_rows_cost;
 }
 
 /// A sort-merge join charges its own work, on the scale of a hash join with `computeHashJoinWork`, so plans of different
