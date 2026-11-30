@@ -1,7 +1,7 @@
 SET enable_parallel_replicas = 0, serialize_query_plan = 0, join_algorithm = 'hash', hash_join_layout = 'serial';
 SET max_threads = 1, max_insert_threads = 1, max_block_size = 262144, max_insert_block_size = 262144, preferred_block_size_bytes = 0;
 SET min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0, max_joined_block_size_rows = 0, max_joined_block_size_bytes = 0;
-SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0, joined_block_split_single_row = 0;
 SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 1, query_plan_optimize_join_order_randomize = 0;
 SET query_plan_convert_join_to_in = 0, query_plan_join_shard_by_pk_ranges = 0, query_plan_min_columns_for_join_lazy_indexing = 1;
 SET enable_join_runtime_filters = 0, enable_join_fixed_hash_table_conversion = 0, join_use_nulls = 0;
