@@ -855,6 +855,14 @@ def main():
             # `wine`, not `wine64`: the `wine64` package is only the loader and the DLLs and
             # installs nothing into `PATH`; `wine` is the launcher, and it selects the 64-bit
             # loader when it is installed.
+            # The commands below interpolate these directories into shell commands - into `rm -rf`
+            # among others, and into single-quoted configuration text - so a path that the shell
+            # would split or reinterpret could make them act on another directory. Refuse to run
+            # rather than quote each use differently.
+            if shlex.quote(Utils.cwd()) != Utils.cwd():
+                raise RuntimeError(
+                    f"The Windows checks under Wine need a checkout path without characters special to the shell, got {Utils.cwd()!r}"
+                )
             wine_prefix = f"{Utils.cwd()}/ci/tmp/wineprefix"
             wine_env = "WINEDEBUG=-all WINEPREFIX=" + wine_prefix
             backup_dir = f"{Utils.cwd()}/ci/tmp/windows-backup-non-ascii"

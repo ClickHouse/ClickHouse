@@ -27,6 +27,7 @@
 
 #include <Poco/DateTimeFormatter.h>
 #include <Poco/File.h>
+#include <Poco/Path.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Interpreters/Context.h>
 
@@ -59,7 +60,9 @@ ColumnsDescription StorageSystemCertificates::getColumnsDescription()
 static std::unordered_set<std::string> parse_dir(const std::string & dir)
 {
     std::unordered_set<std::string> ret;
-    boost::split(ret, dir, boost::is_any_of(":"), boost::token_compress_on);
+    /// The list separator of `SSL_CERT_DIR` and of the CA paths recorded by `Poco::Net::Context`:
+    /// `:`, but `;` on Windows, where `:` follows the drive letter.
+    boost::split(ret, dir, boost::is_any_of(std::string(1, Poco::Path::pathSeparator())), boost::token_compress_on);
     return ret;
 }
 

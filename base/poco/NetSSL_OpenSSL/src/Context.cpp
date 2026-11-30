@@ -174,14 +174,16 @@ static bool poco_dir_contains_certs(const std::string & dir)
 	return false;
 }
 
-/// Splits a `:`-separated directory list, as accepted by OpenSSL for `SSL_CERT_DIR`, skipping empty entries.
+/// Splits a directory list, as accepted by OpenSSL for `SSL_CERT_DIR`, skipping empty entries. The
+/// separator is the platform's (`Path::pathSeparator`), which is OpenSSL's too: `:`, but `;` on
+/// Windows, where `:` follows the drive letter of every absolute path.
 static std::vector<std::string> poco_split_dir_list(const std::string & dirs)
 {
 	std::vector<std::string> result;
 	std::string::size_type begin = 0;
 	while (begin <= dirs.size())
 	{
-		std::string::size_type end = dirs.find(':', begin);
+		std::string::size_type end = dirs.find(Path::pathSeparator(), begin);
 		if (end == std::string::npos)
 			end = dirs.size();
 		if (end > begin)
@@ -396,7 +398,7 @@ void Context::init(const Params& params)
 			/// `SSL_CTX_set_default_verify_paths` loads both, and a split trust store may keep some
 			/// roots only in the directory, so the directory is loaded even when the file succeeded.
 			///
-			/// `SSL_CERT_DIR` may name several directories separated by `:` (OpenSSL's `X509_LOOKUP_hash_dir`
+			/// `SSL_CERT_DIR` may name several directories separated by `:` (`;` on Windows; OpenSSL's `X509_LOOKUP_hash_dir`
 			/// accepts such a list), so every entry is checked and loaded on its own: a missing or empty entry
 			/// must not hide the roots kept in the others. Only the entries that were actually loaded are
 			/// recorded, so that `system.certificates` enumerates exactly the trust store in use.
@@ -406,7 +408,7 @@ void Context::init(const Params& params)
 				if (poco_dir_cert(entry) && poco_dir_contains_certs(entry) && SSL_CTX_load_verify_locations(_pSSLContext, 0, entry.c_str()))
 				{
 					if (!loadedDirs.empty())
-						loadedDirs += ':';
+						loadedDirs += Path::pathSeparator();
 					loadedDirs += entry;
 				}
 			}

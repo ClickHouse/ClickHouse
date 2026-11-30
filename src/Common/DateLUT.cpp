@@ -16,6 +16,16 @@
 #include <filesystem>
 #include <fstream>
 
+#if defined(OS_WINDOWS)
+namespace cctz
+{
+/// Defined in `contrib/cctz/src/time_zone_name_win.cc`, which is built on Windows only; its header
+/// is not among the public ones of the library. Returns the IANA name of the zone the host is
+/// configured for, or an empty string if it cannot tell.
+std::string GetWindowsLocalTimeZone();
+}
+#endif
+
 namespace DB
 {
 namespace Setting
@@ -116,6 +126,15 @@ std::string determineDefaultTimeZone()
     }
     else
     {
+#if defined(OS_WINDOWS)
+        /// There is no `/etc/localtime`: the host zone is a setting of the system, which cctz maps
+        /// to its IANA name. Unknown to the time zone database (or not determinable) means UTC,
+        /// the same as a Linux host without `/etc/localtime`.
+        const std::string windows_zone = cctz::GetWindowsLocalTimeZone();
+        if (!windows_zone.empty() && DateLUTImpl::isSupportedTimeZoneName(windows_zone))
+            return windows_zone;
+        return "UTC";
+#else
         error_prefix = "Could not determine local time zone: ";
         tz_file_path = "/etc/localtime";
 
@@ -135,6 +154,7 @@ std::string determineDefaultTimeZone()
             if (tz_file_path.is_relative())
                 tz_file_path = (fs::path("/etc/") / tz_file_path).lexically_normal();
         }
+#endif
     }
 
     try

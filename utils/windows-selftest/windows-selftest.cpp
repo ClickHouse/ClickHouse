@@ -118,8 +118,10 @@ void dontWaitOnReadySocketReceives()
     }
 }
 
-/// The same emulation is applied to the sending side, where a socket with room in its send
-/// buffer must not be reported as would-block either.
+/// The sending side cannot be emulated exactly: a writable stream socket may have room for only
+/// part of the buffer, and a blocking Winsock `send` then waits for the rest. So `sendBytes`
+/// refuses `MSG_DONTWAIT` on a blocking socket rather than turning it into a blocking send, and a
+/// nonblocking socket still sends.
 void dontWaitOnWritableSocketSends()
 {
     SocketPair pair;
@@ -127,15 +129,27 @@ void dontWaitOnWritableSocketSends()
     pair.client.setSendTimeout(Poco::Timespan(5, 0));
 
     static constexpr char message[] = "selftest";
+    bool refused = false;
+    try
+    {
+        pair.client.sendBytes(message, sizeof(message), MSG_DONTWAIT);
+    }
+    catch (const Poco::NotImplementedException &)
+    {
+        refused = true;
+    }
+    check(refused, "MSG_DONTWAIT on a blocking socket is refused by sendBytes instead of blocking");
+
+    pair.client.setBlocking(false);
     try
     {
         const int sent = pair.client.sendBytes(message, sizeof(message), MSG_DONTWAIT);
         check(sent == static_cast<int>(sizeof(message)),
-            "MSG_DONTWAIT on a writable blocking socket still sends (sent " + std::to_string(sent) + ")");
+            "MSG_DONTWAIT on a writable nonblocking socket sends (sent " + std::to_string(sent) + ")");
     }
     catch (const std::exception & e)
     {
-        check(false, std::string("MSG_DONTWAIT on a writable blocking socket still sends, but it threw: ") + e.what());
+        check(false, std::string("MSG_DONTWAIT on a writable nonblocking socket sends, but it threw: ") + e.what());
     }
 }
 

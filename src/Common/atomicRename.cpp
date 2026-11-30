@@ -6,6 +6,10 @@
 #include <Poco/Environment.h>
 #include <filesystem>
 
+#if defined(OS_WINDOWS)
+#include <Poco/UnWindows.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace DB
@@ -185,7 +189,8 @@ bool supportsAtomicRename(std::string * out_message)
 #else
 
 /// Emscripten's libc declares these even though it cannot honour them, so do not redefine.
-#ifndef RENAME_NOREPLACE
+/// Not on Windows, where `renameNoReplace` uses `MoveFileExW` instead.
+#if !defined(RENAME_NOREPLACE) && !defined(OS_WINDOWS)
 #define RENAME_NOREPLACE -1
 #endif
 #ifndef RENAME_EXCHANGE
@@ -214,6 +219,7 @@ bool supportsAtomicRename(std::string * out_message)
 namespace DB
 {
 
+#if !defined(OS_WINDOWS)
 static void renameNoReplaceFallback(const std::string & old_path, const std::string & new_path)
 {
     /// NOTE it's unsafe
@@ -221,6 +227,7 @@ static void renameNoReplaceFallback(const std::string & old_path, const std::str
         throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "File {} exists", new_path);
     fs::rename(pathFromString(old_path), pathFromString(new_path));
 }
+#endif
 
 /// Do not use [[noreturn]] to avoid warnings like "code will never be executed" in other places
 #pragma clang diagnostic push
@@ -233,8 +240,22 @@ static void renameExchangeFallback(const std::string &, const std::string &)
 
 void renameNoReplace(const std::string & old_path, const std::string & new_path)
 {
+#if defined(OS_WINDOWS)
+    /// Without `MOVEFILE_REPLACE_EXISTING`, `MoveFileExW` refuses an existing destination in the
+    /// same call that renames, which is the contract of `RENAME_NOREPLACE`. The check-then-rename
+    /// of `renameNoReplaceFallback` is not: `fs::rename` replaces an existing file there, so two
+    /// processes moving different files to the same name could both succeed and lose one of them.
+    if (MoveFileExW(pathFromString(old_path).c_str(), pathFromString(new_path).c_str(), 0))
+        return;
+    const DWORD error = GetLastError();
+    if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS)
+        throw Exception(
+            ErrorCodes::ATOMIC_RENAME_FAIL, "Cannot rename {} to {} because the second path already exists", old_path, new_path);
+    throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot rename {} to {}, error code: {}", old_path, new_path, error);
+#else
     if (!renameat2(old_path, new_path, RENAME_NOREPLACE))
         renameNoReplaceFallback(old_path, new_path);
+#endif
 }
 
 void renameExchange(const std::string & old_path, const std::string & new_path)

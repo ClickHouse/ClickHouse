@@ -66,6 +66,26 @@ void EnvironmentImpl::setImpl(const std::string& name, const std::string& value)
 }
 
 
+/// The version of the running system. `GetVersionEx` reports the version the executable is
+/// manifested for instead - Windows 8 (6.2) for one without a `supportedOS` entry for Windows 8.1
+/// or 10, which is every build of ours - so ask `RtlGetVersion`, which is not subject to that
+/// compatibility shim. `ntdll.dll` is loaded into every process, so the lookup cannot fail on a
+/// working system.
+static void getRunningOSVersion(OSVERSIONINFOEXW & vi)
+{
+	using RtlGetVersionFunc = LONG (WINAPI *)(OSVERSIONINFOEXW *);
+	std::memset(&vi, 0, sizeof(vi));
+	vi.dwOSVersionInfoSize = sizeof(vi);
+	HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+	FARPROC proc = ntdll ? GetProcAddress(ntdll, "RtlGetVersion") : nullptr;
+	if (!proc)
+		throw SystemException("Cannot get OS version information: RtlGetVersion is not available");
+	auto rtl_get_version = reinterpret_cast<RtlGetVersionFunc>(reinterpret_cast<void *>(proc));
+	if (rtl_get_version(&vi) != 0)
+		throw SystemException("Cannot get OS version information");
+}
+
+
 std::string EnvironmentImpl::osNameImpl()
 {
 	OSVERSIONINFO vi;
@@ -87,9 +107,8 @@ std::string EnvironmentImpl::osNameImpl()
 
 std::string EnvironmentImpl::osDisplayNameImpl()
 {
-	OSVERSIONINFOEX vi;	// OSVERSIONINFOEX is supported starting at Windows 2000
-	vi.dwOSVersionInfoSize = sizeof(vi);
-	if (GetVersionEx((OSVERSIONINFO*) &vi) == 0) throw SystemException("Cannot get OS version information");
+	OSVERSIONINFOEXW vi;
+	getRunningOSVersion(vi);
 	switch (vi.dwMajorVersion)
 	{
 	case 10:
@@ -132,9 +151,8 @@ std::string EnvironmentImpl::osDisplayNameImpl()
 
 std::string EnvironmentImpl::osVersionImpl()
 {
-	OSVERSIONINFOW vi;
-	vi.dwOSVersionInfoSize = sizeof(vi);
-	if (GetVersionExW(&vi) == 0) throw SystemException("Cannot get OS version information");
+	OSVERSIONINFOEXW vi;
+	getRunningOSVersion(vi);
 	std::ostringstream str;
 	str << vi.dwMajorVersion << "." << vi.dwMinorVersion << " (Build " << (vi.dwBuildNumber & 0xFFFF);
 	std::string version;

@@ -161,13 +161,29 @@ void setThreadName(ThreadName name)
     auto thread_name_str = std::string(thread_name_view);
 
 #if defined(OS_WINDOWS)
-    /// `SetThreadDescription` (Windows 10 1607+, which is our baseline) takes UTF-16. Thread
-    /// names here are ASCII and at most 15 bytes, but convert properly rather than assume.
+    /// `SetThreadDescription` takes UTF-16. Thread names here are ASCII and at most 15 bytes, but
+    /// convert properly rather than assume.
+    ///
+    /// It is looked up at run time rather than imported: on Windows 10 1607 (Server 2016), our
+    /// baseline, it is exported only by `KernelBase.dll`, and a static import from `Kernel32.dll`
+    /// would make the loader refuse to start the executable at all. Without it the OS-level name
+    /// is not set, which only debuggers and tracing tools see; the name kept here still works.
+    using SetThreadDescriptionFunc = HRESULT (WINAPI *)(HANDLE, PCWSTR);
+    static const auto set_thread_description = []() -> SetThreadDescriptionFunc
+    {
+        for (const wchar_t * module_name : {L"kernel32.dll", L"KernelBase.dll"})
+            if (HMODULE module = GetModuleHandleW(module_name))
+                if (FARPROC proc = GetProcAddress(module, "SetThreadDescription"))
+                    return reinterpret_cast<SetThreadDescriptionFunc>(reinterpret_cast<void *>(proc));
+        return nullptr;
+    }();
+
+    if (set_thread_description)
     {
         wchar_t wide_name[THREAD_NAME_SIZE + 1] = {};
         MultiByteToWideChar(
             CP_UTF8, 0, thread_name_str.data(), static_cast<int>(thread_name_str.size()), wide_name, THREAD_NAME_SIZE);
-        if (FAILED(SetThreadDescription(GetCurrentThread(), wide_name)))
+        if (FAILED(set_thread_description(GetCurrentThread(), wide_name)))
             throw DB::Exception(
                 DB::ErrorCodes::PTHREAD_ERROR, "Cannot set thread name with SetThreadDescription, error code: {}", GetLastError());
     }

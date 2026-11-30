@@ -336,6 +336,14 @@ bool SocketImpl::emulatedDontWaitWouldBlock([[maybe_unused]] int flags, [[maybe_
 /// timeout regardless of how many EINTR interruptions occur.
 int SocketImpl::sendBytes(const void* buffer, int length, int flags)
 {
+#if defined(POCO_MSG_DONTWAIT_IS_EMULATED)
+	/// The emulation in `emulatedDontWaitWouldBlock` is exact for receiving, where `recv` returns
+	/// whatever is buffered, but not for a stream send: a writable socket may have room for only
+	/// part of `length`, and Winsock's blocking `send` then waits until all of it is accepted. A
+	/// send that must not wait needs a nonblocking socket, so refuse instead of blocking.
+	if (_blocking && (flags & MSG_DONTWAIT) != 0)
+		throw Poco::NotImplementedException("MSG_DONTWAIT for a send on a blocking stream socket on Windows, use a nonblocking socket");
+#endif
     bool blocking = _blocking && (flags & MSG_DONTWAIT) == 0;
 
 	throttleSend(length, blocking);

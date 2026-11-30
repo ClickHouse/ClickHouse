@@ -198,7 +198,37 @@ char * readpassphrase(const char * prompt, char * buf, size_t bufsiz, int flags)
         {
             if (!ReadConsoleW(input, wide, (DWORD)(sizeof(wide) / sizeof(wide[0])), &read, NULL))
                 read = 0;
-            converted = WideCharToMultiByte(CP_UTF8, 0, wide, (int)read, buf, (int)bufsiz - 1, NULL, NULL);
+
+            /* The line terminator is not part of the passphrase. Drop it before converting: left
+             * in, it takes room in `buf`, and a passphrase that fits only without it would make
+             * the conversion fail as a whole. */
+            while (read > 0 && (wide[read - 1] == L'\n' || wide[read - 1] == L'\r'))
+                --read;
+
+            converted = WideCharToMultiByte(CP_UTF8, 0, wide, (int)read, NULL, 0, NULL, NULL);
+            if (converted > 0 && (size_t)converted <= bufsiz - 1)
+            {
+                WideCharToMultiByte(CP_UTF8, 0, wide, (int)read, buf, converted, NULL, NULL);
+            }
+            else if (converted > 0)
+            {
+                /* Longer than `buf`: keep what fits, as the POSIX `readpassphrase` does, but never
+                 * split a UTF-8 sequence. Converting one character at a time keeps every prefix
+                 * whole. */
+                DWORD taken = 0;
+                int used = 0;
+                while (taken < read)
+                {
+                    const DWORD units = (IS_HIGH_SURROGATE(wide[taken]) && taken + 1 < read) ? 2 : 1;
+                    const int size = WideCharToMultiByte(CP_UTF8, 0, wide + taken, (int)units, NULL, 0, NULL, NULL);
+                    if (size <= 0 || (size_t)(used + size) > bufsiz - 1)
+                        break;
+                    WideCharToMultiByte(CP_UTF8, 0, wide + taken, (int)units, buf + used, size, NULL, NULL);
+                    used += size;
+                    taken += units;
+                }
+                converted = used;
+            }
             buf[converted > 0 ? converted : 0] = '\0';
         }
         else

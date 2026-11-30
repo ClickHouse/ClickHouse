@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstring>
 #include <limits>
+#include <mutex>
+#include <string>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -76,6 +79,53 @@ OVERLAPPED makeOffset(size_t offset)
     return overlapped;
 }
 
+/// A console in cooked mode does not deliver UTF-8 through `ReadFile`, even with the input code
+/// page set to `CP_UTF8`: on older Windows 10 releases every non-ASCII character arrives as a NUL
+/// byte, and a line of only such characters reads as zero bytes, which is the end of the stream.
+/// Read UTF-16 with `ReadConsoleW` and convert it here instead. One line can convert to more bytes
+/// than the caller asked for; the rest is kept for the next read. There is one console input per
+/// process, so one buffer is enough.
+Int64 readConsoleAsUTF8(HANDLE handle, char * to, size_t bytes)
+{
+    static std::mutex mutex;
+    static std::string pending;
+    std::lock_guard lock(mutex);
+
+    while (pending.empty())
+    {
+        wchar_t wide[4096];
+        DWORD chars_read = 0;
+        if (!ReadConsoleW(handle, wide, static_cast<DWORD>(std::size(wide)), &chars_read, nullptr))
+        {
+            errno = EIO;
+            return -1;
+        }
+
+        /// Ctrl+Z at the start of the input is the end of the stream, as `ReadFile` reports it.
+        if (chars_read > 0 && wide[0] == 0x1A)
+            return 0;
+
+        /// Nothing was read but the console is still open (e.g. the read was interrupted by
+        /// Ctrl+C, which is handled elsewhere): wait for the next input rather than report EOF.
+        if (chars_read == 0)
+            continue;
+
+        const int size = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(chars_read), nullptr, 0, nullptr, nullptr);
+        if (size <= 0)
+        {
+            errno = EIO;
+            return -1;
+        }
+        pending.resize(size);
+        WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(chars_read), pending.data(), size, nullptr, nullptr);
+    }
+
+    const size_t copied = std::min(bytes, pending.size());
+    std::memcpy(to, pending.data(), copied);
+    pending.erase(0, copied);
+    return static_cast<Int64>(copied);
+}
+
 }
 
 Int64 platformRead(int fd, char * to, size_t bytes)
@@ -83,6 +133,9 @@ Int64 platformRead(int fd, char * to, size_t bytes)
     auto * handle = toHandle(fd);
     if (handle == INVALID_HANDLE_VALUE)
         return -1;
+
+    if (DWORD console_mode = 0; GetFileType(handle) == FILE_TYPE_CHAR && GetConsoleMode(handle, &console_mode))
+        return readConsoleAsUTF8(handle, to, bytes);
 
     DWORD bytes_read = 0;
     if (!ReadFile(handle, to, clampCount(bytes), &bytes_read, nullptr))
