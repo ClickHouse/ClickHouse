@@ -10,6 +10,10 @@ SELECT minDistinct(number), maxDistinct(number) FROM remote('127.0.0.{1,2}', num
 SELECT number, minDistinct(number) OVER (ORDER BY number DESC) FROM numbers(4) ORDER BY number;
 SELECT uniqDistinct(number % 5), uniqExactDistinctIf(number % 5, number > 50), uniqCombinedDistinct(number % 5), anyDistinct(7), groupBitOrDistinct(number % 5), singleValueOrNullDistinct(3), arraySort(groupUniqArrayDistinct(number % 3)), uniqUpToDistinct(10)(number % 5) FROM numbers(100);
 
+SELECT anyLastDistinct(x) OVER (ORDER BY n ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM values('n UInt8, x UInt8', (1, 1), (2, 2), (3, 1));
+SELECT singleValueOrNullDistinct(toFloat64('nan')), uniqUpToDistinct(10)(toFloat64('nan')) FROM numbers(2) SETTINGS max_threads = 1;
+SELECT singleValueOrNullDistinct(number % 1 + 3) FROM remote('127.0.0.{1,2}', numbers(2)) SETTINGS prefer_localhost_replica = 0, max_threads = 1;
+
 SELECT toTypeName(minDistinctState(number)), finalizeAggregation(maxDistinctState(number)) FROM numbers(10);
 SELECT minDistinctMerge(s) FROM (SELECT minDistinctState(number) AS s FROM numbers(10));
 

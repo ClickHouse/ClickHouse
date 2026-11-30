@@ -523,7 +523,7 @@ SELECT anyLast(city), anyLastRespectNulls(city) FROM tab;
     FunctionDocumentation::Category anyLast_category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation anyLast_documentation = {anyLast_description, anyLast_syntax, anyLast_arguments, {}, anyLast_returned_value, anyLast_examples, anyLast_introduced_in, anyLast_category};
 
-    factory.registerFunction("anyLast", {createAggregateFunctionAnyLast, anyLast_documentation, default_properties}, AggregateFunctionFactory::Case::Sensitive);
+    factory.registerFunction("anyLast", {createAggregateFunctionAnyLast, anyLast_documentation, {.returns_default_when_only_null = false, .is_order_dependent = true}}, AggregateFunctionFactory::Case::Sensitive);
     factory.registerAlias("last_value", "anyLast", AggregateFunctionFactory::Case::Insensitive);
 }
 }
