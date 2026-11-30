@@ -44,7 +44,7 @@ _EXPAND_RE = re.compile(
 _REPEAT_RE = re.compile(rf"^({_NUMBER_RE})x([0-9]+)$", re.IGNORECASE)
 _DURATION_VALUE_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?)(?:ms|s|m|h|d|w|y)")
 _COMMAND_START = re.compile(
-    r"^(load(?:_with_nhcb)?|clear|eval_fail|eval)\b", re.IGNORECASE
+    r"^(load(?:_with_nhcb)?|clear|eval(?:_(?:fail|warn|info|ordered))?)\b", re.IGNORECASE
 )
 
 
@@ -558,7 +558,8 @@ def parse_test_file(path: Path) -> list[Scenario]:
                 current.line = line_no
                 i += 1
                 continue
-            fail = name == "eval_fail"
+            # `eval_<modifier>` is the legacy spelling of `expect <modifier>` after a plain `eval`.
+            modifier = name.partition("_")[2]
             rest = stripped.split(None, 1)[1]
             kind, expr, times = _split_eval_header(rest)
             eval_index += 1
@@ -572,7 +573,9 @@ def parse_test_file(path: Path) -> list[Scenario]:
                 start_s=times.get("start_s", 0.0),
                 end_s=times.get("end_s", 0.0),
                 step_s=times.get("step_s", 0.0),
-                expect_fail=fail,
+                expect_fail=modifier == "fail",
+                expect_ordered=modifier == "ordered",
+                annotation_asserts=[modifier] if modifier in ("warn", "info") else [],
             )
             i += 1
             continue
@@ -652,7 +655,7 @@ def assert_manifest_complete(scenarios: list[Scenario], snapshot_dir: Path = SNA
     ids = manifest_eval_ids(scenarios)
     if len(ids) != len(set(ids)):
         raise PromqltestParseError("duplicate eval ids in manifest")
-    eval_header = re.compile(r"^\s*eval(?:_fail)?\b")
+    eval_header = re.compile(r"^\s*eval\w*\b")
     expected = []
     for path in snapshot_test_files(snapshot_dir):
         for i, line in enumerate(path.read_text().splitlines(), 1):
