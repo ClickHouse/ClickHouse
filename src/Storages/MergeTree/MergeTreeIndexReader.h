@@ -36,7 +36,12 @@ public:
         bool interruptible_marks_read_);
     virtual ~MergeTreeIndexReader();
 
-    void read(size_t mark, const IMergeTreeIndexCondition * condition, MergeTreeIndexGranulePtr & granule, const MarkRanges * readable_ranges);
+    void read(
+        size_t mark,
+        const IMergeTreeIndexCondition * condition,
+        MergeTreeIndexGranulePtr & granule,
+        const MarkRanges * readable_ranges,
+        const IndexReadTask * index_read_task);
     void read(size_t mark, size_t current_granule_num, MergeTreeIndexBulkGranulesPtr & granules);
 
     /// Read up to `max_granules` consecutive granules starting from the index mark `mark_begin` using bulk
