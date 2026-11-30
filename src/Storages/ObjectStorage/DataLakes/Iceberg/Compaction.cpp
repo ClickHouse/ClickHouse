@@ -1266,18 +1266,18 @@ static bool writeMetadataFiles(
 
     {
         /// Per source manifest: its rewritten data files with the partition index of each, since one manifest may hold several partitions.
-        std::unordered_map<std::shared_ptr<ManifestFilePlan>, std::vector<std::pair<Iceberg::IcebergPathFromMetadata, size_t>>>
-            grouped_by_manifest_files_result;
-
-        std::unordered_map<Iceberg::IcebergPathFromMetadata, std::shared_ptr<DataFilePlan>> patched_path_to_data_file;
-        for (const auto & [_, data_file] : plan.path_to_data_file)
-            patched_path_to_data_file[data_file->patched_path] = data_file;
+        struct ManifestMember
+        {
+            const DataFilePlan * data_file = nullptr;
+            size_t partition_index = 0;
+        };
+        std::unordered_map<std::shared_ptr<ManifestFilePlan>, std::vector<ManifestMember>> grouped_by_manifest_files_result;
 
         for (size_t i = 0; i < plan.partitions.size(); ++i)
         {
             const auto & partition = plan.partitions[i];
             for (const auto & data_file : partition)
-                grouped_by_manifest_files_result[data_file->manifest_list].emplace_back(data_file->patched_path, i);
+                grouped_by_manifest_files_result[data_file->manifest_list].push_back({data_file.get(), i});
         }
 
         auto partition_spec_id = initial_metadata_object->getValue<Int32>(f_default_spec_id);
@@ -1333,34 +1333,21 @@ static bool writeMetadataFiles(
                     manifest_entry->path.serialize(),
                     snapshot_id);
 
-            std::vector<Iceberg::IcebergPathFromMetadata> data_files_vec;
-            std::vector<Row> file_partition_values;
-            ManifestPartitionSummary partition_summary(partition_types);
-            for (const auto & [path, partition_index] : data_files_with_partitions)
-            {
-                data_files_vec.push_back(path);
-                const auto & partition_value = plan.partition_encoder.getPartitionValue(partition_index);
-                file_partition_values.push_back(partition_value);
-                if (!partition_types.empty())
-                    partition_summary.add(partition_value);
-            }
-            if (!partition_types.empty())
-                manifest_file_partition_summaries.emplace(manifest_entry->patched_path, std::move(partition_summary));
+            std::vector<ManifestFileEntry> entries;
+            for (const auto & member : data_files_with_partitions)
+                entries.push_back(ManifestFileEntry{
+                    .path = member.data_file->patched_path,
+                    .record_count = member.data_file->new_records_count,
+                    .file_size_in_bytes = member.data_file->new_bytes_count,
+                    .partition_value = plan.partition_encoder.getPartitionValue(member.partition_index),
+                    .statistics = &manifest_entry->statistics});
 
-            std::vector<UInt64> file_row_counts;
-            std::vector<UInt64> file_byte_counts;
-            for (const auto & path : data_files_vec)
+            if (!partition_types.empty())
             {
-                if (auto it = patched_path_to_data_file.find(path); it != patched_path_to_data_file.end())
-                {
-                    file_row_counts.push_back(it->second->new_records_count);
-                    file_byte_counts.push_back(it->second->new_bytes_count);
-                }
-                else
-                {
-                    file_row_counts.push_back(0);
-                    file_byte_counts.push_back(0);
-                }
+                ManifestPartitionSummary partition_summary(partition_types);
+                for (const auto & entry : entries)
+                    partition_summary.add(entry.partition_value);
+                manifest_file_partition_summaries.emplace(manifest_entry->patched_path, std::move(partition_summary));
             }
 
             /// The manifest's original lineage, taken from the source manifest-list entry: the
@@ -1395,10 +1382,10 @@ static bool writeMetadataFiles(
             /// written into the regenerated manifest below.
             {
                 Int64 manifest_rows = 0;
-                for (const auto rows : file_row_counts)
-                    manifest_rows += static_cast<Int64>(rows);
+                for (const auto & entry : entries)
+                    manifest_rows += static_cast<Int64>(entry.record_count);
                 ManifestListEntryCounts counts;
-                counts.files_count = static_cast<Int64>(data_files_vec.size());
+                counts.files_count = static_cast<Int64>(entries.size());
                 counts.rows_count = manifest_rows;
                 counts.min_sequence_number = remapped_sequence_number;
                 counts.added_snapshot_id = manifest_lineage.added_snapshot_id;
@@ -1407,20 +1394,16 @@ static bool writeMetadataFiles(
             }
             generateManifestFile(
                 metadata_object,
+                partititon_spec,
+                partition_spec_id,
                 partition_columns,
-                file_partition_values,
                 partition_types,
-                data_files_vec,
-                file_row_counts,
-                file_byte_counts,
-                manifest_entry->statistics,
+                entries,
                 sample_block_,
                 snapshot,
                 write_format,
-                partititon_spec,
-                partition_spec_id,
-                *buffer_manifest_entry,
                 Iceberg::FileContentType::DATA,
+                *buffer_manifest_entry,
                 /// Stamp the rewritten entries with the manifest's original adding snapshot and
                 /// the remapped sequence number, keeping the manifest file consistent with the
                 /// manifest-list entries written above and with the renumbered history.
