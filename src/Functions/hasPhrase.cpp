@@ -372,10 +372,11 @@ ColumnPtr FunctionHasPhraseInTokenSequences::executeImpl(const ColumnsWithTypeAn
     auto & result = col_result->getData();
     for (size_t row = 0; row < input_rows_count; ++row)
     {
-        for (size_t sequence = sequence_offsets[row - 1]; sequence < sequence_offsets[row] && !result[row]; ++sequence)
+        for (size_t sequence = sequence_offsets[static_cast<ssize_t>(row) - 1]; sequence < sequence_offsets[row] && !result[row];
+             ++sequence)
         {
             matcher.reset();
-            for (size_t token = token_offsets[sequence - 1]; token < token_offsets[sequence]; ++token)
+            for (size_t token = token_offsets[static_cast<ssize_t>(sequence) - 1]; token < token_offsets[sequence]; ++token)
             {
                 /// A postprocessor drops a token by emptying it, which must not break a phrase.
                 const std::string_view value = tokens.getDataAt(token);
