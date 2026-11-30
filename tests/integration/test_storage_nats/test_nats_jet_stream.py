@@ -3156,20 +3156,14 @@ def test_nats_stream_cursor(nats_cluster):
     assert refresh_view("test.nats_distinct_mv", "test.nats_distinct_target") == "1\t0\n"
     instance.query("DROP TABLE test.nats_distinct_mv")
 
-    # A read that is cut by a limit with the overflow mode `break` continues in the next refresh from the last
-    # message it returned: no message is appended twice or skipped.
+    # A query with the overflow mode `break` would return a partial result while the read reports the end of the
+    # bounded stream as the cursor, so it is rejected for an incremental refresh.
     instance.query("CREATE TABLE test.nats_break_target (key UInt64) ENGINE = MergeTree ORDER BY key")
-    instance.query(
+    assert "NOT_IMPLEMENTED" in instance.query_and_get_error(
         """CREATE MATERIALIZED VIEW test.nats_break_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL
             TO test.nats_break_target EMPTY AS SELECT key FROM test.nats_small
             SETTINGS max_rows_to_read = 2, read_overflow_mode = 'break'"""
     )
-    counts = []
-    for _ in range(5):
-        counts.append(refresh_view("test.nats_break_mv", "test.nats_break_target"))
-    assert counts[0] != "5\t10\n", counts
-    assert counts[-1] == "5\t10\n", counts
-    instance.query("DROP TABLE test.nats_break_mv")
 
     # A read with an empty block would never fetch a message.
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer_zero"))
