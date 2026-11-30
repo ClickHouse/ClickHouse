@@ -1,0 +1,28 @@
+name: Enqueue Reviewed PRs
+
+# Adds small test-only PRs approved by the AI review to the merge queue,
+# see `ci/jobs/scripts/enqueue_reviewed_prs.py`.
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: enqueue-reviewed-prs
+
+jobs:
+  enqueue:
+    if: github.repository == 'ClickHouse/ClickHouse'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: ClickHouse/checkout@v1
+        with:
+          token: ${{ secrets.ROBOT_CLICKHOUSE_COMMIT_TOKEN }}
+      - name: Enqueue reviewed PRs
+        env:
+          # Not `GITHUB_TOKEN`: a merge queue entry it creates would not start the merge queue workflow.
+          GH_TOKEN: ${{ secrets.ROBOT_CLICKHOUSE_COMMIT_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 ./ci/jobs/scripts/enqueue_reviewed_prs.py
