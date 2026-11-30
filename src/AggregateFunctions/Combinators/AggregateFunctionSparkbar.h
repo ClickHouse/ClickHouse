@@ -208,6 +208,17 @@ private:
         return {&nullable->getNestedColumn(), nullable->getNullMapData().data()};
     }
 
+    /// Maps a key to UInt64 preserving the order, so that the difference of two ordered keys is computed
+    /// without an overflow: a signed key is shifted by 2^63 (flipping the sign bit) instead of being
+    /// reinterpreted as unsigned, where a negative key would wrap around.
+    static UInt64 toOrderedUnsigned(Key key)
+    {
+        if constexpr (is_signed_v<Key>)
+            return static_cast<UInt64>(static_cast<Int64>(key)) ^ (UInt64{1} << 63);
+        else
+            return static_cast<UInt64>(key);
+    }
+
     /// Finds the bucket of the key in the row. Returns false if the key is outside of [begin_x, end_x].
     bool findBucket(const IColumn & key_column, size_t row_num, size_t & pos) const
     {
@@ -236,8 +247,8 @@ private:
         /// so both unsigned deltas are non-negative and range is positive. Using Float64 here
         /// would lose precision once range or offset exceeds the 53-bit exact integer range,
         /// silently mis-bucketing valid UInt64/Int64/DateTime64 keys near a bucket boundary.
-        const UInt64 range  = static_cast<UInt64>(end_x) - static_cast<UInt64>(begin_x);
-        const UInt64 offset = static_cast<UInt64>(key)   - static_cast<UInt64>(begin_x);
+        const UInt64 range  = toOrderedUnsigned(end_x) - toOrderedUnsigned(begin_x);
+        const UInt64 offset = toOrderedUnsigned(key)   - toOrderedUnsigned(begin_x);
         /// offset * width can exceed 64 bits (offset up to ~1.8e19, width up to MAX_WIDTH), so the
         /// product is taken in 128 bits. Since offset <= range, the quotient is at most `width`
         /// (reached only when key == end_x), and it is clamped to the last bucket.
@@ -262,25 +273,41 @@ private:
         const UInt8 * flags = if_argument_pos >= 0 ? assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data() : nullptr;
         const auto [key_column, key_null_map] = unwrapKeyColumn(columns[0]);
 
-        /// Indexed by the row number, as the nested function expects. The skipped rows have no place.
-        PaddedPODArray<AggregateDataPtr> bucket_places(row_end, nullptr);
-        bool has_rows = false;
-        for (size_t row = row_begin; row < row_end; ++row)
+        /// Returns the place of the bucket of the row, or nullptr if the row is skipped.
+        const auto route = [&](size_t row) -> AggregateDataPtr
         {
             if ((flags && !flags[row]) || (null_map && null_map[row]) || (key_null_map && key_null_map[row]))
-                continue;
+                return nullptr;
 
             size_t pos = 0;
             if (!findBucket(*key_column, row, pos))
-                continue;
+                return nullptr;
 
             AggregateDataPtr place = get_place(row);
             if (!place)
-                continue;
+                return nullptr;
 
-            bucket_places[row] = place + pos * size_of_data;
             occupancy(place)[pos] = 1;
-            has_rows = true;
+            return place + pos * size_of_data;
+        };
+
+        /// A window frame adds rows one by one (`[0, 1)`, `[1, 2)`, ...): do not allocate the array of places for them.
+        if (row_end - row_begin == 1)
+        {
+            if (AggregateDataPtr bucket_place = route(row_begin))
+                nested_function->add(bucket_place, columns + 1, row_begin, arena);
+            return;
+        }
+
+        /// Indexed by the row number, as the nested function expects. The skipped rows have no place.
+        /// Only the entries of [row_begin, row_end) are initialized: the nested function does not read the others.
+        PaddedPODArray<AggregateDataPtr> bucket_places;
+        bucket_places.resize(row_end);
+        bool has_rows = false;
+        for (size_t row = row_begin; row < row_end; ++row)
+        {
+            bucket_places[row] = route(row);
+            has_rows |= bucket_places[row] != nullptr;
         }
 
         /// First argument (columns[0]) is the x-axis key; the rest go to the nested function.
@@ -425,13 +452,17 @@ public:
         size_t row_begin, size_t row_end, AggregateDataPtr * map, size_t place_offset,
         std::function<void(AggregateDataPtr &)> init, const UInt8 * key, const IColumn ** columns, Arena * arena) const override
     {
-        addBatchToBuckets(row_begin, row_end, columns, nullptr, arena, -1, [&](size_t row) -> AggregateDataPtr
+        /// The aggregator relies on this method to create the state of every key, including the keys
+        /// whose rows are all outside of [begin_x, end_x], so create them before the rows are filtered.
+        for (size_t row = row_begin; row < row_end; ++row)
         {
             AggregateDataPtr & place = map[key[row]];
             if (unlikely(!place))
                 init(place);
-            return place + place_offset;
-        });
+        }
+
+        addBatchToBuckets(row_begin, row_end, columns, nullptr, arena, -1,
+            [&](size_t row) -> AggregateDataPtr { return map[key[row]] + place_offset; });
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override

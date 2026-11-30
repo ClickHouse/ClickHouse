@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
@@ -703,6 +704,60 @@ public:
         this->nested_function->add(this->nestedPlace(place), nested_columns.data(), row_num, arena);
     }
 
+    /// Pass the rows to the nested function in one batch instead of calling `add` for every row: the batch
+    /// methods of some nested functions are much faster (e.g. the `-Sparkbar` combinator routes the rows of
+    /// the batch to its buckets and passes them to its nested function together).
+    void addBatch( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        addBatchToNested<false>(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
+    void addBatchWithNonNullPlaces( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        addBatchToNested<true>(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
+    void addBatchLookupTable8(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * map,
+        size_t place_offset,
+        std::function<void(AggregateDataPtr &)> init,
+        const UInt8 * key,
+        const IColumn ** columns,
+        Arena * arena) const override
+    {
+        if (row_begin >= row_end)
+            return;
+
+        /// The aggregator relies on this method to create the state of every key, including the keys whose rows are all skipped.
+        PaddedPODArray<AggregateDataPtr> places;
+        places.resize(row_end);
+        for (size_t row = row_begin; row < row_end; ++row)
+        {
+            AggregateDataPtr & place = map[key[row]];
+            if (unlikely(!place))
+                init(place);
+            places[row] = place;
+        }
+
+        addBatchToNested<true>(row_begin, row_end, places.data(), place_offset, columns, arena, -1);
+    }
+
     void addBatchSinglePlace(
         size_t row_begin,
         size_t row_end,
@@ -877,6 +932,65 @@ public:
 
 private:
     enum { MAX_ARGS = 8 };
+
+    template <bool places_are_non_null>
+    void addBatchToNested(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos) const
+    {
+        if (row_begin >= row_end)
+            return;
+
+        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+        absl::InlinedVector<const UInt8 *, 5> null_maps;
+        for (size_t i = 0; i < number_of_arguments; ++i)
+        {
+            if (is_nullable[i])
+            {
+                const ColumnNullable & nullable_col = assert_cast<const ColumnNullable &>(*columns[i]);
+                nested_columns[i] = &nullable_col.getNestedColumn();
+                null_maps.push_back(nullable_col.getNullMapData().data());
+            }
+            else
+                nested_columns[i] = columns[i];
+        }
+
+        const UInt8 * flags = if_argument_pos >= 0
+            ? assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data()
+            : nullptr;
+
+        /// Indexed by the row number, as the nested function expects. The skipped rows have no place.
+        /// Only the entries of [row_begin, row_end) are initialized: the nested function does not read the others.
+        PaddedPODArray<AggregateDataPtr> nested_places;
+        nested_places.resize(row_end);
+        bool has_rows = false;
+        for (size_t row = row_begin; row < row_end; ++row)
+        {
+            bool skip = (!places_are_non_null && !places[row]) || (flags && !flags[row]);
+            for (const UInt8 * null_map : null_maps)
+                skip |= null_map[row] != 0;
+
+            if (skip)
+            {
+                nested_places[row] = nullptr;
+                continue;
+            }
+
+            AggregateDataPtr place = places[row] + place_offset;
+            this->setFlag(place);
+            nested_places[row] = this->nestedPlace(place);
+            has_rows = true;
+        }
+
+        if (has_rows)
+            this->nested_function->addBatch(row_begin, row_end, nested_places.data(), 0, nested_columns.data(), arena, -1);
+    }
+
     size_t number_of_arguments = 0;
     std::array<char, MAX_ARGS> is_nullable;    /// Plain array is better than std::vector due to one indirection less.
 };
