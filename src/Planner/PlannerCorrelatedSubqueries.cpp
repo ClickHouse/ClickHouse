@@ -578,6 +578,10 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
         SortingStep::Settings(settings));
     domain_join->setStepDescription("JOIN to restore the empty groups of the correlated aggregate");
     makeInternalDecorrelationJoinUnbounded(*domain_join);
+    /// An internal join, so the user's `join_algorithm` list must not decide whether it can run (like in buildLogicalJoin).
+    auto & domain_join_settings = domain_join->getJoinSettings();
+    if (!JoinCommon::canBeExecutedByEnabledAlgorithm(domain_join_settings, join_kind, JoinStrictness::All))
+        domain_join_settings.join_algorithms = {JoinAlgorithm::HASH};
 
     QueryPlan result_plan;
     QueryPlanPtrs plans;

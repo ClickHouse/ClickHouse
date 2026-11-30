@@ -114,5 +114,22 @@ SELECT o.k, (SELECT count() FROM numbers(2) AS i WHERE i.number = o.k) AS c
 FROM values('k UInt64', (0), (1), (5)) AS o
 ORDER BY o.k;
 
+-- The restore runs with a `join_algorithm` list that cannot execute its join, also for `LATERAL`.
+SELECT o.number, (SELECT count() FROM numbers(2) AS i WHERE i.number = o.number) AS c
+FROM numbers(3) AS o
+ORDER BY o.number
+SETTINGS join_algorithm = 'direct';
+
+SELECT o.number, (SELECT count() FROM numbers(2) AS i WHERE i.number = o.number) AS c
+FROM numbers(3) AS o
+ORDER BY o.number
+SETTINGS join_algorithm = 'inequality';
+
+SELECT o.number, l.c
+FROM numbers(3) AS o
+LEFT JOIN LATERAL (SELECT count() AS c FROM numbers(2) AS i WHERE i.number = o.number) AS l ON true
+ORDER BY o.number
+SETTINGS join_algorithm = 'direct', allow_experimental_lateral_join = 1;
+
 DROP TABLE t04630_outer;
 DROP TABLE t04630_inner;
