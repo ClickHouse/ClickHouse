@@ -20,6 +20,9 @@ CREATE TABLE 04817_m_rocksdb (k UInt64) ENGINE = EmbeddedRocksDB PRIMARY KEY (k)
 INSERT INTO 04817_dest VALUES (1), (2);
 INSERT INTO 04817_m_rocksdb VALUES (3), (4);
 
+-- Reads of `Buffer` and `Merge` tables cannot be distributed, and the distributed plan CI jobs have no local fallback.
+SET make_distributed_plan = 0;
+
 SELECT DISTINCT 42 FROM 04817_m_buffer QUALIFY materialize(42);
 
 -- The same `Buffer` under a `Merge` table next to a non-distributed sibling: the `Buffer` child
