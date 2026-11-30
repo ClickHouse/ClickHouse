@@ -1075,6 +1075,11 @@ void FuzzConfig::loadServerConfigurations()
             this->parallel_replicas_clusters,
             "parallel replicas clusters",
             R"(SELECT "cluster" FROM "system"."clusters" GROUP BY "cluster" HAVING uniqExact("shard_num") = 1 AND count() > 1)");
+        loadServerSettings<String>(
+            this->same_server_clusters,
+            "same server clusters",
+            R"(SELECT "cluster" FROM "system"."clusters" GROUP BY "cluster" HAVING uniqExact("shard_num") = 1 AND count() > 1 )"
+            R"(AND min(startsWith("host_address", '127.') OR "host_address" = '::1') AND min("port" = tcpPort()))");
     }
     loadServerSettings<String>(this->caches, "caches", "SHOW FILESYSTEM CACHES");
     if (enable_failpoints)

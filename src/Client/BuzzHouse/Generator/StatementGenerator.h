@@ -224,6 +224,8 @@ private:
     std::vector<const SQLTable *> distributed_shape_tables;
     /// Set once the tables of the shapes are created and filled
     bool shape_tables_created = false;
+    /// The shaped query generated last writes its rows to `shapeResultFile`, and its two runs must return the same rows
+    bool compare_shape_runs = false;
 
     uint32_t depth = 0;
     uint32_t width = 0;
@@ -1131,6 +1133,9 @@ public:
     void setShapeTablesCreated(const bool success) { shape_tables_created = success; }
     /// A small valid query over `MergeTree` tables in one of the shapes that run differently on parallel replicas
     String generateShapedQuery(RandomGenerator & rg);
+    /// Whether the two runs of the shaped query generated last must return the same rows, resets the request
+    bool takeCompareShapeRuns() { return std::exchange(compare_shape_runs, false); }
+    std::filesystem::path shapeResultFile() const { return fc.client_file_path / "shape.data"; }
     /// The tables `generateShapedQuery` reads
     std::vector<const SQLTable *> shapeTables();
 

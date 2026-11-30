@@ -299,12 +299,16 @@ struct ShapeTable
 class ShapeBuilder
 {
 public:
-    ShapeBuilder(RandomGenerator & rg_, const std::vector<ShapeTable> & tables_, const DB::Strings & clusters_)
+    ShapeBuilder(RandomGenerator & rg_, const std::vector<ShapeTable> & tables_, const DB::Strings & clusters_, const bool deterministic_only_)
         : rg(rg_)
         , tables(tables_)
         , clusters(clusters_)
+        , deterministic_only(deterministic_only_)
     {
     }
+
+    /// Whether the rows of the query depend only on the data: no virtual columns of parts, no rows picked among ties
+    bool isDeterministic() const { return deterministic; }
 
     String query()
     {
@@ -384,8 +388,9 @@ public:
                 const String c2 = column(t1, "", virtuals);
                 String res = fmt::format("SELECT {}, {} FROM {}{} ORDER BY ", c1, c2, from, where(t1, "", virtuals));
 
-                if (rg.nextBool())
+                if (!deterministic_only && rg.nextBool())
                 {
+                    deterministic = false;
                     return res + fmt::format("cityHash64({}) LIMIT {} BY {} LIMIT 100", c1, rg.randomInt<uint32_t>(1, 3), key(c2, m));
                 }
                 return res
@@ -409,10 +414,12 @@ public:
             }
             case 9: {
                 const String from = source(t1, "", virtuals);
-                if (rg.nextBool())
+                if (deterministic_only || rg.nextBool())
                 {
                     return fmt::format("SELECT DISTINCT {} AS k FROM {}{} ORDER BY k", key(column(t1, "", virtuals), m), from, where(t1, "", virtuals));
                 }
+                /// `uniq` depends on the order it sees the values in
+                deterministic = false;
                 return fmt::format(
                     "SELECT count(DISTINCT {}), uniq({}), uniqExact({}) FROM {}{}",
                     key(column(t1, "", virtuals), m),
@@ -444,6 +451,7 @@ public:
                 /// Virtual columns describe the parts a replica reads, which differ from the parts of the initiator
                 static const DB::Strings parts = {"_part", "_partition_id", "_part_index", "_part_uuid"};
                 static const DB::Strings offsets = {"_part_offset", "_part_starting_offset", "_part_granule_offset", "_block_number"};
+                deterministic = false;
                 return fmt::format(
                     "SELECT {}, count(), min({}), max({}) FROM {}{} GROUP BY ALL ORDER BY ALL",
                     rg.pickRandomly(parts),
@@ -486,7 +494,7 @@ public:
                     return fmt::format("SELECT count() FROM {}", t1.name());
                 }
                 const String direction = rg.nextBool() ? " DESC" : "";
-                if (rg.nextBool())
+                if (deterministic_only || rg.nextBool())
                 {
                     return fmt::format(
                         "SELECT {0}, count() FROM {1}{2} GROUP BY {0} ORDER BY {0}{3} LIMIT {4}",
@@ -496,6 +504,8 @@ public:
                         direction,
                         rg.randomInt<uint32_t>(1, 1000));
                 }
+                /// The limit picks among rows of the same key
+                deterministic = false;
                 return fmt::format(
                     "SELECT {0}, {1} FROM {2}{3} ORDER BY {0}{4} LIMIT {5}",
                     t1.sorting_key,
@@ -518,11 +528,26 @@ public:
                        "groupBitXor(cityHash64(x))",
                        "uniqCombined(x)",
                        "anyLast(cityHash64(x) % 1)"};
+                /// Approximate, with results that depend on the order of the values
+                static const DB::Strings approximate = {"finalizeAggregation(uniqState(x))", "topK(3)(cityHash64(x) % 10)", "uniqCombined(x)"};
+                const auto pick = [&]()
+                {
+                    String res = rg.pickRandomly(aggregates);
+                    while (deterministic_only && std::ranges::find(approximate, res) != approximate.end())
+                    {
+                        res = rg.pickRandomly(aggregates);
+                    }
+                    return res;
+                };
+                const String a1 = pick();
+                const String a2 = pick();
+                deterministic &= std::ranges::find(approximate, a1) == approximate.end()
+                    && std::ranges::find(approximate, a2) == approximate.end();
                 const String from = source(t1, "", virtuals);
                 return fmt::format(
                     "SELECT k, {}, {} FROM (SELECT {} AS x, {} AS k FROM {}{}) GROUP BY k ORDER BY k",
-                    rg.pickRandomly(aggregates),
-                    rg.pickRandomly(aggregates),
+                    a1,
+                    a2,
                     column(t1, "", virtuals),
                     key(column(t1, "", virtuals), m),
                     from,
@@ -539,6 +564,9 @@ private:
     static constexpr uint32_t max_depth = 3;
     /// Whether the last `source` reads the table itself, rather than something reading it
     bool source_is_table = false;
+    /// Set when the query is generated to compare its results, to leave out what makes them nondeterministic
+    const bool deterministic_only;
+    bool deterministic = true;
 
     const ShapeTable & table() { return rg.pickRandomly(tables); }
 
@@ -551,8 +579,11 @@ private:
     String column(const ShapeTable & t, const String & alias, const bool virtuals)
     {
         static const DB::Strings virtual_columns = {"_part", "_part_offset", "_partition_id", "_part_index", "_part_starting_offset"};
-        const String col = virtuals && rg.nextSmallNumber() < 3 ? rg.pickRandomly(virtual_columns) : rg.pickRandomly(t.cols);
+        const bool virtual_column = !deterministic_only && virtuals && rg.nextSmallNumber() < 3;
+        const String col = virtual_column ? rg.pickRandomly(virtual_columns) : rg.pickRandomly(t.cols);
 
+        /// The parts differ between the reads of the initiator and the replicas, and change with merges
+        deterministic &= !virtual_column;
         return alias.empty() ? col : alias + "." + col;
     }
 
@@ -571,7 +602,7 @@ private:
     /// select ranges for the other value. Kept literal with `optimize_const_name_size = -1`
     String settingDependentConstant(const ShapeTable & t, const String & alias)
     {
-        if (std::find(t.cols.begin(), t.cols.end(), "`s`") == t.cols.end())
+        if (std::ranges::find(t.cols, "`s`") == t.cols.end())
         {
             return longConstant();
         }
@@ -760,11 +791,15 @@ private:
     {
         static const DB::Strings kinds
             = {"INNER", "LEFT", "RIGHT", "FULL", "ANY LEFT", "ANY INNER", "SEMI LEFT", "ANTI LEFT", "SEMI RIGHT", "ASOF LEFT", "GLOBAL INNER", "GLOBAL LEFT", "PASTE"};
+        static const DB::Strings deterministic_kinds
+            = {"INNER", "LEFT", "RIGHT", "FULL", "SEMI LEFT", "ANTI LEFT", "SEMI RIGHT", "GLOBAL INNER", "GLOBAL LEFT"};
         bool va = false;
         bool vb = false;
         const String from_a = source(t1, "a", va);
-        const String kind = rg.pickRandomly(kinds);
+        const String kind = rg.pickRandomly(deterministic_only ? deterministic_kinds : kinds);
 
+        /// Each picks a row among several: any match, the closest of tied matches, or the next row of the other side
+        deterministic &= !kind.starts_with("ANY") && !kind.starts_with("ASOF") && kind != "PASTE";
         if (kind == "PASTE")
         {
             return fmt::format(
@@ -820,9 +855,12 @@ private:
 static constexpr uint32_t num_shape_tables = 4;
 static const std::array<String, num_shape_tables> shape_sorting_keys = {"k", "g, k", "", "s"};
 
+/// The only shape table that can collapse rows in merges. The others have the same rows until they are written again
+static constexpr uint32_t merging_shape_table = 1;
+
 static String createShapeTable(RandomGenerator & rg, const uint32_t i)
 {
-    static const DB::Strings engines = {"MergeTree", "MergeTree", "MergeTree", "ReplacingMergeTree", "AggregatingMergeTree"};
+    static const DB::Strings engines = {"MergeTree", "ReplacingMergeTree", "AggregatingMergeTree"};
     static const DB::Strings granularities = {"1", "8", "64", "8192"};
     static const DB::Strings partitions = {"", " PARTITION BY g % 2", " PARTITION BY g", " PARTITION BY toYYYYMM(d)"};
 
@@ -833,7 +871,7 @@ static String createShapeTable(RandomGenerator & rg, const uint32_t i)
         i,
         /// Not always: automatic parallel replicas declines the aggregates a projection answers
         rg.nextBool() ? ", PROJECTION `p` (SELECT `g`, count() GROUP BY `g`)" : "",
-        rg.pickRandomly(engines),
+        i == merging_shape_table ? rg.pickRandomly(engines) : "MergeTree",
         rg.nextBool() ? rg.pickRandomly(partitions) : "",
         shape_sorting_keys[i],
         rg.pickRandomly(granularities),
@@ -890,32 +928,71 @@ DB::Strings StatementGenerator::generateShapeSetup(RandomGenerator & rg, bool & 
 
 String StatementGenerator::generateShapedQuery(RandomGenerator & rg)
 {
+    const auto settings = parallelReplicasSettings(rg);
+    const auto cluster = std::ranges::find_if(settings, [](const auto & setting) { return setting.first == "cluster_for_parallel_replicas"; });
+    /// The automatic mode runs the query twice, and the first run never uses parallel replicas. The two runs return the
+    /// same rows if the query is deterministic, reads tables whose rows do not change between the runs, and every replica
+    /// is this server
+    bool compare = repeat_statement && rg.nextBool() && cluster != settings.end()
+        && std::ranges::any_of(fc.same_server_clusters, [&](const String & c) { return DB::quoteString(c) == cluster->second; });
     std::vector<ShapeTable> sources;
 
     for (uint32_t i = 0; i < num_shape_tables; i++)
     {
-        sources.push_back({"default", fmt::format("shape{}", i), {"`k`", "`g`", "`s`", "`n`", "`a`", "`d`"}, shape_sorting_keys[i]});
-    }
-    for (const SQLTable * t : shapeTables())
-    {
-        DB::Strings cols = shapeColumns(*t);
-
-        if (!cols.empty())
+        if (!compare || i != merging_shape_table)
         {
-            sources.push_back({t->getDatabaseName(), t->getBaseName(false), std::move(cols), "", t->isMergeTreeFamily(false)});
+            sources.push_back({"default", fmt::format("shape{}", i), {"`k`", "`g`", "`s`", "`n`", "`a`", "`d`"}, shape_sorting_keys[i]});
         }
     }
-    ShapeBuilder builder(rg, sources, fc.parallel_replicas_clusters);
+    if (!compare)
+    {
+        for (const SQLTable * t : shapeTables())
+        {
+            DB::Strings cols = shapeColumns(*t);
+
+            if (!cols.empty())
+            {
+                sources.push_back({t->getDatabaseName(), t->getBaseName(false), std::move(cols), "", t->isMergeTreeFamily(false)});
+            }
+        }
+    }
+    ShapeBuilder builder(rg, sources, compare ? fc.same_server_clusters : fc.parallel_replicas_clusters, compare);
     String query = builder.query();
 
+    compare &= builder.isDeterministic();
     query += " SETTINGS ";
     bool first = true;
-    for (const auto & [name, value] : parallelReplicasSettings(rg))
+    for (const auto & [name, value] : settings)
     {
         query += (first ? "" : ", ") + name + " = " + value;
         first = false;
     }
-    query += " FORMAT Null;";
+    if (compare)
+    {
+        /// Session settings that cut the result short or reorder it, and the query cache, which would answer the second run
+        query += ", use_query_cache = 0, limit = 0, offset = 0, inject_random_order_for_select_without_order_by = 0";
+        for (const auto & mode :
+             {"read_overflow_mode",
+              "read_overflow_mode_leaf",
+              "group_by_overflow_mode",
+              "sort_overflow_mode",
+              "result_overflow_mode",
+              "timeout_overflow_mode",
+              "timeout_overflow_mode_leaf",
+              "set_overflow_mode",
+              "join_overflow_mode",
+              "transfer_overflow_mode",
+              "distinct_overflow_mode"})
+        {
+            query += fmt::format(", {} = 'throw'", mode);
+        }
+        query += fmt::format(" INTO OUTFILE {} TRUNCATE FORMAT TabSeparated;", DB::quoteString(shapeResultFile().generic_string()));
+    }
+    else
+    {
+        query += " FORMAT Null;";
+    }
+    compare_shape_runs = compare;
     return query;
 }
 

@@ -31,6 +31,7 @@
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 
 #include <algorithm>
+#include <fstream>
 
 #if USE_BUZZHOUSE
 #include <Client/BuzzHouse/AST/SQLProtoStr.h>
@@ -594,6 +595,24 @@ bool Client::fuzzLoopReconnect()
 {
     connection->disconnect();
     return tryToReconnect(fuzz_config->max_reconnection_attempts, fuzz_config->time_to_sleep_between_reconnects);
+}
+
+/// The rows of a result file in TabSeparated, in sorted order, so that results in other orders compare equal
+static Strings readSortedLines(const std::filesystem::path & path)
+{
+    std::ifstream in(path);
+    if (!in)
+    {
+        throw Exception(ErrorCodes::BUZZHOUSE, "Cannot open the result file {}", path.generic_string());
+    }
+    Strings res;
+    String line;
+    while (std::getline(in, line))
+    {
+        res.emplace_back(std::move(line));
+    }
+    std::ranges::sort(res);
+    return res;
 }
 
 static void runExternalCommand(
@@ -1273,14 +1292,31 @@ bool Client::buzzHouse()
                              gen.setShapeTablesCreated(setup_success);
                          }
                          const String query = gen.generateShapedQuery(rg);
+                         const bool compare = gen.takeCompareShapeRuns();
 
                          fuzz_config->outf << query << std::endl;
                          server_up &= processBuzzHouseQuery(query);
                          if (gen.takeRepeatStatement() && server_up && !have_error)
                          {
                              /// The first run collected the statistics automatic parallel replicas decides on
+                             const DB::Strings first_rows = compare ? readSortedLines(gen.shapeResultFile()) : DB::Strings{};
+
                              fuzz_config->outf << query << std::endl;
                              server_up &= processBuzzHouseQuery(query);
+                             if (compare && server_up && !have_error)
+                             {
+                                 const DB::Strings second_rows = readSortedLines(gen.shapeResultFile());
+
+                                 if (first_rows != second_rows)
+                                 {
+                                     throw Exception(
+                                         ErrorCodes::BUZZHOUSE_ORACLE,
+                                         "Distributed shapes: the run that automatic parallel replicas decided on returned other rows "
+                                         "than the run that collected the statistics ({} rows and {} rows)",
+                                         second_rows.size(),
+                                         first_rows.size());
+                                 }
+                             }
                          }
                      }},
                     {910,

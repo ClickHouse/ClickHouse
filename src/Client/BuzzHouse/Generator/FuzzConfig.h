@@ -322,6 +322,8 @@ public:
     /// `distributed_shapes` is set; some queries then get the shapes and settings that make the distributed plan
     /// diverge from the local one
     DB::Strings parallel_replicas_clusters;
+    /// Those of them whose replicas are all this server, so every replica has the same data
+    DB::Strings same_server_clusters;
     DB::Strings tokenizers;
 
     std::vector<CHFunction> det_funcs;
