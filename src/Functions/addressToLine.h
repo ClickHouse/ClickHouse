@@ -142,8 +142,8 @@ protected:
         typename Cache::Map::LookupResult it;
         bool inserted = false;
         cache.map.emplace(addr, it, inserted);
-        it->getMapped() = result;
-        return result;
+        it->getMapped() = std::move(result);
+        return it->getMapped();
     }
 };
 
