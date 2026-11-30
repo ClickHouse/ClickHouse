@@ -6,6 +6,9 @@
 -- printed by the `AutoParallelReplicas` and `RuntimeDataflowStatisticsCacheUpdater` loggers, mostly
 -- at the trace level.
 
+-- The shapes are those of query-based parallel replicas: plan-based parallel replicas supports the `LIMIT` one,
+-- see 05961_autopr_plan_based_limit.
+SET parallel_replicas_plan_based = 0;
 SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=2, parallel_replicas_local_plan=1, parallel_replicas_index_analysis_only_on_coordinator=1,
     parallel_replicas_for_non_replicated_merge_tree=1, max_parallel_replicas=3, cluster_for_parallel_replicas='parallel_replicas';
 
