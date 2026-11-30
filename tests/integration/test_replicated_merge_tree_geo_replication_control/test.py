@@ -828,9 +828,21 @@ def test_region_requires_experimental_setting(start_cluster):
         assert "SUPPORT_IS_DISABLED" in error
         assert "allow_experimental_geo_replication_control" in error
 
+        # The legacy engine-arguments syntax inherits the region from the server config too.
+        error = apac1.query_and_get_error(
+            "CREATE TABLE gated_legacy(d Date, key UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/gated_legacy', 'apac1', d, key, 8192)",
+            settings={
+                "allow_deprecated_syntax_for_merge_tree": 1,
+                "allow_experimental_geo_replication_control": 0,
+            },
+        )
+        assert "SUPPORT_IS_DISABLED" in error
+        assert "allow_experimental_geo_replication_control" in error
+
     finally:
         apac1.query("DROP TABLE IF EXISTS gated SYNC")
         apac1.query("DROP TABLE IF EXISTS gated_attach SYNC")
+        apac1.query("DROP TABLE IF EXISTS gated_legacy SYNC")
 
 
 def test_clone_part_from_shard_skips_lagging_same_region_replica(start_cluster):

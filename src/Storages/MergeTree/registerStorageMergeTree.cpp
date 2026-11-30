@@ -997,20 +997,6 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 context->getMergeMutateExecutor()->getMaxTasksCount(), context->wasBackgroundPoolAutoLowered());
         }
 
-        /// A non-empty region opts the table into the experimental geo-location-aware fetching (region leader
-        /// election, fetching within the region only). The region may also come from the `replicated_merge_tree`
-        /// server config, so it is checked against the effective settings, not only against the query. Gate every
-        /// fresh definition, including a full-definition `ATTACH`, which is user input like a `CREATE`; a definition
-        /// stored on this server (short `ATTACH`, restart) must load regardless of the session setting.
-        if (is_fresh_definition
-            && !(*storage_settings)[MergeTreeSetting::geo_replication_control_region].value.empty()
-            && !local_settings[Setting::allow_experimental_geo_replication_control])
-        {
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "Geo-location-aware fetching (a non-empty `geo_replication_control_region` setting) is an experimental feature. "
-                "Set the session setting `allow_experimental_geo_replication_control = 1` to enable it.");
-        }
-
         /// Updates the default storage_settings with settings specified via SETTINGS arg in a query
         if (args.storage_def->settings)
             metadata.setSettingsChanges(args.storage_def->settings->ptr());
@@ -1228,6 +1214,22 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         if (args.storage_def->ttl_table && args.mode <= LoadingStrictnessLevel::CREATE)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table TTL is not allowed for MergeTree in old syntax");
+    }
+
+    /// A non-empty region opts the table into the experimental geo-location-aware fetching (region leader
+    /// election, fetching within the region only). The region may also come from the `replicated_merge_tree`
+    /// server config, so it is checked against the effective settings, not only against the query, and after
+    /// both syntax branches, so that the legacy engine-arguments syntax, which inherits the server config too,
+    /// is gated as well. Gate every fresh definition, including a full-definition `ATTACH`, which is user input
+    /// like a `CREATE`; a definition stored on this server (short `ATTACH`, restart) must load regardless of
+    /// the session setting.
+    if (is_fresh_definition
+        && !(*storage_settings)[MergeTreeSetting::geo_replication_control_region].value.empty()
+        && !local_settings[Setting::allow_experimental_geo_replication_control])
+    {
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Geo-location-aware fetching (a non-empty `geo_replication_control_region` setting) is an experimental feature. "
+            "Set the session setting `allow_experimental_geo_replication_control = 1` to enable it.");
     }
 
     /// Only a fresh definition, so that a table stored by an earlier version keeps loading.
