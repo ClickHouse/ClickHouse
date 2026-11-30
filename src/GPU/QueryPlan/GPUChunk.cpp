@@ -1,0 +1,154 @@
+#include <GPU/QueryPlan/GPUChunk.h>
+
+#if USE_GPU
+
+#include <GPU/GPUColumns.h>
+#include <GPU/GPUFuture.h>
+
+#include <Core/Block.h>
+#include <Common/Exception.h>
+
+#include <algorithm>
+#include <utility>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+struct GPUChunkInfo : public ChunkInfoCloneable<GPUChunkInfo>
+{
+    explicit GPUChunkInfo(GPUChunkPtr chunk_) : chunk(std::move(chunk_)) { }
+    GPUChunkPtr chunk;
+};
+
+}
+
+GPUChunk::GPUChunk(std::shared_ptr<GPU::StreamPtr> stream_, size_t rows_)
+    : own_stream(std::move(stream_))
+    , num_rows(rows_)
+{
+}
+
+GPUChunk::~GPUChunk()
+{
+    if (taken_on)
+    {
+        try
+        {
+            GPU::GPUPromise<void>(*taken_on).fulfill().waitOn(stream());
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+            cudaStreamSynchronize(taken_on->get());
+        }
+    }
+
+    while (!held.empty())
+        held.pop_back();
+}
+
+const GPU::DeviceColumnView & GPUChunk::column(size_t position) const
+{
+    if (position >= device_columns.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of {} rows on the GPU of {} columns", position, num_rows, device_columns.size());
+    return device_columns[position];
+}
+
+void GPUChunk::addColumn(const GPU::DeviceColumnView & column)
+{
+    if (column.rows() != num_rows)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A column of {} rows among {} rows on the GPU", column.rows(), num_rows);
+    device_columns.push_back(column);
+}
+
+void GPUChunk::keep(GPU::DeviceBitmask kept)
+{
+    if (!kept_rows.keepsAll())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU filtered twice");
+    if (!kept.keepsAll() && kept.rows != num_rows)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A filter of {} rows over {} rows on the GPU", kept.rows, num_rows);
+    kept_rows = kept;
+}
+
+void GPUChunk::hold(std::shared_ptr<const void> memory)
+{
+    held.push_back(std::move(memory));
+}
+
+void GPUChunk::takeOn(cuda::stream_ref to)
+{
+    if (taken_on)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU taken on a stream twice");
+    GPU::GPUPromise<void>(stream()).fulfill().waitOn(to);
+    taken_on = to;
+}
+
+Chunk chunkOf(GPUChunkPtr chunk)
+{
+    /// A chunk of no rows is skipped by the transforms, and the rows a filter left out are still in the columns.
+    Chunk result(Columns{}, std::max<size_t>(chunk->rows(), 1));
+    result.getChunkInfos().add(std::make_shared<GPUChunkInfo>(std::move(chunk)));
+    return result;
+}
+
+GPUChunkPtr gpuChunkOf(Chunk & chunk, std::string_view processor)
+{
+    const auto info = chunk.getChunkInfos().extract<GPUChunkInfo>();
+    if (!info)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A chunk without rows on the GPU for {}", processor);
+    return info->chunk;
+}
+
+GPUExpressionLaunches::~GPUExpressionLaunches()
+{
+    for (const auto & stream : streams)
+        cudaStreamSynchronize(stream->get());
+}
+
+std::vector<GPU::GPUExpressionInput> GPUExpressionLaunches::inputsOn(const GPUChunk & chunk, const std::vector<size_t> & positions)
+{
+    /// `evaluateGPUExpression` checks them against the kernel.
+    std::vector<GPU::GPUExpressionInput> inputs;
+    inputs.reserve(positions.size());
+    for (const size_t position : positions)
+    {
+        const GPU::DeviceFixedColumn & column = GPU::fixedOrThrow(chunk.column(position));
+        inputs.push_back({.data = column.data, .type = column.element_type});
+    }
+
+    if (std::ranges::find(streams, chunk.sharedStream()) == streams.end())
+        streams.push_back(chunk.sharedStream());
+    return inputs;
+}
+
+SharedHeader gpuPortHeader()
+{
+    static const SharedHeader header = std::make_shared<const Block>();
+    return header;
+}
+
+std::vector<size_t> positionsIn(const Block & header, const Names & names, std::string_view step)
+{
+    std::vector<size_t> positions;
+    positions.reserve(names.size());
+    for (const auto & name : names)
+    {
+        const auto position = header.findPositionByName(name);
+        if (!position)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of {} is not in its input {}", name, step, header.dumpStructure());
+        positions.push_back(*position);
+    }
+    return positions;
+}
+
+}
+
+#endif

@@ -1,0 +1,62 @@
+#pragma once
+
+#include "config.h"
+
+#if USE_GPU
+
+#include <GPU/GPUTypes.cuh>
+
+#include <Processors/QueryPlan/ITransformingStep.h>
+
+#include <optional>
+
+namespace DB
+{
+
+/** A `GROUP BY` on the device, as `AggregatingStep` on the CPU of final values: one row per group, of the keys and then the
+  * result of each aggregate, in the header it is given. Without keys, the rows are one group, and with `result_over_no_rows`
+  * it is one row also where no row came.
+  *
+  * Each of a few lanes groups the rows of the chunks it takes into groups of its own, split into parts by a hash of the
+  * keys, and each part of the groups of every lane is merged on its own, as the buckets of a two-level aggregation are.
+  */
+class GPUAggregatingStep : public ITransformingStep
+{
+public:
+    /// Of a column of the input, or of none for a `count`.
+    struct Aggregate
+    {
+        GPU::GPUAggregationKind aggregation;
+        std::optional<String> argument;
+        /// The aggregate as the plan names it.
+        String description;
+    };
+
+    GPUAggregatingStep(
+        SharedHeader input_header_,
+        SharedHeader output_header_,
+        Names keys_,
+        std::vector<Aggregate> aggregates_,
+        std::optional<Columns> result_over_no_rows_);
+
+    String getName() const override { return "GPUAggregating"; }
+
+    void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
+
+    void describeActions(FormatSettings & format_settings) const override;
+    void describeActions(JSONBuilder::JSONMap & map) const override;
+
+private:
+    /// The output is the aggregation's, which the input does not change.
+    void updateOutputHeader() override { }
+
+    const Names keys;
+    const std::vector<Aggregate> aggregates;
+    /// Of an aggregation without keys, the row it emits where no row is aggregated: none under
+    /// `empty_result_for_aggregation_by_empty_set`.
+    const std::optional<Columns> result_over_no_rows;
+};
+
+}
+
+#endif
