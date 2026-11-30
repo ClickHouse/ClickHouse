@@ -267,6 +267,19 @@ JSONBuilder::ItemPtr capturedPlanToJSON(const CapturedPlan & captured)
         result->add(PlanJSONKeys::execution_time_ns, *captured.execution_time_ns);
     if (captured.max_threads)
         result->add(PlanJSONKeys::max_threads, *captured.max_threads);
+    if (const auto & breakdown = captured.execution_time_breakdown)
+    {
+        auto breakdown_map = std::make_unique<JSONBuilder::JSONMap>();
+        breakdown_map->add(PlanJSONKeys::in_steps_ns, breakdown->in_steps_ns);
+        breakdown_map->add(PlanJSONKeys::outside_steps_ns, breakdown->outside_steps_ns);
+        breakdown_map->add(PlanJSONKeys::idle_ns, breakdown->idle_ns);
+        result->add(PlanJSONKeys::execution_time_breakdown, std::move(breakdown_map));
+    }
+
+    auto collected = std::make_unique<JSONBuilder::JSONMap>();
+    collected->add(PlanJSONKeys::collected_time, captured.collected.work_intervals);
+    collected->add(PlanJSONKeys::collected_join_matches, captured.collected.join_matches);
+    result->add(PlanJSONKeys::collected, std::move(collected));
 
     auto output_array = std::make_unique<JSONBuilder::JSONArray>();
     for (const auto & column : captured.output)

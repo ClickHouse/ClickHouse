@@ -16,6 +16,18 @@ constexpr const char * output = "Output";
 constexpr const char * nodes = "Nodes";
 constexpr const char * error = "Error";
 
+/// How the query's execution time divides, when the work intervals were collected.
+constexpr const char * execution_time_breakdown = "ExecutionTimeBreakdown";
+constexpr const char * in_steps_ns = "InStepsNs";
+constexpr const char * outside_steps_ns = "OutsideStepsNs";
+constexpr const char * idle_ns = "IdleNs";
+
+/// Which costly statistics the query collected, so that a reader can tell a metric that was not
+/// collected from one that is missing.
+constexpr const char * collected = "Collected";
+constexpr const char * collected_time = "Time";
+constexpr const char * collected_join_matches = "JoinMatches";
+
 /// A node: one step of the plan.
 constexpr const char * node_type = "NodeType";
 constexpr const char * node_id = "NodeId";
