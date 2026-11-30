@@ -202,19 +202,25 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot alter table {} because it was created AS table function"
                                                      " and doesn't have structure in metadata", backQuote(ast_create_query.getTable()));
 
-    if (!has_structure && !ast_create_query.is_dictionary && !ast_create_query.isParameterizedView())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot alter table {} metadata doesn't have structure",
-                        backQuote(ast_create_query.getTable()));
-
     if (!ast_create_query.is_dictionary && !ast_create_query.isParameterizedView())
     {
+        /// A zero-column table stores its CREATE query without a column list (the formatter omits
+        /// an empty one), so re-parsing can yield no `columns_list` at all. A table can legitimately
+        /// reach zero columns, e.g. when the `DROP COLUMN` of its last column is followed by an
+        /// `ADD COLUMN IF NOT EXISTS` of the same column in one `ALTER`: `prepare` ignores the
+        /// addition because the column exists at that point, so the drop wins. Further `ALTER`s of
+        /// such a table must re-add a structure section instead of failing: the new columns below
+        /// are a full replacement anyway, so `setOrReplace` covers both this and the regular case.
+        if (!has_structure)
+            ast_create_query.setOrReplace(ast_create_query.columns_list, make_intrusive<ASTColumns>());
+
         ASTPtr new_columns = InterpreterCreateQuery::formatColumns(metadata.columns);
         ASTPtr new_codec_declarations = InterpreterCreateQuery::formatCodecDeclarations(metadata.columns);
         ASTPtr new_indices = InterpreterCreateQuery::formatIndices(metadata.secondary_indices);
         ASTPtr new_constraints = InterpreterCreateQuery::formatConstraints(metadata.constraints);
         ASTPtr new_projections = InterpreterCreateQuery::formatProjections(metadata.projections);
 
-        ast_create_query.columns_list->replace(ast_create_query.columns_list->columns, new_columns);
+        ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->columns, new_columns);
         ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->codec_declarations, new_codec_declarations);
         ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->indices, new_indices);
         ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->constraints, new_constraints);

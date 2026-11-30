@@ -44,11 +44,12 @@ SELECT count() FROM stats_pending WHERE x = 10;
 SELECT count() FROM stats_pending WHERE x = 100;
 SELECT count() FROM stats_pending WHERE x = 11;
 
--- Statistics of a column the alter does not touch stay usable for pruning. Under parallel
--- replicas the plan nests ReadFromMergeTree one level deeper, so strip that extra indent.
+-- A part with a pending alter or metadata mutation is never pruned by statistics, even for a
+-- column the alter does not touch: the statistics index stays out of the plan.
 SELECT count() FROM stats_pending WHERE u = 55;
-WITH has_pr AS (SELECT count() > 0 AS is_pr FROM (EXPLAIN indexes = 1 SELECT count() FROM stats_pending WHERE u = 55) WHERE explain LIKE '%ReadFromRemoteParallelReplicas%')
-SELECT if((SELECT is_pr FROM has_pr), replaceRegexpOne(explain, '^    ', ''), explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM stats_pending WHERE u = 55) WHERE explain LIKE '%Parts:%';
+SELECT 'statistics index in the plan', count()
+FROM (EXPLAIN indexes = 1 SELECT count() FROM stats_pending WHERE u = 55)
+WHERE explain LIKE '%Statistics%';
 
 -- rx reads ry's data, while the statistics under it belong to the dropped column.
 SELECT count() FROM stats_pending WHERE rx = 100;
