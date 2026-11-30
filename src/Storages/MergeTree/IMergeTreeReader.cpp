@@ -49,6 +49,37 @@ namespace MergeTreeSetting
 namespace
 {
     using OffsetColumns = std::map<std::string, ColumnPtr>;
+
+/// A `DEFAULT` expression may read a subcolumn of a column, e.g. `z DEFAULT a + b.x`. When the block holds the
+/// whole parent `b` (read, or evaluated earlier and kept for a later evaluation), the expression reads `b.x` as an
+/// input of its own, which is not in the block. Extract every such input from its parent in the block.
+void addSubcolumnInputsFromParents(Block & block, const ActionsDAG & dag, NameSet * added_names = nullptr)
+{
+    for (const auto * input : dag.getInputs())
+    {
+        const auto & name = input->result_name;
+        if (block.has(name))
+            continue;
+
+        /// The longest parent first, as the name of a column may contain dots too.
+        for (size_t pos = name.rfind('.'); pos != std::string::npos && pos != 0; pos = name.rfind('.', pos - 1))
+        {
+            const auto * parent = block.findByName(name.substr(0, pos));
+            if (!parent)
+                continue;
+
+            auto subcolumn_name = name.substr(pos + 1);
+            auto subcolumn_type = parent->type->tryGetSubcolumnType(subcolumn_name);
+            if (!subcolumn_type)
+                continue;
+
+            block.insert({parent->type->getSubcolumn(subcolumn_name, parent->column), subcolumn_type, name});
+            if (added_names)
+                added_names->insert(name);
+            break;
+        }
+    }
+}
 }
 namespace ErrorCodes
 {
@@ -776,6 +807,7 @@ void IMergeTreeReader::evaluateDefaults(Block & block, const NamesAndTypesList &
 
         if (dag)
         {
+            addSubcolumnInputsFromParents(inputs, *dag);
             dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
             auto actions = std::make_shared<ExpressionActions>(
                 std::move(*dag),
@@ -866,6 +898,7 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
 
         if (dag)
         {
+            addSubcolumnInputsFromParents(additional_columns, *dag, intermediates ? &input_names : nullptr);
             dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
             auto actions = std::make_shared<ExpressionActions>(
                 std::move(*dag),
