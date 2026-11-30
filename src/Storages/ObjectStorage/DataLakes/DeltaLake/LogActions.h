@@ -185,9 +185,10 @@ struct DeletionVectorColumns
 /// looks like no action. `has` throws for a row which has other fields of an action without the mandatory one:
 /// a broken log must not be read as a log without this action.
 ///
-/// `has` of the `metaData` and `protocol` actions also throws for an action without another mandatory field:
-/// a table whose metadata has no `partitionColumns` must not be read as a table without partition columns.
-/// The mandatory fields of a data file which are only hints, like its size, are not checked.
+/// `has` also throws for an action without another mandatory field which the reader uses: a table whose metadata
+/// has no `partitionColumns` must not be read as a table without partition columns, and a data file without `size`
+/// must not be counted as a file without bytes. The mandatory fields which the reader does not use are not checked,
+/// e.g. `dataChange` of the data files of a snapshot: only the change data feed needs it, and checks it.
 
 struct AddColumns
 {

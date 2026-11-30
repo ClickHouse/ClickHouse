@@ -6,6 +6,8 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
@@ -23,8 +25,6 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableChanges.h>
 
 #include <deque>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace DB::ErrorCodes
 {
@@ -178,6 +178,8 @@ private:
 
     using PartitionValues = std::vector<std::pair<std::string, std::string>>;
     using PathHash = UInt128;
+    using RemovedDeletionVectors
+        = DB::UnorderedMapWithMemoryTracking<PathHash, std::optional<DeletionVectorDescriptor>, UInt128Hash>;
 
     static PathHash hashPath(std::string_view path) { return sipHash128(path.data(), path.size()); }
 
@@ -191,8 +193,8 @@ private:
         bool has_metadata = false;
         bool has_cdc = false;
         std::optional<Int64> in_commit_timestamp;
-        std::unordered_set<PathHash, UInt128Hash> added_paths;
-        std::unordered_map<PathHash, std::optional<DeletionVectorDescriptor>, UInt128Hash> removed_deletion_vectors;
+        DB::UnorderedSetWithMemoryTracking<PathHash, UInt128Hash> added_paths;
+        RemovedDeletionVectors removed_deletion_vectors;
 
         {
             ActionsReader reader(commit, header, object_storage, context, log);
@@ -297,7 +299,7 @@ private:
             {
                 if (cdc.has(row))
                     addObject(
-                        info, cdc.path.get(row), cdc.size.has(row) ? cdc.size.get(row) : -1, cdc.partition_values.get(row),
+                        info, cdc.path.get(row), cdc.size.get(row), cdc.partition_values.get(row),
                         /* change_type */ {}, /* rows */ nullptr, /* rows_are_selection */ false);
             }
             else if (add.has(row) && add.isDataChange(row))
@@ -308,7 +310,7 @@ private:
                     continue;
 
                 const auto path = add.path.get(row);
-                const Int64 size = add.size.has(row) ? add.size.get(row) : -1;
+                const Int64 size = add.size.get(row);
                 const auto partition_values = add.partition_values.get(row);
                 const auto deletion_vector = add.deletion_vector.get(row);
 
@@ -355,7 +357,7 @@ private:
         /// The `cdc` files have all of the changes of the commit, so the other actions are not used.
         bool has_cdc = false;
         /// The deletion vectors of the removed data files which the commit adds again, by the hashes of their paths.
-        std::unordered_map<PathHash, std::optional<DeletionVectorDescriptor>, UInt128Hash> removed_deletion_vectors;
+        RemovedDeletionVectors removed_deletion_vectors;
         /// Reads the actions for the second pass.
         std::unique_ptr<ActionsReader> reader;
     };

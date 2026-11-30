@@ -4,7 +4,9 @@
 
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
 
+#include <Common/HashTable/Hash.h>
 #include <Common/Logger.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DataSkipping.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeletionVector.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/ITableSnapshot.h>
@@ -87,7 +89,9 @@ private:
     bool reader_is_commit = false;
 
     /// The data files which the commits add or remove. A checkpoint is older than them.
-    std::unordered_set<std::string> seen_in_commits;
+    /// The set has an element for every such action of the commits which are newer than the checkpoint,
+    /// so it keeps the 128-bit hashes of the identifiers of the data files instead of their paths.
+    DB::UnorderedSetWithMemoryTracking<UInt128, UInt128Hash> seen_in_commits;
 };
 
 /// A snapshot of a Delta Lake table which is read from the transaction log with the formats and

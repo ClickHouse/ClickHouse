@@ -82,6 +82,8 @@ write_log add_with_only_deletion_vector 2 '{}' '{"add":{"deletionVector":{"pathO
 write_log remove_with_only_deletion_vector 2 '{}' '{"remove":{"deletionVector":{"sizeInBytes":34}}}'
 write_log deletion_vector_without_storage_type 2 '{}' '{"add":{"path":"a.parquet","partitionValues":{},"size":1,"modificationTime":0,"dataChange":true,"deletionVector":{"pathOrInlineDv":"x","sizeInBytes":34,"cardinality":1}}}'
 write_log deletion_vector_without_cardinality 2 '{}' '{"add":{"path":"a.parquet","partitionValues":{},"size":1,"modificationTime":0,"dataChange":true,"deletionVector":{"storageType":"u","pathOrInlineDv":"ab^-aqEH.-t@S}K{vb[*k^","offset":1,"sizeInBytes":34}}}'
+write_log add_without_size 2 '{}' '{"add":{"path":"a.parquet","partitionValues":{},"modificationTime":0,"dataChange":true}}'
+write_log cdc_without_size 4 '{"delta.enableChangeDataFeed":"true"}' '{"cdc":{"path":"a.parquet","partitionValues":{},"dataChange":false}}'
 write_log add_without_data_change 4 '{"delta.enableChangeDataFeed":"true"}' '{"add":{"path":"a.parquet","partitionValues":{},"size":1,"modificationTime":0}}'
 write_log remove_without_data_change 4 '{"delta.enableChangeDataFeed":"true"}' '{"remove":{"path":"a.parquet","deletionTimestamp":0}}'
 write_actions protocol_without_writer_version '{"protocol":{"minReaderVersion":1}}' \
@@ -99,6 +101,8 @@ check_log 'an add action with only a part of a deletion vector' 'add_with_only_d
 check_log 'a remove action with only a part of a deletion vector' 'remove_with_only_deletion_vector' '' 'INCORRECT_DATA'
 check_log 'a deletion vector without a storage type' 'deletion_vector_without_storage_type' '' 'INCORRECT_DATA'
 check_log 'a deletion vector without a cardinality' 'deletion_vector_without_cardinality' '' 'INCORRECT_DATA'
+check_log 'an add action without a size' 'add_without_size' '' 'INCORRECT_DATA'
+check_log 'a cdc action without a size' 'cdc_without_size' 'SETTINGS delta_lake_snapshot_start_version = 0' 'INCORRECT_DATA'
 check_log 'an add action without a data change in a change data feed' 'add_without_data_change' 'SETTINGS delta_lake_snapshot_start_version = 0' 'INCORRECT_DATA'
 check_log 'a remove action without a data change in a change data feed' 'remove_without_data_change' 'SETTINGS delta_lake_snapshot_start_version = 0' 'INCORRECT_DATA'
 check_log 'a protocol without a writer version' 'protocol_without_writer_version' '' 'INCORRECT_DATA'

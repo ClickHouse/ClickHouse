@@ -17,6 +17,8 @@ an add action with only a part of a deletion vector: INCORRECT_DATA
 a remove action with only a part of a deletion vector: INCORRECT_DATA
 a deletion vector without a storage type: INCORRECT_DATA
 a deletion vector without a cardinality: INCORRECT_DATA
+an add action without a size: INCORRECT_DATA
+a cdc action without a size: INCORRECT_DATA
 an add action without a data change in a change data feed: INCORRECT_DATA
 a remove action without a data change in a change data feed: INCORRECT_DATA
 a protocol without a writer version: INCORRECT_DATA

@@ -4,6 +4,7 @@
 
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -42,16 +43,18 @@ namespace
 
 constexpr auto SIDECARS_DIRECTORY = "_sidecars/";
 
-/// The identifier of a data file in the log: its path and the identifier of its deletion vector.
-std::string makeDataFileKey(std::string_view path, const std::optional<DeletionVectorDescriptor> & deletion_vector)
+/// The hash of the identifier of a data file in the log: of its path and of the identifier of its deletion vector.
+UInt128 hashDataFile(std::string_view path, const std::optional<DeletionVectorDescriptor> & deletion_vector)
 {
-    std::string key(path);
+    SipHash hash;
+    hash.update(path.size());
+    hash.update(path.data(), path.size());
     if (deletion_vector)
     {
-        key += '\0';
-        key += deletion_vector->getUniqueId();
+        const auto id = deletion_vector->getUniqueId();
+        hash.update(id.data(), id.size());
     }
-    return key;
+    return hash.get128();
 }
 
 }
@@ -229,10 +232,10 @@ void DataFilesReader::processBlock(const DB::Block & block, std::vector<DataFile
         if (add.has(row))
         {
             auto deletion_vector = add.deletion_vector.get(row);
-            auto key = makeDataFileKey(add.path.get(row), deletion_vector);
+            const auto key = hashDataFile(add.path.get(row), deletion_vector);
             if (reader_is_commit)
             {
-                if (!seen_in_commits.insert(std::move(key)).second)
+                if (!seen_in_commits.insert(key).second)
                     continue;
             }
             else if (seen_in_commits.contains(key))
@@ -245,7 +248,7 @@ void DataFilesReader::processBlock(const DB::Block & block, std::vector<DataFile
 
             auto & file = files.emplace_back();
             file.path = add.path.get(row);
-            file.size = add.size.has(row) ? add.size.get(row) : 0;
+            file.size = add.size.get(row);
             file.partition_values = std::move(partition_values);
             if (has_stats)
                 file.num_records = tryGetNumRecords(add.stats.get(row));
@@ -253,7 +256,7 @@ void DataFilesReader::processBlock(const DB::Block & block, std::vector<DataFile
         }
         else if (remove && remove->has(row))
         {
-            seen_in_commits.insert(makeDataFileKey(remove->path.get(row), remove->deletion_vector.get(row)));
+            seen_in_commits.insert(hashDataFile(remove->path.get(row), remove->deletion_vector.get(row)));
         }
         else if (sidecar && sidecar->has(row))
         {

@@ -402,11 +402,15 @@ AddColumns::AddColumns(const DB::Block & block)
 
 bool AddColumns::has(size_t row) const
 {
-    if (path.has(row))
-        return true;
-    if (size.has(row) || data_change.has(row) || stats.has(row) || !partition_values.isEmpty(row) || deletion_vector.hasAny(row))
-        throwNoMandatoryField("add", "path");
-    return false;
+    if (!path.has(row))
+    {
+        if (size.has(row) || data_change.has(row) || stats.has(row) || !partition_values.isEmpty(row) || deletion_vector.hasAny(row))
+            throwNoMandatoryField("add", "path");
+        return false;
+    }
+    if (!size.has(row))
+        throwNoMandatoryField("add", "size");
+    return true;
 }
 
 bool AddColumns::isDataChange(size_t row) const
@@ -452,11 +456,15 @@ CDCColumns::CDCColumns(const DB::Block & block)
 
 bool CDCColumns::has(size_t row) const
 {
-    if (path.has(row))
-        return true;
-    if (size.has(row) || !partition_values.isEmpty(row))
-        throwNoMandatoryField("cdc", "path");
-    return false;
+    if (!path.has(row))
+    {
+        if (size.has(row) || !partition_values.isEmpty(row))
+            throwNoMandatoryField("cdc", "path");
+        return false;
+    }
+    if (!size.has(row))
+        throwNoMandatoryField("cdc", "size");
+    return true;
 }
 
 MetadataColumns::MetadataColumns(const DB::Block & block)
