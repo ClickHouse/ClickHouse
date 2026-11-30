@@ -1114,9 +1114,6 @@ static Block makeBlockFromStatistics(
 
     auto & parts_with_ranges = remaining_select_result.parts_with_ranges;
 
-    /// The estimates of the parts whose statistics may answer the query, loaded in parallel and released once
-    /// consumed; `std::nullopt` for a part that is read instead.
-    VectorWithMemoryTracking<std::optional<Estimates>> parts_estimates(parts_with_ranges.size());
     auto part_may_use_statistics = [&](size_t part_index)
     {
         const auto & part_with_ranges = parts_with_ranges[part_index];
@@ -1141,55 +1138,6 @@ static Block makeBlockFromStatistics(
         /// An empty part has no extremes, but `getExtremes` reports zeros for it. Read it instead;
         /// it contributes nothing to the result anyway.
         return part->rows_count != 0;
-    };
-
-    /// Match the statistics-based part pruning and `PREWHERE` ordering: statistics already in memory are
-    /// always used, but loading them from disk must not cost more than the small read left by the indexes.
-    bool load_statistics_from_disk = true;
-    if (filter_pruner)
-    {
-        const auto statistics_cache = context->getStatisticsCache();
-        size_t parts_to_load_statistics = 0;
-        for (size_t part_index = 0; part_index < parts_with_ranges.size(); ++part_index)
-        {
-            if (part_may_use_statistics(part_index)
-                && !parts_with_ranges[part_index].data_part->areStatisticsCached(required_columns, statistics_cache.get()))
-                ++parts_to_load_statistics;
-        }
-
-        const size_t min_marks = MergeTreeDataSelectExecutor::getMinMarksToLoadStatistics(
-            context->getSettingsRef()[Setting::min_marks_per_part_to_load_statistics], parts_to_load_statistics);
-        load_statistics_from_disk = remaining_select_result.selected_marks >= min_marks;
-    }
-
-    /// Returns false only if `only_from_memory` and the estimates of the part need reads from disk.
-    auto load_part_estimates = [&](size_t part_index, bool only_from_memory)
-    {
-        if (!part_may_use_statistics(part_index))
-            return true;
-
-        const auto & part = parts_with_ranges[part_index].data_part;
-        try
-        {
-            /// An empty set would mean all columns, but `count` needs no statistics.
-            if (required_columns.empty())
-                parts_estimates[part_index] = Estimates{};
-            else if (!only_from_memory)
-            {
-                if (load_statistics_from_disk)
-                    parts_estimates[part_index] = part->getEstimates(required_columns);
-            }
-            else if (auto estimates = part->tryGetEstimatesFromMemory(required_columns))
-                parts_estimates[part_index] = std::move(*estimates);
-            else
-                return false;
-        }
-        catch (const Exception &)
-        {
-            tryLogCurrentException(logger, fmt::format(
-                "Failed to load statistics for part {}, reading it instead", part->name), LogsLevel::debug);
-        }
-        return true;
     };
 
     auto part_covered_by_statistics = [&](const RangesInDataPart & part_with_ranges, Estimates & estimates)
@@ -1306,22 +1254,118 @@ static Block makeBlockFromStatistics(
         return true;
     };
 
-    RangesInDataParts parts_to_read;
-    auto consume_part_estimates = [&](size_t part_index)
+    enum class PartStatisticsState : UInt8
     {
-        auto & part_with_ranges = parts_with_ranges[part_index];
-        auto estimates = std::move(parts_estimates[part_index]);
-        if (!estimates || !part_covered_by_statistics(part_with_ranges, *estimates))
-            parts_to_read.push_back(std::move(part_with_ranges));
+        Pending,
+        Covered,
+        Read,
     };
 
-    /// `count` alone reads nothing, so there is nothing to parallelize then.
-    MergeTreeData::loadStatisticsOfPartsInParallel(
-        parts_with_ranges.size(),
-        required_columns.empty() ? 1 : static_cast<size_t>(context->getSettingsRef()[Setting::max_threads]),
-        [&](size_t part_index) { return load_part_estimates(part_index, /* only_from_memory = */ true); },
-        [&](size_t part_index) { load_part_estimates(part_index, /* only_from_memory = */ false); },
-        consume_part_estimates);
+    /// Match `MergeTreeDataSelectExecutor::filterPartsByStatistics`: statistics already in memory
+    /// cost nothing and are always used regardless of `min_marks_per_part_to_load_statistics` and
+    /// `max_threads`, while only parts that still need disk reads count toward the threshold.
+    /// Memory-resident parts are evaluated immediately so estimates are not held for all parts at once.
+    VectorWithMemoryTracking<PartStatisticsState> part_states;
+    bool load_statistics_from_disk = true;
+    const UInt64 min_marks_per_part = context->getSettingsRef()[Setting::min_marks_per_part_to_load_statistics];
+    if (filter_pruner && min_marks_per_part > 0 && !required_columns.empty())
+    {
+        part_states.assign(parts_with_ranges.size(), PartStatisticsState::Pending);
+        size_t parts_to_load_statistics = 0;
+        size_t marks_to_load_statistics = 0;
+        for (size_t part_index = 0; part_index < parts_with_ranges.size(); ++part_index)
+        {
+            if (!part_may_use_statistics(part_index))
+                part_states[part_index] = PartStatisticsState::Read;
+            else if (auto estimates = parts_with_ranges[part_index].data_part->tryGetEstimatesFromMemory(required_columns))
+                part_states[part_index] = part_covered_by_statistics(parts_with_ranges[part_index], *estimates)
+                    ? PartStatisticsState::Covered
+                    : PartStatisticsState::Read;
+            else
+            {
+                ++parts_to_load_statistics;
+                marks_to_load_statistics += parts_with_ranges[part_index].getMarksCount();
+            }
+        }
+
+        const size_t min_marks = MergeTreeDataSelectExecutor::getMinMarksToLoadStatistics(
+            min_marks_per_part, parts_to_load_statistics);
+        load_statistics_from_disk = parts_to_load_statistics > 0 && marks_to_load_statistics >= min_marks;
+    }
+
+    RangesInDataParts parts_to_read;
+    if (!load_statistics_from_disk)
+    {
+        parts_to_read.reserve(parts_with_ranges.size());
+        for (size_t part_index = 0; part_index < parts_with_ranges.size(); ++part_index)
+        {
+            if (part_states[part_index] != PartStatisticsState::Covered)
+                parts_to_read.push_back(std::move(parts_with_ranges[part_index]));
+        }
+    }
+    else
+    {
+        /// The estimates of the parts whose statistics may answer the query, loaded in parallel and released once
+        /// consumed; `std::nullopt` for a part that is read instead.
+        VectorWithMemoryTracking<std::optional<Estimates>> parts_estimates(parts_with_ranges.size());
+
+        /// Returns false only if `only_from_memory` and the estimates of the part need reads from disk.
+        auto load_part_estimates = [&](size_t part_index, bool only_from_memory)
+        {
+            if (!part_states.empty())
+            {
+                if (part_states[part_index] != PartStatisticsState::Pending)
+                    return true;
+                if (only_from_memory)
+                    return false;
+            }
+            else if (!part_may_use_statistics(part_index))
+                return true;
+
+            const auto & part = parts_with_ranges[part_index].data_part;
+            try
+            {
+                /// An empty set would mean all columns, but `count` needs no statistics.
+                if (required_columns.empty())
+                    parts_estimates[part_index] = Estimates{};
+                else if (!only_from_memory)
+                    parts_estimates[part_index] = part->getEstimates(required_columns);
+                else if (auto estimates = part->tryGetEstimatesFromMemory(required_columns))
+                    parts_estimates[part_index] = std::move(*estimates);
+                else
+                    return false;
+            }
+            catch (const Exception &)
+            {
+                tryLogCurrentException(logger, fmt::format(
+                    "Failed to load statistics for part {}, reading it instead", part->name), LogsLevel::debug);
+            }
+            return true;
+        };
+
+        auto consume_part_estimates = [&](size_t part_index)
+        {
+            if (!part_states.empty() && part_states[part_index] != PartStatisticsState::Pending)
+            {
+                if (part_states[part_index] == PartStatisticsState::Read)
+                    parts_to_read.push_back(std::move(parts_with_ranges[part_index]));
+                return;
+            }
+
+            auto & part_with_ranges = parts_with_ranges[part_index];
+            auto estimates = std::move(parts_estimates[part_index]);
+            if (!estimates || !part_covered_by_statistics(part_with_ranges, *estimates))
+                parts_to_read.push_back(std::move(part_with_ranges));
+        };
+
+        /// `count` alone reads nothing, so there is nothing to parallelize then.
+        MergeTreeData::loadStatisticsOfPartsInParallel(
+            parts_with_ranges.size(),
+            required_columns.empty() ? 1 : static_cast<size_t>(context->getSettingsRef()[Setting::max_threads]),
+            [&](size_t part_index) { return load_part_estimates(part_index, /* only_from_memory = */ true); },
+            [&](size_t part_index) { load_part_estimates(part_index, /* only_from_memory = */ false); },
+            consume_part_estimates);
+    }
     parts_with_ranges = std::move(parts_to_read);
 
     if (covered_parts == 0)

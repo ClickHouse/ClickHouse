@@ -190,19 +190,32 @@ SELECT '11. Small cold reads do not load statistics; warm reads still use them';
 DROP TABLE IF EXISTS t_filt_stats_cold;
 CREATE TABLE t_filt_stats_cold (id UInt64, ts UInt64, val Int64)
 ENGINE = MergeTree ORDER BY id
-SETTINGS auto_statistics_types = 'basic', min_bytes_for_wide_part = 0,
+SETTINGS auto_statistics_types = 'basic', index_granularity = 8192, min_bytes_for_wide_part = 0, prewarm_statistics_cache = 0,
     max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1;
 INSERT INTO t_filt_stats_cold SELECT number, 100 + number, number * 10 FROM numbers(100);
 INSERT INTO t_filt_stats_cold SELECT 100 + number, 200 + number, number * 10 FROM numbers(100);
 
+-- Newly inserted parts keep estimates in memory, so they are used even below the disk-load threshold and with max_threads = 1.
+SELECT countIf(explain LIKE '%_statistics_projection%'), countIf(explain LIKE '%ReadFromMergeTree%')
+FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats_cold WHERE ts >= 200 AND ts <= 299
+      SETTINGS min_marks_per_part_to_load_statistics = 1000, max_threads = 1);
+
 DETACH TABLE t_filt_stats_cold;
 ATTACH TABLE t_filt_stats_cold;
 SELECT countIf(explain LIKE '%_statistics_projection%')
-FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats_cold WHERE ts >= 200 AND ts <= 299);
+FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats_cold WHERE ts >= 200 AND ts <= 299
+      SETTINGS min_marks_per_part_to_load_statistics = 1000);
+SELECT countIf(explain LIKE '%_statistics_projection%')
+FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats_cold WHERE ts >= 200 AND ts <= 299
+      SETTINGS min_marks_per_part_to_load_statistics = 1000, max_threads = 1);
 SELECT count(), sum(val) FROM t_filt_stats_cold WHERE ts >= 200 AND ts <= 299
 SETTINGS min_marks_per_part_to_load_statistics = 0;
 SELECT countIf(explain LIKE '%_statistics_projection%')
-FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats_cold WHERE ts >= 200 AND ts <= 299);
+FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats_cold WHERE ts >= 200 AND ts <= 299
+      SETTINGS min_marks_per_part_to_load_statistics = 1000);
+SELECT countIf(explain LIKE '%_statistics_projection%')
+FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats_cold WHERE ts >= 200 AND ts <= 299
+      SETTINGS min_marks_per_part_to_load_statistics = 1000, max_threads = 1);
 
 DETACH TABLE t_filt_stats_cold;
 ATTACH TABLE t_filt_stats_cold;
