@@ -6,7 +6,8 @@
 DROP TABLE IF EXISTS t_autopr_ranges_capacity;
 
 -- One compressed block per granule, and the skip index keeps every other granule, so each of the two files read
--- yields one disjoint range per selected granule.
+-- yields one disjoint range per selected granule. The number of rows is a multiple of 256, so the granules split
+-- `key % 256` in halves with a descending key too (`force_primary_key_reverse_order`).
 CREATE TABLE t_autopr_ranges_capacity
 (
     key UInt64,
@@ -16,7 +17,7 @@ CREATE TABLE t_autopr_ranges_capacity
 ENGINE = MergeTree ORDER BY key
 SETTINGS index_granularity = 128, index_granularity_bytes = 0, min_compress_block_size = 1,
     min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
-INSERT INTO t_autopr_ranges_capacity SELECT number, toString(number) FROM numbers(100000);
+INSERT INTO t_autopr_ranges_capacity SELECT number, toString(number) FROM numbers(102400);
 
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
