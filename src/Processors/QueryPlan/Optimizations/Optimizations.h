@@ -351,7 +351,7 @@ struct Frame
 using Stack = VectorWithMemoryTracking<Frame>;
 
 /// Second pass optimizations
-void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
+void optimizePrimaryKeyConditionAndLimit(const Stack & stack, bool derive_comparison_bounds);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
@@ -464,6 +464,10 @@ void skipDeduplicationAfterSetOperationJoin(QueryPlan::Node & node);
 /// This pass is complementary to `tryConvertOuterJoinToInnerJoin`, which only sees the filter directly
 /// above but handles all filter shapes where this one matches a subset.
 void convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+
+/// The bounds that follow from the chains of comparisons in `filters`, like `a < 5` from `a < b AND b < 5`,
+/// as one filter. A source uses it for index analysis, the query does not execute it.
+std::optional<ActionsDAG> deriveComparisonBounds(const ActionsDAG::NodeRawConstPtrs & filters);
 
 /// A separate tree traverse to apply sorting properties after *InOrder optimizations.
 void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);

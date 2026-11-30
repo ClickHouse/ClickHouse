@@ -330,7 +330,7 @@ void optimizeTreeSecondPass(
     while (!stack.empty())
     {
         if (optimization_settings.query_plan_optimize_primary_key)
-            optimizePrimaryKeyConditionAndLimit(stack);
+            optimizePrimaryKeyConditionAndLimit(stack, optimization_settings.derive_comparison_bounds);
 
         updateQueryConditionCache(stack, optimization_settings);
 

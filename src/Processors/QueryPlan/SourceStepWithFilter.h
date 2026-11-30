@@ -49,6 +49,9 @@ public:
         filter_dags.push_back(std::move(filter_dag));
     }
 
+    /// The filters added so far.
+    [[nodiscard]] const ActionsDAG::NodeRawConstPtrs & getFilterNodes() const { return filter_nodes.nodes; }
+
     void setLimit(size_t limit_value)
     {
         if (limit)

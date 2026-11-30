@@ -14,7 +14,7 @@
 namespace DB::QueryPlanOptimizations
 {
 
-void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
+void optimizePrimaryKeyConditionAndLimit(const Stack & stack, bool derive_comparison_bounds)
 {
     const auto & frame = stack.back();
 
@@ -112,6 +112,15 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
         else
         {
             break;
+        }
+    }
+
+    if (derive_comparison_bounds)
+    {
+        if (auto bounds = deriveComparisonBounds(source_step_with_filter->getFilterNodes()))
+        {
+            auto column_name = bounds->getOutputs().front()->result_name;
+            source_step_with_filter->addFilter(std::move(*bounds), std::move(column_name));
         }
     }
 

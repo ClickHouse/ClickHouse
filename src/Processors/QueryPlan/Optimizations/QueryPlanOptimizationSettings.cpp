@@ -76,6 +76,7 @@ namespace Setting
     extern const SettingsBool query_plan_filter_push_down;
     extern const SettingsBool query_plan_filter_push_down_below_limit_by;
     extern const SettingsBool query_plan_propagate_predicate_across_join;
+    extern const SettingsBool optimize_and_compare_chain;
     extern const SettingsBool query_plan_fuse_filter_into_array_join;
     extern const SettingsBool query_plan_lower_array_join_function;
     extern const SettingsBool legacy_array_join_function_nondeterministic_evaluation;
@@ -272,6 +273,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     filter_push_down_below_limit_by = from[Setting::query_plan_filter_push_down_below_limit_by];
     propagate_predicate_across_join = from[Setting::query_plan_enable_optimizations]
         && from[Setting::query_plan_propagate_predicate_across_join];
+    derive_comparison_bounds = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_and_compare_chain];
     fuse_filter_into_array_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_fuse_filter_into_array_join];
     lower_array_join_function = from[Setting::query_plan_lower_array_join_function];
     legacy_array_join_function_nondeterministic_evaluation = from[Setting::legacy_array_join_function_nondeterministic_evaluation];
