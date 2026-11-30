@@ -1931,7 +1931,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             {
                 auto metadata = tryGetObjectMetadataForRead(*object_storage, metadata_object, with_tags);
                 if (!metadata)
-                    continue;
+                    return {};
 
                 object_info->setObjectMetadata(metadata.value());
             }
