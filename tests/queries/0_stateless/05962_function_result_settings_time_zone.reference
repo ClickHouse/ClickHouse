@@ -1,0 +1,40 @@
+time zone expected	1
+time zone	1
+array time zone expected	1
+array time zone	1
+date to time expected	1
+date to time	1
+dynamic time expected	1
+dynamic time	1
+time as text expected	1
+time as text	1
+time as text index expected	1
+time as text index	1
+json inferred time expected	1
+json inferred time	1
+time array text expected	1
+time array text	1
+time array column expected	1
+time array column	1
+time array column in	2
+split ranges	2
+json string time expected	1
+json string time	1
+format row time expected	1
+format row time	1
+two lambdas expected	1
+two lambdas	1
+json all values expected	1
+json all values	1
+from unix expected	1
+from unix	1
+from unix joda expected	1
+from unix joda	1
+date trunc expected	1
+date trunc	1
+start of day expected	1
+start of day	1
+date plus time expected	1
+date plus time	1
+date of time uses the index	1
+explicit time zone uses the index	1
