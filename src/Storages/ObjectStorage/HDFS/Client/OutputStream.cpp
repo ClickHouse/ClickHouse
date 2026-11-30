@@ -138,6 +138,7 @@ public:
             }
             catch (...)
             {
+                /// Ok: `recover` logs the error, or rethrows it.
                 recover();
             }
             stage = BlockConstructionStage::DataStreaming;
@@ -356,6 +357,7 @@ private:
         }
         catch (...)
         {
+            /// Ok: `recover` logs the error, or rethrows it.
             recover();
         }
     }
@@ -403,6 +405,7 @@ private:
             }
             catch (...)
             {
+                /// Ok: `recover` logs the error, or rethrows it.
                 recover();
             }
         }
@@ -954,6 +957,7 @@ private:
         }
         catch (...)
         {
+            /// Ok: `failUnit` logs the error, or throws if too many units failed.
             failUnit(index);
         }
     }
@@ -1014,6 +1018,7 @@ private:
             }
             catch (...)
             {
+                /// Ok: `failUnit` logs the error, or throws if too many units failed.
                 failUnit(i);
             }
         }
