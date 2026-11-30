@@ -819,8 +819,12 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
         {
             ParserLiteral tag_parser;
             ASTPtr ast;
-            if (ParserKeyword{Keyword::TAG}.ignore(pos, expected) && tag_parser.parse(pos, ast, expected))
+            if (ParserKeyword{Keyword::TAG}.ignore(pos, expected))
+            {
+                if (!tag_parser.parse(pos, ast, expected))
+                    return false;
                 res->query_result_cache_tag = std::make_optional<String>(ast->as<ASTLiteral>()->value.safeGet<String>());
+            }
             if (!parseQueryWithOnCluster(res, pos, expected))
                 return false;
             break;
@@ -847,11 +851,17 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             if (path_parser.parse(pos, ast, expected))
             {
                 res->filesystem_cache_name = ast->as<ASTLiteral>()->value.safeGet<String>();
-                if (ParserKeyword{Keyword::KEY}.ignore(pos, expected) && ParserIdentifier().parse(pos, ast, expected))
+                if (ParserKeyword{Keyword::KEY}.ignore(pos, expected))
                 {
+                    if (!ParserIdentifier().parse(pos, ast, expected))
+                        return false;
                     res->key_to_drop = ast->as<ASTIdentifier>()->name();
-                    if (ParserKeyword{Keyword::OFFSET}.ignore(pos, expected) && ParserLiteral().parse(pos, ast, expected))
+                    if (ParserKeyword{Keyword::OFFSET}.ignore(pos, expected))
+                    {
+                        if (!ParserLiteral().parse(pos, ast, expected))
+                            return false;
                         res->offset_to_drop = ast->as<ASTLiteral>()->value.safeGet<UInt64>();
+                    }
                 }
             }
             if (!parseQueryWithOnCluster(res, pos, expected))
