@@ -131,7 +131,6 @@ workflow = Workflow.Config(
             for job in JobConfigs.build_llvm_coverage_job
         ],
         # TODO: stabilize new jobs and remove set_allow_failure
-        JobConfigs.lightweight_functional_tests_job,
         *[j.set_allow_failure() for j in JobConfigs.stateless_tests_targeted_pr_jobs],
         *[
             job.set_run_after(
@@ -145,8 +144,10 @@ workflow = Workflow.Config(
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
             for job in JobConfigs.integration_test_contrib_tsan_pr_jobs
         ],
-        JobConfigs.ast_fuzzer_targeted_pr_jobs[0].set_allow_failure(),
-        JobConfigs.ast_fuzzer_targeted_pr_jobs[1].set_allow_failure(),
+        # Fuzzer failures are a valid signal and block the merge, like those of the
+        # untargeted `AST fuzzer` jobs. A failure matching an open issue still does
+        # not block, through `enable_open_issues_check`.
+        *JobConfigs.ast_fuzzer_targeted_pr_jobs,
         *JobConfigs.stateless_tests_flaky_pr_jobs,
         # The non-sanitizer (`amd_binary`) flaky check, so a test that is only
         # too slow (or only flaky) without a sanitizer is reported in the PR.
