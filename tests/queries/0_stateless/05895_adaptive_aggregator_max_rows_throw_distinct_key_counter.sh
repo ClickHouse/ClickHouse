@@ -89,3 +89,11 @@ check "Keys whose table hashes share their low bit" \
 # takes the keys itself.
 check "Over the limit by less than the margin" \
     "SELECT count() FROM (SELECT toUInt64(number % 10050) AS k FROM numbers(200000) GROUP BY k) SETTINGS adaptive_aggregator_disable_thaw = 1" margin
+
+# A single `Nullable` key keeps its NULL in a slot of the table, and the row holds an arbitrary value under
+# the NULL: here the number itself. The only group is the NULL. Its state outgrows the spill threshold, so
+# the producer writes its table to disk and inserts the NULL again into the next table. The counter counts
+# the NULL key once, so the producer stays at the limit of one key.
+check "The NULL key of the tables after a spill" \
+    "SELECT nullIf(number, number) AS k, length(groupArray(number)) FROM numbers(300000) GROUP BY k
+    SETTINGS max_rows_to_group_by = 1, max_bytes_before_external_group_by = 1048576" null

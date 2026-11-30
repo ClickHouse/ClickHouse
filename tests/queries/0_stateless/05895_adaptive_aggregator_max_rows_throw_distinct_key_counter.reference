@@ -19,3 +19,6 @@ Keys whose table hashes share their low bit: none
 thaws	0
 Over the limit by less than the margin: exact
 thaws	0
+The NULL key of the tables after a spill: none
+\N	300000
+thaws	0
