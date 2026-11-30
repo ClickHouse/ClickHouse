@@ -1,10 +1,12 @@
 #pragma once
 
 #include <Core/Types.h>
-#include <base/arithmeticOverflow.h>
+#include <Core/AccurateComparison.h>
 #include <Common/Exception.h>
 #include <Common/intExp.h>
+#include <base/arithmeticOverflow.h>
 
+#include <cmath>
 #include <limits>
 #include <type_traits>
 
@@ -17,38 +19,29 @@ class DataTypeNumber;
 
 namespace ErrorCodes
 {
-extern const int DECIMAL_OVERFLOW;
-extern const int ARGUMENT_OUT_OF_BOUND;
+    extern const int DECIMAL_OVERFLOW;
+    extern const int ARGUMENT_OUT_OF_BOUND;
 }
 
 namespace DecimalUtils
 {
 
 inline constexpr size_t min_precision = 1;
-template <typename T>
-inline constexpr size_t max_precision = 0;
-template <>
-inline constexpr size_t max_precision<Decimal32> = 9;
-template <>
-inline constexpr size_t max_precision<Decimal64> = 18;
-template <>
-inline constexpr size_t max_precision<DateTime64> = 18;
-template <>
-inline constexpr size_t max_precision<Time64> = 18;
-template <>
-inline constexpr size_t max_precision<Decimal128> = 38;
-template <>
-inline constexpr size_t max_precision<Decimal256> = 76;
-template <>
-inline constexpr size_t max_precision<Decimal512> = 154;
+template <typename T> inline constexpr size_t max_precision = 0;
+template <> inline constexpr size_t max_precision<Decimal32> = 9;
+template <> inline constexpr size_t max_precision<Decimal64> = 18;
+template <> inline constexpr size_t max_precision<DateTime64> = 18;
+template <> inline constexpr size_t max_precision<Time64> = 18;
+template <> inline constexpr size_t max_precision<Decimal128> = 38;
+template <> inline constexpr size_t max_precision<Decimal256> = 76;
+template <> inline constexpr size_t max_precision<Decimal512> = 153;
 
 template <typename T>
 inline auto scaleMultiplier(UInt32 scale)
 {
     if constexpr (std::is_same_v<T, Int32> || std::is_same_v<T, Decimal32>)
         return common::exp10_i32(scale);
-    else if constexpr (
-        std::is_same_v<T, Int64> || std::is_same_v<T, Decimal64> || std::is_same_v<T, DateTime64> || std::is_same_v<T, Time64>)
+    else if constexpr (std::is_same_v<T, Int64> || std::is_same_v<T, Decimal64> || std::is_same_v<T, DateTime64> || std::is_same_v<T, Time64>)
         return common::exp10_i64(scale);
     else if constexpr (std::is_same_v<T, Int128> || std::is_same_v<T, Decimal128>)
         return common::exp10_i128(scale);
@@ -84,14 +77,13 @@ struct DataTypeDecimalTrait
     const UInt32 scale;
 
     DataTypeDecimalTrait(UInt32 precision_, UInt32 scale_)
-        : precision(precision_)
-        , scale(scale_)
-    {
-    }
+        : precision(precision_),
+          scale(scale_)
+    {}
 
     /// @returns multiplier for U to become T with correct scale
     template <typename U>
-    T scaleFactorFor(const DataTypeDecimalTrait<U> & x, bool) const
+    [[nodiscard]] T scaleFactorFor(const DataTypeDecimalTrait<U> & x, bool) const
     {
         if (scale < x.scale)
             throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Decimal result's scale is less than argument's one");
@@ -156,7 +148,8 @@ inline bool decimalFromComponentsWithMultiplierImpl(
     using T = typename DecimalType::NativeType;
     const auto fractional_sign = whole < 0 ? -1 : 1;
     T value;
-    if (!multiplyAdd<T, throw_on_error>(whole, scale_multiplier, fractional_sign * (fractional % scale_multiplier), value))
+    if (!multiplyAdd<T, throw_on_error>(
+            whole, scale_multiplier, fractional_sign * (fractional % scale_multiplier), value))
         return false;
     result = DecimalType(value);
     return true;
@@ -164,9 +157,9 @@ inline bool decimalFromComponentsWithMultiplierImpl(
 
 template <typename DecimalType>
 inline DecimalType decimalFromComponentsWithMultiplier(
-    const typename DecimalType::NativeType & whole,
-    const typename DecimalType::NativeType & fractional,
-    typename DecimalType::NativeType scale_multiplier)
+        const typename DecimalType::NativeType & whole,
+        const typename DecimalType::NativeType & fractional,
+        typename DecimalType::NativeType scale_multiplier)
 {
     DecimalType result{};
     decimalFromComponentsWithMultiplierImpl<DecimalType, true>(whole, fractional, scale_multiplier, result);
@@ -184,15 +177,18 @@ inline bool tryGetDecimalFromComponentsWithMultiplier(
 }
 
 template <typename DecimalType>
-inline DecimalType
-decimalFromComponentsWithMultiplier(const DecimalComponents<DecimalType> & components, typename DecimalType::NativeType scale_multiplier)
+inline DecimalType decimalFromComponentsWithMultiplier(
+        const DecimalComponents<DecimalType> & components,
+        typename DecimalType::NativeType scale_multiplier)
 {
     return decimalFromComponentsWithMultiplier<DecimalType>(components.whole, components.fractional, scale_multiplier);
 }
 
 template <typename DecimalType>
 inline bool tryGetDecimalFromComponentsWithMultiplier(
-    const DecimalComponents<DecimalType> & components, typename DecimalType::NativeType scale_multiplier, DecimalType & result)
+    const DecimalComponents<DecimalType> & components,
+    typename DecimalType::NativeType scale_multiplier,
+    DecimalType & result)
 {
     return tryGetDecimalFromComponentsWithMultiplier<DecimalType>(components.whole, components.fractional, scale_multiplier, result);
 }
@@ -203,8 +199,10 @@ inline bool tryGetDecimalFromComponentsWithMultiplier(
  * @see `decimalFromComponentsWithMultiplier` for details.
  */
 template <typename DecimalType>
-inline DecimalType
-decimalFromComponents(const typename DecimalType::NativeType & whole, const typename DecimalType::NativeType & fractional, UInt32 scale)
+inline DecimalType decimalFromComponents(
+        const typename DecimalType::NativeType & whole,
+        const typename DecimalType::NativeType & fractional,
+        UInt32 scale)
 {
     using T = typename DecimalType::NativeType;
 
@@ -213,7 +211,10 @@ decimalFromComponents(const typename DecimalType::NativeType & whole, const type
 
 template <typename DecimalType>
 inline bool tryGetDecimalFromComponents(
-    const typename DecimalType::NativeType & whole, const typename DecimalType::NativeType & fractional, UInt32 scale, DecimalType & result)
+    const typename DecimalType::NativeType & whole,
+    const typename DecimalType::NativeType & fractional,
+    UInt32 scale,
+    DecimalType & result)
 {
     using T = typename DecimalType::NativeType;
 
@@ -224,13 +225,18 @@ inline bool tryGetDecimalFromComponents(
  * @see `decimalFromComponentsWithMultiplier` for details.
  */
 template <typename DecimalType>
-inline DecimalType decimalFromComponents(const DecimalComponents<DecimalType> & components, UInt32 scale)
+inline DecimalType decimalFromComponents(
+        const DecimalComponents<DecimalType> & components,
+        UInt32 scale)
 {
     return decimalFromComponents<DecimalType>(components.whole, components.fractional, scale);
 }
 
 template <typename DecimalType>
-inline bool tryGetDecimalFromComponents(const DecimalComponents<DecimalType> & components, UInt32 scale, DecimalType & result)
+inline bool tryGetDecimalFromComponents(
+    const DecimalComponents<DecimalType> & components,
+    UInt32 scale,
+    DecimalType & result)
 {
     return tryGetDecimalFromComponents<DecimalType>(components.whole, components.fractional, scale, result);
 }
@@ -297,8 +303,9 @@ inline bool tryGetDateTimeFromComponents(
  * This is an optimization to reduce number of calls to scaleMultiplier on known scale.
  */
 template <typename DecimalType>
-inline DecimalComponents<DecimalType>
-splitWithScaleMultiplier(const DecimalType & decimal, typename DecimalType::NativeType scale_multiplier)
+inline DecimalComponents<DecimalType> splitWithScaleMultiplier(
+        const DecimalType & decimal,
+        typename DecimalType::NativeType scale_multiplier)
 {
     using T = typename DecimalType::NativeType;
     const auto whole = decimal.value / scale_multiplier;
@@ -336,8 +343,9 @@ inline typename DecimalType::NativeType getWholePart(const DecimalType & decimal
 
 
 template <typename DecimalType, bool keep_sign = false>
-inline typename DecimalType::NativeType
-getFractionalPartWithScaleMultiplier(const DecimalType & decimal, typename DecimalType::NativeType scale_multiplier)
+inline typename DecimalType::NativeType getFractionalPartWithScaleMultiplier(
+        const DecimalType & decimal,
+        typename DecimalType::NativeType scale_multiplier)
 {
     using T = typename DecimalType::NativeType;
 
@@ -389,7 +397,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
                 if constexpr (throw_exception)
                     throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Convert overflow");
                 else
-                    return ReturnType(true);
+                    return ReturnType(false);
             }
         }
 
@@ -409,7 +417,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
             if constexpr (throw_exception)
                 throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Convert overflow");
             else
-                return ReturnType(true);
+                return ReturnType(false);
         }
 
         result = static_cast<CastTo>(whole);
@@ -433,16 +441,20 @@ bool tryConvertTo(const DecimalType & decimal, UInt32 scale, To & result)
     return convertToImpl<To, DecimalType, bool>(decimal, scale, result);
 }
 
-/// Converts a decimal to another decimal.
-template <is_decimal To, typename DecimalType>
-To convertTo(UInt32 to_scale, const DecimalType & decimal, UInt32 scale)
+/// Whether the conversion of `decimal` to the floating-point type `To` is exact: rounding the converted value
+/// back to the nearest tick of `scale` restores `decimal`. All decimals within the resolution of `To` convert
+/// to the same value, and this holds for exactly one of them. The ticks are restored by rounding rather than
+/// by the truncation of `convertToDecimal`: the nearest double to `0.29` lies below it, so truncating its
+/// product with the multiplier would restore `0.28` and reject a conversion that `To` represents as well as
+/// it can.
+template <is_floating_point To, typename DecimalType>
+bool convertsToFloatExactly(const DecimalType & decimal, UInt32 scale)
 {
-    if (to_scale > scale)
-        return decimal.template convertTo<To>().value * scaleMultiplier<To>(to_scale - scale);
-    else if (to_scale < scale)
-        return decimal.template convertTo<To>().value / DecimalUtils::scaleMultiplier<To>(scale - to_scale);
-    else
-        return decimal.template convertTo<To>();
+    using NativeType = typename DecimalType::NativeType;
+    const Float64 multiplier = static_cast<Float64>(scaleMultiplier<NativeType>(scale));
+    const Float64 restored_ticks = std::round(static_cast<Float64>(convertTo<To>(decimal, scale)) * multiplier);
+    NativeType restored{};
+    return accurate::convertNumeric(restored_ticks, restored) && restored == decimal.value;
 }
 
 template <bool is_multiply, bool is_division, typename T, typename U, template <typename> typename DecimalType>

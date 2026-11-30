@@ -29,7 +29,6 @@
 #include <Common/logger_useful.h>
 #include <Common/noexcept_scope.h>
 #include <Common/setThreadName.h>
-#include <Common/MemorySpillScheduler.h>
 
 #if defined(OS_LINUX)
 #   include <sys/time.h>
@@ -67,7 +66,6 @@ namespace Setting
     extern const SettingsString metrics_perf_events_list;
     extern const SettingsUInt64 query_profiler_cpu_time_period_ns;
     extern const SettingsUInt64 query_profiler_real_time_period_ns;
-    extern const SettingsBool enable_adaptive_memory_spill_scheduler;
     extern const SettingsBool jemalloc_enable_profiler;
     extern const SettingsBool jemalloc_collect_profile_samples_in_trace_log;
     extern const SettingsInt32 os_threads_nice_value_query;
@@ -113,7 +111,6 @@ ThreadGroup::ThreadGroup(ContextPtr query_context_, Int32 os_threads_nice_value_
     , global_context(query_context_->getGlobalContext())
     , fatal_error_callback(fatal_error_callback_)
     , os_threads_nice_value(os_threads_nice_value_)
-    , memory_spill_scheduler(std::make_shared<MemorySpillScheduler>(query_context_->getSettingsRef()[Setting::enable_adaptive_memory_spill_scheduler]))
 {
     shared_data.query_is_canceled_predicate = [this] () -> bool {
             if (auto context_locked = query_context.lock())
@@ -132,15 +129,24 @@ ThreadGroup::ThreadGroup(ContextPtr query_context_, Int32 os_threads_nice_value_
     };
 }
 
+ThreadGroup::ThreadGroup(const ContextWeakPtr & global_context_)
+    : master_thread_id(CurrentThread::get().thread_id)
+    , global_context(global_context_)
+    , with_query_context(false)
+    , os_threads_nice_value(0)
+    , memory_tracker(&total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor*/ false)
+{
+}
+
 // c-tor for methods createForMaterializedView, createForExplainAnalyze and createWithoutQueryMemoryTracker
 ThreadGroup::ThreadGroup(ThreadGroupPtr parent_thread_group, bool charge_memory_to_parent)
     : parent(std::move(parent_thread_group))
     , master_thread_id(parent->master_thread_id)
     , query_context(parent->query_context)
     , global_context(parent->global_context)
+    , with_query_context(parent->with_query_context)
     , fatal_error_callback(parent->fatal_error_callback)
     , os_threads_nice_value(parent->os_threads_nice_value)
-    , memory_spill_scheduler(parent->memory_spill_scheduler)
     , performance_counters(VariableContext::Process, &parent->performance_counters)
     , memory_tracker(
           charge_memory_to_parent ? &parent->memory_tracker : &total_memory_tracker,
@@ -159,7 +165,6 @@ ThreadGroup::ThreadGroup(ContextPtr query_context_, ThreadGroupPtr parent_thread
     , global_context(query_context_->getGlobalContext())
     , fatal_error_callback(parent->fatal_error_callback)
     , os_threads_nice_value(parent->os_threads_nice_value)
-    , memory_spill_scheduler(parent->memory_spill_scheduler)
     , performance_counters(VariableContext::Process, &parent->performance_counters)
     , memory_tracker(&parent->memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor*/ false)
 {
@@ -272,12 +277,17 @@ ThreadGroupPtr ThreadGroup::create(ContextPtr context, Int32 os_threads_nice_val
     return group;
 }
 
-ThreadGroupPtr ThreadGroup::createForMergeMutate(ContextPtr storage_context)
+ThreadGroupPtr ThreadGroup::createForMergeMutate(ContextPtr storage_context, ThreadGroupPtr query_thread_group)
 {
     const Int32 os_threads_nice_value = storage_context->getServerSettings()[ServerSetting::os_threads_nice_value_merge_mutate];
     auto group = create(storage_context, os_threads_nice_value);
     group->memory_tracker.setDescription("Background process (mutate/merge)");
     group->memory_tracker.setParent(&background_memory_tracker);
+    if (query_thread_group)
+    {
+        group->performance_counters.setParent(&query_thread_group->performance_counters);
+        group->parent = std::move(query_thread_group);
+    }
     return group;
 }
 
@@ -300,6 +310,11 @@ ThreadGroupPtr ThreadGroup::createForMaterializedView(ContextPtr context)
 ThreadGroupPtr ThreadGroup::createWithoutQueryMemoryTracker(ThreadGroupPtr parent_thread_group)
 {
     return ThreadGroupPtr(new ThreadGroup(std::move(parent_thread_group), /*charge_memory_to_parent=*/ false));
+}
+
+ThreadGroupPtr ThreadGroup::createWithoutQueryContext(ContextPtr global_context_)
+{
+    return ThreadGroupPtr(new ThreadGroup(ContextWeakPtr(global_context_->getGlobalContext())));
 }
 
 ThreadGroupPtr ThreadGroup::createForExplainAnalyze(ThreadGroupPtr parent_thread_group)
@@ -402,14 +417,19 @@ void ThreadStatus::applyQuerySettings()
     resolveMemorySampleConfig();
 
 #if USE_JEMALLOC
-    if (settings[Setting::jemalloc_enable_profiler])
+    /// Both settings are state of the OS thread, which the fibers that run on it share and a fiber may leave
+    /// for another thread. So fibers do not get them, as they do not get the query profiler above.
+    if (boundToOSThread())
     {
-        jemalloc_profiler_enabled = true;
-        Jemalloc::getThreadProfileActiveMib().setValue(true);
-    }
+        if (settings[Setting::jemalloc_enable_profiler])
+        {
+            jemalloc_profiler_enabled = true;
+            Jemalloc::getThreadProfileActiveMib().setValue(true);
+        }
 
-    if (settings[Setting::jemalloc_collect_profile_samples_in_trace_log])
-        Jemalloc::setCollectLocalProfileSamplesInTraceLog(true);
+        if (settings[Setting::jemalloc_collect_profile_samples_in_trace_log])
+            Jemalloc::setCollectLocalProfileSamplesInTraceLog(true);
+    }
 #endif
 }
 
@@ -490,7 +510,8 @@ void ThreadStatus::detachFromGroup()
 
     if (boundToOSThread())
     {
-        finalizeQueryProfiler();
+        if (thread_group->with_query_context)
+            finalizeQueryProfiler();
         finalizePerformanceCounters();
     }
 
@@ -519,16 +540,20 @@ void ThreadStatus::detachFromGroup()
     thread_group.reset();
 
 #if USE_JEMALLOC
-    if (std::exchange(jemalloc_profiler_enabled, false))
+    /// A fiber did not set them in `applyQuerySettings`, and must not reset them for the OS thread it runs on.
+    if (boundToOSThread())
     {
-        /// `prof.thread_active_init` / `thread.prof.active` are only available on jemalloc builds
-        /// with `JEMALLOC_PROF`. If either MIB is unavailable, the matching `setValue`/`getValue`
-        /// in `MibCache` is a no-op / would assert, so route the read through `tryGetValue` and
-        /// skip the per-thread reset entirely on builds without prof.
-        if (bool thread_active_init = false; Jemalloc::getThreadProfileInitMib().tryGetValue(thread_active_init))
-            Jemalloc::getThreadProfileActiveMib().setValue(thread_active_init);
+        if (std::exchange(jemalloc_profiler_enabled, false))
+        {
+            /// `prof.thread_active_init` / `thread.prof.active` are only available on jemalloc builds
+            /// with `JEMALLOC_PROF`. If either MIB is unavailable, the matching `setValue`/`getValue`
+            /// in `MibCache` is a no-op / would assert, so route the read through `tryGetValue` and
+            /// skip the per-thread reset entirely on builds without prof.
+            if (bool thread_active_init = false; Jemalloc::getThreadProfileInitMib().tryGetValue(thread_active_init))
+                Jemalloc::getThreadProfileActiveMib().setValue(thread_active_init);
+        }
+        Jemalloc::setCollectLocalProfileSamplesInTraceLog(false);
     }
-    Jemalloc::setCollectLocalProfileSamplesInTraceLog(false);
 #endif
 
     /// Last: memory and jemalloc samples taken above still belong to the query.
