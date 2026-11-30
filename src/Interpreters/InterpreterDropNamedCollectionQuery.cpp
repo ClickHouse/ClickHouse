@@ -125,7 +125,7 @@ BlockIO InterpreterDropNamedCollectionQuery::execute()
         /// the leftover dependencies (e.g. of a detached table after a drop with the check disabled)
         /// must not make it fail. A concurrent drop after this check is handled the same way by
         /// `removeFromSQLIfNoDependencies`.
-        if (query.if_exists && !NamedCollectionFactory::instance().exists(query.collection_name))
+        if (query.if_exists && !NamedCollectionFactory::instance().existsInStorage(query.collection_name))
             return {};
 
         /// With `async_load_databases`, the server accepts queries while the tables are still being
@@ -358,7 +358,7 @@ BlockIO InterpreterDropNamedCollectionQuery::execute()
         }
 
         /// A collection that does not exist is left to `removeFromSQLIfNoDependencies`, which honors `IF EXISTS`.
-        if (NamedCollectionFactory::instance().exists(query.collection_name))
+        if (NamedCollectionFactory::instance().existsInStorage(query.collection_name))
         {
             auto dictionaries = getDictionariesReferencingCollection(current_context, query.collection_name);
             if (!dictionaries.empty())

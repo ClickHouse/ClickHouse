@@ -478,6 +478,8 @@ static struct InitFiu
     REGULAR(datalake_simulate_missing_table_state) \
     PAUSEABLE_ONCE(drop_database_before_exclusive_ddl_lock) \
     ONCE(drop_database_fail_before_drop) \
+    ONCE(named_collection_detached_dependency_insert_fail) \
+    ONCE(named_collection_detached_dependency_index_insert_fail) \
     ONCE(drop_database_fail_before_metadata_removal) \
     ONCE(attach_database_fail_after_load) \
     ONCE(create_database_fail_rollback_metadata_removal) \

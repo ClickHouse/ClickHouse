@@ -27,11 +27,14 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int TOO_MANY_NAMED_COLLECTIONS;
     extern const int DATA_ENCRYPTION_ERROR;
+    extern const int FAULT_INJECTED;
 }
 
 namespace FailPoints
 {
     extern const char named_collections_replicated_update_pause[];
+    extern const char named_collection_detached_dependency_insert_fail[];
+    extern const char named_collection_detached_dependency_index_insert_fail[];
 }
 
 
@@ -70,6 +73,13 @@ bool NamedCollectionFactory::exists(const std::string & collection_name) const
 {
     std::lock_guard lock(mutex);
     return exists(collection_name, lock);
+}
+
+bool NamedCollectionFactory::existsInStorage(const std::string & collection_name)
+{
+    std::lock_guard lock(mutex);
+    loadIfNot(lock);
+    return loadIfInStorage(collection_name, lock) != StoredEntry::none;
 }
 
 NamedCollectionPtr NamedCollectionFactory::get(const std::string & collection_name) const
@@ -425,7 +435,9 @@ bool NamedCollectionFactory::removeFromSQLIfNoDependencies(const ASTDropNamedCol
     std::lock_guard lock(mutex);
     loadIfNot(lock);
 
-    if (query.if_exists && !exists(query.collection_name, lock))
+    /// The collection may be only in the storage, see `removeFromSQL`.
+    const auto stored = loadIfInStorage(query.collection_name, lock);
+    if (query.if_exists && stored == StoredEntry::none)
         return true;
 
     const auto detached_it = detached_dependencies.lower_bound(std::make_tuple(query.collection_name, String{}, String{}));
@@ -433,7 +445,7 @@ bool NamedCollectionFactory::removeFromSQLIfNoDependencies(const ASTDropNamedCol
         || (detached_it != detached_dependencies.end() && std::get<0>(*detached_it) == query.collection_name))
         return false;
 
-    if (!exists(query.collection_name, lock))
+    if (stored == StoredEntry::none)
     {
         if (query.if_exists)
             return true;
@@ -445,7 +457,9 @@ bool NamedCollectionFactory::removeFromSQLIfNoDependencies(const ASTDropNamedCol
     }
 
     metadata_storage->remove(query.collection_name);
-    remove(query.collection_name, lock);
+    /// An unreadable entry is not loaded; dropping it is the way to get rid of it.
+    if (stored == StoredEntry::loaded)
+        remove(query.collection_name, lock);
     return true;
 }
 
@@ -768,13 +782,17 @@ void NamedCollectionFactory::markDependenciesOfFailedCreateDetached(const Storag
             to_erase.push_back(it);
     }
 
+    /// The detached entries are recorded before the active ones are erased, so that an exception from the
+    /// allocation of a detached entry leaves the collection protected by the active ones.
     for (auto it : to_erase)
     {
         LOG_TRACE(log, "Marking dependency of a failed attach as detached: collection={}, dependent={}",
             it->collection_name, getDependencyNameForLogs(it->table_id));
         insertDetachedDependency(it->collection_name, table_id.database_name, table_id.table_name);
-        idx.erase(it);
     }
+
+    for (auto it : to_erase)
+        idx.erase(it);
 }
 
 void NamedCollectionFactory::renameDependencies(
@@ -815,19 +833,17 @@ void NamedCollectionFactory::renameDependencies(
     /// to match. The loader keeps identifying that dictionary by the name from its definition, and
     /// `DROP NAMED COLLECTION` validates the entry against that definition only under that name, so the
     /// entry must not follow the rename of an unrelated table.
-    std::vector<std::pair<String, StorageID>> moved;
+    ///
+    /// The renamed entries are built first and then replace the old ones in place, see `replaceDependencies`.
+    std::vector<std::pair<NamedCollectionDependencies::index<TableName>::type::iterator, NamedCollectionDependency>> moved;
     auto take_entries = [&](const StorageID & old_name, const StorageID & new_name, bool table_has_uuid)
     {
         auto range = name_idx.equal_range(std::make_tuple(old_name.database_name, old_name.table_name));
-        for (auto it = range.first; it != range.second;)
+        for (auto it = range.first; it != range.second; ++it)
         {
             if (table_has_uuid && !it->table_id.hasUUID())
-            {
-                ++it;
                 continue;
-            }
-            moved.emplace_back(it->collection_name, StorageID{new_name.database_name, new_name.table_name, it->table_id.uuid});
-            it = name_idx.erase(it);
+            moved.emplace_back(it, NamedCollectionDependency(it->collection_name, StorageID{new_name.database_name, new_name.table_name, it->table_id.uuid}));
         }
     };
 
@@ -835,8 +851,7 @@ void NamedCollectionFactory::renameDependencies(
     if (exchange)
         take_entries(to_table_id, from_table_id, to_table_has_uuid);
 
-    for (auto & [collection_name, table_id] : moved)
-        dependencies.emplace(collection_name, std::move(table_id));
+    replaceDependencies(name_idx, moved);
 }
 
 void NamedCollectionFactory::rekeyDependencies(const StorageID & from_table_id, const StorageID & to_table_id, bool keep_source_as_detached)
@@ -849,7 +864,9 @@ void NamedCollectionFactory::rekeyDependencies(const StorageID & from_table_id, 
         getDependencyNameForLogs(from_table_id),
         getDependencyNameForLogs(to_table_id));
 
-    std::vector<String> collection_names;
+    /// The re-keyed entries are built first and then replace the old ones in place, see `replaceDependencies`.
+    auto & name_idx = dependencies.get<TableName>();
+    std::vector<std::pair<NamedCollectionDependencies::index<TableName>::type::iterator, NamedCollectionDependency>> rekeyed;
 
     /// The table is identified by its UUID while it belongs to an `Atomic` database and by its name
     /// while it belongs to an `Ordinary` one, so exactly one of the two lookups can find the entries.
@@ -857,37 +874,27 @@ void NamedCollectionFactory::rekeyDependencies(const StorageID & from_table_id, 
     {
         auto & uuid_idx = dependencies.get<TableUUID>();
         for (auto it : findEntriesByUUID(uuid_idx, from_table_id))
-        {
-            collection_names.push_back(it->collection_name);
-            uuid_idx.erase(it);
-        }
+            rekeyed.emplace_back(dependencies.project<TableName>(it), NamedCollectionDependency(it->collection_name, to_table_id));
     }
     else
     {
         /// Like in `removeDependencies`: entries with UUIDs belong to tables of `Atomic` databases.
-        auto & name_idx = dependencies.get<TableName>();
         auto range = name_idx.equal_range(std::make_tuple(from_table_id.database_name, from_table_id.table_name));
-
-        std::vector<decltype(range.first)> to_erase;
         for (auto it = range.first; it != range.second; ++it)
         {
             if (it->table_id.uuid == UUIDHelpers::Nil)
-            {
-                collection_names.push_back(it->collection_name);
-                to_erase.push_back(it);
-            }
+                rekeyed.emplace_back(it, NamedCollectionDependency(it->collection_name, to_table_id));
         }
-
-        for (auto it : to_erase)
-            name_idx.erase(it);
     }
 
-    for (const auto & collection_name : collection_names)
+    /// Recorded before the active entries change, so that an exception leaves them protecting the source.
+    if (keep_source_as_detached)
     {
-        dependencies.emplace(collection_name, to_table_id);
-        if (keep_source_as_detached)
-            insertDetachedDependency(collection_name, from_table_id.database_name, from_table_id.table_name);
+        for (const auto & [it, dependency] : rekeyed)
+            insertDetachedDependency(dependency.collection_name, from_table_id.database_name, from_table_id.table_name);
     }
+
+    replaceDependencies(name_idx, rekeyed);
 }
 
 bool NamedCollectionFactory::hasDependencyRegisteredFor(const StorageID & table_id) const
@@ -925,43 +932,37 @@ void NamedCollectionFactory::markDependenciesDetached(const StorageID & table_id
     std::lock_guard lock(mutex);
     LOG_TRACE(log, "Marking dependencies of {} as detached", getDependencyNameForLogs(table_id));
 
-    std::vector<String> collection_names;
+    auto & name_idx = dependencies.get<TableName>();
+    std::vector<NamedCollectionDependencies::index<TableName>::type::iterator> to_erase;
 
     if (table_id.hasUUID())
     {
-        auto & idx = dependencies.get<TableUUID>();
-        for (auto it : findEntriesByUUID(idx, table_id))
-        {
-            collection_names.push_back(it->collection_name);
-            idx.erase(it);
-        }
+        auto & uuid_idx = dependencies.get<TableUUID>();
+        for (auto it : findEntriesByUUID(uuid_idx, table_id))
+            to_erase.push_back(dependencies.project<TableName>(it));
     }
     else
     {
         /// Like in `removeDependencies`: entries with UUIDs belong to tables of `Atomic` databases and
         /// are handled through the UUID index above.
-        auto & idx = dependencies.get<TableName>();
-        auto range = idx.equal_range(std::make_tuple(table_id.database_name, table_id.table_name));
-
-        std::vector<decltype(range.first)> to_erase;
+        auto range = name_idx.equal_range(std::make_tuple(table_id.database_name, table_id.table_name));
         for (auto it = range.first; it != range.second; ++it)
         {
             if (it->table_id.uuid == UUIDHelpers::Nil)
-            {
-                collection_names.push_back(it->collection_name);
                 to_erase.push_back(it);
-            }
         }
-
-        for (auto it : to_erase)
-            idx.erase(it);
     }
 
     /// The current names, not the ones stored in the dependency (which go stale on `RENAME`), and not
     /// the UUID: the entry is removed when a table with this name is attached, and the metadata file the
     /// detached table would be attached from is named after the current name.
-    for (const auto & collection_name : collection_names)
-        insertDetachedDependency(collection_name, table_id.database_name, table_id.table_name);
+    /// The detached entries are recorded before the active ones are erased, so that an exception from the
+    /// allocation of a detached entry leaves the collection protected by the active ones.
+    for (auto it : to_erase)
+        insertDetachedDependency(it->collection_name, table_id.database_name, table_id.table_name);
+
+    for (auto it : to_erase)
+        name_idx.erase(it);
 }
 
 std::vector<StorageID> NamedCollectionFactory::getDetachedDependents(const String & collection_name) const
@@ -1017,8 +1018,10 @@ void NamedCollectionFactory::renameDatabaseDependencies(const String & from_data
 
     LOG_TRACE(log, "Renaming dependencies of database {} to {}", backQuoteIfNeed(from_database_name), backQuoteIfNeed(to_database_name));
 
-    std::vector<NamedCollectionDependency> moved;
-    for (auto it = dependencies.begin(); it != dependencies.end();)
+    /// The renamed entries are built first and then replace the old ones in place, see `replaceDependencies`.
+    auto & name_idx = dependencies.get<TableName>();
+    std::vector<std::pair<NamedCollectionDependencies::index<TableName>::type::iterator, NamedCollectionDependency>> moved;
+    for (auto it = name_idx.begin(); it != name_idx.end(); ++it)
     {
         /// Only databases of the `Atomic` family can be renamed, and every table and DDL dictionary in them
         /// has a UUID. An entry with a table name but without a UUID belongs to a dictionary defined in
@@ -1028,30 +1031,62 @@ void NamedCollectionFactory::renameDatabaseDependencies(const String & from_data
         const bool belongs_to_database = it->table_id.hasUUID() || it->table_id.table_name.empty();
         if (it->table_id.database_name == from_database_name && belongs_to_database)
         {
-            moved.push_back(*it);
-            moved.back().table_id.database_name = to_database_name;
-            it = dependencies.erase(it);
+            moved.emplace_back(it, *it);
+            moved.back().second.table_id.database_name = to_database_name;
         }
-        else
-            ++it;
     }
 
-    for (auto & dependency : moved)
-        dependencies.insert(std::move(dependency));
+    replaceDependencies(name_idx, moved);
 
     /// (database name, table name, collection name), as in `detached_dependencies_by_table`.
+    /// The entries under the new name are recorded before the old ones are erased, so that an exception
+    /// from an allocation leaves the old ones protecting the collection.
     const auto renamed = findDetachedDependenciesByTable(from_database_name, nullptr);
-    eraseDetachedDependenciesByTable(from_database_name, nullptr);
     for (const auto & [database_name, table_name, collection_name] : renamed)
         insertDetachedDependency(collection_name, to_database_name, table_name);
+    for (const auto & [database_name, table_name, collection_name] : renamed)
+        eraseDetachedDependency(collection_name, database_name, table_name);
 }
 
 bool NamedCollectionFactory::insertDetachedDependency(const String & collection_name, const String & database_name, const String & table_name)
 {
-    const bool inserted = detached_dependencies.emplace(collection_name, database_name, table_name).second;
-    if (inserted)
+    fiu_do_on(FailPoints::named_collection_detached_dependency_insert_fail,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of recording a dependency of a detached table");
+    });
+
+    const auto [it, inserted] = detached_dependencies.emplace(collection_name, database_name, table_name);
+    if (!inserted)
+        return false;
+
+    /// Both indexes have to hold the entry, otherwise the cleanup, which finds the entries through
+    /// `detached_dependencies_by_table`, would miss it.
+    try
+    {
+        fiu_do_on(FailPoints::named_collection_detached_dependency_index_insert_fail,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of indexing a dependency of a detached table");
+        });
         detached_dependencies_by_table.emplace(database_name, table_name, collection_name);
-    return inserted;
+    }
+    catch (...)
+    {
+        detached_dependencies.erase(it);
+        throw;
+    }
+    return true;
+}
+
+void NamedCollectionFactory::replaceDependencies(
+    NamedCollectionDependencies::index<TableName>::type & name_idx,
+    std::vector<std::pair<NamedCollectionDependencies::index<TableName>::type::iterator, NamedCollectionDependency>> & replacements)
+{
+    /// The new values are allocated by the caller, so replacing moves them in without allocating: the
+    /// indexes are non-unique, so `replace` cannot be refused, and it does not invalidate the iterators of
+    /// the other entries. So either all the entries are transferred or, if the caller throws while
+    /// building the new values, none of them is, and the collections stay protected on every exit.
+    for (auto & [it, dependency] : replacements)
+        name_idx.replace(it, std::move(dependency));
 }
 
 void NamedCollectionFactory::eraseDetachedDependency(const String & collection_name, const String & database_name, const String & table_name)

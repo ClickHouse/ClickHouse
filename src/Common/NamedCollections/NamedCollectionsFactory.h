@@ -71,6 +71,11 @@ public:
 
     bool exists(const std::string & collection_name) const;
 
+    /// Like `exists`, but also finds a collection which is only in the metadata storage: created through
+    /// another server sharing the storage and not picked up by the background update yet (it is loaded
+    /// then), or an entry which cannot be decrypted. This is the existence `DROP NAMED COLLECTION` acts on.
+    bool existsInStorage(const std::string & collection_name);
+
     NamedCollectionPtr get(const std::string & collection_name) const;
 
     NamedCollectionPtr tryGet(const std::string & collection_name) const;
@@ -232,6 +237,11 @@ protected:
     std::vector<std::tuple<String, String, String>> findDetachedDependenciesByTable(
         const String & database_name, const String * table_name) const;
     void eraseDetachedDependenciesByTable(const String & database_name, const String * table_name);
+
+    /// Replaces each entry with the new value paired with it, see the implementation for why it does not throw.
+    static void replaceDependencies(
+        NamedCollectionDependencies::index<TableName>::type & name_idx,
+        std::vector<std::pair<NamedCollectionDependencies::index<TableName>::type::iterator, NamedCollectionDependency>> & replacements);
 
     const LoggerPtr log = getLogger("NamedCollectionFactory");
 
