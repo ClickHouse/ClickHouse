@@ -2324,7 +2324,7 @@ private:
 
     /// The `String` input reads `-0` as the integer 0, and the text form of a float without a fraction as an integer.
     template <typename T>
-    static bool writeFloat(T value, WriteBuffer & buf, bool as_json)
+    static bool writeFloat(T value, WriteBuffer & buf, bool quote_big_integer)
     {
         if (!std::isfinite(value))
             return false;
@@ -2337,7 +2337,7 @@ private:
 
         /// An integer that does not fit into `Int64` or `UInt64`, see `writeInteger`.
         bool quote = false;
-        if (as_json && std::ranges::all_of(number.substr(number.starts_with('-')), isNumericASCII))
+        if (quote_big_integer && std::ranges::all_of(number.substr(number.starts_with('-')), isNumericASCII))
         {
             std::string_view max_digits = number.starts_with('-') ? "-9223372036854775808" : "18446744073709551615";
             quote = number.size() > max_digits.size() || (number.size() == max_digits.size() && number > max_digits);
@@ -2351,7 +2351,7 @@ private:
         return true;
     }
 
-    /// The `String` input reads the text form of a decimal without a fraction as an integer, and with a fraction as `Float64`.
+    /// The `String` input reads the text form of a decimal without a fraction as an integer, and with one as an unquoted `Float64`.
     template <typename T>
     static void writeDecimal(const T & decimal, UInt32 scale, WriteBuffer & buf, bool as_json)
     {
@@ -2363,7 +2363,7 @@ private:
             return;
         }
 
-        writeFloat(decimalToFloat64(decimal.value, scale), buf, as_json);
+        writeFloat(decimalToFloat64(decimal.value, scale), buf, /*quote_big_integer=*/ false);
     }
 
     /// The nearest `Float64` to `value / 10^scale`, which is what the parsing of the text form gives.
@@ -2387,7 +2387,9 @@ private:
             return bits + 64 - getLeadingZeroBits(static_cast<UInt64>(x));
         };
 
-        UInt512 numerator = static_cast<UInt256>(value < 0 ? -value : value);
+        using UnsignedT = make_unsigned_t<T>;
+        UnsignedT magnitude = value < 0 ? UnsignedT(0) - static_cast<UnsignedT>(value) : static_cast<UnsignedT>(value);
+        UInt512 numerator = static_cast<UInt256>(magnitude);
         UInt512 denominator = static_cast<UInt256>(DecimalUtils::scaleMultiplier<Int256>(scale));
         int shift = 55 - (static_cast<int>(bit_length(numerator)) - static_cast<int>(bit_length(denominator)));
         if (shift > 0)
