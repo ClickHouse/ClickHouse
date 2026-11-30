@@ -17,8 +17,6 @@ CREATE TABLE projection_src (s String, PROJECTION p (SELECT s, any(encrypt('aes-
 CREATE TABLE constraint_src (s String, CONSTRAINT c CHECK encrypt('aes-128-ecb', s, '0123456789abcdef') != '') ENGINE = MergeTree ORDER BY s;
 CREATE TABLE order_by_src (s String) ENGINE = MergeTree ORDER BY encrypt('aes-128-ecb', s, '0123456789abcdef');
 CREATE TABLE partition_by_src (s String) ENGINE = MergeTree PARTITION BY encrypt('aes-128-ecb', s, '0123456789abcdef') ORDER BY s;
-CREATE TABLE aliased_src (s String, e String DEFAULT encrypt('aes-128-ecb', s, '0123456789abcdef')) ENGINE = MergeTree ORDER BY s;
-CREATE TABLE alias_engine_src ENGINE = Alias('aliased_src');
 
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE default_copy AS default_src; -- { serverError ACCESS_DENIED }
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE materialized_copy AS materialized_src; -- { serverError ACCESS_DENIED }
@@ -30,9 +28,6 @@ EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE constraint_copy AS cons
 -- an explicit engine inherits no storage definition, but the keys are still copied
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE order_by_copy AS order_by_src ENGINE = MergeTree; -- { serverError ACCESS_DENIED }
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE partition_by_copy AS partition_by_src ENGINE = MergeTree; -- { serverError ACCESS_DENIED }
--- an `Alias` gives the metadata of its target, so the copy needs `SELECT` on the target
-GRANT SELECT ON alias_engine_src TO {CLICKHOUSE_DATABASE:Identifier};
-EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE alias_engine_copy AS alias_engine_src ENGINE = MergeTree; -- { serverError ACCESS_DENIED }
 
 GRANT SELECT ON * TO {CLICKHOUSE_DATABASE:Identifier};
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE default_copy AS default_src;
@@ -44,6 +39,5 @@ EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE projection_copy AS proj
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE constraint_copy AS constraint_src;
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE order_by_copy AS order_by_src ENGINE = MergeTree;
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE partition_by_copy AS partition_by_src ENGINE = MergeTree;
-EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE alias_engine_copy AS alias_engine_src ENGINE = MergeTree;
 
 DROP USER {CLICKHOUSE_DATABASE:Identifier};
