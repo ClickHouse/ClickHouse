@@ -774,7 +774,7 @@ CacheMetadata::removeEmptyKey(
         /// FIXME: Can we get rid of those leftovers?
         /// Anyway remove_all here is safe since Key level lock is held throughout.
         if (removeDirectoryIfEmpty(key_directory) || fs::remove_all(key_directory))
-            LOG_TEST(log, "Directory ({}) for key {} removed", key_directory.string(), key);
+            LOG_TEST(log, "Directory ({}) for key {} removed", pathToGenericString(key_directory), key);
     }
     catch (...)
     {
@@ -788,7 +788,7 @@ CacheMetadata::removeEmptyKey(
         std::unique_lock mutex(key_prefix_directory_mutex);
         if (removeDirectoryIfEmpty(key_prefix_directory))
         {
-            LOG_TEST(log, "Prefix directory ({}) for key {} removed", key_prefix_directory.string(), key);
+            LOG_TEST(log, "Prefix directory ({}) for key {} removed", pathToGenericString(key_prefix_directory), key);
 
             /// Also drop the per-user-id directory once empty. Safe under the
             /// same mutex: createBaseDirectory takes it as a shared_lock, so
@@ -798,7 +798,7 @@ CacheMetadata::removeEmptyKey(
             {
                 const fs::path user_directory = key_prefix_directory.parent_path();
                 if (removeDirectoryIfEmpty(user_directory))
-                    LOG_TEST(log, "User directory ({}) for key {} removed", user_directory.string(), key);
+                    LOG_TEST(log, "User directory ({}) for key {} removed", pathToGenericString(user_directory), key);
             }
         }
     }
@@ -812,14 +812,14 @@ CacheMetadata::removeEmptyKey(
 
 void CacheMetadata::removeEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const Key & key)
 {
-    const auto key_directory = fs::path(key_prefix_directory) / key.toString();
+    const auto key_directory = pathFromString(key_prefix_directory) / key.toString();
     {
         auto & bucket = getMetadataBucket(key);
         auto lock = bucket.lock();
         if (bucket.contains(key) || !removeDirectoryIfEmpty(key_directory))
             return;
     }
-    LOG_DEBUG(log, "Removed empty key directory: {}", key_directory.string());
+    LOG_DEBUG(log, "Removed empty key directory: {}", pathToGenericString(key_directory));
 }
 
 struct CleanupTask

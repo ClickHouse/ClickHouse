@@ -864,6 +864,7 @@ def main():
             freeze_dir = f"{Utils.cwd()}/ci/tmp/windows-freeze"
             unicode_dir = f"{Utils.cwd()}/ci/tmp/windows-unicode-files"
             plain_rewritable_dir = f"{Utils.cwd()}/ci/tmp/windows-plain-rewritable"
+            cache_dir = f"{Utils.cwd()}/ci/tmp/windows-cache"
             wine_commands = [
                 ("Initialize the Wine prefix", f"{wine_env} wine wineboot --init"),
                 ("clickhouse.exe --version", f"{wine_env} wine {build_dir}/programs/clickhouse.exe --version"),
@@ -939,6 +940,20 @@ def main():
                     f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"list .\" | tr -d '\\r')\""
                     f" && echo \"listing: [$listing]\" && find {plain_rewritable_dir}/objects"
                     f" && test \"$listing\" = резерв",
+                ),
+                # A filesystem cache under a directory named outside ASCII, started over an empty
+                # key directory left from a previous run: loading queues it for removal, and the
+                # path must stay UTF-8 on the way there.
+                (
+                    "Filesystem cache with an empty key directory under a non-ASCII root",
+                    f"rm -rf {cache_dir} && mkdir -p {cache_dir}/data/cache/кэш/abc/abc00000000000000000000000000000"
+                    f" && printf '<clickhouse><storage_configuration><disks><blob><type>local_blob_storage</type>"
+                    f"<path>{cache_dir}/blob/</path></blob><blob_cache><type>cache</type><disk>blob</disk>"
+                    f"<path>кэш/</path><max_size>100Mi</max_size></blob_cache></disks></storage_configuration>"
+                    f"</clickhouse>' > {cache_dir}/config.xml"
+                    f" && test \"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe local"
+                    f" --config-file {cache_dir}/config.xml --path Z:{cache_dir}/data"
+                    f" --query \"SELECT count() FROM system.filesystem_cache\")\" = 0",
                 ),
                 # The numeric stack traces of `system.errors` must not publish runtime
                 # addresses, which defeat ASLR: a frame in the executable is stored as its

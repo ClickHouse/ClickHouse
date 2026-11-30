@@ -156,13 +156,29 @@ static void processTableFiles(const fs::path & data_path, String dst_path, bool 
     else
     {
         const auto canonical_dst = fs::canonical(pathFromString(dst_path));
-        /// `processDirectory` creates its output before it lists its input, so a destination inside the source
-        /// would be visited as a subdirectory and copied into itself without end. Compare canonical paths, so that
-        /// a symlink to a directory of the source is caught as well.
-        const auto relative_to_source = canonical_dst.lexically_relative(fs::canonical(data_path));
-        if (!relative_to_source.empty() && *relative_to_source.begin() != "..")
+        const auto canonical_source = fs::canonical(data_path);
+
+        /// Where `processDirectory` writes the files of `data_path`: the output directory with the part of the path
+        /// after `store/` appended, so an output directory outside the source can still lead back into it (e.g. the
+        /// parent of `store/table` with `table` appended). Resolved through the filesystem, as far as it exists, so
+        /// that symlinks are seen through.
+        String directory_prefix;
+        RE2::FullMatch(pathToGenericString(data_path), EXTRACT_PATH_PATTERN, &directory_prefix);
+        const auto destination_root = fs::weakly_canonical(canonical_dst / pathFromString(directory_prefix));
+
+        /// Whether `path` is `base` or under it.
+        auto is_within = [](const fs::path & path, const fs::path & base)
+        {
+            const auto relative = path.lexically_relative(base);
+            return !relative.empty() && *relative.begin() != "..";
+        };
+
+        /// An output inside the source is copied into itself without end, as `processDirectory` creates its output
+        /// before it lists its input; an output that is the source, or contains it, truncates the files it reads.
+        if (is_within(canonical_dst, canonical_source) || is_within(destination_root, canonical_source)
+            || is_within(canonical_source, destination_root))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The output directory {} is inside the metadata path {}", pathToString(canonical_dst), pathToString(data_path));
+                "The output {} overlaps the metadata path {}", pathToString(destination_root), pathToString(data_path));
         dst_path = pathToGenericString(canonical_dst);
     }
 
