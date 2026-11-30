@@ -121,13 +121,17 @@ FEATURES = {
 # test fails, not skips, if that changes.
 EXPECTED_OUTCOME = {
     "append_only": "accepted",
-    "not_null": "accepted",
+    "change_data_feed": "accepted",
     "deletion_vectors": "accepted",
+    "in_commit_timestamps": "accepted",
+    "not_null": "accepted",
+    "row_tracking": "accepted",
     "timestamp_ntz": "accepted",
-    "change_data_feed": "rejected",
     "check_constraint": "rejected",
     "column_mapping_name": "rejected",
     "liquid_clustering": "rejected",
+    "type_widening": "rejected",
+    "variant_column": "rejected",
 }
 
 
@@ -236,6 +240,21 @@ def test_write_to_table_with_writer_feature(started_cluster, feature):
     if feature == "timestamp_ntz":
         assert str(spark.sql(f"SELECT ts FROM {table} WHERE id = 2").collect()[0].ts) == "2024-06-01 12:00:00"
         assert node.query(f"SELECT ts FROM {table_name} WHERE id = 2").strip() == "2024-06-01 12:00:00.000000"
+    # An accepted write must also keep what the feature itself promises to other readers.
+    if feature == "change_data_feed":
+        # The change feed reports the ClickHouse commit as one insert.
+        changes = spark.sql(f"SELECT id, _change_type FROM table_changes_by_path('{path}', {versions_before})").collect()
+        assert [(c.id, c._change_type) for c in changes] == [(2, "insert")], changes
+    if feature == "in_commit_timestamps":
+        # The commit carries its own timestamp, in the first action of the commit file.
+        last_commit = sorted(name for name in os.listdir(f"{path}/_delta_log") if name.endswith(".json"))[-1]
+        with open(f"{path}/_delta_log/{last_commit}") as commit_file:
+            first_action = json.loads(commit_file.readline())
+        assert "inCommitTimestamp" in first_action.get("commitInfo", {}), first_action
+    if feature == "row_tracking":
+        # Every row has its own row id, also the row that ClickHouse wrote.
+        row_ids = [r.row_id for r in spark.sql(f"SELECT _metadata.row_id AS row_id FROM {table}").collect()]
+        assert None not in row_ids and len(set(row_ids)) == 2, row_ids
     assert node.query(f"SELECT count() FROM {table_name}").strip() == "2"
     if feature == "identity_column":
         assert node.query(f"SELECT seq FROM {table_name} WHERE id = 2").strip() == "2"
