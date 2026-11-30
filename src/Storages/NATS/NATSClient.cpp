@@ -25,6 +25,7 @@
 #include <openssl/evp.h>
 #endif
 
+#include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 
 #include <algorithm>
@@ -261,6 +262,30 @@ Poco::Net::Context::Ptr makeTLSContext(const TLSSettings & tls)
 
 }
 
+
+bool subjectCovers(std::string_view pattern, std::string_view subject)
+{
+    std::vector<std::string_view> pattern_tokens;
+    std::vector<std::string_view> subject_tokens;
+    boost::split(pattern_tokens, pattern, [](char c) { return c == '.'; });
+    boost::split(subject_tokens, subject, [](char c) { return c == '.'; });
+    for (size_t i = 0; i < pattern_tokens.size(); ++i)
+    {
+        if (pattern_tokens[i] == ">")
+            return i < subject_tokens.size();
+        if (i >= subject_tokens.size())
+            return false;
+        if (pattern_tokens[i] == "*")
+        {
+            if (subject_tokens[i] == ">")
+                return false;
+            continue;
+        }
+        if (pattern_tokens[i] != subject_tokens[i])
+            return false;
+    }
+    return pattern_tokens.size() == subject_tokens.size();
+}
 
 ServerAddress ServerAddress::parse(std::string_view url)
 {

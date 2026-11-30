@@ -68,6 +68,10 @@ struct TLSSettings
 /// Checks that the files of the TLS settings can be loaded.
 void validateTLSSettings(const TLSSettings & tls);
 
+/// Whether every subject matched by `subject` is matched by `pattern`, with the wildcards of NATS in both: `*` matches one
+/// token, a trailing `>` one or more tokens. For a subject without wildcards, whether `pattern` matches it.
+bool subjectCovers(std::string_view pattern, std::string_view subject);
+
 struct ConnectionSettings
 {
     std::vector<ServerAddress> servers;

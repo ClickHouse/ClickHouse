@@ -9,8 +9,6 @@
 
 #include <fmt/ranges.h>
 
-#include <boost/algorithm/string/split.hpp>
-
 #include <algorithm>
 
 namespace DB
@@ -33,31 +31,6 @@ static constexpr auto PULL_RETRY_DELAY = std::chrono::seconds(1);
 
 namespace
 {
-
-/// Whether every subject matched by `subject` (which can have the wildcards `*` and `>`) is matched by `pattern`.
-bool subjectCovers(std::string_view pattern, std::string_view subject)
-{
-    std::vector<std::string_view> pattern_tokens;
-    std::vector<std::string_view> subject_tokens;
-    boost::split(pattern_tokens, pattern, [](char c) { return c == '.'; });
-    boost::split(subject_tokens, subject, [](char c) { return c == '.'; });
-    for (size_t i = 0; i < pattern_tokens.size(); ++i)
-    {
-        if (pattern_tokens[i] == ">")
-            return i < subject_tokens.size();
-        if (i >= subject_tokens.size())
-            return false;
-        if (pattern_tokens[i] == "*")
-        {
-            if (subject_tokens[i] == ">")
-                return false;
-            continue;
-        }
-        if (pattern_tokens[i] != subject_tokens[i])
-            return false;
-    }
-    return pattern_tokens.size() == subject_tokens.size();
-}
 
 /// The description of the error in a reply of the JetStream API, or empty if it is not an error.
 String getAPIError(const NATSClient::Message & reply, const Poco::JSON::Object::Ptr & object)
@@ -136,7 +109,7 @@ void NATSJetStreamConsumer::subscribeImpl()
             /// only receives nothing, as with the previous client.
             const auto & subjects = getSubjects();
             for (const auto & filter : filters)
-                if (std::none_of(subjects.begin(), subjects.end(), [&](const auto & subject) { return subjectCovers(subject, filter); }))
+                if (std::none_of(subjects.begin(), subjects.end(), [&](const auto & subject) { return NATSClient::subjectCovers(subject, filter); }))
                     throw Exception(
                         ErrorCodes::CANNOT_CONNECT_NATS,
                         "The NATS JetStream consumer {} of stream {} has the filter subject {}, which is not among the subjects "

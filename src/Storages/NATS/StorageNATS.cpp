@@ -872,43 +872,8 @@ INATSProducerPtr StorageNATS::createProducer(String subject)
 
 bool StorageNATS::isSubjectInSubscriptions(const std::string & subject)
 {
-    auto subject_levels = parseList(subject, '.');
-
-    for (const auto & nats_subject : subjects)
-    {
-        auto nats_subject_levels = parseList(nats_subject, '.');
-        size_t levels_to_check = 0;
-        if (!nats_subject_levels.empty() && nats_subject_levels.back() == ">")
-            levels_to_check = nats_subject_levels.size() - 1;
-        if (levels_to_check)
-        {
-            if (subject_levels.size() < levels_to_check)
-                continue;
-        }
-        else
-        {
-            if (subject_levels.size() != nats_subject_levels.size())
-                continue;
-            levels_to_check = nats_subject_levels.size();
-        }
-
-        bool is_same = true;
-        for (size_t i = 0; i < levels_to_check; ++i)
-        {
-            if (nats_subject_levels[i] == "*")
-                continue;
-
-            if (subject_levels[i] != nats_subject_levels[i])
-            {
-                is_same = false;
-                break;
-            }
-        }
-        if (is_same)
-            return true;
-    }
-
-    return false;
+    /// With the wildcards of NATS, as the server matches them: `foo.>` does not match `foo`, `>` matches `foo.bar`.
+    return std::any_of(subjects.begin(), subjects.end(), [&](const auto & pattern) { return NATSClient::subjectCovers(pattern, subject); });
 }
 
 bool StorageNATS::checkDependencies(const StorageID & table_id)
