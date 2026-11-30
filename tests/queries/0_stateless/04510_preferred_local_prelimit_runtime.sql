@@ -17,6 +17,9 @@
 -- rows_before_limit_at_least would come back smaller than the true qualifying
 -- count (60 across two shards / 30 for a single shard with three replicas).
 
+-- The test is about query-based parallel replicas; plan-based parallel replicas misses the local replica's rows in
+-- `rows_before_limit_at_least` of `ORDER BY ... LIMIT` until https://github.com/ClickHouse/ClickHouse/pull/134723.
+SET parallel_replicas_plan_based = 0;
 SET distributed_push_down_limit = 1;
 SET exact_rows_before_limit = 1;
 SET output_format_write_statistics = 0;
