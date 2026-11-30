@@ -41,7 +41,8 @@ void configure(bool check_name_resolution)
 }
 
 /// Resolves a host as a client library does: through `getaddrinfo` of the C library. Only literal addresses are
-/// used, so nothing goes to DNS.
+/// used, so nothing goes to DNS. The checks of the C library run only on Linux.
+#if defined(OS_LINUX)
 int resolveWithCLibrary(const char * host)
 {
     addrinfo hints{};
@@ -55,6 +56,7 @@ int resolveWithCLibrary(const char * host)
         freeaddrinfo(result);
     return error;
 }
+#endif
 
 class NameResolutionFilterTest : public ::testing::Test
 {
