@@ -365,7 +365,13 @@ public:
         M(range18_key64)               \
         M(two_level_key_packed_string) \
         M(key_packed_string)           \
+        M(fingerprint_key32)           \
         M(fingerprint_key64)           \
+        M(scalar_fingerprint_key32)    \
+        M(two_level_fingerprint_key32) \
+        M(two_level_fingerprint_key64) \
+        M(two_level_scalar_fingerprint_key32) \
+        M(two_level_scalar_fingerprint_key64) \
         M(scalar_fingerprint_key64)
 
     /// Used for reading from StorageJoin and applying joinGet function. The single-LowCardinality-key
@@ -389,7 +395,9 @@ public:
         M(keys256)                             \
         M(low_cardinality_key_string)          \
         M(low_cardinality_key_fixed_string)    \
+        M(fingerprint_key32)                   \
         M(fingerprint_key64)                   \
+        M(scalar_fingerprint_key32)            \
         M(scalar_fingerprint_key64)
 
     /// The packed fixed-width maps, `keys32` to `keys256`, hold the keys of a clause if all of them are fixed-width
@@ -520,8 +528,14 @@ public:
         std::shared_ptr<JoinTwoLevelHashMap<UInt128, Mapped, UInt128HashCRC32>>   two_level_key_packed_string;
         std::shared_ptr<JoinHashMap<UInt128, Mapped, UInt128HashCRC32>>           key_packed_string;
 
-        std::shared_ptr<NativeFingerprintJoinMap<Mapped, true>> fingerprint_key64;
-        std::shared_ptr<NativeFingerprintJoinMap<Mapped, false>> scalar_fingerprint_key64;
+        std::shared_ptr<NativeFingerprintJoinMap<UInt32, Mapped, true, DEFAULT_BITS_FOR_BUCKET>> two_level_fingerprint_key32;
+        std::shared_ptr<NativeFingerprintJoinMap<UInt64, Mapped, true, DEFAULT_BITS_FOR_BUCKET>> two_level_fingerprint_key64;
+        std::shared_ptr<NativeFingerprintJoinMap<UInt32, Mapped, false, DEFAULT_BITS_FOR_BUCKET>> two_level_scalar_fingerprint_key32;
+        std::shared_ptr<NativeFingerprintJoinMap<UInt64, Mapped, false, DEFAULT_BITS_FOR_BUCKET>> two_level_scalar_fingerprint_key64;
+        std::shared_ptr<NativeFingerprintJoinMap<UInt32, Mapped, true>> fingerprint_key32;
+        std::shared_ptr<NativeFingerprintJoinMap<UInt64, Mapped, true>> fingerprint_key64;
+        std::shared_ptr<NativeFingerprintJoinMap<UInt32, Mapped, false>> scalar_fingerprint_key32;
+        std::shared_ptr<NativeFingerprintJoinMap<UInt64, Mapped, false>> scalar_fingerprint_key64;
 
         void create(Type which, bool robin_hood_allowed)
         {
@@ -780,12 +794,20 @@ private:
     const String instance_id;
     const HashJoinBuildLayout build_layout;
 
-    bool auto_fingerprint = false;
+    UInt64 fingerprint_mode = 0;
+    std::atomic<const char *> fingerprint_decision{nullptr};
+    size_t retained_fingerprint_byte_limit = 0;
     std::optional<UInt64> estimated_probe_rows;
-    std::once_flag auto_fingerprint_once;
-    std::exception_ptr auto_fingerprint_exception;
+    std::once_flag fingerprint_once;
+    std::mutex fingerprint_empty_probe_mutex;
+    std::exception_ptr fingerprint_exception;
 
+    void rejectAutoFingerprints(const char * reason);
     void selectAutoFingerprints(const ScatteredBlock & block);
+    bool fingerprintIndexFits(size_t bytes) const;
+    void selectPartitionedFingerprints(const ScatteredBlock & block, bool use_current_block);
+    void monitorPartitionedFingerprints(const ScatteredBlock & block);
+    void disableFingerprintBucket(size_t bucket);
     void monitorAutoFingerprints(const ScatteredBlock & block);
     std::optional<TypeIndex> asof_type;
     const ASOFJoinInequality asof_inequality;
@@ -888,7 +910,7 @@ public:
 
     /// Called once that algorithm can no longer take them - it has settled on this join. A join that
     /// stores only the keys reads nothing from them, so they can go.
-    void dropRightBlocksKeptForAnotherAlgorithm();
+    void dropRightBlocksKeptForAnotherAlgorithm(size_t retained_join_byte_limit = 0);
 
 private:
 

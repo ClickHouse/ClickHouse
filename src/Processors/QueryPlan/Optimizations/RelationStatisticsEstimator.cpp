@@ -445,26 +445,29 @@ bool hasOnTheFlyDataChanges(const ReadFromMergeTree & reading)
         && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasAlterMutations() || mutations_snapshot->hasPatchParts());
 }
 
+bool readMayFilterRows(const ReadFromMergeTree & reading)
+{
+    const auto & query_info = reading.getQueryInfo();
+    return reading.getPrewhereInfo() || reading.getRowLevelFilter() || reading.getFilterActionsDAG()
+        || reading.getDeferredPrewhereInfo() || reading.getDeferredRowLevelFilter() || query_info.mayStopReadingEarly()
+        || query_info.isFinal() || query_info.isStream() || query_info.trivial_limit
+        || (query_info.table_expression_modifiers && query_info.table_expression_modifiers->hasSampleSizeRatio())
+        || reading.getVectorSearchParameters().has_value();
+}
+
 /// The coverage of a MergeTree read of `parts`. With `has_plan_time_filter`, the estimate accounts for a filter above
 /// the read, so it describes a subset of the rows as well.
 ReadCoverage analyzeReadCoverage(const ReadFromMergeTree & reading, const RangesInDataParts & parts, bool has_plan_time_filter)
 {
-    const auto & query_info = reading.getQueryInfo();
-    const bool has_predicates = has_plan_time_filter || reading.getPrewhereInfo() || reading.getRowLevelFilter()
-        || reading.getFilterActionsDAG() || reading.getDeferredPrewhereInfo() || reading.getDeferredRowLevelFilter();
-    const bool has_row_selecting_modifiers = query_info.isFinal() || query_info.isStream() || query_info.trivial_limit
-        || (query_info.table_expression_modifiers && query_info.table_expression_modifiers->hasSampleSizeRatio())
-        || reading.getVectorSearchParameters().has_value();
     /// A transaction snapshot is deliberately absent: the visible parts are the exact input of the read.
     const bool has_deleted_rows = hasLightweightDeletedRows(parts) || hasUniqueKeyDeletedRows(reading, parts);
     const bool has_on_the_fly_data_changes = hasOnTheFlyDataChanges(reading);
 
     return ReadCoverage{
-        .may_drop_rows = has_predicates || has_row_selecting_modifiers || has_deleted_rows || has_on_the_fly_data_changes
-            || query_info.mayStopReadingEarly(),
+        .may_drop_rows = has_plan_time_filter || readMayFilterRows(reading) || has_deleted_rows || has_on_the_fly_data_changes,
         /// `FINAL` can synthesize values in `SummingMergeTree`, `AggregatingMergeTree` and `GraphiteMergeTree`; every
         /// `FINAL` read counts, so that new merge modes fail closed.
-        .may_rewrite_values = has_on_the_fly_data_changes || query_info.isFinal()
+        .may_rewrite_values = has_on_the_fly_data_changes || reading.getQueryInfo().isFinal()
             || reading.getMergeTreeData().hasEnabledMaskingPolicies(reading.getContext()) || hasPendingMetadataMutations(reading, parts),
         .top_k_limit
         = reading.isSelectedForTopKFilterOptimization() ? std::optional<UInt64>(reading.getTopKFilterInfo()->limit_n) : std::nullopt,
@@ -794,37 +797,55 @@ RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions
     return estimateRelationStatsUnderFilter(node, /*filter=*/nullptr, options);
 }
 
-std::optional<UInt64> getFingerprintProbeRows(QueryPlan::Node & probe)
+/// Both planning and late invalidation follow the same physical input. Rechecking its shape after
+/// rewrites must not repeat range analysis or scan the parts of an unrelated build table.
+static const IQueryPlanStep * fingerprintProbeSource(const QueryPlan::Node & probe)
 {
-    auto * node = &probe;
+    const auto * node = &probe;
     while (node->children.size() == 1)
     {
         const auto * step = node->step.get();
         if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
         {
             if (expression->getExpression().hasArrayJoin())
-                return std::nullopt;
+                return nullptr;
         }
         else if (const auto * sort = typeid_cast<const SortingStep *>(step))
         {
             const auto & limits = sort->getSettings().size_limits;
             if (sort->getLimit() || sort->hasLimitByHint() || (limits.hasLimits() && limits.overflow_mode == OverflowMode::BREAK))
-                return std::nullopt;
+                return nullptr;
         }
-        else
-            return std::nullopt;
+        else if (!typeid_cast<const BuildRuntimeFilterStep *>(step))
+            return nullptr;
 
         node = node->children.front();
     }
 
     if (const auto * memory = typeid_cast<const ReadFromMemoryStorageStep *>(node->step.get()))
-        return memory->getExactReadRows();
+        return memory->getExactReadRows() ? memory : nullptr;
 
     const auto * reading = typeid_cast<const ReadFromMergeTree *>(node->step.get());
     if (!reading || reading->isParallelReadingFromReplicas() || reading->getDistributedReadBucketCount()
-        || (reading->getInputOrder() && reading->getInputOrder()->limit))
-        return std::nullopt;
+        || (reading->getInputOrder() && reading->getInputOrder()->limit) || readMayFilterRows(*reading)
+        || reading->isSelectedForTopKFilterOptimization() || !reading->getJoinRuntimeFiltersForIndexAnalysis().empty())
+        return nullptr;
+    return reading;
+}
 
+bool hasUnfilteredFingerprintProbeSource(const QueryPlan::Node & probe)
+{
+    return fingerprintProbeSource(probe) != nullptr;
+}
+
+std::optional<UInt64> getFingerprintProbeRows(const QueryPlan::Node & probe)
+{
+    const auto * source = fingerprintProbeSource(probe);
+    if (!source)
+        return std::nullopt;
+    if (const auto * memory = typeid_cast<const ReadFromMemoryStorageStep *>(source))
+        return memory->getExactReadRows();
+    const auto * reading = assert_cast<const ReadFromMergeTree *>(source);
     /// The range analysis counts rows directly. A local full read can use that count without deriving
     /// column statistics or consulting cardinality hints used by the join-order optimizer.
     auto analysis = reading->getAnalyzedResult();

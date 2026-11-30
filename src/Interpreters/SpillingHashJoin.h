@@ -118,9 +118,8 @@ public:
     /// `HashJoin` still gets its post-build optimizations (right-table reranging, conversion to a
     /// fixed hash map, publishing the shared runtime filter).
     /// After a spill to `MergeJoin`, forwarding runs its post-build phase, which merges the right
-    /// blocks. After a spill to `GraceHashJoin`, which does not override these methods,
-    /// `GraceHashJoin` itself runs the post-build phase only when the right table ended up in a
-    /// single bucket. Multi-bucket spills skip it, because a hash table holding one bucket cannot
+    /// blocks. After a spill to `GraceHashJoin`, its post-build phase runs only when
+    /// the right table ended up in a single bucket. Multi-bucket spills skip it, because a hash table holding one bucket cannot
     /// produce a runtime filter valid for the whole right table.
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;

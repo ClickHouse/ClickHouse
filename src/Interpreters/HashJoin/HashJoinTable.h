@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bitset>
+
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <Interpreters/HashJoin/BuildSlots.h>
 #include <Interpreters/HashJoin/HashJoin.h>
@@ -502,7 +504,7 @@ public:
         const HashJoinBuildLayout & layout,
         bool robin_hood_allowed);
 
-    /// The key type of the maps. `tryConvertToFixedHashMap` and `prepareAutoFingerprints` may change it before probing.
+    /// The key type of the maps. `tryConvertToFixedHashMap` and `prepareFingerprintIndex` may change it before probing.
     Type type() const { return key_type; }
 
     /// The key range of a direct-addressed map. Only `tryConvertToFixedHashMap` sets it.
@@ -605,22 +607,27 @@ public:
     size_t bufferSizeInCells() const;
     size_t cellSize() const;
 
-    /// Metadata still to allocate for a manually selected fingerprint map, including the cloned wraparound prefix.
-    [[nodiscard]] size_t fingerprintReservationBytes() const;
-    /// Prepares the manually selected fingerprint map after the last insert, before probing starts.
-    void prepareFingerprints();
-
-    /// Automatic adoption requires exclusive ownership of an ordinary `UInt64` map.
-    [[nodiscard]] bool hasExclusiveKey64Map() const;
-    /// Samples row-weighted key presence through ordinary lookup, even if fingerprints have been prepared.
-    /// Writes the sampled keys into the supplied buffer and returns the number sampled and the number of hits.
-    [[nodiscard]] std::pair<size_t, size_t> sampleKey64(
-        const ScatteredBlock & block, const ColumnUInt64 & keys, std::span<UInt64> sampled_keys) const;
-    /// Allocates all metadata before moving cells; call under the join's first-probe barrier, before handles escape.
-    void prepareAutoFingerprints();
-    [[nodiscard]] bool fingerprintsEnabled() const;
-    /// Disables only the lookup index, retaining its storage and every cell until the table is destroyed.
-    [[nodiscard]] bool disableFingerprints();
+    using FingerprintBucketMask = std::bitset<NUM_HASH_TABLE_BUCKETS>;
+    struct FingerprintBucket
+    {
+        size_t keys = 0;
+        size_t capacity = 0;
+        bool canPrepare() const { return keys != 0 && capacity >= FingerprintHashTableDetails::group_width; }
+    };
+    /// Report each ordinary bucket independently. A serial map has a single bucket.
+    [[nodiscard]] bool canPrepareFingerprintIndex() const;
+    [[nodiscard]] std::vector<FingerprintBucket> fingerprintBuckets() const;
+    [[nodiscard]] size_t fingerprintWrapperBytes() const;
+    [[nodiscard]] size_t countFingerprintSampleHits(std::span<const UInt64> values) const;
+    /// Allocate all indexes before moving any cells. Called under the first-probe barrier.
+    static constexpr size_t fingerprint_bucket_monitor_bytes = NUM_HASH_TABLE_BUCKETS * sizeof(std::atomic<UInt64>);
+    void prepareFingerprintIndex(bool simd, const FingerprintBucketMask & buckets, bool monitor = false);
+    [[nodiscard]] size_t preparedFingerprintBuckets() const { return prepared_fingerprint_buckets.load(std::memory_order_relaxed); }
+    [[nodiscard]] size_t activeFingerprintBuckets() const { return active_fingerprint_buckets.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool fingerprintsEnabled(size_t bucket) const;
+    [[nodiscard]] bool disableFingerprints(size_t bucket);
+    /// Accumulate at least one monitoring sample of a bucket's own eligible probes across blocks.
+    bool frequentFingerprintBucketHits(size_t bucket, size_t rows, size_t hits);
 
     /// Replaces the map of a `key32` or `key64` table with a direct-addressed one if its keys span a small enough range. That
     /// map reads keys relative to the key range. Sets the key type and the key range of the table, and returns whether it did.
@@ -1197,6 +1204,9 @@ private:
     bool tryConvertToFixedHashMapImpl(Maps & maps_);
 
     Type key_type;
+    std::atomic<size_t> prepared_fingerprint_buckets{0};
+    std::atomic<size_t> active_fingerprint_buckets{0};
+    std::unique_ptr<std::atomic<UInt64>[]> fingerprint_bucket_samples;
     JoinKeyRange key_range;
     Sizes key_sizes;
     HashJoin::MapsVariant maps;

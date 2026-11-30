@@ -1,6 +1,7 @@
 #pragma once
 
 #include <type_traits>
+#include <utility>
 #include <vector>
 #include <base/defines.h>
 #include <Common/HashTable/HashTable.h>
@@ -64,6 +65,15 @@ public:
     static size_t getBucketFromHash(size_t hash_value) { return (hash_value >> (32 - BITS_FOR_BUCKET)) & MAX_BUCKET; }
 
 protected:
+    /// Adopt completed buckets without allocating a second set of empty cell buffers.
+    template <typename MakeBucket, size_t... indices>
+    TwoLevelHashTable(MakeBucket && make_bucket, std::index_sequence<indices...>) noexcept
+        : impls{make_bucket(indices)...}
+    {
+        static_assert(sizeof...(indices) == NUM_BUCKETS);
+        static_assert(std::is_nothrow_invocable_r_v<Impl, MakeBucket &, size_t>);
+    }
+
     typename Impl::iterator beginOfNextNonEmptyBucket(size_t & bucket)
     {
         while (bucket != NUM_BUCKETS && impls[bucket].empty())

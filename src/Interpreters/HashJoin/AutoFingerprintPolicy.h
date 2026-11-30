@@ -2,18 +2,18 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 
 namespace DB
 {
 
-/// Experimental work-score heuristic, constrained to the sizes and low match rates studied on Arm.
+/// Estimate the saving over ordinary lookup after paying for sampling and preparing the index.
 /// Sampled key presence is row-weighted and independent of duplicate output fanout.
 struct AutoFingerprintPolicy
 {
     static constexpr size_t initial_sample_rows = 4096;
     static constexpr size_t monitor_sample_rows = 128;
-    static constexpr size_t monitor_disable_hits = 8;
+    /// Construction is already paid for. Leave headroom above the entry hit rate when deciding whether to stop.
+    static constexpr size_t monitor_disable_hits = 20;
     /// Spread the sample over at least eight times its length to observe short key cycles.
     static constexpr size_t min_monitor_rows_for_reuse = 8 * monitor_sample_rows;
     static constexpr size_t monitor_max_distinct_for_reuse = 112;
@@ -21,9 +21,6 @@ struct AutoFingerprintPolicy
     enum class Reason : uint8_t
     {
         Selected,
-        MissingEstimate,
-        SmallBuild,
-        LargeBuild,
         ShortProbe,
         SmallSample,
         HighMatchRate,
@@ -31,18 +28,12 @@ struct AutoFingerprintPolicy
     };
 
     static Reason select(
-        std::optional<uint64_t> estimated_probe_rows, size_t build_keys, size_t capacity, size_t sample_rows, size_t sample_hits)
+        uint64_t probe_budget, size_t build_keys, size_t capacity, size_t sample_rows, size_t sample_hits, size_t source_rows)
     {
-        if (!estimated_probe_rows)
-            return Reason::MissingEstimate;
-        if (build_keys < 65536 || capacity < 262144)
-            return Reason::SmallBuild;
-        if (capacity > 4194304)
-            return Reason::LargeBuild;
-        const double probes = static_cast<double>(*estimated_probe_rows);
+        const double probes = static_cast<double>(probe_budget);
         if (probes < 16.0 * static_cast<double>(build_keys) || probes < 4.0 * static_cast<double>(capacity))
             return Reason::ShortProbe;
-        if (sample_rows < initial_sample_rows)
+        if (source_rows < initial_sample_rows || sample_rows == 0)
             return Reason::SmallSample;
 
         /// Add eight possible hits as a conservative score, not an IID confidence interval over the future stream.

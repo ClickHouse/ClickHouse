@@ -12,14 +12,15 @@ JoinSwitcher::JoinSwitcher(
     std::shared_ptr<TableJoin> table_join_,
     SharedHeader right_sample_block_,
     const bool any_take_last_row_,
-    const HashJoinStatsCollectingParams & stats_collecting_params_)
+    const HashJoinStatsCollectingParams & stats_collecting_params_,
+    std::optional<UInt64> estimated_probe_rows_)
     : limits(table_join_->sizeLimits())
     , switched(false)
     , table_join(table_join_)
     , right_sample_block(right_sample_block_->cloneEmpty())
 {
     join = HashJoin::create(
-        table_join, right_sample_block_, HashJoinBuildLayout::oneBucket(1), any_take_last_row_, stats_collecting_params_);
+        table_join, right_sample_block_, HashJoinBuildLayout::oneBucket(1), any_take_last_row_, stats_collecting_params_, estimated_probe_rows_);
     /// Until the build phase ends this join may have to hand its right blocks to `MergeJoin`.
     assert_cast<HashJoin *>(join.get())->keepRightBlocksForAnotherAlgorithm();
 
@@ -56,7 +57,7 @@ void JoinSwitcher::onBuildPhaseFinish()
     /// can drop them.
     std::lock_guard lock(switch_mutex);
     if (!switched)
-        assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
+        assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm(limits.max_bytes);
 }
 
 bool JoinSwitcher::switchJoin(JoinBuildContext context)

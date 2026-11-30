@@ -54,6 +54,9 @@ enum class MetricKey : UInt8
     QError,
 
     UniqueKeys,
+    FingerprintLookup,
+    FingerprintBuckets,
+    ActiveFingerprintBuckets,
     Memory,
     Bytes,
     Buckets,

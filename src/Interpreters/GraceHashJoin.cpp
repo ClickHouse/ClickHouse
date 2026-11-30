@@ -507,15 +507,8 @@ void GraceHashJoin::initialize(const Block & sample_block)
 
 JoinResultPtr GraceHashJoin::joinBlock(Block block)
 {
-    /// Check if hash join post build optimizations could be performed.
-    if (hash_join && getNumBuckets() <= 1)
-    {
-        std::lock_guard lock(hash_join_mutex);
-        hash_join->runPostBuildPhase();
-    }
-
     if (block.rows() == 0)
-        return hash_join->joinBlock(block);
+        return IJoinResult::createFromBlock(output_sample_block.cloneEmpty());
 
     materializeBlockInplace(block);
 
@@ -528,8 +521,10 @@ JoinResultPtr GraceHashJoin::joinBlock(Block block)
     flushBlocksToBuckets<JoinTableSide::Left>(blocks, buckets);
     blocks.clear();
 
-    auto res = hash_join->joinBlock(std::move(block));
-    return res;
+    /// All rows went to disk. Leave first-probe initialization to a block with actual local lookups.
+    if (!block.rows())
+        return IJoinResult::createFromBlock(output_sample_block.cloneEmpty());
+    return hash_join->joinBlock(std::move(block));
 }
 
 void GraceHashJoin::setTotals(const Block & block)
@@ -797,7 +792,8 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
         stats.foldIn(*hash_join);
         /// This bucket is about to be released, so its share of the hard cap has to survive it.
         accounted_right_rows += hash_join->getTotalRowCount();
-        accounted_right_bytes += hash_join->getTotalByteCount();
+        accounted_right_bytes += finalized_bucket_build_bytes.value_or(hash_join->getTotalByteCount());
+        finalized_bucket_build_bytes.reset();
     }
 
     if (stop_after_current_bucket)
@@ -837,6 +833,7 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
         if (!table_join->legacyJoinSizeLimitsTriggerSpilling() && !checkSizeLimits())
             stop_after_current_bucket = true;
 
+        finalizeBucketForProbe();
         LOG_TRACE(log, "Loaded bucket {} with {}(/{}) rows, {}",
             bucket_idx, hash_join->getTotalRowCount(), num_rows, ReadableSize(hash_join->getTotalByteCount()));
 
@@ -856,8 +853,7 @@ GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bu
     /// lists by its own id, so the join gets `max_threads` of them.
     auto join = std::make_unique<HashJoin>(
         table_join, right_sample_block, any_take_last_row, reserve_num, bucket_id, HashJoinBuildLayout::oneBucket(max_threads));
-    /// A bucket that outgrows memory is rebucketed, which reads its right blocks back out - and that
-    /// can happen at any point, so these blocks are never dropped.
+    /// Building or repartitioning the bucket can still read its right blocks back out.
     join->keepRightBlocksForAnotherAlgorithm();
     return join;
 }
@@ -871,7 +867,7 @@ bool GraceHashJoin::canForceRepartition() const
 {
     /// A forced split must not fail the query, so skip it once the bucket count is at the limit. Nor
     /// after `join_overflow_mode = 'break'` latched: the halves it would flush are about to be dropped.
-    return hash_join && !stop_after_current_bucket && hash_join->getTotalRowCount() > 1
+    return !initial_build_finished && hash_join && !stop_after_current_bucket && hash_join->getTotalRowCount() > 1
         && getNumBuckets() * 2 <= max_num_buckets;
 }
 
@@ -1038,12 +1034,54 @@ GraceHashJoin::Buckets GraceHashJoin::getCurrentBuckets() const
     return buckets;
 }
 
+void GraceHashJoin::finalizeBucketForProbe()
+{
+    if (stop_after_current_bucket)
+        return;
+
+    size_t limit = table_join->sizeLimits().max_bytes;
+    if (limit && !table_join->legacyJoinSizeLimitsTriggerSpilling())
+    {
+        const size_t previous_build_bytes = accounted_right_bytes.load();
+        if (previous_build_bytes >= limit)
+            return;
+        limit -= previous_build_bytes;
+    }
+    if (external_join_threshold && (!limit || external_join_threshold < limit))
+        limit = external_join_threshold;
+
+    /// Repartitioning has finished for this map. Other buckets can still grow and split. Each
+    /// map sees only its actual probe blocks, which delayed replay scatters under the final modulus.
+    /// Preserve its original charge when it is released, including any blocks kept for repartition.
+    finalized_bucket_build_bytes = hash_join->getTotalByteCount();
+    hash_join->dropRightBlocksKeptForAnotherAlgorithm(limit);
+}
+
 void GraceHashJoin::onBuildPhaseFinish()
 {
-    // It cannot be called concurrently with other IJoin methods
+    /// Only build processors register the join with the spill scheduler. Seal the initial bucket
+    /// against any last forced split before its probe can start.
+    {
+        std::lock_guard lock(hash_join_mutex);
+        initial_build_finished = true;
+    }
     if (!hash_join)
         return;
 
     hash_join->onBuildPhaseFinish();
+    if (!hasPostBuildPhase())
+        finalizeBucketForProbe();
+}
+
+bool GraceHashJoin::hasPostBuildPhase() const
+{
+    /// A fixed map or shared runtime filter for just one of several partitions cannot represent the whole build.
+    return hash_join && getNumBuckets() == 1 && hash_join->hasPostBuildPhase();
+}
+
+void GraceHashJoin::runPostBuildPhase()
+{
+    hash_join->runPostBuildPhase();
+    finalizeBucketForProbe();
 }
 }

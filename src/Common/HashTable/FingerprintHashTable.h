@@ -17,6 +17,11 @@
 #include <emmintrin.h>
 #endif
 
+namespace DB
+{
+class ReadBuffer;
+}
+
 namespace FingerprintHashTableDetails
 {
 inline constexpr size_t group_width = 16;
@@ -31,12 +36,12 @@ constexpr size_t indexBytes(size_t capacity)
 /// An experimental read index over the ordinary table's cells and collision chains.
 /// Build, payload construction, iteration and offsets retain the underlying table's contract.
 /// `prepareFingerprints` seals a snapshot after build; mutation invalidates that snapshot.
-template <typename BaseTable, bool simd, typename MetadataAllocator = HashTableAllocator>
+template <typename BaseTable, bool simd, typename MetadataAllocator = HashTableAllocator, unsigned tag_shift = 24>
 class FingerprintHashTable : public BaseTable
 {
     using Key = typename BaseTable::key_type;
     using Cell = typename BaseTable::cell_type;
-    static_assert(std::is_same_v<Key, UInt64>);
+    static_assert(std::is_same_v<Key, UInt32> || std::is_same_v<Key, UInt64>);
 
     struct MetadataDeleter
     {
@@ -63,17 +68,17 @@ class FingerprintHashTable : public BaseTable
 
     static uint8_t fingerprint(size_t hash)
     {
-        /// Hardware CRC has 32 meaningful bits. Its upper byte is independent of small-table bucket bits.
+        /// The caller chooses a CRC byte outside the bits used to route a key to its bucket.
         /// Arm SIMD preserves all nonzero tag bytes; scalar and SSE2 retain the original low-bit mapping.
         /// Equality always checks the full key.
 #if defined(__aarch64__)
         if constexpr (simd)
         {
-            const uint8_t tag = static_cast<uint8_t>(hash >> 24);
+            const uint8_t tag = static_cast<uint8_t>(hash >> tag_shift);
             return tag == 0 ? 1 : tag;
         }
 #endif
-        return static_cast<uint8_t>((hash >> 24) | 1);
+        return static_cast<uint8_t>((hash >> tag_shift) | 1);
     }
 
     static unsigned equalMask(const uint8_t * data, uint8_t needle)
@@ -155,11 +160,11 @@ public:
 
     FingerprintHashTable() = default;
 
-    /// All allocation precedes the nonthrowing ownership transfer. Nonzero cell addresses and all offsets survive.
-    /// The embedded zero cell moves before any probe handle may escape.
-    explicit FingerprintHashTable(BaseTable & source)
+    /// Build the read index without changing the source. A partitioned map can prepare all buckets before moving any cells.
+    using PreparedIndex = std::unique_ptr<uint8_t, MetadataDeleter>;
+
+    static PreparedIndex prepareIndex(const BaseTable & source)
     {
-        static_assert(std::is_nothrow_move_assignable_v<BaseTable>);
         const size_t capacity = source.getBufferSizeInCells();
         chassert(capacity >= width);
         const size_t bytes = FingerprintHashTableDetails::indexBytes(capacity);
@@ -173,9 +178,21 @@ public:
                 next.get()[offset - 1] = fingerprint(source.hash(cell->getKey()));
         }
         std::memcpy(next.get() + capacity, next.get(), width - 1);
-        static_cast<BaseTable &>(*this) = std::move(source);
-        metadata = std::move(next);
-        active_metadata.store(metadata.get(), std::memory_order_relaxed);
+        return next;
+    }
+
+    /// The embedded zero cell moves before any reader can obtain its address. Other cell addresses stay valid.
+    FingerprintHashTable(BaseTable && source, PreparedIndex && index) noexcept
+        : BaseTable(std::move(source))
+        , metadata(std::move(index))
+        , active_metadata(metadata.get())
+    {
+        static_assert(std::is_nothrow_move_constructible_v<BaseTable>);
+    }
+
+    explicit FingerprintHashTable(BaseTable & source)
+        : FingerprintHashTable(std::move(source), prepareIndex(source))
+    {
     }
 
     FingerprintHashTable(FingerprintHashTable && other) noexcept
@@ -207,9 +224,9 @@ public:
         return active_metadata.load(std::memory_order_relaxed) != nullptr;
     }
 
-    ConstLookupResult findInBase(const Key & key) const
+    ConstLookupResult findInBase(const Key & key, size_t hash) const
     {
-        return BaseTable::find(key);
+        return BaseTable::find(key, hash);
     }
 
     void prepareFingerprints()
@@ -345,8 +362,8 @@ namespace DB
 {
 template <typename...> struct HasConstructorOfNumberOfElements;
 
-template <typename Base, bool simd, typename Allocator>
-struct HasConstructorOfNumberOfElements<FingerprintHashTable<Base, simd, Allocator>>
+template <typename Base, bool simd, typename Allocator, unsigned tag_shift>
+struct HasConstructorOfNumberOfElements<FingerprintHashTable<Base, simd, Allocator, tag_shift>>
     : HasConstructorOfNumberOfElements<Base>
 {
 };

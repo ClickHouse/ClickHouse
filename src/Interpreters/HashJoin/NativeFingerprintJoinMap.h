@@ -5,80 +5,106 @@
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/TwoLevelHashTable.h>
 
-template <typename Mapped, bool simd>
+#include <array>
+#include <bitset>
+
+template <typename Key, typename Mapped, bool simd, size_t bucket_bits>
 struct NativeFingerprintJoinTypes
 {
-    using Hash = HashCRC32<UInt64>;
-    using Grower = HashTableGrowerWithPrecalculation<>;
-    using Cell = std::conditional_t<std::is_same_v<Mapped, VoidMapped>, HashTableCell<UInt64, Hash>, HashMapCell<UInt64, Mapped, Hash>>;
+    static_assert(bucket_bits == 0 || bucket_bits == DEFAULT_BITS_FOR_BUCKET);
+    using Hash = HashCRC32<Key>;
+    using Grower = std::conditional_t<bucket_bits == 0, HashTableGrowerWithPrecalculation<>, TwoLevelHashTableGrower<1>>;
+    using Cell = std::conditional_t<std::is_same_v<Mapped, VoidMapped>, HashTableCell<Key, Hash>, HashMapCell<Key, Mapped, Hash>>;
     using Table = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
-        HashSetTable<UInt64, Cell, Hash, Grower, HashTableAllocator>,
-        HashMapTable<UInt64, Cell, Hash, Grower, HashTableAllocator>>;
-    using Impl = FingerprintHashTable<Table, simd>;
-    using Base = TwoLevelHashTable<UInt64, Cell, Hash, Grower, HashTableAllocator, Impl, 0>;
+        HashSetTable<Key, Cell, Hash, Grower, HashTableAllocator>,
+        HashMapTable<Key, Cell, Hash, Grower, HashTableAllocator>>;
+    /// In a partitioned table the high CRC byte is constant within a bucket.
+    using Impl = FingerprintHashTable<Table, simd, HashTableAllocator, 24 - bucket_bits>;
+    using Base = TwoLevelHashTable<Key, Cell, Hash, Grower, HashTableAllocator, Impl, bucket_bits>;
 };
 
-template <typename Mapped, bool simd>
-class NativeFingerprintJoinMap : public NativeFingerprintJoinTypes<Mapped, simd>::Base
+template <typename Key, typename Mapped, bool simd, size_t bucket_bits = 0>
+class NativeFingerprintJoinMap : public NativeFingerprintJoinTypes<Key, Mapped, simd, bucket_bits>::Base
 {
-    using Base = typename NativeFingerprintJoinTypes<Mapped, simd>::Base;
-    using Impl = typename NativeFingerprintJoinTypes<Mapped, simd>::Impl;
-    using Table = typename NativeFingerprintJoinTypes<Mapped, simd>::Table;
+    using Types = NativeFingerprintJoinTypes<Key, Mapped, simd, bucket_bits>;
+    using Base = typename Types::Base;
+    using Table = typename Types::Table;
+    using Impl = typename Types::Impl;
+
+    template <typename Source>
+    static auto prepareBuckets(Source & source, const std::bitset<Base::NUM_BUCKETS> & selected)
+    {
+        static_assert(Source::NUM_BUCKETS == Base::NUM_BUCKETS);
+        static_assert(std::is_same_v<std::remove_reference_t<decltype(source.impls[0])>, Table>);
+        std::array<typename Impl::PreparedIndex, Base::NUM_BUCKETS> indexes;
+        for (size_t bucket = 0; bucket < Base::NUM_BUCKETS; ++bucket)
+            if (selected[bucket])
+                indexes[bucket] = Impl::prepareIndex(source.impls[bucket]);
+
+        /// A late allocation failure leaves every source bucket intact. Moving cells begins only after this loop.
+        return [&source, prepared = std::move(indexes)](size_t bucket) mutable noexcept
+        {
+            return Impl(std::move(source.impls[bucket]), std::move(prepared[bucket]));
+        };
+    }
 
 public:
     using Base::Base;
+    using Base::NUM_BUCKETS;
     static constexpr bool uses_simd = simd;
 
     NativeFingerprintJoinMap() = default;
 
     template <typename Source>
-    explicit NativeFingerprintJoinMap(Source & source)
+    explicit NativeFingerprintJoinMap(Source & source) requires (bucket_bits == 0)
+        : NativeFingerprintJoinMap(source, std::bitset<1>{1})
     {
-        static_assert(std::extent_v<decltype(source.impls)> == 1);
-        static_assert(std::is_same_v<std::remove_reference_t<decltype(source.impls[0])>, Table>);
-        static_assert(std::is_nothrow_move_assignable_v<Impl>);
-        /// Allocate the outer prefix before `Impl` transfers the source cell allocation.
-        /// One-bucket `offsetInternal` delegates directly to the child, including zero offset 0.
-        this->bucket_cells_prefix.assign(1, 0);
-        Impl prepared(source.impls[0]);
-        this->impls[0] = std::move(prepared);
     }
 
-    [[nodiscard]] bool fingerprintsEnabled() const
+    template <typename Source>
+    NativeFingerprintJoinMap(Source & source, const std::bitset<NUM_BUCKETS> & selected)
+        : Base(prepareBuckets(source, selected), std::make_index_sequence<NUM_BUCKETS>{})
     {
-        return this->impls[0].fingerprintsEnabled();
+        /// Preserve the offset numbering used by right-side match flags.
+        this->bucket_cells_prefix.swap(source.bucket_cells_prefix);
     }
 
-    [[nodiscard]] bool disableFingerprints() const
+    [[nodiscard]] bool fingerprintsEnabled(size_t bucket = 0) const
     {
-        return this->impls[0].disableFingerprints();
+        return this->impls[bucket].fingerprintsEnabled();
     }
 
-    typename Base::ConstLookupResult findInBase(const UInt64 & key) const
+    [[nodiscard]] bool disableFingerprints(size_t bucket = 0) const
     {
-        return this->impls[0].findInBase(key);
+        return this->impls[bucket].disableFingerprints();
     }
 
-    void prepareFingerprints()
+    typename Base::ConstLookupResult findInBase(const Key & key) const
     {
-        this->impls[0].prepareFingerprints();
+        const size_t hash = this->hash(key);
+        const size_t bucket = Base::getBucketFromHash(hash);
+        return this->impls[bucket].findInBase(key, hash);
+    }
+
+    [[nodiscard]] size_t getBufferSizeInBytes() const
+    {
+        /// Alongside the allocated bytes, each bucket keeps ownership and an atomic pointer for readers.
+        return Base::getBufferSizeInBytes() + NUM_BUCKETS * (sizeof(Impl) - sizeof(Table));
     }
 
     [[nodiscard]] size_t fingerprintBytes() const
     {
-        return this->impls[0].fingerprintBytes();
-    }
-
-    template <typename Func>
-    void forEachMapped(Func && func)
-    {
-        this->impls[0].forEachMapped(std::forward<Func>(func));
+        size_t bytes = 0;
+        for (const auto & impl : this->impls)
+            bytes += impl.fingerprintBytes();
+        return bytes;
     }
 
     template <typename Func>
     void forEachValue(Func && func)
     {
-        this->impls[0].forEachValue(std::forward<Func>(func));
+        for (auto & impl : this->impls)
+            impl.forEachValue(func);
     }
 };

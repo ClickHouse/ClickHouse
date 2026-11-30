@@ -1,0 +1,30 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <max_block_size>65536</max_block_size>
+        <join_algorithm>auto</join_algorithm>
+        <hash_join_layout>serial</hash_join_layout>
+        <max_bytes_before_external_join>0</max_bytes_before_external_join>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+        <query_plan_join_swap_table>0</query_plan_join_swap_table>
+        <query_plan_optimize_join_order_limit>1</query_plan_optimize_join_order_limit>
+        <query_plan_convert_join_to_in>0</query_plan_convert_join_to_in>
+    </settings>
+    <create_query>CREATE TABLE fp32_build (k UInt32, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE fp32_probe (id UInt64, rare UInt32, frequent UInt32, nullable_rare Nullable(UInt32)) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO fp32_build SELECT toUInt32(number * 2654435761), number FROM numbers(131072)</fill_query>
+    <fill_query>
+        INSERT INTO fp32_probe SELECT number,
+            toUInt32(if(number % 32 = 0, number % 131072, number + 131072) * 2654435761) AS rare_key,
+            toUInt32(if(number % 2 = 0, number % 131072, number + 131072) * 2654435761),
+            if(number % 4 = 1, NULL, rare_key)
+        FROM numbers(4194304)
+    </fill_query>
+    <drop_query>DROP TABLE IF EXISTS fp32_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fp32_build</drop_query>
+    <query>SELECT count(), sum(p.id), sum(b.v) FROM fp32_probe AS p ALL INNER JOIN fp32_build AS b ON p.rare = b.k</query>
+    <query>SELECT count(), sum(p.id), sum(b.v) FROM fp32_probe AS p ALL INNER JOIN fp32_build AS b ON p.nullable_rare = b.k</query>
+    <query>SELECT count(), sum(p.id) FROM fp32_probe AS p LEFT ANTI JOIN fp32_build AS b ON p.frequent = b.k</query>
+    <query>SELECT count(), sum(p.id), sum(b.v) FROM fp32_probe AS p FULL ALL JOIN fp32_build AS b ON p.frequent = b.k</query>
+</test>

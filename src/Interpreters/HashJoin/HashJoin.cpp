@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -11,6 +12,7 @@
 #include <base/getL2CacheSize.h>
 #include <base/scope_guard.h>
 #include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/replaceNegativeZeros.h>
@@ -89,6 +91,7 @@ namespace ProfileEvents
     extern const Event HashJoinAutoFingerprintInitialDistinctKeys;
     extern const Event HashJoinAutoFingerprintProbeEstimate;
     extern const Event HashJoinAutoFingerprintCapacity;
+    extern const Event HashJoinAutoFingerprintBlockBudget;
 }
 
 namespace DB
@@ -461,22 +464,28 @@ HashJoin::HashJoin(
     }
 
     const auto query_context = CurrentThread::tryGetQueryContext();
-    const UInt64 fingerprint_mode = table_join->getFingerprintMode();
-    if (fingerprint_mode > 4 || fingerprint_mode == 3)
+    const UInt64 requested_mode = table_join->getFingerprintMode();
+    if (requested_mode > 4 || requested_mode == 3)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `experimental_join_fingerprint_mode` must be 0, 1, 2 or 4");
-    const bool fingerprint_eligible = fingerprint_mode && !build_layout.two_level && table_join->oneDisjunct()
-        && *selected_join_method == Type::key64;
-    if (fingerprint_eligible && fingerprint_mode == 4 && query_context && query_context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY
-        && table_join->getMixedJoinExpression() == nullptr
-        && ((kind == JoinKind::Inner && strictness == JoinStrictness::All)
-            || (kind == JoinKind::Left && strictness == JoinStrictness::Semi)))
+    if (requested_mode)
     {
-        auto_fingerprint = true;
-        estimated_probe_rows = estimated_probe_rows_;
+        if (!table_join->oneDisjunct())
+            fingerprint_decision.store("multiple lookup maps per probe row", std::memory_order_relaxed);
+        else if (strictness == JoinStrictness::Asof)
+            fingerprint_decision.store("ASOF lookup", std::memory_order_relaxed);
+        else if (table_join->isSpecialStorage())
+            fingerprint_decision.store("shared storage", std::memory_order_relaxed);
+        else if (*selected_join_method != Type::key32 && *selected_join_method != Type::key64)
+            fingerprint_decision.store("unsupported physical key", std::memory_order_relaxed);
+        else
+        {
+            fingerprint_mode = requested_mode;
+            fingerprint_decision.store("awaiting a local probe block", std::memory_order_relaxed);
+            /// A shard can use the rows delivered to its own join. An initiator estimate can include rows sent to other shards.
+            if (query_context && query_context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
+                estimated_probe_rows = estimated_probe_rows_;
+        }
     }
-    /// Forced modes choose the map before build. A wrapping algorithm owns its build and repartition limits.
-    if (fingerprint_eligible && fingerprint_mode < 4 && strictness != JoinStrictness::Asof && !isUsedByAnotherAlgorithm())
-        *selected_join_method = fingerprint_mode == 2 ? Type::fingerprint_key64 : Type::scalar_fingerprint_key64;
 
     const auto maps_kind = getMapsKind();
     data->tables.reserve(disjuncts_num);
@@ -734,8 +743,9 @@ bool HashJoin::mustKeepRightBlocks() const
 /// take them - which is until the build phase ends: `JoinSwitcher` and `SpillingHashJoin` both take
 /// them out of `addBlockToJoin`, and `GraceHashJoin` while it rebuckets one. Once the wrapper has
 /// settled on this join, they are dead weight for the whole probe phase, so it says so and they go.
-void HashJoin::dropRightBlocksKeptForAnotherAlgorithm()
+void HashJoin::dropRightBlocksKeptForAnotherAlgorithm(size_t retained_join_byte_limit)
 {
+    retained_fingerprint_byte_limit = retained_join_byte_limit;
     right_blocks_may_be_taken = false;
     if (!data || getMapsKind() != JoinMapsKind::Set)
         return;
@@ -873,6 +883,16 @@ StepAnalysisReport HashJoin::getAnalysisReport() const
     MetricList hash_table_metrics;
     hash_table_metrics.emplace_back(MetricKey::UniqueKeys, getTotalRowCount());
     hash_table_metrics.emplace_back(MetricKey::Memory, getPeakBuildBytes());
+    if (const auto * decision = fingerprint_decision.load(std::memory_order_relaxed))
+    {
+        hash_table_metrics.emplace_back(MetricKey::FingerprintLookup, String(decision));
+        const auto & table = *data->tables.front();
+        if (const auto prepared = table.preparedFingerprintBuckets())
+        {
+            hash_table_metrics.emplace_back(MetricKey::FingerprintBuckets, prepared);
+            hash_table_metrics.emplace_back(MetricKey::ActiveFingerprintBuckets, table.activeFingerprintBuckets());
+        }
+    }
     report.push_back({MetricGroupKey::HashTable, std::move(hash_table_metrics)});
 
     return report;
@@ -1296,7 +1316,6 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
     if (!context.joinChecksLimits())
         return true;
     shrinkStoredBlocksToFit(total_bytes, /*force_optimize=*/false, context.getStream());
-    total_bytes += data->tables.front()->fingerprintReservationBytes();
     return table_join->sizeLimits().check(total_rows, total_bytes, "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
 }
 
@@ -1570,188 +1589,441 @@ JoinResultPtr HashJoin::joinBlock(Block block)
 namespace
 {
 
-std::pair<size_t, size_t> sampleAutoFingerprintKeys(
-    const ScatteredBlock & block, const ColumnUInt64 & keys, const HashJoinTable & table, std::span<UInt64> sampled_keys)
+/// The numeric key getter probes signed values by their underlying 32- or 64-bit pattern.
+struct FingerprintProbeKeys
 {
-    const auto [samples, hits] = table.sampleKey64(block, keys, sampled_keys);
-    if (samples)
+    std::string_view data;
+    const NullMap * nulls;
+    JoinCommon::JoinMask mask;
+    bool narrow;
+
+    bool eligible(size_t source_row) const
     {
-        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSampleRows, samples);
-        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSampleHits, hits);
+        return (!nulls || !(*nulls)[source_row]) && !mask.isRowFiltered(source_row);
     }
-    return {samples, hits};
-}
 
-size_t countDistinctSampleKeys(std::span<UInt64> keys)
+    UInt64 key(size_t source_row) const
+    {
+        if (narrow)
+            return unalignedLoad<UInt32>(data.data() + source_row * sizeof(UInt32));
+        return unalignedLoad<UInt64>(data.data() + source_row * sizeof(UInt64));
+    }
+
+    size_t bucket(UInt64 value) const
+    {
+        using Router = HashJoin::JoinTwoLevelHashMap<UInt64, VoidMapped, HashCRC32<UInt64>>;
+        const size_t hash = narrow ? HashCRC32<UInt32>{}(static_cast<UInt32>(value)) : HashCRC32<UInt64>{}(value);
+        return Router::getBucketFromHash(hash);
+    }
+
+    [[maybe_unused]] size_t countEligible(const ScatteredBlock & block) const
+    {
+        if (!nulls && mask.getKind() == JoinCommon::JoinMask::Kind::AllTrue)
+            return block.rows();
+        size_t count = 0;
+        for (size_t i = 0; i < block.rows(); ++i)
+            count += eligible(block.getSelector()[i]);
+        return count;
+    }
+};
+
+std::optional<FingerprintProbeKeys> fingerprintProbeKeys(
+    const ScatteredBlock & block, const TableJoin & table_join, HashJoin::Type type)
 {
-    std::sort(keys.begin(), keys.end());
-    return std::unique(keys.begin(), keys.end()) - keys.begin();
+    const auto & clause = table_join.getOnlyClause();
+    if (clause.key_names_left.size() != 1)
+        return {};
+    const auto & source = block.getSourceBlock();
+    const IColumn * column = source.getByName(clause.key_names_left.front()).column.get();
+    const NullMap * nulls = nullptr;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
+    {
+        nulls = &nullable->getNullMapData();
+        column = &nullable->getNestedColumn();
+    }
+
+    const bool narrow = type == HashJoin::Type::key32 || type == HashJoin::Type::fingerprint_key32
+        || type == HashJoin::Type::two_level_key32 || type == HashJoin::Type::two_level_fingerprint_key32;
+    if (narrow ? !(typeid_cast<const ColumnUInt32 *>(column) || typeid_cast<const ColumnInt32 *>(column))
+               : !(typeid_cast<const ColumnUInt64 *>(column) || typeid_cast<const ColumnInt64 *>(column)))
+        return {};
+
+    return FingerprintProbeKeys{column->getRawData(), nulls, JoinCommon::getColumnAsMask(source, clause.condColumnNames().first), narrow};
 }
 
+struct FingerprintSample
+{
+    size_t source;
+    size_t eligible;
+    size_t hits;
+    size_t distinct;
+};
+
+template <typename Callback>
+size_t visitFingerprintSample(const ScatteredBlock & block, const FingerprintProbeKeys & keys, size_t max_size, Callback && visit)
+{
+    const size_t rows = block.rows();
+    const size_t target = std::min(rows, max_size);
+    if (!target)
+        return 0;
+    /// Bound the number of source positions, including rows skipped by the ordinary probe.
+    /// An odd stride visits every position once; mixing the high bits exposes short repeated-key cycles.
+    const size_t mask = std::bit_ceil(rows) - 1;
+    const auto shift = (std::bit_width(mask) + 1) / 2;
+    size_t position = 0x243f6a8885a308d3ULL & mask;
+    size_t sampled = 0;
+    while (sampled < target)
+    {
+        const size_t row = position ^ (position >> shift);
+        if (row < rows)
+        {
+            ++sampled;
+            const size_t source_row = block.getSelector()[row];
+            if (keys.eligible(source_row))
+                visit(keys.key(source_row));
+        }
+        position = (position + 0x9e3779b97f4a7c15ULL) & mask;
+    }
+    return sampled;
+}
+
+FingerprintSample summarizeFingerprintKeys(const HashJoinTable & table, std::span<UInt64> values, size_t source)
+{
+    const size_t eligible = values.size();
+    const size_t hits = table.countFingerprintSampleHits(values);
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSampleRows, eligible);
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSampleHits, hits);
+    std::sort(values.begin(), values.end());
+    return {source, eligible, hits, static_cast<size_t>(std::unique(values.begin(), values.end()) - values.begin())};
+}
+
+FingerprintSample sampleFingerprintKeys(
+    const ScatteredBlock & block, const FingerprintProbeKeys & keys, const HashJoinTable & table, std::span<UInt64> buffer)
+{
+    size_t eligible = 0;
+    const size_t source = visitFingerprintSample(block, keys, buffer.size(), [&](UInt64 key) { buffer[eligible++] = key; });
+    return summarizeFingerprintKeys(table, buffer.first(eligible), source);
+}
+
+/// Count-sort a single bounded source sample. Each eligible key belongs to exactly one physical bucket.
+template <size_t SampleSize, typename Callback>
+void visitPartitionSamples(const ScatteredBlock & block, const FingerprintProbeKeys & keys, Callback && visit)
+{
+    std::array<UInt64, SampleSize> values;
+    std::array<UInt8, SampleSize> buckets;
+    std::array<size_t, NUM_HASH_TABLE_BUCKETS + 1> offsets{};
+    size_t eligible = 0;
+    const size_t source = visitFingerprintSample(block, keys, SampleSize, [&](UInt64 key)
+    {
+        const auto bucket = static_cast<UInt8>(keys.bucket(key));
+        values[eligible] = key;
+        buckets[eligible++] = bucket;
+        ++offsets[bucket + 1];
+    });
+    std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+    auto positions = offsets;
+    std::array<UInt64, SampleSize> ordered;
+    for (size_t i = 0; i < eligible; ++i)
+        ordered[positions[buckets[i]]++] = values[i];
+    for (size_t bucket = 0; bucket < NUM_HASH_TABLE_BUCKETS; ++bucket)
+        if (offsets[bucket + 1] != offsets[bucket])
+            visit(bucket, std::span(ordered).subspan(offsets[bucket], offsets[bucket + 1] - offsets[bucket]), source);
+}
+
+UInt64 sampledProbeBudget(UInt64 budget, size_t eligible, size_t source)
+{
+    return (budget / source) * eligible + (budget % source) * eligible / source;
+}
+
+}
+
+bool HashJoin::fingerprintIndexFits(size_t bytes) const
+{
+    /// During adoption both wrappers exist. The existing cell buffers transfer without another allocation.
+    const size_t wrapper = data->tables.front()->fingerprintWrapperBytes();
+    if (bytes > std::numeric_limits<size_t>::max() - wrapper)
+        return false;
+    bytes += wrapper;
+    const size_t current_bytes = getTotalByteCount();
+    const auto exceeds = [&](size_t limit) { return limit && (current_bytes >= limit || bytes > limit - current_bytes); };
+    if (exceeds(table_join->sizeLimits().max_bytes) || exceeds(table_join->maxBytesBeforeExternalJoin()) || exceeds(retained_fingerprint_byte_limit))
+        return false;
+    auto available = getCurrentQueryAvailableMemory();
+    return !available || bytes <= *available;
+}
+
+void HashJoin::rejectAutoFingerprints(const char * reason)
+{
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintRejected);
+    fingerprint_decision.store(reason, std::memory_order_relaxed);
+    LOG_TEST(log, "{}Automatic fingerprint lookup declined: {}", instance_log_id, reason);
 }
 
 void HashJoin::selectAutoFingerprints([[maybe_unused]] const ScatteredBlock & block)
 {
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCandidates);
-    auto reject = [&](const char * reason)
-    {
-        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintRejected);
-        LOG_TEST(log, "{}Automatic fingerprint lookup declined: {}", instance_log_id, reason);
-    };
 #if !defined(__aarch64__)
-    reject("no native performance calibration for this architecture");
-    return;
+    rejectAutoFingerprints("no native performance calibration for this architecture");
 #else
-    if (!build_phase_finished || build_layout.two_level || data->tables.size() != 1
-        || keyType() != Type::key64 || from_storage_join || data.use_count() != 1)
-    {
-        reject("post-build method is not an exclusively owned ordinary key64 table");
-        return;
-    }
+    auto & table = *data->tables.front();
+    if (from_storage_join || data.use_count() != 1 || !table.canPrepareFingerprintIndex())
+        return rejectAutoFingerprints("final map is empty, fixed, shared, or has an unsupported key or layout");
+
     if (estimated_probe_rows)
         ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintProbeEstimate, *estimated_probe_rows);
-    if (!estimated_probe_rows || *estimated_probe_rows < block.rows())
-    {
-        reject("missing or inconsistent probe-row estimate");
-        return;
-    }
-    const auto & clause = table_join->getOnlyClause();
-    if (clause.key_names_left.size() != 1 || !clause.condColumnNames().first.empty())
-    {
-        reject("unsupported probe key or ON mask");
-        return;
-    }
-    const auto & probe_column = block.getSourceBlock().getByName(clause.key_names_left.front()).column;
-    if (isColumnConst(*probe_column))
-    {
-        reject("constant probe column");
-        return;
-    }
-    const auto & column = probe_column;
-    const auto * keys = typeid_cast<const ColumnUInt64 *>(column.get());
+    const bool use_current_block = !estimated_probe_rows || *estimated_probe_rows < block.rows();
+    /// This single-map probe scans the delivered block. NULL and masked rows skip lookup.
+    /// A mixed expression can split the probe early, so its current block is not a lower bound.
+    if (use_current_block && table_join->getMixedJoinExpression())
+        return rejectAutoFingerprints("mixed ON condition can stop before the end of the probe block");
+
+    if (build_layout.two_level)
+        return selectPartitionedFingerprints(block, use_current_block);
+
+    auto keys = fingerprintProbeKeys(block, *table_join, keyType());
     if (!keys)
-    {
-        reject("probe key is not a nonnullable UInt64 column");
-        return;
-    }
+        return rejectAutoFingerprints("unsupported physical probe key");
 
-    auto & table = *data->tables.front();
-    const bool selected = [&]
-    {
-        if (!table.hasExclusiveKey64Map())
-            return false;
-        const size_t capacity = table.bufferSizeInCells();
-        const size_t build_keys = table.keys();
-        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCapacity, capacity);
-        /// Reject an insufficient work budget before doing any sample lookups.
-        if (AutoFingerprintPolicy::select(estimated_probe_rows, build_keys, capacity, AutoFingerprintPolicy::initial_sample_rows, 0)
-            != AutoFingerprintPolicy::Reason::Selected)
-            return false;
-        std::array<UInt64, AutoFingerprintPolicy::initial_sample_rows> sampled_keys{};
-        const auto [samples, hits] = sampleAutoFingerprintKeys(block, *keys, table, sampled_keys);
-        const size_t distinct = countDistinctSampleKeys(std::span(sampled_keys).first(samples));
-        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleRows, samples);
-        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleHits, hits);
-        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialDistinctKeys, distinct);
-        if (distinct * 2 <= samples)
-            return false;
-        const auto reason = AutoFingerprintPolicy::select(estimated_probe_rows, build_keys, capacity, samples, hits);
-        LOG_TEST(log, "{}Automatic fingerprint estimate={}, build={}, capacity={}, sample={}/{}, decision={}",
-            instance_log_id, estimated_probe_rows.value_or(0), build_keys, capacity, hits, samples, static_cast<unsigned>(reason));
-        if (reason != AutoFingerprintPolicy::Reason::Selected)
-            return false;
-        const size_t tag_bytes = FingerprintHashTableDetails::indexBytes(capacity);
-        const size_t current_bytes = getTotalByteCount();
-        auto exceeds_limit = [&](size_t limit)
-        {
-            return limit && (current_bytes >= limit || tag_bytes > limit - current_bytes);
-        };
-        if (exceeds_limit(table_join->sizeLimits().max_bytes) || exceeds_limit(table_join->maxBytesBeforeExternalJoin()))
-            return false;
-        if (auto available = getCurrentQueryAvailableMemory(); available && tag_bytes > *available)
-            return false;
+    const UInt64 source_budget = use_current_block ? keys->countEligible(block) : *estimated_probe_rows;
+    if (use_current_block)
+        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintBlockBudget, source_budget);
+    const size_t capacity = table.bufferSizeInCells();
+    const size_t build_keys = table.keys();
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCapacity, capacity);
+    constexpr size_t sample_rows = AutoFingerprintPolicy::initial_sample_rows;
+    if (AutoFingerprintPolicy::select(source_budget, build_keys, capacity, sample_rows, 0, sample_rows) != AutoFingerprintPolicy::Reason::Selected)
+        return rejectAutoFingerprints(use_current_block ? "current eligible probe block does not repay preparation" : "estimated probe budget does not repay preparation");
 
-        table.prepareAutoFingerprints();
-        return true;
-    }();
-    if (!selected)
-    {
-        reject("work budget, sample, ownership or memory limit rejected preparation");
-        return;
-    }
+    std::array<UInt64, sample_rows> buffer;
+    const auto sample = sampleFingerprintKeys(block, *keys, table, buffer);
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleRows, sample.eligible);
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleHits, sample.hits);
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialDistinctKeys, sample.distinct);
+    if (!sample.eligible || sample.distinct * 2 <= sample.eligible)
+        return rejectAutoFingerprints("few distinct eligible probe keys in sample");
+
+    /// Scale a planner estimate by sampled eligible rows, avoiding overflow in the product.
+    const UInt64 eligible_budget = use_current_block ? source_budget
+        : sampledProbeBudget(source_budget, sample.eligible, sample.source);
+    const auto reason = AutoFingerprintPolicy::select(eligible_budget, build_keys, capacity, sample.eligible, sample.hits, sample.source);
+    LOG_TEST(log, "{}Automatic fingerprint budget={} ({}), build={}, capacity={}, sample={}/{}/{} hits/eligible/source, decision={}",
+        instance_log_id, eligible_budget, use_current_block ? "current block" : "estimated", build_keys, capacity,
+        sample.hits, sample.eligible, sample.source, static_cast<unsigned>(reason));
+    if (reason != AutoFingerprintPolicy::Reason::Selected)
+        return rejectAutoFingerprints("eligible probe budget or sample does not repay preparation");
+    if (!fingerprintIndexFits(FingerprintHashTableDetails::indexBytes(capacity)))
+        return rejectAutoFingerprints("tag array exceeds remaining join or query memory");
+
+    table.prepareFingerprintIndex(true, HashJoinTable::FingerprintBucketMask{1});
+    fingerprint_decision.store("selected", std::memory_order_relaxed);
     recomputeBucketBytes();
     updatePeakBuildBytes(getTotalByteCount());
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSelected);
 #endif
 }
 
+void HashJoin::selectPartitionedFingerprints(const ScatteredBlock & block, bool use_current_block)
+{
+    auto & table = *data->tables.front();
+    auto keys = fingerprintProbeKeys(block, *table_join, keyType());
+    if (!keys)
+        return rejectAutoFingerprints("unsupported physical probe key");
+    if (block.rows() < AutoFingerprintPolicy::initial_sample_rows)
+        return rejectAutoFingerprints("first probe block too short to sample its partitions");
+    const auto geometry = table.fingerprintBuckets();
+    std::array<size_t, NUM_HASH_TABLE_BUCKETS> local_budgets{};
+    if (use_current_block)
+    {
+        size_t eligible = 0;
+        for (size_t i = 0; i < block.rows(); ++i)
+        {
+            const auto row = block.getSelector()[i];
+            if (keys->eligible(row))
+            {
+                ++local_budgets[keys->bucket(keys->key(row))];
+                ++eligible;
+            }
+        }
+        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintBlockBudget, eligible);
+    }
+
+    HashJoinTable::FingerprintBucketMask selected;
+    size_t required = HashJoinTable::fingerprint_bucket_monitor_bytes;
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCapacity, table.bufferSizeInCells());
+    visitPartitionSamples<AutoFingerprintPolicy::initial_sample_rows>(block, *keys, [&](size_t i, std::span<UInt64> values, size_t source)
+    {
+        const auto [build_keys, capacity] = geometry[i];
+        if (!geometry[i].canPrepare())
+            return;
+        /// All other buckets are ineligible for this map. A bucket receives only its own share of estimated work.
+        const UInt64 budget = use_current_block ? local_budgets[i] : sampledProbeBudget(*estimated_probe_rows, values.size(), source);
+        if (AutoFingerprintPolicy::select(budget, build_keys, capacity, values.size(), 0, source) != AutoFingerprintPolicy::Reason::Selected)
+            return;
+        const auto sample = summarizeFingerprintKeys(table, values, source);
+        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleRows, sample.eligible);
+        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialSampleHits, sample.hits);
+        ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintInitialDistinctKeys, sample.distinct);
+        if (sample.distinct * 2 <= sample.eligible)
+            return;
+        if (AutoFingerprintPolicy::select(budget, build_keys, capacity, sample.eligible, sample.hits, source) != AutoFingerprintPolicy::Reason::Selected)
+            return;
+        selected.set(i);
+        required += FingerprintHashTableDetails::indexBytes(capacity);
+    });
+    if (selected.none())
+        return rejectAutoFingerprints("no partition has enough distinct sampled misses and local probe work");
+    if (!fingerprintIndexFits(required))
+        return rejectAutoFingerprints("selected partitions exceed remaining join or query memory");
+
+    table.prepareFingerprintIndex(true, selected, true);
+    recomputeBucketBytes();
+    updatePeakBuildBytes(getTotalByteCount());
+    fingerprint_decision.store("selected partitions", std::memory_order_relaxed);
+    ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintSelected);
+}
+
+void HashJoin::disableFingerprintBucket(size_t bucket)
+{
+    auto & table = *data->tables.front();
+    if (table.disableFingerprints(bucket) && !table.activeFingerprintBuckets())
+        fingerprint_decision.store("disabled after probe pattern changed", std::memory_order_relaxed);
+}
+
+void HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
+{
+    auto & table = *data->tables.front();
+    auto keys = fingerprintProbeKeys(block, *table_join, keyType());
+    if (!keys)
+    {
+        for (size_t i = 0; i < NUM_HASH_TABLE_BUCKETS; ++i)
+            if (table.fingerprintsEnabled(i))
+                disableFingerprintBucket(i);
+        return;
+    }
+    constexpr auto rows = AutoFingerprintPolicy::monitor_sample_rows;
+    visitPartitionSamples<rows>(block, *keys, [&](size_t i, std::span<UInt64> values, size_t source)
+    {
+        if (!table.fingerprintsEnabled(i))
+            return;
+        const auto sample = summarizeFingerprintKeys(table, values, source);
+        const bool frequent_hits = table.frequentFingerprintBucketHits(i, sample.eligible, sample.hits);
+        const bool repeated = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse && sample.eligible >= rows / 2
+            && sample.distinct * rows <= AutoFingerprintPolicy::monitor_max_distinct_for_reuse * sample.eligible;
+        if (frequent_hits || repeated)
+            disableFingerprintBucket(i);
+    });
+}
+
 void HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
 {
     auto & table = *data->tables.front();
-    if (!table.fingerprintsEnabled())
+    if (!table.activeFingerprintBuckets())
         return;
-    const auto & key_name = table_join->getOnlyClause().key_names_left.front();
-    const auto column = block.getSourceBlock().getByName(key_name).column->convertToFullColumnIfConst();
-    const auto * keys = typeid_cast<const ColumnUInt64 *>(column.get());
+    if (build_layout.two_level)
+        return monitorPartitionedFingerprints(block);
+    auto keys = fingerprintProbeKeys(block, *table_join, keyType());
     if (!keys)
     {
-        if (table.disableFingerprints())
-            ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintDisabled);
+        disableFingerprintBucket(0);
         return;
     }
-    std::array<UInt64, AutoFingerprintPolicy::monitor_sample_rows> sampled_keys{};
-    const auto [samples, hits] = sampleAutoFingerprintKeys(block, *keys, table, sampled_keys);
-    const bool frequent_hits = samples && hits * AutoFingerprintPolicy::monitor_sample_rows
-        >= AutoFingerprintPolicy::monitor_disable_hits * samples;
-    /// Repeated misses can stay hot in the ordinary table. Short blocks provide little evidence of periodic reuse.
-    if (frequent_hits || (block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse
-        && countDistinctSampleKeys(std::span(sampled_keys).first(samples)) <= AutoFingerprintPolicy::monitor_max_distinct_for_reuse))
-    {
-        if (table.disableFingerprints())
-            ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintDisabled);
-    }
+    constexpr size_t rows = AutoFingerprintPolicy::monitor_sample_rows;
+    std::array<UInt64, rows> buffer;
+    const auto sample = sampleFingerprintKeys(block, *keys, table, buffer);
+    const bool frequent_hits = sample.eligible && sample.hits * rows >= AutoFingerprintPolicy::monitor_disable_hits * sample.eligible;
+    const bool repeated_keys = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse && sample.eligible >= rows / 2
+        && sample.distinct * rows <= AutoFingerprintPolicy::monitor_max_distinct_for_reuse * sample.eligible;
+    if (frequent_hits || repeated_keys)
+        disableFingerprintBucket(0);
 }
 
 JoinResultPtr HashJoin::runJoinDispatch(ScatteredBlock block)
 {
-    /// `JoiningTransform::transformHeader` dispatches an empty header before build.
-    /// Leave `call_once` untouched there; every post-build reader must cross the barrier.
-    /// A retained in-memory join owns the whole probe stream. A repartitionable Grace bucket never does.
-    if (auto_fingerprint && build_phase_finished && !right_blocks_may_be_taken)
+    auto dispatch = [&]() -> JoinResultPtr
     {
-        bool initialized_here = false;
-        /// Every probe reader crosses this barrier before observing maps or their type.
-        std::call_once(auto_fingerprint_once, [&]
+        JoinResultPtr res;
+        const bool joined = dispatchJoinShape(
+            kind,
+            strictness,
+            getMapsKind(),
+            [&]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
+            { res = HashJoinMethods<kind_, strictness_, Maps>::joinBlockImpl(*this, std::move(block), sample_block_with_columns_to_add); });
+
+        if (!joined)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong JOIN combination: {} {}", strictness, kind);
+
+        return res;
+    };
+
+    /// `JoiningTransform::transformHeader` dispatches an empty header before build.
+    /// A post-build reader must synchronize with a possible change of map type.
+    /// A retained in-memory join owns the whole probe stream. A repartitionable Grace bucket never does.
+    if (fingerprint_mode && build_phase_finished && !right_blocks_may_be_taken)
+    {
+        if (!block.rows())
         {
+            /// An empty dispatch needs the physical map type to construct its header, but yields no cell references.
+            /// Serialize it with publication without consuming the decision for the first populated block.
+            std::lock_guard lock(fingerprint_empty_probe_mutex);
+            if (fingerprint_exception)
+                std::rethrow_exception(fingerprint_exception);
+            return dispatch();
+        }
+        bool initialized_here = false;
+        /// Every populated probe crosses this barrier before observing maps or their type.
+        std::call_once(fingerprint_once, [&]
+        {
+            std::lock_guard lock(fingerprint_empty_probe_mutex);
             /// Memoize failure so waiting readers propagate it instead of retrying allocation or ownership transfer.
             try
             {
-                selectAutoFingerprints(block);
+                if (fingerprint_mode == 4)
+                    selectAutoFingerprints(block);
+                else if (!from_storage_join && data.use_count() == 1)
+                {
+                    /// Forced modes use the same final physical map and memory limits as automatic mode.
+                    auto & table = *data->tables.front();
+                    if (table.canPrepareFingerprintIndex())
+                    {
+                        HashJoinTable::FingerprintBucketMask selected;
+                        size_t required = 0;
+                        const auto buckets = table.fingerprintBuckets();
+                        for (size_t i = 0; i < buckets.size(); ++i)
+                        {
+                            if (!buckets[i].canPrepare())
+                                continue;
+                            selected.set(i);
+                            required += FingerprintHashTableDetails::indexBytes(buckets[i].capacity);
+                        }
+                        if (selected.none() || !fingerprintIndexFits(required))
+                        {
+                            fingerprint_decision.store("no eligible bucket or inadequate memory", std::memory_order_relaxed);
+                            return;
+                        }
+                        table.prepareFingerprintIndex(fingerprint_mode == 2, selected);
+                        fingerprint_decision.store("forced", std::memory_order_relaxed);
+                        recomputeBucketBytes();
+                        updatePeakBuildBytes(getTotalByteCount());
+                    }
+                    else
+                        fingerprint_decision.store("final map is empty, fixed, shared, or has an unsupported key or layout", std::memory_order_relaxed);
+                }
+                else
+                    fingerprint_decision.store("build map is shared", std::memory_order_relaxed);
             }
             catch (...)
             {
-                auto_fingerprint_exception = std::current_exception();
+                fingerprint_exception = std::current_exception();
             }
             initialized_here = true;
         });
-        if (auto_fingerprint_exception)
-            std::rethrow_exception(auto_fingerprint_exception);
-        if (!initialized_here)
+        if (fingerprint_exception)
+            std::rethrow_exception(fingerprint_exception);
+        if (fingerprint_mode == 4 && !initialized_here)
             monitorAutoFingerprints(block);
     }
 
-    JoinResultPtr res;
-    const bool joined = dispatchJoinShape(
-        kind,
-        strictness,
-        getMapsKind(),
-        [&]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
-        { res = HashJoinMethods<kind_, strictness_, Maps>::joinBlockImpl(*this, std::move(block), sample_block_with_columns_to_add); });
-
-    if (!joined)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong JOIN combination: {} {}", strictness, kind);
-
-    return res;
+    return dispatch();
 }
 
 HashJoin::~HashJoin()
@@ -2606,17 +2878,6 @@ bool HashJoin::recordsRowRefsForStats() const
 
 void HashJoin::onBuildPhaseFinish()
 {
-    if (keyType() == Type::fingerprint_key64 || keyType() == Type::scalar_fingerprint_key64)
-    {
-        /// Also check an empty build and callers that defer their limit checks until finalization.
-        /// A final `BREAK` preserves the partial table already accepted at a block boundary.
-        (void)table_join->sizeLimits().check(
-            getTotalRowCount(), getTotalByteCount() + data->tables.front()->fingerprintReservationBytes(),
-            "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
-        data->tables.front()->prepareFingerprints();
-        recomputeBucketBytes();
-    }
-
     freezeMapsForProbing();
     reinitUsedFlags();
 

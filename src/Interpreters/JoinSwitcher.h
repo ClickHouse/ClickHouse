@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mutex>
+#include <optional>
 
 #include <Core/Block.h>
 #include <Interpreters/HashTablesStatistics.h>
@@ -21,7 +22,8 @@ public:
         std::shared_ptr<TableJoin> table_join_,
         SharedHeader right_sample_block_,
         bool any_take_last_row_,
-        const HashJoinStatsCollectingParams & stats_collecting_params_ = {});
+        const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
+        std::optional<UInt64> estimated_probe_rows_ = {});
 
     std::string getName() const override { return "JoinSwitcher"; }
 
@@ -94,6 +96,8 @@ public:
     /// The read-in-order decision is made at plan time (before any switch), so we must be
     /// conservative and never claim to preserve the left stream order. See issue #110662.
     bool preservesLeftBlockOrder() const override { return false; }
+
+    void invalidateAutoFingerprintProbeEstimate() override { join->invalidateAutoFingerprintProbeEstimate(); }
 
     void onBuildPhaseFinish() override;
 

@@ -79,6 +79,9 @@ std::string_view jsonKey(MetricKey key)
         case MetricKey::QError: return "QError";
 
         case MetricKey::UniqueKeys: return "UniqueKeys";
+        case MetricKey::FingerprintLookup: return "FingerprintLookup";
+        case MetricKey::FingerprintBuckets: return "FingerprintBuckets";
+        case MetricKey::ActiveFingerprintBuckets: return "ActiveFingerprintBuckets";
         case MetricKey::Memory: return "Memory";
         case MetricKey::Bytes: return "Bytes";
         case MetricKey::Buckets: return "Buckets";
