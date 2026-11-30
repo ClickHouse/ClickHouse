@@ -371,6 +371,7 @@ Returns the part of the domain that includes top-level subdomains up to the firs
     <public_suffix_list>public_suffix_list.dat</public_suffix_list>
     <!-- NOTE: path is under top_level_domains_path -->
 </top_level_domains_lists>
+```
     
 
 **Syntax**
@@ -413,12 +414,13 @@ Similar to [cutToFirstSignificantSubdomainCustomWithWWW](#cutToFirstSignificantS
 **Configuration example**
 
 ```xml
-{/* <top_level_domains_path>/var/lib/clickhouse/top_level_domains/</top_level_domains_path> */}
+<!-- <top_level_domains_path>/var/lib/clickhouse/top_level_domains/</top_level_domains_path> -->
 <top_level_domains_lists>
-    {/* https://publicsuffix.org/list/public_suffix_list.dat */}
+    <!-- https://publicsuffix.org/list/public_suffix_list.dat -->
     <public_suffix_list>public_suffix_list.dat</public_suffix_list>
-    {/* NOTE: path is under top_level_domains_path */}
+    <!-- NOTE: path is under top_level_domains_path -->
 </top_level_domains_lists>
+```
     
 
 **Syntax**
@@ -684,6 +686,8 @@ Decodes URL-encoded strings using form encoding rules ([RFC-1866](https://www.rf
 decodeURLFormComponent(url)
 ```
 
+**Aliases**: `url_decode`
+
 **Arguments**
 
 - `url` — URL. [`String`](/reference/data-types/string)
@@ -756,6 +760,8 @@ Similar to [`domain`](#domain), but [RFC 3986](https://datatracker.ietf.org/doc/
 ```sql
 domainRFC(url)
 ```
+
+**Aliases**: `url_extract_host`
 
 **Arguments**
 
@@ -900,6 +906,8 @@ Encodes strings using form encoding rules ([RFC-1866](https://www.rfc-editor.org
 ```sql
 encodeURLFormComponent(url)
 ```
+
+**Aliases**: `url_encode`
 
 **Arguments**
 
@@ -1389,6 +1397,8 @@ Examples of typical returned values: http, https, ftp, mailto, tel, magnet.
 protocol(url)
 ```
 
+**Aliases**: `url_extract_protocol`
+
 **Arguments**
 
 - `url` — URL. [`String`](/reference/data-types/string)
@@ -1481,11 +1491,56 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## removeGarbageParametersFromURL {#removeGarbageParametersFromURL}
+
+Introduced in: v26.12.0
+
+Removes URL parameters whose values look like random tokens, such as session IDs, signatures, hashes and JWTs.
+
+A value is removed when both hold:
+- It is hex of at least 16 digits, or base64 of at least 11 characters without padding. A value of hex digits only is checked as hex. Base64 can use the standard or the URL-safe alphabet, with up to two `=` of padding. It can be split by `.` into parts of at least 11 characters each, as in JWT, and the last part can be empty.
+- Its symbol histogram is close to uniform. Letters, digits and other symbols occur in the proportions of a random string, and no symbol repeats much more often than in one.
+
+A removed parameter goes together with one `&` next to it. The `?` and `#` delimiters stay, as with `cutURLParameter`.
+
+Parameters without `=` are kept. Values are not decoded, so `%2B`, `%2F` and `%3D` are not base64 symbols.
+
+Short values that mix letters and digits, such as `BlackFriday2024`, can look random and be removed.
+    
+
+**Syntax**
+
+```sql
+removeGarbageParametersFromURL(url)
+```
+
+**Arguments**
+
+- `url` — URL. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the URL without the parameters whose values look random. [`String`](/reference/data-types/string)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en&ts=1458904227333') AS url;
+```
+
+```response title=Response
+┌─url───────────────────────────────────────────┐
+│ https://example.com/?lang=en&ts=1458904227333 │
+└───────────────────────────────────────────────┘
+```
+
 ## topLevelDomain {#topLevelDomain}
 
 Introduced in: v1.1.0
 
-Extracts the the top-level domain from a URL.
+Extracts the top-level domain from a URL.
 
 <Note>
 The URL can be specified with or without a protocol.
@@ -1531,7 +1586,7 @@ SELECT topLevelDomain('svn+ssh://www.some.svn-hosting.com:80/repo/trunk');
 
 Introduced in: v22.10.0
 
-Extracts the the top-level domain from a URL.
+Extracts the top-level domain from a URL.
 Similar to [`topLevelDomain`](#topLevelDomain), but conforms to [RFC 3986](https://datatracker.ietf.org/doc/html/rfc3986).
     
 
