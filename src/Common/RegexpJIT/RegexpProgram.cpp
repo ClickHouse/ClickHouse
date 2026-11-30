@@ -801,8 +801,9 @@ static size_t programSize(const std::vector<Op> & ops)
 static size_t emittedSize(const std::vector<Op> & ops, size_t follow_size)
 {
     size_t size = follow_size;
-    for (size_t i = ops.size(); i-- > 0;)
+    for (size_t i = ops.size(); i > 0;)
     {
+        --i;
         const Op & op = ops[i];
         if (op.kind == OpKind::Literal)
             size += op.literal.size();
