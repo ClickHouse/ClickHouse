@@ -40,6 +40,12 @@ struct ClientSettings
     /// `hadoop.security.authentication`: `simple` or `kerberos`.
     bool use_kerberos = false;
     String kerberos_ticket_cache_path;
+    /// `ipc.client.fallback-to-simple-auth-allowed`: with Kerberos, whether a server without security is accepted.
+    bool fallback_to_simple_auth_allowed = false;
+    /// `dfs.namenode.kerberos.principal` and `dfs.datanode.kerberos.principal`: the expected principals of the servers,
+    /// `_HOST` is replaced with the host. Any principal is accepted if empty.
+    String namenode_kerberos_principal;
+    String datanode_kerberos_principal;
 
     /// Hadoop IPC to the namenodes and the datanodes.
     Poco::Timespan rpc_connect_timeout;

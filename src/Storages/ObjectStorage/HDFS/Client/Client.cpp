@@ -2,6 +2,7 @@
 #include <Storages/ObjectStorage/HDFS/Client/ErasureCoding.h>
 
 #include <Common/Exception.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
@@ -658,7 +659,7 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
     }
     const size_t range_size = range_end - range_begin;
 
-    VectorWithMemoryTracking<String> buffers(all_units);
+    VectorWithMemoryTracking<StringWithMemoryTracking> buffers(all_units);
     VectorWithMemoryTracking<const UInt8 *> inputs(all_units, nullptr);
     size_t available = 0;
     for (size_t index = 0; index < all_units && available < data_units; ++index)
@@ -692,7 +693,7 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
             "Cannot read the block group {} of the HDFS file {}: only {} of its {} units are available, at least {} are needed",
             group.block.block_id, path, available, all_units, data_units);
 
-    VectorWithMemoryTracking<String> decoded(erased.size(), String(range_size, '\0'));
+    VectorWithMemoryTracking<StringWithMemoryTracking> decoded(erased.size(), StringWithMemoryTracking(range_size, '\0'));
     VectorWithMemoryTracking<UInt8 *> outputs;
     for (auto & buffer : decoded)
         outputs.push_back(reinterpret_cast<UInt8 *>(buffer.data()));

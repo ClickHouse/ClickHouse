@@ -19,7 +19,9 @@
 #include <Poco/Net/HTTPAuthenticationParams.h>
 #include <Poco/RandomStream.h>
 #include <Poco/Net/StreamSocket.h>
+#include <Poco/String.h>
 
+#include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/split.hpp>
 
 #include <atomic>
@@ -370,7 +372,8 @@ gss_cred_id_t acquireCredentials(const String & principal, const String & ticket
 class GSSAPIMechanism : public SaslMechanism
 {
 public:
-    GSSAPIMechanism(const String & protocol, const String & server_id, const Credentials & client_credentials)
+    GSSAPIMechanism(const String & protocol, const String & server_id, const Credentials & client_credentials, String expected_principal_)
+        : expected_principal(std::move(expected_principal_))
     {
         const String service = protocol + "@" + server_id;
         gss_buffer_desc name_buffer{service.size(), const_cast<char *>(service.data())};
@@ -420,6 +423,8 @@ public:
             /// The server is authenticated by the mutual authentication of the context.
             if (established && !(flags & GSS_C_MUTUAL_FLAG))
                 throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos context with HDFS has no mutual authentication");
+            if (established && !expected_principal.empty())
+                checkServerPrincipal();
             return String(static_cast<const char *>(output.value), output.length);
         }
 
@@ -454,6 +459,36 @@ public:
     bool isComplete() const override { return complete; }
 
 private:
+    /// The same as `SaslRpcClient.getServerPrincipal` in Hadoop, but the principal is the authenticated one.
+    void checkServerPrincipal() const
+    {
+        OM_uint32 minor = 0;
+        gss_name_t server = GSS_C_NO_NAME;
+        OM_uint32 major = gss_inquire_context(&minor, context, nullptr, &server, nullptr, nullptr, nullptr, nullptr, nullptr);
+        if (GSS_ERROR(major))
+            throwGSSError("Cannot get the Kerberos principal of HDFS", major, minor);
+        SCOPE_EXIT({ OM_uint32 status = 0; gss_release_name(&status, &server); });
+
+        gss_buffer_desc name{0, nullptr};
+        major = gss_display_name(&minor, server, &name, nullptr);
+        if (GSS_ERROR(major))
+            throwGSSError("Cannot get the Kerberos principal of HDFS", major, minor);
+        SCOPE_EXIT({ OM_uint32 status = 0; gss_release_buffer(&status, &name); });
+
+        /// The realm is compared if both principals have it: the name of a host-based service may have an empty one.
+        const std::string_view principal(static_cast<const char *>(name.value), name.length);
+        const auto split = [](std::string_view full)
+        {
+            const size_t at = full.find('@');
+            return std::pair{full.substr(0, at), at == std::string_view::npos ? std::string_view{} : full.substr(at + 1)};
+        };
+        const auto [server_name, server_realm] = split(principal);
+        const auto [expected_name, expected_realm] = split(expected_principal);
+        if (server_name != expected_name || (!server_realm.empty() && !expected_realm.empty() && server_realm != expected_realm))
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "HDFS has the Kerberos principal {}, expected {}", principal, expected_principal);
+    }
+
+    const String expected_principal;
     gss_name_t target = GSS_C_NO_NAME;
     gss_cred_id_t credentials = GSS_C_NO_CREDENTIAL;
     gss_ctx_id_t context = GSS_C_NO_CONTEXT;
@@ -589,7 +624,11 @@ private:
                 sendConnectionContext(/* with_user= */ method != "TOKEN");
                 return;
             }
-            /// The server does not use security, the same as in libhdfs3: connect again without SASL.
+            /// The server does not use security: connect again without SASL. The same as `Client.Connection.setupIOstreams` in Hadoop.
+            if (client.credentials.use_kerberos && !client.settings->fallback_to_simple_auth_allowed)
+                throw Exception(ErrorCodes::KERBEROS_ERROR,
+                    "HDFS {} asks to fall back to the simple authentication, but Kerberos is configured. "
+                    "Set ipc.client.fallback-to-simple-auth-allowed to allow it", client.getAddress());
             LOG_DEBUG(client.log, "HDFS {} uses the simple authentication, connecting again without SASL", client.getAddress());
             open();
         }
@@ -680,7 +719,8 @@ private:
                     else
                     {
 #if USE_KRB5
-                        mechanism = std::make_unique<GSSAPIMechanism>(chosen->protocol.value_or(""), chosen->server_id.value_or(""), client.credentials);
+                        mechanism = std::make_unique<GSSAPIMechanism>(chosen->protocol.value_or(""), chosen->server_id.value_or(""), client.credentials,
+                            client.getExpectedServerPrincipal());
 #else
                         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without krb5");
 #endif
@@ -801,6 +841,16 @@ RPCClient::~RPCClient() = default;
 String RPCClient::getAddress() const
 {
     return fmt::format("{}:{}", host, port);
+}
+
+/// The keys of the principals are the `KerberosInfo` of the protocols in Hadoop, and `_HOST` is replaced
+/// as in `SecurityUtil.getServerPrincipal`, but with the configured host instead of the canonical one.
+String RPCClient::getExpectedServerPrincipal() const
+{
+    String principal = protocol == "org.apache.hadoop.hdfs.protocol.ClientDatanodeProtocol"
+        ? settings->datanode_kerberos_principal : settings->namenode_kerberos_principal;
+    boost::replace_all(principal, "_HOST", Poco::toLower(host));
+    return principal;
 }
 
 /// The same as `Client.nextCallId` in Hadoop.

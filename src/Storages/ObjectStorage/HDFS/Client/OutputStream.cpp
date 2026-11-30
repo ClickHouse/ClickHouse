@@ -5,6 +5,7 @@
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/Stopwatch.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <base/arithmeticOverflow.h>
 #include <base/sleep.h>
@@ -984,7 +985,7 @@ private:
     VectorWithMemoryTracking<std::unique_ptr<Pipeline>> pipelines;
     VectorWithMemoryTracking<bool> skipped;
     /// The cells of the current stripe: the data cells, then the parity cells.
-    VectorWithMemoryTracking<String> cells;
+    VectorWithMemoryTracking<StringWithMemoryTracking> cells;
 };
 
 }

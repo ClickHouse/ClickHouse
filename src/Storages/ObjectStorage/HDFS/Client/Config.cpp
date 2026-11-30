@@ -121,6 +121,9 @@ ClientSettings::ClientSettings(const Configuration & config_)
     else if (Poco::icompare(authentication, "simple") != 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported value '{}' of hadoop.security.authentication, expected 'simple' or 'kerberos'", authentication);
     kerberos_ticket_cache_path = config.getString("hadoop.security.kerberos.ticket.cache.path", "");
+    fallback_to_simple_auth_allowed = config.getBool("ipc.client.fallback-to-simple-auth-allowed", false);
+    namenode_kerberos_principal = config.getString("dfs.namenode.kerberos.principal", "");
+    datanode_kerberos_principal = config.getString("dfs.datanode.kerberos.principal", "");
 
     rpc_connect_timeout = config.getTimeout("rpc.client.connect.timeout", 600 * 1000);
     /// `rpc.client.timeout` limits the wait for a response. Zero is no timeout.
