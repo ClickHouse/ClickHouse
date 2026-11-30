@@ -42,6 +42,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Core/Settings.h>
 
@@ -396,7 +397,7 @@ void hideLambdaArgumentsShadowingAliasExpression(
 }
 
 /// Original AST of a table expression -> the AST of the table or table function it was resolved to.
-using BoundTableExpressions = std::unordered_map<const IAST *, ASTPtr>;
+using BoundTableExpressions = UnorderedMapWithMemoryTracking<const IAST *, ASTPtr>;
 
 void collectBoundTableExpressions(const QueryTreeNodePtr & node, BoundTableExpressions & bound)
 {
@@ -423,7 +424,7 @@ void collectBoundTableExpressions(const QueryTreeNodePtr & node, BoundTableExpre
 }
 
 /// `db.t AS s` cannot define the table alias `s`, so an aliased operand and the references to its alias are sent as written.
-void collectAliasedInOperands(const IAST & ast, std::unordered_set<const IAST *> & operands)
+void collectAliasedInOperands(const IAST & ast, UnorderedSetWithMemoryTracking<const IAST *> & operands)
 {
     if (const auto * function = ast.as<ASTFunction>(); function && function->arguments && isNameOfInFunction(function->name)
         && function->arguments->children.size() == 2 && !function->arguments->children[1]->tryGetAlias().empty())
@@ -434,7 +435,7 @@ void collectAliasedInOperands(const IAST & ast, std::unordered_set<const IAST *>
 }
 
 void replaceBoundTableExpressions(
-    IAST & ast, const BoundTableExpressions & bound, const std::unordered_set<const IAST *> & aliased_in_operands)
+    IAST & ast, const BoundTableExpressions & bound, const UnorderedSetWithMemoryTracking<const IAST *> & aliased_in_operands)
 {
     if (auto * table_expression = ast.as<ASTTableExpression>())
     {
@@ -466,7 +467,7 @@ void bindViewQuery(QueryTreeNodePtr & query, const ContextPtr & context)
     auto copy = buildQueryTree(ast, view_context);
     ASTPtr rewritten = copy->getOriginalAST();
 
-    std::unordered_set<const IAST *> aliased_in_operands;
+    UnorderedSetWithMemoryTracking<const IAST *> aliased_in_operands;
     collectAliasedInOperands(*rewritten, aliased_in_operands);
 
     /// The tree keeps only the value of a scalar subquery, the analyzer hands the subquery here.

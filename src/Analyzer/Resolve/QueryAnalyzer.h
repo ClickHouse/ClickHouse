@@ -15,6 +15,7 @@
 #include <Parsers/NullsAction.h>
 #include <Functions/IFunction.h>
 #include <base/sanitizer_defs.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace DB
 {
@@ -137,7 +138,7 @@ public:
     void setResolvedScalarSubqueriesSink(QueryTreeNodes * sink) { resolved_scalar_subqueries = sink; }
 
     /// A table reached through the alias of one of these `IN` operands keeps the AST of the operand, not of the reference.
-    void setAliasedInOperands(const std::unordered_set<const IAST *> * operands) { aliased_in_operands = operands; }
+    void setAliasedInOperands(const UnorderedSetWithMemoryTracking<const IAST *> * operands) { aliased_in_operands = operands; }
 
 private:
     /// Utility functions
@@ -436,7 +437,7 @@ private:
     bool parameterized_view_arguments_in_resolve_process = false;
 
     QueryTreeNodes * resolved_scalar_subqueries = nullptr;
-    const std::unordered_set<const IAST *> * aliased_in_operands = nullptr;
+    const UnorderedSetWithMemoryTracking<const IAST *> * aliased_in_operands = nullptr;
 };
 
 }
