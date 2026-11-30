@@ -18,6 +18,15 @@ namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsBool decimal_check_overflow;
+    extern const SettingsBool validate_enum_literals_in_operators;
+    extern const SettingsBool use_variant_default_implementation_for_comparisons;
+    extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
+    extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+    extern const SettingsTimezone session_timezone;
+    extern const SettingsString bool_true_representation;
+    extern const SettingsString bool_false_representation;
+    extern const SettingsBool precise_float_parsing;
 }
 
 namespace ErrorCodes
@@ -37,8 +46,12 @@ class FunctionCaseWithExpression final : public IFunction
 public:
     static constexpr auto name = "caseWithExpression";
 
-    /// Also of the `if` and `multiIf` it is computed with.
-    static constexpr FunctionResultSetting result_settings[] = {Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype};
+    /// Also of the `if`, `multiIf` and `equals` it is computed with.
+    static constexpr FunctionResultSetting result_settings[] = {
+        Setting::use_variant_as_common_type, Setting::allow_lossy_numeric_supertype, Setting::decimal_check_overflow,
+        Setting::validate_enum_literals_in_operators, Setting::use_variant_default_implementation_for_comparisons,
+        Setting::cast_string_to_date_time_mode, Setting::date_time_overflow_behavior, Setting::session_timezone,
+        Setting::bool_true_representation, Setting::bool_false_representation, Setting::precise_float_parsing};
 
     static FunctionPtr create(ContextPtr context_)
     {
@@ -56,16 +69,27 @@ public:
         , use_variant_as_common_type(context_->getSettingsRef()[Setting::use_variant_as_common_type])
     {
     }
-    /// The values are the arguments after each `WHEN` value and the last one.
+    /// The values are the arguments after each `WHEN` value and the last one, and the expression is compared with each `WHEN` value.
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
     {
-        DataTypes values;
-        for (size_t i = 2; i < arguments.size(); i += 2)
-            values.push_back(arguments[i]);
-        if (!arguments.empty())
-            values.push_back(arguments.back());
-        return commonTypeResultDependsOnSetting(setting, values);
+        if (setting == FunctionResultSetting(Setting::use_variant_as_common_type)
+            || setting == FunctionResultSetting(Setting::allow_lossy_numeric_supertype))
+        {
+            DataTypes values;
+            for (size_t i = 2; i < arguments.size(); i += 2)
+                values.push_back(arguments[i]);
+            if (!arguments.empty())
+                values.push_back(arguments.back());
+            return commonTypeResultDependsOnSetting(setting, values);
+        }
+
+        for (size_t i = 1; i + 1 < arguments.size(); i += 2)
+        {
+            if (comparisonResultDependsOnSetting(setting, arguments[0], arguments[i]))
+                return true;
+        }
+        return false;
     }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
