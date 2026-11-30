@@ -96,7 +96,9 @@ ObjectMetadata makeObjectMetadata(const struct stat & file_stat)
     ObjectMetadata object_metadata;
     object_metadata.size_bytes = file_stat.st_size;
     object_metadata.etag = makeETag(file_stat);
-    object_metadata.last_modified = Poco::Timestamp::fromEpochTime(file_stat.st_mtime);
+    /// With the fraction of a second: e.g. the commits of a Delta Lake table take their timestamps, in milliseconds, from here.
+    const auto mtime = getMTime(file_stat);
+    object_metadata.last_modified = Poco::Timestamp(static_cast<Poco::Timestamp::TimeVal>(mtime.tv_sec) * 1'000'000 + mtime.tv_nsec / 1000);
     return object_metadata;
 }
 
