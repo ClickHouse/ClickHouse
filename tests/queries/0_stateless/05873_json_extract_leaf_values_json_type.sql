@@ -53,6 +53,27 @@ SELECT
     countIf(JSONExtractLeafPathsAndValues(j, '^nt|^m\\.|^aj\\[0\\]\\.y') != JSONExtractLeafPathsAndValues(j::String, '^nt|^m\\.|^aj\\[0\\]\\.y'))
 FROM t_leaf_types;
 
+SELECT 'numbers in the text of an array';
+DROP TABLE IF EXISTS t_leaf_numbers;
+CREATE TABLE t_leaf_numbers (j JSON(i Array(Int128), u Array(UInt256), d Array(Decimal(38, 30)), f Array(Float64), m Map(String, Array(Float32)),
+    sb SimpleAggregateFunction(any, Bool), sab Array(SimpleAggregateFunction(any, Bool)), dl Array(Decimal(38, 1)),
+    md Map(String, Array(Decimal(38, 1))), td Array(Tuple(Decimal(38, 1), String)), ajd Array(JSON(x Decimal(38, 1))))) ENGINE = Memory;
+-- The String input reads an integer that does not fit into 64 bits as a string, and -0 as 0.
+-- A decimal with a fraction is a number even if its Float64 prints as such an integer.
+INSERT INTO t_leaf_numbers VALUES ('{"i": ["170141183460469231731687303715884105727", -5, "-9223372036854775808", "-9223372036854775809"],
+    "u": ["18446744073709551615", "18446744073709551616"], "d": [0.1, 0.0000001, 2], "f": [1e20, -0.0, 18446744073709551616, -9223372036854775808, 1e21],
+    "m": {"a.b": [1e20, -0.0]}, "x": [1e20, 18446744073709551615], "sb": true, "sab": [true, false],
+    "dl": ["18446744073709551616.1", "-9223372036854775808.1", "18446744073709551616", "-9223372036854775809", "-1.5"],
+    "md": {"k": ["18446744073709551616.1"]}, "td": [["18446744073709551616.1", "x"]], "ajd": [{"x": "-9223372036854775808.1"}]}');
+SELECT JSONExtractLeafPathsAndValues(j, '', 'string') FROM t_leaf_numbers;
+SELECT JSONExtractLeafPathsAndValues(j, '', 'string') = JSONExtractLeafPathsAndValues(j::String, '', 'string'),
+    JSONExtractLeafValues(j, '', 'string') = JSONExtractLeafValues(j::String, '', 'string'),
+    JSONExtractLeafPathsAndValues(j) = JSONExtractLeafPathsAndValues(j::String) FROM t_leaf_numbers;
+-- reinterpret can store the minimum of the underlying integer in a decimal.
+SELECT JSONExtractLeafValues(j) = JSONExtractLeafValues(j::String), JSONExtractLeafValues(j, '', 'string') = JSONExtractLeafValues(j::String, '', 'string')
+FROM (SELECT map('d64', reinterpret(toInt64(-9223372036854775808), 'Decimal64(2)')::Dynamic,
+    'd128', [reinterpret(toInt128('-170141183460469231731687303715884105728'), 'Decimal128(2)')]::Dynamic)::JSON AS j);
+
 SELECT 'values of different types in the shared variant of Dynamic';
 DROP TABLE IF EXISTS t_leaf_variant;
 CREATE TABLE t_leaf_variant (id UInt32, j JSON(max_dynamic_types = 1)) ENGINE = Memory;
@@ -137,6 +158,7 @@ SETTINGS session_timezone = 'Asia/Kathmandu', use_skip_indexes = 0, use_query_co
 
 DROP TABLE t_leaf;
 DROP TABLE t_leaf_types;
+DROP TABLE t_leaf_numbers;
 DROP TABLE t_leaf_variant;
 DROP TABLE t_leaf_tz;
 DROP TABLE t_leaf_tz_composite;
