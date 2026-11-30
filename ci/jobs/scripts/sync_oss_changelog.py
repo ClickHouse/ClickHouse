@@ -142,6 +142,14 @@ def report_queue(pr, head, master):
     print("No queue entry or merge was requested.")
 
 
+def create_pr(head):
+    if git("ls-remote", "origin", f"refs/heads/{BRANCH}").split()[0] != head:
+        raise RuntimeError("Sync branch changed before PR creation; retry on the next run")
+    print(command("gh", "pr", "create", "--repo", REPO, "--base", BASE,
+                  "--head", BRANCH, "--title", TITLE, "--body", BODY,
+                  "--label", LABEL, "--reviewer", ",".join(REVIEWERS)))
+
+
 def main():
     if git("branch", "--show-current") != BASE or git("status", "--porcelain"):
         raise RuntimeError("Expected a clean master checkout")
@@ -156,6 +164,11 @@ def main():
     if pr:
         validate_pr(pr)
         head = pr["head"]["sha"]
+    else:
+        # A push may have succeeded before PR creation failed on an earlier run.
+        retained = git("ls-remote", "origin", f"refs/heads/{BRANCH}")
+        head = retained.split()[0] if retained else None
+    if head:
         comparison = api(f"repos/{REPO}/compare/{master}...{head}")
         # Fetch only these two histories far enough to reach their common base,
         # rather than every branch and tag in the repository.
@@ -173,8 +186,11 @@ def main():
     if current == output:
         print("Master changelog is current; no writes (any existing PR is left for review).")
         return
-    if pr and subprocess.check_output(["git", "show", f"{head}:{path}"]) == output:
-        report_queue(pr, head, master)
+    if head and subprocess.check_output(["git", "show", f"{head}:{path}"]) == output:
+        if pr:
+            report_queue(pr, head, master)
+        else:
+            create_pr(head)
         return
     git("config", "user.name", "robot-clickhouse")
     git("config", "user.email", "robot-clickhouse@users.noreply.github.com")
@@ -189,9 +205,7 @@ def main():
     validate_diff(master, new_head, path, output)
     Git.push(REPO, f"HEAD:refs/heads/{BRANCH}", strict=True)
     if not pr:
-        print(command("gh", "pr", "create", "--repo", REPO, "--base", BASE,
-                      "--head", BRANCH, "--title", TITLE, "--body", BODY,
-                      "--label", LABEL, "--reviewer", ",".join(REVIEWERS)))
+        create_pr(new_head)
     print("PR published; a later run will report queue eligibility after CI finishes.")
 
 
