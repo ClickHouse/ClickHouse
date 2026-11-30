@@ -3878,7 +3878,7 @@ Total time threads have spent executing the actual work.
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-Counts the total number of times threads have been borrowed from the global thread pool to expand local thread pools.
+Counts the total number of times local thread pools have expanded with a thread borrowed from the global thread pool or, for the pools serving connections, a new thread.
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3894,11 +3894,11 @@ Total time threads have spent waiting for locks in the local thread pools.
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-Counts the total number of times threads have been returned to the global thread pool from local thread pools.
+Counts the total number of times local thread pools have released a thread, back to the global thread pool or, for the pools serving connections, by ending it.
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-Total time local thread pools have spent waiting to borrow a thread from the global pool.
+Total time local thread pools have spent waiting to borrow a thread from the global pool or, for the pools serving connections, to create one.
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -4862,7 +4862,7 @@ Number of Parquet column chunks without an offset index whose pages holding the 
 
 ### ParquetColumnDataReadAheadRowGroups {#parquetcolumndatareadaheadrowgroups}
 
-Row groups whose column data a Parquet reader of a file in object storage or at a URL started reading before their decoding was scheduled, within its share of max_download_threads
+Row groups whose column data a Parquet reader of a file in object storage or at a URL started reading before their decoding was scheduled, within its share of max_download_threads, or one more if decoding uses up that share and the read is small and separate
 
 ### ParquetColumnsFilterExpression {#parquetcolumnsfilterexpression}
 
@@ -5147,6 +5147,10 @@ Number of times an entry has been found in the primary index cache, so we didn't
 ### PrimaryIndexCacheMisses {#primaryindexcachemisses}
 
 Number of times an entry has not been found in the primary index cache, so we had to load an index file in memory, which is a costly operation, adding to query latency.
+
+### PrometheusRemoteWriteDroppedExemplars {#prometheusremotewritedroppedexemplars}
+
+Number of exemplars received through the Prometheus remote-write protocol and dropped because the TimeSeries table does not store exemplars. They are counted only when the write is stored, for an async insert when its flush succeeds.
 
 ### QueriesWithSubqueries {#querieswithsubqueries}
 
@@ -5520,6 +5524,10 @@ How many times refreshable materialized views failed to refresh
 
 How many times refreshable materialized views refreshed
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+How many times a refreshable materialized view failed to persist its refresh schedule state, so the schedule-state transition was not applied and will be retried
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 How many times a SELECT from refreshable materialized view failed and retried an implicit SYNC REPLICA
@@ -5651,6 +5659,10 @@ Number of times a data part was failed to download from replica of a ReplicatedM
 ### ReplicatedPartFetches {#replicatedpartfetches}
 
 Number of times a data part was downloaded from replica of a ReplicatedMergeTree table.
+
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+Number of times a fetch of a data part could not start because no active replica of a ReplicatedMergeTree table had the part or a covering part (yet). It is usually transient: the part is not published yet, or it was merged into a bigger part that is fetched instead.
 
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 
@@ -7395,6 +7407,10 @@ Time spent executing WebAssembly code
 ### WasmTotalExecuteMicroseconds {#wasmtotalexecutemicroseconds}
 
 Time spent executing WebAssembly code
+
+### WriteBufferFromAzureBytes {#writebufferfromazurebytes}
+
+Bytes written to Azure.
 
 ### WriteBufferFromFileDescriptorWrite {#writebufferfromfiledescriptorwrite}
 
