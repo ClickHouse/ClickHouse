@@ -5,6 +5,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -354,17 +355,62 @@ private:
         auto & out_offsets = out_array->getOffsets();
         auto & out_nested = out_array->getData();
         out_offsets.reserve(out_offsets.size() + input_rows_count * arrays.size());
+
+        static constexpr size_t max_average_bytes_to_gather = 128;
+        size_t source_elements = 0;
+        size_t source_bytes = 0;
+        for (const auto * array : arrays)
+        {
+            source_elements += array->getData().size();
+            source_bytes += array->getData().byteSize();
+        }
+        const size_t result_arrays = input_rows_count * arrays.size();
+        /// `byteSize` may not count all the data of other values of a variable size (an aggregate function state is in an arena).
+        const bool bytes_are_known = out_nested.valuesHaveFixedSize() || typeid_cast<const ColumnString *>(&out_nested);
+        if (source_elements == 0 || !bytes_are_known
+            || std::max(source_bytes, source_elements * sizeof(UInt64)) > result_arrays * max_average_bytes_to_gather)
+        {
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                for (const auto * array : arrays)
+                {
+                    const auto & offsets = array->getOffsets();
+                    const size_t offset = offsets[ssize_t(i) - 1];
+                    const size_t size = offsets[i] - offset;
+                    out_nested.insertRangeFrom(array->getData(), offset, size);
+                    out_offsets.push_back(out_offsets.back() + size);
+                }
+            }
+            return true;
+        }
+
+        MutableColumnPtr concatenated = out_nested.cloneEmpty();
+        concatenated->reserve(source_elements);
+        VectorWithMemoryTracking<size_t> starts;
+        starts.reserve(arrays.size());
+        for (const auto * array : arrays)
+        {
+            starts.push_back(concatenated->size());
+            concatenated->insertRangeFrom(array->getData(), 0, array->getData().size());
+        }
+
+        auto indexes = ColumnUInt64::create(source_elements);
+        UInt64 * out = indexes->getData().data();
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            for (const auto * array : arrays)
+            for (size_t k = 0; k < arrays.size(); ++k)
             {
-                const auto & offsets = array->getOffsets();
+                const auto & offsets = arrays[k]->getOffsets();
                 const size_t offset = offsets[ssize_t(i) - 1];
                 const size_t size = offsets[i] - offset;
-                out_nested.insertRangeFrom(array->getData(), offset, size);
+                for (size_t j = 0; j < size; ++j)
+                    out[j] = starts[k] + offset + j;
+                out += size;
                 out_offsets.push_back(out_offsets.back() + size);
             }
         }
+
+        out_nested.insertRangeFrom(*concatenated->index(*indexes, 0), 0, source_elements);
         return true;
     }
 
