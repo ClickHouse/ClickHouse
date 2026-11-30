@@ -55,6 +55,13 @@ public:
 
     [[nodiscard]] size_t getDataFilesCount() const { return data_files_count; }
 
+    /// The data manifests passed to `collect` that are not rewritten and must be carried forward as they are: the ones
+    /// with a schema without `schema-id` that is not a schema of metadata.json (see
+    /// `IcebergSchemaProcessor::addIcebergTableSchemaWithoutId`). A rewritten manifest needs the `schema-id` of its
+    /// schema, and this schema has none, while writing the current schema instead would make the data files be read
+    /// with wrong columns.
+    [[nodiscard]] const std::unordered_set<String> & getKeptManifestPaths() const { return kept_manifest_paths; }
+
     /// Whether a collected data file has `key_metadata` (an encrypted data file). A rewrite cannot carry it over,
     /// so the caller must not call `write` then.
     [[nodiscard]] bool hasEncryptedDataFiles() const { return has_encrypted_data_files; }
@@ -146,6 +153,7 @@ private:
     /// Ordered, so the output does not depend on hashing.
     std::map<String, Group> groups;
     std::map<std::pair<Int32, Int32>, ResolvedPartitionSpec> resolved_specs;
+    std::unordered_set<String> kept_manifest_paths;
     size_t data_files_count = 0;
     bool has_encrypted_data_files = false;
     bool has_unsupported_partition_values = false;

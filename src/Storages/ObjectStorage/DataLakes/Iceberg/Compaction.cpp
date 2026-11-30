@@ -50,6 +50,7 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
     extern const int NOT_IMPLEMENTED;
+    extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace DB::Setting
@@ -597,15 +598,17 @@ static bool writeConsolidatedManifestFile(
             "Iceberg metadata does not contain a schema entry matching current-schema-id {}",
             current_schema_id);
 
-    /// Only data manifests are consolidated; delete-file manifests are carried forward unchanged so deleted rows do not reappear.
-    std::unordered_set<String> delete_manifest_paths;
+    /// Manifests that are carried forward unchanged:
+    /// - delete-file manifests (only data manifests are consolidated), so deleted rows do not reappear;
+    /// - data manifests the rewriter keeps as they are (see `DataManifestsRewriter::getKeptManifestPaths`).
+    std::unordered_set<String> carried_forward_manifest_paths;
     /// The data manifests of the current snapshot, i.e. exactly the ones a rewrite would replace.
     ManifestFileCacheKeys data_manifests;
     for (auto & manifest_file : getManifestList(
              object_storage, persistent_table_components, context, IcebergPathFromMetadata::deserialize(current_manifest_list_path), log))
     {
         if (manifest_file.content_type == ManifestFileContentType::DELETE)
-            delete_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
+            carried_forward_manifest_paths.insert(manifest_file.manifest_file_path.serialize());
         else
             data_manifests.push_back(std::move(manifest_file));
     }
@@ -624,6 +627,8 @@ static bool writeConsolidatedManifestFile(
             : DataManifestsRewriter::Grouping::PerPartition);
     rewriter.collect(data_manifests);
     const size_t total_data_files = rewriter.getDataFilesCount();
+    carried_forward_manifest_paths.insert(rewriter.getKeptManifestPaths().begin(), rewriter.getKeptManifestPaths().end());
+    const size_t rewritten_data_manifests_count = data_manifests.size() - rewriter.getKeptManifestPaths().size();
 
     /// Not a single live data file was collected: every DATA manifest still listed by the current snapshot holds
     /// only deleted entries (e.g. every row was deleted). There is nothing to consolidate, and a rewrite would ask
@@ -641,10 +646,10 @@ static bool writeConsolidatedManifestFile(
 
     /// Data manifests already optimally consolidated (at most one per partition): rewriting cannot reduce the count, so report success.
     const size_t output_manifests_count = rewriter.getOutputManifestsCount(/* max_entries_per_manifest */ 0);
-    if (output_manifests_count >= data_manifests.size())
+    if (output_manifests_count >= rewritten_data_manifests_count)
     {
         LOG_INFO(log, "Manifests already optimally consolidated ({} data manifests, {} groups); nothing to do",
-                 data_manifests.size(), output_manifests_count);
+                 rewritten_data_manifests_count, output_manifests_count);
         return true;
     }
 
@@ -753,7 +758,7 @@ static bool writeConsolidatedManifestFile(
             false,
             /* per_entry_content_types */ {},
             rewritten.counts,
-            /* carry_forward_manifest_paths */ delete_manifest_paths,
+            /* carry_forward_manifest_paths */ carried_forward_manifest_paths,
             /* entry_partition_spec_ids */ rewritten.partition_spec_ids,
             /* entry_partition_summaries */ rewritten.partition_summaries);
         buffer_manifest_list->finalize();
@@ -807,6 +812,13 @@ static bool writeConsolidatedManifestFile(
                 }
             }
         }
+    }
+    catch (const Exception & e)
+    {
+        /// The snapshot may already reference these files even though the commit was not confirmed.
+        if (e.code() != ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN)
+            cleanup();
+        throw;
     }
     catch (...)
     {

@@ -251,8 +251,21 @@ void DataManifestsRewriter::collect(
         }
 
         auto files_handle = getManifestFileEntriesHandle(manifest_file, persistent_table_components, context, manifest, current_schema_id);
+        const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
 
-        for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
+        if (std::ranges::any_of(
+                data_files,
+                [](const auto & data_file) { return IcebergSchemaProcessor::isSchemaIdWithoutExternalIdentity(data_file->resolved_schema_id); }))
+        {
+            LOG_INFO(
+                log,
+                "Manifest file {} has a schema without `schema-id` that is not a schema of the table metadata; it is kept as is",
+                manifest.manifest_file_path.serialize());
+            kept_manifest_paths.insert(manifest.manifest_file_path.serialize());
+            continue;
+        }
+
+        for (const auto & data_file : data_files)
         {
             const auto & entry = *data_file->parsed_entry;
             if (skip_file && skip_file(entry.file_path_key))
