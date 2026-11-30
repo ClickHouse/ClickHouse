@@ -5,6 +5,7 @@ SET use_query_condition_cache = 0;
 SET use_skip_indexes_on_data_read = 0;
 SET optimize_trivial_count_query = 0;
 SET mutations_sync = 2;
+SET use_skip_indexes_for_disjunctions = 1;
 
 DROP TABLE IF EXISTS t_flag_0;
 DROP TABLE IF EXISTS t_flag_1;
@@ -47,6 +48,11 @@ SELECT 'b = 5001 OR b IS NULL', (SELECT count() FROM t_flag_1 WHERE b = 5001 OR 
 SELECT 'ifNull(b, 0) = 0', (SELECT count() FROM t_flag_1 WHERE ifNull(b, 0) = 0), (SELECT count() FROM t_flag_1 WHERE ifNull(b, 0) = 0 SETTINGS use_skip_indexes = 0);
 SELECT 'a = 70000 OR b = 5001', (SELECT count() FROM t_flag_1 WHERE a = 70000 OR b = 5001), (SELECT count() FROM t_flag_1 WHERE a = 70000 OR b = 5001 SETTINGS use_skip_indexes = 0);
 SELECT 'a = 70000 OR b > 99990', (SELECT count() FROM t_flag_1 WHERE a = 70000 OR b > 99990), (SELECT count() FROM t_flag_1 WHERE a = 70000 OR b > 99990 SETTINGS use_skip_indexes = 0);
+SELECT 'a = 50 OR b IS NULL', (SELECT count() FROM t_flag_1 WHERE a = 50 OR b IS NULL), (SELECT count() FROM t_flag_1 WHERE a = 50 OR b IS NULL SETTINGS use_skip_indexes = 0);
+SELECT 'a = 50 OR ifNull(b, 0) = 0', (SELECT count() FROM t_flag_1 WHERE a = 50 OR ifNull(b, 0) = 0), (SELECT count() FROM t_flag_1 WHERE a = 50 OR ifNull(b, 0) = 0 SETTINGS use_skip_indexes = 0);
+
+SELECT 'Two indexes in a disjunction';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_1 WHERE a = 70000 OR b = 5001) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
 
 SELECT 'The index is rebuilt when its column is updated';
 ALTER TABLE t_flag_1 UPDATE b = b + 1000000 WHERE 1;
@@ -94,3 +100,41 @@ SELECT 'b = 4500', (SELECT count() FROM t_flag_g3 WHERE b = 4500), (SELECT count
 SELECT 'b = 19500', (SELECT count() FROM t_flag_g3 WHERE b = 19500), (SELECT count() FROM t_flag_g3 WHERE b = 19500 SETTINGS use_skip_indexes = 0);
 SELECT 'b IS NULL', (SELECT count() FROM t_flag_g3 WHERE b IS NULL), (SELECT count() FROM t_flag_g3 WHERE b IS NULL SETTINGS use_skip_indexes = 0);
 DROP TABLE t_flag_g3;
+
+SELECT 'A function of the column reads no more granules than with the setting off';
+DROP TABLE IF EXISTS t_flag_neg_0;
+DROP TABLE IF EXISTS t_flag_neg_1;
+CREATE TABLE t_flag_neg_0 (k UInt64, a UInt64, b Nullable(Int64), INDEX ia a TYPE minmax, INDEX ib b TYPE minmax)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, minmax_index_store_null_flag = 0;
+CREATE TABLE t_flag_neg_1 (k UInt64, a UInt64, b Nullable(Int64), INDEX ia a TYPE minmax, INDEX ib b TYPE minmax)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, minmax_index_store_null_flag = 1;
+INSERT INTO t_flag_neg_0 SELECT number, number, if(number % 100 = 0, NULL, toInt64(number)) FROM numbers(100000);
+INSERT INTO t_flag_neg_1 SELECT number, number, if(number % 100 = 0, NULL, toInt64(number)) FROM numbers(100000);
+OPTIMIZE TABLE t_flag_neg_0 FINAL;
+OPTIMIZE TABLE t_flag_neg_1 FINAL;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_neg_0 WHERE -b = -5001) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_neg_1 WHERE -b = -5001) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
+SELECT '-b = -5001', (SELECT count() FROM t_flag_neg_1 WHERE -b = -5001), (SELECT count() FROM t_flag_neg_1 WHERE -b = -5001 SETTINGS use_skip_indexes = 0);
+SELECT 'intDiv(b, -2) = -2500', (SELECT count() FROM t_flag_neg_1 WHERE intDiv(b, -2) = -2500), (SELECT count() FROM t_flag_neg_1 WHERE intDiv(b, -2) = -2500 SETTINGS use_skip_indexes = 0);
+SELECT 'a = 50 OR -b = -5001', (SELECT count() FROM t_flag_neg_1 WHERE a = 50 OR -b = -5001), (SELECT count() FROM t_flag_neg_1 WHERE a = 50 OR -b = -5001 SETTINGS use_skip_indexes = 0);
+DROP TABLE t_flag_neg_0;
+DROP TABLE t_flag_neg_1;
+
+SELECT 'Granules without NULL, of NULL only, and with both';
+DROP TABLE IF EXISTS t_flag_kinds;
+CREATE TABLE t_flag_kinds (k UInt64, b Nullable(UInt64), INDEX ib b TYPE minmax)
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 1000, index_granularity_bytes = '10Mi', minmax_index_store_null_flag = 1;
+INSERT INTO t_flag_kinds SELECT number, multiIf(number < 1000, number, number < 2000, NULL, if(number % 100 = 0, NULL, number)) FROM numbers(3000);
+OPTIMIZE TABLE t_flag_kinds FINAL;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_kinds WHERE b IS NULL) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_kinds WHERE b IS NOT NULL) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_kinds WHERE b = 500) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT k FROM t_flag_kinds WHERE b = 2500) WHERE explain ILIKE '%Granules:%' SETTINGS enable_parallel_replicas = 0;
+SELECT 'b IS NULL', (SELECT count() FROM t_flag_kinds WHERE b IS NULL), (SELECT count() FROM t_flag_kinds WHERE b IS NULL SETTINGS use_skip_indexes = 0);
+SELECT 'b IS NOT NULL', (SELECT count() FROM t_flag_kinds WHERE b IS NOT NULL), (SELECT count() FROM t_flag_kinds WHERE b IS NOT NULL SETTINGS use_skip_indexes = 0);
+SELECT 'b = 500', (SELECT count() FROM t_flag_kinds WHERE b = 500), (SELECT count() FROM t_flag_kinds WHERE b = 500 SETTINGS use_skip_indexes = 0);
+SELECT 'b = 2500', (SELECT count() FROM t_flag_kinds WHERE b = 2500), (SELECT count() FROM t_flag_kinds WHERE b = 2500 SETTINGS use_skip_indexes = 0);
+DROP TABLE t_flag_kinds;

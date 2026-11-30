@@ -3732,7 +3732,7 @@ static bool isIndexResolvableFromOwnFiles(
 
 /// Does the part hold a file of `index` on disk, under any substream any version of it could have
 /// written (`getPotentialSubstreams`)? Wider than `hasSecondaryIndex`, which probes only the base
-/// `.idx` / `.idx2`: repair must also see a part left with just its side streams, including one the
+/// `.idx` / `.idx2` / `.idx3`: repair must also see a part left with just its side streams, including one the
 /// current definition does not write. Read-time callers keep the narrower predicate.
 static bool hasAnyIndexFileOnDisk(
     const IMergeTreeIndex & index,

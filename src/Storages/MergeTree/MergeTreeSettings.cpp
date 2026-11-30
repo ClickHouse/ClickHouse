@@ -860,8 +860,8 @@ the statistics of the parts written with it have to be rematerialized after a do
 When enabled, a `minmax` skip index on a single `Nullable` or `LowCardinality(Nullable)` column is written in format v3
 (`.idx3` file): for each granule it stores the minimum and maximum of the non-NULL values and whether the granule has a NULL,
 so conditions like `=`, `<`, `>`, `BETWEEN` and `IN` can skip granules that contain NULL. Versions without format v3 do not
-use such an index, and a mutation of its column there leaves the index stale, so queries can return wrong results after
-upgrading back. Do not enable it while a downgrade to such a version is possible.
+use such an index, and a mutation of its column there leaves the index stale, so queries can return wrong results on this
+version afterwards. Do not enable it while any replica runs, or may be downgraded to, such a version.
 )", 0, \
         {"26.12", false, false, "New setting"}) \
     DECLARE(Bool, materialize_skip_indexes_on_merge, true, R"(

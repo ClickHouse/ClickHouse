@@ -109,6 +109,7 @@ struct IMergeTreeIndexGranule
 
     /// Version of the index to deserialize:
     ///
+    /// - 3 -- minmax index on a single Nullable column, with a NULL flag per granule (`minmax_index_store_null_flag`),
     /// - 2 -- minmax index for proper Nullable support,
     /// - 1 -- everything else.
     ///

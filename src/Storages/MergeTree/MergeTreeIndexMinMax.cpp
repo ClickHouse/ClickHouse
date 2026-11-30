@@ -311,40 +311,46 @@ bool MergeTreeIndexConditionMinMax::mayBeTrueOnGranule(MergeTreeIndexGranulePtr 
     if (!granule.has_null.value_or(false) || granule.hyperrectangle[0].left.isPositiveInfinity())
         return condition.checkInHyperrectangle(granule.hyperrectangle, index_data_types, {}, update_partial_disjunction_result_fn).can_be_true;
 
-    /// Every row is in `[min, max]` or NULL, which the condition sees as `+inf`.
-    if (!update_partial_disjunction_result_fn)
-        return condition.checkInHyperrectangle(granule.hyperrectangle, index_data_types).can_be_true
-            || condition.checkInHyperrectangle(null_hyperrectangle, index_data_types).can_be_true;
+    const Hyperrectangle v2_hyperrectangle(1, Range(granule.hyperrectangle[0].left, true, POSITIVE_INFINITY, true));
 
-    /// The callback overwrites the result of an element, so it is called once with the results of both checks ORed.
+    /// Rows are in `[min, max]` or NULL (`+inf`). If NULL may match, check v2's `[min, +inf]`: a function can widen `[+inf, +inf]`.
+    if (!update_partial_disjunction_result_fn)
+        return condition.checkInHyperrectangle(null_hyperrectangle, index_data_types).can_be_true
+            ? condition.checkInHyperrectangle(v2_hyperrectangle, index_data_types).can_be_true
+            : condition.checkInHyperrectangle(granule.hyperrectangle, index_data_types).can_be_true;
+
+    /// The callback overwrites the result of an element, so each element is reported once, from the box chosen as above.
     struct PartialResult
     {
         size_t position;
         bool result;
         bool is_unknown;
     };
-    absl::InlinedVector<PartialResult, 16> partial_results;
+    using PartialResults = absl::InlinedVector<PartialResult, 16>;
 
-    const bool range_can_be_true = condition.checkInHyperrectangle(
-        granule.hyperrectangle, index_data_types, {},
-        [&](size_t position, bool result, bool is_unknown) { partial_results.push_back({position, result, is_unknown}); }).can_be_true;
+    const auto check = [&](const Hyperrectangle & hyperrectangle, PartialResults & results)
+    {
+        return condition.checkInHyperrectangle(
+            hyperrectangle, index_data_types, {},
+            [&](size_t position, bool result, bool is_unknown) { results.push_back({position, result, is_unknown}); }).can_be_true;
+    };
 
-    size_t element = 0;
-    const bool null_can_be_true = condition.checkInHyperrectangle(
-        null_hyperrectangle, index_data_types, {},
-        [&](size_t position, bool result, bool is_unknown)
-        {
-            chassert(element < partial_results.size() && partial_results[element].position == position);
-            partial_results[element].result |= result;
-            partial_results[element].is_unknown |= is_unknown;
-            ++element;
-        }).can_be_true;
-    chassert(element == partial_results.size());
+    PartialResults range_results;
+    PartialResults null_results;
+    PartialResults v2_results;
+    const bool range_can_be_true = check(granule.hyperrectangle, range_results);
+    const bool null_can_be_true = check(null_hyperrectangle, null_results);
+    const bool v2_can_be_true = check(v2_hyperrectangle, v2_results);
+    chassert(range_results.size() == null_results.size() && range_results.size() == v2_results.size());
 
-    for (const auto & partial_result : partial_results)
-        update_partial_disjunction_result_fn(partial_result.position, partial_result.result, partial_result.is_unknown);
+    for (size_t i = 0; i < range_results.size(); ++i)
+    {
+        chassert(range_results[i].position == null_results[i].position && range_results[i].position == v2_results[i].position);
+        const PartialResult & chosen = null_results[i].result ? v2_results[i] : range_results[i];
+        update_partial_disjunction_result_fn(chosen.position, chosen.result, chosen.is_unknown);
+    }
 
-    return range_can_be_true || null_can_be_true;
+    return null_can_be_true ? v2_can_be_true : range_can_be_true;
 }
 
 std::string MergeTreeIndexConditionMinMax::getDescription() const
