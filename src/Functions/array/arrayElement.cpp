@@ -1576,112 +1576,123 @@ ColumnPtr FunctionArrayElement<mode>::executeConst(
     if (rows == 0)
         return result_type->createColumn();
 
-    static constexpr UInt64 no_element = std::numeric_limits<UInt64>::max();
-
     /// Appending a default to a copy of shared aggregate states copies the states, so insert the rows one by one.
     /// The default after all elements needs a position, which an array of the maximum size of empty tuples has not.
     const bool copy_all_elements = array_elements.byteSize() <= rows * sizeof(UInt64) && !hasAggregateStates(array_elements)
-        && array_size < no_element;
-    const UInt64 default_marker = copy_all_elements ? array_size : no_element;
-    auto positions_column = ColumnUInt64::create(rows);
-    auto & positions = positions_column->getData();
-    size_t num_defaults = 0;
+        && array_size < std::numeric_limits<UInt64>::max();
 
-    for (size_t i = 0; i < rows; ++i)
+    /// Positions of the smallest type that holds `array_size`, which marks the defaults: less memory to write and read.
+    auto execute = [&]<typename Position>() -> ColumnPtr
     {
-        IndexType index = indices[i];
-        if (index > 0 && static_cast<size_t>(index) <= array_size)
-        {
-            size_t j = index - 1;
-            positions[i] = j;
-            builder.update(j);
-        }
-        else if (index < 0 && common::negateIgnoreOverflow(static_cast<size_t>(index)) <= array_size)
-        {
-            size_t j = array_size - common::negateIgnoreOverflow(static_cast<size_t>(index));
-            positions[i] = j;
-            builder.update(j);
-        }
-        else
-        {
-            positions[i] = default_marker;
-            ++num_defaults;
-            builder.update();
-        }
-    }
+        auto positions_column = ColumnVector<Position>::create(rows);
+        auto & positions = positions_column->getData();
+        const auto default_marker = static_cast<Position>(array_size);
+        size_t num_defaults = 0;
 
-    if (num_defaults == 0)
-        return array_elements.index(*positions_column, rows);
-
-    if (num_defaults == rows)
-    {
-        auto res = result_type->createColumn();
-        res->insertManyDefaults(rows);
-        return res;
-    }
-
-    if (copy_all_elements)
-    {
-        auto source = result_type->createColumn();
-        source->insertRangeFrom(array_elements, 0, array_size);
-        source->insertDefault();
-        return source->index(*positions_column, rows);
-    }
-
-    /// A copy of the selected elements can be as large as the result, so insert the rows one by one.
-    auto res = result_type->createColumn();
-    auto insert_rows = [&](auto && insert_value, auto && insert_default)
-    {
-        for (const auto position : positions)
+        for (size_t i = 0; i < rows; ++i)
         {
-            if (position == no_element)
-                insert_default();
+            IndexType index = indices[i];
+            if (index > 0 && static_cast<size_t>(index) <= array_size)
+            {
+                size_t j = index - 1;
+                positions[i] = static_cast<Position>(j);
+                builder.update(j);
+            }
+            else if (index < 0 && common::negateIgnoreOverflow(static_cast<size_t>(index)) <= array_size)
+            {
+                size_t j = array_size - common::negateIgnoreOverflow(static_cast<size_t>(index));
+                positions[i] = static_cast<Position>(j);
+                builder.update(j);
+            }
             else
-                insert_value(position);
+            {
+                positions[i] = default_marker;
+                ++num_defaults;
+                builder.update();
+            }
         }
-    };
 
-    const auto * nested_arrays = typeid_cast<const ColumnArray *>(&array_elements);
-    auto * result_arrays = typeid_cast<ColumnArray *>(res.get());
-    if (nested_arrays && result_arrays)
-    {
-        const auto & source_values = nested_arrays->getData();
-        const IColumn * leaf = &source_values;
-        if (const auto * nullable = typeid_cast<const ColumnNullable *>(leaf))
-            leaf = &nullable->getNestedColumn();
+        if (num_defaults == 0)
+            return array_elements.index(*positions_column, rows);
 
-        /// Inspect the constant input once, rather than classifying every inserted row.
-        /// Composite and dictionary values keep their original range-insertion semantics.
-        if (leaf->isFixedAndContiguous() || typeid_cast<const ColumnString *>(leaf))
+        if (num_defaults == rows)
         {
-            const auto & source_offsets = nested_arrays->getOffsets();
-            auto & result_values = result_arrays->getData();
-            auto & result_offsets = result_arrays->getOffsets();
-            /// Keep range insertion for the first nonempty copy and its initial allocation.
-            bool copied_data = false;
-            insert_rows(
-                [&](size_t j)
-                {
-                    const size_t offset = source_offsets[static_cast<ssize_t>(j) - 1];
-                    const size_t length = source_offsets[j] - offset;
-                    if (length == 1 && copied_data)
-                        result_values.insertFrom(source_values, offset);
-                    else if (length)
-                        result_values.insertRangeFrom(source_values, offset, length);
-                    result_offsets.push_back(result_offsets.back() + length);
-                    copied_data |= length != 0;
-                },
-                [&]
-                {
-                    const auto offset = result_offsets.back();
-                    result_offsets.push_back(offset);
-                });
+            auto res = result_type->createColumn();
+            res->insertManyDefaults(rows);
             return res;
         }
-    }
 
-    insert_rows([&](size_t j) { res->insertFrom(array_elements, j); }, [&] { res->insertDefault(); });
-    return res;
+        if (copy_all_elements)
+        {
+            auto source = result_type->createColumn();
+            source->insertRangeFrom(array_elements, 0, array_size);
+            source->insertDefault();
+            return source->index(*positions_column, rows);
+        }
+
+        /// A copy of the selected elements can be as large as the result, so insert the rows one by one.
+        auto res = result_type->createColumn();
+        auto insert_rows = [&](auto && insert_value, auto && insert_default)
+        {
+            for (const auto position : positions)
+            {
+                if (position >= array_size)
+                    insert_default();
+                else
+                    insert_value(position);
+            }
+        };
+
+        const auto * nested_arrays = typeid_cast<const ColumnArray *>(&array_elements);
+        auto * result_arrays = typeid_cast<ColumnArray *>(res.get());
+        if (nested_arrays && result_arrays)
+        {
+            const auto & source_values = nested_arrays->getData();
+            const IColumn * leaf = &source_values;
+            if (const auto * nullable = typeid_cast<const ColumnNullable *>(leaf))
+                leaf = &nullable->getNestedColumn();
+
+            /// Inspect the constant input once, rather than classifying every inserted row.
+            /// Composite and dictionary values keep their original range-insertion semantics.
+            if (leaf->isFixedAndContiguous() || typeid_cast<const ColumnString *>(leaf))
+            {
+                const auto & source_offsets = nested_arrays->getOffsets();
+                auto & result_values = result_arrays->getData();
+                auto & result_offsets = result_arrays->getOffsets();
+                /// Keep range insertion for the first nonempty copy and its initial allocation.
+                bool copied_data = false;
+                insert_rows(
+                    [&](size_t j)
+                    {
+                        const size_t offset = source_offsets[static_cast<ssize_t>(j) - 1];
+                        const size_t length = source_offsets[j] - offset;
+                        if (length == 1 && copied_data)
+                            result_values.insertFrom(source_values, offset);
+                        else if (length)
+                            result_values.insertRangeFrom(source_values, offset, length);
+                        result_offsets.push_back(result_offsets.back() + length);
+                        copied_data |= length != 0;
+                    },
+                    [&]
+                    {
+                        const auto offset = result_offsets.back();
+                        result_offsets.push_back(offset);
+                    });
+                return res;
+            }
+        }
+
+        insert_rows([&](size_t j) { res->insertFrom(array_elements, j); }, [&] { res->insertDefault(); });
+        return res;
+    };
+
+    if (array_size < std::numeric_limits<UInt8>::max())
+        return execute.template operator()<UInt8>();
+    if (array_size < std::numeric_limits<UInt16>::max())
+        return execute.template operator()<UInt16>();
+    if (array_size < std::numeric_limits<UInt32>::max())
+        return execute.template operator()<UInt32>();
+    return execute.template operator()<UInt64>();
 }
 
 template <ArrayElementExceptionMode mode>
