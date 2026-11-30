@@ -63,7 +63,7 @@ ENGINE = Memory;
 INSERT INTO t_typed VALUES
     (1, '{"dec":1.5,"tup":{"x":1,"y":"a"},"m":{"k":[1,2]},"lc":"s","nn":null,"dt64":"2020-01-01 00:00:00.123","u":"00000000-0000-0000-0000-000000000001","other":-0}'),
     (2, '{}');
-SELECT id, prettyPrintJSON(j) = prettyPrintJSON(j::String) FROM t_typed ORDER BY id;
+SELECT id, prettyPrintJSON(j) = prettyPrintJSON(j::String), prettyPrintJSON(j, 1) = prettyPrintJSON(j::String, 1) FROM t_typed ORDER BY id;
 SELECT prettyPrintJSON(j) FROM t_typed WHERE id = 1 FORMAT TSVRaw;
 DROP TABLE t_typed;
 
@@ -71,6 +71,13 @@ SELECT 'a String value is JSON text, as for the String argument';
 WITH '{"s":"bob"}'::JSON AS j SELECT prettyPrintJSON(j.s); -- { serverError BAD_ARGUMENTS }
 WITH '{"s":"bob"}'::JSON AS j SELECT prettyPrintJSON(j.s::String); -- { serverError BAD_ARGUMENTS }
 WITH '{"s":"bob"}'::JSON AS j SELECT prettyPrintJSON(toJSONString(j.s));
+
+SELECT 'escaping';
+WITH '{"u":"http://x/y","c":"a\\u0001\\tb"}'::JSON AS j SELECT prettyPrintJSON(j), prettyPrintJSON(j) = prettyPrintJSON(j::String) FORMAT TSVRaw;
+
+SELECT 'values the round trip through JSON text changes, kept exact';
+WITH '{"a":-0.0,"b":1e20,"c":"\\u2028","d":170141183460469231731687303715884105727,"e":1.2}'::JSON(d Int128, e Decimal(10, 2)) AS j
+SELECT prettyPrintJSON(j), prettyPrintJSON(j) = prettyPrintJSON(j::String) SETTINGS output_format_decimal_trailing_zeros = 1 FORMAT TSVRaw;
 
 SELECT 'format settings';
 WITH '{"h":18446744073709551615}'::JSON AS j SELECT prettyPrintJSON(j), prettyPrintJSON(j) = prettyPrintJSON(j::String)
@@ -84,6 +91,14 @@ SELECT prettyPrintJSON(map('k', [1, 2])), prettyPrintJSON(toJSONString(map('k', 
 SELECT prettyPrintJSON(42), prettyPrintJSON(toJSONString(42));
 SELECT prettyPrintJSON(tuple(1, 'a')), prettyPrintJSON(toJSONString(tuple(1, 'a')));
 SELECT prettyPrintJSON(['a', 'b']), prettyPrintJSON(toJSONString(['a', 'b']));
+SELECT prettyPrintJSON([[], [1]]), prettyPrintJSON(toJSONString([[], [1]]));
+SELECT prettyPrintJSON(tuple()), prettyPrintJSON(toJSONString(tuple()));
+SELECT prettyPrintJSON(CAST([1, 2.5], 'QBit(Float32, 2)'), 2), prettyPrintJSON(toJSONString(CAST([1, 2.5], 'QBit(Float32, 2)')), 2)
+SETTINGS allow_experimental_qbit_type = 1;
+SELECT prettyPrintJSON(CAST([nan, 1], 'QBit(Float32, 2)'), 0) SETTINGS allow_experimental_qbit_type = 1, output_format_json_quote_denormals = 0;
+SELECT prettyPrintJSON(CAST([nan, 1], 'QBit(Float32, 2)'), 0) SETTINGS allow_experimental_qbit_type = 1, output_format_json_quote_denormals = 1;
+SELECT prettyPrintJSON(CAST((NULL, NULL), 'Tuple(a Nullable(UInt8), b Nullable(UInt8))')) AS x, x = prettyPrintJSON(toJSONString(CAST((NULL, NULL), 'Tuple(a Nullable(UInt8), b Nullable(UInt8))')))
+SETTINGS output_format_json_skip_null_value_in_named_tuples = 1;
 
 SELECT prettyPrintJSON('[1,2]'::Variant(String, UInt64)), prettyPrintJSON(5::Variant(String, UInt64));
 

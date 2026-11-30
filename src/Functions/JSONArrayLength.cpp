@@ -1,16 +1,17 @@
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeQBit.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatFactory.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
-#include <IO/WriteBufferFromVector.h>
 #include <Interpreters/Context.h>
 #include "config.h"
 
@@ -32,23 +33,13 @@ namespace ErrorCodes
 
 namespace
 {
-    /// The JSON text of each row, as `toJSONString` writes it.
-    ColumnPtr serializeToJSONText(const ColumnWithTypeAndName & argument, const FormatSettings & format_settings, size_t input_rows_count)
+    ColumnPtr arrayLengths(const IColumn::Offsets & offsets, size_t input_rows_count)
     {
-        auto res = ColumnString::create();
-        ColumnString::Chars & data_to = res->getChars();
-        ColumnString::Offsets & offsets_to = res->getOffsets();
-        offsets_to.resize(input_rows_count);
-
-        auto serialization = argument.type->getDefaultSerialization();
-        WriteBufferFromVector<ColumnString::Chars> json(data_to);
+        auto lengths = ColumnUInt64::create(input_rows_count);
+        auto & lengths_data = lengths->getData();
         for (size_t i = 0; i < input_rows_count; ++i)
-        {
-            serialization->serializeTextJSON(*argument.column, i, json, format_settings);
-            offsets_to[i] = json.count();
-        }
-        json.finalize();
-        return res;
+            lengths_data[i] = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
+        return ColumnNullable::create(std::move(lengths), ColumnUInt8::create(input_rows_count, UInt8(0)));
     }
 
     /// JSONArrayLength(json)
@@ -80,27 +71,29 @@ namespace
 
         [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
         {
+            /// Only a `String` is JSON text. For another type, the type and the format settings decide whether the JSON form is an array.
             const auto & type = arguments[0].type;
+            const auto & column = *arguments[0].column;
+            if (isArray(type))
+                return arrayLengths(assert_cast<const ColumnArray &>(column).getOffsets(), input_rows_count);
 
-            /// The JSON text of a `JSON` value is always an object.
-            if (isObject(type))
+            if (isMap(type) && format_settings.json.write_map_as_array_of_tuples)
+                return arrayLengths(assert_cast<const ColumnMap &>(column).getNestedColumn().getOffsets(), input_rows_count);
+
+            std::optional<size_t> fixed_length;
+            if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get());
+                tuple && !(format_settings.json.write_named_tuples_as_objects && tuple->hasExplicitNames()))
+                fixed_length = tuple->getElements().size();
+            else if (const auto * qbit = typeid_cast<const DataTypeQBit *>(type.get()))
+                fixed_length = qbit->getDimension();
+
+            if (fixed_length)
+                return ColumnNullable::create(ColumnUInt64::create(input_rows_count, *fixed_length), ColumnUInt8::create(input_rows_count, UInt8(0)));
+
+            if (!isString(type))
                 return ColumnNullable::create(ColumnUInt64::create(input_rows_count, UInt64(0)), ColumnUInt8::create(input_rows_count, UInt8(1)));
 
-            if (isArray(type))
-            {
-                const auto & offsets = assert_cast<const ColumnArray &>(*arguments[0].column).getOffsets();
-                auto lengths = ColumnUInt64::create(input_rows_count);
-                auto & lengths_data = lengths->getData();
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    lengths_data[i] = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
-                return ColumnNullable::create(std::move(lengths), ColumnUInt8::create(input_rows_count, UInt8(0)));
-            }
-
-            ColumnPtr column = arguments[0].column;
-            if (!isString(type))
-                column = serializeToJSONText(arguments[0], format_settings, input_rows_count);
-
-            const ColumnString * col = typeid_cast<const ColumnString *>(column.get());
+            const ColumnString * col = typeid_cast<const ColumnString *>(&column);
             if (!col)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "First argument of function {} must be string", getName());
 
@@ -152,14 +145,14 @@ REGISTER_FUNCTION(JSONArrayLength)
     FunctionDocumentation::Description description = R"(
 Returns the number of elements in the outermost JSON array.
 The function returns `NULL` if input JSON string is invalid.
-For an argument of another type, the value is converted to JSON first, as `toJSONString` does.
+For an argument of another type, the result is the same as for its JSON text, as `toJSONString` writes it.
 So an `Array` returns its length, and a `JSON` value returns `NULL`.
     )";
     FunctionDocumentation::Syntax syntax = "JSONArrayLength(json)";
     FunctionDocumentation::Arguments arguments = {
         {"json", "JSON text as a `String`, or a value of any other type.", {"String", "Array", "JSON", "Dynamic", "Any"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns the number of array elements if `json` is a valid JSON array, otherwise returns `NULL`.", {"Nullable(UInt64)"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns the number of array elements if `json` is a valid JSON array, otherwise returns `NULL`. For a `Dynamic` argument, the result is a `Dynamic` holding this value.", {"Nullable(UInt64)", "Dynamic"}};
     FunctionDocumentation::Examples examples = {
     {
         "Usage example",

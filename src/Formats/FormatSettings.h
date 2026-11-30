@@ -95,6 +95,8 @@ struct JSONFormatSettings
     bool pretty_print = true;
     char pretty_print_indent = ' ';
     size_t pretty_print_indent_multiplier = 4;
+    /// Every array element on its own line, an empty object or tuple as `{}` or `[]`: the layout of `prettyPrintJSON`.
+    bool pretty_print_one_element_per_line = false;
     bool infer_array_of_dynamic_from_array_of_different_values = true;
     bool write_map_as_array_of_tuples = false;
     bool read_map_as_array_of_tuples = false;

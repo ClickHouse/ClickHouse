@@ -780,6 +780,7 @@ void SerializationArray::serializeTextJSONPretty(const IColumn & column, size_t 
 
     auto nested_column_type = removeNullable(column_array.getDataPtr())->getDataType();
     bool print_each_element_on_separate_line =
+        settings.json.pretty_print_one_element_per_line ||
         nested_column_type == TypeIndex::Array ||
         nested_column_type == TypeIndex::Map ||
         nested_column_type == TypeIndex::Object ||

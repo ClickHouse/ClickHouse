@@ -10,6 +10,7 @@
 
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
+#include <IO/writeJSONNumber.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 
@@ -383,6 +384,31 @@ void SerializationQBit::serializeText(const IColumn & column, size_t row_num, Wr
 
     writeChar('[', ostr);
     dispatchByElementSize([&]<typename FloatType>() { serializeFloatsFromQBit<FloatType>(column, row_num, write_text); });
+    writeChar(']', ostr);
+}
+
+void SerializationQBit::serializeTextJSONPretty(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, size_t indent) const
+{
+    if (!settings.json.pretty_print_one_element_per_line)
+    {
+        serializeText(column, row_num, ostr, settings);
+        return;
+    }
+
+    auto write_text = [this, &ostr, &settings, indent](const auto & dst)
+    {
+        for (size_t i = 0; i < dimension; ++i)
+        {
+            writeCString(i ? ",\n" : "\n", ostr);
+            writeChar(settings.json.pretty_print_indent, (indent + 1) * settings.json.pretty_print_indent_multiplier, ostr);
+            writeJSONNumber(dst[i], ostr, settings);
+        }
+    };
+
+    writeChar('[', ostr);
+    dispatchByElementSize([&]<typename FloatType>() { serializeFloatsFromQBit<FloatType>(column, row_num, write_text); });
+    writeChar('\n', ostr);
+    writeChar(settings.json.pretty_print_indent, indent * settings.json.pretty_print_indent_multiplier, ostr);
     writeChar(']', ostr);
 }
 

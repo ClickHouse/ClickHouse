@@ -124,8 +124,8 @@ Dynamic subcolumn vs String
     "b"
 ]
 typed paths
-1	1
-2	1
+1	1	1
+2	1	1
 {
     "dec": 1.5,
     "dt64": "2020-01-01 00:00:00.123",
@@ -146,6 +146,19 @@ typed paths
 }
 a String value is JSON text, as for the String argument
 "bob"
+escaping
+{
+    "c": "a\u0001\tb",
+    "u": "http://x/y"
+}	1
+values the round trip through JSON text changes, kept exact
+{
+    "a": -0,
+    "b": 100000000000000000000,
+    "c": "\u2028",
+    "d": 170141183460469231731687303715884105727,
+    "e": 1.20
+}	0
 format settings
 {
     "h": 18446744073709551615
@@ -164,6 +177,20 @@ SELECT prettyPrintJSON(tuple(1, 'a')), prettyPrintJSON(toJSONString(tuple(1, 'a'
 [\n    1,\n    "a"\n]	[\n    1,\n    "a"\n]
 SELECT prettyPrintJSON(['a', 'b']), prettyPrintJSON(toJSONString(['a', 'b']));
 [\n    "a",\n    "b"\n]	[\n    "a",\n    "b"\n]
+SELECT prettyPrintJSON([[], [1]]), prettyPrintJSON(toJSONString([[], [1]]));
+[\n    [],\n    [\n        1\n    ]\n]	[\n    [],\n    [\n        1\n    ]\n]
+SELECT prettyPrintJSON(tuple()), prettyPrintJSON(toJSONString(tuple()));
+[]	[]
+SELECT prettyPrintJSON(CAST([1, 2.5], 'QBit(Float32, 2)'), 2), prettyPrintJSON(toJSONString(CAST([1, 2.5], 'QBit(Float32, 2)')), 2)
+SETTINGS allow_experimental_qbit_type = 1;
+[\n  1,\n  2.5\n]	[\n  1,\n  2.5\n]
+SELECT prettyPrintJSON(CAST([nan, 1], 'QBit(Float32, 2)'), 0) SETTINGS allow_experimental_qbit_type = 1, output_format_json_quote_denormals = 0;
+[\nnull,\n1\n]
+SELECT prettyPrintJSON(CAST([nan, 1], 'QBit(Float32, 2)'), 0) SETTINGS allow_experimental_qbit_type = 1, output_format_json_quote_denormals = 1;
+[\n"nan",\n1\n]
+SELECT prettyPrintJSON(CAST((NULL, NULL), 'Tuple(a Nullable(UInt8), b Nullable(UInt8))')) AS x, x = prettyPrintJSON(toJSONString(CAST((NULL, NULL), 'Tuple(a Nullable(UInt8), b Nullable(UInt8))')))
+SETTINGS output_format_json_skip_null_value_in_named_tuples = 1;
+{}	1
 SELECT prettyPrintJSON('[1,2]'::Variant(String, UInt64)), prettyPrintJSON(5::Variant(String, UInt64));
 [\n    1,\n    2\n]	5
 SELECT toTypeName(x), prettyPrintJSON(x) FROM (SELECT arrayJoin([NULL, '{"a":1}'])::Nullable(JSON) AS x);
