@@ -130,7 +130,6 @@ size_t capReserveAtSpillBudget(size_t keys, size_t max_reserve_bytes, size_t cel
 
     if (!keys || !max_reserve_bytes)
         return keys;
-    /// `SpillingHashJoin` switches to `GraceHashJoin` at a fraction of the budget, so the reserve stays under that fraction.
     return std::min(keys, max_reserve_bytes / (SPILL_THRESHOLD_DIVISOR * max_cells_per_key * cell_size));
 }
 
@@ -1695,7 +1694,7 @@ size_t HashJoin::halvingJobs() const
     return std::max<size_t>(getMaxBuildThreads(), 1);
 }
 
-size_t HashJoin::halveHashTables()
+void HashJoin::halveHashTables()
 {
     Stopwatch watch;
     std::atomic<size_t> freed_bytes = 0;
@@ -1742,7 +1741,6 @@ size_t HashJoin::halveHashTables()
         halved_buckets.load(std::memory_order_relaxed),
         ReadableSize(freed_bytes.load(std::memory_order_relaxed)),
         watch.elapsedMilliseconds());
-    return freed_bytes.load(std::memory_order_relaxed);
 }
 
 void HashJoin::RightTableData::spliceBuildStreamLists()

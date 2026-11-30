@@ -929,7 +929,7 @@ TEST(HashTableRobinHood, GrowerOnMemoryPressure)
     ASSERT_EQ(grower.bufSize(), 128);
     ASSERT_TRUE(grower.isRobinHood());
 
-    /// After a yes the budget answers yes at once, so every other bucket switches as soon as it grows.
+    /// After a yes the budget answers yes at once, so the other buckets switch as soon as they grow.
     Grower later;
     later.setRobinHoodMode(RobinHoodMode::OnMemoryPressure, &budget);
     later.increaseSize();
@@ -957,7 +957,7 @@ TEST(HashTableRobinHood, GrowerOnMemoryPressure)
 
     /// The mode `Always` needs no budget.
     Grower always;
-    always.setRobinHoodMode(RobinHoodMode::Always);
+    always.setRobinHoodMode(RobinHoodMode::Always, nullptr);
     for (size_t i = 0; i < 10; ++i)
         always.increaseSize();
     ASSERT_TRUE(always.isRobinHood());

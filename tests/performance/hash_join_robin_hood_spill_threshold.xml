@@ -17,8 +17,8 @@
 
     <!-- The join ends with 697 MB when its hash tables only grow, and with 429 MB when they are in the Robin Hood mode, of which
          160 MB are the right blocks. Before each block it switches to `GraceHashJoin` at half of `max_bytes_before_external_join`,
-         here 550 MB, between the two: a join that only grows its hash tables spills at about 670 MB, after their last growth,
-         and a join that switches them to the Robin Hood mode at that growth stays in memory. -->
+         here 550 MB, between the two. A join that only grows its hash tables spills after their last growth, at about 670 MB.
+         A join that switches them to the Robin Hood mode at that growth stays in memory. -->
     <query>SELECT sum(r.v) FROM rh_spill_probe AS l LEFT JOIN rh_spill_build AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 1100000000 FORMAT Null</query>
     <query>SELECT sum(r.v) FROM rh_spill_probe AS l LEFT JOIN rh_spill_build AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 0 FORMAT Null</query>
 

@@ -868,6 +868,10 @@ public:
     /// `join_algorithm` says nothing about what was instantiated.
     void keepRightBlocksForAnotherAlgorithm() { right_blocks_may_be_taken = true; }
 
+    /// Called once that algorithm can no longer take them - it has settled on this join. A join that
+    /// stores only the keys reads nothing from them, so they can go.
+    void dropRightBlocksKeptForAnotherAlgorithm();
+
     void setSpillThreshold(size_t max_bytes_before_external_join) { data->growth_budget.setSpillThreshold(max_bytes_before_external_join); }
 
     /// What `halveHashTables` would do now: the bytes it would free, and the most it would allocate at once, a new bucket
@@ -880,13 +884,9 @@ public:
     Halving estimateHalvingHashTables() const;
 
     /// Rebuilds in the Robin Hood mode, in half their cells, the buckets whose keys fit there, on up to `getMaxBuildThreads`
-    /// threads, and returns the bytes freed. A halved bucket doubles at its next growth, and every other bucket switches in place.
-    /// Call it while no build thread inserts.
-    size_t halveHashTables();
-
-    /// Called once that algorithm can no longer take them - it has settled on this join. A join that
-    /// stores only the keys reads nothing from them, so they can go.
-    void dropRightBlocksKeptForAnotherAlgorithm();
+    /// threads. A halved bucket doubles at its next growth, and every other bucket switches in place. Call it while no build
+    /// thread inserts.
+    void halveHashTables();
 
 private:
 

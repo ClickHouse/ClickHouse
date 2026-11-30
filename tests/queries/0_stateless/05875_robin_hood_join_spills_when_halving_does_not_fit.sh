@@ -37,7 +37,7 @@ $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT spilling_hash_join_halving_d
 result=$($CLICKHOUSE_CLIENT --query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_join" --query "$QUERY SETTINGS $SETTINGS,
     max_bytes_before_external_join = $((FULL * 95 / 100))")
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT spilling_hash_join_halving_does_not_fit"
-echo "$([ "$result" = "$EXPECTED" ] && echo 'the same result' || echo "$result")"
+[ "$result" = "$EXPECTED" ] && echo 'the same result' || echo "$result"
 
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT --query "SELECT 'spilled ' || toString(ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'])

@@ -9,9 +9,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # the join stays in memory where it would spill or fail.
 #
 # 6 million keys are about 23 thousand keys in each of the 256 buckets, below the 32768 keys at which a bucket switches with
-# `enable_robin_hood_hash_for_joins = 1`. A join with `1` therefore keeps the hash tables as large as they grow, and only `0`
-# switches. The limits come from the peak memory of the join with `1`, because the sizes of the
-# tables differ between builds.
+# `enable_robin_hood_hash_for_joins = 1`. A join with `1` therefore lets the hash tables grow as usual, and only `0` switches.
+# The limits come from the peak memory of the join with `1`, because the sizes of the tables differ between builds.
 KEYS=6000000
 
 # The settings that the sizes depend on. The test runner randomizes some of them, and a `SETTINGS` clause overrides the session.
@@ -63,7 +62,6 @@ flush_logs()
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
 }
 
-# Prints "the same result" for the result of the join with `1`, and the result itself otherwise.
 compare()
 {
     if [ "$1" = "$EXPECTED" ]; then echo "the same result"; else echo "$1"; fi

@@ -5,10 +5,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # By default, a bucket of the hash tables of a hash join switches to the Robin Hood mode in place when growing would take the
-# join over the spill threshold or the memory limit, and the join halves its buckets in that mode when it reaches the spill
-# threshold later. Both move the cells of the bucket, so every join kind and map type must return the result of the same
-# join without that pressure. ASOF is not here: it never spills, and its memory peaks after the build, so neither path
-# applies to it.
+# join over the spill threshold or the memory limit. If the join reaches the spill threshold later, it halves its buckets in
+# that mode. Both move the cells of the bucket, so every join kind and map type must return the result of the same join
+# without that pressure. `ASOF` is not here: it never spills, and its memory peaks after the build, so neither path applies
+# to it.
 
 SETTINGS="join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', parallel_hash_join_threshold = 0,
     query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, enable_hash_join_row_store = 0, max_threads = 1,
@@ -22,7 +22,8 @@ LEFT="(SELECT intHash64(number) AS k, number AS k2, toString(number) AS s FROM n
 # Prints the right side: `rows` rows with `keys` distinct keys, which all come in its first `keys` rows.
 right()
 {
-    echo "(SELECT intHash64(number % $1) AS k, number % $1 AS k2, toString(number % $1) AS s, number AS v FROM numbers($2))"
+    local keys=$1 rows=$2
+    echo "(SELECT intHash64(number % $keys) AS k, number % $keys AS k2, toString(number % $keys) AS s, number AS v FROM numbers($rows))"
 }
 
 # Prints whether the query with that label spilled, switched in place and halved.
@@ -72,8 +73,8 @@ do
     fi
     with_spill_threshold "right_$variant" $percent "SELECT count(), sum(cityHash64(l.k, r.v)) FROM $LEFT AS l RIGHT JOIN $R AS r ON l.k = r.k"
     with_spill_threshold "full_$variant" $percent "SELECT count(), sum(cityHash64(l.k, r.v)) FROM $LEFT AS l FULL JOIN $R AS r ON l.k = r.k"
-    # No right column is selected, so the hash tables store the keys alone. Not in the first case: the right blocks that
-    # such a join keeps, and so its bytes, differ between builds, and with them whether it halves or switches in place there.
+    # No right column is selected, so the hash tables store the keys alone. Not in the `halved` variant: the right blocks
+    # that such a join keeps differ between builds, and so do its bytes and whether it halves or switches in place.
     if [ "$variant" = switched ]
     then
         with_spill_threshold "anti_$variant" $percent "SELECT count(), sum(cityHash64(l.k)) FROM $LEFT AS l LEFT ANTI JOIN $R AS r ON l.k = r.k"

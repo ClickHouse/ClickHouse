@@ -64,8 +64,8 @@ public:
     ///
     /// `expected_rows` is the number of right rows that the hash table statistics of an earlier run give, 0 if unknown.
     /// Such a join sizes its hash tables at the first insert, when most of the right blocks are still to come. The spill check
-    /// adds their bytes, which it estimates from the bytes per row of the blocks stored so far. The memory check does not add them: blocks that share
-    /// their columns with their source are not allocated by the query.
+    /// adds their bytes, which it estimates from the bytes per row of the blocks stored so far. The memory check does not add
+    /// them: blocks that share their columns with their source are not allocated by the query.
     ///
     /// Call it before the first insert.
     void configure(

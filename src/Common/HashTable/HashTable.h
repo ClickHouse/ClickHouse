@@ -389,14 +389,13 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
         precalculated_max_fill = maxFill(size_degree, robin_hood);
     }
 
-
 public:
     [[nodiscard]] UInt8 sizeDegree() const { return size_degree; }
     [[nodiscard]] bool isRobinHood() const { return robin_hood; }
 
     /// When the hash table switches to the Robin Hood mode.
     /// The mode `OnMemoryPressure` needs a `budget`, which must outlive every growth of the hash table.
-    void setRobinHoodMode(RobinHoodMode mode, HashTableGrowthBudget * budget_ = nullptr)
+    void setRobinHoodMode(RobinHoodMode mode, HashTableGrowthBudget * budget_)
     {
         chassert(mode != RobinHoodMode::OnMemoryPressure || budget_);
         robin_hood_mode = mode;
@@ -409,12 +408,11 @@ public:
     {
         if (robin_hood || size_degree <= initial_size_degree)
             return false;
-        const UInt8 old_size_degree = size_degree;
-        setSizeDegree(static_cast<UInt8>(size_degree - 1), true);
-        if (!overflow(num_elems))
-            return true;
-        setSizeDegree(old_size_degree, false);
-        return false;
+        const UInt8 half_size_degree = static_cast<UInt8>(size_degree - 1);
+        if (num_elems > maxFill(half_size_degree, true))
+            return false;
+        setSizeDegree(half_size_degree, true);
+        return true;
     }
 
     void increaseSizeDegree(UInt8 delta)
