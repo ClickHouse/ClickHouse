@@ -40,7 +40,10 @@
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
-#include <Parsers/queryNormalization.h>
+#include <Interpreters/Context.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSampleRatio.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
@@ -78,17 +81,49 @@ void hashString(std::string_view value, SipHash & hash)
     hash.update(value.data(), value.size());
 }
 
-void hashStorageID(const StorageID & storage_id, SipHash & hash)
+bool isTemporaryTableName(std::string_view table_name)
+{
+    return table_name.starts_with("_tmp_");
+}
+
+/// `context`, if given, is the one the table was resolved in, which knows the temporary tables of the
+/// session by their names.
+void hashStorageID(const StorageID & storage_id, const ContextPtr & context, SipHash & hash)
 {
     hashString(storage_id.database_name, hash);
 
-    /// A temporary table the query creates for itself, such as the one a materialized CTE is written
-    /// to, is named `_tmp_<UUID>` afresh each time the query runs. What it holds is hashed with the
-    /// plan that fills it.
-    if (storage_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE && storage_id.table_name.starts_with("_tmp_"))
-        hashString("_tmp_", hash);
-    else
+    if (storage_id.database_name != DatabaseCatalog::TEMPORARY_DATABASE || !isTemporaryTableName(storage_id.table_name))
+    {
         hashString(storage_id.table_name, hash);
+        return;
+    }
+
+    /// A temporary table is named `_tmp_<UUID>` afresh each time it is created. One the session
+    /// created is known by the name it was given; one the query creates for itself, such as the
+    /// one a materialized CTE is written to, is hashed with the plan that fills it.
+    /// The global context has no session, and no temporary tables of one.
+    if (context && !context->isGlobalContext())
+    {
+        for (const auto & [name, table] : context->getExternalTables())
+        {
+            if (table && table->getStorageID() == storage_id)
+            {
+                /// A materialized CTE is registered as `_materialized_cte_<name>_<random number>`
+                /// (see `MaterializedCTE`), so only the name of the CTE is kept.
+                std::string_view table_name = name;
+                if (table_name.starts_with("_materialized_cte_"))
+                    table_name = table_name.substr(0, table_name.rfind('_'));
+                hashString(table_name, hash);
+                return;
+            }
+        }
+    }
+    hashString("_tmp_", hash);
+}
+
+void hashStorageID(const StorageID & storage_id, SipHash & hash)
+{
+    hashStorageID(storage_id, nullptr, hash);
 }
 
 /// The result type of a function, without the width of its numbers. A literal is typed by its value
@@ -147,6 +182,8 @@ void hashResultType(const IDataType & type, SipHash & hash)
             alternatives.push_back(alternative_hash.get128());
         }
         std::ranges::sort(alternatives);
+        /// `UInt8` and `UInt64` are both an unsigned number once their widths are dropped.
+        alternatives.erase(std::unique(alternatives.begin(), alternatives.end()), alternatives.end());
         hash.update(alternatives.size());
         for (const auto & alternative : alternatives)
             hash.update(alternative);
@@ -604,7 +641,7 @@ void hashJoin(const IJoin & join, const Block * left_header, const Block * right
 void hashSource(const SourceStepWithFilter & source, SipHash & hash)
 {
     if (const auto & snapshot = source.getStorageSnapshot())
-        hashStorageID(snapshot->storage.getStorageID(), hash);
+        hashStorageID(snapshot->storage.getStorageID(), source.getContext(), hash);
 
     /// The storage columns it reads. Above the source a column is known by its position only, so
     /// this is what tells `sum(a)` from `sum(b)` over two columns of the same type.
@@ -697,6 +734,25 @@ void hashInterpolate(const InterpolateDescription & interpolate, const Block * h
     hash.update(interpolate.result_columns_order.size());
     for (const auto & result : interpolate.result_columns_order)
         hashColumn(result, header, hash);
+}
+
+/// A query as its syntax tree: each node by its kind and, for an identifier, its name, but no
+/// literal, no sampling ratio and no alias, which `getID` leaves out. A temporary table the query
+/// creates for itself is named afresh each time it runs, see `hashStorageID`.
+void hashQueryAST(const IAST & ast, SipHash & hash)
+{
+    if (typeid_cast<const ASTLiteral *>(&ast))
+        hashString("Literal", hash);
+    else if (typeid_cast<const ASTSampleRatio *>(&ast))
+        hashString("SampleRatio", hash);
+    else if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast); identifier && isTemporaryTableName(identifier->shortName()))
+        hashString("_tmp_", hash);
+    else
+        hashString(ast.getID('_'), hash);
+
+    hash.update(ast.children.size());
+    for (const auto & child : ast.children)
+        hashQueryAST(*child, hash);
 }
 
 void hashOutputNames(const IQueryPlanStep & step, SipHash & hash)
@@ -813,6 +869,10 @@ void hashStep(const IQueryPlanStep & step, SipHash & hash)
     {
         hashColumns(distinct->getColumnNames(), header, hash);
         hash.update(distinct->isPreliminary());
+        hash.update(distinct->isParallelDistinct());
+        hash.update(distinct->isStreamMergingSkipped());
+        hash.update(distinct->isDeduplicationSkipped());
+        hash.update(distinct->preservesInputOrder());
         hashSortDescription(distinct->getSortDescription(), header, hash);
     }
     else if (const auto * window = typeid_cast<const WindowStep *>(&step))
@@ -886,7 +946,7 @@ void hashStep(const IQueryPlanStep & step, SipHash & hash)
     else if (const auto * read_from_storage = typeid_cast<const ReadFromStorageStep *>(&step))
     {
         /// The columns it produces are columns of the table, which no literal names.
-        hashStorageID(read_from_storage->getStorage()->getStorageID(), hash);
+        hashStorageID(read_from_storage->getStorage()->getStorageID(), read_from_storage->getContext(), hash);
         hashOutputNames(step, hash);
     }
     else if (const auto * read_from_log = typeid_cast<const ReadFromStorageLogStep *>(&step))
@@ -906,9 +966,10 @@ void hashStep(const IQueryPlanStep & step, SipHash & hash)
         {
             hashStorageID(shard.main_table, hash);
             /// The query the shard runs, which is what the computed columns it sends are computed
-            /// by, hashed as `normalized_query_hash` is, with its literals and its generated names
-            /// erased.
-            hash.update(shard.query ? normalizedQueryHash(shard.query->formatWithSecretsOneLine(), /*keep_names=*/ false) : 0);
+            /// by.
+            hash.update(shard.query != nullptr);
+            if (shard.query)
+                hashQueryAST(*shard.query, hash);
         }
         hashOutputTypes(step, hash);
     }

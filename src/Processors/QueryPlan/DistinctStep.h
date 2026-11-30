@@ -100,6 +100,8 @@ public:
     /// `ExternalDistinctTransform`).
     void preserveInputOrder() { preserve_input_order = true; }
     [[nodiscard]] bool preservesInputOrder() const { return preserve_input_order; }
+    [[nodiscard]] bool isStreamMergingSkipped() const { return skip_stream_merging; }
+    [[nodiscard]] bool isParallelDistinct() const { return parallel_distinct; }
 
     /// Allow final deduplication to run in parallel by partitioning streams by the hash of the `DISTINCT`
     /// columns. Input-order requirements and sorted deduplication take precedence.

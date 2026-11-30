@@ -14,6 +14,7 @@ DROP TABLE IF EXISTS t_plan_hash_memory_other;
 DROP TABLE IF EXISTS t_plan_hash_names;
 DROP TABLE IF EXISTS t_plan_hash_sides;
 DROP TABLE IF EXISTS t_plan_hash_count;
+DROP TABLE IF EXISTS t_plan_hash_metrics;
 DROP TABLE IF EXISTS t_plan_hash_count_other;
 
 CREATE TABLE t_plan_hash (k UInt64, a UInt32, b UInt32, s String, n UInt8, INDEX idx_b b TYPE minmax GRANULARITY 1)
@@ -35,6 +36,14 @@ INSERT INTO t_plan_hash_names SELECT number, number, number, number, number FROM
 
 CREATE TABLE t_plan_hash_sides (k UInt64, x Int64, y Int64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_plan_hash_sides SELECT number, number % 9, number % 5 FROM numbers(100);
+
+CREATE TABLE t_plan_hash_metrics (k UInt64, metric_100 UInt64, metric_200 UInt64) ENGINE = Memory;
+INSERT INTO t_plan_hash_metrics SELECT number, number, number * 2 FROM numbers(10);
+
+CREATE TEMPORARY TABLE t_plan_hash_temporary (a UInt64);
+INSERT INTO t_plan_hash_temporary SELECT number FROM numbers(10);
+CREATE TEMPORARY TABLE t_plan_hash_temporary_other (a UInt64);
+INSERT INTO t_plan_hash_temporary_other SELECT number * 2 FROM numbers(10);
 
 CREATE TABLE t_plan_hash_count (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_plan_hash_count SELECT number FROM numbers(10);
@@ -119,6 +128,20 @@ SETTINGS prefer_localhost_replica = 0, log_comment = 'same_remote_2' FORMAT Null
 -- The alternatives of a `Variant` are typed by the literals.
 SELECT array(number, 5, 's') FROM numbers(2) SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_1' FORMAT Null;
 SELECT array(number, 500, 's') FROM numbers(2) SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_2' FORMAT Null;
+-- `Variant(String, UInt64, UInt8)` and `Variant(String, UInt64)`.
+SELECT array(number, 5, 's') FROM numbers(2) SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_alternatives_1' FORMAT Null;
+SELECT array(number, 5000000000000000000, 's') FROM numbers(2)
+SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_alternatives_2' FORMAT Null;
+
+-- The name of an output column is not part of the plan.
+SELECT max(x + 1) AS short FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory)
+SETTINGS prefer_localhost_replica = 0, log_comment = 'same_remote_alias_1' FORMAT Null;
+SELECT max(x + 1) AS other FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory)
+SETTINGS prefer_localhost_replica = 0, log_comment = 'same_remote_alias_2' FORMAT Null;
+
+-- The same temporary table of the session, read twice.
+SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'same_temporary_table_1' FORMAT Null;
+SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'same_temporary_table_2' FORMAT Null;
 
 -- A materialized CTE is written to a temporary table named afresh each time the query runs.
 WITH c AS MATERIALIZED (SELECT number AS n FROM numbers(10)) SELECT max(n) FROM c UNION ALL SELECT min(n) FROM c
@@ -197,6 +220,21 @@ SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memor
 SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_filter_1' FORMAT Null;
 SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_memory) WHERE x > 5
 SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_filter_2' FORMAT Null;
+-- Column names with digits in them.
+SELECT sum(metric_100) FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_metrics)
+SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_metric_1' FORMAT Null;
+SELECT sum(metric_200) FROM remote('127.0.0.{1,2}', currentDatabase(), t_plan_hash_metrics)
+SETTINGS prefer_localhost_replica = 0, log_comment = 'different_remote_metric_2' FORMAT Null;
+
+-- Two temporary tables of the session, which are named `_tmp_<UUID>` underneath.
+SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'different_temporary_table_1' FORMAT Null;
+SELECT sum(a) FROM t_plan_hash_temporary_other SETTINGS log_comment = 'different_temporary_table_2' FORMAT Null;
+
+-- The final `DISTINCT` run over hash partitions of the streams, or over the merged stream.
+SELECT DISTINCT number % 10000 AS k FROM numbers_mt(1000000)
+SETTINGS max_threads = 4, allow_parallel_distinct = 1, log_comment = 'different_parallel_distinct_1' FORMAT Null;
+SELECT DISTINCT number % 10000 AS k FROM numbers_mt(1000000)
+SETTINGS max_threads = 4, allow_parallel_distinct = 0, log_comment = 'different_parallel_distinct_2' FORMAT Null;
 
 -- A count answered from the metadata of the table, without reading it.
 SELECT count() FROM t_plan_hash_count SETTINGS optimize_trivial_count_query = 1, log_comment = 'different_trivial_count_1' FORMAT Null;
@@ -247,4 +285,5 @@ DROP TABLE t_plan_hash_memory_other;
 DROP TABLE t_plan_hash_names;
 DROP TABLE t_plan_hash_sides;
 DROP TABLE t_plan_hash_count;
+DROP TABLE t_plan_hash_metrics;
 DROP TABLE t_plan_hash_count_other;
