@@ -1,0 +1,124 @@
+#pragma once
+
+#include <Storages/ObjectStorage/HDFS/Client/Config.h>
+#include <Storages/ObjectStorage/HDFS/Client/Protocol.h>
+#include <Common/Exception.h>
+#include <Common/Logger.h>
+
+#include <functional>
+#include <memory>
+#include <mutex>
+
+
+namespace DB::HDFS
+{
+
+/// An error that an HDFS server returned: the Java class of the exception and its message.
+class RemoteException : public Exception
+{
+public:
+    RemoteException(const String & class_name_, const String & server_message, const String & context);
+
+    const String & getClassName() const { return class_name; }
+    /// Compares the class name without the package, for example `is("StandbyException")`.
+    bool is(std::string_view simple_name) const;
+
+    RemoteException * clone() const override { return new RemoteException(*this); }
+    void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
+
+private:
+    const char * name() const noexcept override { return "DB::HDFS::RemoteException"; }
+    const char * className() const noexcept override { return "DB::HDFS::RemoteException"; }
+
+    String class_name;
+};
+
+/// The server cannot be reached, or the connection broke in the middle of a call,
+/// so the result of the call is unknown. Another namenode of a nameservice may be tried.
+class ConnectionException : public Exception
+{
+public:
+    explicit ConnectionException(const String & message);
+
+    ConnectionException * clone() const override { return new ConnectionException(*this); }
+    void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
+
+private:
+    const char * name() const noexcept override { return "DB::HDFS::ConnectionException"; }
+    const char * className() const noexcept override { return "DB::HDFS::ConnectionException"; }
+};
+
+/// How the client authenticates to the servers.
+struct Credentials
+{
+    /// The effective user: the user from the URI or of the process with the simple authentication,
+    /// or the Kerberos principal.
+    String user;
+    bool use_kerberos = false;
+    /// The Kerberos principal of the client, or empty for the default one of the ticket cache.
+    String kerberos_principal;
+    String kerberos_ticket_cache_path;
+    /// Obtains a new Kerberos ticket, after the server refused the current one. Can be empty.
+    std::function<void()> refresh_kerberos_ticket;
+};
+
+/// Returns the principal of the default credentials in the Kerberos ticket cache.
+String getKerberosPrincipalFromCache(const String & ticket_cache_path);
+
+/// A client of Hadoop IPC to one server for one protocol, for example `ClientNamenodeProtocol` of a namenode.
+/// https://cwiki.apache.org/confluence/display/HADOOP2/HadoopRpc
+///
+/// A call is synchronous and takes a connection for its duration: an idle one from the pool or a new one,
+/// so the calls of different threads go in parallel. A connection is returned to the pool only after
+/// a call that completed, successfully or with an error of the server. Thread-safe.
+///
+/// The authentication is either simple (the user name is sent) or SASL: `GSSAPI` with Kerberos, or
+/// `DIGEST-MD5` with a token, for `ClientDatanodeProtocol` with a block access token.
+/// Only the `auth` quality of protection is supported: the connections are neither signed nor encrypted.
+class RPCClient
+{
+public:
+    RPCClient(
+        String host_,
+        UInt16 port_,
+        String protocol_,
+        Credentials credentials_,
+        std::shared_ptr<const ClientSettings> settings_,
+        std::optional<Token> token_ = {},
+        size_t connect_attempts_ = 0);
+    ~RPCClient();
+
+    /// Calls a method and returns its serialized response.
+    /// Throws `RemoteException` if the server returned an error, and `ConnectionException` if it cannot be reached
+    /// or the connection broke. A broken call of an `idempotent` method is repeated once on a new connection.
+    String call(const String & method, std::string_view request, bool idempotent);
+
+    const String & getHost() const { return host; }
+    UInt16 getPort() const { return port; }
+    String getAddress() const;
+
+private:
+    class Connection;
+    using ConnectionPtr = std::unique_ptr<Connection>;
+
+    ConnectionPtr acquire();
+    ConnectionPtr connect();
+    void release(ConnectionPtr connection);
+
+    const String host;
+    const UInt16 port;
+    const String protocol;
+    const Credentials credentials;
+    const std::shared_ptr<const ClientSettings> settings;
+    const std::optional<Token> token;
+    /// `rpc.client.connect.retry` by default.
+    const size_t connect_attempts;
+    LoggerPtr log;
+
+    std::mutex mutex;
+    VectorWithMemoryTracking<ConnectionPtr> idle_connections;
+};
+
+using RPCClientPtr = std::shared_ptr<RPCClient>;
+
+}

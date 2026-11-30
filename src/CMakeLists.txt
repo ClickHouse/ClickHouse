@@ -258,8 +258,9 @@ if (TARGET ch_contrib::azure_sdk)
     add_headers_and_sources(dbms IO/AzureBlobStorage)
 endif()
 
-if (TARGET ch_contrib::hdfs)
+if (USE_HDFS)
     add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/HDFS)
+    add_headers_and_sources(dbms Storages/ObjectStorage/HDFS/Client)
 endif()
 
 add_headers_and_sources(dbms Databases/DataLake)
@@ -870,8 +871,9 @@ if (TARGET clickhouse_grpc_protos)
     target_link_libraries(dbms PUBLIC clickhouse_grpc_protos)
 endif()
 
-if (TARGET ch_contrib::hdfs)
-    target_link_libraries(dbms PRIVATE ch_contrib::hdfs)
+if (USE_HDFS)
+    # For the checksums of the HDFS data transfer protocol.
+    target_link_libraries(dbms PRIVATE ch_contrib::crc32c)
 endif()
 
 if (TARGET ch_contrib::hivemetastore)
@@ -1122,10 +1124,6 @@ if (ENABLE_TESTS)
 
     if (TARGET ch_contrib::azure_sdk)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::azure_sdk)
-    endif()
-
-    if (TARGET ch_contrib::hdfs)
-        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::hdfs)
     endif()
 
     if (TARGET ch_contrib::parquet_format)

@@ -7,7 +7,6 @@
 #include <Disks/IDisk.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/HDFS/HDFSCommon.h>
-#include <Storages/ObjectStorage/HDFS/HDFSErrorWrapper.h>
 #include <Common/Logger.h>
 #include <memory>
 #include <Poco/Util/AbstractConfiguration.h>
@@ -28,7 +27,7 @@ struct HDFSObjectStorageSettings
 };
 
 
-class HDFSObjectStorage : public IObjectStorage, public HDFSErrorWrapper
+class HDFSObjectStorage : public IObjectStorage
 {
 public:
 
@@ -40,8 +39,7 @@ public:
         const Poco::Util::AbstractConfiguration & config_,
         bool lazy_initialize,
         const String & disk_name_ = {})
-        : HDFSErrorWrapper(hdfs_root_path_, config_)
-        , config(config_)
+        : config(config_)
         , settings(std::move(settings_))
         , disk_name(disk_name_)
         , log(getLogger("HDFSObjectStorage(" + hdfs_root_path_ + ")"))
@@ -55,7 +53,7 @@ public:
             data_directory = "/";
 
         if (!lazy_initialize)
-            initializeHDFSFS();
+            getClient();
     }
 
     std::string getName() const override { return "HDFS"; }
@@ -95,8 +93,8 @@ public:
 
     std::optional<ObjectMetadata> tryGetObjectMetadata(const std::string & path, bool with_tags) const override;
 
-    /// Build the `ObjectMetadata` for an HDFS file from the only fields `hdfsFileInfo`
-    /// exposes: the modification time (in seconds) and the size. The synthesised etag is
+    /// Build the `ObjectMetadata` for an HDFS file from its modification time (in seconds)
+    /// and its size. The synthesised etag is
     /// always marked non-strong (`ObjectMetadata::etag_is_strong = false`), so it powers
     /// the `_etag` virtual column but is never used as a content-cache key. Exposed (and
     /// `static`) so this contract can be unit-tested without a live NameNode.
@@ -126,7 +124,8 @@ public:
     void shutdown() override { }
 
 private:
-    void initializeHDFSFS() const;
+    /// The client is created on the first use.
+    HDFS::ClientPtr getClient() const;
     std::string extractObjectKeyFromURL(const StoredObject & object) const;
 
     static std::string makeETag(Int64 last_modified, Int64 size);
@@ -140,10 +139,8 @@ private:
 
     const Poco::Util::AbstractConfiguration & config;
 
-    mutable HDFSFSPtr hdfs_fs;
-
-    mutable std::mutex init_mutex;
-    mutable std::atomic_bool initialized{false};
+    mutable std::mutex client_mutex;
+    mutable HDFS::ClientPtr client;
 
     SettingsPtr settings;
     std::string disk_name;

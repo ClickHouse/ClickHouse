@@ -1,6 +1,7 @@
 #include <IO/ReadSettings.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/copyData.h>
+#include <Storages/ObjectStorage/HDFS/HDFSCommon.h>
 #include <Storages/ObjectStorage/HDFS/ReadBufferFromHDFS.h>
 #include <base/types.h>
 #include <Common/Config/ConfigProcessor.h>
@@ -17,7 +18,7 @@ int mainEntryExampleReadBufferFromHdfs(int, char **)
     String hdfs_file_path = "/path/to/hdfs/file";
     ConfigurationPtr config = Poco::AutoPtr<Poco::Util::MapConfiguration>(new Poco::Util::MapConfiguration());
     ReadSettings read_settings;
-    ReadBufferFromHDFS read_buffer(hdfs_uri, hdfs_file_path, *config, read_settings, 2097152UL, false);
+    ReadBufferFromHDFS read_buffer(createHDFSClient(hdfs_uri, *config), hdfs_uri, hdfs_file_path, read_settings, 2097152UL, false);
 
     String download_path = "./download";
     WriteBufferFromFile write_buffer(download_path);

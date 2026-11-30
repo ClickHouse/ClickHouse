@@ -1,0 +1,210 @@
+#include <Storages/ObjectStorage/HDFS/Client/Config.h>
+
+#include <Common/Exception.h>
+#include <Poco/AutoPtr.h>
+#include <Poco/String.h>
+#include <Poco/Util/XMLConfiguration.h>
+
+#include <boost/algorithm/string/split.hpp>
+#include <boost/algorithm/string/trim.hpp>
+
+#include <cstdlib>
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_LOAD_CONFIG;
+}
+
+namespace HDFS
+{
+
+Configuration Configuration::fromEnvironment()
+{
+    Configuration result;
+    if (const char * path = std::getenv("LIBHDFS3_CONF"))  /// NOLINT(concurrency-mt-unsafe): set once at the server startup.
+    {
+        /// The same as in libhdfs3: everything up to the first `=` is ignored.
+        std::string_view value = path;
+        if (auto pos = value.find('='); pos != std::string_view::npos)
+            value = value.substr(pos + 1);
+        result.loadXML(String(value));
+    }
+    return result;
+}
+
+void Configuration::loadXML(const String & path)
+{
+    /// The format of `hdfs-site.xml`: <configuration><property><name>...</name><value>...</value></property>...</configuration>.
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> xml;
+    try
+    {
+        xml = new Poco::Util::XMLConfiguration(path);
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw Exception(ErrorCodes::CANNOT_LOAD_CONFIG, "Cannot load the HDFS configuration file {}: {}", path, e.displayText());
+    }
+
+    Poco::Util::AbstractConfiguration::Keys keys;
+    xml->keys(keys);
+    for (const auto & key : keys)
+    {
+        if (key != "property" && !key.starts_with("property["))
+            continue;
+        if (!xml->has(key + ".name"))
+            continue;
+        values[xml->getString(key + ".name")] = xml->getString(key + ".value", "");
+    }
+}
+
+String Configuration::getString(const String & key, const String & default_value) const
+{
+    auto it = values.find(key);
+    return it == values.end() ? default_value : it->second;
+}
+
+Int64 Configuration::getInt(const String & key, Int64 default_value) const
+{
+    auto it = values.find(key);
+    if (it == values.end())
+        return default_value;
+
+    /// The same as `strtol` with the base 0 in libhdfs3: `0x` is hexadecimal.
+    const String & value = it->second;
+    char * end = nullptr;
+    errno = 0;
+    Int64 result = std::strtoll(value.c_str(), &end, 0);
+    if (value.empty() || errno != 0 || *end != '\0')
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid integer value '{}' of the HDFS configuration parameter {}", value, key);
+    return result;
+}
+
+bool Configuration::getBool(const String & key, bool default_value) const
+{
+    auto it = values.find(key);
+    if (it == values.end())
+        return default_value;
+
+    const String & value = it->second;
+    if (value == "1" || Poco::icompare(value, "true") == 0)
+        return true;
+    if (value == "0" || Poco::icompare(value, "false") == 0)
+        return false;
+    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid boolean value '{}' of the HDFS configuration parameter {}", value, key);
+}
+
+Poco::Timespan Configuration::getMilliseconds(const String & key, Int64 default_milliseconds) const
+{
+    Int64 milliseconds = getInt(key, default_milliseconds);
+    if (milliseconds < 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid timeout {} of the HDFS configuration parameter {}", milliseconds, key);
+    return Poco::Timespan(milliseconds * 1000);
+}
+
+String Configuration::toString() const
+{
+    String result;
+    for (const auto & [key, value] : values)
+        result += fmt::format("{}={}\n", key, value);
+    return result;
+}
+
+
+static size_t getPositive(const Configuration & config, const String & key, Int64 default_value)
+{
+    Int64 value = config.getInt(key, default_value);
+    if (value <= 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The HDFS configuration parameter {} must be positive, got {}", key, value);
+    return static_cast<size_t>(value);
+}
+
+ClientSettings::ClientSettings(const Configuration & config_)
+    : config(config_)
+{
+    const String authentication = config.getString("hadoop.security.authentication", "simple");
+    if (Poco::icompare(authentication, "kerberos") == 0)
+        use_kerberos = true;
+    else if (Poco::icompare(authentication, "simple") != 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported value '{}' of hadoop.security.authentication, expected 'simple' or 'kerberos'", authentication);
+    kerberos_ticket_cache_path = config.getString("hadoop.security.kerberos.ticket.cache.path", "");
+
+    rpc_connect_timeout = config.getMilliseconds("rpc.client.connect.timeout", 600 * 1000);
+    /// `rpc.client.timeout` limits the wait for a response.
+    rpc_read_timeout = std::min(config.getMilliseconds("rpc.client.read.timeout", 3600 * 1000), config.getMilliseconds("rpc.client.timeout", 3600 * 1000));
+    rpc_write_timeout = config.getMilliseconds("rpc.client.write.timeout", 3600 * 1000);
+    rpc_connect_attempts = getPositive(config, "rpc.client.connect.retry", 10);
+    rpc_tcp_nodelay = config.getBool("rpc.client.connect.tcpnodelay", true);
+    /// The key is misspelled in libhdfs3, and the configurations use this spelling.
+    rpc_socket_linger_timeout_seconds = config.getInt("rpc.client.socekt.linger.timeout", config.getInt("rpc.client.socket.linger.timeout", -1));
+    rpc_max_idle = config.getMilliseconds("rpc.client.max.idle", 10 * 1000);
+    Int64 failover_attempts = config.getInt("dfs.client.failover.max.attempts", 15);
+    if (failover_attempts < 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "dfs.client.failover.max.attempts must not be negative, got {}", failover_attempts);
+    failover_max_attempts = static_cast<size_t>(failover_attempts);
+
+    input_connect_timeout = config.getMilliseconds("input.connect.timeout", 600 * 1000);
+    input_read_timeout = config.getMilliseconds("input.read.timeout", 3600 * 1000);
+    input_write_timeout = config.getMilliseconds("input.write.timeout", 3600 * 1000);
+    read_block_info_attempts = getPositive(config, "input.read.getblockinfo.retry", 3);
+    read_max_attempts = getPositive(config, "input.read.max.retry", 60);
+    not_retry_another_node = config.getBool("input.notretry-another-node", false);
+    prefetch_size = getPositive(config, "dfs.prefetchsize", 10);
+    use_datanode_hostname = config.getBool("dfs.client.use.datanode.hostname", false);
+    short_circuit_read = config.getBool("dfs.client.read.shortcircuit", true);
+    domain_socket_path = config.getString("dfs.domain.socket.path", "");
+    use_legacy_local_block_reader = config.getBool("dfs.client.use.legacy.blockreader.local", false);
+
+    default_replication = static_cast<UInt32>(getPositive(config, "dfs.default.replica", 3));
+    default_block_size = getPositive(config, "dfs.default.blocksize", 64 * 1024 * 1024);
+    chunk_size = static_cast<UInt32>(getPositive(config, "output.default.chunksize", 512));
+    if (chunk_size % 512 != 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "output.default.chunksize must be a multiple of 512, got {}", chunk_size);
+    if (default_block_size % chunk_size != 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "dfs.default.blocksize ({}) must be a multiple of output.default.chunksize ({})", default_block_size, chunk_size);
+    packet_size = static_cast<UInt32>(getPositive(config, "output.default.packetsize", 64 * 1024));
+    write_attempts = getPositive(config, "output.default.write.retry", 10);
+    replace_datanode_on_failure = config.getBool("output.replace-datanode-on-failure", true);
+    output_connect_timeout = config.getMilliseconds("output.connect.timeout", 600 * 1000);
+    output_read_timeout = config.getMilliseconds("output.read.timeout", 3600 * 1000);
+    output_write_timeout = config.getMilliseconds("output.write.timeout", 3600 * 1000);
+    output_close_timeout = config.getMilliseconds("output.close.timeout", 3600 * 1000);
+
+    /// The other keys of libhdfs3 tune its internal caches, thread pools and logging, which this client does not have,
+    /// so they are accepted and ignored: `dfs.client.socketcache.*`, `dfs.client.read.shortcircuit.streams.cache.size`,
+    /// `input.localread.*`, `output.packetpool.size`, `output.heeartbeat.interval`, `rpc.client.ping.interval`, `input.localread.*`,
+    /// `dfs.client.read.striped.thread-pool.size`, `dfs.client.slow.*`, `dfs.client.read.write.metric.enable`,
+    /// `dfs.client.log.severity`, `dfs.default.uri`.
+}
+
+VectorWithMemoryTracking<String> ClientSettings::getNameNodesOfNameService(const String & name) const
+{
+    VectorWithMemoryTracking<String> result;
+    const String namenodes = config.getString("dfs.ha.namenodes." + name, "");
+    if (namenodes.empty())
+        return result;
+
+    VectorWithMemoryTracking<String> ids;
+    boost::split(ids, namenodes, [](char c) { return c == ','; });
+    for (auto & id : ids)
+    {
+        boost::trim(id);
+        if (id.empty())
+            continue;
+        const String key = fmt::format("dfs.namenode.rpc-address.{}.{}", name, id);
+        String address = config.getString(key, "");
+        boost::trim(address);
+        if (address.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The HDFS nameservice {} has the namenode {} without the address in {}", name, id, key);
+        result.push_back(std::move(address));
+    }
+    return result;
+}
+
+}
+
+}

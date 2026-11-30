@@ -4,11 +4,13 @@
 #include <Common/re2.h>
 
 #if USE_HDFS
-#include <Common/ShellCommand.h>
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
-#include <IO/Operators.h>
 #include <IO/parseURI.h>
 #include <Common/logger_useful.h>
+
+#include <pwd.h>
+#include <unistd.h>
 
 #if USE_KRB5
     #include <Access/KerberosInit.h>
@@ -21,7 +23,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int HDFS_ERROR;
+    extern const int FAILED_TO_GETPWUID;
     #if USE_KRB5
     extern const int EXCESSIVE_ELEMENT_IN_CONFIG;
     extern const int KERBEROS_ERROR;
@@ -31,29 +33,35 @@ namespace ErrorCodes
 static constexpr std::string_view CONFIG_PREFIX = "hdfs";
 static constexpr std::string_view HDFS_URL_REGEXP = "^hdfs://[^/]*/.*";
 
-
-HDFSFileInfo::~HDFSFileInfo()
+namespace
 {
-    hdfsFreeFileInfo(file_info, length);
-}
 
+struct KerberosParameters
+{
+    String keytab;
+    String principal;
+    String ticket_cache_path;
+    bool need_kinit = false;
+};
 
-void HDFSBuilderWrapper::loadFromConfig(
-    const Poco::Util::AbstractConfiguration & config, const String & prefix, [[maybe_unused]] bool isUser)
+void loadFromConfig(
+    const Poco::Util::AbstractConfiguration & config,
+    const String & prefix,
+    [[maybe_unused]] bool is_user,
+    HDFS::Configuration & configuration,
+    [[maybe_unused]] KerberosParameters & kerberos)
 {
     Poco::Util::AbstractConfiguration::Keys keys;
-
     config.keys(prefix, keys);
     for (const auto & key : keys)
     {
         const String key_path = prefix + "." + key;
 
-        String key_name;
         if (key == "hadoop_kerberos_keytab")
         {
             #if USE_KRB5
-            need_kinit = true;
-            hadoop_kerberos_keytab = config.getString(key_path);
+            kerberos.need_kinit = true;
+            kerberos.keytab = config.getString(key_path);
             #else // USE_KRB5
             LOG_WARNING(getLogger("HDFSClient"), "hadoop_kerberos_keytab parameter is ignored because ClickHouse was built without support of krb5 library.");
             #endif // USE_KRB5
@@ -62,9 +70,8 @@ void HDFSBuilderWrapper::loadFromConfig(
         if (key == "hadoop_kerberos_principal")
         {
             #if USE_KRB5
-            need_kinit = true;
-            hadoop_kerberos_principal = config.getString(key_path);
-            hdfsBuilderSetPrincipal(hdfs_builder, hadoop_kerberos_principal.c_str());
+            kerberos.need_kinit = true;
+            kerberos.principal = config.getString(key_path);
             #else // USE_KRB5
             LOG_WARNING(
                 getLogger("HDFSClient"),
@@ -75,14 +82,14 @@ void HDFSBuilderWrapper::loadFromConfig(
         if (key == "hadoop_security_kerberos_ticket_cache_path")
         {
             #if USE_KRB5
-            if (isUser)
+            if (is_user)
             {
                 throw Exception(
                     ErrorCodes::EXCESSIVE_ELEMENT_IN_CONFIG, "hadoop.security.kerberos.ticket.cache.path cannot be set per user");
             }
 
-            hadoop_security_kerberos_ticket_cache_path = config.getString(key_path);
-        // standard param - pass further
+            kerberos.ticket_cache_path = config.getString(key_path);
+            // standard param - pass further
             #else // USE_KRB5
             LOG_WARNING(
                 getLogger("HDFSClient"),
@@ -91,25 +98,17 @@ void HDFSBuilderWrapper::loadFromConfig(
             #endif // USE_KRB5
         }
 
-        key_name = boost::replace_all_copy(key, "_", ".");
-
-        const auto & [k,v] = keep(key_name, config.getString(key_path));
-        hdfsBuilderConfSetStr(hdfs_builder, k.c_str(), v.c_str());
+        configuration.set(boost::replace_all_copy(key, "_", "."), config.getString(key_path));
     }
 }
 
 #if USE_KRB5
-void HDFSBuilderWrapper::runKinit(bool force) const
+void runKinit(const KerberosParameters & kerberos, bool force)
 {
-    if (!need_kinit)
-    {
-        return;
-    }
-
     LOG_DEBUG(getLogger("HDFSClient"), "Running KerberosInit");
     try
     {
-        kerberosInit(hadoop_kerberos_keytab, hadoop_kerberos_principal, hadoop_security_kerberos_ticket_cache_path, force);
+        kerberosInit(kerberos.keytab, kerberos.principal, kerberos.ticket_cache_path, force);
     }
     catch (const DB::Exception & e)
     {
@@ -119,7 +118,26 @@ void HDFSBuilderWrapper::runKinit(bool force) const
 }
 #endif // USE_KRB5
 
-HDFSBuilderWrapper createHDFSBuilder(const String & uri_str, const Poco::Util::AbstractConfiguration & config)
+/// The user of the process, which is the user of HDFS with the simple authentication if the URI has no user.
+String getProcessUserName()
+{
+    auto buffer_size = sysconf(_SC_GETPW_R_SIZE_MAX);
+    if (buffer_size <= 0)
+        buffer_size = 1024;
+    String buffer(buffer_size, '\0');
+    passwd entry{};
+    passwd * result = nullptr;
+    const int error = getpwuid_r(geteuid(), &entry, buffer.data(), buffer.size(), &result);
+    if (error || !result)
+        ErrnoException::throwWithErrno(ErrorCodes::FAILED_TO_GETPWUID, error ? error : ENOENT,
+            "Cannot get the name of the user {} of the process for HDFS, specify the user in the URI: hdfs://user@host:port/path", geteuid());
+    return result->pw_name;
+}
+
+}
+
+
+HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::AbstractConfiguration & config)
 {
     const Poco::URI uri = parseURI(uri_str);
     const auto & host = uri.getHost();
@@ -127,14 +145,11 @@ HDFSBuilderWrapper createHDFSBuilder(const String & uri_str, const Poco::Util::A
     if (host.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Illegal HDFS URI: {}", uri.toString());
 
-    HDFSBuilderWrapper builder;
-    if (builder.get() == nullptr)
-        throw Exception(ErrorCodes::HDFS_ERROR, "Unable to create builder to connect to HDFS: {} {}",
-            uri.toString(), String(hdfsGetLastError()));
-
-    hdfsBuilderConfSetStr(builder.get(), "input.read.timeout", "60000"); // 1 min
-    hdfsBuilderConfSetStr(builder.get(), "input.write.timeout", "60000"); // 1 min
-    hdfsBuilderConfSetStr(builder.get(), "input.connect.timeout", "60000"); // 1 min
+    HDFS::Configuration configuration = HDFS::Configuration::fromEnvironment();
+    /// The default read and connect timeouts are an hour, which is too much.
+    configuration.set("input.read.timeout", "60000");
+    configuration.set("input.write.timeout", "60000");
+    configuration.set("input.connect.timeout", "60000");
 
     std::string_view user_info = uri.getUserInfo();
     String user;
@@ -145,41 +160,42 @@ HDFSBuilderWrapper createHDFSBuilder(const String & uri_str, const Poco::Util::A
             user = user_info.substr(0, delim_pos);
         else
             user = user_info;
-
-        hdfsBuilderSetUserName(builder.get(), user.c_str());
     }
 
-    hdfsBuilderSetNameNode(builder.get(), host.c_str());
-    if (port != 0)
-    {
-        hdfsBuilderSetNameNodePort(builder.get(), port);
-    }
-
-    builder.loadFromConfig(config, std::string(CONFIG_PREFIX));
-
+    KerberosParameters kerberos;
+    loadFromConfig(config, std::string(CONFIG_PREFIX), false, configuration, kerberos);
     if (!user.empty())
     {
         String user_config_prefix = std::string(CONFIG_PREFIX) + "_" + user;
         if (config.has(user_config_prefix))
-        {
-            builder.loadFromConfig(config, user_config_prefix, true);
-        }
+            loadFromConfig(config, user_config_prefix, true, configuration, kerberos);
     }
 
+    const HDFS::ClientSettings settings(configuration);
+    HDFS::Credentials credentials;
+    credentials.use_kerberos = settings.use_kerberos;
+    credentials.kerberos_ticket_cache_path = settings.kerberos_ticket_cache_path;
+
     #if USE_KRB5
-    builder.runKinit();
+    if (kerberos.need_kinit)
+    {
+        runKinit(kerberos, /* force= */ false);
+        /// The server refused the ticket: renew it even if the cache has a fresh one.
+        credentials.refresh_kerberos_ticket = [kerberos] { runKinit(kerberos, /* force= */ true); };
+    }
     #endif // USE_KRB5
 
-    return builder;
-}
+    if (credentials.use_kerberos)
+    {
+        credentials.kerberos_principal = kerberos.principal;
+        credentials.user = kerberos.principal.empty() ? HDFS::getKerberosPrincipalFromCache(settings.kerberos_ticket_cache_path) : kerberos.principal;
+    }
+    else
+    {
+        credentials.user = user.empty() ? getProcessUserName() : user;
+    }
 
-HDFSFSPtr createHDFSFS(hdfsBuilder * builder)
-{
-    HDFSFSPtr fs(hdfsBuilderConnect(builder));
-    if (fs == nullptr)
-        throw Exception(ErrorCodes::HDFS_ERROR, "Unable to connect to HDFS: {}", String(hdfsGetLastError()));
-
-    return fs;
+    return HDFS::Client::create(host, port, std::move(credentials), configuration);
 }
 
 String getNameNodeUrl(const String & hdfs_url)

@@ -559,8 +559,7 @@ endif ()
 option (COMPRESS_DEBUG_SECTIONS "Compress DWARF debug sections in object files with zlib (-gz)" ${COMPILER_SUPPORTS_GZ_ZLIB})
 
 if (COMPRESS_DEBUG_SECTIONS)
-    # Only C/C++ (and GNU-style ASM handled by clang) understand -gz; scope it away from other
-    # languages such as ASM_NASM (ISA-L on amd64), whose nasm assembler rejects the flag.
+    # Only C/C++ (and GNU-style ASM handled by clang) understand -gz; scope it away from other languages.
     add_compile_options ($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-gz=zlib>)
 endif ()
 
@@ -1022,8 +1021,7 @@ if (FUZZER)
     # Instrument all targets fuzzer and link with libfuzzer
     get_all_targets(all_targets)
     foreach(target ${all_targets})
-        # isa-l contrib uses the nasm compiler, which has no fsanitize options
-        if (NOT(target STREQUAL "_fuzzer" OR target STREQUAL "_fuzzer_no_main" OR target MATCHES ".*isal.*"))
+        if (NOT(target STREQUAL "_fuzzer" OR target STREQUAL "_fuzzer_no_main"))
             get_target_property(target_type ${target} TYPE)
             if (NOT(target_type STREQUAL "INTERFACE_LIBRARY" OR target_type STREQUAL "UTILITY"))
                 # Targets compiled with -fno-sanitize=all must never be instrumented:

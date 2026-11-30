@@ -203,7 +203,7 @@ def test_bad_hdfs_uri(started_cluster):
         "create table BadStorage3 (id UInt32, name String, weight Float64) ENGINE = HDFS('hdfs://hdfs1:9000/<>', 'TSV')"
     )
     error = node1.query_and_get_error("select * from BadStorage3")
-    assert "Unable to open HDFS file" in error or "FileNotFoundException" in error
+    assert "/<> does not exist" in error
     node1.query("drop table BadStorage3")
 
 

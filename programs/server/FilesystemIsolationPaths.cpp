@@ -859,7 +859,7 @@ private:
         }
 
         /// The credentials of Kerberos, in `hdfs` and in the sections `hdfs_<user>` for the users of HDFS, as
-        /// `HDFSBuilderWrapper::loadFromConfig` reads them. The cache of the tickets is written to, also as a new
+        /// `createHDFSClient` reads them. The cache of the tickets is written to, also as a new
         /// file in its directory; its name can have the type of the cache in front, as in `FILE:/tmp/krb5cc`.
         std::vector<std::string> sections = {"hdfs"};
         Poco::Util::AbstractConfiguration::Keys top_level_keys;

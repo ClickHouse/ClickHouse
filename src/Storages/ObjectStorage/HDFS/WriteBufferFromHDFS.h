@@ -7,8 +7,7 @@
 #include <IO/WriteSettings.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/BlobStorageLogWriter.h>
-#include <Poco/Util/AbstractConfiguration.h>
-#include <fcntl.h>
+#include <Storages/ObjectStorage/HDFS/Client/Client.h>
 #include <string>
 #include <memory>
 
@@ -22,14 +21,15 @@ class WriteBufferFromHDFS final : public WriteBufferFromFileBase
 {
 
 public:
+    /// Creates or replaces the file, or appends to it if `append`.
     WriteBufferFromHDFS(
+        HDFS::ClientPtr client_,
         const String & hdfs_uri_,
         const String & hdfs_file_path_,
-        const Poco::Util::AbstractConfiguration & config_,
         int replication_,
         const WriteSettings & write_settings_ = {},
         size_t buf_size_ = DBMS_DEFAULT_BUFFER_SIZE,
-        int flags = O_WRONLY,
+        bool append = false,
         BlobStorageLogWriterPtr blob_log_ = {});
 
     ~WriteBufferFromHDFS() override;

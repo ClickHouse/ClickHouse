@@ -3,16 +3,11 @@
 #if USE_HDFS
 
 #include <Storages/ObjectStorage/HDFS/WriteBufferFromHDFS.h>
-#include <Storages/ObjectStorage/HDFS/HDFSCommon.h>
-#include <Storages/ObjectStorage/HDFS/HDFSErrorWrapper.h>
 #include <Common/Scheduler/ResourceGuard.h>
 #include <Common/Stopwatch.h>
 #include <Common/Throttler.h>
-#include <Common/safe_cast.h>
-#include <Common/ErrnoException.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/BlobStorageLog.h>
-#include <hdfs/hdfs.h>
 
 
 namespace DB
@@ -20,58 +15,56 @@ namespace DB
 
 namespace ErrorCodes
 {
-extern const int NETWORK_ERROR;
 extern const int CANNOT_OPEN_FILE;
-extern const int CANNOT_FSYNC;
 }
 
-struct WriteBufferFromHDFS::WriteBufferFromHDFSImpl : public HDFSErrorWrapper
+struct WriteBufferFromHDFS::WriteBufferFromHDFSImpl
 {
+    HDFS::ClientPtr client;
     std::string hdfs_uri;
     std::string hdfs_file_path;
-    hdfsFile fout;
-    HDFSFSPtr fs;
+    std::unique_ptr<HDFS::OutputStream> stream;
     WriteSettings write_settings;
     bool created_file;
 
     WriteBufferFromHDFSImpl(
+            HDFS::ClientPtr client_,
             const std::string & hdfs_uri_,
             const std::string & hdfs_file_path_,
-            const Poco::Util::AbstractConfiguration & config_,
             int replication_,
             const WriteSettings & write_settings_,
-            int flags)
-        : HDFSErrorWrapper(hdfs_uri_, config_)
+            bool append)
+        : client(std::move(client_))
         , hdfs_uri(hdfs_uri_)
         , hdfs_file_path(hdfs_file_path_)
         , write_settings(write_settings_)
-        , created_file(!(flags & O_APPEND))
+        , created_file(!append)
     {
-        fs = createHDFSFS(builder.get());
-
-        /// O_WRONLY meaning create or overwrite i.e., implies O_TRUNCAT here
-        fout = hdfsOpenFile(fs.get(), hdfs_file_path.c_str(), flags, 0, static_cast<int16_t>(replication_), 0);
-
-        if (fout == nullptr)
+        try
         {
-            throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Unable to open HDFS file: {} ({}) error: {}",
-                hdfs_file_path, hdfs_uri, std::string(hdfsGetLastError()));
+            stream = append
+                ? client->append(hdfs_file_path)
+                : client->create(hdfs_file_path, /* overwrite= */ true, static_cast<UInt32>(std::max(replication_, 0)));
         }
-    }
-
-    ~WriteBufferFromHDFSImpl()
-    {
-        if (fout != nullptr)
-            hdfsCloseFile(fs.get(), fout);
+        catch (const Exception & e)
+        {
+            throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Unable to open HDFS file: {} ({}) error: {}", hdfs_file_path, hdfs_uri, e.message());
+        }
     }
 
     void removeFileOnCancel() noexcept
     {
-        if (fout != nullptr)
+        /// The same as before with libhdfs3: the file is closed, so the namenode does not wait for the lease to expire.
+        try
         {
-            hdfsCloseFile(fs.get(), fout);
-            fout = nullptr;
+            if (stream)
+                stream->close();
         }
+        catch (...)
+        {
+            tryLogCurrentException(getLogger("WriteBufferFromHDFS"), fmt::format("Cannot close the file of a canceled write: {} ({})", hdfs_file_path, hdfs_uri));
+        }
+        stream.reset();
 
         /// Unlike blob storages, which create the object only at finalize, HDFS creates
         /// the file already at open, so a canceled write has to remove it explicitly.
@@ -79,48 +72,48 @@ struct WriteBufferFromHDFS::WriteBufferFromHDFSImpl : public HDFSErrorWrapper
         if (!created_file)
             return;
 
-        if (hdfsDelete(fs.get(), hdfs_file_path.c_str(), 0) == -1)
+        try
         {
-            LOG_WARNING(getLogger("WriteBufferFromHDFS"),
-                "Cannot remove the file of a canceled write: {} ({}) error: {}",
-                hdfs_file_path, hdfs_uri, std::string(hdfsGetLastError()));
+            client->remove(hdfs_file_path, /* recursive= */ false);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(getLogger("WriteBufferFromHDFS"), fmt::format("Cannot remove the file of a canceled write: {} ({})", hdfs_file_path, hdfs_uri));
         }
     }
 
-    int write(const char * start, size_t size)
+    void write(const char * start, size_t size)
     {
         ResourceGuard rlock(ResourceGuard::Metrics::getIOWrite(), write_settings.io_scheduling.write_resource_link, size);
-        int bytes_written = wrapErr<tSize>(hdfsWrite, fs.get(), fout, start, safe_cast<int>(size));
-        rlock.unlock(std::max(0, bytes_written));
-
-        if (bytes_written < 0)
-            throw Exception(ErrorCodes::NETWORK_ERROR, "Fail to write HDFS file: {}, hdfs_uri: {}, {}", hdfs_file_path, hdfs_uri, std::string(hdfsGetLastError()));
+        stream->write(start, size);
+        rlock.unlock(size);
 
         if (write_settings.remote_throttler)
-            write_settings.remote_throttler->throttle(bytes_written);
-
-        return bytes_written;
+            write_settings.remote_throttler->throttle(size);
     }
 
     void sync() const
     {
-        int result = wrapErr<int>(hdfsSync, fs.get(), fout);
-        if (result < 0)
-            throw ErrnoException(ErrorCodes::CANNOT_FSYNC, "Cannot HDFS sync {}, hdfs_url: {}, {}", hdfs_file_path, hdfs_uri, std::string(hdfsGetLastError()));
+        stream->sync();
+    }
+
+    void close() const
+    {
+        stream->close();
     }
 };
 
 WriteBufferFromHDFS::WriteBufferFromHDFS(
+        HDFS::ClientPtr client_,
         const std::string & hdfs_uri_,
         const std::string & hdfs_file_path_,
-        const Poco::Util::AbstractConfiguration & config_,
         int replication_,
         const WriteSettings & write_settings_,
         size_t buf_size_,
-        int flags_,
+        bool append,
         BlobStorageLogWriterPtr blob_log_)
     : WriteBufferFromFileBase(buf_size_, nullptr, 0)
-    , impl(std::make_unique<WriteBufferFromHDFSImpl>(hdfs_uri_, hdfs_file_path_, config_, replication_, write_settings_, flags_))
+    , impl(std::make_unique<WriteBufferFromHDFSImpl>(std::move(client_), hdfs_uri_, hdfs_file_path_, replication_, write_settings_, append))
     , hdfs_uri(hdfs_uri_)
     , filename(hdfs_file_path_)
     , blob_log(std::move(blob_log_))
@@ -135,12 +128,8 @@ void WriteBufferFromHDFS::nextImpl()
 
     Stopwatch stopwatch;
 
-    size_t bytes_written = 0;
-
-    while (bytes_written != offset())
-        bytes_written += impl->write(working_buffer.begin() + bytes_written, offset() - bytes_written);
-
-    total_bytes_written += bytes_written;
+    impl->write(working_buffer.begin(), offset());
+    total_bytes_written += offset();
     total_time_microseconds += stopwatch.elapsedMicroseconds();
 }
 
@@ -155,6 +144,10 @@ void WriteBufferFromHDFS::sync()
 void WriteBufferFromHDFS::finalizeImpl()
 {
     WriteBufferFromFileBase::finalizeImpl();
+
+    Stopwatch stopwatch;
+    impl->close();
+    total_time_microseconds += stopwatch.elapsedMicroseconds();
 
     if (blob_log)
     {

@@ -1420,7 +1420,7 @@ try
     ProfileEvents::setUserPerCPUEnabled(server_settings[ServerSetting::user_profile_events_per_cpu]);
 
 #if USE_HDFS
-    /// This will point libhdfs3 to the right location for its config.
+    /// This will point the HDFS client to the right location for its config.
     /// Note: this has to be done once at server initialization, because 'setenv' is not thread-safe.
 
     String libhdfs3_conf = server_settings[ServerSetting::hdfs_libhdfs3_conf];

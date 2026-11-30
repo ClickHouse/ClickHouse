@@ -1,0 +1,95 @@
+#pragma once
+
+#include <base/types.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Poco/Timespan.h>
+
+
+namespace DB::HDFS
+{
+
+/// Key-value configuration of the client. The keys are the ones of libhdfs3, which was used before,
+/// with dots, for example `rpc.client.connect.timeout`. They are read from the XML file in the format
+/// of `hdfs-site.xml` pointed by the `LIBHDFS3_CONF` environment variable (`hdfs.libhdfs3_conf` in the server
+/// configuration), and then from the `hdfs` and `hdfs_<user>` sections of the server configuration,
+/// which override the file.
+class Configuration
+{
+public:
+    /// Reads the file pointed by `LIBHDFS3_CONF`, if it is set.
+    static Configuration fromEnvironment();
+
+    void loadXML(const String & path);
+    void set(const String & key, const String & value) { values[key] = value; }
+
+    bool has(const String & key) const { return values.contains(key); }
+    String getString(const String & key, const String & default_value) const;
+    Int64 getInt(const String & key, Int64 default_value) const;
+    bool getBool(const String & key, bool default_value) const;
+    /// A timeout in milliseconds.
+    Poco::Timespan getMilliseconds(const String & key, Int64 default_milliseconds) const;
+
+    /// A canonical representation of the configuration, to compare configurations.
+    String toString() const;
+
+private:
+    MapWithMemoryTracking<String, String> values;
+};
+
+/// The settings of the client, parsed from the configuration once.
+/// The defaults are the ones of libhdfs3.
+struct ClientSettings
+{
+    explicit ClientSettings(const Configuration & config);
+
+    /// `hadoop.security.authentication`: `simple` or `kerberos`.
+    bool use_kerberos = false;
+    String kerberos_ticket_cache_path;
+
+    /// Hadoop IPC to the namenodes and the datanodes.
+    Poco::Timespan rpc_connect_timeout;
+    Poco::Timespan rpc_read_timeout;
+    Poco::Timespan rpc_write_timeout;
+    size_t rpc_connect_attempts = 10;
+    bool rpc_tcp_nodelay = true;
+    Int64 rpc_socket_linger_timeout_seconds = -1;
+    /// An idle connection is closed after this time.
+    Poco::Timespan rpc_max_idle;
+    size_t failover_max_attempts = 15;
+
+    /// Reading.
+    Poco::Timespan input_connect_timeout;
+    Poco::Timespan input_read_timeout;
+    Poco::Timespan input_write_timeout;
+    size_t read_block_info_attempts = 3;
+    size_t read_max_attempts = 60;
+    bool not_retry_another_node = false;
+    /// The number of blocks to request the locations of at once.
+    size_t prefetch_size = 10;
+    bool use_datanode_hostname = false;
+    bool short_circuit_read = true;
+    String domain_socket_path;
+    bool use_legacy_local_block_reader = false;
+
+    /// Writing.
+    UInt32 default_replication = 3;
+    UInt64 default_block_size = 64 * 1024 * 1024;
+    UInt32 chunk_size = 512;
+    UInt32 packet_size = 64 * 1024;
+    size_t write_attempts = 10;
+    bool replace_datanode_on_failure = true;
+    Poco::Timespan output_connect_timeout;
+    Poco::Timespan output_read_timeout;
+    Poco::Timespan output_write_timeout;
+    Poco::Timespan output_close_timeout;
+
+    /// The `hdfs.libhdfs3_conf` file can define namenode HA: `dfs.ha.namenodes.<nameservice>`
+    /// is the list of the namenodes of a nameservice, and `dfs.namenode.rpc-address.<nameservice>.<namenode>`
+    /// is the address of each. Returns the addresses as `host:port`, or an empty list if `name` is not a nameservice.
+    VectorWithMemoryTracking<String> getNameNodesOfNameService(const String & name) const;
+
+    const Configuration config;
+};
+
+}

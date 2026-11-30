@@ -26,26 +26,20 @@ namespace ErrorCodes
 {
     extern const int UNSUPPORTED_METHOD;
     extern const int HDFS_ERROR;
-    extern const int ACCESS_DENIED;
-    extern const int LOGICAL_ERROR;
     extern const int READONLY;
 }
 
 /// HDFS has no native ETag, so we synthesise a version identifier from the
-/// attributes available in `hdfsFileInfo`: the last modification time and the size.
+/// attributes of the file: the last modification time and the size.
 ///
 /// This token is NOT a strong content identifier and therefore must never be used
 /// as a content-cache key (see `ObjectMetadata::etag_is_strong`, which we set to
-/// `false`). Its precision is only one second: although the HDFS NameNode keeps the
-/// modification time in milliseconds, libhdfs3 truncates it to seconds when
-/// populating `hdfsFileInfo::mLastMod` (it computes `getModificationTime() / 1000`),
-/// and the public C API exposes no other field (no file id, no checksum) that
-/// changes on a content rewrite. Consequently a rewrite within the same wall-clock
-/// second that keeps the exact same byte size yields the same token for different
-/// content. That is acceptable for the informational `_etag` virtual column, but if
-/// it keyed the Parquet metadata / filesystem / page caches it could serve stale
-/// data. To use these caches with HDFS, libhdfs3 must be extended to expose the
-/// millisecond modification time (or a real version token).
+/// `false`). Its precision is only one second, as it was with libhdfs3, which exposed
+/// the modification time in seconds; the format of the `_etag` virtual column is kept.
+/// Consequently a rewrite within the same wall-clock second that keeps the exact same
+/// byte size yields the same token for different content. That is acceptable for the
+/// informational `_etag` virtual column, but if it keyed the Parquet metadata / filesystem /
+/// page caches it could serve stale data.
 void HDFSObjectStorage::checkRemoteHostFilter(const RemoteHostFilter & filter) const
 {
     filter.checkURL(Poco::URI(url));
@@ -68,17 +62,12 @@ ObjectMetadata HDFSObjectStorage::makeObjectMetadata(Int64 last_modified, Int64 
     return metadata;
 }
 
-void HDFSObjectStorage::initializeHDFSFS() const
+HDFS::ClientPtr HDFSObjectStorage::getClient() const
 {
-    if (initialized)
-        return;
-
-    std::lock_guard lock(init_mutex);
-    if (initialized)
-        return;
-
-    hdfs_fs = createHDFSFS(builder.get());
-    initialized = true;
+    std::lock_guard lock(client_mutex);
+    if (!client)
+        client = createHDFSClient(url, config);
+    return client;
 }
 
 std::string HDFSObjectStorage::extractObjectKeyFromURL(const StoredObject & object) const
@@ -99,7 +88,6 @@ std::string HDFSObjectStorage::extractObjectKeyFromURL(const StoredObject & obje
 
 ObjectStorageKeyGeneratorPtr HDFSObjectStorage::createKeyGenerator() const
 {
-    initializeHDFSFS();
     /// what ever data_source_description.description value is, consider that key as relative key
     chassert(data_directory.starts_with("/"));
     return createObjectStorageKeyGeneratorByPrefix(fs::path(url_without_path) / data_directory.substr(1));
@@ -107,12 +95,11 @@ ObjectStorageKeyGeneratorPtr HDFSObjectStorage::createKeyGenerator() const
 
 bool HDFSObjectStorage::exists(const StoredObject & object) const
 {
-    initializeHDFSFS();
     std::string path = object.remote_path;
     if (path.starts_with(url_without_path))
         path = path.substr(url_without_path.size());
 
-    return (0 == wrapErr<int>(hdfsExists, hdfs_fs.get(), path.c_str()));
+    return getClient()->getFileInfo(path).has_value();
 }
 
 std::unique_ptr<ReadBufferFromFileBase> HDFSObjectStorage::readObject( /// NOLINT
@@ -122,7 +109,6 @@ std::unique_ptr<ReadBufferFromFileBase> HDFSObjectStorage::readObject( /// NOLIN
     bool use_external_buffer,
     bool /* restrict_seek */) const
 {
-    initializeHDFSFS();
     auto path = extractObjectKeyFromURL(object);
 
     BlobStorageLogWriterPtr blob_storage_log;
@@ -134,9 +120,9 @@ std::unique_ptr<ReadBufferFromFileBase> HDFSObjectStorage::readObject( /// NOLIN
     }
 
     return std::make_unique<ReadBufferFromHDFS>(
+        getClient(),
         fs::path(url_without_path) / "",
         fs::path(data_directory) / path,
-        config,
         patchSettings(read_settings),
         /* read_until_position */0,
         use_external_buffer,
@@ -156,14 +142,13 @@ std::unique_ptr<WriteBufferFromFileBase> HDFSObjectStorage::writeObject( /// NOL
     throwIfReadonly();
 
     /// A conditional write is a compare-and-swap request. HDFS can express only its If-None-Match
-    /// half: `O_CREAT` maps to `Hdfs::Create` alone, which the NameNode rejects when the file exists,
-    /// whereas the bare `O_WRONLY` used below maps to `Hdfs::Create | Hdfs::Overwrite` and truncates
-    /// (`contrib/libhdfs3/src/client/Hdfs.cpp:663-674`). If-Match has no equivalent at all: renames
+    /// half: the flag `CREATE` alone, which the NameNode rejects when the file exists, whereas the
+    /// rewrite used below is `CREATE | OVERWRITE` and truncates. If-Match has no equivalent at all: renames
     /// are unconditional and the only synthesisable etag is weak. Writing anyway would downgrade the
     /// CAS to a plain overwrite, so two concurrent writers would both be acknowledged while one of
     /// them, and all of its rows, is silently discarded; honouring only the expressible half would
     /// leave the other silently degraded. So both are refused, and exclusive create is the sanctioned
-    /// way to support the If-None-Match half later. Checked before `initializeHDFSFS` so no NameNode
+    /// way to support the If-None-Match half later. Checked before `getClient` so no NameNode
     /// contact is needed to reject a request that cannot be satisfied.
     if (!write_settings.object_storage_write_if_none_match.empty() || !write_settings.object_storage_write_if_match.empty())
         throw Exception(
@@ -172,7 +157,6 @@ std::unique_ptr<WriteBufferFromFileBase> HDFSObjectStorage::writeObject( /// NOL
             "requested compare-and-swap on {} cannot be performed atomically",
             object.remote_path);
 
-    initializeHDFSFS();
     if (attributes.has_value())
         throw Exception(
             ErrorCodes::UNSUPPORTED_METHOD,
@@ -188,26 +172,21 @@ std::unique_ptr<WriteBufferFromFileBase> HDFSObjectStorage::writeObject( /// NOL
 
     /// Unlike blob storages, HDFS has real directories, and a file cannot be created in a
     /// directory that does not exist. The generated object keys contain a nested prefix
-    /// (e.g. `abc/xyzxyzxyz...`), so create the parent first; `hdfsCreateDirectory` creates all
+    /// (e.g. `abc/xyzxyzxyz...`), so create the parent first; `createDirectory` creates all
     /// missing path components and is a no-op if the directory already exists.
+    const auto hdfs_client = getClient();
     const auto parent_path = file_path.parent_path();
     if (!parent_path.empty() && parent_path != "/")
-    {
-        int res = wrapErr<int>(hdfsCreateDirectory, hdfs_fs.get(), parent_path.string().c_str());
-        if (res == -1)
-            throw Exception(ErrorCodes::HDFS_ERROR,
-                "Cannot create directory: {} error: {}", parent_path.string(), std::string(hdfsGetLastError()));
-    }
+        hdfs_client->createDirectory(parent_path.string());
 
-    /// Single O_WRONLY in libhdfs adds O_TRUNC
     return std::make_unique<WriteBufferFromHDFS>(
+        hdfs_client,
         url_without_path,
         file_path,
-        config,
         settings->replication,
         patchSettings(write_settings),
         buf_size,
-        mode == WriteMode::Rewrite ? O_WRONLY : O_WRONLY | O_APPEND,
+        /* append= */ mode == WriteMode::Append,
         std::move(blob_storage_log));
 }
 
@@ -216,7 +195,6 @@ std::unique_ptr<WriteBufferFromFileBase> HDFSObjectStorage::writeObject( /// NOL
 void HDFSObjectStorage::removeObject(const StoredObject & object)
 {
     throwIfReadonly();
-    initializeHDFSFS();
     auto path = object.remote_path;
     if (path.starts_with(url_without_path))
         path = path.substr(url_without_path.size());
@@ -228,11 +206,17 @@ void HDFSObjectStorage::removeObject(const StoredObject & object)
     String error_message;
 
     /// Add path from root to file name
-    int res = wrapErr<int>(hdfsDelete, hdfs_fs.get(), path.c_str(), 0);
-    if (res == -1)
+    bool removed = false;
+    try
     {
-        error_code = errno;
-        error_message = hdfsGetLastError();
+        removed = getClient()->remove(path, /* recursive= */ false);
+        if (!removed)
+            error_message = "The file does not exist";
+    }
+    catch (const Exception & e)
+    {
+        error_code = e.code();
+        error_message = e.message();
     }
 
     auto elapsed = watch.elapsedMicroseconds();
@@ -248,20 +232,18 @@ void HDFSObjectStorage::removeObject(const StoredObject & object)
             error_code,
             error_message);
 
-    if (res == -1)
-        throw Exception(ErrorCodes::HDFS_ERROR, "HDFSDelete failed with path: {}", path);
+    if (!removed)
+        throw Exception(ErrorCodes::HDFS_ERROR, "HDFSDelete failed with path: {}: {}", path, error_message);
 }
 
 void HDFSObjectStorage::removeObjects(const StoredObjects & objects)
 {
-    initializeHDFSFS();
     for (const auto & object : objects)
         removeObject(object);
 }
 
 void HDFSObjectStorage::removeObjectIfExists(const StoredObject & object)
 {
-    initializeHDFSFS();
     if (exists(object))
         removeObject(object);
 }
@@ -270,7 +252,6 @@ void HDFSObjectStorage::removeObjectsIfExist( /// NOLINT
     const StoredObjects & objects,
     StoredObjects * successful_objects)
 {
-    initializeHDFSFS();
     for (const auto & object : objects)
     {
         removeObjectIfExists(object);
@@ -284,62 +265,33 @@ ObjectMetadata HDFSObjectStorage::getObjectMetadata(const std::string & path, bo
 {
     auto metadata = tryGetObjectMetadata(path, /*with_tags=*/ false);
     if (!metadata.has_value())
-        throw Exception(ErrorCodes::HDFS_ERROR,
-                        "{} does not exist. Error: {}", path, hdfsGetLastError());
+        throw Exception(ErrorCodes::HDFS_ERROR, "{} does not exist", path);
     return metadata.value();
 }
 
 std::optional<ObjectMetadata> HDFSObjectStorage::tryGetObjectMetadata(const std::string & path, bool) const
 {
-    initializeHDFSFS();
-    HDFSFileInfo file_info;
-    file_info.file_info = wrapErr<hdfsFileInfo *>(hdfsGetPathInfo, hdfs_fs.get(), path.data());
-    if (!file_info.file_info)
-    {
-        if (errno == ENOENT)
-            return {};
-
-        throw Exception(ErrorCodes::HDFS_ERROR,
-                        "Cannot get file info for: {}. Error: {}", path, hdfsGetLastError());
-    }
-    /// Tells `~HDFSFileInfo` how many records to free; the default 0 would free the array
-    /// but leak the inner `mName` / `mOwner` / `mGroup` strings of this single record.
-    file_info.length = 1;
-
-    return makeObjectMetadata(file_info.file_info->mLastMod, file_info.file_info->mSize);
+    auto status = getClient()->getFileInfo(path);
+    if (!status)
+        return {};
+    return makeObjectMetadata(static_cast<Int64>(status->modification_time / 1000), static_cast<Int64>(status->length));
 }
 
 void HDFSObjectStorage::listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const
 {
-    initializeHDFSFS();
     LOG_TEST(log, "Trying to list files for {}", path);
 
-    HDFSFileInfo ls;
-    ls.file_info = wrapErr<hdfsFileInfo *>(hdfsListDirectory, hdfs_fs.get(), path.data(), &ls.length);
+    /// A directory that does not exist has no files.
+    auto entries = getClient()->listDirectory(path);
+    if (!entries)
+        return;
 
-    if (ls.file_info == nullptr && errno != ENOENT) // NOLINT
+    LOG_TEST(log, "Listed {} files for {}", entries->size(), path);
+
+    for (const auto & entry : *entries)
     {
-        // ignore file not found exception, keep throw other exception,
-        // libhdfs3 doesn't have function to get exception type, so use errno.
-        if (ls.file_info == nullptr && errno != ENOENT) // NOLINT
-        {
-            throw Exception(ErrorCodes::ACCESS_DENIED, "Cannot list directory {}: {}",
-                        path, String(hdfsGetLastError()));
-        }
-    }
-
-    if (!ls.file_info && ls.length > 0)
-    {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "file_info shouldn't be null");
-    }
-
-    LOG_TEST(log, "Listed {} files for {}", ls.length, path);
-
-    for (int i = 0; i < ls.length; ++i)
-    {
-        const String file_path = fs::path(ls.file_info[i].mName).lexically_normal();
-        const bool is_directory = ls.file_info[i].mKind == 'D';
-        if (is_directory)
+        const String file_path = fs::path(entry.path).lexically_normal();
+        if (entry.isDirectory())
         {
             listObjects(fs::path(file_path) / "", children, max_keys);
         }
@@ -347,7 +299,7 @@ void HDFSObjectStorage::listObjects(const std::string & path, RelativePathsWithM
         {
             children.emplace_back(std::make_shared<RelativePathWithMetadata>(
                 String(file_path),
-                makeObjectMetadata(ls.file_info[i].mLastMod, ls.file_info[i].mSize)));
+                makeObjectMetadata(static_cast<Int64>(entry.modification_time / 1000), static_cast<Int64>(entry.length))));
         }
 
         if (max_keys && children.size() >= max_keys)
@@ -368,7 +320,6 @@ void HDFSObjectStorage::copyObject( /// NOLINT
     const WriteSettings & write_settings,
     std::optional<ObjectAttributes> object_to_attributes)
 {
-    initializeHDFSFS();
     if (object_to_attributes.has_value())
         throw Exception(
             ErrorCodes::UNSUPPORTED_METHOD,

@@ -1,0 +1,931 @@
+#include <Storages/ObjectStorage/HDFS/Client/RPC.h>
+
+#include <Common/Base64.h>
+#include <Common/DNSResolver.h>
+#include <Common/NetException.h>
+#include <Common/logger_useful.h>
+#include <Common/thread_local_rng.h>
+#include <IO/ReadBufferFromPocoSocket.h>
+#include <IO/ReadHelpers.h>
+#include <IO/SocketPeerClosed.h>
+#include <IO/WriteBufferFromPocoSocket.h>
+#include <IO/WriteHelpers.h>
+#include <base/scope_guard.h>
+#include <base/sleep.h>
+#include <base/unaligned.h>
+
+#include <Poco/DigestEngine.h>
+#include <Poco/MD5Engine.h>
+#include <Poco/Net/StreamSocket.h>
+
+#include <boost/algorithm/string/split.hpp>
+#include <boost/algorithm/string/trim.hpp>
+
+#include <atomic>
+
+#include "config.h"
+
+#if USE_KRB5
+#    include <gssapi/gssapi.h>
+#    include <gssapi/gssapi_ext.h>
+#    include <gssapi/gssapi_krb5.h>
+#endif
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int HDFS_ERROR;
+    extern const int NETWORK_ERROR;
+    extern const int INCORRECT_DATA;
+    extern const int KERBEROS_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace HDFS
+{
+
+RemoteException::RemoteException(const String & class_name_, const String & server_message, const String & context)
+    : Exception(ErrorCodes::HDFS_ERROR, "{}: {}: {}", context, class_name_, server_message)
+    , class_name(class_name_)
+{
+}
+
+bool RemoteException::is(std::string_view simple_name) const
+{
+    std::string_view name = class_name;
+    if (auto pos = name.rfind('.'); pos != std::string_view::npos)
+        name = name.substr(pos + 1);
+    return name == simple_name;
+}
+
+ConnectionException::ConnectionException(const String & message)
+    : Exception(ErrorCodes::NETWORK_ERROR, "{}", message)
+{
+}
+
+
+namespace
+{
+
+/// The magic bytes, the version of the protocol and the service class of the connection header.
+constexpr char RPC_HEADER_MAGIC[] = {'h', 'r', 'p', 'c'};
+constexpr UInt8 RPC_VERSION = 9;
+constexpr UInt8 AUTH_PROTOCOL_NONE = 0;
+constexpr UInt8 AUTH_PROTOCOL_SASL = 0xDF;
+
+/// The special call ids.
+constexpr Int32 CONNECTION_CONTEXT_CALL_ID = -3;
+constexpr Int32 SASL_CALL_ID = -33;
+
+/// `RpcKindProto.RPC_PROTOCOL_BUFFER`
+constexpr UInt64 RPC_PROTOCOL_BUFFER = 2;
+
+/// The limit of `ipc.maximum.response.length` in Hadoop.
+constexpr size_t MAX_RESPONSE_SIZE = 128 * 1024 * 1024;
+
+/// `RpcSaslProto.SaslState`
+enum class SaslState : UInt8
+{
+    Success = 0,
+    Negotiate = 1,
+    Initiate = 2,
+    Challenge = 3,
+    Response = 4,
+    Wrap = 5,
+};
+
+/// `RpcSaslProto.SaslAuth`
+struct SaslAuth
+{
+    String method;
+    String mechanism;
+    String protocol;
+    String server_id;
+    std::optional<String> challenge;
+
+    void parse(std::string_view data)
+    {
+        MessageReader reader(data);
+        while (reader.next())
+        {
+            switch (reader.field())
+            {
+                case 1: method = reader.string(); break;
+                case 2: mechanism = reader.string(); break;
+                case 3: protocol = reader.string(); break;
+                case 4: server_id = reader.string(); break;
+                case 5: challenge = reader.string(); break;
+                default: reader.skip();
+            }
+        }
+    }
+
+    void serialize(ProtobufWireWriter & writer) const
+    {
+        writer.writeBytes(1, method);
+        writer.writeBytes(2, mechanism);
+        if (!protocol.empty())
+            writer.writeBytes(3, protocol);
+        if (!server_id.empty())
+            writer.writeBytes(4, server_id);
+    }
+};
+
+/// `RpcSaslProto`
+struct SaslMessage
+{
+    SaslState state = SaslState::Negotiate;
+    std::optional<String> token;
+    VectorWithMemoryTracking<SaslAuth> auths;
+
+    void parse(std::string_view data)
+    {
+        MessageReader reader(data);
+        while (reader.next())
+        {
+            switch (reader.field())
+            {
+                case 2:
+                {
+                    UInt64 value = reader.varint();
+                    if (value > 5)
+                        throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown SASL state {} from HDFS", value);
+                    state = static_cast<SaslState>(value);
+                    break;
+                }
+                case 3: token = reader.string(); break;
+                case 4: auths.emplace_back().parse(reader.bytes()); break;
+                default: reader.skip();
+            }
+        }
+    }
+
+    String serialize() const
+    {
+        String result;
+        ProtobufWireWriter writer(result);
+        writer.writeVarint(2, static_cast<UInt64>(state));
+        if (token)
+            writer.writeBytes(3, *token);
+        for (const auto & auth : auths)
+            writeMessage(writer, 4, [&](ProtobufWireWriter & w) { auth.serialize(w); });
+        return result;
+    }
+};
+
+/// The id of the process for the servers, and the ids of the calls. The servers keep the responses of some
+/// non-idempotent calls by these ids to detect the retries, so the ids are never reused in a process.
+const String & getClientId()
+{
+    static const String client_id = []
+    {
+        String id(16, '\0');
+        for (auto & c : id)
+            c = static_cast<char>(thread_local_rng());
+        return id;
+    }();
+    return client_id;
+}
+
+Int32 nextCallId()
+{
+    static std::atomic<UInt32> counter = 0;
+    /// The ids are non-negative, the negative ones are special.
+    return static_cast<Int32>(++counter & 0x7FFFFFFF);
+}
+
+String serializeRequestHeader(Int32 call_id)
+{
+    String result;
+    ProtobufWireWriter writer(result);
+    writer.writeVarint(1, RPC_PROTOCOL_BUFFER);
+    writer.writeVarint(2, 0); /// RPC_FINAL_PACKET
+    writer.writeSignedVarint(3, call_id);
+    writer.writeBytes(4, getClientId());
+    writer.writeSignedVarint(5, -1); /// retryCount
+    return result;
+}
+
+void appendDelimited(String & out, std::string_view message)
+{
+    ProtobufWireWriter::appendRawVarint(out, message.size());
+    out.append(message);
+}
+
+/// Reads a varint-delimited message from a frame.
+std::string_view readDelimited(std::string_view & frame)
+{
+    UInt64 size = 0;
+    size_t pos = 0;
+    for (size_t shift = 0;; shift += 7)
+    {
+        if (pos >= frame.size() || shift >= 64)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed message length in a response from HDFS");
+        UInt8 byte = static_cast<UInt8>(frame[pos++]);
+        size |= static_cast<UInt64>(byte & 0x7F) << shift;
+        if (!(byte & 0x80))
+            break;
+    }
+    if (frame.size() - pos < size)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Truncated message in a response from HDFS");
+    std::string_view message = frame.substr(pos, size);
+    frame.remove_prefix(pos + size);
+    return message;
+}
+
+
+/// A mechanism of SASL on the client side.
+class SaslMechanism
+{
+public:
+    virtual ~SaslMechanism() = default;
+    /// Processes a challenge from the server and returns the response.
+    virtual String evaluate(std::string_view challenge) = 0;
+};
+
+/// `DIGEST-MD5` with the `auth` quality of protection: https://www.rfc-editor.org/rfc/rfc2831
+/// The user name and the password are the encoded identifier and password of a token, as in Hadoop.
+class DigestMD5Mechanism : public SaslMechanism
+{
+public:
+    DigestMD5Mechanism(const Token & token, const String & protocol, const String & server_id)
+        : user(base64Encode(token.identifier))
+        , password(base64Encode(token.password))
+        , digest_uri(protocol + "/" + server_id)
+    {
+    }
+
+    String evaluate(std::string_view challenge) override
+    {
+        /// The second challenge is `rspauth=...`, the authentication of the server, which needs no response.
+        if (responded)
+            return {};
+        responded = true;
+
+        String realm;
+        String nonce;
+        String qop = "auth";
+        VectorWithMemoryTracking<String> parts;
+        splitDirectives(challenge, parts);
+        for (const auto & part : parts)
+        {
+            auto pos = part.find('=');
+            if (pos == String::npos)
+                continue;
+            String key = part.substr(0, pos);
+            String value = part.substr(pos + 1);
+            boost::trim(key);
+            boost::trim(value);
+            if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+                value = value.substr(1, value.size() - 2);
+            if (key == "realm")
+                realm = value;
+            else if (key == "nonce")
+                nonce = value;
+            else if (key == "qop")
+                qop = value;
+        }
+        if (nonce.empty())
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The DIGEST-MD5 challenge from HDFS has no nonce");
+        VectorWithMemoryTracking<String> qops;
+        boost::split(qops, qop, [](char c) { return c == ','; });
+        if (std::find(qops.begin(), qops.end(), "auth") == qops.end())
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The HDFS server requires the quality of protection '{}' of DIGEST-MD5, but only 'auth' is supported", qop);
+
+        String cnonce(16, '\0');
+        for (auto & c : cnonce)
+            c = static_cast<char>(thread_local_rng());
+        cnonce = base64Encode(cnonce);
+        const String nc = "00000001";
+
+        Poco::MD5Engine md5;
+        md5.update(user + ":" + realm + ":" + password);
+        const auto & user_digest = md5.digest();
+        String a1(reinterpret_cast<const char *>(user_digest.data()), user_digest.size());
+        a1 += ":" + nonce + ":" + cnonce;
+        const String ha1 = md5Hex(a1);
+        const String ha2 = md5Hex("AUTHENTICATE:" + digest_uri);
+        const String response = md5Hex(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":auth:" + ha2);
+
+        String result = fmt::format("charset=utf-8,username=\"{}\",", user);
+        if (!realm.empty())
+            result += fmt::format("realm=\"{}\",", realm);
+        result += fmt::format("nonce=\"{}\",nc={},cnonce=\"{}\",digest-uri=\"{}\",maxbuf=65536,response={},qop=auth",
+            nonce, nc, cnonce, digest_uri, response);
+        return result;
+    }
+
+private:
+    static String md5Hex(const String & data)
+    {
+        Poco::MD5Engine md5;
+        md5.update(data);
+        return Poco::DigestEngine::digestToHex(md5.digest());
+    }
+
+    /// Splits by the commas outside of the quotes.
+    static void splitDirectives(std::string_view data, VectorWithMemoryTracking<String> & out)
+    {
+        String current;
+        bool quoted = false;
+        for (char c : data)
+        {
+            if (c == '"')
+                quoted = !quoted;
+            if (c == ',' && !quoted)
+            {
+                out.push_back(std::move(current));
+                current.clear();
+            }
+            else
+                current += c;
+        }
+        if (!current.empty())
+            out.push_back(std::move(current));
+    }
+
+    const String user;
+    const String password;
+    const String digest_uri;
+    bool responded = false;
+};
+
+#if USE_KRB5
+
+String gssMessage(OM_uint32 major, OM_uint32 minor)
+{
+    String result;
+    for (auto [code, type] : {std::pair{major, GSS_C_GSS_CODE}, std::pair{minor, GSS_C_MECH_CODE}})
+    {
+        OM_uint32 context = 0;
+        do
+        {
+            OM_uint32 status = 0;
+            gss_buffer_desc buffer{0, nullptr};
+            gss_display_status(&status, code, type, GSS_C_NO_OID, &context, &buffer);
+            if (buffer.length)
+            {
+                if (!result.empty())
+                    result += ", ";
+                result.append(static_cast<const char *>(buffer.value), buffer.length);
+            }
+            gss_release_buffer(&status, &buffer);
+        } while (context != 0);
+    }
+    return result;
+}
+
+[[noreturn]] void throwGSSError(const String & what, OM_uint32 major, OM_uint32 minor)
+{
+    throw Exception(ErrorCodes::KERBEROS_ERROR, "{}: {}", what, gssMessage(major, minor));
+}
+
+/// Acquires the credentials of the initiator from the ticket cache.
+gss_cred_id_t acquireCredentials(const String & principal, const String & ticket_cache_path)
+{
+    OM_uint32 minor = 0;
+    gss_name_t name = GSS_C_NO_NAME;
+    SCOPE_EXIT({ if (name != GSS_C_NO_NAME) { OM_uint32 status = 0; gss_release_name(&status, &name); } });
+    if (!principal.empty())
+    {
+        gss_buffer_desc buffer{principal.size(), const_cast<char *>(principal.data())};
+        OM_uint32 major = gss_import_name(&minor, &buffer, GSS_C_NT_USER_NAME, &name);
+        if (GSS_ERROR(major))
+            throwGSSError(fmt::format("Cannot import the Kerberos principal {}", principal), major, minor);
+    }
+
+    gss_cred_id_t credentials = GSS_C_NO_CREDENTIAL;
+    OM_uint32 major = 0;
+    if (ticket_cache_path.empty())
+    {
+        major = gss_acquire_cred(&minor, name, GSS_C_INDEFINITE, GSS_C_NO_OID_SET, GSS_C_INITIATE, &credentials, nullptr, nullptr);
+    }
+    else
+    {
+        gss_key_value_element_desc element{"ccache", ticket_cache_path.c_str()};
+        gss_key_value_set_desc store{1, &element};
+        major = gss_acquire_cred_from(
+            &minor, name, GSS_C_INDEFINITE, GSS_C_NO_OID_SET, GSS_C_INITIATE, &store, &credentials, nullptr, nullptr);
+    }
+    if (GSS_ERROR(major))
+        throwGSSError("Cannot acquire the Kerberos credentials for HDFS", major, minor);
+    return credentials;
+}
+
+/// `GSSAPI` with Kerberos: https://www.rfc-editor.org/rfc/rfc4752
+class GSSAPIMechanism : public SaslMechanism
+{
+public:
+    GSSAPIMechanism(const String & protocol, const String & server_id, const Credentials & client_credentials)
+    {
+        const String service = protocol + "@" + server_id;
+        gss_buffer_desc name_buffer{service.size(), const_cast<char *>(service.data())};
+        OM_uint32 minor = 0;
+        OM_uint32 major = gss_import_name(&minor, &name_buffer, GSS_C_NT_HOSTBASED_SERVICE, &target);
+        if (GSS_ERROR(major))
+            throwGSSError(fmt::format("Cannot import the Kerberos service name {}", service), major, minor);
+        credentials = acquireCredentials(client_credentials.kerberos_principal, client_credentials.kerberos_ticket_cache_path);
+    }
+
+    ~GSSAPIMechanism() override
+    {
+        OM_uint32 minor = 0;
+        if (context != GSS_C_NO_CONTEXT)
+            gss_delete_sec_context(&minor, &context, GSS_C_NO_BUFFER);
+        if (credentials != GSS_C_NO_CREDENTIAL)
+            gss_release_cred(&minor, &credentials);
+        if (target != GSS_C_NO_NAME)
+            gss_release_name(&minor, &target);
+    }
+
+    String evaluate(std::string_view challenge) override
+    {
+        OM_uint32 minor = 0;
+        gss_buffer_desc input{challenge.size(), const_cast<char *>(challenge.data())};
+
+        if (!established)
+        {
+            gss_buffer_desc output{0, nullptr};
+            SCOPE_EXIT({ OM_uint32 status = 0; gss_release_buffer(&status, &output); });
+            OM_uint32 major = gss_init_sec_context(
+                &minor, credentials, &context, target, const_cast<gss_OID>(gss_mech_krb5),
+                GSS_C_MUTUAL_FLAG | GSS_C_SEQUENCE_FLAG | GSS_C_INTEG_FLAG | GSS_C_CONF_FLAG,
+                0, GSS_C_NO_CHANNEL_BINDINGS, challenge.empty() ? GSS_C_NO_BUFFER : &input,
+                nullptr, &output, nullptr, nullptr);
+            if (GSS_ERROR(major))
+                throwGSSError("Kerberos authentication to HDFS failed", major, minor);
+            established = !(major & GSS_S_CONTINUE_NEEDED);
+            return String(static_cast<const char *>(output.value), output.length);
+        }
+
+        /// The last step: the server offers the security layers and the maximum size of a message,
+        /// and the client selects the layer "none", as only the `auth` quality of protection is supported.
+        if (challenge.empty())
+            return {};
+
+        gss_buffer_desc unwrapped{0, nullptr};
+        SCOPE_EXIT({ OM_uint32 status = 0; gss_release_buffer(&status, &unwrapped); });
+        OM_uint32 major = gss_unwrap(&minor, context, &input, &unwrapped, nullptr, nullptr);
+        if (GSS_ERROR(major))
+            throwGSSError("Cannot unwrap the security layer offer of HDFS", major, minor);
+        if (unwrapped.length != 4)
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "Invalid security layer offer of size {} from HDFS", unwrapped.length);
+        constexpr UInt8 SECURITY_LAYER_NONE = 1;
+        if (!(static_cast<const UInt8 *>(unwrapped.value)[0] & SECURITY_LAYER_NONE))
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The HDFS server requires a signed or encrypted connection (hadoop.rpc.protection), which is not supported");
+
+        char selection[4] = {static_cast<char>(SECURITY_LAYER_NONE), 0, 0, 0};
+        gss_buffer_desc selection_buffer{sizeof(selection), selection};
+        gss_buffer_desc wrapped{0, nullptr};
+        SCOPE_EXIT({ OM_uint32 status = 0; gss_release_buffer(&status, &wrapped); });
+        major = gss_wrap(&minor, context, 0, GSS_C_QOP_DEFAULT, &selection_buffer, nullptr, &wrapped);
+        if (GSS_ERROR(major))
+            throwGSSError("Cannot wrap the security layer selection for HDFS", major, minor);
+        return String(static_cast<const char *>(wrapped.value), wrapped.length);
+    }
+
+private:
+    gss_name_t target = GSS_C_NO_NAME;
+    gss_cred_id_t credentials = GSS_C_NO_CREDENTIAL;
+    gss_ctx_id_t context = GSS_C_NO_CONTEXT;
+    bool established = false;
+};
+
+#endif
+
+}
+
+
+String getKerberosPrincipalFromCache([[maybe_unused]] const String & ticket_cache_path)
+{
+#if USE_KRB5
+    gss_cred_id_t credentials = acquireCredentials(/* principal= */ "", ticket_cache_path);
+    gss_name_t name = GSS_C_NO_NAME;
+    gss_buffer_desc buffer{0, nullptr};
+    SCOPE_EXIT({
+        OM_uint32 status = 0;
+        gss_release_buffer(&status, &buffer);
+        gss_release_name(&status, &name);
+        gss_release_cred(&status, &credentials);
+    });
+    OM_uint32 minor = 0;
+    OM_uint32 major = gss_inquire_cred(&minor, credentials, &name, nullptr, nullptr, nullptr);
+    if (GSS_ERROR(major))
+        throwGSSError("Cannot get the Kerberos principal for HDFS", major, minor);
+    major = gss_display_name(&minor, name, &buffer, nullptr);
+    if (GSS_ERROR(major))
+        throwGSSError("Cannot get the Kerberos principal for HDFS", major, minor);
+    return String(static_cast<const char *>(buffer.value), buffer.length);
+#else
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without krb5");
+#endif
+}
+
+
+/// One connection to the server.
+class RPCClient::Connection
+{
+public:
+    Connection(const Poco::Net::SocketAddress & address_, const RPCClient & client_)
+        : address(address_)
+        , client(client_)
+    {
+        const auto & client_settings = *client.settings;
+        socket.connect(address, client_settings.rpc_connect_timeout);
+        socket.setReceiveTimeout(client_settings.rpc_read_timeout);
+        socket.setSendTimeout(client_settings.rpc_write_timeout);
+        socket.setNoDelay(client_settings.rpc_tcp_nodelay);
+        if (client_settings.rpc_socket_linger_timeout_seconds >= 0)
+            socket.setLinger(true, static_cast<int>(client_settings.rpc_socket_linger_timeout_seconds));
+        in = std::make_unique<ReadBufferFromPocoSocket>(socket);
+        out = std::make_unique<WriteBufferFromPocoSocket>(socket);
+
+        handshake();
+        last_used = std::chrono::steady_clock::now();
+    }
+
+    ~Connection()
+    {
+        /// Nothing is buffered between the calls.
+        out->cancel();
+    }
+
+    /// Returns the response, or throws `RemoteException`. If the server returned an error, but not a fatal one,
+    /// `reusable` stays true: the connection is fine.
+    String call(const String & method, std::string_view request, bool & reusable)
+    {
+        reusable = false;
+        const Int32 call_id = nextCallId();
+
+        String request_header;
+        ProtobufWireWriter writer(request_header);
+        writer.writeBytes(1, method);
+        writer.writeBytes(2, client.protocol);
+        writer.writeVarint(3, 1); /// clientProtocolVersion
+
+        String frame;
+        appendDelimited(frame, serializeRequestHeader(call_id));
+        appendDelimited(frame, request_header);
+        appendDelimited(frame, request);
+        sendFrame(frame);
+
+        Response response = receiveResponse();
+        if (response.call_id != call_id)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Response to the call {} from HDFS {}, expected {}", response.call_id, client.getAddress(), call_id);
+        reusable = !response.fatal;
+        last_used = std::chrono::steady_clock::now();
+        if (response.error)
+            throw RemoteException(response.exception_class, response.error_message, fmt::format("HDFS {} {}", client.getAddress(), method));
+        return std::move(response.body);
+    }
+
+    bool isReusable() const { return getSocketState(socket) == SocketState::Idle; }
+
+    std::chrono::steady_clock::time_point last_used;
+
+private:
+    struct Response
+    {
+        Int32 call_id = 0;
+        bool error = false;
+        bool fatal = false;
+        String exception_class;
+        String error_message;
+        String body;
+    };
+
+    void handshake()
+    {
+        if (client.credentials.use_kerberos || (client.token && !client.token->identifier.empty()))
+        {
+            sendConnectionHeader(AUTH_PROTOCOL_SASL);
+            /// The server may allow the simple authentication, then the connection continues as simple.
+            if (authenticate())
+                sendConnectionContext(/* with_user= */ !client.token || client.token->identifier.empty());
+            else
+                sendConnectionContext(/* with_user= */ true);
+        }
+        else
+        {
+            sendConnectionHeader(AUTH_PROTOCOL_NONE);
+            sendConnectionContext(/* with_user= */ true);
+        }
+    }
+
+    void sendConnectionHeader(UInt8 auth_protocol)
+    {
+        out->write(RPC_HEADER_MAGIC, sizeof(RPC_HEADER_MAGIC));
+        writeBinary(RPC_VERSION, *out);
+        writeBinary(UInt8(0), *out); /// service class
+        writeBinary(auth_protocol, *out);
+        out->next();
+    }
+
+    void sendConnectionContext(bool with_user)
+    {
+        /// `IpcConnectionContextProto`
+        String context;
+        ProtobufWireWriter writer(context);
+        if (with_user)
+            writeMessage(writer, 2, [&](ProtobufWireWriter & w) { w.writeBytes(1, client.credentials.user); });
+        writer.writeBytes(3, client.protocol);
+
+        String frame;
+        appendDelimited(frame, serializeRequestHeader(CONNECTION_CONTEXT_CALL_ID));
+        appendDelimited(frame, context);
+        sendFrame(frame);
+    }
+
+    void sendSasl(const SaslMessage & message)
+    {
+        String frame;
+        appendDelimited(frame, serializeRequestHeader(SASL_CALL_ID));
+        appendDelimited(frame, message.serialize());
+        sendFrame(frame);
+    }
+
+    /// Returns false if the server allows the simple authentication instead.
+    bool authenticate()
+    {
+        const bool use_token = client.token && !client.token->identifier.empty();
+        const std::string_view wanted_method = use_token ? "TOKEN" : "KERBEROS";
+
+        sendSasl(SaslMessage{.state = SaslState::Negotiate, .token = {}, .auths = {}});
+        std::unique_ptr<SaslMechanism> mechanism;
+        while (true)
+        {
+            Response response = receiveResponse();
+            if (response.error)
+                throw RemoteException(response.exception_class, response.error_message, fmt::format("HDFS {} authentication", client.getAddress()));
+            SaslMessage message;
+            message.parse(response.body);
+
+            switch (message.state)
+            {
+                case SaslState::Negotiate:
+                {
+                    const SaslAuth * chosen = nullptr;
+                    bool simple_allowed = false;
+                    for (const auto & auth : message.auths)
+                    {
+                        if (auth.method == wanted_method)
+                            chosen = &auth;
+                        if (auth.method == "SIMPLE")
+                            simple_allowed = true;
+                    }
+                    if (!chosen && simple_allowed)
+                        return false;
+                    if (!chosen)
+                        throw Exception(ErrorCodes::HDFS_ERROR, "HDFS {} does not support the {} authentication", client.getAddress(), wanted_method);
+
+                    if (use_token)
+                    {
+                        mechanism = std::make_unique<DigestMD5Mechanism>(*client.token, chosen->protocol, chosen->server_id);
+                    }
+                    else
+                    {
+#if USE_KRB5
+                        mechanism = std::make_unique<GSSAPIMechanism>(chosen->protocol, chosen->server_id, client.credentials);
+#else
+                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without krb5");
+#endif
+                    }
+
+                    SaslMessage reply{.state = SaslState::Initiate, .token = {}, .auths = {}};
+                    SaslAuth auth = *chosen;
+                    auth.challenge.reset();
+                    reply.token = mechanism->evaluate(chosen->challenge.value_or(""));
+                    reply.auths.push_back(std::move(auth));
+                    sendSasl(reply);
+                    break;
+                }
+                case SaslState::Challenge:
+                {
+                    if (!mechanism)
+                        throw Exception(ErrorCodes::INCORRECT_DATA, "HDFS {} sent a SASL challenge before the negotiation", client.getAddress());
+                    sendSasl(SaslMessage{.state = SaslState::Response, .token = mechanism->evaluate(message.token.value_or("")), .auths = {}});
+                    break;
+                }
+                case SaslState::Success:
+                {
+                    if (!mechanism)
+                        return false;
+                    if (message.token)
+                        mechanism->evaluate(*message.token);
+                    return true;
+                }
+                default:
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected SASL state {} from HDFS {}", static_cast<int>(message.state), client.getAddress());
+            }
+        }
+    }
+
+    void sendFrame(std::string_view frame)
+    {
+        writeBinaryBigEndian(static_cast<UInt32>(frame.size()), *out);
+        out->write(frame.data(), frame.size());
+        out->next();
+    }
+
+    Response receiveResponse()
+    {
+        UInt32 size = 0;
+        readBinaryBigEndian(size, *in);
+        if (size > MAX_RESPONSE_SIZE)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Too large response of size {} from HDFS {}", size, client.getAddress());
+        String frame(size, '\0');
+        in->readStrict(frame.data(), size);
+
+        std::string_view rest = frame;
+        Response response;
+        MessageReader header(readDelimited(rest));
+        UInt64 status = 0;
+        while (header.next())
+        {
+            switch (header.field())
+            {
+                case 1: response.call_id = static_cast<Int32>(static_cast<UInt32>(header.varint())); break;
+                case 2: status = header.varint(); break;
+                case 4: response.exception_class = header.string(); break;
+                case 5: response.error_message = header.string(); break;
+                default: header.skip();
+            }
+        }
+
+        /// `RpcStatusProto`: SUCCESS = 0, ERROR = 1, FATAL = 2.
+        if (status == 0)
+        {
+            if (!rest.empty())
+                response.body = String(readDelimited(rest));
+        }
+        else
+        {
+            response.error = true;
+            response.fatal = status != 1;
+            if (response.exception_class.empty())
+                response.exception_class = "UnknownError";
+        }
+        return response;
+    }
+
+    Poco::Net::SocketAddress address;
+    const RPCClient & client;
+    Poco::Net::StreamSocket socket;
+    std::unique_ptr<ReadBuffer> in;
+    std::unique_ptr<WriteBuffer> out;
+};
+
+
+RPCClient::RPCClient(
+    String host_,
+    UInt16 port_,
+    String protocol_,
+    Credentials credentials_,
+    std::shared_ptr<const ClientSettings> settings_,
+    std::optional<Token> token_,
+    size_t connect_attempts_)
+    : host(std::move(host_))
+    , port(port_)
+    , protocol(std::move(protocol_))
+    , credentials(std::move(credentials_))
+    , settings(std::move(settings_))
+    , token(std::move(token_))
+    , connect_attempts(connect_attempts_ ? connect_attempts_ : settings->rpc_connect_attempts)
+    , log(getLogger("HDFSRPCClient"))
+{
+}
+
+RPCClient::~RPCClient() = default;
+
+String RPCClient::getAddress() const
+{
+    return fmt::format("{}:{}", host, port);
+}
+
+String RPCClient::call(const String & method, std::string_view request, bool idempotent)
+{
+    for (size_t attempt = 0;; ++attempt)
+    {
+        ConnectionPtr connection = acquire();
+        bool reusable = false;
+        try
+        {
+            String response = connection->call(method, request, reusable);
+            release(std::move(connection));
+            return response;
+        }
+        catch (const RemoteException &)
+        {
+            if (reusable)
+                release(std::move(connection));
+            throw;
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() == ErrorCodes::INCORRECT_DATA)
+                throw;
+            if (idempotent && attempt == 0)
+            {
+                LOG_DEBUG(log, "The call {} to HDFS {} failed, retrying: {}", method, getAddress(), e.message());
+                continue;
+            }
+            throw ConnectionException(fmt::format("The call {} to HDFS {} failed: {}", method, getAddress(), e.message()));
+        }
+        catch (const Poco::Exception & e)
+        {
+            if (idempotent && attempt == 0)
+            {
+                LOG_DEBUG(log, "The call {} to HDFS {} failed, retrying: {}", method, getAddress(), e.displayText());
+                continue;
+            }
+            throw ConnectionException(fmt::format("The call {} to HDFS {} failed: {}", method, getAddress(), e.displayText()));
+        }
+    }
+}
+
+RPCClient::ConnectionPtr RPCClient::acquire()
+{
+    {
+        std::lock_guard lock(mutex);
+        const auto now = std::chrono::steady_clock::now();
+        while (!idle_connections.empty())
+        {
+            ConnectionPtr connection = std::move(idle_connections.back());
+            idle_connections.pop_back();
+            /// The server closes idle connections, and the client closes the ones it did not use for `rpc.client.max.idle`.
+            if (now - connection->last_used < std::chrono::microseconds(settings->rpc_max_idle.totalMicroseconds())
+                && connection->isReusable())
+                return connection;
+        }
+    }
+    return connect();
+}
+
+void RPCClient::release(ConnectionPtr connection)
+{
+    std::lock_guard lock(mutex);
+    idle_connections.push_back(std::move(connection));
+}
+
+RPCClient::ConnectionPtr RPCClient::connect()
+{
+    String last_error;
+    bool refreshed_ticket = false;
+    for (size_t attempt = 0; attempt < connect_attempts; ++attempt)
+    {
+        if (attempt > 0)
+            sleepForSeconds(1);
+
+        std::vector<Poco::Net::SocketAddress> addresses; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type returned by `DNSResolver`
+        try
+        {
+            addresses = DNSResolver::instance().resolveAddressList(host, port);
+        }
+        catch (...)
+        {
+            last_error = getCurrentExceptionMessage(false);
+            LOG_DEBUG(log, "Cannot resolve HDFS {}: {}", getAddress(), last_error);
+            continue;
+        }
+
+        for (const auto & address : addresses)
+        {
+            try
+            {
+                return std::make_unique<Connection>(address, *this);
+            }
+            catch (const Exception & e)
+            {
+                /// The server refused the credentials, or there are no valid credentials:
+                /// a Kerberos ticket may have expired, renew it once.
+                const bool authentication_error = dynamic_cast<const RemoteException *>(&e) || e.code() == ErrorCodes::KERBEROS_ERROR;
+                if (authentication_error && credentials.refresh_kerberos_ticket && !refreshed_ticket)
+                {
+                    refreshed_ticket = true;
+                    LOG_DEBUG(log, "Authentication to HDFS {} failed, renewing the Kerberos ticket: {}", getAddress(), e.message());
+                    credentials.refresh_kerberos_ticket();
+                    return std::make_unique<Connection>(address, *this);
+                }
+                /// These errors do not depend on the network, another attempt would fail the same.
+                if (authentication_error || e.code() == ErrorCodes::SUPPORT_IS_DISABLED || e.code() == ErrorCodes::INCORRECT_DATA)
+                    throw;
+                last_error = fmt::format("{}: {}", address.toString(), e.message());
+            }
+            catch (const Poco::Exception & e)
+            {
+                last_error = fmt::format("{}: {}", address.toString(), e.displayText());
+            }
+            LOG_DEBUG(log, "Cannot connect to HDFS {}: {}", getAddress(), last_error);
+        }
+    }
+    throw ConnectionException(fmt::format("Unable to connect to HDFS {} after {} attempts: {}", getAddress(), connect_attempts, last_error));
+}
+
+}
+
+}

@@ -1,0 +1,803 @@
+#include <Storages/ObjectStorage/HDFS/Client/Client.h>
+#include <Storages/ObjectStorage/HDFS/Client/DataTransfer.h>
+#include <Storages/ObjectStorage/HDFS/Client/ErasureCoding.h>
+
+#include <Common/DequeWithMemoryTracking.h>
+#include <Common/Exception.h>
+#include <Common/Stopwatch.h>
+#include <Common/logger_useful.h>
+#include <base/sleep.h>
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int HDFS_ERROR;
+    extern const int INCORRECT_DATA;
+}
+
+namespace HDFS
+{
+
+namespace
+{
+
+/// The same as `dfs.client.write.max-packets-in-flight` in Hadoop.
+constexpr size_t MAX_PACKETS_IN_FLIGHT = 80;
+/// The same as `PacketHeader.PKT_MAX_HEADER_LEN` in Hadoop: the size of the packet header with all fields.
+constexpr size_t MAX_PACKET_HEADER_SIZE = 33;
+
+/// What the pipelines of the blocks of a file share.
+struct PipelineContext
+{
+    Client & client;
+    const String & path;
+    UInt64 file_id;
+    UInt32 replication;
+    /// The sequence numbers of the packets increase across the blocks of a file.
+    Int64 & next_seqno;
+    /// The internal blocks of the erasure-coded files are written without the recovery.
+    bool recover;
+};
+
+/// A pipeline of the datanodes that store the replicas of a block: the client sends the packets to the first datanode,
+/// every datanode forwards them to the next one, and the acknowledgements go back.
+/// If a datanode fails, it is removed from the pipeline (and replaced, as `output.replace-datanode-on-failure`),
+/// the namenode gives the block a new generation stamp, and the unacknowledged packets are sent again.
+class Pipeline
+{
+public:
+    /// A new block. If the setup fails, `bad_node` is the datanode to exclude.
+    Pipeline(const PipelineContext & context_, const LocatedBlock & located, std::optional<DatanodeInfo> & bad_node)
+        : context(context_)
+        , settings(context.client.getSettings())
+        , block(located.block)
+        , token(located.token)
+        , nodes(located.locations)
+        , storage_ids(located.storage_ids)
+        , stage(BlockConstructionStage::PipelineSetupCreate)
+        , log(getLogger("HDFSPipeline"))
+    {
+        init();
+        block.num_bytes = 0;
+        try
+        {
+            connect(/* latest_generation_stamp= */ 0);
+        }
+        catch (...)
+        {
+            if (!nodes.empty())
+                bad_node = nodes[bad_index.value_or(0)];
+            throw;
+        }
+        stage = BlockConstructionStage::DataStreaming;
+    }
+
+    /// The last block of a file to append to.
+    Pipeline(const PipelineContext & context_, const LocatedBlock & located)
+        : context(context_)
+        , settings(context.client.getSettings())
+        , block(located.block)
+        , token(located.token)
+        , nodes(located.locations)
+        , storage_ids(located.storage_ids)
+        , stage(BlockConstructionStage::PipelineSetupAppend)
+        , log(getLogger("HDFSPipeline"))
+    {
+        init();
+        buffer_offset = bytes_sent = bytes_acked = block.num_bytes;
+        try
+        {
+            LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
+            connect(updated.block.generation_stamp);
+            commitNewGenerationStamp(updated);
+        }
+        catch (...)
+        {
+            recover();
+        }
+        stage = BlockConstructionStage::DataStreaming;
+    }
+
+    UInt64 getBytesInBlock() const { return buffer_offset + buffer.size(); }
+
+    void write(const char * data, size_t size)
+    {
+        while (size)
+        {
+            /// The first packet of an append to a partial chunk completes the chunk.
+            const size_t capacity = buffer_offset % bytes_per_checksum
+                ? bytes_per_checksum - buffer_offset % bytes_per_checksum
+                : chunks_per_packet * bytes_per_checksum;
+            const size_t bytes = std::min(size, capacity - buffer.size());
+            buffer.append(data, bytes);
+            data += bytes;
+            size -= bytes;
+            if (buffer.size() == capacity)
+                sendPacket(/* last= */ false);
+        }
+    }
+
+    /// Sends the buffered data and waits for the acknowledgements.
+    void flush()
+    {
+        if (!buffer.empty())
+        {
+            /// The last partial chunk is sent, and kept to be sent again with the next data, as the checksum of
+            /// a chunk covers all its data.
+            const UInt64 end = buffer_offset + buffer.size();
+            const size_t partial = std::min<size_t>(end % bytes_per_checksum, buffer.size());
+            String kept = buffer.substr(buffer.size() - partial);
+            sendPacket(/* last= */ false);
+            buffer = std::move(kept);
+            buffer_offset = end - buffer.size();
+        }
+        waitForAcks();
+    }
+
+    /// Finishes the block. Returns it with its length.
+    ExtendedBlock close()
+    {
+        if (!buffer.empty())
+            sendPacket(/* last= */ false);
+        waitForAcks();
+        stage = BlockConstructionStage::PipelineClose;
+        sendPacket(/* last= */ true);
+        waitForAcks();
+        connection.reset();
+
+        ExtendedBlock result = block;
+        result.num_bytes = bytes_acked;
+        return result;
+    }
+
+private:
+    struct SentPacket
+    {
+        Int64 seqno = 0;
+        /// The offset in the block after the data of the packet.
+        UInt64 end = 0;
+        bool last = false;
+        String bytes;
+    };
+
+    void init()
+    {
+        bytes_per_checksum = settings.chunk_size;
+        chunks_per_packet = std::max<size_t>(1, (settings.packet_size - MAX_PACKET_HEADER_SIZE) / (bytes_per_checksum + checksumSize(checksum_type)));
+        if (nodes.empty())
+            throw Exception(ErrorCodes::HDFS_ERROR, "The HDFS namenode returned the block {} of {} without datanodes", block.block_id, context.path);
+        if (storage_ids.size() != nodes.size())
+            storage_ids.clear();
+    }
+
+    String describe() const
+    {
+        return fmt::format("block {}_{} of {}", block.block_id, block.generation_stamp, context.path);
+    }
+
+    /// Sets the pipeline up with `OP_WRITE_BLOCK` to the first datanode. If it fails, `bad_index` is the datanode to remove.
+    void connect(UInt64 latest_generation_stamp)
+    {
+        connection.reset();
+        bad_index.reset();
+        try
+        {
+            auto new_connection = std::make_unique<DataNodeConnection>(nodes[0], settings.use_datanode_hostname,
+                settings.output_connect_timeout, settings.output_read_timeout, settings.output_write_timeout);
+
+            ExtendedBlock header_block = block;
+            header_block.num_bytes = bytes_acked;
+
+            String request;
+            ProtobufWireWriter writer(request);
+            serializeClientOperationHeader(writer, 1, header_block, token, context.client.getClientName());
+            for (size_t i = 1; i < nodes.size(); ++i)
+                writeMessage(writer, 2, [&](ProtobufWireWriter & w) { nodes[i].serialize(w); });
+            writer.writeVarint(4, static_cast<UInt64>(stage));
+            writer.writeVarint(5, nodes.size());
+            writer.writeVarint(6, bytes_acked);
+            writer.writeVarint(7, bytes_sent);
+            writer.writeVarint(8, latest_generation_stamp);
+            writeMessage(writer, 9, [&](ProtobufWireWriter & w)
+            {
+                w.writeVarint(1, static_cast<UInt64>(checksum_type));
+                w.writeVarint(2, bytes_per_checksum);
+            });
+            new_connection->sendRequest(DataTransferOp::WriteBlock, request);
+
+            BlockOpResponse response = new_connection->receiveResponse();
+            if (response.status != DataTransferStatus::Success)
+            {
+                /// The address `ip:port` of the datanode that the pipeline could not reach.
+                for (size_t i = 0; i < nodes.size() && !response.first_bad_link.empty(); ++i)
+                    if (response.first_bad_link == fmt::format("{}:{}", nodes[i].ip_address, nodes[i].xfer_port)
+                        || response.first_bad_link == fmt::format("{}:{}", nodes[i].host_name, nodes[i].xfer_port))
+                        bad_index = i;
+                checkResponse(response, nodes[bad_index.value_or(0)], "set up the pipeline of the " + describe());
+            }
+            connection = std::move(new_connection);
+        }
+        catch (...)
+        {
+            if (!bad_index)
+                bad_index = 0;
+            throw;
+        }
+    }
+
+    /// The namenode confirms the new generation stamp of the block and the new datanodes of the pipeline.
+    void commitNewGenerationStamp(const LocatedBlock & updated)
+    {
+        ExtendedBlock old_block = block;
+        old_block.num_bytes = bytes_acked;
+        ExtendedBlock new_block = old_block;
+        new_block.generation_stamp = updated.block.generation_stamp;
+        context.client.getNameNode().updatePipeline(context.client.getClientName(), old_block, new_block, nodes, storage_ids);
+        block = new_block;
+        token = updated.token;
+    }
+
+    void sendPacket(bool last)
+    {
+        PacketHeader header;
+        header.offset_in_block = static_cast<Int64>(buffer_offset);
+        header.seqno = context.next_seqno++;
+        header.last_packet_in_block = last;
+        header.data_length = static_cast<Int32>(buffer.size());
+
+        SentPacket packet;
+        packet.seqno = header.seqno;
+        packet.end = buffer_offset + buffer.size();
+        packet.last = last;
+        packet.bytes = serializePacket(header, checksum_type, bytes_per_checksum, buffer);
+        bytes_sent = std::max(bytes_sent, packet.end);
+        buffer_offset = packet.end;
+        buffer.clear();
+        unacked.push_back(std::move(packet));
+
+        try
+        {
+            transmit(unacked.back());
+            while (connection->hasDataToRead())
+                receiveAck();
+            while (unacked.size() > MAX_PACKETS_IN_FLIGHT)
+                receiveAck();
+        }
+        catch (...)
+        {
+            recover();
+        }
+    }
+
+    void transmit(const SentPacket & packet)
+    {
+        connection->out().write(packet.bytes.data(), packet.bytes.size());
+        connection->out().next();
+    }
+
+    void receiveAck()
+    {
+        PipelineAck ack;
+        ack.parse(connection->receiveMessage());
+        /// A heartbeat.
+        if (ack.seqno == -1)
+            return;
+
+        /// The status of every datanode of the pipeline, in their order.
+        for (size_t i = ack.statuses.size(); i-- > 0;)
+        {
+            if (ack.statuses[i] != DataTransferStatus::Success)
+            {
+                bad_index = std::min(i, nodes.size() - 1);
+                throw Exception(ErrorCodes::HDFS_ERROR, "HDFS datanode {} returned {} for the packet {} of the {}",
+                    nodes[*bad_index].toString(), toString(ack.statuses[i]), ack.seqno, describe());
+            }
+        }
+        if (unacked.empty() || ack.seqno != unacked.front().seqno)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected acknowledgement of the packet {} of the {}, expected {}",
+                ack.seqno, describe(), unacked.empty() ? -1 : unacked.front().seqno);
+        bytes_acked = unacked.front().end;
+        unacked.pop_front();
+    }
+
+    void waitForAcks()
+    {
+        while (!unacked.empty())
+        {
+            try
+            {
+                receiveAck();
+            }
+            catch (...)
+            {
+                recover();
+            }
+        }
+    }
+
+    BlockConstructionStage recoveryStage() const
+    {
+        switch (stage)
+        {
+            case BlockConstructionStage::PipelineSetupAppend: return BlockConstructionStage::PipelineSetupAppendRecovery;
+            case BlockConstructionStage::PipelineClose: return BlockConstructionStage::PipelineCloseRecovery;
+            default: return BlockConstructionStage::PipelineSetupStreamingRecovery;
+        }
+    }
+
+    /// Called in a `catch` block: the current exception is the reason.
+    void recover()
+    {
+        if (!context.recover)
+            throw;
+
+        const String reason = getCurrentExceptionMessage(false);
+        const BlockConstructionStage original_stage = stage;
+        while (true)
+        {
+            const size_t index = bad_index.value_or(0);
+            bad_index.reset();
+            LOG_WARNING(log, "Removing the datanode {} from the pipeline of the {}: {}", nodes[index].toString(), describe(), reason);
+            failed_nodes.push_back(nodes[index]);
+            nodes.erase(nodes.begin() + index);
+            if (!storage_ids.empty())
+                storage_ids.erase(storage_ids.begin() + index);
+            if (nodes.empty())
+                throw Exception(ErrorCodes::HDFS_ERROR, "All datanodes of the pipeline of the {} are bad, the last error: {}", describe(), reason);
+
+            try
+            {
+                if (settings.replace_datanode_on_failure && original_stage != BlockConstructionStage::PipelineClose
+                    && nodes.size() < context.replication && bytes_acked > 0)
+                    addDatanode();
+
+                stage = recoveryStage();
+                LocatedBlock updated = context.client.getNameNode().updateBlockForPipeline(block, context.client.getClientName());
+                connect(updated.block.generation_stamp);
+                commitNewGenerationStamp(updated);
+                stage = original_stage;
+
+                /// In the stage of closing, the recovery finalizes the block, so the last packet is not needed.
+                if (stage == BlockConstructionStage::PipelineClose)
+                {
+                    unacked.clear();
+                    return;
+                }
+                for (const auto & packet : unacked)
+                    transmit(packet);
+                return;
+            }
+            catch (const Exception & e)
+            {
+                if (dynamic_cast<const RemoteException *>(&e))
+                    throw;
+                LOG_WARNING(log, "Cannot recover the pipeline of the {}: {}", describe(), e.message());
+            }
+            catch (const Poco::Exception & e)
+            {
+                LOG_WARNING(log, "Cannot recover the pipeline of the {}: {}", describe(), e.displayText());
+            }
+            stage = original_stage;
+        }
+    }
+
+    /// Adds a new datanode to the pipeline, and copies the replica to it from another datanode.
+    void addDatanode()
+    {
+        ExtendedBlock current = block;
+        current.num_bytes = bytes_acked;
+        LocatedBlock result = context.client.getNameNode().getAdditionalDatanode(
+            context.path, current, nodes, storage_ids, failed_nodes, context.client.getClientName(), context.file_id);
+
+        std::optional<size_t> new_index;
+        for (size_t i = 0; i < result.locations.size(); ++i)
+            if (std::find(nodes.begin(), nodes.end(), result.locations[i]) == nodes.end())
+                new_index = i;
+        if (!new_index || result.locations.size() < 2)
+            throw Exception(ErrorCodes::HDFS_ERROR, "The HDFS namenode returned no new datanode for the pipeline of the {}", describe());
+
+        nodes = result.locations;
+        storage_ids = result.storage_ids.size() == nodes.size() ? result.storage_ids : VectorWithMemoryTracking<String>{};
+
+        /// `OP_TRANSFER_BLOCK`
+        const DatanodeInfo & source = nodes[*new_index > 0 ? *new_index - 1 : 1];
+        try
+        {
+            DataNodeConnection transfer(source, settings.use_datanode_hostname,
+                settings.output_connect_timeout, settings.output_read_timeout, settings.output_write_timeout);
+            String request;
+            ProtobufWireWriter writer(request);
+            serializeClientOperationHeader(writer, 1, current, result.token, context.client.getClientName());
+            writeMessage(writer, 2, [&](ProtobufWireWriter & w) { nodes[*new_index].serialize(w); });
+            transfer.sendRequest(DataTransferOp::TransferBlock, request);
+            checkResponse(transfer.receiveResponse(), source, "transfer the " + describe() + " to " + nodes[*new_index].toString());
+        }
+        catch (...)
+        {
+            bad_index = new_index;
+            throw;
+        }
+    }
+
+    const PipelineContext context;
+    const ClientSettings & settings;
+    ExtendedBlock block;
+    Token token;
+    VectorWithMemoryTracking<DatanodeInfo> nodes;
+    VectorWithMemoryTracking<String> storage_ids;
+    VectorWithMemoryTracking<DatanodeInfo> failed_nodes;
+    BlockConstructionStage stage;
+
+    /// The same as libhdfs3: CRC32C of the chunks of `output.default.chunksize` bytes.
+    const ChecksumType checksum_type = ChecksumType::CRC32C;
+    UInt32 bytes_per_checksum = 512;
+    size_t chunks_per_packet = 1;
+
+    std::unique_ptr<DataNodeConnection> connection;
+    std::optional<size_t> bad_index;
+
+    /// The data that is not sent yet, starting at the offset in the block.
+    String buffer;
+    UInt64 buffer_offset = 0;
+    UInt64 bytes_sent = 0;
+    UInt64 bytes_acked = 0;
+    DequeWithMemoryTracking<SentPacket> unacked;
+
+    LoggerPtr log;
+};
+
+
+class OutputStreamBase : public OutputStream
+{
+public:
+    OutputStreamBase(ClientPtr client_, const String & path_, const FileStatus & status)
+        : client(std::move(client_))
+        , path(path_)
+        , file_id(status.file_id)
+        , block_size(status.block_size ? status.block_size : client->getSettings().default_block_size)
+        , replication(status.replication ? status.replication : client->getSettings().default_replication)
+        , log(getLogger("HDFSOutputStream"))
+    {
+        client->startLeaseRenewal();
+    }
+
+    ~OutputStreamBase() override
+    {
+        if (!finished)
+            client->stopLeaseRenewal();
+    }
+
+protected:
+    PipelineContext getPipelineContext(bool recover)
+    {
+        return PipelineContext{*client, path, file_id, replication, next_seqno, recover};
+    }
+
+    LocatedBlock addBlock(const VectorWithMemoryTracking<DatanodeInfo> & excluded)
+    {
+        /// The namenode does not allocate a new block until the previous one has the minimal number of replicas.
+        UInt64 sleep_milliseconds = 100;
+        for (size_t attempt = 0;; ++attempt)
+        {
+            try
+            {
+                return client->getNameNode().addBlock(path, client->getClientName(), previous, excluded, file_id);
+            }
+            catch (const RemoteException & e)
+            {
+                if (!e.is("NotReplicatedYetException") || attempt + 1 >= client->getSettings().write_attempts)
+                    throw;
+                LOG_DEBUG(log, "Waiting for the replication of the previous block of {}", path);
+                sleepForMilliseconds(sleep_milliseconds);
+                sleep_milliseconds = std::min<UInt64>(sleep_milliseconds * 2, 5000);
+            }
+        }
+    }
+
+    /// The namenode completes the file when its last block has the minimal number of replicas,
+    /// which the datanodes report right after they receive it.
+    void complete()
+    {
+        Stopwatch watch;
+        UInt64 sleep_milliseconds = 10;
+        while (!client->getNameNode().complete(path, client->getClientName(), previous, file_id))
+        {
+            if (watch.elapsedMicroseconds() > static_cast<UInt64>(client->getSettings().output_close_timeout.totalMicroseconds()))
+                throw Exception(ErrorCodes::HDFS_ERROR, "Cannot complete the HDFS file {}: the namenode did not confirm the replication of its last block in {} seconds",
+                    path, client->getSettings().output_close_timeout.totalSeconds());
+            sleepForMilliseconds(sleep_milliseconds);
+            sleep_milliseconds = std::min<UInt64>(sleep_milliseconds * 2, 400);
+        }
+        finished = true;
+        client->stopLeaseRenewal();
+    }
+
+    const ClientPtr client;
+    const String path;
+    const UInt64 file_id;
+    const UInt64 block_size;
+    const UInt32 replication;
+    /// The last finished block, with its length.
+    std::optional<ExtendedBlock> previous;
+    Int64 next_seqno = 0;
+    bool finished = false;
+    LoggerPtr log;
+};
+
+
+class ReplicatedOutputStream : public OutputStreamBase
+{
+public:
+    ReplicatedOutputStream(ClientPtr client_, const String & path_, const FileStatus & status, const std::optional<LocatedBlock> & last_block)
+        : OutputStreamBase(std::move(client_), path_, status)
+    {
+        if (last_block)
+        {
+            if (last_block->block.num_bytes >= block_size)
+                throw Exception(ErrorCodes::HDFS_ERROR, "The HDFS namenode returned the full last block of {} for the append", path);
+            pipeline = std::make_unique<Pipeline>(getPipelineContext(true), *last_block);
+        }
+    }
+
+    void write(const char * data, size_t size) override
+    {
+        while (size)
+        {
+            if (!pipeline)
+                openBlock();
+            const size_t bytes = std::min<UInt64>(size, block_size - pipeline->getBytesInBlock());
+            pipeline->write(data, bytes);
+            data += bytes;
+            size -= bytes;
+            if (pipeline->getBytesInBlock() == block_size)
+            {
+                previous = pipeline->close();
+                pipeline.reset();
+            }
+        }
+    }
+
+    void sync() override
+    {
+        if (pipeline)
+            pipeline->flush();
+    }
+
+    void close() override
+    {
+        if (finished)
+            return;
+        if (pipeline)
+        {
+            previous = pipeline->close();
+            pipeline.reset();
+        }
+        complete();
+    }
+
+private:
+    void openBlock()
+    {
+        VectorWithMemoryTracking<DatanodeInfo> excluded;
+        String errors;
+        for (size_t attempt = 0; attempt < client->getSettings().write_attempts; ++attempt)
+        {
+            LocatedBlock located = addBlock(excluded);
+            std::optional<DatanodeInfo> bad_node;
+            try
+            {
+                pipeline = std::make_unique<Pipeline>(getPipelineContext(true), located, bad_node);
+                return;
+            }
+            catch (const Exception & e)
+            {
+                if (dynamic_cast<const RemoteException *>(&e))
+                    throw;
+                errors += e.message() + "; ";
+            }
+            catch (const Poco::Exception & e)
+            {
+                errors += e.displayText() + "; ";
+            }
+            LOG_WARNING(log, "Cannot set up the pipeline for a new block of {}, excluding {}", path, bad_node ? bad_node->toString() : "nothing");
+            client->getNameNode().abandonBlock(located.block, path, client->getClientName(), file_id);
+            if (bad_node)
+                excluded.push_back(*bad_node);
+        }
+        throw Exception(ErrorCodes::HDFS_ERROR, "Cannot set up the pipeline for a new block of the HDFS file {}: {}", path, errors);
+    }
+
+    std::unique_ptr<Pipeline> pipeline;
+};
+
+
+/// Writes the cells of the data round-robin to the internal blocks of a block group, and the parity cells of every stripe.
+/// If the pipelines of up to `parity_units` internal blocks of a group cannot be set up, for example, because their
+/// datanodes are down, these blocks are skipped: nothing is written to them, and the namenode reconstructs them later.
+/// A failure of a datanode in the middle of a block fails the write: the internal blocks are not recovered.
+class StripedOutputStream : public OutputStreamBase
+{
+public:
+    StripedOutputStream(ClientPtr client_, const String & path_, const FileStatus & status)
+        : OutputStreamBase(std::move(client_), path_, status)
+        , policy(*status.ec_policy)
+        , coder(createErasureCoder(policy))
+        , data_units(policy.data_units)
+        , all_units(policy.data_units + policy.parity_units)
+        , cell_size(policy.cell_size)
+        , group_capacity(block_size * data_units)
+        , cells(all_units)
+    {
+        if (cell_size % client->getSettings().chunk_size != 0)
+            throw Exception(ErrorCodes::HDFS_ERROR, "The cell size {} of the erasure coding policy {} is not a multiple of output.default.chunksize {}",
+                cell_size, policy.name, client->getSettings().chunk_size);
+    }
+
+    void write(const char * data, size_t size) override
+    {
+        while (size)
+        {
+            if (!group)
+                allocateGroup();
+            const size_t unit = (bytes_in_group / cell_size) % data_units;
+            const size_t bytes = std::min<UInt64>({size, cell_size - cells[unit].size(), group_capacity - bytes_in_group});
+            if (auto * pipeline = getPipeline(unit))
+                pipeline->write(data, bytes);
+            cells[unit].append(data, bytes);
+            bytes_in_group += bytes;
+            data += bytes;
+            size -= bytes;
+
+            if (unit == data_units - 1 && cells[unit].size() == cell_size)
+                writeParity();
+            if (bytes_in_group == group_capacity)
+                finishGroup();
+        }
+    }
+
+    /// The same as in Hadoop and libhdfs3: the erasure-coded files do not support flushing.
+    void sync() override {}
+
+    void close() override
+    {
+        if (finished)
+            return;
+        if (group)
+            finishGroup();
+        complete();
+    }
+
+private:
+    void allocateGroup()
+    {
+        group = addBlock({});
+        if (group->block_indices.size() != group->locations.size())
+            throw Exception(ErrorCodes::HDFS_ERROR, "The HDFS namenode returned a block group of {} without the indices of the internal blocks", path);
+        pipelines.clear();
+        pipelines.resize(all_units);
+        skipped.assign(all_units, false);
+        bytes_in_group = 0;
+    }
+
+    /// Returns nullptr for an internal block that is skipped: a parity block without a datanode (with fewer datanodes
+    /// than units, the namenode allocates fewer parity blocks, the same as in Hadoop), or a block with a failed pipeline.
+    Pipeline * getPipeline(size_t index)
+    {
+        if (pipelines[index] || skipped[index])
+            return pipelines[index].get();
+
+        for (size_t i = 0; i < group->locations.size(); ++i)
+        {
+            if (group->block_indices[i] != index)
+                continue;
+            LocatedBlock internal;
+            internal.block = group->block;
+            internal.block.block_id = group->block.block_id + index;
+            internal.offset = group->offset;
+            internal.locations = {group->locations[i]};
+            internal.token = i < group->block_tokens.size() ? group->block_tokens[i] : group->token;
+            if (i < group->storage_ids.size())
+                internal.storage_ids = {group->storage_ids[i]};
+            std::optional<DatanodeInfo> bad_node;
+            try
+            {
+                pipelines[index] = std::make_unique<Pipeline>(getPipelineContext(false), internal, bad_node);
+            }
+            catch (const Exception & e)
+            {
+                skip(index, e.message());
+            }
+            catch (const Poco::Exception & e)
+            {
+                skip(index, e.displayText());
+            }
+            return pipelines[index].get();
+        }
+        if (index >= data_units)
+        {
+            skipped[index] = true;
+            return nullptr;
+        }
+        throw Exception(ErrorCodes::HDFS_ERROR, "The HDFS namenode allocated no datanode for the internal block {} of the block group {} of {}",
+            index, group->block.block_id, path);
+    }
+
+    void skip(size_t index, const String & reason)
+    {
+        const size_t count = std::count(skipped.begin(), skipped.end(), true) + 1;
+        if (count > all_units - data_units)
+            throw Exception(ErrorCodes::HDFS_ERROR, "Cannot write the internal block {} of the block group {} of the HDFS file {}, "
+                "and {} internal blocks failed, more than the {} parity blocks: {}", index, group->block.block_id, path, count, all_units - data_units, reason);
+        LOG_WARNING(log, "Skipping the internal block {} of the block group {} of the HDFS file {}: {}", index, group->block.block_id, path, reason);
+        skipped[index] = true;
+    }
+
+    /// Computes the parity of the stripe from its data cells, which are padded with zeros to the size of the first one.
+    void writeParity()
+    {
+        const size_t size = cells[0].size();
+        VectorWithMemoryTracking<const UInt8 *> data(data_units);
+        for (size_t i = 0; i < data_units; ++i)
+        {
+            cells[i].resize(size, '\0');
+            data[i] = reinterpret_cast<const UInt8 *>(cells[i].data());
+        }
+        VectorWithMemoryTracking<UInt8 *> parity(all_units - data_units);
+        for (size_t i = data_units; i < all_units; ++i)
+        {
+            cells[i].assign(size, '\0');
+            parity[i - data_units] = reinterpret_cast<UInt8 *>(cells[i].data());
+        }
+        coder->encode(data, parity, size);
+        for (size_t i = data_units; i < all_units; ++i)
+            if (auto * pipeline = getPipeline(i))
+                pipeline->write(cells[i].data(), size);
+        for (auto & cell : cells)
+            cell.clear();
+    }
+
+    void finishGroup()
+    {
+        if (!cells[0].empty())
+            writeParity();
+        for (auto & pipeline : pipelines)
+            if (pipeline)
+                pipeline->close();
+        pipelines.clear();
+        previous = group->block;
+        previous->num_bytes = bytes_in_group;
+        group.reset();
+        bytes_in_group = 0;
+    }
+
+    const ErasureCodingPolicy policy;
+    const std::unique_ptr<ErasureCoder> coder;
+    const size_t data_units;
+    const size_t all_units;
+    const UInt64 cell_size;
+    const UInt64 group_capacity;
+
+    std::optional<LocatedBlock> group;
+    UInt64 bytes_in_group = 0;
+    VectorWithMemoryTracking<std::unique_ptr<Pipeline>> pipelines;
+    VectorWithMemoryTracking<bool> skipped;
+    /// The cells of the current stripe: the data cells, then the parity cells.
+    VectorWithMemoryTracking<String> cells;
+};
+
+}
+
+
+std::unique_ptr<OutputStream> createOutputStream(ClientPtr client, const String & path, const FileStatus & status, std::optional<LocatedBlock> last_block)
+{
+    if (status.ec_policy && status.ec_policy->isErasureCoded())
+        return std::make_unique<StripedOutputStream>(std::move(client), path, status);
+    return std::make_unique<ReplicatedOutputStream>(std::move(client), path, status, last_block);
+}
+
+}
+
+}
