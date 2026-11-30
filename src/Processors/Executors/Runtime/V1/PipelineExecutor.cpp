@@ -21,7 +21,6 @@
 #include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <Processors/Executors/Runtime/V1/ExecutingGraph.h>
-#include <Common/MemorySpillScheduler.h>
 #include <QueryPipeline/printPipeline.h>
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <Processors/ISource.h>
