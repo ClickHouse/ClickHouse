@@ -72,6 +72,9 @@ SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHE
 
 SELECT 'rewritten by itself';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s ILIKE '%5%' OR s ILIKE '%6%' OR s ILIKE '%7%' OR s ILIKE '%8%') SETTINGS allow_hyperscan = 0) WHERE explain ILIKE '%function_name: multiSearchAny%';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s ILIKE '%5%' OR s ILIKE '%6%' OR s ILIKE '%7%' OR s ILIKE '%8%') SETTINGS allow_hyperscan = 1, max_hyperscan_regexp_length = 0, max_hyperscan_regexp_total_length = 0, optimize_or_like_chain_min_patterns = 4) WHERE explain ILIKE '%function_name: multi%';
+SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s ILIKE '%5%' OR s ILIKE '%6%' OR s ILIKE '%7%' OR s ILIKE '%8%') SETTINGS allow_hyperscan = 1, max_hyperscan_regexp_length = 0, max_hyperscan_regexp_total_length = 0, optimize_or_like_chain_min_patterns = 4;
+SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LIKE '%3%' OR s LIKE '%4%') OR (s ILIKE '%5%' OR s ILIKE '%6%' OR s ILIKE '%7%' OR s ILIKE '%8%') SETTINGS optimize_or_like_chain = 0;
 
 SELECT 'repeated branch';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE ((s LIKE '%1%') OR (s LIKE '%1%')) OR ((s LIKE '%1%') OR (s LIKE '%1%'))) WHERE explain ILIKE '%function_name: multiSearchAny,%';

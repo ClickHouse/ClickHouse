@@ -616,7 +616,6 @@ public:
             flattened.push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(0)));
 
         rewrites.push_back({node, std::move(flattened), std::move(index_hint_node)});
-        rewritten_nodes.insert(function_node);
     }
 
     /// `rewrites` is in post-order, so each chain is copied after the chains inside it are final.
@@ -650,7 +649,7 @@ private:
     }
 
     /// A nested `or` tree is grouped as one chain only when its branches have distinct patterns (a repeated branch is computed once)
-    /// and one left-hand side (the group keeps their order), and no `or` in it is rewritten by itself (the group could lose that).
+    /// and one left-hand side (the group keeps their order). Its nested `or`s keep their own rewrites when the group gets none.
     [[nodiscard]] bool canFlattenChain(const QueryTreeNodePtr & or_node) const
     {
         const auto & or_function = or_node->as<FunctionNode &>();
@@ -682,19 +681,18 @@ private:
 
         /// After `GROUP BY` a key is read from the aggregation result, so a tree that is or contains a key keeps its shape.
         const auto & keys = group_by_keys_stack.back();
+        if (keys.empty())
+            return true;
         VectorWithMemoryTracking<QueryTreeNodePtr> nodes{or_node};
         while (!nodes.empty())
         {
             auto current = std::move(nodes.back());
             nodes.pop_back();
-            if (!keys.empty() && isGroupByKeyAfterAggregation(current, keys))
+            if (isGroupByKeyAfterAggregation(current, keys))
                 return false;
-            if (!isOrFunction(current))
-                continue;
-            if (rewritten_nodes.contains(current.get()))
-                return false;
-            for (const auto & argument : current->as<FunctionNode &>().getArguments())
-                nodes.push_back(argument);
+            if (isOrFunction(current))
+                for (const auto & argument : current->as<FunctionNode &>().getArguments())
+                    nodes.push_back(argument);
         }
         return true;
     }
@@ -710,7 +708,6 @@ private:
     const FunctionOverloadResolverPtr and_function_resolver;
     std::unordered_set<const FunctionNode *> processed_nodes;
     std::vector<Rewrite> rewrites;
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> rewritten_nodes;
     VectorWithMemoryTracking<const IQueryTreeNode *> visit_stack;
     VectorWithMemoryTracking<QueryTreeNodes> group_by_keys_stack;
 };
