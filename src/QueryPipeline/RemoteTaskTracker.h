@@ -33,8 +33,6 @@ public:
     {
         String endpoint_uri;
         String task_id;
-        /// Its batch was handed to the worker client, so the task can be on the worker.
-        bool sent = false;
     };
 
     /// One status poller per worker runs at a time.
@@ -57,19 +55,36 @@ public:
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
 
     /// Marks the tasks of a batch as sent; false, and nothing marked, once `cancel` has started, so the batch is not sent.
-    bool markSent(const VectorWithMemoryTracking<std::pair<String, String>> & stage_and_task_ids);
+    bool markSent(const Strings & task_ids);
 
-    /// Tears down the query's tasks on their workers when the query ends, once: the tracked tasks leave `stage_tasks`
-    /// here, those never sent are dropped, and every sent task is forgotten. Each worker is torn down in parallel and
-    /// without the lock, so that the pollers can exit. It can run on the killed query's own thread, so its requests skip
-    /// the query cancellation check.
+    /// Tears down the query's tasks on their workers when the query ends, once: a task never sent is dropped, every sent task
+    /// is forgotten, and the sent tasks that have not ended are cancelled and waited for first. Each worker is torn down in
+    /// parallel and without the lock, so that the pollers can exit. It can run on the killed query's own thread, so its
+    /// requests skip the query cancellation check.
     void cancel();
 
-    /// Applies a status of the task: forwards its progress and logs, records its failure, stops polling an ended task, and
-    /// counts it finished, which wakes its stage's waiter. Returns whether the task has ended.
+    /// Applies a status of the task: forwards its progress and logs, records its failure, keeps the status for `cancel`, stops
+    /// polling an ended task, and counts it finished, which wakes its stage's waiter. Returns whether the task has ended.
     bool applyTaskUpdate(const String & unique_task_id, DistributedQueryTaskStatus update);
 
 private:
+    /// A task's status as its worker reports it.
+    enum class WorkerTaskStatus : uint8_t
+    {
+        Running,
+        Failing,
+        Finished,
+        Cancelled,
+        Failed,
+        UnknownTask,
+    };
+
+    /// Throws on a status this coordinator does not know.
+    static WorkerTaskStatus parseWorkerTaskStatus(const String & status);
+
+    /// The task has ended on the worker. A `Failing` task has not: it still frees its resources.
+    static bool isStatusEnded(WorkerTaskStatus status);
+
     /// Record a task's failed status under the worker's error code, so the client sees it and the
     /// record can rank it. A status other than `Failed` or `Failing` carries no code and gets the
     /// generic remote error code, which ranks below a known root cause. A failing task reports its
@@ -105,10 +120,7 @@ private:
 
     void tryForgetTasks(const String & endpoint_uri, const Strings & task_ids) noexcept;
 
-    /// The task has ended on the worker. A `Failing` task has not: it still frees its resources.
-    static bool isTerminalTaskStatus(const String & status);
-
-    void setTaskFinished(const String & stage_name, const String & task_name);
+    void setTaskFinished(const String & stage_name);
 
     struct StageInfo
     {
@@ -128,14 +140,19 @@ private:
 
     std::mutex lock;
     UnorderedMapWithMemoryTracking<String, StageInfoPtr> all_stages TSA_GUARDED_BY(lock);
-    UnorderedMapWithMemoryTracking<String, MapWithMemoryTracking<String, RunningTaskInfo>> stage_tasks TSA_GUARDED_BY(lock);
     struct RegisteredTask
     {
         String stage_name;
         RunningTaskInfo info;
+        /// Its batch was handed to the worker client, so the task can be on the worker.
+        bool sent = false;
+        /// The last status its worker reported, none before the first.
+        std::optional<WorkerTaskStatus> status;
+
+        /// `cancel` does not wait for an ended task, it only forgets it.
+        [[nodiscard]] bool hasEnded() const { return status && isStatusEnded(*status); }
     };
-    /// Every registered task by its unique id, kept until the query ends, so `applyTaskUpdate` finds a task that already left
-    /// `stage_tasks`.
+    /// Every registered task by its unique id, kept until the query ends.
     UnorderedMapWithMemoryTracking<String, RegisteredTask> registered_tasks TSA_GUARDED_BY(lock);
     /// Per task: where the next batch should start and how many worker drops were already reported.
     /// Kept after the task ends, so a late poll reads as "nothing new".
@@ -161,8 +178,6 @@ private:
         bool polling = false;
     };
     UnorderedMapWithMemoryTracking<String, PolledWorker> polled_workers TSA_GUARDED_BY(lock);
-    /// The ids of the tasks sent to each worker; `cancel` forgets them.
-    UnorderedMapWithMemoryTracking<String, Strings> sent_task_ids TSA_GUARDED_BY(lock);
     UnorderedMapWithMemoryTracking<String, std::shared_future<void>> stage_results TSA_GUARDED_BY(lock);
     DistributedQueryCancellationPtr cancellation;
     StageWakeupPtr stage_wakeup;

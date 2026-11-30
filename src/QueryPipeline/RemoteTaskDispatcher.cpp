@@ -213,21 +213,21 @@ void RemoteTaskDispatcher::sendQueuedBatches(const WorkerIndex worker, const std
     {
         while (auto batch = takeNextBatch(*queue))
         {
-            VectorWithMemoryTracking<std::pair<String, String>> stage_and_task_ids;
+            Strings task_ids;
             for (const auto & batch_stage : batch->stages)
                 for (const auto & batch_task : batch_stage.tasks)
-                    stage_and_task_ids.emplace_back(batch_stage.name, makeUniqueTaskId(unique_query_id, batch_task.task.task_id));
-            if (!running_tasks.markSent(stage_and_task_ids))
+                    task_ids.push_back(makeUniqueTaskId(unique_query_id, batch_task.task.task_id));
+            if (!running_tasks.markSent(task_ids))
             {
                 std::lock_guard lock(queue->mutex);
                 queue->batches.clear();
                 queue->send_in_flight = false;
                 return;
             }
-            LOG_DEBUG(logger, "Sending a batch of {} tasks of {} stages to {}", stage_and_task_ids.size(), batch->stages.size(), worker_endpoint_uris[worker]);
+            LOG_DEBUG(logger, "Sending a batch of {} tasks of {} stages to {}", task_ids.size(), batch->stages.size(), worker_endpoint_uris[worker]);
             sendTaskBatch(worker_endpoint_uris[worker], unique_query_id_string, *batch, unique_query_id_string, collectors, context);
             ProfileEvents::increment(ProfileEvents::DistributedPlanTaskBatches);
-            ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasksSent, stage_and_task_ids.size());
+            ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasksSent, task_ids.size());
             for (const auto & batch_stage : batch->stages)
                 for (const auto & batch_task : batch_stage.tasks)
                     running_tasks.startPolling(batch_stage.name, makeUniqueTaskId(unique_query_id, batch_task.task.task_id));

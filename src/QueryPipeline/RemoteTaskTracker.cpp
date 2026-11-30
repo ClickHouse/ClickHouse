@@ -36,6 +36,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int FAULT_INJECTED;
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
 }
@@ -78,8 +79,7 @@ void RemoteTaskTracker::registerTask(const String & stage_name, RunningTaskInfo 
 {
     auto task_name = task_info.task_id;
     std::lock_guard g(lock);
-    registered_tasks.try_emplace(task_name, RegisteredTask{stage_name, task_info});
-    stage_tasks[stage_name][task_name] = std::move(task_info);
+    registered_tasks.try_emplace(task_name, RegisteredTask{stage_name, std::move(task_info), /*sent=*/ false, std::nullopt});
 
     if (!all_stages.contains(stage_name))
         all_stages[stage_name] = std::make_shared<StageInfo>(stage_name);
@@ -93,18 +93,16 @@ void RemoteTaskTracker::startPolling(const String & stage_name, const String & t
         std::lock_guard g(lock);
         if (cancel_started)
             return;
-        auto stage_it = stage_tasks.find(stage_name);
-        if (stage_it == stage_tasks.end())
+        auto task_it = registered_tasks.find(task_name);
+        if (task_it == registered_tasks.end())
             return;
-        auto task_it = stage_it->second.find(task_name);
-        if (task_it == stage_it->second.end())
-            return;
-        auto & worker = polled_workers[task_it->second.endpoint_uri];
-        worker.tasks.push_back({stage_name, task_it->second});
+        const auto & task_info = task_it->second.info;
+        auto & worker = polled_workers[task_info.endpoint_uri];
+        worker.tasks.push_back({stage_name, task_info});
         if (worker.polling)
             return;
         worker.polling = true;
-        endpoint_uri = task_it->second.endpoint_uri;
+        endpoint_uri = task_info.endpoint_uri;
     }
 
     try
@@ -161,18 +159,18 @@ bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UI
     return stage_finished;
 }
 
-bool RemoteTaskTracker::markSent(const VectorWithMemoryTracking<std::pair<String, String>> & stage_and_task_ids)
+bool RemoteTaskTracker::markSent(const Strings & task_ids)
 {
     std::lock_guard g(lock);
     if (cancel_started)
         return false;
-    for (const auto & [stage_name, task_id] : stage_and_task_ids)
-        if (auto stage_it = stage_tasks.find(stage_name); stage_it != stage_tasks.end())
-            if (auto task_it = stage_it->second.find(task_id); task_it != stage_it->second.end())
-            {
-                task_it->second.sent = true;
-                sent_task_ids[task_it->second.endpoint_uri].push_back(task_id);
-            }
+    for (const auto & task_id : task_ids)
+    {
+        auto it = registered_tasks.find(task_id);
+        if (it == registered_tasks.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Sending task {}, which was never registered", task_id);
+        it->second.sent = true;
+    }
     return true;
 }
 
@@ -184,15 +182,18 @@ void RemoteTaskTracker::cancel()
     MapWithMemoryTracking<String, VectorWithMemoryTracking<RunningTaskInfo>> unfinished_tasks_by_worker;
     {
         std::lock_guard g(lock);
-        /// Copied before anything is cleared, so a failed allocation leaves the tasks tracked.
-        for (const auto & [stage_name, started_tasks] : stage_tasks)
-            for (const auto & [task_name, task_info] : started_tasks)
-                if (task_info.sent)
-                    unfinished_tasks_by_worker[task_info.endpoint_uri].push_back(task_info);
-        task_ids_by_worker.swap(sent_task_ids);
+        if (cancel_started)
+            return;
+        /// Copied before `cancel_started` is set, so a failed allocation leaves the teardown to a later call.
+        for (const auto & [task_id, task] : registered_tasks)
+        {
+            if (!task.sent)
+                continue;
+            task_ids_by_worker[task.info.endpoint_uri].push_back(task_id);
+            if (!task.hasEnded())
+                unfinished_tasks_by_worker[task.info.endpoint_uri].push_back(task.info);
+        }
         cancel_started = true;
-        for (auto & [_, started_tasks] : stage_tasks)
-            started_tasks.clear();
         for (auto & [_, worker] : polled_workers)
             worker.tasks.clear();
     }
@@ -367,24 +368,27 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     if (progress_callback)
         progress_callback(update.progress);
 
-    const bool finished = update.status == "Finished";
-    if (!finished && update.status != "Running")
+    const auto status = parseWorkerTaskStatus(update.status);
+    const bool finished = status == WorkerTaskStatus::Finished;
+    if (!finished && status != WorkerTaskStatus::Running)
         recordTaskFailureOnce(task, update);
 
-    if (!isTerminalTaskStatus(update.status))
-        return false;
-
-    /// Stops polling it. It is forgotten when the query ends, so the query keeps its slot on the worker between waves.
+    const bool ended = isStatusEnded(status);
+    /// After its failure is recorded and before the stage's waiter wakes, so a teardown that follows does not wait for an ended
+    /// task. An ended task is no longer polled; it is forgotten when the query ends, so the query keeps its slot on the worker
+    /// between waves.
     {
         std::lock_guard g(lock);
-        std::erase_if(polled_workers[task.endpoint_uri].tasks, [&task](const PolledTask & polled) { return polled.info.task_id == task.task_id; });
-        /// A failed task leaves the tracked tasks, so the teardown does not cancel it again.
-        if (!finished)
-            stage_tasks[registered.stage_name].erase(task.task_id);
+        registered_tasks.at(unique_task_id).status = status;
+        if (ended)
+            std::erase_if(polled_workers[task.endpoint_uri].tasks, [&task](const PolledTask & polled) { return polled.info.task_id == task.task_id; });
     }
 
+    if (!ended)
+        return false;
+
     if (finished)
-        setTaskFinished(registered.stage_name, task.task_id);
+        setTaskFinished(registered.stage_name);
     return true;
 }
 
@@ -429,15 +433,16 @@ void RemoteTaskTracker::tearDownWorker(const String & endpoint_uri, VectorWithMe
                 auto & task_status = statuses[i].status;
                 /// A task cancelled early still delivers its logs here.
                 handleWorkerLogs(tasks[i], task_status);
-                if (isTerminalTaskStatus(task_status.status))
+                const auto status = parseWorkerTaskStatus(task_status.status);
+                if (isStatusEnded(status))
                 {
                     /// Its failure can be the teardown's root cause: the initiator often sees only an effect of it first.
-                    if (task_status.status != "Finished" && task_status.status != "Unknown task")
+                    if (status != WorkerTaskStatus::Finished && status != WorkerTaskStatus::UnknownTask)
                         recordTaskFailureOnce(tasks[i], task_status);
                     continue;
                 }
                 /// Freeing the resources of a failing task can take longer than this wait.
-                if (task_status.status == "Failing")
+                if (status == WorkerTaskStatus::Failing)
                     recordTaskFailureOnce(tasks[i], task_status);
                 running.push_back(std::move(tasks[i]));
             }
@@ -474,12 +479,40 @@ void RemoteTaskTracker::tryForgetTasks(const String & endpoint_uri, const String
     }
 }
 
-bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)
+RemoteTaskTracker::WorkerTaskStatus RemoteTaskTracker::parseWorkerTaskStatus(const String & status)
 {
-    return status != "Running" && status != "Failing";
+    if (status == "Running")
+        return WorkerTaskStatus::Running;
+    if (status == "Failing")
+        return WorkerTaskStatus::Failing;
+    if (status == "Finished")
+        return WorkerTaskStatus::Finished;
+    if (status == "Cancelled")
+        return WorkerTaskStatus::Cancelled;
+    if (status == "Failed")
+        return WorkerTaskStatus::Failed;
+    if (status == "Unknown task")
+        return WorkerTaskStatus::UnknownTask;
+    throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown status '{}' of a task from a stateless worker", status);
 }
 
-void RemoteTaskTracker::setTaskFinished(const String & stage_name, const String & task_name)
+bool RemoteTaskTracker::isStatusEnded(WorkerTaskStatus status)
+{
+    switch (status)
+    {
+        case WorkerTaskStatus::Running:
+        case WorkerTaskStatus::Failing:
+            return false;
+        case WorkerTaskStatus::Finished:
+        case WorkerTaskStatus::Cancelled:
+        case WorkerTaskStatus::Failed:
+        case WorkerTaskStatus::UnknownTask:
+            return true;
+    }
+    UNREACHABLE();
+}
+
+void RemoteTaskTracker::setTaskFinished(const String & stage_name)
 {
     std::lock_guard g(lock);
     auto & stage = all_stages[stage_name];
@@ -494,8 +527,6 @@ void RemoteTaskTracker::setTaskFinished(const String & stage_name, const String 
         /// `waitForStage` waits on this promise, so tell the waiter its answer changed.
         notifyStageWakeup(stage_wakeup);
     }
-
-    stage_tasks[stage_name].erase(task_name); // TODO: really need to erase?
 }
 
 }
