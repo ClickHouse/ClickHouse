@@ -59,7 +59,8 @@ natsStatus NATSJetStreamProducer::publishMessage(const String & message)
 
     ack_response_holder.reset(ack_response);
 
-    if (ack_response->Duplicate)
+    /// The library reports a successful publish without an acknowledgment if the server replied with an empty payload.
+    if (ack_response && ack_response->Duplicate)
         LOG_WARNING(log, "Duplicate message during publishing to NATS subject. Message: {}.", message);
 
     return result;
