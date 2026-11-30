@@ -7,42 +7,42 @@
       "versionId": "b2596da4c1cfdfe3201d4b951265a90fcae744d81f04c6f5e5da869f9165a78a",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-11-30T14:59:24.005Z",
+          "updatedAt": "2026-11-30T15:38:01.772Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "zh": {
-          "updatedAt": "2026-11-30T14:59:24.158Z",
+          "updatedAt": "2026-11-30T15:38:01.887Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "fr": {
-          "updatedAt": "2026-11-30T14:59:24.310Z",
+          "updatedAt": "2026-11-30T15:38:02.002Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "ar": {
-          "updatedAt": "2026-11-30T14:59:24.235Z",
+          "updatedAt": "2026-11-30T15:38:01.945Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "ko": {
-          "updatedAt": "2026-11-30T14:59:23.928Z",
+          "updatedAt": "2026-11-30T15:38:01.712Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "ru": {
-          "updatedAt": "2026-11-30T14:59:24.082Z",
+          "updatedAt": "2026-11-30T15:38:01.829Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "es": {
-          "updatedAt": "2026-11-30T14:59:23.758Z",
+          "updatedAt": "2026-11-30T15:38:01.588Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         },
         "ja": {
-          "updatedAt": "2026-11-30T14:59:23.844Z",
+          "updatedAt": "2026-11-30T15:38:01.651Z",
           "fileName": "docs.json",
           "postProcessHash": "c324280696fe27aab0a758355520c488e1577a5980887b76bedbf7623d6097dd"
         }
@@ -32463,47 +32463,47 @@
     },
     {
       "fileId": "9bb6869c91c7fdc2043a3a7e759a2a2bdf297889d0e1b2ef9e92bc0a81397c03",
-      "versionId": "fe136c38d8f0e8ea0ce4012709861431e3a72435860d73558ce2dd2a58b498fa",
+      "versionId": "605c00042aa75f89eaf0fbd95d5b1fd38d4f9cebabdcd51a3102ff7fd89ee209",
       "translations": {
-        "es": {
-          "updatedAt": "2026-10-09T08:37:52.894Z",
-          "fileName": "es/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
-          "postProcessHash": "2289842a2eba31f03635b339c75cb2e09746293ce31caff200e609ade3d9ef7b"
-        },
-        "ja": {
-          "updatedAt": "2026-10-09T08:37:52.895Z",
-          "fileName": "ja/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
-          "postProcessHash": "14400a5fe40120ff1687428ebe43d75ee85f1af1647bad04f6e9cd57b4bf45ad"
-        },
-        "ko": {
-          "updatedAt": "2026-10-09T08:37:52.895Z",
-          "fileName": "ko/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
-          "postProcessHash": "88c25cf48e22e699957568931c94ac166c94fab0c46cad9fb97db7ea0dfc90cd"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-10-09T08:37:52.896Z",
-          "fileName": "pt-BR/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
-          "postProcessHash": "4108afc8599e14b015f21a6560930df1445d16013ee72b68556bc232682d8622"
-        },
         "ru": {
-          "updatedAt": "2026-10-09T08:37:52.896Z",
+          "updatedAt": "2026-11-30T15:38:04.133Z",
           "fileName": "ru/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
-          "postProcessHash": "ae763f5607669313b5e501a4b0ed1d6a59e9be4de04ec7927d1ee0123b292275"
-        },
-        "zh": {
-          "updatedAt": "2026-10-09T08:37:52.897Z",
-          "fileName": "zh/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
-          "postProcessHash": "7868d2f90132d319d712f322ff8041a658ed627f321aa539bfea450cae1d10a6"
-        },
-        "ar": {
-          "updatedAt": "2026-10-09T08:37:52.897Z",
-          "fileName": "ar/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
-          "postProcessHash": "0ea414ae1581394d1b1dd46490d14e52e4af87311677314a514b2bc0cac3ee85"
+          "postProcessHash": "246a6ed87f59f1db389730fce6fc4b490e2a2cef7002be8b2484f160f0ec1442"
         },
         "fr": {
-          "updatedAt": "2026-10-09T08:37:52.898Z",
+          "updatedAt": "2026-11-30T15:38:04.133Z",
           "fileName": "fr/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
-          "postProcessHash": "8e920becba49fcf60b4d4d41066e2bb8e56653c75e00f8b768536e27fc906e9c"
+          "postProcessHash": "9565e95f4afbb16d695da03790f3debea05783dcf2f8033844c327d8065d7281"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-11-30T15:38:04.134Z",
+          "fileName": "pt-BR/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
+          "postProcessHash": "3f10fc5f5871937e7fbfdcf6ddf2b9e3e4015a3ad5fea88fd524ca563970a796"
+        },
+        "es": {
+          "updatedAt": "2026-11-30T15:38:04.134Z",
+          "fileName": "es/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
+          "postProcessHash": "0310fadd2af3667a43e3a3c0e9286a2bce25fb46574098bea9efbd45bb0fc8f9"
+        },
+        "ko": {
+          "updatedAt": "2026-11-30T15:38:04.134Z",
+          "fileName": "ko/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
+          "postProcessHash": "468eb1feb8e02ed2a74a2fdf97eda144dd2a568ea5feadab1418828f033abc4c"
+        },
+        "zh": {
+          "updatedAt": "2026-11-30T15:38:04.135Z",
+          "fileName": "zh/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
+          "postProcessHash": "19e211431fe9e2ecad293a4607aa0e95f305da778cd7bca99ed6b89bd789f58a"
+        },
+        "ar": {
+          "updatedAt": "2026-11-30T15:38:04.135Z",
+          "fileName": "ar/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
+          "postProcessHash": "13a08cfcb0a226dfa60571cfdedb3eb1dbf5dbb1b095b32b4bad1ace0cfed973"
+        },
+        "ja": {
+          "updatedAt": "2026-11-30T15:38:04.135Z",
+          "fileName": "ja/concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx",
+          "postProcessHash": "1fb01a47c7e5073a3f3d5616c2c8088e5ca5429db79c951e470fd7ba7dff08b0"
         }
       },
       "fileName": "concepts/features/tools-and-utilities/clickhouse-keeper-client.mdx"
