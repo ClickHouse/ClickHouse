@@ -4,6 +4,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
+#include <Common/memory.h>
 #include <base/sanitizer_defs.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/joinDispatch.h>
@@ -164,8 +165,9 @@ void insertKey(MutableColumns & columns, const KeyLayout & layout, std::string_v
 
 void HashJoinTable::freezeForProbing()
 {
-    auto finish_fill = []<typename Table>(const std::shared_ptr<Table> & table)
+    auto finish_fill = [](const auto & table)
     {
+        using Table = std::remove_reference_t<decltype(*table)>;
         if (!table)
             return;
         table->computeBucketPrefix();
@@ -344,8 +346,9 @@ size_t HashJoinTable::fingerprintWrapperBytes() const
             constexpr size_t bits = Source::NUM_BUCKETS == 1 ? 0 : DEFAULT_BITS_FOR_BUCKET;
             using SIMDMap = NativeFingerprintJoinMap<typename Source::key_type, typename Source::mapped_type, true, bits>;
             using ScalarMap = NativeFingerprintJoinMap<typename Source::key_type, typename Source::mapped_type, false, bits>;
-            static_assert(sizeof(SIMDMap) == sizeof(ScalarMap));
-            return sizeof(SIMDMap);
+            static_assert(sizeof(SIMDMap) == sizeof(ScalarMap) && alignof(SIMDMap) == alignof(ScalarMap));
+            /// Account for the same aligned allocation as `make_unique` before transferring the cell buffers.
+            return ::Memory::getActualAllocationSize(sizeof(SIMDMap), std::align_val_t{alignof(SIMDMap)});
         });
     });
 }
@@ -388,12 +391,12 @@ void HashJoinTable::prepareFingerprintIndex(bool simd, const FingerprintBucketMa
                 if (buckets[i])
                     rows += ordinary->impls[i].size();
             if constexpr (IndexedMap::NUM_BUCKETS == 1)
-                indexed = std::make_shared<IndexedMap>(*ordinary);
+                indexed = std::make_unique<IndexedMap>(*ordinary);
             else
             {
                 if (monitor)
                     fingerprint_bucket_samples = std::make_unique<std::atomic<UInt64>[]>(IndexedMap::NUM_BUCKETS);
-                indexed = std::make_shared<IndexedMap>(*ordinary, buckets);
+                indexed = std::make_unique<IndexedMap>(*ordinary, buckets);
             }
             ordinary.reset();
             key_type = new_type;
@@ -488,10 +491,8 @@ bool HashJoinTable::frequentFingerprintBucketHits(size_t bucket, size_t rows, si
 
 size_t HashJoinTable::cellSize() const
 {
-    return std::visit(
-        [&](const auto & maps_)
-        { return maps_.visit(key_type, []<typename Table>(const std::shared_ptr<Table> &) { return sizeof(typename Table::cell_type); }); },
-        maps);
+    auto cell_size = []<typename Ptr>(const Ptr &) { return sizeof(typename Ptr::element_type::cell_type); };
+    return std::visit([&](const auto & maps_) { return maps_.visit(key_type, cell_size); }, maps);
 }
 
 /// The keys are reinterpreted signed values, so the range is computed in wrapping unsigned arithmetic.
@@ -773,8 +774,9 @@ template <typename F>
 void visitAsofMapWithBucketBuffers(const HashJoin::MapsVariant & maps, HashJoin::Type type, F && f)
 {
     if (const auto * asof_maps = std::get_if<HashJoin::MapsAsof>(&maps))
-        asof_maps->visit(type, [&]<typename Table>(const std::shared_ptr<Table> & map)
+        asof_maps->visit(type, [&](const auto & map)
         {
+            using Table = std::remove_reference_t<decltype(*map)>;
             if constexpr (!is_partitioned_fixed_table<Table> && Table::NUM_BUCKETS > 1)
                 if (map)
                     f(*map);

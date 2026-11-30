@@ -558,14 +558,14 @@ public:
         std::shared_ptr<JoinTwoLevelHashMap<UInt128, Mapped, UInt128HashCRC32>>   two_level_key_packed_string;
         std::shared_ptr<JoinHashMap<UInt128, Mapped, UInt128HashCRC32>>           key_packed_string;
 
-        std::shared_ptr<NativeFingerprintJoinMap<UInt32, Mapped, true, DEFAULT_BITS_FOR_BUCKET>> two_level_fingerprint_key32;
-        std::shared_ptr<NativeFingerprintJoinMap<UInt64, Mapped, true, DEFAULT_BITS_FOR_BUCKET>> two_level_fingerprint_key64;
-        std::shared_ptr<NativeFingerprintJoinMap<UInt32, Mapped, false, DEFAULT_BITS_FOR_BUCKET>> two_level_scalar_fingerprint_key32;
-        std::shared_ptr<NativeFingerprintJoinMap<UInt64, Mapped, false, DEFAULT_BITS_FOR_BUCKET>> two_level_scalar_fingerprint_key64;
-        std::shared_ptr<NativeFingerprintJoinMap<UInt32, Mapped, true>> fingerprint_key32;
-        std::shared_ptr<NativeFingerprintJoinMap<UInt64, Mapped, true>> fingerprint_key64;
-        std::shared_ptr<NativeFingerprintJoinMap<UInt32, Mapped, false>> scalar_fingerprint_key32;
-        std::shared_ptr<NativeFingerprintJoinMap<UInt64, Mapped, false>> scalar_fingerprint_key64;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt32, Mapped, true, DEFAULT_BITS_FOR_BUCKET>> two_level_fingerprint_key32;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt64, Mapped, true, DEFAULT_BITS_FOR_BUCKET>> two_level_fingerprint_key64;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt32, Mapped, false, DEFAULT_BITS_FOR_BUCKET>> two_level_scalar_fingerprint_key32;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt64, Mapped, false, DEFAULT_BITS_FOR_BUCKET>> two_level_scalar_fingerprint_key64;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt32, Mapped, true>> fingerprint_key32;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt64, Mapped, true>> fingerprint_key64;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt32, Mapped, false>> scalar_fingerprint_key32;
+        std::unique_ptr<NativeFingerprintJoinMap<UInt64, Mapped, false>> scalar_fingerprint_key64;
 
         void create(Type which, bool robin_hood_allowed)
         {
@@ -579,7 +579,7 @@ public:
             });
         }
 
-        /// Calls `f` with the map of type `which`, a `std::shared_ptr` that is null until `create`.
+        /// Calls `f` with the owning pointer for map type `which`.
         template <typename Self, typename F>
         decltype(auto) visit(this Self && self, Type which, F && f)
         {
@@ -593,7 +593,7 @@ public:
             UNREACHABLE();
         }
 
-        /// The map of type `which`, a `std::shared_ptr` that is null until `create`.
+        /// The owning pointer for map type `which`.
         template <Type which, typename Self>
         auto & mapOf(this Self & self)
         {

@@ -1781,6 +1781,8 @@ bool HashJoin::fingerprintIndexFits(size_t bytes) const
     const auto exceeds = [&](size_t limit) { return limit && (current_bytes >= limit || bytes > limit - current_bytes); };
     if (exceeds(table_join->sizeLimits().max_bytes) || exceeds(table_join->maxBytesBeforeExternalJoin()) || exceeds(retained_fingerprint_byte_limit))
         return false;
+    /// Include this probe thread's pending allocations in the query, user and server tracker readings.
+    CurrentThread::flushUntrackedMemory();
     auto available = getCurrentQueryAvailableMemory();
     return !available || bytes <= *available;
 }
