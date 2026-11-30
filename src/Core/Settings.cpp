@@ -6178,7 +6178,7 @@ See also:
 
 - [optimize_trivial_count_query](#optimize_trivial_count_query)
 )", 0, \
-        {"26.10", false, true, "New setting to answer `min`, `max` and `count` over Iceberg tables from the statistics in manifest files."}) \
+        {"26.12", false, true, "New setting to answer `min`, `max` and `count` over Iceberg tables from the statistics in manifest files."}) \
     DECLARE(Bool, optimize_trivial_count_with_sparsity_filter, true, R"(
 Extends the [optimize_trivial_count_query](#optimize_trivial_count_query) optimization to
 queries of the form `SELECT count() FROM t WHERE col <op> const`, where `<op> const`
