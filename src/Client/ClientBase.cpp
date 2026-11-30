@@ -2072,10 +2072,15 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
     const auto receive_timeout = connection_parameters.timeouts.receive_timeout;
     constexpr size_t default_poll_interval = 1000000; /// in microseconds
     constexpr size_t min_poll_interval = 5000; /// in microseconds
-    const size_t poll_interval
-        = std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval));
+    /// Zero `receive_timeout` means no limit, as for the socket timeouts.
+    const bool has_receive_timeout = receive_timeout.totalMicroseconds() > 0;
+    const size_t poll_interval = has_receive_timeout
+        ? std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval))
+        : default_poll_interval;
+    /// Keep the fractional part of the timeout, e.g. `receive_timeout = 1.5`.
+    const double receive_timeout_seconds = static_cast<double>(receive_timeout.totalMicroseconds()) / 1e6;
 
-    bool break_on_timeout = connection->getConnectionType() != IServerConnection::Type::LOCAL;
+    bool break_on_timeout = has_receive_timeout && connection->getConnectionType() != IServerConnection::Type::LOCAL;
 
     std::exception_ptr local_format_error;
 
@@ -2106,13 +2111,13 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
                 else
                 {
                     double elapsed = receive_watch.elapsedSeconds();
-                    if (break_on_timeout && elapsed > receive_timeout.totalSeconds())
+                    if (break_on_timeout && elapsed > receive_timeout_seconds)
                     {
                         PreformattedMessage error_message = PreformattedMessage::create
                         (
                             "Timeout exceeded while receiving data from server. Waited for {} seconds, timeout is {} seconds.",
                             static_cast<size_t>(elapsed),
-                            receive_timeout.totalSeconds()
+                            receive_timeout_seconds
                         );
 
                         client_exception = std::make_unique<Exception>(error_message, ErrorCodes::TIMEOUT_EXCEEDED);
@@ -3359,14 +3364,24 @@ void ClientBase::processParsedSingleQuery(
         applySettingsFromServerIfNeeded(); // after connect() and applySettingsFromQuery()
 
         /// The client's own timeouts for this connection come from the configuration and the command line.
-        /// Let `SET` and the query `SETTINGS` clause change them as well, otherwise e.g. after
+        /// Let `SET` and the query `SETTINGS` clause extend them as well, otherwise e.g. after
         /// `SET receive_timeout = 3600` the client still gives up on a long query after the default timeout,
         /// while the setting shows up as changed. `Connection::sendQuery` applies them to the socket.
+        /// A smaller value is not applied to the client: it is often set to limit the connections
+        /// the server opens for the query (e.g. in `remote`), and the query itself may take longer.
+        /// Zero means no limit.
         const auto & query_settings = client_context->getSettingsRef();
+        auto extend_timeout = [](Poco::Timespan & current, Poco::Timespan requested)
+        {
+            if (current.totalMicroseconds() == 0)
+                return;
+            if (requested.totalMicroseconds() == 0 || requested > current)
+                current = requested;
+        };
         if (query_settings.isChanged("receive_timeout"))
-            connection_parameters.timeouts.receive_timeout = query_settings[Setting::receive_timeout];
+            extend_timeout(connection_parameters.timeouts.receive_timeout, query_settings[Setting::receive_timeout]);
         if (query_settings.isChanged("send_timeout"))
-            connection_parameters.timeouts.send_timeout = query_settings[Setting::send_timeout];
+            extend_timeout(connection_parameters.timeouts.send_timeout, query_settings[Setting::send_timeout]);
 
         /// With `use_client_time_zone`, DateTime string literals must be interpreted in the client time
         /// zone. The client parses synchronous INSERT literals itself, but literals interpreted server-side
