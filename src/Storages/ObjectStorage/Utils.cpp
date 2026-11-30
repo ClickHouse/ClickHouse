@@ -19,6 +19,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Poco/UUIDGenerator.h>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include "config.h"
 #include <Databases/IDatabase.h>
@@ -154,7 +155,13 @@ CompressionMethod chooseCompressionMethodForRead(
     RelativePathWithMetadata & object, const IObjectStorage & object_storage, const std::string & file_name, const std::string & compression_hint)
 {
     const auto compression_method = chooseCompressionMethod(file_name, compression_hint);
-    if (compression_method == CompressionMethod::None)
+
+    /// GCS decompressive transcoding removes only the `Content-Encoding: gzip` layer of an object, so only the `gzip`
+    /// implied by the file extension may be the one already undone by the server. Other compression of the file
+    /// (e.g. `data.csv.bz2` stored with `Content-Encoding: gzip`) stays, and an explicit `compression_hint` is always
+    /// applied, so the remaining compression can still be requested.
+    const bool is_inferred_from_file_name = compression_hint.empty() || boost::iequals(compression_hint, "auto");
+    if (compression_method != CompressionMethod::Gzip || !is_inferred_from_file_name)
         return compression_method;
 
     /// The `skip_object_metadata` placeholder says nothing about the object, so ask the storage.
@@ -162,8 +169,7 @@ CompressionMethod chooseCompressionMethodForRead(
         && object_storage.getType() == ObjectStorageType::S3)
         object.metadata = getObjectMetadataForRead(object_storage, object, /*with_tags=*/ false);
 
-    /// The server already decompressed the object while serving it (decompressive
-    /// transcoding), so the compression implied by the file extension must not be applied
+    /// The server already removed the `gzip` layer while serving the object, so it must not be applied again.
     if (object.metadata && object.metadata->is_server_side_decompressed)
         return CompressionMethod::None;
 

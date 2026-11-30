@@ -58,8 +58,8 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     bool allow_page_cache = true);
 
 /// Chooses the compression to apply on top of the read buffer of an object, by its file name and the
-/// `compression_hint`. Returns `CompressionMethod::None` if the server decompresses the object while serving it
-/// (GCS decompressive transcoding). This is known only from a `HEAD` response, so call it after `createReadBuffer`,
+/// `compression_hint`. Returns `CompressionMethod::None` instead of `gzip` inferred from the file name if the server
+/// removes the `gzip` content encoding of the object while serving it (GCS decompressive transcoding). This is known only from a `HEAD` response, so call it after `createReadBuffer`,
 /// which may fetch the metadata. If the object still has only the `skip_object_metadata` placeholder (cluster
 /// functions), its metadata is fetched here. Metadata from a bucket listing does not have this information.
 CompressionMethod chooseCompressionMethodForRead(

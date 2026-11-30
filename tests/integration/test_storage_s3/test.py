@@ -4189,6 +4189,21 @@ def test_gcs_not_transcoded_content_encoding_present(started_cluster):
     assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
 
 
+def test_gcs_decompressive_transcoding_keeps_file_compression(started_cluster):
+    """Decompressive transcoding removes only the `Content-Encoding: gzip` layer:
+    a bzip2 file stored with it is served as bzip2 bytes, which must still be
+    decompressed, both by the file extension and by an explicit compression method."""
+    instance = started_cluster.instances["dummy"]
+
+    for compression in ("auto", "bz2"):
+        result = instance.query(
+            "SELECT * FROM s3("
+            "'http://resolver:8084/bucket/data.log.bz2', NOSIGN, 'LineAsString', 'line String', "
+            f"'{compression}')"
+        )
+        assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+
 def test_hive_partition_key_named_headers_with_map_value(started_cluster):
     # The storage type, not the registered type, says who owns `_headers`: only `Web` object storage
     # serves it as a response-header `Map`, and a Hive key of that name can infer as `Map` too, so on

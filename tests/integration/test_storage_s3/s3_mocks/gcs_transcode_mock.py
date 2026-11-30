@@ -1,3 +1,4 @@
+import bz2
 import gzip
 import http.server
 import sys
@@ -6,10 +7,13 @@ import sys
 # are served decompressed. HEAD omits Content-Length, GET returns plain text.
 # Paths containing "encoded" simulate the non-transcoded case: the response keeps
 # Content-Encoding: gzip and the payload stays compressed.
+# Paths ending with ".bz2" simulate a bzip2 file stored with Content-Encoding: gzip:
+# the server removes the gzip layer only, and serves the bzip2 bytes.
 # See https://cloud.google.com/storage/docs/transcoding
 
 DATA = b'{"id":1}\n{"id":2}\n{"id":3}\n'
 GZIP_DATA = gzip.compress(DATA)
+BZIP2_DATA = bz2.compress(DATA)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -42,7 +46,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_object_headers()
         self.end_headers()
-        self.wfile.write(GZIP_DATA if "encoded" in self.path else DATA)
+        if "encoded" in self.path:
+            self.wfile.write(GZIP_DATA)
+        elif self.path.endswith(".bz2"):
+            self.wfile.write(BZIP2_DATA)
+        else:
+            self.wfile.write(DATA)
 
     def log_message(self, *args):
         pass
