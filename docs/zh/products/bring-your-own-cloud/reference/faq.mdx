@@ -151,7 +151,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="是否支持客户管理的加密密钥 (CMEK)？">
-  BYOC 目前尚不支持。静态数据使用云提供商管理的密钥加密。有关当前计划功能的列表，请参阅[概述](/zh/products/cloud/guides/infrastructure/deployment-options/byoc/overview)。
+  支持。BYOC 在 AWS、GCP 和 Azure 上均支持透明数据加密 (TDE)，您还可以将其默认密钥替换为自行管理的密钥 (CMEK)。所有密钥均保留在您的云账户中。TDE 在创建服务时启用。未启用 TDE 时，静态数据使用云提供商管理的密钥加密。请参阅[数据加密](/zh/products/bring-your-own-cloud/reference/encryption)。
 </Accordion>
 
 ### 升级与维护 {#upgrades-and-maintenance}

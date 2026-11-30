@@ -22,7 +22,7 @@ doc_type: 'reference'
 | `clickhouseStorageRole`        | 创建、修改和删除桶。读取和设置桶 IAM 策略。无对象读写权限。                                                        | 项目                                            | 管理用于存储 ClickHouse 表数据、备份和监控数据的桶                                                                                    |
 | `clickhouseStorageObjectsRole` | 列出、读取和删除对象                                                                              | 仅限名称以 `_gcp_clickhouse_cloud-monitoring` 结尾的桶 | 在 ClickHouse 删除监控桶之前将其清空                                                                                           |
 | `clickhouseIamRole`            | 读取和设置项目 IAM 策略。创建、修改、停用和删除服务账号，并设置其 IAM 策略。创建、修改和删除自定义角色。无创建服务账号密钥的权限。                  | 项目                                            | 创建下一节所述的服务账号并为其授予相应角色                                                                                              |
-| `clickhouseTdeRole`            | 创建和读取 KMS 密钥环及密钥。修改密钥。读取和设置密钥 IAM 策略。无销毁密钥版本的权限。                                        | 项目                                            | 用于 [TDE](/zh/products/cloud/guides/security/cmek#transparent-data-encryption-tde)。可选，默认关闭                             |
+| `clickhouseTdeRole`            | 创建和读取 KMS 密钥环及密钥。修改密钥。读取和设置密钥 IAM 策略。无销毁密钥版本的权限。                                        | 项目                                            | 用于 [TDE](/zh/products/bring-your-own-cloud/reference/encryption)。可选，默认关闭                                              |
 
 如果您使用[共享 VPC](/zh/products/bring-your-own-cloud/onboarding/customization-gcp#shared-vpc-host-project)，该模块还会在宿主项目中授予以下角色：
 

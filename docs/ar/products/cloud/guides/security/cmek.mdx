@@ -25,9 +25,13 @@ import { EnterprisePlanFeatureBadge } from "/snippets/ar/components/EnterprisePl
 
 <EnterprisePlanFeatureBadge feature="Enhanced Encryption" />
 
-تُشفَّر البيانات المخزَّنة افتراضيًا باستخدام مفاتيح AES 256 التي يديرها مزود الخدمة السحابية. يمكن للعملاء تفعيل التشفير الشفاف للبيانات (TDE) لإضافة طبقة حماية إضافية لبيانات الخدمة، أو استخدام مفتاحهم الخاص لتطبيق مفاتيح التشفير المُدارة من العميل (CMEK) على خدمتهم.
+تُشفَّر البيانات المخزَّنة افتراضيًا باستخدام مفاتيح AES 256 التي يديرها مزود الخدمات السحابية. يمكن للعملاء تفعيل تشفير البيانات الشفاف (TDE) لإضافة طبقة حماية إضافية لبيانات الخدمة، أو استخدام مفتاحهم الخاص لتطبيق مفاتيح تشفير يديرها العميل (CMEK) على خدمتهم.
 
 يتوفر التشفير المحسّن حاليًا في خدمات AWS وGCP. وسيتوفر Azure قريبًا.
+
+<Note>
+  في BYOC، توجد المفاتيح وهوية TDE في حسابك السحابي الخاص، ويتوفر TDE على AWS وGCP وAzure. راجع [تشفير البيانات في BYOC](/ar/products/bring-your-own-cloud/reference/encryption).
+</Note>
 
 <div id="transparent-data-encryption-tde">
   ### التشفير الشفاف للبيانات (TDE) {#transparent-data-encryption-tde}

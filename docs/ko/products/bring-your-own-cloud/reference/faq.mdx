@@ -142,7 +142,7 @@ doc_type: 'reference'
   예. 하지만 콘솔의 **Enable private link** 토글은 동일 리전 소비자에만 적용됩니다. AWS는 기본적으로 엔드포인트 서비스의 리전 간 액세스를 비활성화하며, ClickHouse 콘솔에서는 이를 관리하지 않습니다. 엔드포인트 서비스는 BYOC 계정에 있으므로 직접 활성화해야 합니다. AWS 콘솔에서 엔드포인트 서비스의 **Supported regions** 목록에 소비자 리전을 추가한 다음, 소비자 측에서 리전 간 옵션을 사용하여 엔드포인트를 생성하십시오. ClickHouse는 이러한 값을 변경하거나 재설정하지 않습니다. 자세한 단계는 [PrivateLink 설정 가이드](/ko/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink)를 참조하십시오. AWS 리전 간 데이터 전송 요금이 적용됩니다.
 </Accordion>
 
-<Accordion title="방화벽 또는 egress 규칙에서 허용해야 하는 엔드포인트 목록이 있습니까?">
+<Accordion title="방화벽 또는 아웃바운드 트래픽 규칙에서 허용해야 하는 엔드포인트 목록이 있습니까?">
   공개된 단일 엔드포인트 목록은 없습니다. 클러스터에는 클라우드 제공업체 API에 대한 프라이빗 액세스뿐 아니라 작동하는 아웃바운드 인터넷 액세스(직접 또는 NAT를 통해)도 필요합니다. [네트워크 연결 요구 사항](/ko/products/bring-your-own-cloud/onboarding/customization-aws#ensure-network-connectivity)을 참조하십시오. 네트워크 정책상 명시적인 목록이 필요하다면 지원팀에 문의하여 설정을 검토하십시오.
 </Accordion>
 
@@ -151,7 +151,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="고객 관리형 암호화 키(CMEK)를 지원합니까?">
-  현재 BYOC에서는 지원하지 않습니다. 저장된 데이터는 클라우드 제공업체 관리형 키로 암호화됩니다. 현재 계획된 기능 목록은 [개요](/ko/products/cloud/guides/infrastructure/deployment-options/byoc/overview)를 참조하십시오.
+  예. BYOC는 AWS, GCP, Azure에서 투명한 데이터 암호화(Transparent Data Encryption, TDE)를 지원하며, TDE의 기본 키를 직접 관리하는 키(CMEK)로 교체할 수 있습니다. 모든 키는 사용자의 클라우드 계정에 보관됩니다. TDE는 서비스를 생성할 때 활성화됩니다. TDE를 사용하지 않으면 저장된 데이터는 클라우드 제공업체 관리형 키로 암호화됩니다. [데이터 암호화](/ko/products/bring-your-own-cloud/reference/encryption)를 참조하십시오.
 </Accordion>
 
 ### 업그레이드 및 유지 관리 {#upgrades-and-maintenance}

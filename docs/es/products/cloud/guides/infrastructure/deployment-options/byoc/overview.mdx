@@ -48,6 +48,7 @@ Los siguientes requisitos son fundamentales para el diseño y la operación de B
   * Admite operaciones como iniciar, detener y terminar.
   * Ver servicios y su estado.
 * **Copia de seguridad y restore gestionados**
+* **[Cifrado transparente de datos (TDE) y claves de cifrado customer-managed (CMEK)](/es/products/bring-your-own-cloud/reference/encryption)**, con las claves en tu cuenta en la nube.
 * **Escalado vertical y horizontal manual.**
 * **Escalado horizontal automático:** Disponible solo en implementaciones con el escalado automático habilitado. Ajusta el número de réplicas dentro de los límites configurados y mantiene fijo el tamaño de cada réplica. Contacta con el soporte técnico para confirmar su disponibilidad en tu implementación.
 * **Escalado automático vertical:** Disponible solo si está habilitado para tu organización. Contacta con el soporte técnico para confirmar su disponibilidad.
@@ -70,6 +71,5 @@ Las siguientes características tienen limitaciones o no son plenamente compatib
 * SQL Console: No está disponible para implementaciones de BYOC, pero figura en la hoja de ruta.
 * ClickPipes: No está disponible para implementaciones de BYOC, pero figura en la hoja de ruta.
 * interfaz MySQL
-* AWS KMS, también conocido como CMEK (claves de cifrado gestionadas por el cliente)
 * Advanced Dashboard: La UI, que funciona únicamente del lado del cliente, requiere que tu navegador tenga acceso directo y pueda conectarse directamente a tu servidor de ClickHouse mediante su endpoint. Si las políticas de red de tu VPC restringen el acceso entrante desde el navegador al endpoint de ClickHouse, Advanced Dashboard no funcionará.
 * Paneles de monitorización: Actualmente, en el panel de monitorización solo están disponibles las métricas de asignación de memoria. La compatibilidad con métricas adicionales está en curso y se espera que esté disponible en una futura versión.

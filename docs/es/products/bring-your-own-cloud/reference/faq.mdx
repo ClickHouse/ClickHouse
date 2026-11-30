@@ -135,7 +135,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="¿Cómo configuramos AWS PrivateLink, GCP Private Service Connect o Azure Private Link?">
-  Siga las guías de configuración de red para [AWS](/es/products/bring-your-own-cloud/onboarding/network-aws), [GCP](/es/products/bring-your-own-cloud/onboarding/network-gcp) y [Azure](/es/products/bring-your-own-cloud/onboarding/network-azure). Hay dos aspectos que suelen pasarse por alto: la lista de permitidos de endpoints es **por servicio**, por lo que debe volver a registrar los endpoints para cada servicio nuevo, y, si utiliza su propio DNS, debe configurar la resolución DNS de los nombres de los endpoints privados. Una vez configurado, use el [selector Conexión mediante](/es/products/bring-your-own-cloud/configuration/connect#connection-via) de la consola para copiar el nombre de host correcto del endpoint privado.
+  Siga las guías de configuración de red para [AWS](/es/products/bring-your-own-cloud/onboarding/network-aws), [GCP](/es/products/bring-your-own-cloud/onboarding/network-gcp) y [Azure](/es/products/bring-your-own-cloud/onboarding/network-azure). Hay dos aspectos que suelen pasarse por alto: la lista de permitidos de endpoints es **por servicio**, por lo que debe volver a registrar los endpoints para cada servicio nuevo, y, si utiliza su propio DNS, debe configurar la resolución DNS de los nombres de los endpoints privados. Una vez configurado, use el [Selector de vía de conexión](/es/products/bring-your-own-cloud/configuration/connect#connection-via) de la consola para copiar el nombre de host correcto del endpoint privado.
 </Accordion>
 
 <Accordion title="¿Podemos conectarnos mediante PrivateLink desde otra región de AWS?">
@@ -143,7 +143,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="¿Existe una lista de endpoints que debemos permitir en nuestro firewall o en las reglas de salida?">
-  No existe una única lista publicada de endpoints. El clúster requiere acceso saliente a Internet funcional (directamente o mediante NAT), además de acceso privado a las API del proveedor de Cloud; consulte los [requisitos de conectividad de red](/es/products/bring-your-own-cloud/onboarding/customization-aws#ensure-network-connectivity). Si su política de red requiere un inventario explícito, contacte con soporte para revisar su configuración.
+  No existe una única lista publicada de endpoints. El clúster requiere acceso saliente a Internet funcional (directamente o mediante NAT), además de acceso privado a las API del proveedor de nube; consulte los [requisitos de conectividad de red](/es/products/bring-your-own-cloud/onboarding/customization-aws#ensure-network-connectivity). Si su política de red requiere un inventario explícito, contacte con soporte para revisar su configuración.
 </Accordion>
 
 <Accordion title="Nuestras herramientas de seguridad marcaron contenedores con privilegios o montajes de host en el clúster de BYOC; ¿es lo esperado?">
@@ -151,7 +151,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="¿Admiten claves de cifrado gestionadas por el cliente (CMEK)?">
-  Actualmente, no para BYOC. Los datos en reposo se cifran con claves gestionadas por el proveedor de Cloud. Consulte la [descripción general](/es/products/cloud/guides/infrastructure/deployment-options/byoc/overview) para ver la lista actual de funcionalidades planificadas.
+  Sí. BYOC admite el Cifrado transparente de datos (TDE) en AWS, GCP y Azure, y puede sustituir su clave predeterminada por una clave que usted gestione (CMEK). Todas las claves permanecen en su cuenta en la nube. TDE se activa al crear un servicio. Sin TDE, los datos en reposo se cifran con claves gestionadas por el proveedor de nube. Consulte [cifrado de datos](/es/products/bring-your-own-cloud/reference/encryption).
 </Accordion>
 
 ### Actualizaciones y mantenimiento {#upgrades-and-maintenance}

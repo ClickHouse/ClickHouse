@@ -48,6 +48,7 @@ Os requisitos a seguir são fundamentais para a criação e a operação do BYOC
   * Oferece suporte a operações como iniciar, parar e encerrar.
   * Permite visualizar os serviços e seus status.
 * **Backup e restore gerenciados**
+* **[Criptografia Transparente de Dados (TDE) e chaves de criptografia gerenciadas pelo cliente (CMEK)](/pt-BR/products/bring-your-own-cloud/reference/encryption)**, com as chaves na sua conta na nuvem.
 * **Escalonamento vertical e horizontal manual.**
 * **Escalonamento horizontal automático:** Disponível apenas para implantações com escalonamento automático habilitado. Ajusta o número de réplicas dentro dos limites configurados, mantendo fixo o tamanho de cada réplica. Entre em contato com o suporte para confirmar a disponibilidade para a sua implantação.
 * **Escalonamento automático vertical:** Disponível apenas quando habilitado para a sua organização. Entre em contato com o suporte para confirmar a disponibilidade.
@@ -70,6 +71,5 @@ As características a seguir têm limitações ou ainda não contam com suporte 
 * SQL Console: Não está disponível para implantações BYOC, mas está no roadmap.
 * ClickPipes: Não está disponível para implantações BYOC, mas está no roadmap.
 * interface MySQL
-* AWS KMS, também conhecido como CMEK (chaves de criptografia gerenciadas pelo cliente)
 * Advanced Dashboard: A UI somente do cliente exige que seu navegador tenha acesso direto e consiga se conectar diretamente ao servidor ClickHouse usando o endpoint correspondente. Se as políticas de rede da sua VPC restringirem o acesso de entrada do navegador ao endpoint do ClickHouse, o Advanced Dashboard não funcionará.
 * Painéis de monitoramento: Atualmente, apenas métricas de alocação de memória estão disponíveis no painel de monitoramento. O suporte a métricas adicionais está em andamento e deve ficar disponível em um lançamento futuro.

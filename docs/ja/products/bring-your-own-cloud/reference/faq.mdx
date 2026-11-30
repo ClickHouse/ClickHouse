@@ -139,7 +139,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="別の AWS リージョンから PrivateLink 経由で接続できますか？">
-  はい。ただし、コンソールの **Enable private link** トグルが対象とするのは同一リージョンのコンシューマーのみです。AWS では、エンドポイントサービスのクロスリージョンアクセスはデフォルトで無効になっており、ClickHouse console では管理されません。エンドポイントサービスはお客様の BYOC アカウント内にあるため、ご自身で有効にする必要があります。AWS console でエンドポイントサービスの **Supported regions** リストにコンシューマーリージョンを追加し、コンシューマー側でクロスリージョンオプションを指定してエンドポイントを作成します。ClickHouse がこれらの値を変更またはリセットすることはありません。手順については、[PrivateLink 設定ガイド](/ja/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink)を参照してください。AWS のリージョン間データ転送料金が適用されます。
+  はい。ただし、コンソールの **Enable private link** トグルが対象とするのは同一リージョンのコンシューマーのみです。AWS では、エンドポイントサービスのクロスリージョンアクセスはデフォルトで無効になっており、ClickHouse コンソール では管理されません。エンドポイントサービスはお客様の BYOC アカウント内にあるため、ご自身で有効にする必要があります。AWS console でエンドポイントサービスの **Supported regions** リストにコンシューマーリージョンを追加し、コンシューマー側でクロスリージョンオプションを指定してエンドポイントを作成します。ClickHouse がこれらの値を変更またはリセットすることはありません。手順については、[PrivateLink 設定ガイド](/ja/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink)を参照してください。AWS のリージョン間データ転送料金が適用されます。
 </Accordion>
 
 <Accordion title="ファイアウォールまたは egress ルールで許可する必要があるエンドポイントのリストはありますか？">
@@ -151,7 +151,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="顧客管理の暗号化キー（CMEK）はサポートされていますか？">
-  現在、BYOC ではサポートされていません。保存データはクラウドプロバイダー管理のキーで暗号化されます。現在予定されている機能の一覧については、[概要](/ja/products/cloud/guides/infrastructure/deployment-options/byoc/overview)を参照してください。
+  はい。BYOC は AWS、GCP、Azure で透過的データ暗号化 (TDE) をサポートしており、TDE のデフォルトキーをお客様が管理するキー (CMEK) に置き換えることができます。すべてのキーはお客様のクラウドアカウント内に保持されます。TDE はサービスの作成時に有効化されます。TDE を使用しない場合、保存データはクラウドプロバイダー管理のキーで暗号化されます。詳細は、[データ暗号化](/ja/products/bring-your-own-cloud/reference/encryption)を参照してください。
 </Accordion>
 
 ### アップグレードとメンテナンス {#upgrades-and-maintenance}

@@ -143,7 +143,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="Há uma lista de endpoints que precisamos permitir no firewall ou nas regras de saída?">
-  Não há uma lista única de endpoints publicada. Além do acesso privado às APIs do provedor de Cloud, o cluster requer acesso de saída funcional à Internet (diretamente ou via NAT) — consulte os [requisitos de conectividade de rede](/pt-BR/products/bring-your-own-cloud/onboarding/customization-aws#ensure-network-connectivity). Se a sua política de rede exigir uma lista explícita, entre em contato com o suporte para revisar sua configuração.
+  Não há uma lista única de endpoints publicada. Além do acesso privado às APIs do provedor de nuvem, o cluster requer acesso de saída funcional à Internet (diretamente ou via NAT) — consulte os [requisitos de conectividade de rede](/pt-BR/products/bring-your-own-cloud/onboarding/customization-aws#ensure-network-connectivity). Se a sua política de rede exigir uma lista explícita, entre em contato com o suporte para revisar sua configuração.
 </Accordion>
 
 <Accordion title="Nossas ferramentas de segurança sinalizaram contêineres privilegiados ou montagens do host no cluster BYOC — isso é esperado?">
@@ -151,7 +151,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="Vocês oferecem suporte a chaves de criptografia gerenciadas pelo cliente (CMEK)?">
-  Ainda não para BYOC. Os dados em repouso são criptografados com chaves gerenciadas pelo provedor de Cloud. Consulte a [visão geral](/pt-BR/products/cloud/guides/infrastructure/deployment-options/byoc/overview) para ver a lista atual de funcionalidades planejadas.
+  Sim. O BYOC oferece suporte à Criptografia Transparente de Dados (TDE) na AWS, no GCP e no Azure, e você pode substituir a chave padrão da TDE por uma chave gerenciada por você (CMEK). Todas as chaves permanecem na sua conta na nuvem. A TDE é ativada na criação do serviço. Sem TDE, os dados em repouso são criptografados com chaves gerenciadas pelo provedor de nuvem. Consulte [criptografia de dados](/pt-BR/products/bring-your-own-cloud/reference/encryption).
 </Accordion>
 
 ### Upgrades e manutenção {#upgrades-and-maintenance}

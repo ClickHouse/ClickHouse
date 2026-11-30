@@ -42,26 +42,27 @@ Les exigences suivantes sont essentielles à l’architecture et à l’exploita
 
 ### Fonctionnalités prises en charge {#supported-features}
 
-* **SharedMergeTree** : ClickHouse Cloud et BYOC utilisent le même binaire et la même configuration. Par conséquent, toutes les fonctionnalités du cœur de ClickHouse sont prises en charge dans BYOC, y compris SharedMergeTree.
+* **SharedMergeTree** : ClickHouse Cloud et BYOC utilisent le même binaire et la même configuration. Par conséquent, toutes les fonctionnalités du cœur de ClickHouse sont prises en charge dans BYOC, y compris SharedMergeTree.
 * **Shared Catalog**
-* **Accès à la Console pour gérer l’état du service** :
+* **Accès à la Console pour gérer l’état du service** :
   * Prend en charge des opérations telles que le démarrage, l’arrêt et la suppression.
   * Afficher les services et leur statut.
 * **Sauvegarde et restauration gérées**
+* **[Chiffrement transparent des données (TDE) et clés de chiffrement gérées par le client (CMEK)](/fr/products/bring-your-own-cloud/reference/encryption)**, avec des clés stockées dans votre compte cloud.
 * **Mise à l’échelle verticale et horizontale manuelle.**
-* **Mise à l’échelle horizontale automatique :** Disponible uniquement pour les déploiements où la mise à l’échelle automatique est activée. Elle ajuste le nombre de répliques dans les limites configurées, sans modifier la taille de chaque réplique. Contactez l’assistance pour vérifier si elle est disponible pour votre déploiement.
-* **Mise à l’échelle automatique verticale :** Disponible uniquement si elle est activée pour votre organisation. Contactez l’assistance pour vérifier sa disponibilité.
+* **Mise à l’échelle horizontale automatique :** Disponible uniquement pour les déploiements où la mise à l’échelle automatique est activée. Elle ajuste le nombre de répliques dans les limites configurées, sans modifier la taille de chaque réplique. Contactez l’assistance pour vérifier si elle est disponible pour votre déploiement.
+* **Mise à l’échelle automatique verticale :** Disponible uniquement si elle est activée pour votre organisation. Contactez l’assistance pour vérifier sa disponibilité.
 * **Mise en veille/réveil automatiques**
-* **Warehouses** : Compute-Compute Separation
+* **Warehouses** : Compute-Compute Separation
 * **Réseau Zero Trust via Tailscale.**
-* **Supervision** :
+* **Supervision** :
   * Collecte Prometheus pour une supervision centralisée avec Prometheus, Grafana et Datadog. Consultez [BYOC Observability](/fr/products/bring-your-own-cloud/reference/observability-aws) pour les instructions de configuration.
 * **VPC Peering**
 * **S3 sécurisé**
 * **[AWS PrivateLink](https://aws.amazon.com/privatelink/)**
 * **[GCP Private Service Connect](https://docs.cloud.google.com/vpc/docs/private-service-connect)**
 * **[Azure Private Link](https://learn.microsoft.com/en-us/azure/private-link/private-link-overview)**
-* **Intégration** : Consultez la liste complète sur [cette page](/fr/integrations/home).
+* **Intégration** : Consultez la liste complète sur [cette page](/fr/integrations/home).
 
 ### Fonctionnalités prévues (actuellement non prises en charge) {#planned-features-currently-unsupported}
 
@@ -70,6 +71,5 @@ Les fonctionnalités suivantes présentent des limitations ou ne sont pas entiè
 * SQL Console : non disponible pour les déploiements BYOC, mais figure sur la feuille de route.
 * ClickPipes : non disponible pour les déploiements BYOC, mais figure sur la feuille de route.
 * Interface MySQL
-* AWS KMS, également appelé CMEK (clés de chiffrement gérées par le client)
 * Advanced Dashboard : cette interface uniquement côté client nécessite que votre navigateur ait un accès direct à votre serveur ClickHouse et puisse s’y connecter via son point de terminaison. Si les politiques réseau de votre VPC restreignent l’accès entrant du navigateur au point de terminaison ClickHouse, l’Advanced Dashboard ne fonctionnera pas.
 * Dashboards de supervision : actuellement, seules les métriques d’allocation mémoire sont disponibles dans le dashboard de supervision. La prise en charge de métriques supplémentaires est en cours et devrait être disponible dans une prochaine version.

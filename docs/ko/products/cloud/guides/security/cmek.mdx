@@ -19,15 +19,17 @@ ClickHouse Cloud에는 기본적으로 클라우드 제공업체가 관리하는
 * [GCP 기본 저장 시 암호화](https://cloud.google.com/docs/security/encryption/default-encryption)
 * [저장 데이터용 Azure 스토리지 암호화](https://learn.microsoft.com/en-us/azure/storage/common/storage-service-encryption)
 
-<div id="database-encryption">
-  ## 데이터베이스 수준 암호화 {#database-encryption}
-</div>
+## 데이터베이스 수준 암호화 {#database-encryption}
 
 <EnterprisePlanFeatureBadge feature="Enhanced Encryption" />
 
-저장 데이터는 기본적으로 클라우드 제공업체가 관리하는 AES 256 키로 암호화됩니다. 고객은 서비스 데이터에 추가적인 보호 계층을 제공하기 위해 TDE(Transparent Data Encryption)를 활성화하거나, 서비스에 고객 관리형 암호화 키(Customer Managed Encryption Keys, CMEK)를 적용하기 위해 자체 키를 제공할 수 있습니다.
+저장 데이터는 기본적으로 클라우드 제공업체가 관리하는 AES 256 키로 암호화됩니다. 고객은 서비스 데이터에 추가적인 보호 계층을 제공하기 위해 TDE(투명한 데이터 암호화(Transparent Data Encryption))를 활성화하거나, 서비스에 고객 관리형 암호화 키(Customer Managed Encryption Keys, CMEK)를 적용하기 위해 자체 키를 제공할 수 있습니다.
 
 강화된 암호화는 현재 AWS 및 GCP 서비스에서 사용할 수 있습니다. Azure도 곧 지원될 예정입니다.
+
+<Note>
+  BYOC에서는 키와 TDE 아이덴티티가 고객의 자체 클라우드 계정에 보관되며, TDE는 AWS, GCP, Azure에서 모두 사용할 수 있습니다. 자세한 내용은 [BYOC 데이터 암호화](/ko/products/bring-your-own-cloud/reference/encryption)를 참조하십시오.
+</Note>
 
 <div id="transparent-data-encryption-tde">
   ### 투명한 데이터 암호화(TDE) {#transparent-data-encryption-tde}

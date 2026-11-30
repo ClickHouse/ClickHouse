@@ -134,24 +134,24 @@ doc_type: 'reference'
   Pas encore. Les endpoints de service sont provisionnés sous `clickhouse-byoc.com` avec des certificats gérés par ClickHouse.
 </Accordion>
 
-<Accordion title="Comment configurer AWS PrivateLink, GCP Private Service Connect ou Azure Private Link ?">
-  Suivez les guides de configuration réseau pour [AWS](/fr/products/bring-your-own-cloud/onboarding/network-aws), [GCP](/fr/products/bring-your-own-cloud/onboarding/network-gcp) et [Azure](/fr/products/bring-your-own-cloud/onboarding/network-azure). Deux points sont souvent oubliés : l’autorisation des endpoints se fait **par service**, ils doivent donc être enregistrés à nouveau pour chaque nouveau service ; si vous gérez votre propre DNS, vous devez également configurer la résolution DNS des noms d’endpoints privés. Une fois la configuration terminée, utilisez le [sélecteur Connection via](/fr/products/bring-your-own-cloud/configuration/connect#connection-via) de la console pour copier le nom d’hôte de l’endpoint privé approprié.
+<Accordion title="Comment configurer AWS PrivateLink, GCP Private Service Connect ou Azure Private Link ?">
+  Suivez les guides de configuration réseau pour [AWS](/fr/products/bring-your-own-cloud/onboarding/network-aws), [GCP](/fr/products/bring-your-own-cloud/onboarding/network-gcp) et [Azure](/fr/products/bring-your-own-cloud/onboarding/network-azure). Deux points sont souvent oubliés : l’autorisation des endpoints se fait **par service**, ils doivent donc être enregistrés à nouveau pour chaque nouveau service ; si vous gérez votre propre DNS, vous devez également configurer la résolution DNS des noms d’endpoints privés. Une fois la configuration terminée, utilisez le [sélecteur Connection via](/fr/products/bring-your-own-cloud/configuration/connect#connection-via) de la console pour copier le nom d’hôte de l’endpoint privé approprié.
 </Accordion>
 
-<Accordion title="Pouvons-nous nous connecter via PrivateLink depuis une autre région AWS ?">
-  Oui, mais le bouton bascule **Enable private link** de la console ne couvre que les consommateurs situés dans la même région : AWS désactive par défaut l’accès interrégional aux services d’endpoint, et la console ClickHouse ne le gère pas. Comme le service d’endpoint se trouve dans votre compte BYOC, vous devez l’activer vous-même : ajoutez les régions consommatrices à la liste **Supported regions** du service d’endpoint dans votre console AWS, puis créez l’endpoint avec l’option interrégionale côté consommateur. ClickHouse ne modifiera ni ne réinitialisera ces valeurs. Consultez le [guide de configuration de PrivateLink](/fr/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink) ; les tarifs AWS de transfert de données interrégional s’appliquent.
+<Accordion title="Pouvons-nous nous connecter via PrivateLink depuis une autre région AWS ?">
+  Oui, mais le bouton bascule **Enable private link** de la console ne couvre que les consommateurs situés dans la même région : AWS désactive par défaut l’accès interrégional aux services d’endpoint, et la console ClickHouse ne le gère pas. Comme le service d’endpoint se trouve dans votre compte BYOC, vous devez l’activer vous-même : ajoutez les régions consommatrices à la liste **Supported regions** du service d’endpoint dans votre console AWS, puis créez l’endpoint avec l’option interrégionale côté consommateur. ClickHouse ne modifiera ni ne réinitialisera ces valeurs. Consultez le [guide de configuration de PrivateLink](/fr/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink) ; les tarifs AWS de transfert de données interrégional s’appliquent.
 </Accordion>
 
-<Accordion title="Existe-t-il une liste d’endpoints à autoriser dans notre pare-feu ou nos règles d’egress ?">
-  Il n’existe pas de liste unique d’endpoints publiée. Le cluster nécessite un accès Internet sortant fonctionnel (directement ou via NAT), ainsi qu’un accès privé aux API du fournisseur Cloud ; consultez les [exigences de connectivité réseau](/fr/products/bring-your-own-cloud/onboarding/customization-aws#ensure-network-connectivity). Si votre politique réseau exige un inventaire explicite, contactez l’assistance afin d’examiner votre configuration.
+<Accordion title="Existe-t-il une liste d’endpoints à autoriser dans notre pare-feu ou nos règles de trafic sortant ?">
+  Il n’existe pas de liste unique d’endpoints publiée. Le cluster nécessite un accès Internet sortant fonctionnel (directement ou via NAT), ainsi qu’un accès privé aux API du fournisseur Cloud ; consultez les [exigences de connectivité réseau](/fr/products/bring-your-own-cloud/onboarding/customization-aws#ensure-network-connectivity). Si votre politique réseau exige un inventaire explicite, contactez l’assistance afin d’examiner votre configuration.
 </Accordion>
 
-<Accordion title="Nos outils de sécurité ont signalé des conteneurs privilégiés ou des montages hôte dans le cluster BYOC : est-ce attendu ?">
-  Certains composants de la plateforme nécessitent légitimement des privilèges élevés ou un accès au système de fichiers hôte, notamment le pilote EBS CSI, les tâches de configuration des nœuds et l’exporter de nœud Prometheus (qui lit `/proc` et `/sys`). Si votre scanner signale des problèmes, transmettez-les à l’assistance : nous confirmerons si chacun est prévu ou nécessite une action.
+<Accordion title="Nos outils de sécurité ont signalé des conteneurs privilégiés ou des montages hôte dans le cluster BYOC : est-ce attendu ?">
+  Certains composants de la plateforme nécessitent légitimement des privilèges élevés ou un accès au système de fichiers hôte, notamment le pilote EBS CSI, les tâches de configuration des nœuds et l’exporter de nœud Prometheus (qui lit `/proc` et `/sys`). Si votre scanner signale des problèmes, transmettez-les à l’assistance : nous confirmerons si chacun est prévu ou nécessite une action.
 </Accordion>
 
-<Accordion title="Prenez-vous en charge les clés de chiffrement gérées par le client (CMEK) ?">
-  Pas actuellement pour BYOC. Les données au repos sont chiffrées à l’aide de clés gérées par le fournisseur Cloud. Consultez la [vue d’ensemble](/fr/products/cloud/guides/infrastructure/deployment-options/byoc/overview) pour obtenir la liste actuelle des fonctionnalités prévues.
+<Accordion title="Prenez-vous en charge les clés de chiffrement gérées par le client (CMEK) ?">
+  Oui. BYOC prend en charge le chiffrement transparent des données (TDE) sur AWS, GCP et Azure, et vous pouvez remplacer sa clé par défaut par une clé que vous gérez vous-même (CMEK). Toutes les clés restent dans votre compte cloud. Le TDE s’active lors de la création d’un service. Sans TDE, les données au repos sont chiffrées à l’aide de clés gérées par le fournisseur Cloud. Consultez la page [chiffrement des données](/fr/products/bring-your-own-cloud/reference/encryption).
 </Accordion>
 
 ### Mises à niveau et maintenance {#upgrades-and-maintenance}

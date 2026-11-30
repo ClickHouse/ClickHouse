@@ -25,9 +25,13 @@ ClickHouse Cloud では、クラウドプロバイダー管理の AES-256 鍵を
 
 <EnterprisePlanFeatureBadge feature="Enhanced Encryption" />
 
-保存データは、クラウドプロバイダーが管理する AES 256 鍵によってデフォルトで暗号化されています。お客様は、サービスデータをさらに保護するために 透過的データ暗号化 (TDE) を有効にするか、独自の秘密鍵を提供して、サービスに 顧客管理暗号化キー (CMEK) を実装できます。
+保存データは、クラウドプロバイダーが管理する AES 256 キーによってデフォルトで暗号化されています。お客様は、サービスデータをさらに保護するために 透過的データ暗号化 (TDE) を有効にするか、独自のキーを提供して、サービスに 顧客管理暗号化キー (CMEK) を実装できます。
 
 強化された暗号化は現在、AWS と GCP のサービスで利用できます。Azure にも近日対応予定です。
+
+<Note>
+  BYOC の場合、キーと TDE のアイデンティティはお客様自身のクラウドアカウント内に保持され、TDE は AWS、GCP、Azure で利用できます。詳細は [BYOC のデータ暗号化](/ja/products/bring-your-own-cloud/reference/encryption) を参照してください。
+</Note>
 
 <div id="transparent-data-encryption-tde">
   ### 透過的データ暗号化 (TDE) {#transparent-data-encryption-tde}

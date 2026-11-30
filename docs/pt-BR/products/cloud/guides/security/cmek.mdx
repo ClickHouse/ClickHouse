@@ -25,9 +25,13 @@ O ClickHouse Cloud é configurado com criptografia em repouso por padrão, usand
 
 <EnterprisePlanFeatureBadge feature="Enhanced Encryption" />
 
-Os dados em repouso são criptografados por padrão com chaves AES-256 gerenciadas pelo provedor de Cloud. Os clientes podem habilitar a Transparent Data Encryption (TDE) para adicionar uma camada extra de proteção aos dados do serviço ou fornecer sua própria chave para implementar Customer Managed Encryption Keys (CMEK) no serviço.
+Os dados em repouso são criptografados por padrão com chaves AES-256 gerenciadas pelo provedor de Cloud. Os clientes podem habilitar a Criptografia Transparente de Dados (TDE) para adicionar uma camada extra de proteção aos dados do serviço ou fornecer sua própria chave para implementar Chaves de Criptografia Gerenciadas pelo Cliente (CMEK) no serviço.
 
 A criptografia avançada está disponível atualmente nos serviços da AWS e do GCP. O Azure estará disponível em breve.
+
+<Note>
+  No BYOC, as chaves e a identidade da TDE ficam na sua própria conta na nuvem, e a TDE está disponível na AWS, no GCP e no Azure. Consulte [Criptografia de dados no BYOC](/pt-BR/products/bring-your-own-cloud/reference/encryption).
+</Note>
 
 <div id="transparent-data-encryption-tde">
   ### Criptografia Transparente de Dados (TDE) {#transparent-data-encryption-tde}

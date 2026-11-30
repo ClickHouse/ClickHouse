@@ -135,23 +135,23 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="كيف نُعِدّ AWS PrivateLink أو GCP Private Service Connect أو Azure Private Link؟">
-  اتبع أدلة إعداد الشبكة لـ [AWS](/ar/products/bring-your-own-cloud/onboarding/network-aws) و[GCP](/ar/products/bring-your-own-cloud/onboarding/network-gcp) و[Azure](/ar/products/bring-your-own-cloud/onboarding/network-azure). ثمة أمران يُغفَل عنهما عادةً: قائمة السماح بالنقاط الطرفية تكون **لكل خدمة**، لذا يجب تسجيل النقاط الطرفية مجددًا لكل خدمة جديدة، ويجب أيضًا إعداد تحليل DNS لأسماء النقاط الطرفية الخاصة من جانبك إذا كنت تدير DNS خاصًا بك. بعد الإعداد، استخدم [محدد Connection via](/ar/products/bring-your-own-cloud/configuration/connect#connection-via) في وحدة التحكم لنسخ اسم مضيف النقطة الطرفية الخاصة الصحيح.
+  اتبع أدلة إعداد الشبكة لـ [AWS](/ar/products/bring-your-own-cloud/onboarding/network-aws) و[GCP](/ar/products/bring-your-own-cloud/onboarding/network-gcp) و[Azure](/ar/products/bring-your-own-cloud/onboarding/network-azure). ثمة أمران يُغفَل عنهما عادةً: قائمة السماح بنقاط النهاية تكون **لكل خدمة**، لذا يجب تسجيل نقاط النهاية مجددًا لكل خدمة جديدة، ويجب أيضًا إعداد تحليل DNS لأسماء نقاط النهاية الخاصة من جانبك إذا كنت تدير DNS خاصًا بك. بعد الإعداد، استخدم [محدد Connection via](/ar/products/bring-your-own-cloud/configuration/connect#connection-via) في وحدة التحكم لنسخ اسم مضيف نقطة النهاية الخاصة الصحيح.
 </Accordion>
 
 <Accordion title="هل يمكننا الاتصال عبر PrivateLink من منطقة AWS مختلفة؟">
-  نعم، لكن مفتاح التبديل **Enable private link** في وحدة التحكم لا يشمل سوى المستهلكين ضمن المنطقة نفسها — إذ تعطل AWS الوصول عبر المناطق لخدمات النقاط الطرفية افتراضيًا، ولا تديره ClickHouse console. وبما أن خدمة النقطة الطرفية موجودة في حساب BYOC الخاص بك، فعليك تفعيل ذلك بنفسك: أضف مناطق المستهلكين إلى قائمة **Supported regions** لخدمة النقطة الطرفية في وحدة تحكم AWS، ثم أنشئ النقطة الطرفية مع تفعيل خيار الاتصال عبر المناطق من جانب المستهلك. لن تغيّر ClickHouse هذه القيم أو تعيد ضبطها. راجع [دليل إعداد PrivateLink](/ar/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink) للاطلاع على الخطوات؛ وتُطبق رسوم AWS لنقل البيانات عبر المناطق.
+  نعم، لكن مفتاح التبديل **Enable private link** في وحدة التحكم لا يشمل سوى المستهلكين ضمن المنطقة نفسها — إذ تعطل AWS الوصول عبر المناطق لخدمات نقاط النهاية افتراضيًا، ولا تديره ClickHouse console. وبما أن خدمة نقطة النهاية موجودة في حساب BYOC الخاص بك، فعليك تفعيل ذلك بنفسك: أضف مناطق المستهلكين إلى قائمة **المناطق المدعومة** لخدمة نقطة النهاية في وحدة تحكم AWS، ثم أنشئ نقطة النهاية مع تفعيل خيار الاتصال عبر المناطق من جانب المستهلك. لن تغيّر ClickHouse هذه القيم أو تعيد ضبطها. راجع [دليل إعداد PrivateLink](/ar/products/bring-your-own-cloud/onboarding/network-aws#setup-privatelink) للاطلاع على الخطوات؛ وتُطبق رسوم AWS لنقل البيانات عبر المناطق.
 </Accordion>
 
-<Accordion title="هل توجد قائمة بالنقاط الطرفية التي نحتاج إلى السماح بها في جدار الحماية أو قواعد الخروج لدينا؟">
-  لا توجد قائمة موحدة منشورة بالنقاط الطرفية. تتطلب المجموعة اتصالًا فعالًا بالإنترنت للخروج (مباشرةً أو عبر NAT)، بالإضافة إلى وصول خاص إلى واجهات برمجة تطبيقات موفر السحابة — راجع [متطلبات اتصال الشبكة](/ar/products/bring-your-own-cloud/onboarding/customization-aws#ensure-network-connectivity). إذا كانت سياسة الشبكة لديك تتطلب قائمة صريحة، فاتصل بالدعم لمراجعة إعدادك.
+<Accordion title="هل توجد قائمة بنقاط النهاية التي نحتاج إلى السماح بها في جدار الحماية أو قواعد الخروج لدينا؟">
+  لا توجد قائمة موحدة منشورة بنقاط النهاية. يتطلب العنقود اتصالًا فعالًا بالإنترنت للخروج (مباشرةً أو عبر NAT)، بالإضافة إلى وصول خاص إلى واجهات برمجة تطبيقات مزود الخدمات السحابية — راجع [متطلبات اتصال الشبكة](/ar/products/bring-your-own-cloud/onboarding/customization-aws#ensure-network-connectivity). إذا كانت سياسة الشبكة لديك تتطلب قائمة صريحة، فاتصل بالدعم لمراجعة إعدادك.
 </Accordion>
 
-<Accordion title="رصدت أدوات الأمان لدينا حاويات ذات امتيازات أو نقاط تحميل للمضيف في مجموعة BYOC — هل هذا متوقع؟">
+<Accordion title="رصدت أدوات الأمان لدينا حاويات ذات امتيازات أو نقاط تحميل للمضيف في عنقود BYOC — هل هذا متوقع؟">
   تتطلب بعض مكونات المنصة، بصورة مشروعة، امتيازات مرتفعة أو وصولًا إلى نظام ملفات المضيف، مثل برنامج تشغيل EBS CSI ووظائف تهيئة العقد ومُصدّر عقد Prometheus (الذي يقرأ `/proc` و`/sys`). إذا أظهرت أداة الفحص لديك نتائج، فشاركها مع الدعم — وسنؤكد ما إذا كانت كل منها مقصودة بحكم التصميم أو تتطلب إجراءً.
 </Accordion>
 
 <Accordion title="هل تدعمون مفاتيح التشفير التي يديرها العميل (CMEK)؟">
-  ليس حاليًا لـ BYOC. تُشفّر البيانات أثناء التخزين باستخدام مفاتيح يديرها موفر السحابة. راجع [النظرة العامة](/ar/products/cloud/guides/infrastructure/deployment-options/byoc/overview) للاطلاع على القائمة الحالية للميزات المخطط لها.
+  نعم. يدعم BYOC تشفير البيانات الشفاف (TDE) على AWS وGCP وAzure، ويمكنك استبدال مفتاحه الافتراضي بمفتاح تديره بنفسك (CMEK). تبقى جميع المفاتيح في حسابك السحابي. يُفعَّل TDE عند إنشاء الخدمة. ومن دون TDE، تُشفَّر البيانات أثناء التخزين باستخدام مفاتيح يديرها مزود الخدمات السحابية. راجع [تشفير البيانات](/ar/products/bring-your-own-cloud/reference/encryption).
 </Accordion>
 
 ### الترقيات والصيانة {#upgrades-and-maintenance}
