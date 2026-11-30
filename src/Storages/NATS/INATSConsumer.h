@@ -166,7 +166,10 @@ private:
 
     /// Sends `payload` (an acknowledgement or a negative one) for every message in `messages` and clears it.
     /// Without a connection, they are sent after connecting again: the reply subjects of JetStream work over any connection.
-    void respond(std::vector<String> & messages, std::string_view payload);
+    /// With `throw_if_refused`, a refusal of the server (a permissions violation) fails the caller, e.g. a commit, which must
+    /// not look successful while the server redelivers the messages. The other callers (returning messages, also from
+    /// destructors) only log it: the server redelivers what was not acknowledged after the ACK deadline.
+    void respond(std::vector<String> & messages, std::string_view payload, bool throw_if_refused = false);
     void sendPendingResponses();
 
     NATSConnection connection;

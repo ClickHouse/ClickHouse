@@ -378,7 +378,7 @@ ReadBufferPtr INATSConsumer::consume(std::optional<UInt64> timeout_ms)
     return std::make_shared<ReadBufferFromMemory>(current.message);
 }
 
-void INATSConsumer::respond(std::vector<String> & messages, std::string_view payload)
+void INATSConsumer::respond(std::vector<String> & messages, std::string_view payload, bool throw_if_refused)
 {
     if (messages.empty())
         return;
@@ -410,6 +410,11 @@ void INATSConsumer::respond(std::vector<String> & messages, std::string_view pay
                 pending_responses.emplace_back(std::move(reply), String(payload));
             messages.clear();
             return;
+        }
+        if (throw_if_refused && getCurrentExceptionCode() == ErrorCodes::ACCESS_DENIED)
+        {
+            messages.clear();
+            throw;
         }
         LOG_WARNING(log, "Failed to send {} for {} messages (the server may redeliver them): {}",
             payload, messages.size(), getCurrentExceptionMessage(false));
@@ -472,7 +477,7 @@ void INATSConsumer::ackConsumed()
     all.insert(all.end(), std::make_move_iterator(skipped_messages.begin()), std::make_move_iterator(skipped_messages.end()));
     consumed_messages.clear();
     skipped_messages.clear();
-    respond(all, "+ACK");
+    respond(all, "+ACK", /* throw_if_refused */ true);
 }
 
 void INATSConsumer::markLastConsumedSkipped()
