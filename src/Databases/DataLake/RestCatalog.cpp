@@ -1069,7 +1069,7 @@ BigLakeCatalog::BigLakeCatalog(
     : RestCatalog(warehouse_, base_url_, "", "", false, /* flat_namespaces */false, context_, snapshot_loading_mode_)
     , google_project_id(google_project_id_)
     , google_service_account(google_service_account_.empty() ? "default" : google_service_account_)
-    , google_metadata_service(google_metadata_service_.empty() ? "metadata.google.internal" : google_metadata_service_)
+    , google_metadata_service(google_metadata_service_)
     , google_adc_client_id(google_adc_client_id_)
     , google_adc_client_secret(google_adc_client_secret_)
     , google_adc_refresh_token(google_adc_refresh_token_)
@@ -1336,6 +1336,12 @@ AccessToken BigLakeCatalog::retrieveGoogleCloudAccessToken() const
 #else
             ", or enable the setting `s3_allow_server_credentials_in_user_queries`.");
 #endif
+
+    if (google_metadata_service.empty())
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS,
+            "BigLake metadata authentication requires an explicit `google_metadata_service` host. "
+            "Alternatively, provide `google_service_account_key` or Google ADC credentials.");
 
     /// GCP metadata service (works inside GCP infrastructure)
     /// https://cloud.google.com/compute/docs/metadata/overview
