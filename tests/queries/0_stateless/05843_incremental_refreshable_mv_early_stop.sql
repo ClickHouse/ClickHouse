@@ -74,10 +74,10 @@ CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tg
     SETTINGS max_execution_time = 1, timeout_overflow_mode = 'break'; -- { serverError NOT_IMPLEMENTED }
 -- With `group_by_overflow_mode` = 'any', the groups after the limit would never be appended.
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
-    AS SELECT k, count() AS c FROM es_src GROUP BY k
+    AS SELECT k FROM es_src GROUP BY k
     SETTINGS max_rows_to_group_by = 1, group_by_overflow_mode = 'any', max_block_size = 1, max_threads = 1; -- { serverError NOT_IMPLEMENTED }
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
-    AS SELECT k, count() AS c FROM es_src GROUP BY k
+    AS SELECT k FROM es_src GROUP BY k
     SETTINGS max_rows_to_group_by = 1, group_by_overflow_mode = 'break', max_block_size = 1, max_threads = 1; -- { serverError NOT_IMPLEMENTED }
 SET read_overflow_mode = 'break';
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
