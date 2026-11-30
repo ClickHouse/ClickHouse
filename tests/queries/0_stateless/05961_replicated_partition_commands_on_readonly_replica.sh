@@ -39,6 +39,8 @@ SELECT count() FROM dst_r2;
 ALTER TABLE src_r2 MOVE PARTITION 2 TO TABLE dst_r1; -- { serverError TABLE_IS_READ_ONLY }
 ALTER TABLE dst_r1 REPLACE PARTITION 2 FROM src_mt; -- { serverError TABLE_IS_READ_ONLY }
 ALTER TABLE dst_r1 ATTACH PARTITION 2 FROM src_mt; -- { serverError TABLE_IS_READ_ONLY }
+-- src_r1 holds no parts, so this form has no partition to attach.
+ALTER TABLE dst_r1 ATTACH PARTITION ALL FROM src_r1; -- { serverError TABLE_IS_READ_ONLY }
 SYSTEM SYNC REPLICA src_r2;
 SELECT count() FROM src_r2 WHERE p = 2;
 "
