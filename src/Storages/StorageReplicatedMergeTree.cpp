@@ -5599,9 +5599,10 @@ void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_
 }
 
 
-void StorageReplicatedMergeTree::cleanLastPartNode(const String & partition_id)
+void StorageReplicatedMergeTree::cleanLastPartNode(const MergeTreePartInfo & drop_range)
 {
     auto zookeeper = getZooKeeper();
+    const String & partition_id = drop_range.getPartitionId();
 
     LOG_DEBUG(log, "Cleaning up last part node for partition {}", partition_id);
 
@@ -5628,6 +5629,13 @@ void StorageReplicatedMergeTree::cleanLastPartNode(const String & partition_id)
         {
             /// There is no information about interested part.
             LOG_TEST(log, "There is no information about the partition");
+            break;
+        }
+
+        /// A part inserted with quorum after the drop range was allocated is not dropped.
+        if (!drop_range.contains(MergeTreePartInfo::fromPartName(parts_with_quorum.added_parts.at(partition_id), format_version)))
+        {
+            LOG_TEST(log, "The last part of the partition is not in the drop range");
             break;
         }
 
@@ -7956,12 +7964,16 @@ void StorageReplicatedMergeTree::dropPartitions(const zkutil::ZooKeeperPtr & zoo
     std::vector<LogEntryPtr> entries;
     dropAllPartsInPartitions(*zookeeper, partition_ids, entries, query_context, detach);
 
+    /// A wait below can throw after the drop; the cleanup after each wait covers a quorum reached during the wait.
+    for (const auto & entry : entries)
+        cleanLastPartNode(MergeTreePartInfo::fromPartName(entry->new_part_name, format_version));
+
     WatchEventByPath watch_events;
     for (const auto & entry : entries)
     {
         waitForLogEntryToBeProcessedIfNecessary(*entry, query_context, watch_events);
         auto drop_range_info = MergeTreePartInfo::fromPartName(entry->new_part_name, format_version);
-        cleanLastPartNode(drop_range_info.getPartitionId());
+        cleanLastPartNode(drop_range_info);
     }
 }
 
@@ -10610,8 +10622,12 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
             {
                 Transaction transaction(*dest_table_storage, NO_TRANSACTION_RAW);
 
-                auto src_data_parts_lock = lockParts();
-                auto dest_data_parts_lock = dest_table_storage->lockParts();
+                /// Lock the parts of both tables in a fixed (address) order, so moves in opposite directions cannot deadlock.
+                const bool lock_src_first = std::less<>()(this, dest_table_storage.get());
+                auto first_data_parts_lock = lock_src_first ? lockParts() : dest_table_storage->lockParts();
+                auto second_data_parts_lock = lock_src_first ? dest_table_storage->lockParts() : lockParts();
+                auto & src_data_parts_lock = lock_src_first ? first_data_parts_lock : second_data_parts_lock;
+                auto & dest_data_parts_lock = lock_src_first ? second_data_parts_lock : first_data_parts_lock;
 
                 for (auto & part : dst_parts)
                     dest_table_storage->renameTempPartAndReplaceUnlocked(part, transaction, dest_data_parts_lock, /*rename_in_transaction=*/ false);
@@ -10628,7 +10644,7 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
                 /// We ignore the list of parts returned from the function below because we cannot remove them from zk
                 /// because we have not created the DROP_RANGE yet. Yes, MOVE PARTITION is trash.
                 removePartsInRangeFromWorkingSetAndGetPartsToRemoveFromZooKeeper(NO_TRANSACTION_RAW, drop_range, src_data_parts_lock);
-                transaction.commit(src_data_parts_lock);
+                transaction.commit(dest_data_parts_lock);
             }
 
             PartLog::addNewParts(getContext(), PartLog::createPartLogEntries(dst_parts, watch.elapsed(), profile_events_scope.getSnapshot()));
@@ -10680,11 +10696,14 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
         /// Force execution of inserted log entries, because it could be delayed at BackgroundPool.
         background_operations_assignee.trigger();
 
+        /// The partition is already dropped and the wait below can throw.
+        cleanLastPartNode(drop_range);
+
         WatchEventByPath watch_events;
         waitForLogEntryToBeProcessedIfNecessary(entry_delete, query_context, watch_events);
 
         /// Cleaning possibly stored information about parts from /quorum/last_part node in ZooKeeper.
-        cleanLastPartNode(partition_id);
+        cleanLastPartNode(drop_range);
 
         return;
     }
