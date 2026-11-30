@@ -401,7 +401,11 @@ void SerializationQBit::serializeTextJSONPretty(const IColumn & column, size_t r
         {
             writeCString(i ? ",\n" : "\n", ostr);
             writeChar(settings.json.pretty_print_indent, (indent + 1) * settings.json.pretty_print_indent_multiplier, ostr);
-            writeJSONNumber(dst[i], ostr, settings);
+            /// A finite value is written as by `serializeText`, which is also the compact JSON form.
+            if (isFinite(dst[i]))
+                writeText(dst[i], ostr);
+            else
+                writeJSONNumber(dst[i], ostr, settings);
         }
     };
 

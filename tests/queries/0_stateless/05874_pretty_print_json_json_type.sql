@@ -95,6 +95,8 @@ SELECT prettyPrintJSON([[], [1]]), prettyPrintJSON(toJSONString([[], [1]]));
 SELECT prettyPrintJSON(tuple()), prettyPrintJSON(toJSONString(tuple()));
 SELECT prettyPrintJSON(CAST([1, 2.5], 'QBit(Float32, 2)'), 2), prettyPrintJSON(toJSONString(CAST([1, 2.5], 'QBit(Float32, 2)')), 2)
 SETTINGS allow_experimental_qbit_type = 1;
+SELECT prettyPrintJSON(CAST([0.123456789, 2], 'QBit(Float64, 2)'), 0) AS x, x = prettyPrintJSON(toJSONString(CAST([0.123456789, 2], 'QBit(Float64, 2)')), 0)
+SETTINGS allow_experimental_qbit_type = 1, output_format_json_quote_64bit_floats = 1, output_format_float_precision = 3;
 SELECT prettyPrintJSON(CAST([nan, 1], 'QBit(Float32, 2)'), 0) SETTINGS allow_experimental_qbit_type = 1, output_format_json_quote_denormals = 0;
 SELECT prettyPrintJSON(CAST([nan, 1], 'QBit(Float32, 2)'), 0) SETTINGS allow_experimental_qbit_type = 1, output_format_json_quote_denormals = 1;
 SELECT prettyPrintJSON(CAST((NULL, NULL), 'Tuple(a Nullable(UInt8), b Nullable(UInt8))')) AS x, x = prettyPrintJSON(toJSONString(CAST((NULL, NULL), 'Tuple(a Nullable(UInt8), b Nullable(UInt8))')))
