@@ -8,6 +8,7 @@
 #include <Common/FiberLocal.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ThreadStatus.h>
+#include <SilkSuspensionBlocker.h>
 
 #include <Poco/Message.h>
 
@@ -66,6 +67,11 @@ void onFiberResume(silk::Fiber * fiber) noexcept
     if (!isClickHouseFiber())
         return;
 
+    /// If we call silk::FiberScheduler::suspend inside this call, it's a bug.
+    /// Therefore, make our std::mutex and std::condition_variable implementations treat this OS thread as a regular one
+    /// and not as a silk fiber - and use futex instead of silk.
+    SuspensionBlocker suspension_blocker;
+
     auto * context = static_cast<FiberContext *>(silk::FiberScheduler::getFiberParameters(fiber));
     FiberLocalStorage::swap(*context->fiber_local_storage);
 
@@ -78,6 +84,11 @@ void onFiberSuspend(silk::Fiber * fiber) noexcept
 {
     if (!isClickHouseFiber())
         return;
+
+    /// If we call silk::FiberScheduler::suspend inside this call, it's a bug.
+    /// Therefore, make our std::mutex and std::condition_variable implementations treat this OS thread as a regular one
+    /// and not as a silk fiber - and use futex instead of silk.
+    SuspensionBlocker suspension_blocker;
 
     /// There can be a practically unbounded number of fibers.
     /// Each fiber gets a small buffer of untracked memory which it does not publish
