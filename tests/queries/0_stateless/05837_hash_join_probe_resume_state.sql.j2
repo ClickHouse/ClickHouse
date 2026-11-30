@@ -43,6 +43,9 @@ CREATE TABLE results (name String, block UInt32, rows UInt64, checksum UInt64) E
     ('right', pairs, 'RIGHT JOIN r ON l.k = r.k AND l.t <= r.t', ''),
     ('full', pairs, 'FULL JOIN r ON l.k = r.k AND l.t <= r.t', ''),
     ('right, two disjuncts', pairs, 'RIGHT JOIN r ON l.k = r.k OR l.k + 1 = r.k', ''),
+    ('two disjuncts with a filter', pairs, 'LEFT JOIN r ON (l.k = r.k AND l.t <= r.t) OR (l.k + 1 = r.k AND l.t < r.t)', ''),
+    ('right, two disjuncts with a filter', pairs, 'RIGHT JOIN r ON (l.k = r.k AND l.t <= r.t) OR (l.k + 1 = r.k AND l.t < r.t)', ''),
+    ('few matches in the first disjunct', pairs, 'INNER JOIN r ON l.x * 100 = r.v OR l.k = r.k', ''),
     ('grace hash', pairs, 'LEFT JOIN r ON l.k = r.k AND l.k2 = r.k2 AND l.t <= r.t',
         "join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4, max_threads = 4, max_bytes_before_external_join = 100000000"),
 ] -%}
@@ -58,6 +61,17 @@ SELECT name, count(), uniqExact((rows, checksum)), any(rows), any(checksum) FROM
 SET max_block_size = 4097, max_joined_block_size_rows = 61;
 
 SELECT count() FROM (SELECT l.x FROM {{ l }} LEFT JOIN r ON l.k = r.k AND l.k2 = r.k2 AND l.t <= r.t LIMIT 3);
+
+-- A match word counts at most 32767 right rows of a key, so with keys of 40000 rows the key search of `ANY INNER` with a
+-- filter looks past the row limit. The next call starts with the key offsets of the rows that the first one did not finish.
+CREATE TABLE r_many (k UInt64, t UInt32, v UInt64) ENGINE = Memory;
+INSERT INTO r_many SELECT number % 2, toUInt32(number % 4), number FROM numbers(80000);
+{% for limit in [0, 40000] -%}
+SELECT count(), sum(l.x), sum(r.v)
+FROM (SELECT number % 3 AS k, toUInt32(number % 4) AS t, number AS x FROM numbers(30)) AS l
+ANY INNER JOIN r_many AS r ON l.k = r.k AND l.t <= r.t
+SETTINGS max_joined_block_size_rows = {{ limit }};
+{% endfor %}
 
 -- Referencing `r.t` keeps `throwIf` in the join filter instead of pre-filtering `l` before probing.
 SELECT count()

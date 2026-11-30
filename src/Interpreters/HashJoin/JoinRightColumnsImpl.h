@@ -515,6 +515,7 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
     const size_t num_disjuncts = data.tables.size();
     const size_t batch_rows = data.batch_rows;
     const MatchWord * words = data.match_words;
+    const size_t words_stride = data.words_stride;
     const size_t max_joined_rows = data.max_joined_rows;
     /// Only a join that replicates rows moves the output offset. For the others it stays 0.
     IColumn::Offset current_offset = data.added_rows;
@@ -535,7 +536,7 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
         bool right_row_found = false;
         for (size_t k = 0; k < num_disjuncts; ++k)
         {
-            const MatchWord word = words[k * batch_rows + j];
+            const MatchWord word = words[k * words_stride + j];
             if (!word)
                 continue;
 
@@ -705,7 +706,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
         size_t prev_replicated_row = 0;
         /// Locals, so that the stores of the loop do not make it reload the arrays of the state.
         const IColumn::Offset * const replicate_offsets = row_replicate_offset.data();
-        [[maybe_unused]] const size_t * const key_offsets = data.left_block_state.key_offsets.data();
+        [[maybe_unused]] const size_t * const key_offsets = data.key_offsets;
         for (size_t i = 0; i < left_rows; ++i)
         {
             const size_t row = batch_position + i;

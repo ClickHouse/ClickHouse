@@ -32,6 +32,27 @@
                 <value>(l.k = r.k AND l.c = r.c) OR (l.kn = r.k AND l.c = r.c)</value>
             </values>
         </substitution>
+        <substitution>
+            <name>any_or_semi</name>
+            <values>
+                <value>ANY LEFT</value>
+                <value>LEFT SEMI</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>first_disjunct</name>
+            <values>
+                <value>(l.kn = r.v)</value>
+                <value>(l.x = r.v)</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>joined_rows</name>
+            <values>
+                <value>8192</value>
+                <value>65409</value>
+            </values>
+        </substitution>
     </substitutions>
 
     <create_query>
@@ -73,6 +94,21 @@
     <query>
         SELECT count(), sum(cityHash64(l.x, r.v))
         FROM (SELECT *, 5 AS c FROM l) AS l INNER JOIN r AS r ON {keys_or_next_keys}
+    </query>
+    <!-- A join that stops at the first match needs the second disjunct only for the rows the first one missed: none with
+         `l.kn = r.v`, and over 98% with `l.x = r.v`. The maps on `r.v` exceed the L2 cache, so their lookups prefetch, and
+         `parallel_hash_join_threshold = 0` splits them as for a large right table. -->
+    <query>
+        SELECT count(), sum(cityHash64(l.x, r.k))
+        FROM l {any_or_semi} JOIN r AS r ON {first_disjunct} OR (l.k = r.v)
+        SETTINGS parallel_hash_join_threshold = 0, max_threads = 1
+    </query>
+    <!-- The first disjunct matches 1.7% of the left rows. The second matches 100 right rows for each left row, so the row
+         limit cuts the output of each left block many times. -->
+    <query>
+        SELECT count(), sum(cityHash64(l.x, r.v))
+        FROM (SELECT * FROM l WHERE x % 10 = 0) AS l INNER JOIN r AS r ON l.x = r.v OR intDiv(l.k, 25) = intDiv(r.k, 25)
+        SETTINGS max_joined_block_size_rows = {joined_rows}
     </query>
 
     <drop_query>DROP TABLE IF EXISTS l</drop_query>

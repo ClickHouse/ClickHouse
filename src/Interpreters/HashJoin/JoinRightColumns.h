@@ -21,7 +21,7 @@ namespace DB::JoinProbe
   *    keys of the rows in each ON disjunct and records what it found. It depends on the key type and the map, never on the
   *    join kind. The match step then does what the join kind does with what was found, the used flags included. A call of
   *    `runProbe` may stop at the row limit (`max_joined_block_size_rows`, counted by `added_rows`); the next call goes on
-  *    with the rest of the block.
+  *    with the rest of the block, and does not look up again the rows that the stopped call looked up but did not finish.
   * `probeBlock` picks the functions and `runProbe` runs them on the batches of the block. The key search is in `FindKeys.h`,
   * and what a lookup method implements is in `LookupMethod.h`. The pass, the match steps, `selectFunctions` and `probeBlock`
   * are in `JoinRightColumnsImpl.h`.
@@ -57,7 +57,7 @@ struct Functions
     AddMatchesFn add_matches = nullptr;
     /// The most rows of a batch, or 0 for a single batch of the whole block. With a value other than 0, the row limit
     /// applies: the first batch of a call has at most as many rows as the limit, and each later batch twice as many as the
-    /// one before, up to this value. So a call that stops early at the limit wastes few lookups.
+    /// one before, up to this value.
     size_t max_batch_rows = 0;
     /// One disjunct and no additional filter: the batch is the whole block. The pass writes its row refs in place, into
     /// `lazy_output.row_refs`, which starts empty.
@@ -74,7 +74,7 @@ struct Functions
 /// `HashJoin` at once. What a block keeps or works in across its calls is in the block's `LeftBlockState`.
 struct JoinRightColumnsData
 {
-    [[nodiscard]] MatchWord * matchWordsOf(size_t k) const { return match_words + k * batch_rows; }
+    [[nodiscard]] MatchWord * matchWordsOf(size_t k) const { return match_words + k * words_stride; }
 
     const Functions & functions;
     const Tables tables;
@@ -89,9 +89,13 @@ struct JoinRightColumnsData
     /// The current batch: the block rows `[batch_first_row, batch_first_row + batch_rows)`.
     size_t batch_first_row = 0;
     size_t batch_rows = 0;
-    /// `[k * batch_rows + j]` is the match word of disjunct `k` for row `batch_first_row + j`. With `words_in_row_refs`, it
+    /// `[k * words_stride + j]` is the match word of disjunct `k` for row `batch_first_row + j`. With `words_in_row_refs`, it
     /// holds the row refs of the batch instead. The pass writes them in row order.
     MatchWord * match_words = nullptr;
+    /// How many rows the key search of the batch ran on: `batch_rows`, or more for the rest of a batch of an earlier call.
+    size_t words_stride = 0;
+    /// With `Functions::records_key_offsets`: `[j]` is the cell offset of the key of row `batch_first_row + j`.
+    size_t * key_offsets = nullptr;
     /// What the row limit counts so far in this call: output rows, or with an additional filter, the pairs that match on the keys.
     IColumn::Offset added_rows = 0;
     /// With `words_in_row_refs`: the number of rows of every search batch but the last, which may have fewer.

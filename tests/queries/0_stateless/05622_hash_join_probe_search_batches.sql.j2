@@ -48,4 +48,13 @@ SET max_block_size = {{ block }}, max_joined_block_size_rows = {{ limit }};
 INSERT INTO results SELECT '{{ name }}', {{ block }}, {{ columns }} FROM {{ l }} {{ join }};
 {% endfor -%}
 {% endfor %}
+-- Some of the joins again, with four threads probing a hash table split into parts. The results must not change.
+{% set parallel_cases = ['inner all', 'right all', 'full all', 'inner any', 'left semi', 'condition on both tables', 'two disjuncts', 'two disjuncts, left any'] -%}
+SET hash_join_layout = 'parallel', max_threads = 4;
+{% for block, limit in [(4097, 65409), (4097, 61)] -%}
+SET max_block_size = {{ block }}, max_joined_block_size_rows = {{ limit }};
+{% for name, columns, join in cases if name in parallel_cases -%}
+INSERT INTO results SELECT '{{ name }}', {{ block }}, {{ columns }} FROM {{ l }} {{ join }};
+{% endfor -%}
+{% endfor %}
 SELECT name, count(), uniqExact((rows, checksum)), any(rows), any(checksum) FROM results GROUP BY name ORDER BY name;

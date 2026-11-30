@@ -38,9 +38,17 @@ struct LeftBlockState
     VectorWithMemoryTracking<DisjunctState> disjuncts;
     /// The key type of the first call. The types of the kept key getters follow from it.
     HashJoin::Type key_type{};
+    /// The last batch that the key search ran on: the block rows `[first_row, end_row)`. When the row limit stops a call
+    /// inside this batch, the next call of the block starts with the rest of its rows and does not look them up again.
+    struct LookedUpRows
+    {
+        size_t first_row = 0;
+        size_t end_row = 0;
+    };
+    LookedUpRows looked_up;
 
-    /// The work of the two-step paths for the current batch, over all disjuncts. Their contents are dead between batches.
-    /// Only their capacity lasts across the calls of the block.
+    /// The work of the two-step paths for the current batch, over all disjuncts. Only their capacity lasts across the calls
+    /// of the block, except for the match words and key offsets of `looked_up`.
     /// The match words of the batch (`JoinRightColumnsData::match_words`).
     PaddedPODArray<MatchWord> match_words;
     /// For a join with an additional filter and a used flag per key: the cell offset of the key of each row of the batch.

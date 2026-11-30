@@ -40,7 +40,51 @@ void startBatch(JoinRightColumnsData & data, size_t done, size_t batch_rows)
         data.match_words = row_refs.data();
     }
     else
+    {
         data.match_words = data.left_block_state.match_words.data();
+        data.words_stride = batch_rows;
+        data.key_offsets = data.functions.records_key_offsets ? data.left_block_state.key_offsets.data() : nullptr;
+    }
+}
+
+/// The first call of a block has the most rows left, so it sizes the match words and key offsets for all the calls of the block.
+void sizeBuffers(JoinRightColumnsData & data, size_t max_batch_rows)
+{
+    auto & key_offsets = data.left_block_state.key_offsets;
+    if (data.functions.records_key_offsets)
+    {
+        key_offsets.resize(max_batch_rows);
+        /// MemorySanitizer must still report a read of a word that this call did not write, as with a new buffer.
+        __msan_poison(key_offsets.data(), key_offsets.size() * sizeof(key_offsets[0]));
+    }
+    auto & words = data.left_block_state.match_words;
+    words.resize(data.tables.size() * max_batch_rows);
+    __msan_poison(words.data(), words.size() * sizeof(words[0]));
+}
+
+/// Makes the batch the rows that the previous call of the block looked up but did not finish, with their match words and
+/// key offsets where that call left them. Returns false if there are none.
+bool startLookedUpBatch(JoinRightColumnsData & data)
+{
+    const auto & looked_up = data.left_block_state.looked_up;
+    if (looked_up.end_row <= data.first_row)
+        return false;
+    if (data.first_row < looked_up.first_row || looked_up.end_row > data.first_row + data.rows)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Hash join probe of rows {} to {} resumes rows {} to {}",
+            data.first_row,
+            data.first_row + data.rows,
+            looked_up.first_row,
+            looked_up.end_row);
+
+    const size_t offset = data.first_row - looked_up.first_row;
+    data.batch_first_row = data.first_row;
+    data.batch_rows = looked_up.end_row - data.first_row;
+    data.words_stride = looked_up.end_row - looked_up.first_row;
+    data.match_words = data.left_block_state.match_words.data() + offset;
+    data.key_offsets = data.functions.records_key_offsets ? data.left_block_state.key_offsets.data() + offset : nullptr;
+    return true;
 }
 
 /// The rows of the batch, or for a join that stops at the first match, the rows that no disjunct before `k` matched.
@@ -62,7 +106,7 @@ size_t findKeysOfDisjunct(JoinRightColumnsData & data, size_t k)
          .enable_prefetch = data.added_columns.enable_prefetch,
          .base = data.batch_first_row,
          .words = data.matchWordsOf(k),
-         .key_offsets = data.functions.records_key_offsets ? data.left_block_state.key_offsets.data() : nullptr,
+         .key_offsets = data.key_offsets,
          .max_output_rows = data.max_joined_rows - std::min<size_t>(data.added_rows, data.max_joined_rows)});
 }
 
@@ -129,22 +173,10 @@ size_t runProbe(
         const size_t num_search_batches = (rows + max_search_batch_rows - 1) / max_search_batch_rows;
         data.search_batch_rows = num_search_batches ? (rows + num_search_batches - 1) / num_search_batches : 0;
     }
-    else
+    else if (!functions.find_keys_first || !functions.find_keys_later)
     {
         /// A lookup method may have no key search for this key type.
-        if (!functions.find_keys_first || !functions.find_keys_later)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "No hash join key search for {} disjuncts", tables.size());
-        /// The first call of a block has the most rows left, so it sizes these buffers for all the calls of the block.
-        auto & key_offsets = left_block_state.key_offsets;
-        if (functions.records_key_offsets)
-        {
-            key_offsets.resize(max_batch_rows);
-            /// MemorySanitizer must still report a read of a word that this call did not write, as with a new buffer.
-            __msan_poison(key_offsets.data(), key_offsets.size() * sizeof(key_offsets[0]));
-        }
-        auto & words = left_block_state.match_words;
-        words.resize(tables.size() * max_batch_rows);
-        __msan_poison(words.data(), words.size() * sizeof(words[0]));
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "No hash join key search for {} disjuncts", tables.size());
     }
     if (!functions.add_matches)
         throw Exception(
@@ -154,6 +186,17 @@ size_t runProbe(
             added_columns.need_filter);
 
     size_t done = 0;
+    if (!functions.words_in_row_refs)
+    {
+        if (startLookedUpBatch(data))
+        {
+            done = functions.add_matches(data);
+            if (done < data.batch_rows || done == rows)
+                return done;
+        }
+        /// Sized only after the looked-up rows are finished: until then their match words and key offsets are in these buffers.
+        sizeBuffers(data, max_batch_rows);
+    }
     do
     {
         startBatch(data, done, std::min(next_batch_rows, rows - done));
@@ -165,9 +208,10 @@ size_t runProbe(
                 /// The first disjunct may stop at the row limit. The later ones look up only the rows it reached.
                 const size_t visited = findKeysOfDisjunct(data, k);
                 if (k == 0)
-                    data.batch_rows = visited;
+                    data.batch_rows = data.words_stride = visited;
                 keepUnmatchedRows(data, k);
             }
+            left_block_state.looked_up = {.first_row = data.batch_first_row, .end_row = data.batch_first_row + data.batch_rows};
         }
         /// The keys of every disjunct are found before any match is added: the output of a left row must be contiguous
         /// and in row order, and a right row that two disjuncts reach is added once.
