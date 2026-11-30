@@ -1502,6 +1502,8 @@ KeeperResponsesForSessions KeeperStorage::setWatches(
         responses.push_back(KeeperResponseForSession{.session_id = session_id, .response = std::move(watch_response)});
     };
 
+    SharedLockGuard storage_lock(storage_mutex);
+
     for (const auto & path : watches_paths)
     {
         KeeperNodeStats stats;
@@ -1524,7 +1526,7 @@ KeeperResponsesForSessions KeeperStorage::setWatches(
                 add_watch(path, list_watches, WatchType::LIST_WATCH);
         }
         else
-            add_watch_response(path, Coordination::Event::CHANGED);
+            add_watch_response(path, Coordination::Event::CHILD);
     }
 
     for (const auto & path : exist_watches_paths)
