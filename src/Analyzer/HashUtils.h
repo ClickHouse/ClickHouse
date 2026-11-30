@@ -67,6 +67,16 @@ template <typename Value>
 using QueryTreeNodePtrWithHashIgnoreAliasesMap = std::unordered_map<QueryTreeNodePtrWithHashIgnoreAliases, Value>;
 
 /// The variants that compare the column sources by identity, see `IQueryTreeNode::isEqualLocal`.
+/// The hash of a column does not include its column source, so the cost of a lookup does not depend on the size
+/// of the subquery that the column is from.
+using QueryTreeNodePtrWithLocalHash = QueryTreeNodeWithHash<QueryTreeNodePtr, /*compare_aliases*/ true, /*local*/ true>;
+using QueryTreeNodePtrWithLocalHashSet = std::unordered_set<QueryTreeNodePtrWithLocalHash>;
+using QueryTreeNodeConstRawPtrWithLocalHash = QueryTreeNodeWithHash<const IQueryTreeNode *, /*compare_aliases*/ true, /*local*/ true>;
+using QueryTreeNodeConstRawPtrWithLocalHashSet = std::unordered_set<QueryTreeNodeConstRawPtrWithLocalHash>;
+
+template <typename Value>
+using QueryTreeNodePtrWithLocalHashMap = std::unordered_map<QueryTreeNodePtrWithLocalHash, Value>;
+
 using QueryTreeNodePtrWithLocalHashIgnoreAliases = QueryTreeNodeWithHash<QueryTreeNodePtr, /*compare_aliases*/ false, /*local*/ true>;
 using QueryTreeNodePtrWithLocalHashIgnoreAliasesSet = std::unordered_set<QueryTreeNodePtrWithLocalHashIgnoreAliases>;
 
