@@ -4409,23 +4409,43 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
                 continue;
             }
 
+            if (res.part->is_duplicate)
+            {
+                /// The copy of a part listed only on another disk (moved there) replaces it under the same lock, so its rows stay
+                /// visible. Its unique key links stay: they are keyed by the part info, which the copy shares. Its contents are the
+                /// same (same checksums), so the serialization hints do not change.
+                auto part_lock = lockParts();
+                fiu_do_on(FailPoints::merge_tree_refresh_parts_commit_throw_once,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure into the commit of part {} in MergeTreeData::refreshDataPartsOnce", res.part->name);
+                });
+                auto it = data_parts_by_info.find(res.part->info);
+                if (it == data_parts_by_info.end() || (*it)->getState() != DataPartState::Active)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "The part replaced by the copy of {} is not active", res.part->name);
+                DataPartsVector moved_parts{*it};
+
+                /// Everything that can throw is done above: an exception between removing the moved part and adding its copy
+                /// would leave neither of them active.
+                NOEXCEPT_SCOPE({
+                    outdateRemovedPartsLocally(moved_parts, part_lock);
+                    modifyPartState(moved_parts.front(), DataPartState::Deleting, part_lock);
+                    data_parts_indexes.erase(it);
+
+                    res.part->is_duplicate = false;
+                    res.part->is_temp = false;
+                    res.part->setState(DataPartState::PreActive);
+                    auto part_it = data_parts_indexes.insert(res.part).first;
+                    modifyPartState(part_it, DataPartState::Active, part_lock);
+                    addPartContributionToColumnAndSecondaryIndexSizes(res.part);
+                    addPartContributionToUncompressedBytesInPatches(res.part);
+                    addPartContributionToDataVolume(res.part);
+                });
+            }
+            else
             {
                 /// Declared before the lock: on an exception its destructor rolls back under `lockParts`.
                 Transaction transaction(*this, nullptr);
                 auto part_lock = lockParts();
-                if (res.part->is_duplicate)
-                {
-                    /// The copy of a part listed only on another disk (moved there) replaces it under the same lock, so its rows stay
-                    /// visible. Its unique key links stay: they are keyed by the part info, which the copy shares.
-                    auto it = data_parts_by_info.find(res.part->info);
-                    if (it == data_parts_by_info.end() || (*it)->getState() != DataPartState::Active)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "The part replaced by the copy of {} is not active", res.part->name);
-                    DataPartPtr moved_part = *it;
-                    outdateRemovedPartsLocally({moved_part}, part_lock);
-                    modifyPartState(moved_part, DataPartState::Deleting, part_lock);
-                    data_parts_indexes.erase(it);
-                    res.part->is_duplicate = false;
-                }
                 preparePartForCommit(res.part, transaction, part_lock, false, false);
                 fiu_do_on(FailPoints::merge_tree_refresh_parts_commit_throw_once,
                 {

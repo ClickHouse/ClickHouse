@@ -264,5 +264,16 @@ def test_readonly_replica_follows_moved_part(start_cluster):
     assert reader.query(active_disk) == "disk_move_2_readonly\n"
     assert reader.query("SELECT groupArray(id) FROM (SELECT id FROM t_move ORDER BY id)") == "[0,1,2,3,4,5,6,7,8,9]\n"
 
+    # A failed replacement of the moved part fails only that refresh: the previous copy stays active, and the next refresh loads the part.
+    writer.query("ALTER TABLE t_move MOVE PART 'all_1_1_0' TO DISK 'disk_move_1'")
+    wait_for(lambda: writer.query("SELECT count() FROM system.parts WHERE database = 'default' AND table = 't_move'") == "1\n")
+    reader.query("SYSTEM ENABLE FAILPOINT merge_tree_refresh_parts_commit_throw_once")
+    assert "FAULT_INJECTED" in reader.query_and_get_error("SYSTEM RESTART DISK disk_move_1_readonly")
+    assert reader.query(active_disk) == "disk_move_2_readonly\n"
+    assert reader.query("SELECT count() FROM t_move") == "10\n"
+    reader.query("SYSTEM RESTART DISK disk_move_1_readonly")
+    assert reader.query(active_disk) == "disk_move_1_readonly\n"
+    assert reader.query("SELECT groupArray(id) FROM (SELECT id FROM t_move ORDER BY id)") == "[0,1,2,3,4,5,6,7,8,9]\n"
+
     reader.query("DROP TABLE t_move SYNC")
     writer.query("DROP TABLE t_move SYNC")
