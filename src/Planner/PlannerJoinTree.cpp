@@ -1,3 +1,4 @@
+#include <Common/AsyncTaskExecutor.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/convertColumnToType.h>
@@ -982,8 +983,17 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
         used_row_policies.emplace(std::move(name));
     }
 
-    return buildFilterInfo(
+    /// A row policy is a stored definition: read table names in it as written.
+    auto filter_query_tree = buildFilterQueryTree(
         row_policy_filter->expression,
+        table_expression_query_info.table_expression,
+        query_context,
+        planner_context->isViewSourceInSubqueries(),
+        /*check_access_rights=*/ false,
+        /*allow_compound_table_identifier_qualification=*/ false);
+
+    return buildFilterInfo(
+        std::move(filter_query_tree),
         table_expression_query_info.table_expression,
         planner_context,
         std::move(required_names_without_filter));
@@ -1339,14 +1349,15 @@ void pushOrderByIntoView(
     if (!storage->isView() || !select_query_info.has_order_by || !is_single_table_expression)
         return;
 
+    const auto * view = typeid_cast<const StorageView *>(storage.get());
+
     /// Skip inline view() table functions - they're handled by remote()/Distributed
-    if (storage->getStorageID().database_name == "_table_function")
+    if (view && view->isQueryTableFunctionArgument())
         return;
 
     /// A sealed view not read by its definer hides rows from the outer query. The pushed-down `ORDER BY ... LIMIT` would run
     /// below that boundary, so the amount of data read would depend on the rows the view hides.
-    if (const auto * view = typeid_cast<const StorageView *>(storage.get());
-        view && view->isSealed(*storage_snapshot->metadata, query_context)
+    if (view && view->isSealed(*storage_snapshot->metadata, query_context)
         && !view->isReadByDefiner(*storage_snapshot->metadata, query_context))
         return;
 
@@ -1594,6 +1605,8 @@ void pushOrderByIntoView(
     try
     {
         auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
+        /// As in `getViewContext`: only the query of a table function such as `view` is not a stored definition.
+        view_context->setAllowCompoundTableIdentifierQualification(view && view->isQueryTableFunctionArgument());
 
         /// The injected inner `ORDER BY`/`LIMIT` is analyzed and executed under the
         /// view's effective context (`getSQLSecurityOverriddenContext`), not the outer
@@ -2037,7 +2050,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
          * threads are not blocked waiting for data from remote servers.
          *
          */
-        bool is_sync_remote = table_expression_data.isRemote() && !settings[Setting::async_socket_for_remote];
+        bool is_sync_remote = table_expression_data.isRemote()
+            && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote]);
         if (is_sync_remote)
         {
             max_streams = settings[Setting::max_distributed_connections];
@@ -2509,7 +2523,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         /// StorageView::readImpl path enforces them in the correct namespace.
                         const auto & inner_query_ast = storage_snapshot->metadata->getSelectQuery().inner_query;
 
+                        /// A stored view body is read as written, the query of a table function such as `view` is not.
                         auto options = SelectQueryOptions(QueryProcessingStage::FetchColumns).subquery();
+                        options.allowCompoundTableIdentifierQualification(view->isQueryTableFunctionArgument());
                         InterpreterSelectQueryAnalyzer inner_interp(inner_query_ast, inner_context, options);
                         const auto & inner_query_tree = inner_interp.getQueryTree();
                         /// Mark as subquery so it serializes as (SELECT ...) in the FROM clause.
@@ -3947,6 +3963,10 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
         prepareBuildQueryPlanForTableExpression(table_expression, select_query_options, planner_context);
     }
 
+    /// A follower, or the analyze-only header pass of a shipped query, sees the GLOBAL locality the initiator gave
+    /// the shipped sides; only a pass that may ship this tree itself has to refuse an n-way GLOBAL join.
+    const bool may_ship_join_tree = !select_query_options.only_analyze
+        && !planner_context->getQueryContext()->canUseParallelReplicasOnFollower();
     auto should_disable_parallel_replicas = [&]() -> bool
     {
         /// n-way join like LEFT/INNER/RIGHT ... RIGHT ...
@@ -3955,7 +3975,7 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
             return true;
 
         /// for n-way join with FULL JOIN or GLOBAL JOINS or CROSS JOIN
-        if (joins_count > 1 && (is_full_join || is_global_join || is_cross_join))
+        if (joins_count > 1 && (is_full_join || (is_global_join && may_ship_join_tree) || is_cross_join))
             return true;
 
         /// A non-leftmost join that is not replica-safe (e.g. INNER ... ANY INNER). Deliberately not gated on

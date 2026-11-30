@@ -16,6 +16,7 @@ namespace DB
     using FilterDAGInfoPtr = std::shared_ptr<FilterDAGInfo>;
 
     class ActionsDAG;
+    class Pipe;
     struct FormatSettings;
 
     struct ReadFromFormatInfo
@@ -48,6 +49,8 @@ namespace DB
         /// reads: the format may read only that side and fill the other with defaults. Not serialized: without them the whole map is read.
         NameSet map_columns_read_by_keys;
         NameSet map_columns_read_by_values;
+        /// Hive partition columns read by a `DEFAULT` of `columns_description`, given to `AddingDefaultsTransform`. Not serialized.
+        NamesAndTypesList hive_partition_columns_read_by_defaults;
 
         /// The serialization version of the enclosing step (`ctx.step_version`) since which `columns_added_after_format`
         /// is written. The step that serializes this structure (`ReadFromObjectStorage`) has to register this version in
@@ -160,4 +163,10 @@ namespace DB
     /// *Cluster read steps and drives pipes.reserve()/pipe.resize(); unbounded it can overflow the pipe
     /// vector (std::length_error) or exhaust memory.
     size_t clampClusterFunctionNumStreams(UInt64 num_streams);
+
+    /// Spreads the output of a read whose streams take whole files over `resize_to` threads: fewer streams are resized;
+    /// otherwise, unless `keep_streams` (a read that may be in order or only counts rows), a stream that has run out of files
+    /// takes the chunks that the other streams of its group cannot pass on yet. With many streams, a group has at least
+    /// `min_streams_per_group` streams, as in `Pipe::resize`.
+    void resizeOutputAfterReading(Pipe & pipe, size_t resize_to, bool keep_streams, size_t min_streams_per_group);
 }

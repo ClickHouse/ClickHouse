@@ -1569,6 +1569,9 @@ bool DolorIntegration::performTableIntegration(RandomGenerator & rg, SQLTable & 
     {
         std::shuffle(entries.begin(), entries.end(), rg.generator);
     }
+    /// Remember the names the table is registered with, they are the keys to find it again for an external command
+    t.dolor_database_name = t.getDatabaseName();
+    t.dolor_table_name = t.getBaseName(false);
     /// Common information
     buf += fmt::format(
         R"({{"seed":{},"database_name":"{}","table_name":"{}","format":"{}","deterministic":{},"columns":[)",
