@@ -84,3 +84,58 @@ hash join
 1000	999000
 1000	1998000
 1000	1998000
+-- outer joins: the plans depend on these too
+-- LEFT, RIGHT, FULL, ANY LEFT and ANY RIGHT joins of two inputs sorted by the key: merge joins
+LEFT	merge join
+RIGHT	merge join
+FULL	merge join
+ANY LEFT	merge join
+ANY RIGHT	merge join
+-- a chain of LEFT joins on the key of the left table: both joins merge, sharded, the first result is not sorted again
+2	0	4	4	2
+-- the same without optimize_sorting_by_input_stream_properties: the result of the first join is sorted again
+1	1
+-- the chain written with USING: both joins merge
+2	0
+-- the second join on the key of the null-supplying side: its order is not passed on, one merge join
+1	1
+-- an inner join, then a LEFT join on the key of its right side: both joins merge
+2	0
+-- hash joins: a tiny side, unsorted inputs, a small preserved side with a runtime filter, an explicit join_algorithm, join_any_take_last_row
+tiny right	hash join
+tiny left	hash join
+unsorted	hash join
+narrow build	hash join
+parallel_hash	hash join
+take last row	hash join
+-- results equal those of the hash join, with join_use_nulls = 0 and 1
+merge join
+2	0	2
+LEFT	0	1100	549000	299000	549000	299000	0	0
+LEFT	0	1100	549000	299000	549000	299000	0	0
+LEFT	1	1100	549000	299000	549000	299000	0	500
+LEFT	1	1100	549000	299000	549000	299000	0	500
+RIGHT	0	1100	299000	1048500	299000	1048500	0	0
+RIGHT	0	1100	299000	1048500	299000	1048500	0	0
+RIGHT	1	1100	299000	1048500	299000	1048500	500	0
+RIGHT	1	1100	299000	1048500	299000	1048500	500	0
+FULL	0	1600	549000	1048500	549000	1048500	0	0
+FULL	0	1600	549000	1048500	549000	1048500	0	0
+FULL	1	1600	549000	1048500	549000	1048500	500	500
+FULL	1	1600	549000	1048500	549000	1048500	500	500
+ANY LEFT	0	1000	499500	249500	499500	249500	0	0
+ANY LEFT	0	1000	499500	249500	499500	249500	0	0
+ANY LEFT	1	1000	499500	249500	499500	249500	0	500
+ANY LEFT	1	1000	499500	249500	499500	249500	0	500
+ANY RIGHT	0	1100	299000	1048500	299000	1048500	0	0
+ANY RIGHT	0	1100	299000	1048500	299000	1048500	0	0
+ANY RIGHT	1	1100	299000	1048500	299000	1048500	500	0
+ANY RIGHT	1	1100	299000	1048500	299000	1048500	500	0
+chain on a.k	0	1100	549000	299000	549000	299000	0	0	183663	183663	0
+chain on a.k	0	1100	549000	299000	549000	299000	0	0	183663	183663	0
+chain on a.k	1	1100	549000	299000	549000	299000	0	500	183663	183663	732
+chain on a.k	1	1100	549000	299000	549000	299000	0	500	183663	183663	732
+chain on b.k	0	1100	549000	299000	549000	299000	0	0	99996	99996	0
+chain on b.k	0	1100	549000	299000	549000	299000	0	0	99996	99996	0
+chain on b.k	1	1100	549000	299000	549000	299000	0	500	99996	99996	899
+chain on b.k	1	1100	549000	299000	549000	299000	0	500	99996	99996	899

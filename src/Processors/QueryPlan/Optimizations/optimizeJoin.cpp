@@ -1226,6 +1226,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
         const auto & join_settings = context.join_settings;
         /// An explicit `join_algorithm` is a priority list: the optimizer does not choose another algorithm over it.
         query_graph.use_interesting_orders = join_settings.hasDefaultJoinAlgorithms();
+        query_graph.any_take_last_row = join_settings.join_any_take_last_row;
         /// `CreateSetAndFilterOnTheFlyStep` (`max_rows_in_set_to_optimize_join`) prevents reading in order.
         if (query_graph.use_interesting_orders && context.optimization_settings.read_in_order && join_settings.max_rows_in_set_to_optimize_join == 0)
             query_graph.find_read_in_order_prefixes = [inputs = query_graph_builder.inputs, sorting_settings = context.sorting_settings](
@@ -1611,7 +1612,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             if (entry->join_method == JoinMethod::Merge)
             {
                 join_step->setPlannedAlgorithm(JoinAlgorithm::FULL_SORTING_MERGE);
-                join_step->setPlannedMergeOrder({entry->merge_order_column, entry->sharded});
+                if (!entry->merge_order_column.empty())
+                    join_step->setPlannedMergeOrder({entry->merge_order_column, entry->sharded});
             }
 
             /// Diagnostic only: a join is imprecise if any of its leaves was (see `leaf_imprecise` above).
