@@ -53,13 +53,16 @@ CREATE WORKLOAD $workload SETTINGS max_memory = '1Gi', max_memory_before_spill =
 spill_settings="max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0,
     enable_adaptive_aggregator = 0, enable_adaptive_memory_spill_scheduler = 0,
     collect_hash_table_stats_during_aggregation = 0, min_bytes_to_spill = 1048576"
+# The memory scheduler requests a spill asynchronously: a pause between the blocks lets the request arrive before
+# an aggregation consumes its last block.
+pace="NOT sleepEachRow(0.00001)"
 
 # 127.0.0.1 is the local shard: it runs inside the initial query, with the packed method and two-level aggregation.
 # 127.0.0.2 is a secondary query of the constrained user, under the same workload.
 for m in 0 1; do
     $CLICKHOUSE_CLIENT --workload "$workload" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_dist$m" -q "
         SELECT count(), sum(c), min(c), max(c) FROM (SELECT k, s, count() AS c
-            FROM remote('127.0.0.{1,2}', $CLICKHOUSE_DATABASE, t, '$user', '') GROUP BY k, s)
+            FROM remote('127.0.0.{1,2}', $CLICKHOUSE_DATABASE, t, '$user', '') WHERE $pace GROUP BY k, s)
         SETTINGS prefer_localhost_replica = 1, distributed_aggregation_memory_efficient = $m, serialize_query_plan = 0,
             enable_fixed_and_packed_string_keys_in_aggregation = 1, group_by_two_level_threshold = 1,
             group_by_two_level_threshold_bytes = 1, $spill_settings, max_threads = 2, max_block_size = 2000"
@@ -68,7 +71,7 @@ done
 # The aggregate projection step: the first part of tp has no projection, the others have it.
 $CLICKHOUSE_CLIENT --workload "$workload" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_proj" -q "
     SELECT count(), sum(c), min(c), max(c) FROM (SELECT k, s, count() AS c
-        FROM remote('127.0.0.{1,2}', $CLICKHOUSE_DATABASE, tp, '$user', '') GROUP BY k, s)
+        FROM remote('127.0.0.{1,2}', $CLICKHOUSE_DATABASE, tp, '$user', '') WHERE $pace GROUP BY k, s)
     SETTINGS prefer_localhost_replica = 1, distributed_aggregation_memory_efficient = 0, serialize_query_plan = 0,
         optimize_use_projections = 1, force_optimize_projection = 1,
         enable_fixed_and_packed_string_keys_in_aggregation = 1, group_by_two_level_threshold = 1,
@@ -78,12 +81,12 @@ $CLICKHOUSE_CLIENT --workload "$workload" --log_comment "${CLICKHOUSE_TEST_UNIQU
 # spilling: both shards are local, and the first one aggregates all of t in one stream.
 $CLICKHOUSE_CLIENT --workload "$workload" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_single" -q "
     SELECT count(), sum(c), min(c), max(c) FROM (SELECT k, s, count() AS c
-        FROM remote('127.0.0.{1,1}', $CLICKHOUSE_DATABASE, t) WHERE shardNum() = 1 GROUP BY k, s)
+        FROM remote('127.0.0.{1,1}', $CLICKHOUSE_DATABASE, t) WHERE shardNum() = 1 AND $pace GROUP BY k, s)
     SETTINGS prefer_localhost_replica = 1, serialize_query_plan = 0, $spill_settings, max_threads = 1, max_block_size = 2000"
 
 # So does a final aggregation whose settings disable two-level aggregation: it is merged on this server.
 $CLICKHOUSE_CLIENT --workload "$workload" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_final_zero" -q "
-    SELECT count(), sum(c) FROM (SELECT number % 100000 AS k, count() AS c FROM numbers(200000) GROUP BY k)
+    SELECT count(), sum(c) FROM (SELECT number % 100000 AS k, count() AS c FROM numbers(200000) WHERE $pace GROUP BY k)
     SETTINGS max_threads = 2, group_by_two_level_threshold = 0, group_by_two_level_threshold_bytes = 0, $spill_settings, max_block_size = 65536"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
