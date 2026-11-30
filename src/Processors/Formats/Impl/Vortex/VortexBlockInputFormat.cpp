@@ -281,38 +281,37 @@ void VortexBlockInputFormat::exportBlock(const FFI_VortexColumnView & view, Deli
         decoded.erase(decoded.begin());
     }
 
-    /// One piece unless the row numbers are too far apart to share a chunk.
-    size_t begin = 0;
-    do
+    auto add_piece = [&](ArrowIPC::RecordBatchDecoder::DecodedColumns & piece_columns, size_t length, ColumnPtr row_numbers)
     {
-        const size_t length = row_index
-            ? rowNumbersPieceLength(assert_cast<const ColumnUInt64 &>(*row_index).getData().data() + begin, num_rows - begin)
-            : num_rows - begin;
-
-        /// The usual single piece takes the columns as they are. Several pieces each take a cut.
-        ArrowIPC::RecordBatchDecoder::DecodedColumns piece_columns;
-        if (length == num_rows)
-        {
-            piece_columns = std::move(decoded);
-        }
-        else
-        {
-            piece_columns = decoded;
-            for (auto & column : piece_columns)
-                column.column = column.column->cut(begin, length);
-        }
-
         DeliveredPiece & piece = split.pieces.emplace_back();
         piece.missing_values = BlockMissingValues(getPort().getHeader().columns());
         BlockMissingValues * missing_values_ptr = format_settings.defaults_for_omitted_fields ? &piece.missing_values : nullptr;
         piece.chunk = ArrowIPC::buildChunk(
             getPort().getHeader(), piece_columns, length, format_settings, /* allow_missing_columns */ true, geo_columns, missing_values_ptr);
+        piece.row_numbers = std::move(row_numbers);
+    };
 
-        if (row_index)
-            piece.row_numbers = length == num_rows ? row_index : row_index->cut(begin, length);
+    /// One piece unless the row numbers are too far apart to share a chunk.
+    const UInt64 * row_numbers = row_index ? assert_cast<const ColumnUInt64 &>(*row_index).getData().data() : nullptr;
+    size_t length = row_numbers ? rowNumbersPieceLength(row_numbers, num_rows) : num_rows;
 
-        begin += length;
-    } while (begin < num_rows);
+    /// The usual single piece takes the columns as they are. Several pieces each take a cut.
+    if (length == num_rows)
+    {
+        add_piece(decoded, num_rows, row_index);
+        return;
+    }
+
+    /// Only the row numbers split a block, so they are present here.
+    for (size_t begin = 0; begin < num_rows; begin += length)
+    {
+        if (begin)
+            length = rowNumbersPieceLength(row_numbers + begin, num_rows - begin);
+        auto piece_columns = decoded;
+        for (auto & column : piece_columns)
+            column.column = column.column->cut(begin, length);
+        add_piece(piece_columns, length, row_index->cut(begin, length));
+    }
 }
 
 int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_index) noexcept

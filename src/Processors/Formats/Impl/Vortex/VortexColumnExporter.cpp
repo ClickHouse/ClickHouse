@@ -165,7 +165,7 @@ struct ColumnExporter
         }
 
         if (null_map && wrapsInNullable(field, *column, hint, settings))
-            column = ColumnNullable::create(std::move(column), std::move(null_map));
+            column = ColumnNullable::create(column, std::move(null_map));
         return column;
     }
 };
