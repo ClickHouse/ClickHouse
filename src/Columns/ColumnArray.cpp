@@ -76,10 +76,10 @@ namespace
 
 /// Gathers `limit` rows of an array column, the row `i` of the result is the row `source_row(i)` of the column.
 /// `source_row` is called with non-decreasing `i` in each of the passes over the rows, and every pass starts from 0.
-/// With `copy_long_rows`, long rows are copied row by row instead of gathered.
+/// With `for_replication`, long rows and `LowCardinality` elements are copied row by row instead of gathered.
 template <typename SourceRow>
 ColumnPtr gatherArrayRows(
-    const IColumn & data, const ColumnArray::Offsets & offsets, size_t limit, bool copy_long_rows, SourceRow && source_row)
+    const IColumn & data, const ColumnArray::Offsets & offsets, size_t limit, bool for_replication, SourceRow && source_row)
 {
     if (limit == 0)
         return ColumnArray::create(data.cloneEmpty());
@@ -147,8 +147,12 @@ ColumnPtr gatherArrayRows(
         }
     }
 
+    /// `index` of `LowCardinality` shares its dictionary, which appending chunks would copy whole. Replication copies the
+    /// rows, inserting only their values, and `index` gathers all elements at once.
+    const bool low_cardinality = data.lowCardinality();
+
     /// Long rows are copied row by row in replication: their virtual calls are cheap compared with the copy.
-    if (copy_long_rows && current_offset > limit * max_average_array_size_to_gather)
+    if (for_replication && (low_cardinality || current_offset > limit * max_average_array_size_to_gather))
     {
         auto res_data = data.cloneEmpty();
         for (size_t i = 0; i < limit; ++i)
@@ -160,9 +164,8 @@ ColumnPtr gatherArrayRows(
     }
 
     /// An element that takes more memory than its index makes the index smaller than the result, and one `index`
-    /// sizes the nested result exactly, while appending rows or chunks grows it. `byteSize` of `LowCardinality` counts its
-    /// dictionary, which `index` shares.
-    if (!data.lowCardinality() && data.byteSize() > data.size() * sizeof(UInt64))
+    /// sizes the nested result exactly, while appending rows or chunks grows it.
+    if (low_cardinality || data.byteSize() > data.size() * sizeof(UInt64))
     {
         if (current_offset == 0)
             return ColumnArray::create(data.cloneEmpty(), std::move(res_offsets_column));
@@ -1729,7 +1732,7 @@ template <typename T>
 ColumnPtr ColumnArray::indexImpl(const PaddedPODArray<T> & indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
-    return gatherArrayRows(*data, getOffsets(), limit, /*copy_long_rows=*/ false, [&](size_t i) -> size_t { return indexes[i]; });
+    return gatherArrayRows(*data, getOffsets(), limit, /*for_replication=*/ false, [&](size_t i) -> size_t { return indexes[i]; });
 }
 
 INSTANTIATE_INDEX_IMPL(ColumnArray)
@@ -2058,7 +2061,7 @@ ColumnPtr ColumnArray::replicateGeneric(const Offsets & replicate_offsets) const
         return row;
     };
 
-    return gatherArrayRows(*data, getOffsets(), replicate_offsets.back(), /*copy_long_rows=*/ true, source_row);
+    return gatherArrayRows(*data, getOffsets(), replicate_offsets.back(), /*for_replication=*/ true, source_row);
 }
 
 
