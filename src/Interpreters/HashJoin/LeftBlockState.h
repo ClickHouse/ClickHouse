@@ -5,7 +5,7 @@
 
 #include <memory>
 #include <optional>
-#include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::JoinProbe
 {
@@ -35,7 +35,7 @@ struct DisjunctState
 /// One thread at a time probes a block, so the state needs no lock.
 struct LeftBlockState
 {
-    std::vector<DisjunctState> disjuncts;
+    VectorWithMemoryTracking<DisjunctState> disjuncts;
     /// The key type of the first call. The types of the kept key getters follow from it.
     HashJoin::Type key_type{};
 
@@ -52,7 +52,7 @@ struct LeftBlockState
     IColumn::Offsets row_replicate_offset;
     /// With several disjuncts: the right rows that one disjunct of a left row added. `addFoundRowAll` empties it for each
     /// disjunct of each row, and the later disjuncts of the row skip these rows.
-    std::vector<UInt64> new_known_rows;
+    PODArray<UInt64> new_known_rows;
 };
 
 }

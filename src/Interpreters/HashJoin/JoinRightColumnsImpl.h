@@ -32,7 +32,7 @@ NO_INLINE bool addFoundRowAllWithFlagPerRow(
     KnownRowsHolder<true> & known_rows,
     JoinStuff::JoinUsedFlags * claim_flags,
     bool is_last_disjunct,
-    std::vector<UInt64> & new_known_rows)
+    PODArray<UInt64> & new_known_rows)
 {
     new_known_rows.clear();
     bool any_row_added = false;
@@ -69,7 +69,7 @@ bool addFoundRowAll(
     KnownRowsHolder<flag_per_row> & known_rows [[maybe_unused]],
     JoinStuff::JoinUsedFlags * claim_flags [[maybe_unused]],
     bool is_last_disjunct [[maybe_unused]],
-    std::vector<UInt64> & new_known_rows [[maybe_unused]])
+    PODArray<UInt64> & new_known_rows [[maybe_unused]])
 {
     if constexpr (flag_per_row)
         return addFoundRowAllWithFlagPerRow(mapped, added, current_offset, known_rows, claim_flags, is_last_disjunct, new_known_rows);
@@ -527,7 +527,7 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
     /// A local, so that the stores of the loop do not make it reload the flag.
     [[maybe_unused]] const bool record_row_refs = added_columns.record_row_refs;
     KnownRowsHolder<true> known_rows;
-    [[maybe_unused]] std::vector<UInt64> & new_known_rows = data.left_block_state.new_known_rows;
+    [[maybe_unused]] PODArray<UInt64> & new_known_rows = data.left_block_state.new_known_rows;
     size_t j = 0;
     for (; j < batch_rows && (!Features::need_replication || current_offset < max_joined_rows); ++j)
     {
@@ -654,7 +654,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     {
         IColumn::Offset current_added_rows = 0;
         PreSelectedRows selected_rows_view{selected_rows};
-        std::vector<UInt64> & new_known_rows = data.left_block_state.new_known_rows;
+        PODArray<UInt64> & new_known_rows = data.left_block_state.new_known_rows;
         for (size_t i = 0; i < data.batch_rows && data.added_rows + current_added_rows < data.max_joined_rows; ++i)
         {
             KnownRowsHolder<true> all_flag_known_rows;

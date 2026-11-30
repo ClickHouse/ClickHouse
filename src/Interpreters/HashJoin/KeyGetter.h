@@ -249,8 +249,6 @@ struct PreparedJoinKeys
     /// Every row of `rows` must be in [begin, end). The bytes of the rows before `begin` are not set.
     const UInt8 * skipUnlisted(std::span<const UInt64> rows, size_t begin, size_t end, const UInt8 * skip)
     {
-        /// From `begin`, not from row 0: the probe calls this for every batch of a block, and a fill from row 0 each time is
-        /// quadratic in the block size.
         unlisted_skip.resize(end);
         std::fill(unlisted_skip.begin() + begin, unlisted_skip.end(), UInt8(1));
         for (const auto row : rows)
@@ -308,6 +306,9 @@ struct PreparedJoinKeys
 
     void prepareAscendingRows(std::span<const UInt64> rows, const UInt8 * skip)
     {
+        prepared_keys.clear();
+        ready_keys = {};
+        skip_rows = nullptr;
         if (rows.empty() || !std::is_sorted(rows.begin(), rows.end()))
             return;
         ready_begin = rows.front();

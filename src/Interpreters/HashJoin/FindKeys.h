@@ -1,8 +1,10 @@
 #pragma once
 
-#include <Interpreters/HashJoin/AddedColumns.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/LookupMethod.h>
+
+#include <type_traits>
+#include <utility>
 
 /// The key search of the hash join probe: `PrefetchingLookup`, and `findKeys`, which writes what any lookup method finds.
 namespace DB::JoinProbe
@@ -68,7 +70,7 @@ struct PrefetchingLookup
         {
             skip_data = key_getter.skipOrAllSelected(skip_data);
             if constexpr (row_list)
-                prepareListedRows(key_getter, args.rows, skip_data);
+                key_getter.prepareAscendingRows({list, size}, skip_data);
             else
                 /// A search that can stop early and starts after the first row of the block is a later batch of a call, or
                 /// the rest of a block that the row limit cut. Such a search is likely to stop early, so its chunks start

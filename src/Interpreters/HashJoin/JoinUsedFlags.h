@@ -36,18 +36,9 @@ public:
     /// The probe and non-joined phases read and write only this.
     std::vector<UsedFlagsForColumns> per_row_flags;
 
-    /// For single disjunct we store all flags in a dedicated container to avoid calculating hash(nullptr) on each access.
-    /// Index is the offset in FindResult
-    /// While the probe runs, accessed only through `std::atomic_ref`: `offsetFlag`, `setUsedAt` and `setUsedOnceAt`.
+    /// Single-disjunct flags indexed by `FindResult` offset; accessed via `std::atomic_ref` during probing.
     std::vector<UInt8> per_offset_flags;
 
-    [[nodiscard]] std::atomic_ref<UInt8> offsetFlag(size_t offset) const
-    {
-        return std::atomic_ref<UInt8>(const_cast<UInt8 &>(per_offset_flags[offset]));
-    }
-
-    /// For a loop that sets the used flags of many keys: `setUsedAt` and `setUsedOnceAt` on this pointer skip the bounds check
-    /// of `per_offset_flags`.
     UInt8 * offsetFlags() { return per_offset_flags.data(); }
 
     /// Could be set simultaneously from different threads.
@@ -58,11 +49,9 @@ public:
             flag.store(1, std::memory_order_relaxed);
     }
 
-    /// Returns whether this call set the flag.
     static bool setUsedOnceAt(UInt8 * flags, size_t offset)
     {
         std::atomic_ref<UInt8> flag(flags[offset]);
-        /// fast check to prevent heavy CAS with seq_cst order
         if (flag.load(std::memory_order_relaxed))
             return false;
         UInt8 expected = 0;
@@ -144,7 +133,10 @@ public:
         }
     }
 
-    [[nodiscard]] bool getUsedSafe(size_t i) const { return offsetFlag(i).load() != 0; }
+    [[nodiscard]] bool getUsedSafe(size_t i) const
+    {
+        return std::atomic_ref<UInt8>(const_cast<UInt8 &>(per_offset_flags[i])).load() != 0;
+    }
 
     [[nodiscard]] bool getUsedSafe(UInt32 block_no, size_t row_idx) const
     {
@@ -153,7 +145,6 @@ public:
         return !need_flags;
     }
 
-    /// Sets the flag of a right row. The flag of a key is set with `setUsedAt`.
     template <bool use_flags>
     void setUsed(UInt32 block_no, size_t row_num)
     {
@@ -166,7 +157,6 @@ public:
             flag.store(true, std::memory_order_relaxed);
     }
 
-    /// Sets the flag of a right row. Returns whether this call set it. A key is claimed with `setUsedOnceAt`.
     template <bool use_flags>
     bool setUsedOnce(UInt32 block_no, size_t row_num)
     {
@@ -175,7 +165,6 @@ public:
 
         auto & flag = per_row_flags[block_no][row_num];
 
-        /// fast check to prevent heavy CAS with seq_cst order
         if (flag.load(std::memory_order_relaxed))
             return false;
 

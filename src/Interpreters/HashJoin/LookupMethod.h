@@ -48,7 +48,7 @@ struct FindKeysArgs
     size_t * key_offsets = nullptr;
     size_t max_output_rows = 0;
 
-    const JoinOnKeyColumns & keys() const
+    [[nodiscard]] const JoinOnKeyColumns & keys() const
     {
         return disjunct.columns;
     }
@@ -133,14 +133,6 @@ ALWAYS_INLINE decltype(auto) keyGetterOf(const FindKeysArgs & args)
         return createJoinKeyGetter<KeyGetter, is_asof_join>(args.keys().key_columns, args.table.keySizes(), args.table.keyRange());
 }
 
-/// Prepares the keys of a row list in a prepared key getter (`PreparedJoinKeys`). The list is in ascending
-/// order. Drops the keys that the getter prepared before, also for an empty list, because the getter may be a kept one.
-template <PreparedKeyGetter KeyGetter>
-void prepareListedRows(KeyGetter & key_getter, const ProbeRows & rows, const UInt8 * skip)
-{
-    key_getter.prepareRange({}, nullptr);
-    key_getter.prepareAscendingRows({rows.rows, rows.size}, skip);
-}
 
 /// Returns the `findKeys` of `key_type` that searches with `Lookup`, or null if `Lookup` has none: for a key type that it
 /// does not support, or for a mode that stops at the row limit when `Lookup` does not retire rows in order. Defined in
