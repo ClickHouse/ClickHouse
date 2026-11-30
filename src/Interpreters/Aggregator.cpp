@@ -6474,11 +6474,14 @@ void NO_INLINE Aggregator::mergeWithoutKeyStreamsImpl(
                 aggregate_functions[i]->parallelizeMergePrepare(data_vec, *thread_pool, is_cancelled);
             }
 
-            if (aggregate_functions[i]->isAbleToParallelizeMerge())
+            if (aggregate_functions[i]->isAbleToParallelizeMerge() && aggregate_functions[i]->isParallelizeMergePrepareNeeded())
             {
                 AggregateDataPtrs places{res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row]};
                 aggregate_functions[i]->parallelizeMergeMulti(places, *thread_pool, is_cancelled, result.aggregates_pool);
             }
+            else if (aggregate_functions[i]->isAbleToParallelizeMerge())
+                aggregate_functions[i]->merge(
+                    res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row], *thread_pool, is_cancelled, result.aggregates_pool);
             else
                 aggregate_functions[i]->merge(
                     res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row], result.aggregates_pool);
