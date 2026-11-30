@@ -819,7 +819,7 @@ private:
     void updateQuorum(const String & part_name, bool is_parallel, bool only_if_satisfied = false);
 
     /// Deletes info from quorum/last_part node for particular partition_id.
-    void cleanLastPartNode(const String & partition_id);
+    void clearQuorumForDropRange(const MergeTreePartInfo & drop_range);
 
     /// Part name is stored in quorum/last_part for corresponding partition_id.
     bool partIsLastQuorumPart(const MergeTreePartInfo & part_info) const;
