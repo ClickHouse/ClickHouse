@@ -18,8 +18,7 @@ constexpr size_t min_needles_for_lookup = 4;
 /// Hashing a longer string can cost more than the comparisons that the set saves.
 constexpr size_t max_needle_size = 256;
 
-/// Work in `ConstArrayLookup` units, measured on x86 with 36-byte strings. A lookup takes 1000 when the element is as long as a
-/// needle and far less when the length bitset rejects it, so it is estimated between 1 and `min_needles_for_lookup` comparisons.
+/// Work in `ConstArrayLookup` units: a lookup is estimated between one and `min_needles_for_lookup` comparisons.
 constexpr size_t string_compare_work = 150;
 constexpr size_t string_lookup_work = 400;
 constexpr size_t string_build_work = 1400;
@@ -31,8 +30,7 @@ enum class NeedleSearch
     SearchThenLookup,
 };
 
-/// Without the set a row may be settled by one comparison, so the set is built before the first row only when it pays off over
-/// enough rows. The rows of a smaller block are compared until the set would have been cheaper.
+/// Without the set a row may be settled by one comparison, so the set must pay off over enough rows.
 NeedleSearch chooseNeedleSearch(const ColumnString & needle_column, const GenericArraySlice & needles, size_t rows)
 {
     if (needles.size < min_needles_for_lookup)
@@ -78,7 +76,7 @@ void hasAnyStringByComparison(const ColumnString & haystack, const ColumnArray::
     }
 }
 
-/// Looks the elements up in a hash set of the needles or compares them with each one, as `chooseNeedleSearch` decides.
+/// Looks every element up in a hash set of the needles, or compares it with each one when the set would not pay off.
 /// Returns false to leave columns other than String to the generic path.
 bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericArraySource & second, UInt8 * result, size_t size)
 {
@@ -148,7 +146,6 @@ bool hasAnyStringInConstNeedles(const GenericArraySource & first, const GenericA
             work.search += needle_work;
             if (work.exceeded())
                 return false;
-            /// The number of needles searched before the work is exceeded is computed once for the row.
             const size_t allowed_work = work.allowed() - work.search;
             const size_t searched_end = (needles.size - 1) * needle_work <= allowed_work
                 ? needles_end
