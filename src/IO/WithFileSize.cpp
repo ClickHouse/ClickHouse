@@ -3,6 +3,7 @@
 #include <IO/CompressedReadBufferWrapper.h>
 #include <IO/ReadBufferFromFileDecorator.h>
 #include <IO/ReadBufferWrapperBase.h>
+#include <IO/UTFConvertingReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
 
 
@@ -77,9 +78,13 @@ size_t getDataOffsetMaybeCompressed(const ReadBuffer & in)
     {
         return getDataOffsetMaybeCompressed(delegate->getWrappedReadBuffer());
     }
-    if (const auto * wrapper = dynamic_cast<const ReadBufferWrapperBase *>(&in))
+    if (const auto * utf_converting = dynamic_cast<const UTFConvertingReadBuffer *>(&in))
     {
-        return getDataOffsetMaybeCompressed(wrapper->getWrappedReadBuffer());
+        return getDataOffsetMaybeCompressed(utf_converting->getWrappedReadBufferWithSyncedPosition());
+    }
+    if (const auto * compressed = dynamic_cast<const CompressedReadBufferWrapper *>(&in))
+    {
+        return getDataOffsetMaybeCompressed(compressed->getWrappedReadBuffer());
     }
     if (const auto * peekable = dynamic_cast<const PeekableReadBuffer *>(&in))
     {

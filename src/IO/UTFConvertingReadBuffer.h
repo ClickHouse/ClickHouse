@@ -31,6 +31,12 @@ public:
 
     const ReadBuffer & getWrappedReadBuffer() const override { return *impl; }
 
+    /// Returns the wrapped buffer with its position matching the data consumed from this buffer.
+    /// In the UTF-8 passthrough mode this buffer shares the working buffer of the wrapped one without copying,
+    /// so the position of the wrapped buffer is only advanced lazily; this advances it to the current position.
+    /// Used to measure the number of source bytes read, e.g. for `input_format_max_bytes_to_read_for_schema_inference`.
+    const ReadBuffer & getWrappedReadBufferWithSyncedPosition() const;
+
     Encoding getEncoding() const { return encoding; }
 
     bool poll(size_t timeout_microseconds) override;

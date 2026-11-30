@@ -775,6 +775,16 @@ bool UTFConvertingReadBuffer::nextImpl()
     return false;
 }
 
+const ReadBuffer & UTFConvertingReadBuffer::getWrappedReadBufferWithSyncedPosition() const
+{
+    if (encoding == Encoding::UTF8 && !working_buffer.empty() && working_buffer.begin() == impl->buffer().begin()
+        && pos >= impl->buffer().begin() && pos <= impl->buffer().end())
+    {
+        impl->position() = pos;
+    }
+    return *impl;
+}
+
 bool UTFConvertingReadBuffer::poll(size_t timeout_microseconds)
 {
     if (hasPendingData())
