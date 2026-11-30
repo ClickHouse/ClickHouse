@@ -920,7 +920,7 @@ struct PlainStringDecoder : public PageDecoder
 };
 
 template <typename T>
-static T identity(T x) { return x; }
+constexpr auto identity = [](T x) { return x; };
 
 struct DeltaBinaryPackedDecoder : public PageDecoder
 {
