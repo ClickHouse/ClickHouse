@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, no-parallel
+# Tags: no-fasttest, no-replicated-database
 # Tag no-fasttest: Depends on S3
 # Tag no-replicated-database: the data can be inserted on a different node
+
+set -e
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
