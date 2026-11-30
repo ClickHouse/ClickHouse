@@ -407,24 +407,31 @@ bool UTFConvertingReadBuffer::convertFromUTF16()
     char * output_ptr = memory.data();
     char * output_end = memory.data() + memory.size();
 
+    /// Set only when the underlying buffer is exhausted; the loop also stops when the output buffer is full,
+    /// or when some output is already produced and the next code unit is not available without a blocking read.
+    bool at_eof = false;
+
+    /// Once some output is produced, return it instead of waiting for more input: in streaming inserts
+    /// (`input_format_connection_handling`) the parser must see the rows already received.
+    auto can_read_without_blocking = [&](size_t bytes)
+    {
+        return output_ptr == memory.data() || pending_bytes_count + impl->available() >= bytes;
+    };
+
     while (output_ptr + 6 <= output_end)
     {
         /// Handle pending high surrogate first
         if (pending_high_surrogate != 0)
         {
+            if (!can_read_without_blocking(2))
+            {
+                break;
+            }
+
             uint16_t low_surrogate = 0;
             if (!readUTF16CodeUnit(low_surrogate))
             {
-                /// EOF reached while waiting for low surrogate
-                if (replace_invalid_sequences)
-                {
-                    output_ptr += encodeUTF8(REPLACEMENT_CHARACTER, output_ptr);
-                }
-                else
-                {
-                    throw Exception(ErrorCodes::INCORRECT_DATA, "Orphaned UTF-16 high surrogate at EOF: 0x{:04X}", pending_high_surrogate);
-                }
-                pending_high_surrogate = 0;
+                at_eof = true;
                 break;
             }
 
@@ -468,13 +475,19 @@ bool UTFConvertingReadBuffer::convertFromUTF16()
 
         if (!impl->hasPendingData() && pending_bytes_count < 2)
         {
+            if (output_ptr != memory.data())
+            {
+                break;
+            }
+
             if (!impl->next())
             {
+                at_eof = true;
                 break;
             }
         }
 
-        if (pending_bytes_count > 0 && impl->hasPendingData())
+        if (pending_bytes_count >= 2 || (pending_bytes_count > 0 && impl->hasPendingData()))
         {
             uint16_t code_unit = 0;
             if (readUTF16CodeUnit(code_unit))
@@ -590,6 +603,7 @@ bool UTFConvertingReadBuffer::convertFromUTF16()
             uint16_t code_unit = 0;
             if (!readUTF16CodeUnit(code_unit))
             {
+                at_eof = true;
                 break;
             }
 
@@ -623,7 +637,7 @@ bool UTFConvertingReadBuffer::convertFromUTF16()
     }
 
     /// Handle incomplete sequences at EOF
-    if (output_ptr + 4 <= output_end)
+    if (at_eof && output_ptr + 4 <= output_end)
     {
         if (pending_high_surrogate != 0)
         {
@@ -673,18 +687,28 @@ bool UTFConvertingReadBuffer::convertFromUTF32()
     char * output_ptr = memory.data();
     char * output_end = memory.data() + memory.size();
 
+    /// See `convertFromUTF16`.
+    bool at_eof = false;
+
     while (output_ptr + 4 <= output_end)
     {
+        /// Once some output is produced, return it instead of waiting for more input.
+        if (output_ptr != memory.data() && pending_bytes_count + impl->available() < 4)
+        {
+            break;
+        }
+
         uint32_t code_point = 0;
         if (!readUTF32CodePoint(code_point))
         {
+            at_eof = true;
             break;
         }
 
         output_ptr += encodeUTF8(code_point, output_ptr);
     }
 
-    if (output_ptr + 4 <= output_end && pending_bytes_count > 0)
+    if (at_eof && output_ptr + 4 <= output_end && pending_bytes_count > 0)
     {
         if (replace_invalid_sequences)
         {
@@ -812,14 +836,34 @@ bool UTFConvertingReadBuffer::poll(size_t timeout_microseconds)
         return impl->poll(timeout_microseconds);
     }
 
-    size_t min_bytes_needed = 2;
-    if (encoding == Encoding::UTF32_LE || encoding == Encoding::UTF32_BE)
+    /// The number of raw bytes that must be buffered to produce at least one UTF-8 character
+    /// without another (possibly blocking) read from the underlying buffer.
+    auto min_bytes_needed = [&]() -> size_t
     {
-        min_bytes_needed = 4;
-    }
+        if (encoding == Encoding::UTF32_LE || encoding == Encoding::UTF32_BE)
+            return 4;
 
-    size_t available = pending_bytes_count + impl->available();
-    if (available >= min_bytes_needed)
+        /// A pending high surrogate is completed (or replaced) by the next code unit.
+        if (pending_high_surrogate != 0)
+            return 2;
+
+        /// Peek at the next code unit: a high surrogate needs the following code unit as well.
+        uint8_t bytes[2];
+        size_t bytes_got = 0;
+        for (size_t i = 0; i < pending_bytes_count && bytes_got < 2; ++i)
+            bytes[bytes_got++] = static_cast<uint8_t>(pending_bytes[i]);
+        for (const char * it = impl->position(); it < impl->buffer().end() && bytes_got < 2; ++it)
+            bytes[bytes_got++] = static_cast<uint8_t>(*it);
+        if (bytes_got < 2)
+            return 2;
+
+        uint16_t code_unit = encoding == Encoding::UTF16_LE
+            ? static_cast<uint16_t>(bytes[0] | (bytes[1] << 8))
+            : static_cast<uint16_t>((bytes[0] << 8) | bytes[1]);
+        return isHighSurrogate(code_unit) ? 4 : 2;
+    };
+
+    if (pending_bytes_count + impl->available() >= min_bytes_needed())
     {
         return true;
     }
@@ -829,8 +873,7 @@ bool UTFConvertingReadBuffer::poll(size_t timeout_microseconds)
         return false;
     }
 
-    available = pending_bytes_count + impl->available();
-    return available >= min_bytes_needed || impl->eof();
+    return pending_bytes_count + impl->available() >= min_bytes_needed() || impl->eof();
 }
 
 }
