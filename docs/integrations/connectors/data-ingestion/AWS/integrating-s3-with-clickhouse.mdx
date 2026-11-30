@@ -897,8 +897,10 @@ FROM
     FROM system.remote_data_paths
     WHERE disk_name = 's3_disk'
 )
+SETTINGS traverse_shadow_remote_data_paths = 1
 ```
 
+The setting [`traverse_shadow_remote_data_paths`](/reference/settings/session-settings/other#traverse_shadow_remote_data_paths) also counts the parts frozen with [`ALTER TABLE ... FREEZE`](/reference/statements/alter/partition#freeze-partition), which stay in the bucket until they are unfrozen, even after their table is dropped.
 A path much larger than `referenced` holds orphaned objects.
 A path smaller than `referenced` is missing objects that were deleted outside ClickHouse.
 
