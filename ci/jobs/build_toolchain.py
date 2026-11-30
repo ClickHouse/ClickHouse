@@ -831,20 +831,25 @@ def main():
         # named `ld.lld` adds it.
         if res:
             lld_wrapper = f"{LLD_PGO_LINKER_DIR}/ld.lld"
-            os.makedirs(LLD_PGO_LINKER_DIR, exist_ok=True)
-            with open(lld_wrapper, "w") as f:
-                f.write(f'#!/bin/sh\nexec {STAGE1_INSTALL_DIR}/bin/ld.lld --threads=1 "$@"\n')
-            os.chmod(lld_wrapper, 0o755)
-            lld_results = lld_training(
-                "Profile collection",
-                f"clang-{LLVM_VERSION}",
-                f"clang++-{LLVM_VERSION}",
-                lld_wrapper,
-                CH_LLD_PROFILE_BUILD_DIR,
-                toolchain_file,
-                CUSTOM_NINJA,
-                env=f"LLVM_PROFILE_FILE={LLD_PROFRAW_DIR}/lld-%p.profraw",
-            )
+
+            def write_lld_wrapper():
+                os.makedirs(LLD_PGO_LINKER_DIR, exist_ok=True)
+                with open(lld_wrapper, "w") as f:
+                    f.write(f'#!/bin/sh\nexec {STAGE1_INSTALL_DIR}/bin/ld.lld --threads=1 "$@"\n')
+                os.chmod(lld_wrapper, 0o755)
+
+            lld_results = [Result.from_commands_run(name="Profile collection wrapper (lld)", command=write_lld_wrapper)]
+            if lld_results[-1].is_ok():
+                lld_results += lld_training(
+                    "Profile collection",
+                    f"clang-{LLVM_VERSION}",
+                    f"clang++-{LLVM_VERSION}",
+                    lld_wrapper,
+                    CH_LLD_PROFILE_BUILD_DIR,
+                    toolchain_file,
+                    CUSTOM_NINJA,
+                    env=f"LLVM_PROFILE_FILE={LLD_PROFRAW_DIR}/lld-%p.profraw",
+                )
             lld_ok = lld_results[-1].is_ok() and bool(glob.glob(f"{LLD_PROFRAW_DIR}/*.profraw"))
             if lld_ok:
                 lld_results.append(
@@ -1191,14 +1196,23 @@ def main():
                 r.status = Result.Status.SKIPPED
             results.extend(bolt_results)
 
+        # Clean up BOLT intermediates
+        print("Cleaning BOLT intermediate files")
+        clean_dirs(CH_BOLT_BUILD_DIR, BOLT_PROFILES_DIR)
+        # `lexists`: `clang++.inst` is a symlink to `clang_instrumented`, which is removed first
+        for f in [clang_instrumented, clangpp_inst, BOLT_FDATA_PATH, clang_bolted]:
+            try:
+                if f and os.path.lexists(f):
+                    os.remove(f)
+            except OSError:
+                pass
+
         # BOLT for lld (best-effort, independent of the clang result above), trained on the same links as its PGO.
         lld_binary = f"{STAGE2_INSTALL_DIR}/bin/lld"
         # lld picks its flavor from argv[0]
         lld_instrumented = f"{LLD_BOLT_INSTRUMENTED_DIR}/ld.lld"
         lld_bolted = f"{lld_binary}.bolt"
         clean_dirs(LLD_BOLT_PROFILES_DIR, LLD_BOLT_INSTRUMENTED_DIR, CH_LLD_BOLT_BUILD_DIR)
-        os.makedirs(LLD_BOLT_PROFILES_DIR, exist_ok=True)
-        os.makedirs(LLD_BOLT_INSTRUMENTED_DIR, exist_ok=True)
         lld_results = []
         if os.path.isfile(lld_binary):
             # As for clang, a watcher process writes the profile; ninja waits for it, as it holds the link's output pipe.
@@ -1206,7 +1220,8 @@ def main():
                 Result.from_commands_run(
                     name="BOLT instrument lld",
                     command=(
-                        f"{llvm_bolt} {lld_binary}"
+                        f"mkdir -p {LLD_BOLT_PROFILES_DIR} {LLD_BOLT_INSTRUMENTED_DIR}"
+                        f" && {llvm_bolt} {lld_binary}"
                         f" -o {lld_instrumented}"
                         f" -instrument"
                         f" --instrumentation-file-append-pid"
@@ -1253,17 +1268,8 @@ def main():
             for r in lld_results:
                 r.status = Result.Status.SKIPPED
         results.extend(lld_results)
-
-        # Clean up BOLT intermediates
-        print("Cleaning BOLT intermediate files")
-        clean_dirs(CH_BOLT_BUILD_DIR, BOLT_PROFILES_DIR, CH_LLD_BOLT_BUILD_DIR, LLD_BOLT_PROFILES_DIR, LLD_BOLT_INSTRUMENTED_DIR)
-        # `lexists`: `clang++.inst` is a symlink to `clang_instrumented`, which is removed first
-        for f in [clang_instrumented, clangpp_inst, BOLT_FDATA_PATH, clang_bolted, LLD_BOLT_FDATA_PATH, lld_bolted]:
-            try:
-                if f and os.path.lexists(f):
-                    os.remove(f)
-            except OSError:
-                pass
+        clean_dirs(CH_LLD_BOLT_BUILD_DIR, LLD_BOLT_PROFILES_DIR, LLD_BOLT_INSTRUMENTED_DIR)
+        Shell.check(f"rm -f {LLD_BOLT_FDATA_PATH} {lld_bolted}")
 
     # Stage 5: Package
     if res and JobStages.PACKAGE in stages:
