@@ -10,6 +10,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
+#include <Processors/QueryPlan/Profiling/Render/PlanJSONKeys.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -122,6 +123,17 @@ String valueText(const Poco::Dynamic::Var & value)
 /// The document is the argument of the function, so a value that is not a finite number is an error
 /// of the argument. A `JSON` column may quote 64-bit integers when it is turned back into text, so a
 /// number can also arrive as a string.
+/// The key of a metric or a group in the document, as the Poco accessors take it.
+std::string keyOf(MetricKey key)
+{
+    return std::string(jsonKey(key));
+}
+
+std::string keyOf(MetricGroupKey key)
+{
+    return std::string(jsonKey(key));
+}
+
 double toDouble(const Poco::Dynamic::Var & value, std::string_view key)
 {
     double result = 0;
@@ -209,7 +221,7 @@ String formatMetricValue(MetricKey key, const Poco::JSON::Object & group, const 
         return String(missingValueText(key));
 
     if (JSONObjectPtr fraction = group.getObject(json_key))
-        return fmt::format("{:.2f}/{:.0f}", numberOrZero(*fraction, "Numerator"), numberOrZero(*fraction, "Denominator"));
+        return fmt::format("{:.2f}/{:.0f}", numberOrZero(*fraction, PlanJSONKeys::numerator), numberOrZero(*fraction, PlanJSONKeys::denominator));
 
     const auto & value = group.get(json_key);
     const MetricFormat format = formatOf(key);
@@ -286,11 +298,11 @@ public:
         : plan(plan_)
         , out(out_)
     {
-        execution_time_ns = findNumber(plan, "ExecutionTimeNs");
-        if (plan.has("MaxThreads") && !plan.isNull("MaxThreads"))
-            max_threads = toUInt64(plan.get("MaxThreads"), "MaxThreads");
+        execution_time_ns = findNumber(plan, PlanJSONKeys::execution_time_ns);
+        if (plan.has(PlanJSONKeys::max_threads) && !plan.isNull(PlanJSONKeys::max_threads))
+            max_threads = toUInt64(plan.get(PlanJSONKeys::max_threads), PlanJSONKeys::max_threads);
 
-        JSONArrayPtr nodes = plan.getArray("Nodes");
+        JSONArrayPtr nodes = plan.getArray(PlanJSONKeys::nodes);
         if (!nodes)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has no `Nodes` array");
 
@@ -299,7 +311,7 @@ public:
             JSONObjectPtr node = nodes->getObject(static_cast<unsigned>(i));
             if (!node)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Element {} of `Nodes` of the query plan is not an object", i);
-            const String id = stringOrEmpty(*node, "NodeId");
+            const String id = stringOrEmpty(*node, PlanJSONKeys::node_id);
             if (!nodes_by_id.emplace(id, node).second)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has more than one node with id '{}'", id);
         }
@@ -307,10 +319,10 @@ public:
 
     void render()
     {
-        if (!plan.has("Root") || plan.isNull("Root"))
+        if (!plan.has(PlanJSONKeys::root) || plan.isNull(PlanJSONKeys::root))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has no `Root`");
 
-        if (JSONArrayPtr output = plan.getArray("Output"); output && output->size() != 0)
+        if (JSONArrayPtr output = plan.getArray(PlanJSONKeys::output); output && output->size() != 0)
         {
             out << "Output: ";
             for (size_t i = 0; i < output->size(); ++i)
@@ -322,7 +334,7 @@ public:
             out << "\n\n";
         }
 
-        renderNode(plan.get("Root").toString(), "", /*is_root=*/ true, /*is_last=*/ true);
+        renderNode(plan.get(PlanJSONKeys::root).toString(), "", /*is_root=*/ true, /*is_last=*/ true);
     }
 
 private:
@@ -355,7 +367,7 @@ private:
         const auto & node = findNode(id);
 
         VectorWithMemoryTracking<String> children;
-        if (JSONArrayPtr children_array = node.getArray("Children"))
+        if (JSONArrayPtr children_array = node.getArray(PlanJSONKeys::children))
             for (size_t i = 0; i < children_array->size(); ++i)
                 children.push_back(children_array->get(static_cast<unsigned>(i)).toString());
 
@@ -363,12 +375,12 @@ private:
         String header_prefix = is_root ? parent_prefix : parent_prefix + (is_last ? "└──" : "├──");
         String detail_prefix = (is_root ? parent_prefix : parent_prefix + continuation) + (children.empty() ? "   " : "│  ");
 
-        out << header_prefix << stringOrEmpty(node, "NodeType");
-        if (String description = stringOrEmpty(node, "Description"); !description.empty())
+        out << header_prefix << stringOrEmpty(node, PlanJSONKeys::node_type);
+        if (String description = stringOrEmpty(node, PlanJSONKeys::description); !description.empty())
             out << " (" << description << ")";
         out << "\n";
 
-        JSONObjectPtr statistics = node.getObject("Statistics");
+        JSONObjectPtr statistics = node.getObject(PlanJSONKeys::statistics);
 
         renderDetails(node, statistics, detail_prefix);
         renderIndexes(node, detail_prefix);
@@ -386,7 +398,7 @@ private:
     /// detail line that a group of the statistics replaces is left out.
     void renderDetails(const Poco::JSON::Object & node, const JSONObjectPtr & statistics, const String & prefix)
     {
-        JSONArrayPtr details = node.getArray("Details");
+        JSONArrayPtr details = node.getArray(PlanJSONKeys::details);
         if (!details)
             return;
 
@@ -409,7 +421,7 @@ private:
     /// document, so the `Ranges:` line is not printed.
     void renderIndexes(const Poco::JSON::Object & node, const String & prefix)
     {
-        JSONArrayPtr indexes = node.getArray("Indexes");
+        JSONArrayPtr indexes = node.getArray(PlanJSONKeys::indexes);
         if (!indexes || indexes->size() == 0)
             return;
 
@@ -422,21 +434,21 @@ private:
             if (!index)
                 continue;
 
-            out << prefix << indent << stringOrEmpty(*index, "Type") << "\n";
+            out << prefix << indent << stringOrEmpty(*index, PlanJSONKeys::type) << "\n";
 
-            if (String name = stringOrEmpty(*index, "Name"); !name.empty())
+            if (String name = stringOrEmpty(*index, PlanJSONKeys::name); !name.empty())
                 out << prefix << indent << indent << "Name: " << name << "\n";
-            if (String description = stringOrEmpty(*index, "Description"); !description.empty())
+            if (String description = stringOrEmpty(*index, PlanJSONKeys::description); !description.empty())
                 out << prefix << indent << indent << "Description: " << description << "\n";
 
-            if (JSONArrayPtr keys = index->getArray("Keys"); keys && keys->size() != 0)
+            if (JSONArrayPtr keys = index->getArray(PlanJSONKeys::keys); keys && keys->size() != 0)
             {
                 out << prefix << indent << indent << "Keys:\n";
                 for (size_t k = 0; k < keys->size(); ++k)
                     out << prefix << indent << indent << indent << keys->get(static_cast<unsigned>(k)).toString() << "\n";
             }
 
-            if (String condition = stringOrEmpty(*index, "Condition"); !condition.empty())
+            if (String condition = stringOrEmpty(*index, PlanJSONKeys::condition); !condition.empty())
                 out << prefix << indent << indent << "Condition: " << condition << "\n";
 
             const auto print_selected = [&](std::string_view title, const std::string & selected_key, const std::string & initial_key)
@@ -448,13 +460,13 @@ private:
                     out << "/" << stringOrEmpty(*index, initial_key);
                 out << "\n";
             };
-            print_selected("Parts", "Selected Parts", "Initial Parts");
-            print_selected("Granules", "Selected Granules", "Initial Granules");
+            print_selected("Parts", PlanJSONKeys::selected_parts, PlanJSONKeys::initial_parts);
+            print_selected("Granules", PlanJSONKeys::selected_granules, PlanJSONKeys::initial_granules);
 
-            if (String algorithm = stringOrEmpty(*index, "Search Algorithm"); !algorithm.empty())
+            if (String algorithm = stringOrEmpty(*index, PlanJSONKeys::search_algorithm); !algorithm.empty())
                 out << prefix << indent << indent << "Search Algorithm: " << algorithm << "\n";
 
-            if (JSONArrayPtr distributed = index->getArray("Distributed"); distributed && distributed->size() != 0)
+            if (JSONArrayPtr distributed = index->getArray(PlanJSONKeys::distributed); distributed && distributed->size() != 0)
             {
                 out << prefix << indent << indent << "Distributed:\n";
                 for (size_t n = 0; n < distributed->size(); ++n)
@@ -462,7 +474,7 @@ private:
                     JSONObjectPtr replica = distributed->getObject(static_cast<unsigned>(n));
                     if (!replica)
                         continue;
-                    for (const char * key : {"Address", "Parts send", "Parts received", "Granules send", "Granules received"})
+                    for (const char * key : {PlanJSONKeys::address, PlanJSONKeys::parts_send, PlanJSONKeys::parts_received, PlanJSONKeys::granules_send, PlanJSONKeys::granules_received})
                         if (replica->has(key))
                             out << prefix << indent << indent << indent << key << ": " << stringOrEmpty(*replica, key) << "\n";
                 }
@@ -474,7 +486,7 @@ private:
     /// `projections = 1`. The document always holds them, so they are always printed.
     void renderProjections(const Poco::JSON::Object & node, const String & prefix)
     {
-        JSONArrayPtr projections = node.getArray("Projections");
+        JSONArrayPtr projections = node.getArray(PlanJSONKeys::projections);
         if (!projections || projections->size() == 0)
             return;
 
@@ -487,18 +499,18 @@ private:
             if (!projection)
                 continue;
 
-            out << prefix << indent << "Name: " << stringOrEmpty(*projection, "Name") << "\n";
+            out << prefix << indent << "Name: " << stringOrEmpty(*projection, PlanJSONKeys::name) << "\n";
 
-            for (const char * key : {"Description", "Condition", "Search Algorithm"})
+            for (const char * key : {PlanJSONKeys::description, PlanJSONKeys::condition, PlanJSONKeys::search_algorithm})
                 if (String value = stringOrEmpty(*projection, key); !value.empty())
                     out << prefix << indent << indent << key << ": " << value << "\n";
 
             const std::array<std::pair<const char *, const char *>, 5> counts = {{
-                {"Parts", "Selected Parts"},
-                {"Marks", "Selected Marks"},
-                {"Ranges", "Selected Ranges"},
-                {"Rows", "Selected Rows"},
-                {"Filtered Parts", "Filtered Parts"},
+                {"Parts", PlanJSONKeys::selected_parts},
+                {"Marks", PlanJSONKeys::selected_marks},
+                {"Ranges", PlanJSONKeys::selected_ranges},
+                {"Rows", PlanJSONKeys::selected_rows},
+                {"Filtered Parts", PlanJSONKeys::filtered_parts},
             }};
             for (const auto & [title, key] : counts)
                 if (projection->has(key))
@@ -508,7 +520,8 @@ private:
 
     void renderStatistics(const Poco::JSON::Object & statistics, const String & prefix)
     {
-        UnorderedSetWithMemoryTracking<std::string_view> known = {"IO", "Time", "Concurrency", "Stages"};
+        UnorderedSetWithMemoryTracking<std::string_view> known
+            = {jsonKey(MetricGroupKey::IO), jsonKey(MetricGroupKey::Time), jsonKey(MetricGroupKey::Concurrency), PlanJSONKeys::stages};
 
         for (const MetricGroupKey key : group_keys)
         {
@@ -529,14 +542,14 @@ private:
                 if (JSONObjectPtr group = statistics.getObject(json_key))
                     renderGroup(json_key, *group, prefix);
 
-        if (JSONObjectPtr io = statistics.getObject("IO"))
+        if (JSONObjectPtr io = statistics.getObject(keyOf(MetricGroupKey::IO)))
             renderIO(*io, prefix);
-        if (JSONObjectPtr time = statistics.getObject("Time"))
+        if (JSONObjectPtr time = statistics.getObject(keyOf(MetricGroupKey::Time)))
             renderTime(*time, prefix);
-        if (JSONObjectPtr concurrency = statistics.getObject("Concurrency"))
+        if (JSONObjectPtr concurrency = statistics.getObject(keyOf(MetricGroupKey::Concurrency)))
             renderConcurrency(*concurrency, prefix);
 
-        if (JSONArrayPtr stages = statistics.getArray("Stages"))
+        if (JSONArrayPtr stages = statistics.getArray(PlanJSONKeys::stages))
             renderStages(*stages, prefix);
     }
 
@@ -555,19 +568,30 @@ private:
     /// optional details, e.g. `Runtime filter (disabled: bloom filter saturated, size 524.29 KB, set bits 0.07%)`.
     void renderRuntimeFilter(const Poco::JSON::Object & group, const String & prefix)
     {
-        if (!group.has("Type"))
+        const std::string type_key = keyOf(MetricKey::FilterType);
+        const std::string reason_key = keyOf(MetricKey::Reason);
+        const std::string replaced_key = keyOf(MetricKey::ReplacedFilterType);
+        const std::string unique_keys_key = keyOf(MetricKey::UniqueKeys);
+
+        if (!group.has(type_key))
             return;
 
-        out << prefix << toString(MetricGroupKey::RuntimeFilter) << " (" << formatMetricValue(MetricKey::FilterType, group, "Type");
-        if (group.has("Reason"))
-            out << ": " << formatMetricValue(MetricKey::Reason, group, "Reason");
-        if (group.has("Replaced"))
-            out << ", replaced " << formatMetricValue(MetricKey::ReplacedFilterType, group, "Replaced");
-        /// Not rounded, to compare it with `join_runtime_filter_exact_values_limit`.
-        if (group.has("UniqueKeys") && !group.isNull("UniqueKeys"))
-            out << ", " << toUInt64(group.get("UniqueKeys"), "UniqueKeys") << " " << toString(MetricKey::UniqueKeys);
+        out << prefix << toString(MetricGroupKey::RuntimeFilter) << " (" << formatMetricValue(MetricKey::FilterType, group, type_key);
+        if (group.has(reason_key))
+            out << ": " << formatMetricValue(MetricKey::Reason, group, reason_key);
+        if (group.has(replaced_key))
+            out << ", replaced " << formatMetricValue(MetricKey::ReplacedFilterType, group, replaced_key);
+        /// Not rounded, to compare it with `join_runtime_filter_exact_values_limit`. A null count prints as
+        /// not collected, as in `EXPLAIN ANALYZE`.
+        if (group.has(unique_keys_key))
+        {
+            if (group.isNull(unique_keys_key))
+                out << ", " << toString(MetricKey::UniqueKeys) << " " << missingValueText(MetricKey::UniqueKeys);
+            else
+                out << ", " << toUInt64(group.get(unique_keys_key), unique_keys_key) << " " << toString(MetricKey::UniqueKeys);
+        }
 
-        UnorderedSetWithMemoryTracking<std::string_view> known = {"Type", "Reason", "Replaced", "UniqueKeys"};
+        UnorderedSetWithMemoryTracking<std::string_view> known = {type_key, reason_key, replaced_key, unique_keys_key};
         for (const MetricKey key : metric_keys)
         {
             const std::string_view json_key = jsonKey(key);
@@ -587,10 +611,10 @@ private:
     /// Mirrors `printIOGroup`.
     void renderIO(const Poco::JSON::Object & io, const String & prefix)
     {
-        const double input_rows = numberOrZero(io, "InputRows");
-        const double output_rows = numberOrZero(io, "OutputRows");
-        const double input_bytes = numberOrZero(io, "InputBytes");
-        const double output_bytes = numberOrZero(io, "OutputBytes");
+        const double input_rows = numberOrZero(io, keyOf(MetricKey::InputRows));
+        const double output_rows = numberOrZero(io, keyOf(MetricKey::OutputRows));
+        const double input_bytes = numberOrZero(io, keyOf(MetricKey::InputBytes));
+        const double output_bytes = numberOrZero(io, keyOf(MetricKey::OutputBytes));
 
         const auto precision = [](double value) -> UInt8 { return value < 1000 ? 0 : 2; };
 
@@ -619,9 +643,9 @@ private:
         };
 
         out << prefix << "Time: ";
-        print_part("step", "StepTimeNs", "StepTimeShare");
+        print_part("step", PlanJSONKeys::step_time_ns, PlanJSONKeys::step_time_share);
         out << " · ";
-        print_part("branch", "BranchTimeNs", "BranchTimeShare");
+        print_part("branch", PlanJSONKeys::branch_time_ns, PlanJSONKeys::branch_time_share);
         out << "\n";
     }
 
@@ -635,7 +659,7 @@ private:
             return formatMetricValue(MetricKey::Concurrency, concurrency, key);
         };
 
-        out << prefix << "Concurrency: step " << format_part("Step") << " · branch " << format_part("Branch") << "\n";
+        out << prefix << "Concurrency: step " << format_part(PlanJSONKeys::step) << " · branch " << format_part(PlanJSONKeys::branch) << "\n";
     }
 
     /// Mirrors `printStage`, recomputing the share of the query's time and the parallelism of the
@@ -645,7 +669,7 @@ private:
         bool label_stages = stages.size() > 1;
         if (stages.size() == 1)
             if (JSONObjectPtr only = stages.getObject(0))
-                label_stages = !stringOrEmpty(*only, "Name").empty();
+                label_stages = !stringOrEmpty(*only, PlanJSONKeys::name).empty();
 
         for (size_t i = 0; i < stages.size(); ++i)
         {
@@ -657,12 +681,12 @@ private:
             if (label_stages)
             {
                 out << "Stage";
-                if (String name = stringOrEmpty(*stage, "Name"); !name.empty())
+                if (String name = stringOrEmpty(*stage, PlanJSONKeys::name); !name.empty())
                     out << " (" << name << ")";
                 out << ": ";
             }
 
-            const double wall_clock_time_ns = numberOrZero(*stage, "WallClockTimeNs");
+            const double wall_clock_time_ns = numberOrZero(*stage, PlanJSONKeys::wall_clock_time_ns);
             out << "time " << formatReadableTime(wall_clock_time_ns);
 
             if (execution_time_ns)
@@ -675,17 +699,17 @@ private:
             if (wall_clock_time_ns != 0)
             {
                 double sum_elapsed_ns = 0;
-                if (JSONObjectPtr distribution = stage->getObject("ProcessorTimeNs"))
-                    sum_elapsed_ns = numberOrZero(*distribution, "Sum");
+                if (JSONObjectPtr distribution = stage->getObject(PlanJSONKeys::processor_time_ns))
+                    sum_elapsed_ns = numberOrZero(*distribution, keyOf(MetricKey::Sum));
 
-                const UInt64 processors = stage->has("Processors") && !stage->isNull("Processors") ? toUInt64(stage->get("Processors"), "Processors") : 0;
+                const UInt64 processors = stage->has(PlanJSONKeys::processors) && !stage->isNull(PlanJSONKeys::processors) ? toUInt64(stage->get(PlanJSONKeys::processors), PlanJSONKeys::processors) : 0;
                 const UInt64 max_parallelism = max_threads ? std::min(*max_threads, processors) : processors;
                 out << fmt::format("{:.2f}/{}", sum_elapsed_ns / wall_clock_time_ns, max_parallelism);
             }
             else
                 out << unknown_value_text;
 
-            if (JSONObjectPtr metrics = stage->getObject("Metrics"))
+            if (JSONObjectPtr metrics = stage->getObject(PlanJSONKeys::metrics))
                 for (const auto & part : formatMetrics(*metrics))
                     out << " · " << part;
 
@@ -697,20 +721,20 @@ private:
 void renderDocument(const Poco::JSON::Object & document, WriteBuffer & out)
 {
     /// Written by `FlatJSONPlanRenderer::renderError` in place of a plan that could not be logged.
-    if (document.has("Error") && !document.has("Version"))
+    if (document.has(PlanJSONKeys::error) && !document.has(PlanJSONKeys::version))
     {
-        out << "Error: " << stringOrEmpty(document, "Error") << "\n";
+        out << "Error: " << stringOrEmpty(document, PlanJSONKeys::error) << "\n";
         return;
     }
 
-    if (!document.has("Version"))
+    if (!document.has(PlanJSONKeys::version))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has no `Version`");
 
     /// `system.query_log` keeps the rows of older versions until their TTL, and a query over the logs of
     /// several servers can meet a newer version during a rolling upgrade. One such row must not fail the
     /// whole query, so a version this server does not read renders as an error of its own row. For the
     /// same reason, a later version of this function has to keep reading every version written before.
-    const UInt64 version = toUInt64(document.get("Version"), "Version");
+    const UInt64 version = toUInt64(document.get(PlanJSONKeys::version), PlanJSONKeys::version);
     if (version != QUERY_PLAN_JSON_VERSION)
     {
         out << "Error: unsupported query plan version " << version << ", this server reads version " << QUERY_PLAN_JSON_VERSION << "\n";

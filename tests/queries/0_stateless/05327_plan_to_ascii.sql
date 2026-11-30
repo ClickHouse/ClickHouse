@@ -4,8 +4,10 @@
 -- Every kind of line: details, a detail that a statistics group replaces (`Cost:` and `Left:`),
 -- indexes, projections, metric groups whose keys are out of order (a `JSON` column sorts them), metrics that
 -- were not collected (null), a group this function does not know, the time and concurrency
--- groups, labelled and unlabelled stages, inline stage metrics, and a stage that did no work.
-SELECT planToASCII('{
+-- groups, labelled and unlabelled stages, inline stage metrics, and a stage that did no work. The plan
+-- is rendered from its text and then as a `JSON` column holds it: keys sorted and null values left out,
+-- so the metrics that were not collected are not printed at all.
+SELECT arrayJoin([planToASCII(plan), planToASCII(plan::JSON)]) FROM (SELECT '{
     "Version": 1,
     "Root": "Expression_3",
     "ExecutionTimeNs": 2000000,
@@ -47,10 +49,11 @@ SELECT planToASCII('{
          "Statistics": {"IO": {"InputRows": 0, "OutputRows": 40, "InputBytes": 0, "OutputBytes": 640},
             "Stages": [{"Name": "", "GroupId": 0, "WallClockTimeNs": 0, "Processors": 1}]}}
     ]
-}') FORMAT TSVRaw;
+}' AS plan) FORMAT TSVRaw;
 
 -- Runtime filters: the `RuntimeFilter` group is printed on one line, as `EXPLAIN ANALYZE` does,
--- with the reason of a disabled filter after its type and the unique keys not rounded.
+-- with the reason of a disabled filter after its type, the unique keys not rounded, and a null count
+-- printed as not collected.
 SELECT planToASCII('{
     "Version": 1,
     "Root": "BuildRuntimeFilter_1",
@@ -64,7 +67,7 @@ SELECT planToASCII('{
             "Stages": []}},
         {"NodeType": "BuildRuntimeFilter", "NodeId": "BuildRuntimeFilter_0", "Details": [], "Children": [],
          "Statistics": {
-            "RuntimeFilter": {"SetBits": 0.07, "Size": 524288, "Reason": "bloom filter saturated", "Type": "disabled"},
+            "RuntimeFilter": {"SetBits": 0.07, "Size": 524288, "Reason": "bloom filter saturated", "UniqueKeys": null, "Type": "disabled"},
             "Probe": {"RowsSkipped": 1000, "RowsPassed": 0, "RowsChecked": 0, "RowsBeforeReady": 10},
             "IO": {"InputRows": 100, "OutputRows": 100, "InputBytes": 0, "OutputBytes": 0},
             "Stages": []}}
