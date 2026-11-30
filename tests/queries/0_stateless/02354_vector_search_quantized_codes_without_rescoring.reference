@@ -1,0 +1,39 @@
+int8_l2	1	1	1	1
+int8_cosine	1	1	1	1
+prefix_l2	1	1	1	1
+prefix_cosine	1	1	1	1
+product_l2	1	1	1	1
+product_cosine	1	1	1	1
+rabitq_cosine	1	1	1	1
+turboquant_cosine	1	1	1	1
+float64_l2	1	1	1	1
+float64_cosine	1	1	1	1
+uint8_prefix_l2	1	1	1	1
+uint8_prefix_cosine	1	1	1	1
+units_int8_l2	1
+units_int8_l2_float64_reference	1
+units_int8_cosine	1
+self_first	7	1
+self_first	123	1
+self_first	1000	1
+self_first	2500	1
+self_first	3999	1
+types	int8_l2	Float32
+types	int8_cosine	Float32
+types	int8_l2_float64_reference	Float64
+types	float64_cosine	Float64
+compound_projection	1	1	1
+vector_not_read	1
+vector_not_read_compound_projection	1
+vector_read_with_rescoring	1
+vector_read_when_selected	1
+no_shortlist	1	1
+vector_selected	1	1
+vector_in_where	1	1	1
+offset	1
+fetch_multiplier_no_effect	1
+fetch_multiplier_not_validated	10
+rescoring	10
+rescoring	10
+rescoring	10
+exact_scan	10

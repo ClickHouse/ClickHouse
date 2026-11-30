@@ -12,6 +12,7 @@
 #include <Common/Exception.h>
 #include <Common/VectorQuantizer.h>
 #include <Common/typeid_cast.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/productQuantization.h>
 #include <Functions/vectorQuantization.h>
@@ -37,6 +38,7 @@
 namespace DB::Setting
 {
     extern const SettingsFloat vector_search_index_fetch_multiplier;
+    extern const SettingsBool vector_search_quantized_codes_with_rescoring;
     extern const SettingsBool vector_search_use_quantized_codes;
 }
 
@@ -44,6 +46,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int INVALID_SETTING_VALUE;
 }
 }
@@ -76,6 +79,7 @@ namespace DB::QueryPlanOptimizations
 /// (optimizeLazyMaterialization2) runs after this pass and fires on the inner LimitStep (k' <=
 /// query_plan_max_limit_for_lazy_materialization), automatically reading `vec` only for the k' shortlisted rows. The
 /// outer stage then rescores those k' rows against the full-precision vector and returns the exact top-k.
+/// With `vector_search_quantized_codes_with_rescoring = 0`, there is no shortlist: the original sort ranks by `_approx`.
 namespace
 {
 
@@ -308,7 +312,18 @@ bool optimizeVectorSearchWithQuantizedCodes(
     /// Shortlist size k' = k * fetch_multiplier, clamped so that the inner LimitStep stays eligible for lazy
     /// materialization of the heavy vector column.
     auto context = read_step->getContext();
-    const float fetch_multiplier = context->getSettingsRef()[Setting::vector_search_index_fetch_multiplier];
+    const bool with_rescoring = context->getSettingsRef()[Setting::vector_search_quantized_codes_with_rescoring];
+    if (!with_rescoring && is_l2 && !is_l2_shortlist)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Method '{}' of the Quantized codec of column {} cannot estimate L2Distance. "
+            "Set vector_search_quantized_codes_with_rescoring = 1", method, search_column);
+    /// The codes of a shifted `UInt8` column estimate the distance between the shifted vectors, which is a different cosine.
+    if (!with_rescoring && !is_l2 && WhichDataType(element_type).isUInt8() && quantizedCodecShiftsUInt8(method))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Method '{}' of the Quantized codec of column {} cannot estimate cosineDistance over Array(UInt8). "
+            "Set vector_search_quantized_codes_with_rescoring = 1", method, search_column);
+
+    const float fetch_multiplier = with_rescoring ? context->getSettingsRef()[Setting::vector_search_index_fetch_multiplier] : 1.0f;
     /// Reject the same invalid values as the vector-similarity-index path (see MergeTreeIndexVectorSimilarity.cpp), so
     /// `vector_search_index_fetch_multiplier` means the same thing on both access paths instead of silently collapsing
     /// (non-finite / non-positive) or inflating (huge / overflowing) the shortlist.
@@ -443,8 +458,39 @@ bool optimizeVectorSearchWithQuantizedCodes(
     /// 4. Allocate the inner shortlist nodes (expression -> sorting -> limit), bottom-up so headers chain correctly.
     auto & inner_expression_node = nodes.emplace_back();
     inner_expression_node.step = std::make_unique<ExpressionStep>(inner_input_header, std::move(approx_dag));
-    inner_expression_node.step->setStepDescription("quantized shortlist approximate distance");
+    if (with_rescoring)
+        inner_expression_node.step->setStepDescription("quantized shortlist approximate distance");
+    else
+        inner_expression_node.step->setStepDescription("quantized codes approximate distance");
     inner_expression_node.children = {inner_child_node};
+
+    if (!with_rescoring)
+    {
+        /// Replace the distance node in place, so that every consumer of it (the sort key, a projection, an expression
+        /// over it) gets the approximate distance, and the output header does not change.
+        const auto & approx_header = inner_expression_node.step->getOutputHeader();
+        const ActionsDAG::Node * converted = &expression.addInput(approx_column_name, approx_header->getByName(approx_column_name).type);
+        if (is_l2)
+        {
+            /// The estimators return the squared L2 distance, slightly negative for a near match due to rounding.
+            auto float32_type = std::make_shared<DataTypeFloat32>();
+            const auto & zero_node = expression.addColumn(float32_type->createColumnConst(1, Field(0.0)), float32_type, "__quantize_zero");
+            converted = &expression.addFunction(FunctionFactory::instance().get("greatest", context), {converted, &zero_node}, {});
+            converted = &expression.addFunction(FunctionFactory::instance().get("sqrt", context), {converted}, {});
+        }
+        if (!converted->result_type->equals(*sort_column_node->result_type))
+            converted = &expression.addCast(*converted, sort_column_node->result_type, {}, context);
+        const_cast<ActionsDAG::Node &>(*sort_column_node) = ActionsDAG::createAlias(*converted, sort_column_node->result_name);
+
+        /// Keep the inputs, so that an unused one is not passed through. The pruning below drops `vec` from the read when
+        /// nothing else needs it.
+        expression.removeUnusedActions(/*allow_remove_inputs=*/false);
+        expression_node->children = {&inner_expression_node};
+        expression_node->step->updateInputHeader(approx_header);
+        if (settings.remove_unused_columns)
+            removeUnusedColumns(*expression_node, RemoveUnusedColumnsMode::Local);
+        return true;
+    }
 
     SortDescription approx_sort_description;
     approx_sort_description.emplace_back(approx_column_name, approx_column_name, /*direction=*/1, /*nulls_direction=*/1);
