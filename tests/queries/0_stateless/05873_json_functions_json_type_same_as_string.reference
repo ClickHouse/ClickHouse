@@ -15,7 +15,7 @@ tf	912	76	154	0
 tk	114	38	25	0
 tn	5491	289	209	0
 tp	131	131	48	0
-tq	912	76	165	0
+tq	912	76	154	0
 ts	56	28	18	0
 tx	1085	217	230	0
 -- mismatches
@@ -30,6 +30,10 @@ tx	1085	217	230	0
 5000000
 5000000
 1	1	0	0	1	1	0
+-- session_timezone
+1	1	1	1	1	1	1	1	1	1
+1
+1
 -- examples: the call, on JSON, on String
 JSONLength(j)	3	3
 JSONLength(j, 'a')	2	2

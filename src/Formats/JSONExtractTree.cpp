@@ -829,12 +829,20 @@ public:
     }
 };
 
+/// Inside `DateLUT::ServerTimezoneScope` a type without a time zone is in the server time zone, as its serialization there.
+TimezoneMixin getEffectiveTimeZone(const TimezoneMixin & type)
+{
+    if (type.hasExplicitTimeZone() || !DateLUT::ServerTimezoneScope::isActive())
+        return type;
+    return TimezoneMixin();
+}
+
 template <typename JSONParser>
 class DateTimeNode : public JSONExtractTreeNode<JSONParser>, public TimezoneMixin
 {
 public:
     explicit DateTimeNode(const DataTypeDateTime & datetime_type)
-        : TimezoneMixin(datetime_type), utc_time_zone(DateLUT::instance("UTC"))
+        : TimezoneMixin(getEffectiveTimeZone(datetime_type)), utc_time_zone(DateLUT::instance("UTC"))
     {
     }
 
@@ -1108,7 +1116,7 @@ class DateTime64Node : public JSONExtractTreeNode<JSONParser>, public TimezoneMi
 {
 public:
     explicit DateTime64Node(const DataTypeDateTime64 & datetime64_type)
-        : TimezoneMixin(datetime64_type), utc_time_zone(DateLUT::instance("UTC")), scale(datetime64_type.getScale())
+        : TimezoneMixin(getEffectiveTimeZone(datetime64_type)), utc_time_zone(DateLUT::instance("UTC")), scale(datetime64_type.getScale())
     {
     }
 

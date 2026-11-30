@@ -103,13 +103,6 @@ double numberToDouble(const T & value, UInt32 scale)
     return result;
 }
 
-std::string_view nonFiniteToString(double value)
-{
-    if (std::signbit(value))
-        return std::isnan(value) ? "-nan" : "-inf";
-    return std::isnan(value) ? "nan" : "inf";
-}
-
 }
 
 /// The part of the lookup of a key in an object of `ColumnObject` rows that does not depend on the row.
@@ -175,7 +168,6 @@ void ObjectColumnJSONParser::prepare(
     function_name = function_name_;
     escape_dots_in_keys = format_settings.json.json_type_escape_dots_in_keys;
     skip_null_typed_paths = format_settings.json.type_json_skip_null_typed_paths;
-    quote_denormals = format_settings.json.quote_denormals;
     clearRow();
     views.clear();
     root = &getView(column, type, false);
@@ -316,16 +308,9 @@ ObjectColumnJSONParser::Element ObjectColumnJSONParser::makeValue(const IColumn 
                 set_column_value(Element::Kind::LazyDouble);
         };
 
+        /// The text of a value that is not finite is `null`.
         if (!std::isfinite(value))
-        {
-            /// The text of a value that is not finite is `null`, or a string with `output_format_json_quote_denormals`.
-            if (!quote_denormals)
-                return;
-            auto str = nonFiniteToString(value);
-            result.kind = Element::Kind::String;
-            result.value.string = {str.data(), str.size()};
             return;
-        }
         if (std::trunc(value) != value)
         {
             set_double();
