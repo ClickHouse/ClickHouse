@@ -16,8 +16,11 @@
 #include <Interpreters/ActionLocksManager.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/InterpreterDropQuery.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/IStorage.h>
@@ -42,12 +45,14 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char reattach_tables_throw_after_detach[];
+    extern const char reattach_tables_pause_before_detach[];
 }
 
 namespace Setting
 {
     extern const SettingsFloat reattach_tables_before_query_execution_probability;
     extern const SettingsBool implicit_transaction;
+    extern const SettingsBool database_atomic_wait_for_drop_and_detach_synchronously;
 }
 
 namespace
@@ -187,13 +192,14 @@ bool isGrantedToReattach(const DatabasePtr & database, const String & table_name
     return true;
 }
 
-/// A table used by another query or DDL must not be reattached: `DETACH ... SYNC` would wait for that query to finish,
+/// Not zero: zero means an infinite wait.
+const Poco::Timespan probe_timeout(0, 1000);
+
+/// A table used by another query must not be reattached: `DETACH ... SYNC` would wait for that query to finish,
 /// and in an `Atomic` database it shuts the storage down under the running query.
+/// Another DDL on the table is excluded by the DDL guard held by the caller.
 bool isIdle(const StoragePtr & table, const ContextPtr & context)
 {
-    /// Not zero: zero means an infinite wait.
-    const Poco::Timespan probe_timeout(0, 1000);
-
     /// The queries using a lazily loaded table lock the storage behind it, not the stand-in.
     std::vector<StoragePtr> storages_to_probe{table};
     if (const auto * proxy = dynamic_cast<const StorageProxy *>(table.get()); proxy && proxy->isLazyStandIn())
@@ -212,10 +218,10 @@ bool isIdle(const StoragePtr & table, const ContextPtr & context)
         throw;
     }
 
-    return DatabaseCatalog::instance().tryGetDDLGuardForStorage(table, probe_timeout) != nullptr;
+    return true;
 }
 
-void executeInternal(const String & query, const ContextPtr & context, const ContextPtr & query_context)
+ContextMutablePtr createInternalContext(const ContextPtr & context, const ContextPtr & query_context)
 {
     /// A copy of the global context has full access, so the result does not depend on the user
     /// (it is checked in `isGrantedToReattach` that the user could run the query).
@@ -226,8 +232,16 @@ void executeInternal(const String & query, const ContextPtr & context, const Con
     Settings settings = query_context->getSettingsCopy();
     settings[Setting::reattach_tables_before_query_execution_probability] = 0;
     settings[Setting::implicit_transaction] = false;
+    /// `detachLocked` waits for the detached table itself, after releasing the DDL guard.
+    settings[Setting::database_atomic_wait_for_drop_and_detach_synchronously] = false;
     internal_context->setSettings(settings);
     internal_context->setCurrentQueryId({});
+    return internal_context;
+}
+
+void executeInternal(const String & query, const ContextPtr & context, const ContextPtr & query_context)
+{
+    auto internal_context = createInternalContext(context, query_context);
 
     /// Use a separate thread group, so that the work of the internal query is not accounted to the outer query:
     /// its memory tracker, profile events and threads stay as without reattaching.
@@ -235,6 +249,30 @@ void executeInternal(const String & query, const ContextPtr & context, const Con
 
     auto io = executeQuery(query, internal_context, QueryFlags{.internal = true}).second;
     executeTrivialBlockIO(io, internal_context);
+}
+
+/// `DETACH` the table while the caller holds the DDL guard for it, so that it is the same table that was checked:
+/// otherwise a concurrent `RENAME` or `EXCHANGE` could put another table under this name after the checks.
+/// Returns the UUID of the detached table to wait for after releasing the guard.
+UUID detachLocked(const DatabasePtr & database, const String & table_name, const ContextPtr & context, const ContextPtr & query_context)
+{
+    auto internal_context = createInternalContext(context, query_context);
+    ThreadGroupSwitcher thread_group_switcher(ThreadGroup::createForQuery(internal_context), ThreadName::REATTACH_TABLES, /* allow_existing_group= */ true);
+
+    const UUID uuid = database->tryGetTableUUID(table_name);
+
+    auto drop = make_intrusive<ASTDropQuery>();
+    drop->kind = ASTDropQuery::Kind::Detach;
+    drop->setDatabase(database->getDatabaseName());
+    drop->setTable(table_name);
+    drop->sync = false;
+    drop->no_ddl_lock = true;
+
+    InterpreterDropQuery interpreter(drop, internal_context);
+    interpreter.setInternal(true);
+    interpreter.execute();
+
+    return uuid;
 }
 
 void reattachTables(const DatabasePtr & database, const std::vector<String> & table_names, const ContextPtr & context, const ContextPtr & query_context)
@@ -245,24 +283,53 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
 
     for (const auto & table_name : table_names)
     {
+        const String quoted_name = backQuoteIfNeed(database_name) + "." + backQuoteIfNeed(table_name);
+
+        /// The DDL guard is held from the checks until the table is detached,
+        /// so that a concurrent `RENAME` or `EXCHANGE` cannot replace the checked table.
+        DDLGuardPtr ddl_guard;
         {
             auto table = database->tryGetTable(table_name, context);
-            if (!table
-                || !isGrantedToReattach(database, table_name, context, query_context)
+            if (!table)
+                continue;
+
+            /// Another DDL on the table is running.
+            ddl_guard = DatabaseCatalog::instance().tryGetDDLGuardForStorage(table, probe_timeout);
+            if (!ddl_guard)
+                continue;
+
+            /// The table could be renamed or replaced before the guard was taken.
+            if (database->tryGetTable(table_name, context) != table)
+                continue;
+
+            if (!isGrantedToReattach(database, table_name, context, query_context)
                 || !canBeReattached(table, storages_with_action_locks)
                 || !isIdle(table, context))
                 continue;
         }
 
-        const String quoted_name = backQuoteIfNeed(database_name) + "." + backQuoteIfNeed(table_name);
+        FailPointInjection::pauseFailPoint(FailPoints::reattach_tables_pause_before_detach);
 
         /// A `DETACH` which failed before removing the table from the database (e.g. it was dropped concurrently)
-        /// leaves the table as it was, so skip it. But `DETACH ... SYNC` removes the table first and then waits
+        /// leaves the table as it was, so skip it. But the table is removed first and then we wait
         /// until it is no longer in use, and the wait can be cancelled. Then the table is detached already
         /// and must be attached back.
         try
         {
-            executeInternal("DETACH TABLE " + quoted_name + " SYNC", context, query_context);
+            const UUID uuid = detachLocked(database, table_name, context, query_context);
+            ddl_guard.reset();
+
+            /// As `DETACH ... SYNC` does. The outer query can be cancelled while waiting.
+            if (uuid != UUIDHelpers::Nil)
+            {
+                QueryStatusPtr query_status = query_context->getProcessListElementSafe();
+                database->waitDetachedTableNotInUse(uuid, [&]
+                {
+                    if (query_status)
+                        query_status->throwIfKilled();
+                });
+            }
+
             fiu_do_on(FailPoints::reattach_tables_throw_after_detach,
             {
                 throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after detaching table {}", quoted_name);
@@ -270,6 +337,9 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         }
         catch (...)
         {
+            /// `ATTACH` takes the DDL guard itself.
+            ddl_guard.reset();
+
             /// The metadata of a detached table stays in the database, the metadata of a dropped table does not.
             if (database->isTableExist(table_name, context) || !database->getDisk()->existsFile(database->getObjectMetadataPath(table_name)))
             {
