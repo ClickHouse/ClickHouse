@@ -59,6 +59,7 @@ namespace FailPoints
     extern const char database_replicated_fail_active_node_removal_on_shutdown[];
     extern const char database_replicated_fail_active_node_removal_nonretryable[];
     extern const char database_replicated_pause_before_initial_query_execution[];
+    extern const char database_replicated_sync_pause_before_reading_log_pointer[];
 }
 
 namespace
@@ -460,6 +461,8 @@ bool DatabaseReplicatedDDLWorker::waitForReplicaToProcessAllEntries(UInt64 timeo
         if (!processed || stop_flag)
             return false;
     }
+
+    FailPointInjection::pauseFailPoint(FailPoints::database_replicated_sync_pause_before_reading_log_pointer);
 
     /// Lets now wait for max_log_ptr to be processed.
     /// The event is set either by the watch or by `shutdown`, so a stopped worker does not wait for the whole timeout.

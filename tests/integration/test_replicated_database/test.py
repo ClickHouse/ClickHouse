@@ -1889,6 +1889,159 @@ def test_sync_database_replica_strict(started_cluster):
     dummy_node.query("drop database if exists strict_sync sync")
 
 
+def replica2_lag_query(db):
+    return f"select replication_lag from system.clusters where name='{db}' and database_replica_name='replica2'"
+
+
+def create_database_and_stop_replica2(db):
+    # Returns with replica2's DDL worker paused on `t1`, the last committed entry: its
+    # current task is `t1`, its log pointer is still at `t0`.
+    for node in [main_node, dummy_node]:
+        node.query(f"drop database if exists {db} sync")
+    main_node.query(
+        f"create database {db} engine=Replicated('/clickhouse/databases/{db}', 'shard1', 'replica1')"
+    )
+    dummy_node.query(
+        f"create database {db} engine=Replicated('/clickhouse/databases/{db}', 'shard1', 'replica2')"
+    )
+
+    # The log is processed in order, so once `t0` is applied the empty entries written
+    # at database creation are processed too, and `t1` is the next entry replica2 runs.
+    settings = {"distributed_ddl_task_timeout": 0}
+    main_node.query(f"create table {db}.t0 (n int) engine=Memory", settings=settings)
+    assert_eq_with_retry(dummy_node, replica2_lag_query(db), "0\n")
+
+    dummy_node.query("system enable failpoint database_replicated_stop_entry_execution")
+    main_node.query(f"create table {db}.t1 (n int) engine=Memory", settings=settings)
+    t1_entry = "query-{:010d}".format(
+        int(
+            main_node.query(
+                f"select max_log_ptr from system.database_replicas where database='{db}'"
+            )
+        )
+    )
+    dummy_node.query(
+        "system wait failpoint database_replicated_stop_entry_execution pause"
+    )
+
+    # With assertions enabled, `DDLWorker::scheduleTasks` first checks the queue in a dry
+    # run, which pauses on `t1` before it becomes the current task.
+    checking_t1 = f"DDLWorker({db}): Checking task {t1_entry}"
+    if not dummy_node.contains_in_log(checking_t1):
+        dummy_node.query(
+            "system notify failpoint database_replicated_stop_entry_execution"
+        )
+        dummy_node.query(
+            "system wait failpoint database_replicated_stop_entry_execution pause"
+        )
+    assert dummy_node.contains_in_log(checking_t1)
+
+
+def start_sync_database_replica(node, db, receive_timeout):
+    # Over HTTP, so the server-side `receive_timeout` (the sync's wait budget) is
+    # independent of the client read timeout.
+    result = []
+
+    def run():
+        try:
+            node.http_query(
+                f"system sync database replica {db}",
+                method="POST",
+                params={"receive_timeout": receive_timeout},
+                timeout=receive_timeout + 60,
+            )
+            result.append("OK")
+        except Exception as e:
+            result.append(str(e))
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, result
+
+
+def test_sync_database_replica_log_ptr_past_snapshot(started_cluster):
+    # The sync reads `max_log_ptr` (t1), then replica2 processes t1 and a newer entry t2
+    # before the sync reads its own log pointer: the pointer is already past the
+    # snapshot, so the sync must succeed instead of waiting for `receive_timeout`.
+    db = "sync_log_ptr_past_snapshot_" + generate_random_string()
+    try:
+        create_database_and_stop_replica2(db)
+
+        dummy_node.query(
+            "system enable failpoint database_replicated_sync_pause_before_reading_log_pointer"
+        )
+        thread, result = start_sync_database_replica(dummy_node, db, 10)
+        dummy_node.query(
+            "system wait failpoint database_replicated_sync_pause_before_reading_log_pointer pause",
+            timeout=60,
+        )
+
+        dummy_node.query(
+            "system disable failpoint database_replicated_stop_entry_execution"
+        )
+        main_node.query(
+            f"create table {db}.t2 (n int) engine=Memory",
+            settings={"distributed_ddl_task_timeout": 0},
+        )
+        assert_eq_with_retry(dummy_node, replica2_lag_query(db), "0\n")
+
+        dummy_node.query(
+            "system notify failpoint database_replicated_sync_pause_before_reading_log_pointer"
+        )
+        thread.join(120)
+        assert not thread.is_alive()
+        assert result == ["OK"], result
+    finally:
+        dummy_node.query(
+            "system disable failpoint database_replicated_stop_entry_execution"
+        )
+        dummy_node.query(
+            "system disable failpoint database_replicated_sync_pause_before_reading_log_pointer"
+        )
+
+    for node in [main_node, dummy_node]:
+        node.query(f"drop database if exists {db} sync")
+
+
+def test_sync_database_replica_keeper_session_loss(started_cluster):
+    # A Keeper session loss triggers every watch of the session, including the one the
+    # sync waits on. The sync must not report success while replica2 is still behind.
+    db = "sync_keeper_session_loss_" + generate_random_string()
+    t1_count_query = (
+        f"select count() from system.tables where database='{db}' and name='t1'"
+    )
+    try:
+        create_database_and_stop_replica2(db)
+
+        thread, result = start_sync_database_replica(dummy_node, db, 120)
+        # Nothing else watches the replica's log pointer.
+        assert_eq_with_retry(
+            dummy_node,
+            f"select count() from system.zookeeper_watches where path like '%/{db}/replicas/shard1|replica2/log_ptr'",
+            "1\n",
+        )
+
+        with PartitionManager() as pm:
+            pm.drop_instance_zk_connections(
+                dummy_node, action="REJECT --reject-with tcp-reset"
+            )
+            thread.join(150)
+
+        assert not thread.is_alive()
+        assert len(result) == 1 and "TIMEOUT_EXCEEDED" in result[0], result
+        assert dummy_node.query(t1_count_query) == "0\n"
+    finally:
+        dummy_node.query(
+            "system disable failpoint database_replicated_stop_entry_execution"
+        )
+
+    dummy_node.query_with_retry(f"system sync database replica {db}")
+    assert dummy_node.query(t1_count_query) == "1\n"
+
+    for node in [main_node, dummy_node]:
+        node.query(f"drop database if exists {db} sync")
+
+
 def test_system_database_replicas_with_ro(started_cluster):
     prefix = generate_random_string()
     database_1 = f"{prefix}_test_system_database_replicas_1"
