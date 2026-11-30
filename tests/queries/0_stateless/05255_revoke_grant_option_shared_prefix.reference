@@ -14,6 +14,6 @@ db1	\N	SELECT	0	1
 db2	\N	SELECT	1	1
 zdb2	\N	SELECT	1	1
 \N	\N	SELECT	1	0
---- the grant option cannot be passed on for a database whose grant option was revoked
+--- nothing is granted for a database whose grant option was revoked
 --- positive control: a database that was never revoked is still passed on with grant option
 GRANT SELECT ON db3.* TO victim2 WITH GRANT OPTION
