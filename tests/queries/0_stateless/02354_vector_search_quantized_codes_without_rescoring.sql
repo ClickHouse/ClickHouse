@@ -173,30 +173,38 @@ SELECT 'units_int8_cosine', max(abs(a.d - b.e) / b.e) < 0.1
 FROM (SELECT id, cosineDistance(v_int8, ref) AS d FROM tab ORDER BY cosineDistance(v_int8, ref) LIMIT 10) AS a
 JOIN (SELECT id, cosineDistance(v_int8, ref) AS e FROM tab) AS b USING (id) WHERE b.e > 0;
 
--- A stored vector is its own nearest neighbor. Its estimated squared L2 distance can be slightly negative.
+-- A stored vector is its own nearest neighbor. For a near duplicate, the estimated squared L2 distance can be negative.
 WITH (SELECT v_int8 FROM tab WHERE id = 7) AS ref SELECT 'self_first', 7, id = 7 AND d < 1 FROM (SELECT id, L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 1);
 WITH (SELECT v_int8 FROM tab WHERE id = 123) AS ref SELECT 'self_first', 123, id = 123 AND d < 1 FROM (SELECT id, L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 1);
 WITH (SELECT v_int8 FROM tab WHERE id = 1000) AS ref SELECT 'self_first', 1000, id = 1000 AND d < 1 FROM (SELECT id, L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 1);
 WITH (SELECT v_int8 FROM tab WHERE id = 2500) AS ref SELECT 'self_first', 2500, id = 2500 AND d < 1 FROM (SELECT id, L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 1);
 WITH (SELECT v_int8 FROM tab WHERE id = 3999) AS ref SELECT 'self_first', 3999, id = 3999 AND d < 1 FROM (SELECT id, L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 1);
+WITH (SELECT arrayMap(x -> x * 1.0000001, v_int8) FROM tab WHERE id = 24) AS ref SELECT 'self_first_near_duplicate', 24, id = 24 AND d < 1 FROM (SELECT id, L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 1);
+WITH (SELECT arrayMap(x -> x * 0.9999999, v_int8) FROM tab WHERE id = 8) AS ref SELECT 'self_first_near_duplicate', 8, id = 8 AND d < 1 FROM (SELECT id, L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 1);
+WITH (SELECT arrayMap(x -> x * 1.000001, v_int8) FROM tab WHERE id = 288) AS ref SELECT 'self_first_near_duplicate', 288, id = 288 AND d < 1 FROM (SELECT id, L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 1);
 
--- The distance keeps the type of the distance function: Float32 for Float32 arguments, Float64 otherwise.
-WITH (SELECT v_int8 FROM tab WHERE id = 7) AS ref SELECT 'types', 'int8_l2', toTypeName(d) FROM (SELECT L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 1);
-WITH (SELECT v_int8 FROM tab WHERE id = 7) AS ref SELECT 'types', 'int8_cosine', toTypeName(d) FROM (SELECT cosineDistance(v_int8, ref) AS d FROM tab ORDER BY cosineDistance(v_int8, ref) LIMIT 1);
-WITH arrayMap(j -> j / 64, range(64)) AS ref SELECT 'types', 'int8_l2_float64_reference', toTypeName(d) FROM (SELECT L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 1);
-WITH (SELECT v_f64 FROM tab WHERE id = 7) AS ref SELECT 'types', 'float64_cosine', toTypeName(d) FROM (SELECT cosineDistance(v_f64, ref) AS d FROM tab ORDER BY cosineDistance(v_f64, ref) LIMIT 1);
+-- The distance keeps the type of the distance function in the plan: Float32 for Float32 arguments, Float64 otherwise.
+SELECT 'type_float32', countIf(explain LIKE '%L2Distance(%) Float32%') > 0, countIf(explain LIKE '%L2Distance(%) Float64%') = 0
+FROM (EXPLAIN header = 1 SELECT id FROM tab ORDER BY L2Distance(v_int8, (SELECT v_int8 FROM tab WHERE id = 7)) LIMIT 10);
+SELECT 'type_float64', countIf(explain LIKE '%cosineDistance(%) Float64%') > 0, countIf(explain LIKE '%cosineDistance(%) Float32%') = 0
+FROM (EXPLAIN header = 1 SELECT id FROM tab ORDER BY cosineDistance(v_f64, (SELECT v_f64 FROM tab WHERE id = 7)) LIMIT 10);
 
--- An expression over the distance gets the approximate distance too.
+-- An expression over the distance gets the approximate distance too, also when it is computed before the sorting.
 WITH (SELECT v_int8 FROM tab WHERE id = 7) AS ref
 SELECT 'compound_projection', count() = 10, countIf(d2 = 2 * d) = 10, countIf(abs(d - e) > 1e-6) > 0
 FROM (SELECT id, L2Distance(v_int8, ref) * 2 AS d2, L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 10) AS a
 JOIN (SELECT id, L2Distance(v_int8, ref) AS e FROM tab) AS b USING (id);
+WITH (SELECT v_int8 FROM tab WHERE id = 7) AS ref
+SELECT 'compound_projection_before_sorting', count() = 10, countIf(d2 = 2 * d) = 10, countIf(abs(d - e) > 1e-6) > 0
+FROM (SELECT id, L2Distance(v_int8, ref) * 2 AS d2, L2Distance(v_int8, ref) AS d FROM tab ORDER BY L2Distance(v_int8, ref) LIMIT 10) AS a
+JOIN (SELECT id, L2Distance(v_int8, ref) AS e FROM tab) AS b USING (id)
+SETTINGS query_plan_execute_functions_after_sorting = 0;
 
 -- The full-precision vector is not read, unless the query uses it otherwise.
 SELECT 'vector_not_read', countIf(explain LIKE '%v\_int8 Array(Float32)%') = 0
 FROM (EXPLAIN header = 1 SELECT id FROM tab ORDER BY L2Distance(v_int8, (SELECT v_int8 FROM tab WHERE id = 7)) LIMIT 10);
 SELECT 'vector_not_read_compound_projection', countIf(explain LIKE '%v\_int8 Array(Float32)%') = 0
-FROM (EXPLAIN header = 1 SELECT id, L2Distance(v_int8, (SELECT v_int8 FROM tab WHERE id = 7)) * 2 FROM tab ORDER BY L2Distance(v_int8, (SELECT v_int8 FROM tab WHERE id = 7)) LIMIT 10);
+FROM (EXPLAIN header = 1 SELECT id, L2Distance(v_int8, (SELECT v_int8 FROM tab WHERE id = 7)) * 2 FROM tab ORDER BY L2Distance(v_int8, (SELECT v_int8 FROM tab WHERE id = 7)) LIMIT 10 SETTINGS query_plan_execute_functions_after_sorting = 0);
 SELECT 'vector_read_with_rescoring', countIf(explain LIKE '%v\_int8 Array(Float32)%') > 0
 FROM (EXPLAIN header = 1 SELECT id FROM tab ORDER BY L2Distance(v_int8, (SELECT v_int8 FROM tab WHERE id = 7)) LIMIT 10 SETTINGS vector_search_quantized_codes_with_rescoring = 1);
 SELECT 'vector_read_when_selected', countIf(explain LIKE '%v\_int8 Array(Float32)%') > 0

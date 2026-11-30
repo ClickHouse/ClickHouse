@@ -18,11 +18,13 @@ self_first	123	1
 self_first	1000	1
 self_first	2500	1
 self_first	3999	1
-types	int8_l2	Float32
-types	int8_cosine	Float32
-types	int8_l2_float64_reference	Float64
-types	float64_cosine	Float64
+self_first_near_duplicate	24	1
+self_first_near_duplicate	8	1
+self_first_near_duplicate	288	1
+type_float32	1	1
+type_float64	1	1
 compound_projection	1	1	1
+compound_projection_before_sorting	1	1	1
 vector_not_read	1
 vector_not_read_compound_projection	1
 vector_read_with_rescoring	1
