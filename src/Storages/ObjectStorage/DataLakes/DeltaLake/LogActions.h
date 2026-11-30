@@ -20,6 +20,7 @@
 
 namespace DB
 {
+class ColumnVariant;
 class PullingPipelineExecutor;
 class QueryPipeline;
 class ReadBufferFromFileBase;
@@ -42,10 +43,29 @@ struct ActionsToRead
     bool sidecar = false;
 };
 
-/// A block with a column of the type `Tuple` for every requested kind of actions. Every row of a file
+/// The columns to read the requested kinds of actions: a column of the type `Tuple` for every kind. Every row of a file
 /// of the log is one action: the columns of the other kinds have NULLs and empty values in it.
 /// Only the fields which the reading of a table needs are in the tuples.
-DB::Block getActionsHeader(const ActionsToRead & actions);
+///
+/// A column of lists or of maps has no NULLs, so an action without such a field is read as an action with an empty one.
+/// To tell them apart, `partitionColumns` and `configuration` of the `metaData` action of a file in JSON have the type
+/// `Variant` with the only alternative: it is NULL for an action without the field. A file in Parquet is not read
+/// into a `Variant`, so a list without a value in a checkpoint in Parquet is read as an empty list.
+///
+/// `partitionValues` of a data file are not read this way: a `Variant` is read from JSON slower (the replay of a commit
+/// takes about 10% more time), and a data file without `partitionValues` is read as a data file with empty
+/// `partitionValues`, which is a correct action: all of its partition columns are NULL.
+class ActionsHeader
+{
+public:
+    explicit ActionsHeader(const ActionsToRead & actions);
+
+    [[nodiscard]] const DB::Block & get(const LogFile & file) const { return file.is_json ? json : parquet; }
+
+private:
+    DB::Block json;
+    DB::Block parquet;
+};
 
 /// Reads the actions of a commit (newline-delimited JSON) or of a checkpoint (Parquet or newline-delimited JSON)
 /// with the input formats of ClickHouse.
@@ -54,7 +74,7 @@ class ActionsReader
 public:
     ActionsReader(
         const LogFile & file,
-        const DB::Block & header,
+        const ActionsHeader & header,
         const DB::ObjectStoragePtr & object_storage,
         const DB::ContextPtr & context,
         const LoggerPtr & log);
@@ -102,37 +122,43 @@ private:
     const DB::IColumn * nested = nullptr;
 };
 
-/// A column of the type `Map(String, Nullable(String))`.
+/// A column of the type `Map(String, Nullable(String))`, or of the type `Variant` of it (see `ActionsHeader`).
 class StringMapColumn
 {
 public:
     StringMapColumn() = default;
     explicit StringMapColumn(DB::ColumnPtr column_);
 
+    /// Whether the action has the map. Always true for a column which is not a `Variant`.
+    [[nodiscard]] bool has(size_t row) const;
     /// The values of the keys, without the keys with NULL values.
     [[nodiscard]] std::vector<std::pair<std::string, std::string>> get(size_t row) const;
     [[nodiscard]] bool isEmpty(size_t row) const;
 
 private:
     DB::ColumnPtr column;
+    const DB::ColumnVariant * variant = nullptr;
     const DB::IColumn * offsets = nullptr;
     const DB::IColumn * keys = nullptr;
     const DB::IColumn * values = nullptr;
 };
 
-/// A column of the type `Array(Nullable(String))`.
+/// A column of the type `Array(Nullable(String))`, or of the type `Variant` of it (see `ActionsHeader`).
 class StringArrayColumn
 {
 public:
     StringArrayColumn() = default;
     explicit StringArrayColumn(DB::ColumnPtr column_);
 
+    /// Whether the action has the list. Always true for a column which is not a `Variant`.
+    [[nodiscard]] bool has(size_t row) const;
     /// Without NULLs.
     [[nodiscard]] std::vector<std::string> get(size_t row) const;
     [[nodiscard]] bool isEmpty(size_t row) const;
 
 private:
     DB::ColumnPtr column;
+    const DB::ColumnVariant * variant = nullptr;
     const DB::IColumn * offsets = nullptr;
     const DB::IColumn * values = nullptr;
 };
@@ -142,6 +168,7 @@ struct DeletionVectorColumns
     DeletionVectorColumns() = default;
     DeletionVectorColumns(const DB::ColumnPtr & tuple, const DB::DataTypePtr & type);
 
+    /// Throws if the deletion vector does not have a mandatory field.
     [[nodiscard]] std::optional<DeletionVectorDescriptor> get(size_t row) const;
     /// Whether the row has any field of a deletion vector.
     [[nodiscard]] bool hasAny(size_t row) const;
@@ -157,12 +184,19 @@ struct DeletionVectorColumns
 /// The formats fill the fields which an action does not have with NULLs, so an action without its mandatory field
 /// looks like no action. `has` throws for a row which has other fields of an action without the mandatory one:
 /// a broken log must not be read as a log without this action.
+///
+/// `has` of the `metaData` and `protocol` actions also throws for an action without another mandatory field:
+/// a table whose metadata has no `partitionColumns` must not be read as a table without partition columns.
+/// The mandatory fields of a data file which are only hints, like its size, are not checked.
 
 struct AddColumns
 {
     explicit AddColumns(const DB::Block & block);
 
     [[nodiscard]] bool has(size_t row) const;
+    /// An action with `dataChange` = false only rearranges the data, e.g. when the data files are compacted.
+    /// Throws if the action has no `dataChange`.
+    [[nodiscard]] bool isDataChange(size_t row) const;
 
     OptionalStringColumn path;
     StringMapColumn partition_values;
@@ -178,6 +212,8 @@ struct RemoveColumns
     explicit RemoveColumns(const DB::Block & block);
 
     [[nodiscard]] bool has(size_t row) const;
+    /// Throws if the action has no `dataChange`.
+    [[nodiscard]] bool isDataChange(size_t row) const;
 
     OptionalStringColumn path;
     OptionalIntColumn data_change;
@@ -202,10 +238,7 @@ struct MetadataColumns
     explicit MetadataColumns(const DB::Block & block);
 
     /// The schema is checked when it is parsed.
-    [[nodiscard]] bool has(size_t row) const
-    {
-        return id.has(row) || schema_string.has(row) || !partition_columns.isEmpty(row) || !configuration.isEmpty(row);
-    }
+    [[nodiscard]] bool has(size_t row) const;
 
     OptionalStringColumn id;
     OptionalStringColumn schema_string;

@@ -16,3 +16,12 @@ a cdc action without a path: INCORRECT_DATA
 an add action with only a part of a deletion vector: INCORRECT_DATA
 a remove action with only a part of a deletion vector: INCORRECT_DATA
 a deletion vector without a storage type: INCORRECT_DATA
+a deletion vector without a cardinality: INCORRECT_DATA
+an add action without a data change in a change data feed: INCORRECT_DATA
+a remove action without a data change in a change data feed: INCORRECT_DATA
+a protocol without a writer version: INCORRECT_DATA
+a metadata without an identifier: INCORRECT_DATA
+a metadata without a schema: INCORRECT_DATA
+a metadata without partition columns: INCORRECT_DATA
+a metadata with NULL instead of partition columns: INCORRECT_DATA
+a metadata without a configuration: INCORRECT_DATA

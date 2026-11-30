@@ -6,7 +6,9 @@
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Formats/FormatFactory.h>
@@ -36,9 +38,24 @@ namespace
         "The transaction log of the Delta Lake table has a `{}` action without `{}`", action, field);
 }
 
+[[noreturn]] void throwNoDeletionVectorField(std::string_view field)
+{
+    throw DB::Exception(
+        DB::ErrorCodes::INCORRECT_DATA,
+        "The transaction log of the Delta Lake table has a deletion vector without `{}`", field);
+}
+
 constexpr auto DELETION_VECTOR_TYPE
     = "Tuple(storageType Nullable(String), pathOrInlineDv Nullable(String), offset Nullable(Int32), "
       "sizeInBytes Nullable(Int32), cardinality Nullable(Int64))";
+constexpr auto STRING_MAP_TYPE = "Map(String, Nullable(String))";
+constexpr auto STRING_ARRAY_TYPE = "Array(Nullable(String))";
+
+/// The type of a mandatory list or map of the `metaData` action (see `ActionsHeader`).
+std::string getMandatoryType(std::string_view type, bool is_json)
+{
+    return is_json ? fmt::format("Variant({})", type) : std::string(type);
+}
 
 DB::ColumnWithTypeAndName makeActionColumn(const std::string & name, const std::string & type_name)
 {
@@ -108,33 +125,39 @@ std::pair<size_t, size_t> getArrayRange(const DB::IColumn & offsets, size_t row)
     return {row == 0 ? 0 : offsets.getUInt(row - 1), offsets.getUInt(row)};
 }
 
+/// The column of the lists or of the maps: the column itself, or the only alternative of a `Variant` (see `ActionsHeader`).
+const DB::IColumn * getNestedOfVariant(const DB::IColumn * column, const DB::ColumnVariant *& variant)
+{
+    variant = typeid_cast<const DB::ColumnVariant *>(column);
+    return variant ? &variant->getVariantByLocalDiscriminator(0) : column;
 }
 
-DB::Block getActionsHeader(const ActionsToRead & actions)
+DB::Block makeActionsHeader(const ActionsToRead & actions, bool is_json)
 {
     DB::Block header;
     if (actions.add)
         header.insert(makeActionColumn(
             "add",
             fmt::format(
-                "Tuple(path Nullable(String), partitionValues Map(String, Nullable(String)), size Nullable(Int64), "
+                "Tuple(path Nullable(String), partitionValues {}, size Nullable(Int64), "
                 "dataChange Nullable(Bool), stats Nullable(String), deletionVector {})",
-                DELETION_VECTOR_TYPE)));
+                STRING_MAP_TYPE, DELETION_VECTOR_TYPE)));
     if (actions.remove)
         header.insert(makeActionColumn(
             "remove",
             fmt::format(
-                "Tuple(path Nullable(String), dataChange Nullable(Bool), partitionValues Map(String, Nullable(String)), "
+                "Tuple(path Nullable(String), dataChange Nullable(Bool), partitionValues {}, "
                 "size Nullable(Int64), deletionVector {})",
-                DELETION_VECTOR_TYPE)));
+                STRING_MAP_TYPE, DELETION_VECTOR_TYPE)));
     if (actions.cdc)
         header.insert(makeActionColumn(
-            "cdc", "Tuple(path Nullable(String), partitionValues Map(String, Nullable(String)), size Nullable(Int64))"));
+            "cdc", fmt::format("Tuple(path Nullable(String), partitionValues {}, size Nullable(Int64))", STRING_MAP_TYPE)));
     if (actions.metadata)
         header.insert(makeActionColumn(
             "metaData",
-            "Tuple(id Nullable(String), schemaString Nullable(String), partitionColumns Array(Nullable(String)), "
-            "configuration Map(String, Nullable(String)))"));
+            fmt::format(
+                "Tuple(id Nullable(String), schemaString Nullable(String), partitionColumns {}, configuration {})",
+                getMandatoryType(STRING_ARRAY_TYPE, is_json), getMandatoryType(STRING_MAP_TYPE, is_json))));
     if (actions.protocol)
         header.insert(makeActionColumn(
             "protocol",
@@ -147,9 +170,17 @@ DB::Block getActionsHeader(const ActionsToRead & actions)
     return header;
 }
 
+}
+
+ActionsHeader::ActionsHeader(const ActionsToRead & actions)
+    : json(makeActionsHeader(actions, /* is_json */ true))
+    , parquet(makeActionsHeader(actions, /* is_json */ false))
+{
+}
+
 ActionsReader::ActionsReader(
     const LogFile & file,
-    const DB::Block & header,
+    const ActionsHeader & header,
     const DB::ObjectStoragePtr & object_storage,
     const DB::ContextPtr & context,
     const LoggerPtr & log)
@@ -164,7 +195,7 @@ ActionsReader::ActionsReader(
     auto input = DB::FormatFactory::instance().getInput(
         format_name,
         *buf,
-        header,
+        header.get(file),
         context,
         DB::DEFAULT_BLOCK_SIZE,
         getLogFormatSettings(context),
@@ -238,17 +269,25 @@ std::optional<Int64> OptionalIntColumn::getOptional(size_t row) const
 StringMapColumn::StringMapColumn(DB::ColumnPtr column_)
     : column(column_->convertToFullColumnIfConst())
 {
-    const auto & array = assert_cast<const DB::ColumnMap &>(*column).getNestedColumn();
+    const auto & array = assert_cast<const DB::ColumnMap &>(*getNestedOfVariant(column.get(), variant)).getNestedColumn();
     const auto & tuple = assert_cast<const DB::ColumnTuple &>(array.getData());
     offsets = &array.getOffsetsColumn();
     keys = &tuple.getColumn(0);
     values = &tuple.getColumn(1);
 }
 
+bool StringMapColumn::has(size_t row) const
+{
+    return !variant || !variant->isNullAt(row);
+}
+
 std::vector<std::pair<std::string, std::string>> StringMapColumn::get(size_t row) const
 {
+    if (!has(row))
+        return {};
+
     const auto & values_nested = assert_cast<const DB::ColumnNullable &>(*values).getNestedColumn();
-    const auto [begin, end] = getArrayRange(*offsets, row);
+    const auto [begin, end] = getArrayRange(*offsets, variant ? variant->offsetAt(row) : row);
 
     std::vector<std::pair<std::string, std::string>> result;
     result.reserve(end - begin);
@@ -262,22 +301,33 @@ std::vector<std::pair<std::string, std::string>> StringMapColumn::get(size_t row
 
 bool StringMapColumn::isEmpty(size_t row) const
 {
-    const auto [begin, end] = getArrayRange(*offsets, row);
+    if (!has(row))
+        return true;
+
+    const auto [begin, end] = getArrayRange(*offsets, variant ? variant->offsetAt(row) : row);
     return begin == end;
 }
 
 StringArrayColumn::StringArrayColumn(DB::ColumnPtr column_)
     : column(column_->convertToFullColumnIfConst())
 {
-    const auto & array = assert_cast<const DB::ColumnArray &>(*column);
+    const auto & array = assert_cast<const DB::ColumnArray &>(*getNestedOfVariant(column.get(), variant));
     offsets = &array.getOffsetsColumn();
     values = &array.getData();
 }
 
+bool StringArrayColumn::has(size_t row) const
+{
+    return !variant || !variant->isNullAt(row);
+}
+
 std::vector<std::string> StringArrayColumn::get(size_t row) const
 {
+    if (!has(row))
+        return {};
+
     const auto & values_nested = assert_cast<const DB::ColumnNullable &>(*values).getNestedColumn();
-    const auto [begin, end] = getArrayRange(*offsets, row);
+    const auto [begin, end] = getArrayRange(*offsets, variant ? variant->offsetAt(row) : row);
 
     std::vector<std::string> result;
     result.reserve(end - begin);
@@ -291,7 +341,10 @@ std::vector<std::string> StringArrayColumn::get(size_t row) const
 
 bool StringArrayColumn::isEmpty(size_t row) const
 {
-    const auto [begin, end] = getArrayRange(*offsets, row);
+    if (!has(row))
+        return true;
+
+    const auto [begin, end] = getArrayRange(*offsets, variant ? variant->offsetAt(row) : row);
     return begin == end;
 }
 
@@ -310,11 +363,16 @@ std::optional<DeletionVectorDescriptor> DeletionVectorColumns::get(size_t row) c
     if (!storage_type.has(row))
     {
         if (hasAny(row))
-            throwNoMandatoryField("deletionVector", "storageType");
+            throwNoDeletionVectorField("storageType");
         return {};
     }
     if (!path_or_inline_dv.has(row))
-        throwNoMandatoryField("deletionVector", "pathOrInlineDv");
+        throwNoDeletionVectorField("pathOrInlineDv");
+    if (!size_in_bytes.has(row))
+        throwNoDeletionVectorField("sizeInBytes");
+    /// The number of the rows of a data file without the rows of its deletion vector is known from `cardinality`.
+    if (!cardinality.has(row))
+        throwNoDeletionVectorField("cardinality");
 
     DeletionVectorDescriptor descriptor;
     descriptor.storage_type = storage_type.get(row);
@@ -351,6 +409,13 @@ bool AddColumns::has(size_t row) const
     return false;
 }
 
+bool AddColumns::isDataChange(size_t row) const
+{
+    if (!data_change.has(row))
+        throwNoMandatoryField("add", "dataChange");
+    return data_change.get(row) != 0;
+}
+
 RemoveColumns::RemoveColumns(const DB::Block & block)
 {
     const TupleView view(block, "remove");
@@ -368,6 +433,13 @@ bool RemoveColumns::has(size_t row) const
     if (size.has(row) || data_change.has(row) || !partition_values.isEmpty(row) || deletion_vector.hasAny(row))
         throwNoMandatoryField("remove", "path");
     return false;
+}
+
+bool RemoveColumns::isDataChange(size_t row) const
+{
+    if (!data_change.has(row))
+        throwNoMandatoryField("remove", "dataChange");
+    return data_change.get(row) != 0;
 }
 
 CDCColumns::CDCColumns(const DB::Block & block)
@@ -396,6 +468,25 @@ MetadataColumns::MetadataColumns(const DB::Block & block)
     configuration = StringMapColumn(view.getElement("configuration"));
 }
 
+bool MetadataColumns::has(size_t row) const
+{
+    if (!id.has(row))
+    {
+        if (schema_string.has(row) || !partition_columns.isEmpty(row) || !configuration.isEmpty(row))
+            throwNoMandatoryField("metaData", "id");
+        return false;
+    }
+    if (!schema_string.has(row))
+        throwNoMandatoryField("metaData", "schemaString");
+    /// Without them, the table would be read as a table without partition columns and without properties
+    /// (e.g. without column mapping), and the values of its columns would be read from the wrong places.
+    if (!partition_columns.has(row))
+        throwNoMandatoryField("metaData", "partitionColumns");
+    if (!configuration.has(row))
+        throwNoMandatoryField("metaData", "configuration");
+    return true;
+}
+
 ProtocolColumns::ProtocolColumns(const DB::Block & block)
 {
     const TupleView view(block, "protocol");
@@ -407,11 +498,15 @@ ProtocolColumns::ProtocolColumns(const DB::Block & block)
 
 bool ProtocolColumns::has(size_t row) const
 {
-    if (min_reader_version.has(row))
-        return true;
-    if (min_writer_version.has(row) || !reader_features.isEmpty(row) || !writer_features.isEmpty(row))
-        throwNoMandatoryField("protocol", "minReaderVersion");
-    return false;
+    if (!min_reader_version.has(row))
+    {
+        if (min_writer_version.has(row) || !reader_features.isEmpty(row) || !writer_features.isEmpty(row))
+            throwNoMandatoryField("protocol", "minReaderVersion");
+        return false;
+    }
+    if (!min_writer_version.has(row))
+        throwNoMandatoryField("protocol", "minWriterVersion");
+    return true;
 }
 
 CommitInfoColumns::CommitInfoColumns(const DB::Block & block)

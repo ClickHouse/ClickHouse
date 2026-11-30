@@ -93,9 +93,8 @@ public:
         , callback(std::move(callback_))
         , context(std::move(context_))
         , log(std::move(log_))
-        , header(getActionsHeader(
-              ActionsToRead{.add = true, .remove = true, .cdc = true, .metadata = true, .protocol = true, .commit_info = true}))
-        , files_header(getActionsHeader(ActionsToRead{.add = true, .remove = true, .cdc = true}))
+        , header(ActionsToRead{.add = true, .remove = true, .cdc = true, .metadata = true, .protocol = true, .commit_info = true})
+        , files_header(ActionsToRead{.add = true, .remove = true, .cdc = true})
         , expression_schema(schema_)
         , protocol(start_snapshot_->getProtocol())
         , metadata(start_snapshot_->getMetadata())
@@ -216,9 +215,9 @@ private:
 
                     if (cdc.has(row))
                         has_cdc = true;
-                    else if (add.has(row) && isDataChange(add.data_change, row))
+                    else if (add.has(row) && add.isDataChange(row))
                         added_paths.insert(hashPath(add.path.get(row)));
-                    else if (remove.has(row) && isDataChange(remove.data_change, row))
+                    else if (remove.has(row) && remove.isDataChange(row))
                         removed_deletion_vectors.emplace(hashPath(remove.path.get(row)), remove.deletion_vector.get(row));
                 }
             }
@@ -301,7 +300,7 @@ private:
                         info, cdc.path.get(row), cdc.size.has(row) ? cdc.size.get(row) : -1, cdc.partition_values.get(row),
                         /* change_type */ {}, /* rows */ nullptr, /* rows_are_selection */ false);
             }
-            else if (add.has(row) && isDataChange(add.data_change, row))
+            else if (add.has(row) && add.isDataChange(row))
             {
                 /// The added files are skipped by their statistics, but not by their partition values:
                 /// the removed files and the files with changes have no statistics, so they are never skipped.
@@ -330,7 +329,7 @@ private:
                 if (auto restored_rows = toRowsBitmap(old_deleted_rows - new_deleted_rows))
                     addObject(info, path, size, partition_values, CHANGE_TYPE_INSERT, restored_rows, /* rows_are_selection */ true);
             }
-            else if (remove.has(row) && isDataChange(remove.data_change, row))
+            else if (remove.has(row) && remove.isDataChange(row))
             {
                 const auto path = remove.path.get(row);
                 if (removed_deletion_vectors.contains(hashPath(path)))
@@ -360,12 +359,6 @@ private:
         /// Reads the actions for the second pass.
         std::unique_ptr<ActionsReader> reader;
     };
-
-    /// An action without `dataChange` only rearranges the data, e.g. when the data files are compacted.
-    static bool isDataChange(const OptionalIntColumn & data_change, size_t row)
-    {
-        return !data_change.has(row) || data_change.get(row) != 0;
-    }
 
     [[nodiscard]] DeletedRows readRows(const std::optional<DeletionVectorDescriptor> & deletion_vector) const
     {
@@ -437,8 +430,8 @@ private:
     const DB::ContextPtr context;
     const LoggerPtr log;
     /// The actions for the first and for the second passes over a commit.
-    const DB::Block header;
-    const DB::Block files_header;
+    const ActionsHeader header;
+    const ActionsHeader files_header;
 
     /// The result of the transform of a file: the columns of the change data feed, with physical names.
     DB::NamesAndTypesList expression_schema;

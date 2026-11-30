@@ -62,7 +62,7 @@ bool tryGetProtocol(const ProtocolColumns & columns, size_t row, Protocol & prot
         return false;
 
     protocol.min_reader_version = columns.min_reader_version.get(row);
-    protocol.min_writer_version = columns.min_writer_version.has(row) ? columns.min_writer_version.get(row) : 0;
+    protocol.min_writer_version = columns.min_writer_version.get(row);
     protocol.reader_features = columns.reader_features.get(row);
     protocol.writer_features = columns.writer_features.get(row);
     return true;
@@ -73,8 +73,8 @@ bool tryGetMetadata(const MetadataColumns & columns, size_t row, Metadata & meta
     if (!columns.has(row))
         return false;
 
-    metadata.id = columns.id.has(row) ? std::string(columns.id.get(row)) : std::string();
-    metadata.schema_string = columns.schema_string.has(row) ? std::string(columns.schema_string.get(row)) : std::string();
+    metadata.id = columns.id.get(row);
+    metadata.schema_string = columns.schema_string.get(row);
     metadata.partition_columns = columns.partition_columns.get(row);
     metadata.configuration.clear();
     for (auto & [key, value] : columns.configuration.get(row))
@@ -90,7 +90,7 @@ void readProtocolAndMetadata(
     Protocol & protocol,
     Metadata & metadata)
 {
-    const auto header = getActionsHeader(ActionsToRead{.metadata = true, .protocol = true});
+    const ActionsHeader header(ActionsToRead{.metadata = true, .protocol = true});
     bool has_protocol = false;
     bool has_metadata = false;
 
@@ -139,10 +139,10 @@ DataFilesReader::DataFilesReader(
     , context(std::move(context_))
     , data_skipper(data_skipper_)
     , log(std::move(log_))
-    , commit_header(getActionsHeader(ActionsToRead{.add = true, .remove = true}))
+    , commit_header(ActionsToRead{.add = true, .remove = true})
     /// The `remove` actions of a checkpoint are the tombstones for the cleanup of the data files.
-    , checkpoint_header(getActionsHeader(ActionsToRead{.add = true, .sidecar = true}))
-    , sidecar_header(getActionsHeader(ActionsToRead{.add = true}))
+    , checkpoint_header(ActionsToRead{.add = true, .sidecar = true})
+    , sidecar_header(ActionsToRead{.add = true})
 {
 }
 
