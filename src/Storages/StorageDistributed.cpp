@@ -2268,6 +2268,11 @@ std::shared_ptr<const std::unordered_map<UInt32, Strings>> StorageDistributed::g
     return std::shared_ptr<const std::unordered_map<UInt32, Strings>>(moves, &moves->partitions_to_skip_by_shard);
 }
 
+ClusterPtr StorageDistributed::tryGetCluster() const
+{
+    return owned_cluster ? owned_cluster : getContext()->tryGetCluster(cluster_name);
+}
+
 ClusterPtr StorageDistributed::getOptimizedCluster(
     ContextPtr local_context,
     const StorageSnapshotPtr & storage_snapshot,
