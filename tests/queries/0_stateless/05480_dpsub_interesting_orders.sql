@@ -394,13 +394,19 @@ SETTINGS join_use_nulls = 1;
 SELECT 'full_sorting_merge, right key', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
 FROM (EXPLAIN PLAN SELECT sum(sorted2.k) FROM sorted1 LEFT JOIN sorted2 ON sorted1.k = sorted2.k)
 SETTINGS join_use_nulls = 1, join_algorithm = 'full_sorting_merge';
+SELECT 'hash, right key', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted2.k) FROM sorted1 LEFT JOIN sorted2 ON sorted1.k = sorted2.k)
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+SELECT 'hash, FULL keys', countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN SELECT sum(sorted1.k) + sum(sorted2.k) FROM sorted1 FULL JOIN sorted2 ON sorted1.k = sorted2.k)
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 
 DROP TABLE IF EXISTS outer_a;
 DROP TABLE IF EXISTS outer_b;
 DROP TABLE IF EXISTS outer_c;
-CREATE TABLE outer_a (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
-CREATE TABLE outer_b (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
-CREATE TABLE outer_c (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE outer_a (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
+CREATE TABLE outer_b (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
+CREATE TABLE outer_c (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
 -- `outer_b` has half of the keys of `outer_a`, the keys divisible by 10 twice, and keys `outer_a` does not have.
 INSERT INTO outer_a SELECT number, number FROM numbers(1000);
 INSERT INTO outer_b SELECT number * 2, number * 2 FROM numbers(1000);
@@ -411,16 +417,33 @@ SET param__internal_join_table_stat_hints = '{
     "outer_b": { "cardinality": 50000000, "distinct_keys": { "k": 50000000 } },
     "outer_c": { "cardinality": 50000000, "distinct_keys": { "k": 50000000 } }
 }';
+SET max_threads = 4;
 
 SELECT '-- results equal those of the hash join, with join_use_nulls = 0 and 1';
 -- With join_use_nulls = 1 the default plans are merge joins sharded on toNullable(k), so that hash join is not sharded.
 SELECT if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 'hash join') FROM (EXPLAIN PLAN
     SELECT count() FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k)
 WHERE explain LIKE '%Algorithm:%';
+SELECT 'RIGHT', if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 'hash join') FROM (EXPLAIN PLAN
+    SELECT count() FROM outer_a AS a RIGHT JOIN outer_b AS b ON a.k = b.k)
+WHERE explain LIKE '%Algorithm:%';
+SELECT 'FULL', if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 'hash join') FROM (EXPLAIN PLAN
+    SELECT count() FROM outer_a AS a FULL JOIN outer_b AS b ON a.k = b.k)
+WHERE explain LIKE '%Algorithm:%';
+SELECT 'ANY LEFT', if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 'hash join') FROM (EXPLAIN PLAN
+    SELECT count(), sum(b.v) FROM outer_a AS a ANY LEFT JOIN outer_b AS b ON a.k = b.k)
+WHERE explain LIKE '%Algorithm:%';
+SELECT 'ANY RIGHT', if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 'hash join') FROM (EXPLAIN PLAN
+    SELECT count(), sum(a.v) FROM outer_a AS a ANY RIGHT JOIN outer_b AS b ON a.k = b.k)
+WHERE explain LIKE '%Algorithm:%';
 SELECT countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
 FROM (EXPLAIN PLAN
     SELECT count() FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON a.k = c.k)
 SETTINGS join_use_nulls = 1;
+SELECT countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%'), countIf(explain LIKE '%Sharding:%')
+FROM (EXPLAIN PLAN
+    SELECT count(), sum(b.k) FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k)
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 
 SELECT 'LEFT', 0, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k
@@ -434,6 +457,9 @@ SETTINGS join_use_nulls = 1;
 SELECT 'LEFT', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 1, join_algorithm = 'hash', query_plan_join_shard_by_pk_ranges = 0;
+SELECT 'LEFT', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
+FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 SELECT 'RIGHT', 0, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a RIGHT JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 0;
@@ -458,6 +484,9 @@ SETTINGS join_use_nulls = 1;
 SELECT 'FULL', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a FULL JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 1, join_algorithm = 'hash', query_plan_join_shard_by_pk_ranges = 0;
+SELECT 'FULL', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
+FROM outer_a AS a FULL JOIN outer_b AS b ON a.k = b.k
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 SELECT 'ANY LEFT', 0, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL)
 FROM outer_a AS a ANY LEFT JOIN outer_b AS b ON a.k = b.k
 SETTINGS join_use_nulls = 0;
@@ -505,6 +534,21 @@ FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON 
 SETTINGS join_use_nulls = 1;
 SELECT 'chain on b.k', 1, count(), sum(a.k), sum(b.k), sum(a.v), sum(b.v), countIf(a.k IS NULL), countIf(b.k IS NULL), sum(c.k), sum(c.v), countIf(c.k IS NULL)
 FROM outer_a AS a LEFT JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON b.k = c.k
+SETTINGS join_use_nulls = 1, join_algorithm = 'hash', query_plan_join_shard_by_pk_ranges = 0;
+SELECT countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%')
+FROM (EXPLAIN PLAN
+    SELECT count() FROM outer_a AS a JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON b.k = c.k);
+SELECT 'inner then LEFT', 0, count(), sum(a.k), sum(b.k), sum(c.k), sum(c.v), countIf(c.k IS NULL)
+FROM outer_a AS a JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON b.k = c.k
+SETTINGS join_use_nulls = 0;
+SELECT 'inner then LEFT', 0, count(), sum(a.k), sum(b.k), sum(c.k), sum(c.v), countIf(c.k IS NULL)
+FROM outer_a AS a JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON b.k = c.k
+SETTINGS join_use_nulls = 0, join_algorithm = 'hash';
+SELECT 'inner then LEFT', 1, count(), sum(a.k), sum(b.k), sum(c.k), sum(c.v), countIf(c.k IS NULL)
+FROM outer_a AS a JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON b.k = c.k
+SETTINGS join_use_nulls = 1;
+SELECT 'inner then LEFT', 1, count(), sum(a.k), sum(b.k), sum(c.k), sum(c.v), countIf(c.k IS NULL)
+FROM outer_a AS a JOIN outer_b AS b ON a.k = b.k LEFT JOIN outer_c AS c ON b.k = c.k
 SETTINGS join_use_nulls = 1, join_algorithm = 'hash', query_plan_join_shard_by_pk_ranges = 0;
 
 DROP TABLE outer_a;
