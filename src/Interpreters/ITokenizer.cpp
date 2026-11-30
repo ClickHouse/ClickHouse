@@ -487,13 +487,15 @@ String SplitByRegexpTokenizer::getDescription() const
     return fmt::format("{}({})", getName(), quoteString(regexp_str));
 }
 
-RegexpMaskedTokenizer::RegexpMaskedTokenizer(std::shared_ptr<const ITokenizer> base_, std::shared_ptr<const TokenMasks> masks_)
+RegexpMaskedTokenizer::RegexpMaskedTokenizer(
+    std::shared_ptr<const ITokenizer> base_, const std::vector<String> & builtin_mask_names, const std::vector<String> & custom_masks)
     : ITokenizerHelper(Type::RegexpMasked)
     , base(std::move(base_))
-    , masks(std::move(masks_))
 {
     if (!isSupportedBase(*base))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unsupported base tokenizer of '{}': '{}'", getName(), base->getDescription());
+
+    masks = std::make_shared<const TokenMasks>(builtin_mask_names, custom_masks, getSeparators());
 }
 
 bool RegexpMaskedTokenizer::isSupportedBase(const ITokenizer & base)
@@ -501,7 +503,20 @@ bool RegexpMaskedTokenizer::isSupportedBase(const ITokenizer & base)
     if (base.getType() == Type::SplitByNonAlpha)
         return true;
 
-    return base.getType() == Type::SplitByString && assert_cast<const SplitByStringTokenizer &>(base).allSeparatorsSingleByte();
+    if (base.getType() != Type::SplitByString)
+        return false;
+
+    const auto & split_by_string = assert_cast<const SplitByStringTokenizer &>(base);
+    if (!split_by_string.allSeparatorsSingleByte())
+        return false;
+
+    for (size_t byte = 0x80; byte < 0x100; ++byte)
+    {
+        if (split_by_string.getSeparatorFirstBytes().contains(static_cast<char>(byte)))
+            return false;
+    }
+
+    return true;
 }
 
 String RegexpMaskedTokenizer::getDescription() const
@@ -519,8 +534,10 @@ String RegexpMaskedTokenizer::getDescription() const
     };
 
     String result = fmt::format("{}({}, masks = [{}]", getName(), base->getDescription(), quote_all(masks->getBuiltinNames()));
+
     if (!masks->getCustomPatterns().empty())
         result += fmt::format(", custom_masks = [{}]", quote_all(masks->getCustomPatterns()));
+
     return result + ")";
 }
 

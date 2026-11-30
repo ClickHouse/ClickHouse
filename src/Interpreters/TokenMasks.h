@@ -18,7 +18,8 @@ namespace DB
 
 /// The masks of the `regexpMasked` tokenizer: regular expressions for values such as an IP address, a UUID or a
 /// timestamp, whose matches become single tokens. `matchAt` returns the length of the longest match of any mask
-/// anchored at a position.
+/// anchored at a position that ends where a token of the base tokenizer ends: the match does not end with a separator,
+/// and a separator or the end of the input follows it.
 ///
 /// There are two groups of masks:
 ///   - built-in masks, selected by name (`getBuiltinMaskNames`). A name may stand for several patterns.
@@ -30,7 +31,9 @@ namespace DB
 class TokenMasks
 {
 public:
-    TokenMasks(const std::vector<String> & builtin_names_, const std::vector<String> & custom_patterns_);
+    /// `separators_` are the separators of the base tokenizer. They must be ASCII: a separator is matched by RE2 after
+    /// a custom mask, and a single byte above 0x7F is not a character in UTF-8 mode.
+    TokenMasks(const std::vector<String> & builtin_names_, const std::vector<String> & custom_patterns_, const ByteSetLookup & separators_);
     ~TokenMasks();
 
     /// The names of all built-in masks, in canonical order.
@@ -57,8 +60,8 @@ public:
         const char * no_match_until[MAX_BUILTIN_PATTERNS] = {};
     };
 
-    /// Returns the length of the longest match of any mask that starts at `data`, or 0 if there is none.
-    /// The calls of one scan pass the same `state` and increasing `data`.
+    /// Returns the length of the longest match of any mask that starts at `data` and ends at a base-token end, or 0 if
+    /// there is none. The calls of one scan pass the same `state` and increasing `data`.
     size_t matchAt(const char * data, size_t length, ScanState & state) const;
 
     static constexpr size_t MAX_CUSTOM_MASKS = 64;
@@ -86,13 +89,18 @@ private:
     std::vector<String> builtin_names;
     std::vector<String> custom_patterns;
 
+    ByteSetLookup separators;
+
     /// The patterns of the selected built-in masks. They are compiled once per process.
     std::vector<const BuiltinPattern *> builtin_patterns;
+    /// For the built-in patterns matched by RE2, the pattern followed by a separator, or nullptr.
+    std::vector<std::unique_ptr<re2::RE2>> builtin_patterns_before_separator;
     /// For each byte, bit `i` is set if `builtin_patterns[i]` can match at a position holding it.
     UInt16 builtin_candidates[256] = {};
 
-    /// The alternation of all custom patterns, or nullptr.
+    /// The alternation of all custom patterns, and the alternation followed by a separator, or nullptr.
     std::unique_ptr<re2::RE2> custom;
+    std::unique_ptr<re2::RE2> custom_before_separator;
     ByteSetLookup custom_first_bytes;
 
     /// The union of the first bytes of all masks.

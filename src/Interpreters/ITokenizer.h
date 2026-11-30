@@ -745,7 +745,7 @@ struct TokenSpan
 {
     size_t offset;
     size_t length;
-    /// True if the token is a mask match (with its extension to the next separator), false if it is a base token.
+    /// True if the token is a mask match, false if it is a base token.
     bool masked;
 };
 
@@ -754,18 +754,22 @@ struct TokenSpan
 /// for the masks.
 ///
 /// The input is scanned left to right. A separator byte of the base tokenizer is skipped. At any other position,
-/// a base-token start, the masks are tried anchored there and the longest match wins. The match is extended to the next
-/// separator or to the end of the input, and is one token. Without a match, the base token is emitted.
+/// a base-token start, the masks are tried anchored there, and the longest match that ends where a base token ends (it
+/// does not end with a separator, and a separator or the end of the input follows) is one token. Without such a match,
+/// the base token is emitted.
 ///
-/// So tokens are never adjacent, the text between two tokens consists of separators, and a token consists of whole base
-/// tokens. The tokens of a piece of text cut at token boundaries do not depend on the text around it. Multi-byte
-/// separators are not supported: they can overlap, so a match ending inside a run of them would resplit the run.
+/// So tokens are never adjacent, a token begins and ends with a base token and consists of whole base tokens and the
+/// separators between them, the text between two tokens consists of separators, and a masked token is exactly a match
+/// of a mask. The tokens of a piece of text cut at a token boundary do not depend on the text around it: the piece has
+/// the same base-token ends before the cut. A match that may end at a separator would break this: in `50%x` it does not
+/// end at `%`, but in the piece `50%` cut before `x` it would. Multi-byte separators are not supported: they can
+/// overlap, so a match ending inside a run of them would resplit the run. Separators must be ASCII, see `TokenMasks`.
 struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokenizer>
 {
-    /// `base_` must satisfy `isSupportedBase`.
-    RegexpMaskedTokenizer(std::shared_ptr<const ITokenizer> base_, std::shared_ptr<const TokenMasks> masks_);
+    /// `base_` must satisfy `isSupportedBase`. The arguments of `TokenMasks` are checked there.
+    RegexpMaskedTokenizer(std::shared_ptr<const ITokenizer> base_, const std::vector<String> & builtin_mask_names, const std::vector<String> & custom_masks);
 
-    /// `SplitByNonAlphaTokenizer` or `SplitByStringTokenizer` with single-byte separators.
+    /// `SplitByNonAlphaTokenizer` or `SplitByStringTokenizer` with single-byte ASCII separators.
     static bool isSupportedBase(const ITokenizer & base);
 
     static const char * getName() { return "regexpMasked"; }
@@ -807,12 +811,14 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
             if (start < previous_token_end)
                 return false;
 
-            size_t masked_end = masks->mayStartWith(data[start]) ? matchAndExtend(separators, data, length, start, end, scan_state) : 0;
-            if (masked_end)
-                end = masked_end;
+            /// A match that ends at a base-token end covers the whole base token.
+            /// `matchAt` is out of line, which keeps the loop over base tokens small.
+            const size_t match_length = masks->mayStartWith(data[start]) ? masks->matchAt(data + start, length - start, scan_state) : 0;
+            if (match_length)
+                end = start + match_length;
 
             previous_token_end = end;
-            return callback(TokenSpan{start, end - start, masked_end != 0});
+            return callback(TokenSpan{start, end - start, match_length != 0});
         };
 
         size_t token_start = 0;
@@ -863,20 +869,6 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
     }
 
 private:
-    /// Tries the masks at the base token `[start, end)`. Returns the end of the match extended to the next separator,
-    /// or 0 if no mask matches. Out of line, to keep the loop over base tokens small.
-    NO_INLINE size_t matchAndExtend(const ByteSetLookup & separators, const char * data, size_t length, size_t start, size_t end, TokenMasks::ScanState & scan_state) const
-    {
-        size_t match_length = masks->matchAt(data + start, length - start, scan_state);
-        if (match_length == 0)
-            return 0;
-
-        if (match_length <= end - start)
-            return end;
-
-        return separators.find<true>(data + start + match_length, data + length) - data;
-    }
-
     const ByteSetLookup & getSeparators() const
     {
         if (base->getType() == Type::SplitByNonAlpha)

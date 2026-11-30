@@ -175,6 +175,11 @@ const std::vector<String> & tokenizerDefinitions()
         "regexpMasked(splitByString([' ', ',']))",
         "regexpMasked(splitByString([',', ' ', ':']), custom_masks = ['a,', 'x::'])",
         "regexpMasked(splitByString(['a', 'b']), masks = [], custom_masks = ['za', 'f.'])",
+        /// Separators inside the matches of the built-in masks.
+        "regexpMasked(splitByString(['a', '0', '.', '/']))",
+        /// Custom masks whose matches may end inside a run of separators.
+        R"(regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['x+[:.]*x?', 'a\\.*b?']))",
+        "regexpMasked(splitByString([',', ' ']), custom_masks = ['a[, ]*b?'])",
     };
     return definitions;
 }
@@ -222,7 +227,8 @@ TEST(RegexpMaskedTokenizer, BuiltinMasks)
     /// number
     check("x=-5", {"x", "<5>"});
     check("kill -9", {"kill", "<9>"});
-    check("delta +3.2e5 and 45%", {"delta", "<3.2e5>", "and", "<45%>"});
+    /// `%` is a separator of `splitByNonAlpha`, and a match does not end with a separator.
+    check("delta +3.2e5 and 45%", {"delta", "<3.2e5>", "and", "<45>"});
     check("1.5ms", {"<1.5ms>"});
 
     /// path
@@ -253,9 +259,20 @@ TEST(RegexpMaskedTokenizer, Rules)
     check("regexpMasked(splitByNonAlpha)", "2026-11-05", {"<2026-11-05>"});
     check("regexpMasked(splitByNonAlpha, masks = ['number'])", "2026-11-05", {"<2026>", "<11>", "<05>"});
 
-    /// A match is extended to the next separator.
-    check("regexpMasked(splitByNonAlpha)", "10.0.0.1x", {"<10.0.0.1x>"});
-    check("regexpMasked(splitByNonAlpha)", "50%x 50%", {"<50%x>", "<50%>"});
+    /// A match must end where a base token ends. Otherwise the longest shorter match that does wins, possibly of another
+    /// mask, and without one the base token is emitted.
+    check("regexpMasked(splitByNonAlpha, masks = ['ip'])", "10.0.0.1x", {"10", "0", "0", "1x"});
+    check("regexpMasked(splitByNonAlpha)", "10.0.0.1x", {"<10.0>", "<0.1x>"});
+    check("regexpMasked(splitByNonAlpha)", "deadbeef1x", {"deadbeef1x"});
+
+    /// A match does not end with a separator, wherever it is: the separators after a value stay separators.
+    check("regexpMasked(splitByNonAlpha)", "50%x 50% 50%", {"<50>", "x", "<50>", "<50>"});
+    check("regexpMasked(splitByNonAlpha)", "/var/log/x.", {"<var/log/x>"});
+    check("regexpMasked(splitByString([' ']))", "50%x 50%", {"50%x", "<50%>"});
+
+    /// Separators are matched case-sensitively, unlike masks.
+    check("regexpMasked(splitByString(['b']), masks = [], custom_masks = ['ab?'])", "abc", {"<a>", "c"});
+    check("regexpMasked(splitByString(['b']), masks = [], custom_masks = ['ab?'])", "aBc", {"aBc"});
 
     /// Masks are tried only at base-token starts, not inside a base token or at a separator.
     check("regexpMasked(splitByNonAlpha)", "xyz123 -5", {"xyz123", "<5>"});
@@ -263,9 +280,12 @@ TEST(RegexpMaskedTokenizer, Rules)
 
     /// Separators of `splitByString`.
     check("regexpMasked(splitByString([',', ' ']))", "a, 10.0.0.1, b", {"a", "<10.0.0.1>", "b"});
-    /// A match that ends inside a run of separators ends there, and the next token is the next base token.
-    check("regexpMasked(splitByString([',', ' ']), masks = [], custom_masks = ['foo,'])", "foo, bar, baz", {"<foo,>", "bar", "baz"});
-    check("regexpMasked(splitByString(['-']), masks = [], custom_masks = ['ab-'])", "ab---cd", {"<ab->", "cd"});
+    /// A match that would end inside or at the end of a run of separators is not taken, a shorter one is.
+    check("regexpMasked(splitByString([',', ' ']), masks = [], custom_masks = ['foo,'])", "foo, bar, baz", {"foo", "bar", "baz"});
+    check("regexpMasked(splitByString([',', ' ']), masks = [], custom_masks = ['foo,? ?b?'])", "foo, bar", {"<foo>", "bar"});
+    check("regexpMasked(splitByString(['-']), masks = [], custom_masks = ['ab-+(?:cd)?'])", "ab---cd", {"<ab---cd>"});
+    check("regexpMasked(splitByString(['-']), masks = [], custom_masks = ['ab-+(?:cd)?'])", "ab---x", {"ab", "x"});
+    check("regexpMasked(splitByString(['-']), masks = [], custom_masks = ['ab-+'])", "ab---cd", {"ab", "cd"});
 
     /// Custom masks are case-insensitive.
     check("regexpMasked(splitByNonAlpha, masks = [], custom_masks = ['sess_[0-9a-f]{4}'])", "SESS_9F2C ok", {"<SESS_9F2C>", "ok"});
@@ -306,7 +326,7 @@ TEST(RegexpMaskedTokenizer, Properties)
             if (no_masks)
                 EXPECT_EQ(tokens, getTokens(base, input));
 
-            /// Spans are ordered, non-empty and separated by whole separators.
+            /// Spans are ordered, non-empty, do not begin or end with a separator and are separated by whole separators.
             size_t previous_end = 0;
             for (size_t i = 0; i < spans.size(); ++i)
             {
@@ -316,6 +336,9 @@ TEST(RegexpMaskedTokenizer, Properties)
                 ASSERT_GE(span.offset, previous_end);
                 if (i > 0)
                     EXPECT_GT(span.offset, previous_end) << "adjacent tokens";
+                EXPECT_FALSE(consistsOfSeparators(base, input, span.offset, span.offset + 1)) << "token " << i << " begins with a separator";
+                EXPECT_FALSE(consistsOfSeparators(base, input, span.offset + span.length - 1, span.offset + span.length))
+                    << "token " << i << " ends with a separator";
                 EXPECT_TRUE(consistsOfSeparators(base, input, previous_end, span.offset)) << "gap before token " << i;
                 previous_end = span.offset + span.length;
             }
@@ -453,6 +476,7 @@ TEST(RegexpMaskedTokenizer, Validation)
     expect_rejected("regexpMasked(splitByString([', ']))");
     expect_rejected("regexpMasked(splitByString([' ', '::']))");
     expect_rejected("regexpMasked(splitByString(['\xE2\x80\x94']))");
+    expect_rejected("regexpMasked(splitByString([' ', '\xFF']))");
     expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['('])");
     expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = [''])");
     expect_rejected("regexpMasked(splitByNonAlpha, custom_masks = ['a*'])");
@@ -536,8 +560,9 @@ TEST(RegexpMaskedTokenizer, FirstBytes)
     EXPECT_EQ(first_bytes("\xD0\x96"), "\xD0");
 }
 
-/// Each built-in mask gives exactly the longest match of its regular expressions, at every position, from any scan state
-/// reached by scanning from the left: the prechecks, the hand-written matchers and the skipped starts are exact.
+/// Each built-in mask gives exactly the longest match of its regular expressions that ends at a base-token end, at every
+/// position, from any scan state reached by scanning from the left, for several sets of separators: the prechecks, the
+/// hand-written matchers and the skipped starts are exact.
 TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
 {
     re2::RE2::Options options;
@@ -552,31 +577,57 @@ TEST(RegexpMaskedTokenizer, BuiltinMasksMatchTheirRegexps)
         ASSERT_TRUE(patterns.back().second->ok()) << spec.pattern;
     }
 
+    /// The longest match is found first, then every shorter prefix of it that ends at a base-token end is tried as a whole match.
+    auto longest_to_base_token_end = [](const re2::RE2 & re, bool needs_digit, std::string_view text, const ByteSetLookup & separators)
+    {
+        std::string_view match;
+        if (!re.Match(text, 0, text.size(), re2::RE2::ANCHOR_START, &match, 1))
+            return size_t{0};
+
+        for (size_t end = match.size(); end > 0; --end)
+        {
+            if (!separators.contains(text[end - 1]) && (end == text.size() || separators.contains(text[end]))
+                && re.Match(text, 0, end, re2::RE2::ANCHOR_BOTH, nullptr, 0)
+                && (!needs_digit || std::ranges::any_of(text.substr(0, end), [](char c) { return isNumericASCII(c); })))
+                return end;
+        }
+        return size_t{0};
+    };
+
+    const std::vector<std::pair<String, ByteSetLookup>> separator_sets = {
+        {"splitByNonAlpha", SplitByNonAlphaTokenizer::separator_chars},
+        {"' ,'", ByteSetLookup::fromPredicate([](char c) { return c == ' ' || c == ','; })},
+        /// Inside the matches of the masks.
+        {"'a0.:/'", ByteSetLookup::fromPredicate([](char c) { return c == 'a' || c == '0' || c == '.' || c == ':' || c == '/'; })},
+        {"none", ByteSetLookup{}},
+    };
+
     std::mt19937 rng(1); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): deterministic test data
     std::vector<String> inputs = corpus();
-    for (size_t i = 0; i < 5000; ++i)
+    for (size_t i = 0; i < 3000; ++i)
         inputs.push_back(randomString(rng, 40));
 
-    for (const auto & mask : TokenMasks::getBuiltinMaskNames())
+    for (const auto & [separators_name, separators] : separator_sets)
     {
-        TokenMasks masks({mask}, {});
-        for (const auto & input : inputs)
+        for (const auto & mask : TokenMasks::getBuiltinMaskNames())
         {
-            TokenMasks::ScanState scan_state;
-            for (size_t pos = 0; pos < input.size(); ++pos)
+            TokenMasks masks({mask}, {}, separators);
+            for (const auto & input : inputs)
             {
-                const std::string_view text = std::string_view(input).substr(pos);
-                size_t expected = 0;
-                for (const auto & [spec, re] : patterns)
+                TokenMasks::ScanState scan_state;
+                for (size_t pos = 0; pos < input.size(); ++pos)
                 {
-                    std::string_view match;
-                    if (spec.mask == mask && re->Match(text, 0, text.size(), re2::RE2::ANCHOR_START, &match, 1)
-                        && (!spec.needs_digit || std::ranges::any_of(match, [](char c) { return isNumericASCII(c); })))
-                        expected = std::max(expected, match.size());
-                }
+                    const std::string_view text = std::string_view(input).substr(pos);
+                    size_t expected = 0;
+                    for (const auto & [spec, re] : patterns)
+                    {
+                        if (spec.mask == mask)
+                            expected = std::max(expected, longest_to_base_token_end(*re, spec.needs_digit, text, separators));
+                    }
 
-                EXPECT_EQ(masks.mayStartWith(text[0]) ? masks.matchAt(text.data(), text.size(), scan_state) : 0, expected)
-                    << mask << " at " << pos << " of '" << input << "'";
+                    EXPECT_EQ(masks.mayStartWith(text[0]) ? masks.matchAt(text.data(), text.size(), scan_state) : 0, expected)
+                        << mask << " with separators " << separators_name << " at " << pos << " of '" << input << "'";
+                }
             }
         }
     }
@@ -593,8 +644,9 @@ TEST(RegexpMaskedTokenizer, LinearTime)
     for (size_t i = 0; i < n; ++i)
         repeated += "a.";
 
+    /// The last one is a path whose last segment is not followed by a separator.
     for (const auto & [input, expected_count] : std::vector<std::pair<String, size_t>>{
-             {repeated, n}, {repeated + "/b/", n + 1}, {"x/" + repeated, n + 1}, {repeated + ":/", n}})
+             {repeated, n}, {repeated + "/b/", n + 1}, {"x/" + repeated, n + 1}, {repeated + ":/", n}, {repeated + "/b/c\xC3\xA9", n + 2}})
     {
         size_t count = 0;
         masked.forEachSpan(input.data(), input.size(), [&](const TokenSpan &) { ++count; return false; });
@@ -633,4 +685,17 @@ TEST(RegexpMaskedTokenizer, LinearTime)
         hex_tokenizer->stringToTokens(hex_run.data(), hex_run.size(), tokens);
         EXPECT_EQ(tokens.size(), n / 4) << definition;
     }
+
+    /// A URL whose scheme contains the separators, not followed by a separator: every base token in the scheme starts
+    /// a `url` candidate that spans the rest of the scheme and is rejected.
+    auto url_tokenizer = makeTokenizer("regexpMasked(splitByString(['.']), masks = ['url'])");
+    const String url = repeated + "://x y";
+    size_t count = 0;
+    asMasked(*url_tokenizer).forEachSpan(url.data(), url.size(), [&](const TokenSpan & span)
+    {
+        EXPECT_FALSE(span.masked);
+        ++count;
+        return false;
+    });
+    EXPECT_EQ(count, n + 1);
 }

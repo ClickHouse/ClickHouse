@@ -15,6 +15,9 @@ SELECT tokens('[04/Nov/2026:10:15:30 +0000] read /var/lib/clickhouse/x.bin, 0x7f
 SELECT tokens('user=alice session=sess_9f2c1a7b3d4e5f60 took 1.5GB', 'regexpMasked(splitByNonAlpha, custom_masks = [''sess_[0-9a-f]{16}''])');
 SELECT tokens('a, 10.0.0.1, b c', 'regexpMasked(splitByString(['','', '' '']))');
 SELECT tokens('', 'regexpMasked(splitByNonAlpha)');
+-- A match must end where a base token ends, otherwise a shorter match or the base token is taken.
+SELECT tokens('10.0.0.1x 50%x 50% deadbeef1x', 'regexpMasked(splitByNonAlpha)');
+SELECT tokens('10.0.0.1x', 'regexpMasked(splitByNonAlpha, masks = [''ip''])');
 -- A long needle whose every token starts a would-be path: tokenizing it must stay linear.
 SELECT hasAllTokens('a', repeat('a.', 100000), 'regexpMasked(splitByNonAlpha)'), hasAnyTokens('b', repeat('a.', 100000) || '/b/', 'regexpMasked(splitByNonAlpha)');
 -- Separators inside a run of hexadecimal digits: every token starts a `hex` candidate that is rejected for lack of a digit.
@@ -29,6 +32,7 @@ SELECT tokens('a', 'regexpMasked(splitByNonAlpha, splitByNonAlpha)'); -- { serve
 SELECT tokens('a', 'regexpMasked(ngrams)'); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('a', 'regexpMasked(splitByString(['', '']))'); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('a', 'regexpMasked(splitByString(['' '', ''—'']))'); -- { serverError BAD_ARGUMENTS }
+SELECT tokens('a', 'regexpMasked(splitByString(['' '', ''\xFF'']))'); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('a', 'regexpMasked(splitByNonAlpha, custom_masks = [''a*''])'); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('a', 'regexpMasked(splitByNonAlpha, custom_masks = [''^a''])'); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('a', 'regexpMasked(splitByNonAlpha, custom_masks = [''(''])'); -- { serverError BAD_ARGUMENTS }
@@ -148,7 +152,9 @@ INSERT INTO tab SELECT * FROM tab_ref;
 
 SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, 'sess_9f2c1a7b3d4e5f60') SETTINGS force_data_skipping_indices = 'idx';
 SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, ['sess']) SETTINGS force_data_skipping_indices = 'idx';
+-- `took 20` is followed by `m`, so it is not a token in `took 20ms`, while `took 1` is followed by a separator in `took 1.5GB`.
 SELECT groupArray(id) FROM tab WHERE hasAnyTokens(message, ['took 1', 'took 20ms']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, ['took', '20ms']) SETTINGS force_data_skipping_indices = 'idx';
 -- Without the `number` mask, the digits are base tokens.
 SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, ['30000']) SETTINGS force_data_skipping_indices = 'idx';
 -- The same custom masks in a different order are the same tokenizer.

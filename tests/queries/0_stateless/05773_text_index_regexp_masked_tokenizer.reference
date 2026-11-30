@@ -7,6 +7,8 @@ tokens
 ['user','alice','session','sess_9f2c1a7b3d4e5f60','took','1.5GB']
 ['a','10.0.0.1','b','c']
 []
+['10.0','0.1x','50','x','50','deadbeef1x']
+['10','0','0','1x']
 1	1
 32000
 Rejected definitions
@@ -49,7 +51,8 @@ After ATTACH
 Selected and custom masks
 [3]
 []
-[3,4]
+[3]
+[4]
 [1]
 [1,9]
 splitByString base

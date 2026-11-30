@@ -406,7 +406,7 @@ static void registerTokenizers(TokenizerFactory & factory)
         {
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "Tokenizer '{}' supports only '{}' and '{}' with single-byte separators as the base tokenizer, got: '{}'",
+                "Tokenizer '{}' supports only '{}' and '{}' with single-byte ASCII separators as the base tokenizer, got: '{}'",
                 tokenizer_name, SplitByNonAlphaTokenizer::getExternalName(), SplitByStringTokenizer::getExternalName(),
                 base->getDescription());
         }
@@ -452,11 +452,8 @@ static void registerTokenizers(TokenizerFactory & factory)
             *target = get_strings(value, key_name);
         }
 
-        auto token_masks = std::make_shared<const TokenMasks>(
-            masks.value_or(TokenMasks::getBuiltinMaskNames()),
-            custom_masks.value_or(std::vector<String>{}));
-
-        return std::make_unique<RegexpMaskedTokenizer>(std::move(base), std::move(token_masks));
+        return std::make_unique<RegexpMaskedTokenizer>(
+            std::move(base), masks.value_or(TokenMasks::getBuiltinMaskNames()), custom_masks.value_or(std::vector<String>{}));
     };
 
     factory.registerTokenizer(RegexpMaskedTokenizer::getName(), ITokenizer::Type::RegexpMasked, regexp_masked_creator);
