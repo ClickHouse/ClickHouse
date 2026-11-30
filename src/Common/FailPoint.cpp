@@ -90,6 +90,7 @@ static struct InitFiu
     ONCE(smt_detach_part_replica_set_change_before_commit) \
     ONCE(smt_add_part_sleep_after_add_before_commit) \
     ONCE(smt_sleep_in_constructor) \
+    ONCE(cache_dictionary_update_sleep) \
     ONCE(meta_in_keeper_create_metadata_failure) \
     ONCE(smt_insert_retry_timeout) \
     ONCE(smt_insert_fake_hardware_error) \
@@ -104,6 +105,7 @@ static struct InitFiu
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
     ONCE(merge_tree_refresh_parts_throw_once) \
+    ONCE(merge_tree_refresh_parts_commit_throw_once) \
     REGULAR(patch_part_index_write_empty) \
     ONCE(s3_read_buffer_throw_expired_token) \
     ONCE(s3_send_request_throw_expired_token) \
@@ -191,6 +193,8 @@ static struct InitFiu
     REGULAR(database_catalog_throw_on_table_shutdown) \
     REGULAR(database_catalog_throw_on_table_prepare_shutdown) \
     REGULAR(database_replicated_throw_on_stop_replication) \
+    REGULAR(database_replicated_fail_active_node_removal_on_shutdown) \
+    REGULAR(database_replicated_fail_active_node_removal_nonretryable) \
     REGULAR(database_catalog_shutdown_sleep_per_table) \
     REGULAR(dummy_failpoint) \
     ONCE(system_log_pipeline_fail_after_smt_restore) \
@@ -283,6 +287,7 @@ static struct InitFiu
     PAUSEABLE_ONCE(keepermap_create_pause_before_drop_lock_version) \
     REGULAR(keeper_fault_on_watch_request) \
     REGULAR(keeper_shutdown_delay_before_queue_check) \
+    REGULAR(keeper_http_four_letter_command_delay) \
     REGULAR(keeper_shutdown_throw_after_flag) \
     REGULAR(lazy_pipe_fds_fail_close) \
     REGULAR(claim_inject_stale_part_dir) \
@@ -294,6 +299,7 @@ static struct InitFiu
     PAUSEABLE_ONCE(completed_pipeline_pause_before_teardown) \
     PAUSEABLE(system_replicas_schedule_requests_pause) \
     PAUSEABLE(stop_moving_part_before_swap_with_active) \
+    PAUSEABLE(merge_tree_commit_pause_before_removing_covered_parts) \
     REGULAR(replicated_merge_tree_all_replicas_stale) \
     REGULAR(zero_copy_lock_zk_fail_before_op) \
     REGULAR(zero_copy_lock_zk_fail_after_op) \
@@ -343,6 +349,8 @@ static struct InitFiu
     PAUSEABLE_ONCE(iceberg_writes_pause_before_commit) \
     ONCE(iceberg_writes_lose_metadata_commit_response) \
     ONCE(iceberg_writes_lose_metadata_commit_request) \
+    ONCE(iceberg_mutation_lose_metadata_commit_response) \
+    ONCE(iceberg_mutation_lose_metadata_commit_request) \
     PAUSEABLE_ONCE(glue_catalog_pause_before_update_table) \
     REGULAR(iceberg_slow_manifest_read) \
     PAUSEABLE_ONCE(iceberg_drop_partition_pause_after_discovery) \
@@ -548,6 +556,7 @@ static struct InitFiu
     PAUSEABLE_ONCE(context_auxiliary_zookeeper_connection_attempt_pause) \
     PAUSEABLE_ONCE(wasm_module_manager_pause_after_compile) \
     REGULAR(replicated_database_status_finished_node_missing) \
+    REGULAR(replicated_database_status_finished_node_fallback_get_fault) \
     PAUSEABLE_ONCE(rmt_cancel_removed_parts_check_pause_in_gap) \
     PAUSEABLE_ONCE(limit_by_sorted_stream_transform_pause) \
     PAUSEABLE_ONCE(limit_by_transform_pause) \
