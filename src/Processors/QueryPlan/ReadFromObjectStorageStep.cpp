@@ -72,6 +72,8 @@ namespace Setting
     extern const SettingsBool azure_validate_etag_on_read;
     extern const SettingsBool use_query_condition_cache;
     extern const SettingsBool use_query_condition_cache_for_top_k;
+    extern const SettingsInt64 delta_lake_snapshot_start_version;
+    extern const SettingsInt64 delta_lake_snapshot_end_version;
     extern const SettingsUInt64 read_in_order_two_level_merge_threshold;
     extern const SettingsBool compile_sort_description;
     extern const SettingsUInt64 min_count_to_compile_sort_description;
@@ -593,7 +595,6 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     if (pipe.empty())
         pipe = Pipe(std::make_shared<NullSource>(std::make_shared<const Block>(info.source_header)));
 
-    size_t output_ports = pipe.numOutputPorts();
     const bool parallelize_output = context->getSettingsRef()[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
     const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
@@ -603,8 +604,13 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     const bool format_allows_parallelize = configuration->isDataLakeConfiguration()
         ? FormatFactory::instance().checkParallelizeOutputAfterReadingForAnyFormat(context)
         : FormatFactory::instance().checkParallelizeOutputAfterReading(configuration->format, context);
-    if (parallelize_output && format_allows_parallelize && output_ports > 0 && output_ports < resize_to)
-        pipe.resize(resize_to);
+    /// A table with a sorting key may be read in order, which needs each stream kept.
+    if (parallelize_output && parallelize_output_after_reading && format_allows_parallelize)
+        resizeOutputAfterReading(
+            pipe,
+            resize_to,
+            /* keep_streams = */ need_only_count || storage_snapshot->metadata->hasSortingKey(),
+            build_settings.min_outstreams_per_resize_after_split);
 
     for (const auto & processor : pipe.getProcessors())
         processors.emplace_back(processor);
@@ -723,6 +729,11 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
     /// from the name of the table, while the entries are keyed by its UUID, which a `RENAME TABLE` keeps.
     if (info.requested_virtual_columns.contains("_tags") || info.requested_virtual_columns.contains("_time")
         || info.requested_virtual_columns.contains("_table"))
+        return {};
+
+    /// The change data feed of a Delta Lake table reads the data files of a range of versions, not of the
+    /// pinned snapshot, so the snapshot does not identify them.
+    if (settings[Setting::delta_lake_snapshot_start_version] != -1 || settings[Setting::delta_lake_snapshot_end_version] != -1)
         return {};
 
     /// The rows the reader drops besides those of the TopN filter must be dropped by a condition the
