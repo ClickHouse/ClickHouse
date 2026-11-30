@@ -90,6 +90,7 @@ static struct InitFiu
     ONCE(smt_detach_part_replica_set_change_before_commit) \
     ONCE(smt_add_part_sleep_after_add_before_commit) \
     ONCE(smt_sleep_in_constructor) \
+    ONCE(cache_dictionary_update_sleep) \
     ONCE(meta_in_keeper_create_metadata_failure) \
     ONCE(smt_insert_retry_timeout) \
     ONCE(smt_insert_fake_hardware_error) \
@@ -365,6 +366,8 @@ static struct InitFiu
     PAUSEABLE_ONCE(iceberg_writes_pause_before_commit) \
     ONCE(iceberg_writes_lose_metadata_commit_response) \
     ONCE(iceberg_writes_lose_metadata_commit_request) \
+    ONCE(iceberg_mutation_lose_metadata_commit_response) \
+    ONCE(iceberg_mutation_lose_metadata_commit_request) \
     PAUSEABLE_ONCE(glue_catalog_pause_before_update_table) \
     REGULAR(iceberg_slow_manifest_read) \
     PAUSEABLE_ONCE(iceberg_drop_partition_pause_after_discovery) \
