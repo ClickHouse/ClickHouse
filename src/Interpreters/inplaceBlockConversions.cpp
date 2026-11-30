@@ -112,8 +112,10 @@ void collectLambdaBodyAliases(const ASTPtr & ast, NameSet & aliases)
         collectLambdaBodyAliases(child, aliases);
 }
 
-/// The aliases of the lambdas in the body of a lambda. Only such an alias is found by the name of a function call:
-/// `((x -> x + 1) AS f, f(1))`, see `IdentifierResolver::tryResolveIdentifierFromExpressionArguments`.
+/// The callable aliases in the body of a lambda. Only such an alias is found by the name of a function call:
+/// the alias of a lambda (`((x -> x + 1) AS f, f(1))`) or of a short identifier, which may refer to a lambda
+/// (`(f AS g, g(1))`), see `QueryExpressionsAliasVisitor::updateAliasesIfNeeded`
+/// and `IdentifierResolver::tryResolveIdentifierFromExpressionArguments`.
 void collectLambdaBodyLambdaAliases(const ASTPtr & ast, NameSet & aliases)
 {
     checkStackSize();
@@ -121,6 +123,13 @@ void collectLambdaBodyLambdaAliases(const ASTPtr & ast, NameSet & aliases)
     if (tryGetLambda(ast))
     {
         if (auto alias = ast->tryGetAlias(); !alias.empty())
+            aliases.insert(alias);
+        return;
+    }
+
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (auto alias = ast->tryGetAlias(); !alias.empty() && !identifier->compound())
             aliases.insert(alias);
         return;
     }
@@ -217,8 +226,9 @@ void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
 /// An identifier is resolved in the innermost lambda that binds it, by its full name or by its first part,
 /// and only then in the outer ones. Inside one lambda, the full name is looked up before the first part.
 /// So the parameters of the lambdas around this one do not matter here: this lambda binds the identifier before them.
-/// If `old_name` is the alias of a lambda, the calls `old_name(...)` refer to it as well (`rename_calls`).
-/// A function call is resolved only to the alias of a lambda, so only such an alias of a nested lambda hides it.
+/// If `old_name` is a callable alias (see `collectLambdaBodyLambdaAliases`), the calls `old_name(...)` refer to it
+/// as well (`rename_calls`). A function call is resolved only to a callable alias, so only such an alias of a nested
+/// lambda hides it.
 /// `rename_identifiers` is false inside a nested lambda that binds `old_name` in another way: the identifiers there
 /// refer to that binding, while the calls still refer to the alias of the outer lambda.
 void renameLambdaParameterReferences(
@@ -322,31 +332,47 @@ void replaceIdentifierWithSubcolumnExtraction(
         if (!hasFreeReference(body, name, parameters))
             return;
 
-        /// The lambdas are visited from the outer to the inner one, so `column_name` may only be bound by this one.
-        if (parameters.contains(column_name))
+        NameSet lambda_aliases;
+        collectLambdaBodyLambdaAliases(body, lambda_aliases);
+
+        /// Give another name to the parameter or the alias `old_name` of this lambda.
+        auto rename_binding = [&](const String & old_name)
         {
             NameSet used_names;
             collectIdentifierNames(ast, used_names);
-            String new_name = "__lambda_parameter_" + column_name;
+            String new_name = "__lambda_parameter_" + old_name;
             while (used_names.contains(new_name))
                 new_name += "_";
 
             NameSet sibling_parameters = bound_names;
-            sibling_parameters.erase(column_name);
+            sibling_parameters.erase(old_name);
 
-            /// The calls `column_name(...)` refer to the alias, if it is the alias of a lambda in the body.
-            NameSet lambda_aliases;
-            collectLambdaBodyLambdaAliases(body, lambda_aliases);
-            bool rename_calls = lambda_aliases.contains(column_name);
+            /// The calls `old_name(...)` refer to the alias, if it is a callable alias in the body.
+            bool rename_calls = lambda_aliases.contains(old_name);
 
-            parameters.erase(column_name);
-            renameLambdaParameterReferences(body, column_name, new_name, sibling_parameters, rename_calls);
+            parameters.erase(old_name);
+            renameLambdaParameterReferences(body, old_name, new_name, sibling_parameters, rename_calls);
             for (auto * parameter : lambda_parameters_asts)
-                if ((*parameter)->as<ASTIdentifier &>().name() == column_name)
+                if ((*parameter)->as<ASTIdentifier &>().name() == old_name)
                     replaceIdentifier(*parameter, {new_name});
-            renameLambdaBodyAliases(body, column_name, new_name);
+            renameLambdaBodyAliases(body, old_name, new_name);
             parameters.insert(new_name);
-        }
+            bound_names.erase(old_name);
+            bound_names.insert(new_name);
+            if (rename_calls)
+            {
+                lambda_aliases.erase(old_name);
+                lambda_aliases.insert(new_name);
+            }
+        };
+
+        /// The lambdas are visited from the outer to the inner one, so `column_name` may only be bound by this one.
+        if (parameters.contains(column_name))
+            rename_binding(column_name);
+
+        /// The function `getSubcolumn` of the replacement must not call a callable alias with its name.
+        if (lambda_aliases.contains("getSubcolumn"))
+            rename_binding("getSubcolumn");
 
         replaceIdentifierWithSubcolumnExtraction(body, name, column_name, subcolumn_name, parameters);
         return;
@@ -407,6 +433,24 @@ void addDefaultRequiredExpressionsRecursively(
             auto column_name = subcolumn->getNameInStorage();
             if (block.has(column_name))
                 continue;
+
+            /// The function `getSubcolumn` of the replacement must not call a callable alias with its name
+            /// outside of the lambdas, see `collectLambdaBodyLambdaAliases`.
+            if (hasFreeReference(column_default_expr, name, {}))
+            {
+                NameSet callable_aliases;
+                collectLambdaBodyLambdaAliases(column_default_expr, callable_aliases);
+                if (callable_aliases.contains("getSubcolumn"))
+                {
+                    NameSet used_names;
+                    collectIdentifierNames(column_default_expr, used_names);
+                    String new_name = "__alias_getSubcolumn";
+                    while (used_names.contains(new_name))
+                        new_name += "_";
+                    renameLambdaParameterReferences(column_default_expr, "getSubcolumn", new_name, {}, /*rename_calls=*/ true);
+                    renameLambdaBodyAliases(column_default_expr, "getSubcolumn", new_name);
+                }
+            }
 
             replaceIdentifierWithSubcolumnExtraction(column_default_expr, name, column_name, subcolumn->getSubcolumnName());
             required_columns_names.erase(name);
