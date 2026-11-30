@@ -6,6 +6,7 @@
 #include <Formats/SchemaInferenceUtils.h>
 
 #include <Core/AccurateComparison.h>
+#include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 #if USE_SIMDJSON
 #include <Common/JSONParsers/SimdJSONParser.h>
@@ -238,6 +239,19 @@ bool tryGetNumericValueFromJSONElement(
                 if (tryReadIntText(value, rb) && rb.eof())
                     break;
 
+                if constexpr (is_signed_v<NumberType>)
+                {
+                    /// `tryReadIntText` rejects a decimal integer literal only when it is out of range.
+                    std::string_view digits = element.getString();
+                    if (!digits.empty() && (digits.front() == '-' || digits.front() == '+'))
+                        digits.remove_prefix(1);
+                    if (!digits.empty() && std::all_of(digits.begin(), digits.end(), isNumericASCII))
+                    {
+                        error = fmt::format("value {} is out of bounds of type {}", element.getString(), TypeName<NumberType>);
+                        return false;
+                    }
+                }
+
                 /// Try to parse float and convert it to integer.
                 Float64 tmp_float = 0;
                 rb.position() = rb.buffer().begin();
@@ -367,7 +381,7 @@ public:
             return false;
         }
 
-        if (is_bool_type && !insert_settings.allow_type_conversion)
+        if (is_bool_type && (!insert_settings.allow_type_conversion || insert_settings.no_number_to_bool_conversion))
         {
             if (!element.isBool())
                 return false;
@@ -423,7 +437,7 @@ public:
             return false;
         }
 
-        if (this->is_bool_type && !insert_settings.allow_type_conversion)
+        if (this->is_bool_type && (!insert_settings.allow_type_conversion || insert_settings.no_number_to_bool_conversion))
         {
             if (!element.isBool())
                 return false;
@@ -1928,7 +1942,8 @@ public:
             return true;
         }
 
-        /// First pass: try variants without truncating fractional JSON numbers to integer types.
+        /// First pass: try variants without truncating fractional JSON numbers to integer types
+        /// or converting numbers to `Bool`.
         /// This ensures that for `Variant(IntT, FloatT)` the float member claims a fractional
         /// value like `3.14` instead of an integer member silently truncating it to `3`.
         ///
@@ -1938,6 +1953,11 @@ public:
         {
             auto strict_settings = insert_settings;
             strict_settings.no_int_truncation_from_double = true;
+            strict_settings.no_number_to_bool_conversion = true;
+            /// A child rejected by the strict pass must fail the whole alternative,
+            /// not be replaced with a default inside an `Array`, `Tuple`, `Map` or `JSON`.
+            strict_settings.insert_default_on_invalid_elements_in_complex_types = false;
+            strict_settings.skip_invalid_typed_paths = false;
             for (size_t i : order)
             {
                 auto & variant = column_variant.getVariantByGlobalDiscriminator(i);
