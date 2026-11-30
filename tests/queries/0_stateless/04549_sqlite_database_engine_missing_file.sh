@@ -38,9 +38,12 @@ echo 'system.tables enumeration does not throw:'
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.tables WHERE database = '${ATTACHED_DB}'"
 echo 'Table lookup fails closed:'
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM ${ATTACHED_DB}.t1" 2>&1 | grep -oF 'Cannot access sqlite database' | head -1
-echo 'The error names the database file:'
-${CLICKHOUSE_CLIENT} --query "SELECT * FROM ${ATTACHED_DB}.t1" 2>&1 \
-    | grep -qF "/04549_sqlite_db_missing_${CLICKHOUSE_DATABASE}/data.sqlite'. Error status" && echo 'yes' || echo 'no'
+# A client receives the errors and log records of its query before its access to the database is checked,
+# so they must not name the database file.
+echo 'The errors of a query do not name the database file:'
+CLIENT_TRACE=$(echo "${CLICKHOUSE_CLIENT}" | sed 's/'"--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}"'/--send_logs_level=trace/g')
+OUTPUT=$(${CLIENT_TRACE} --query "SHOW TABLES FROM ${ATTACHED_DB}" 2>&1; ${CLIENT_TRACE} --query "SELECT * FROM ${ATTACHED_DB}.t1" 2>&1)
+grep -qF 'Cannot access sqlite database' <<< "${OUTPUT}" && ! grep -qF '04549_sqlite_db_missing_' <<< "${OUTPUT}" && echo 'yes' || echo 'no'
 
 if [[ -e "${DB_PATH}" ]]; then
     echo 'SQLite database file was created by ATTACH'
