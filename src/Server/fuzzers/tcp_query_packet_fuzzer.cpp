@@ -3,6 +3,7 @@
 #include <Core/ParallelReplicasProtocolDefines.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
+#include <Formats/registerFormats.h>
 #include <Functions/registerFunctions.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadBufferFromString.h>
@@ -167,6 +168,8 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 
     registerFunctions();
     registerAggregateFunctions();
+    /// `ClusterFunctionReadTaskResponse::deserialize` asks the format of a task for the reader of its file buckets.
+    registerFormats();
     return 0;
 }
 
