@@ -78,6 +78,7 @@ SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s LIKE '%2%' OR s LI
 
 SELECT 'repeated branch';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE ((s LIKE '%1%') OR (s LIKE '%1%')) OR ((s LIKE '%1%') OR (s LIKE '%1%'))) WHERE explain ILIKE '%function_name: multiSearchAny,%';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_or_like_nested WHERE (s LIKE '%1%' OR s ILIKE '%1%') OR (s LIKE '%2%' OR s ILIKE '%2%') SETTINGS allow_hyperscan = 1, max_hyperscan_regexp_length = 0, max_hyperscan_regexp_total_length = 0, optimize_or_like_chain_min_patterns = 4) WHERE explain ILIKE '%function_name: multiMatchAny,%';
 
 SELECT 'empty needle';
 SELECT (s LIKE '%%' OR s LIKE '%a%') OR (s LIKE '%b%' OR s LIKE '%c%'), (s ILIKE '%%' OR s ILIKE '%a%') OR (s ILIKE '%b%' OR s ILIKE '%c%') FROM (SELECT materialize('') AS s);

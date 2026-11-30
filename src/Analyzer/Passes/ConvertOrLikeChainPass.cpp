@@ -36,6 +36,8 @@
 
 #include <Core/Settings.h>
 
+#include <boost/container_hash/hash.hpp>
+
 
 namespace DB
 {
@@ -648,8 +650,8 @@ private:
         return parent && parent->getFunctionName() == "or" && parent->getArgumentsNode().get() == visit_stack.back();
     }
 
-    /// A nested `or` tree is grouped as one chain only when its branches have distinct patterns (a repeated branch is computed once)
-    /// and one left-hand side (the group keeps their order). Its nested `or`s keep their own rewrites when the group gets none.
+    /// A nested `or` tree is grouped as one chain only when its branches are distinct patterns of one left-hand side: a repeated
+    /// branch is computed once, and the group keeps their order. Its nested `or`s keep their own rewrites when the group gets none.
     [[nodiscard]] bool canFlattenChain(const QueryTreeNodePtr & or_node) const
     {
         const auto & or_function = or_node->as<FunctionNode &>();
@@ -659,7 +661,8 @@ private:
         QueryTreeNodes branches;
         collectFlattenedLogicalArguments(or_function, "or", branches);
         const IQueryTreeNode * left_hand_side = nullptr;
-        UnorderedSetWithMemoryTracking<std::string_view> patterns;
+        using Pattern = std::pair<std::string_view, std::string_view>;
+        UnorderedSetWithMemoryTracking<Pattern, boost::hash<Pattern>> patterns;
         for (const auto & branch : branches)
         {
             /// A chain with another branch gets no `indexHint`.
@@ -674,8 +677,9 @@ private:
                 return false;
 
             /// `LIKE '%%'` matches an empty string, its empty `multiSearchAny` needle does not.
+            const auto & function_name = branch_function.getFunctionName();
             const auto pattern = arguments[1]->as<ConstantNode &>().getDataAt();
-            if ((branch_function.getFunctionName() != "match" && pattern == "%%") || !patterns.insert(pattern).second)
+            if ((function_name != "match" && pattern == "%%") || !patterns.emplace(function_name, pattern).second)
                 return false;
         }
 
