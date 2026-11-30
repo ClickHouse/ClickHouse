@@ -56,6 +56,11 @@ print_settings
 # A new table with the `tag` of keeper would run as `keep` here, so it is refused.
 $CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.q_tag (x UInt64) ${engine}, after_processing = 'tag', after_processing_tag_key = 'k', after_processing_tag_value = 'v', tracked_files_limit = 7, tracked_file_ttl_sec = 60" 2>&1 | grep -o -m1 'METADATA_MISMATCH'
 
+# A plain `ON CLUSTER` `ALTER` changes the settings this server runs with.
+$CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.c (x UInt64) ENGINE = S3Queue('http://localhost:11111/test/${CLICKHOUSE_DATABASE}_c/', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '/clickhouse/${CLICKHOUSE_DATABASE}/c'"
+$CLICKHOUSE_CLIENT --distributed_ddl_output_mode=none -q "ALTER TABLE ${db}.c ON CLUSTER test_shard_localhost MODIFY SETTING after_processing = 'delete'"
+$CLICKHOUSE_CLIENT -q "SELECT value FROM system.s3_queue_settings WHERE database = '${db}' AND table = 'c' AND name = 'after_processing'"
+
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}"
 
 # A queue keeps one watch on its `metadata` node however often its table is detached and attached. Its definition is

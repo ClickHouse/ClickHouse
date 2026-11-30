@@ -562,8 +562,8 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
     for (const auto & change : changes)
         alters_action |= change.name == "after_processing";
 
-    /// A replayed `ALTER` writes nothing: its initiator has written the node, which can be newer than the query.
-    auto & node = is_initial_query ? new_table_metadata : metadata_from_zk;
+    /// A replica of a `Replicated` database writes nothing: the initiator has written the node, which can be newer than the query.
+    auto & node = isSecondaryDDLReplay(context) ? metadata_from_zk : new_table_metadata;
     const bool action_set_here = alters_action && new_table_metadata.after_processing.load() == node.after_processing.load();
     std::lock_guard lock(settings_mutex);
     /// A newer node can be applied already by `refreshSettingsTask`.
@@ -1482,13 +1482,16 @@ void ObjectStorageQueueMetadata::cleanupThreadFuncImpl()
     if (cleanup_processing_files && persistent_processing_node_ttl_seconds)
         cleanupPersistentProcessingNodes();
 
-    if (table_metadata.hasTrackedFilesLimit())
+    /// Read once: an `ALTER` on any server can change them during the pass.
+    const UInt64 files_limit = table_metadata.tracked_files_limit;
+    const UInt64 files_ttl_sec = table_metadata.tracked_files_ttl_sec;
+    if (files_limit || files_ttl_sec)
     {
         if (cleanup_processed_files)
-            cleanupTrackedNodes(zookeeper_path / "processed", "processed");
+            cleanupTrackedNodes(zookeeper_path / "processed", "processed", files_limit, files_ttl_sec);
 
         if (cleanup_failed_files)
-            cleanupTrackedNodes(zookeeper_path / "failed", "failed");
+            cleanupTrackedNodes(zookeeper_path / "failed", "failed", files_limit, files_ttl_sec);
     }
 
     LOG_TRACE(log, "Node limits check finished");
@@ -1496,7 +1499,9 @@ void ObjectStorageQueueMetadata::cleanupThreadFuncImpl()
 
 void ObjectStorageQueueMetadata::cleanupTrackedNodes(
     const std::string & nodes_path,
-    std::string_view description)
+    std::string_view description,
+    UInt64 files_limit,
+    UInt64 files_ttl_sec)
 {
     LOG_TEST(log, "Checking {} nodes for tracking limits", description);
 
@@ -1523,14 +1528,14 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
         return;
     }
 
-    const bool check_nodes_limit = table_metadata.tracked_files_limit > 0;
-    const bool check_nodes_ttl = table_metadata.tracked_files_ttl_sec > 0;
+    const bool check_nodes_limit = files_limit > 0;
+    const bool check_nodes_ttl = files_ttl_sec > 0;
     chassert(check_nodes_limit || check_nodes_ttl);
 
-    const bool nodes_limit_exceeded = nodes.size() > table_metadata.tracked_files_limit;
+    const bool nodes_limit_exceeded = nodes.size() > files_limit;
     if ((!nodes_limit_exceeded || !check_nodes_limit) && !check_nodes_ttl)
     {
-        LOG_TEST(log, "No limit exceeded (nodes: {}/{})", nodes.size(), table_metadata.tracked_files_limit.load());
+        LOG_TEST(log, "No limit exceeded (nodes: {}/{})", nodes.size(), files_limit);
         return;
     }
 
@@ -1598,8 +1603,8 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
 
     LOG_TEST(
         log, "Checking node limits (max size: {}, max age: {}) for {}",
-        table_metadata.tracked_files_limit.load(),
-        table_metadata.tracked_files_ttl_sec.load(),
+        files_limit,
+        files_ttl_sec,
         get_nodes_str());
 
     static constexpr size_t keeper_multi_batch_size = 100;
@@ -1609,7 +1614,7 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
     remove_responses.reserve(keeper_multi_batch_size);
 
     size_t nodes_to_remove = check_nodes_limit && nodes_limit_exceeded
-        ? nodes.size() - table_metadata.tracked_files_limit
+        ? nodes.size() - files_limit
         : 0;
 
     const auto remove_nodes = [&](bool node_limit)
@@ -1678,7 +1683,7 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
         else if (check_nodes_ttl)
         {
             UInt64 node_age = getCurrentTime() - node.metadata.last_processed_timestamp;
-            if (node_age >= table_metadata.tracked_files_ttl_sec)
+            if (node_age >= files_ttl_sec)
             {
                 LOG_TRACE(log, "Removing node at path {} ({}) because file ttl is reached",
                         node.metadata.file_path, node.zk_path);

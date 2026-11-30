@@ -1319,7 +1319,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 void StorageObjectStorageQueue::postProcess(
     const StoredObjects & successful_objects,
     UnorderedSetWithMemoryTracking<String> & post_processing_failed_paths,
-    const ObjectStorageQueueMetadata & metadata) const
+    ObjectStorageQueueAction after_processing_action) const
 {
     std::optional<ObjectStorageQueuePostProcessor> post_processor;
 
@@ -1332,7 +1332,7 @@ void StorageObjectStorageQueue::postProcess(
             object_storage,
             getName(),
             getStorageID(),
-            metadata.getTableMetadata(),
+            after_processing_action,
             after_processing_settings);
     }
 
@@ -1384,10 +1384,10 @@ void StorageObjectStorageQueue::commit(
 
     UnorderedSetWithMemoryTracking<String> post_processing_failed_paths;
 
-    if (!successful_objects.empty()
-        && metadata.getTableMetadata().after_processing != ObjectStorageQueueAction::KEEP)
+    const auto after_processing = metadata.getTableMetadata().after_processing.load();
+    if (!successful_objects.empty() && after_processing != ObjectStorageQueueAction::KEEP)
     {
-        postProcess(successful_objects, post_processing_failed_paths, metadata);
+        postProcess(successful_objects, post_processing_failed_paths, after_processing);
     }
 
     /// In exclusive mode nothing is written to Keeper, but the after_processing action may have

@@ -37,7 +37,7 @@ public:
         ObjectStoragePtr object_storage_,
         String engine_name_,
         const StorageID & storage_id_,
-        const ObjectStorageQueueTableMetadata & table_metadata_,
+        ObjectStorageQueueAction after_processing_action_,
         AfterProcessingSettings settings_);
 
     /// Like a move to another S3 bucket, a move to another Azure container must carry its own credentials.
@@ -75,7 +75,7 @@ private:
     const String engine_name;
     /// The table that owns the processed objects, used for the labels of the metrics.
     const StorageID storage_id;
-    const ObjectStorageQueueTableMetadata & table_metadata;
+    const ObjectStorageQueueAction after_processing_action;
     const AfterProcessingSettings settings;
 
     LoggerPtr log;
