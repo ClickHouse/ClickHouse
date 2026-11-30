@@ -84,6 +84,8 @@ private:
     std::unique_ptr<silk::FiberFuture> supervisor_future;
 
     void superviseLoop();
+    /// Probes every backend once and waits for the probes. Nothing can throw once the first probe has started.
+    void runPass();
     void interruptibleSleep(UInt64 total_ms);
     std::vector<BackendPtr> collectBackends() const;
 };

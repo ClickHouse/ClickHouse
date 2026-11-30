@@ -258,70 +258,84 @@ void HealthMonitor::superviseLoop()
 
     while (!stopped.load(std::memory_order_relaxed))
     {
-        std::vector<BackendPtr> backends = collectBackends();
-
-        /// Dynamic backends can be evicted, so forget the throttle entries of the backends that are gone:
-        /// the map stays bounded, and a new backend allocated at a reused address starts afresh.
+        /// A pass that fails (e.g. on an allocation failure) is retried on the next interval: the monitor
+        /// must keep running, because only it brings back the backends that were passively marked down.
+        try
         {
-            std::unordered_set<Backend *> current;
-            for (const auto & backend : backends)
-                current.insert(backend.get());
-            std::erase_if(last_resource_poll, [&](const auto & entry) { return !current.contains(entry.first); });
+            runPass();
         }
-
-        /// Liveness is probed every `interval_ms`, but the more expensive resource poll is throttled to
-        /// `resource_poll_interval_ms`. The decision is made here, in the single supervisor fiber, so that
-        /// `last_resource_poll` is never touched concurrently by the per-backend check fibers.
-        const auto now = std::chrono::steady_clock::now();
-        const auto resource_poll_interval = std::chrono::milliseconds(config.health_check.resource_poll_interval_ms);
-
-        /// The ports to probe: for every listener, the port its protocol reaches each of its backends on.
-        /// A backend that no listener can route to has no such ports: nothing depends on its health.
-        std::map<Backend *, std::set<UInt16>> ports_to_probe;
-        for (const auto & listener : config.listeners)
-            for (const auto & backend : router.reachableBackends(listener))
-                ports_to_probe[backend.get()].insert(backendPortFor(listener.protocol, backend->config(), listener.port));
-
-        std::vector<CheckTask> tasks;
-        tasks.reserve(backends.size());
-        for (auto & backend : backends)
+        catch (...)
         {
-            if (const auto it = ports_to_probe.find(backend.get()); it != ports_to_probe.end())
-                for (const UInt16 port : it->second)
-                    tasks.push_back(CheckTask{this, backend.get(), /*poll_resources=*/ false, /*health_key=*/ port, port});
-
-            if (const UInt16 port = backend->config().health_check_port)
-                tasks.push_back(CheckTask{this, backend.get(), /*poll_resources=*/ false, Backend::whole_backend, port});
-
-            if (!backend->config().monitor_user.empty())
-            {
-                auto & last = last_resource_poll[backend.get()];
-                if (last == std::chrono::steady_clock::time_point{} || now - last >= resource_poll_interval)
-                {
-                    tasks.push_back(CheckTask{this, backend.get(), /*poll_resources=*/ true, 0, 0});
-                    last = now;
-                }
-            }
+            LOG_ERROR(log, "Health monitoring pass failed: {}", getCurrentExceptionMessage(/*with_stacktrace=*/ false));
         }
-
-        /// FiberFuture is neither copyable nor movable (it holds an atomic), so it cannot live in a
-        /// vector that may reallocate; a deque constructs its elements in place and never moves them.
-        std::deque<silk::FiberFuture> futures(tasks.size());
-
-        for (size_t i = 0; i < tasks.size(); ++i)
-        {
-            if (silk::FiberScheduler::run(runCheck, CheckTask(tasks[i]), &futures[i]) != 0)
-            {
-                /// Out of fibers: check inline instead. A failed run never attaches the future,
-                /// so deliver the result manually, or the unconditional wait below would suspend forever.
-                futures[i].set(runCheck(&tasks[i]));
-            }
-        }
-        for (auto & future : futures)
-            future.wait();
 
         interruptibleSleep(config.health_check.interval_ms);
     }
+}
+
+void HealthMonitor::runPass()
+{
+    std::vector<BackendPtr> backends = collectBackends();
+
+    /// Dynamic backends can be evicted, so forget the throttle entries of the backends that are gone:
+    /// the map stays bounded, and a new backend allocated at a reused address starts afresh.
+    {
+        std::unordered_set<Backend *> current;
+        for (const auto & backend : backends)
+            current.insert(backend.get());
+        std::erase_if(last_resource_poll, [&](const auto & entry) { return !current.contains(entry.first); });
+    }
+
+    /// Liveness is probed every `interval_ms`, but the more expensive resource poll is throttled to
+    /// `resource_poll_interval_ms`. The decision is made here, in the single supervisor fiber, so that
+    /// `last_resource_poll` is never touched concurrently by the per-backend check fibers.
+    const auto now = std::chrono::steady_clock::now();
+    const auto resource_poll_interval = std::chrono::milliseconds(config.health_check.resource_poll_interval_ms);
+
+    /// The ports to probe: for every listener, the port its protocol reaches each of its backends on.
+    /// A backend that no listener can route to has no such ports: nothing depends on its health.
+    std::map<Backend *, std::set<UInt16>> ports_to_probe;
+    for (const auto & listener : config.listeners)
+        for (const auto & backend : router.reachableBackends(listener))
+            ports_to_probe[backend.get()].insert(backendPortFor(listener.protocol, backend->config(), listener.port));
+
+    std::vector<CheckTask> tasks;
+    tasks.reserve(backends.size());
+    for (auto & backend : backends)
+    {
+        if (const auto it = ports_to_probe.find(backend.get()); it != ports_to_probe.end())
+            for (const UInt16 port : it->second)
+                tasks.push_back(CheckTask{this, backend.get(), /*poll_resources=*/ false, /*health_key=*/ port, port});
+
+        if (const UInt16 port = backend->config().health_check_port)
+            tasks.push_back(CheckTask{this, backend.get(), /*poll_resources=*/ false, Backend::whole_backend, port});
+
+        if (!backend->config().monitor_user.empty())
+        {
+            auto & last = last_resource_poll[backend.get()];
+            if (last == std::chrono::steady_clock::time_point{} || now - last >= resource_poll_interval)
+            {
+                tasks.push_back(CheckTask{this, backend.get(), /*poll_resources=*/ true, 0, 0});
+                last = now;
+            }
+        }
+    }
+
+    /// FiberFuture is neither copyable nor movable (it holds an atomic), so it cannot live in a
+    /// vector that may reallocate; a deque constructs its elements in place and never moves them.
+    std::deque<silk::FiberFuture> futures(tasks.size());
+
+    for (size_t i = 0; i < tasks.size(); ++i)
+    {
+        if (silk::FiberScheduler::run(runCheck, CheckTask(tasks[i]), &futures[i]) != 0)
+        {
+            /// Out of fibers: check inline instead. A failed run never attaches the future,
+            /// so deliver the result manually, or the unconditional wait below would suspend forever.
+            futures[i].set(runCheck(&tasks[i]));
+        }
+    }
+    for (auto & future : futures)
+        future.wait();
 }
 
 void HealthMonitor::start()
