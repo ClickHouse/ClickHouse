@@ -36,6 +36,8 @@ SET max_threads_min_free_memory_per_thread = 0;
 -- CI may disable the adaptive aggregator or keep its tables from freezing, and then the selection counted in the last block
 -- does not run. The cases that need other values set them.
 SET enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold = 16384, adaptive_aggregator_freeze_threshold_bytes = 4194304;
+-- CI may disable the optimization itself, which the EXPLAIN block below reads before the test sets it.
+SET query_plan_aggregation_bucket_top_k = 1;
 
 SELECT 'explain';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K by result: 10 descending%';
