@@ -255,7 +255,7 @@ Chunk IRowInputFormat::read()
                 /// rollback below, is not emitted to the chunk. Remember it in the mask of
                 /// emitted rows, so that `_row_number` skips it (see `ChunkInfoRowNumbers`).
                 emitted_row_mask.resize_fill(total_rows - total_rows_before_read - 1, 1);
-                emitted_row_mask.push_back(0);
+                emitted_row_mask.push_back(static_cast<UInt8>(0));
 
                 syncAfterError();
 
