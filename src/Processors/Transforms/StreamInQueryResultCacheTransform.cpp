@@ -1,7 +1,19 @@
 #include <Processors/Transforms/StreamInQueryResultCacheTransform.h>
+#include <Common/Exception.h>
+#include <Common/FailPoint.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int FAULT_INJECTED;
+}
+
+namespace FailPoints
+{
+    extern const char query_result_cache_buffer_fail[];
+}
 
 StreamInQueryResultCacheTransform::StreamInQueryResultCacheTransform(
     const Block & header_,
@@ -19,8 +31,25 @@ StreamInQueryResultCacheTransform::StreamInQueryResultCacheTransform(
 
 void StreamInQueryResultCacheTransform::transform(Chunk & chunk)
 {
-    compactReplicatedColumns(chunk);
-    query_result_cache_writer->buffer(chunk.clone(), chunk_type);
+    try
+    {
+        compactReplicatedColumns(chunk);
+        fiu_do_on(FailPoints::query_result_cache_buffer_fail,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while buffering a chunk for the query result cache");
+        });
+        query_result_cache_writer->buffer(chunk.clone(), chunk_type);
+    }
+    catch (...)
+    {
+        /// `ISimpleTransform::work` passes the exception downstream without calling `transform(std::exception_ptr &)`,
+        /// and this transform can still reach `onFinish` with an exhausted input. The chunks buffered so far are only
+        /// a prefix of the result, so they must not be stored, and the herd token must not report success.
+        query_result_cache_writer->markResultIncomplete();
+        if (subquery_completion)
+            subquery_completion->has_exception = true;
+        throw;
+    }
 }
 
 void StreamInQueryResultCacheTransform::transform(std::exception_ptr &)
@@ -78,7 +107,7 @@ void StreamInQueryResultCacheTransform::finalizeWriteInQueryResultCache()
     /// Tell the waiters whether they can expect the result in the cache (or, if it could not be stored there, should run
     /// independently), or whether one of them should take over the execution.
     if (subquery_completion)
-        subquery_completion->herd_token_holder->release(/*succeeded=*/ !cancelled);
+        subquery_completion->herd_token_holder->release(/*succeeded=*/ !cancelled && !subquery_completion->has_exception);
 }
 
 };

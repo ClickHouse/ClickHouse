@@ -1,0 +1,27 @@
+-- Tags: no-parallel
+-- Tag no-parallel: Uses a global failpoint and clears the query result cache
+
+-- An exception thrown by the query result cache transform itself (e.g. `MEMORY_LIMIT_EXCEEDED` while buffering a chunk)
+-- must not leave a partial result in the cache, neither for a top-level query nor for a subquery.
+
+SET enable_analyzer = 1;
+SET query_cache_min_query_runs = 0, query_cache_min_query_duration = 0;
+
+SYSTEM DROP QUERY CACHE;
+
+SYSTEM ENABLE FAILPOINT query_result_cache_buffer_fail;
+SELECT number FROM numbers(10) SETTINGS use_query_cache = 1 FORMAT Null; -- { serverError FAULT_INJECTED }
+SYSTEM DISABLE FAILPOINT query_result_cache_buffer_fail;
+SELECT count() FROM system.query_cache;
+
+SYSTEM ENABLE FAILPOINT query_result_cache_buffer_fail;
+SELECT * FROM (SELECT sum(number) FROM numbers(100) SETTINGS use_query_cache = 1) FORMAT Null; -- { serverError FAULT_INJECTED }
+SYSTEM DISABLE FAILPOINT query_result_cache_buffer_fail;
+SELECT count() FROM system.query_cache;
+
+-- Without the failure the subquery is cached as usual, and a later run reads the complete result.
+SELECT * FROM (SELECT sum(number) FROM numbers(100) SETTINGS use_query_cache = 1);
+SELECT count() FROM system.query_cache;
+SELECT * FROM (SELECT sum(number) FROM numbers(100) SETTINGS use_query_cache = 1);
+
+SYSTEM DROP QUERY CACHE;

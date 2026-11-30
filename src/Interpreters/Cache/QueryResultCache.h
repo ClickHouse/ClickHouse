@@ -387,8 +387,10 @@ public:
     QueryResultCacheHerdTokenHolder & operator=(const QueryResultCacheHerdTokenHolder &) = delete;
 
     QueryResultCacheHerdTokenHolder(QueryResultCacheHerdTokenHolder && other) noexcept
-        : cache(std::move(other.cache)), key(std::move(other.key)), token(std::move(other.token))
+        : cache(std::move(other.cache)), key(std::move(other.key))
     {
+        std::lock_guard lock(other.mutex);
+        token = std::move(other.token);
         other.token.reset();
     }
 
@@ -399,6 +401,7 @@ public:
             release(/*succeeded=*/ false);
             cache = std::move(other.cache);
             key = std::move(other.key);
+            std::scoped_lock lock(mutex, other.mutex);
             token = std::move(other.token);
             other.token.reset();
         }
@@ -407,19 +410,28 @@ public:
 
     ~QueryResultCacheHerdTokenHolder() { release(/*succeeded=*/ false); }
 
-    /// Idempotent and safe to call on a default-constructed (no-op) holder.
+    /// Idempotent and safe to call on a default-constructed (no-op) holder. A one-shot operation which may be called
+    /// concurrently from several threads: a holder shared by the clones of one `StreamInQueryResultCacheStep` can be
+    /// released by the transforms of every clone, which run in different pipeline branches. Only the first call releases.
+    /// Moving the holder is not thread-safe: it happens only before the holder is shared.
     void release(bool succeeded) noexcept
     {
-        if (!token)
+        QueryResultCache::HerdTokenPtr token_to_release;
+        {
+            std::lock_guard lock(mutex);
+            token_to_release = std::move(token);
+            token.reset();
+        }
+        if (!token_to_release)
             return;
-        cache->releaseHerdToken(key, token, succeeded);
-        token.reset();
+        cache->releaseHerdToken(key, token_to_release, succeeded);
     }
 
 private:
     QueryResultCachePtr cache;
     QueryResultCache::CoalescingKey key;
-    QueryResultCache::HerdTokenPtr token;
+    std::mutex mutex;
+    QueryResultCache::HerdTokenPtr token TSA_GUARDED_BY(mutex);
 };
 
 /// Runs the "thundering herd" avoidance protocol for a query (or a subquery) whose result is not in the query result cache:
