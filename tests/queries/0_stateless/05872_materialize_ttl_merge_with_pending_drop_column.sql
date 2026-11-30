@@ -48,6 +48,10 @@ SELECT id, d FROM t_ttl_merge_pending_drop ORDER BY id;
 
 SYSTEM DISABLE FAILPOINT mt_mutate_task_pause_in_prepare;
 
+-- `max_number_of_mutations_for_replica` is compared with the number of tasks in the server-wide background pool,
+-- so with it the mutations of this table would wait until no merge of any table runs. Reset it before waiting for them.
+ALTER TABLE t_ttl_merge_pending_drop RESET SETTING max_number_of_mutations_for_replica;
+
 ALTER TABLE t_ttl_merge_pending_drop MODIFY TTL d + INTERVAL 10 DAY SETTINGS alter_sync = 2, mutations_sync = 2;
 SELECT id, d FROM t_ttl_merge_pending_drop ORDER BY id;
 
