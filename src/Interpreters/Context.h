@@ -1158,6 +1158,7 @@ public:
     void setCurrentAddress(const Poco::Net::SocketAddress & current_address);
     void setInitialUserName(const String & initial_user_name);
     void setAuthenticatedUserName(const String & authenticated_user_name);
+    void setAuthenticatedUserID(const std::optional<UUID> & authenticated_user_id);
     void setInitialAddress(const Poco::Net::SocketAddress & initial_address);
     void setInitialQueryId(const String & initial_query_id);
     void setInitialQueryStartTime(std::chrono::time_point<std::chrono::system_clock> initial_query_start_time);

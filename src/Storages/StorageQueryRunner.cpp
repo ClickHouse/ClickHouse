@@ -389,6 +389,7 @@ public:
             job_context->setInitialUserName(user_name);
         }
         job_context->setAuthenticatedUserName(local_context->getClientInfo().authenticated_user);
+        job_context->setAuthenticatedUserID(local_context->getClientInfo().authenticated_user_id);
 
         return job_context;
     }

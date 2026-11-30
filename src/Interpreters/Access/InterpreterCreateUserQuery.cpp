@@ -405,10 +405,11 @@ BlockIO InterpreterCreateUserQuery::execute()
 
     Strings names = query.names->toStrings();
     const auto authenticated_user_id = access->getUserID();
-    /// Under `EXECUTE AS` the current user is not the one who logged in. `authenticated_user` is empty in
-    /// contexts without a session, such as a distributed DDL worker, where the initiator has already checked it.
-    const auto & authenticated_user_name = getContext()->getClientInfo().authenticated_user;
-    const bool impersonated = !authenticated_user_name.empty() && authenticated_user_name != access->getUserName();
+    /// Under `EXECUTE AS` the current user is not the one who logged in. The IDs are compared rather than the
+    /// names, as the account may have been renamed since the login. `authenticated_user_id` is empty in contexts
+    /// without a session, such as a distributed DDL worker, where the initiator has already checked it.
+    const auto & logged_in_user_id = getContext()->getClientInfo().authenticated_user_id;
+    const bool impersonated = logged_in_user_id && logged_in_user_id != authenticated_user_id;
     /// `ON CLUSTER` requires `ALTER USER`, as `CREATE TOKEN` does not support it. The queued query is executed
     /// later and finds the account by name, so it could change an account recreated in the meantime.
     const bool self_service = isAuthenticationOnlyAlter(query)

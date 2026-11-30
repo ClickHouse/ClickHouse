@@ -9590,6 +9590,11 @@ void Context::setAuthenticatedUserName(const String & authenticated_user_name)
     need_recalculate_access = true;
 }
 
+void Context::setAuthenticatedUserID(const std::optional<UUID> & authenticated_user_id)
+{
+    client_info.authenticated_user_id = authenticated_user_id;
+}
+
 void Context::setInitialAddress(const Poco::Net::SocketAddress & initial_address)
 {
     client_info.initial_address = Poco::Net::SocketAddress(initial_address);
