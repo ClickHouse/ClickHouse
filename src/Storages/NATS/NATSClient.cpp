@@ -852,7 +852,7 @@ bool Connection::readOperation(Clock::time_point start_deadline)
             /// Only the reply that `request` waits for is kept: anyone who can publish to the inbox could fill the memory.
             keep = !awaited_reply.empty() && message.subject == awaited_reply;
         }
-        else if (messages.size() >= MAX_BUFFERED_MESSAGES || messages_bytes + (total_size - header_size) > MAX_BUFFERED_BYTES)
+        else if (messages.size() >= MAX_BUFFERED_MESSAGES || messages_bytes + message.subject.size() + message.reply.size() + total_size > MAX_BUFFERED_BYTES)
         {
             /// A consumer that is not read from has a bounded buffer. The rest of the operations is still read, so that
             /// `PING` and `PONG` keep the connection alive, and new messages are dropped, as by the previous client for a
@@ -900,7 +900,7 @@ bool Connection::readOperation(Clock::time_point start_deadline)
 
         if (!message.data.empty())
             dropping_messages = false;
-        messages_bytes += message.data.size();
+        messages_bytes += message.bytes();
         messages.push_back(std::move(message));
         return true;
     }
@@ -1138,7 +1138,7 @@ std::optional<Message> Connection::receive(Poco::Timespan timeout)
         return {};
     auto message = std::move(messages.front());
     messages.pop_front();
-    messages_bytes -= message.data.size();
+    messages_bytes -= message.bytes();
     return message;
 }
 

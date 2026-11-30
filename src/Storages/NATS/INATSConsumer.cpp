@@ -107,7 +107,7 @@ void INATSConsumer::recountBufferedBytes()
 {
     buffered_bytes = 0;
     for (const auto & message : buffered)
-        buffered_bytes += message.message.size();
+        buffered_bytes += message.bytes();
 }
 
 void INATSConsumer::keepAlive()
@@ -132,7 +132,7 @@ bool INATSConsumer::reconnectIfNeeded()
 void INATSConsumer::addReceived(NATSClient::Message message)
 {
     if (!message.data.empty()
-        && (buffered.size() >= MAX_BUFFERED_MESSAGES || buffered_bytes + message.data.size() > MAX_BUFFERED_BYTES))
+        && (buffered.size() >= MAX_BUFFERED_MESSAGES || buffered_bytes + message.subject.size() + message.reply.size() + message.data.size() > MAX_BUFFERED_BYTES))
     {
         /// As at the limit of a connection: core NATS cannot redeliver, as with a slow consumer of the previous client,
         /// and JetStream redelivers what is not acknowledged.
@@ -145,8 +145,8 @@ void INATSConsumer::addReceived(NATSClient::Message message)
 
     if (!message.data.empty())
     {
-        buffered_bytes += message.data.size();
         buffered.push_back(MessageData{.message = std::move(message.data), .subject = std::move(message.subject), .reply = std::move(message.reply)});
+        buffered_bytes += buffered.back().bytes();
         return;
     }
 
@@ -369,7 +369,7 @@ ReadBufferPtr INATSConsumer::consume(std::optional<UInt64> timeout_ms)
 
     current = std::move(buffered.front());
     buffered.pop_front();
-    buffered_bytes -= current.message.size();
+    buffered_bytes -= current.bytes();
 
     if (needsAck())
         consumed_messages.push_back(current.reply);

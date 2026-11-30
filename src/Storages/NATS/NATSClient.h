@@ -94,6 +94,9 @@ struct Message
     /// The status of a message with headers, e.g. 408 for an expired JetStream pull request, 0 for a plain message.
     UInt16 status = 0;
     String status_description;
+
+    /// The bytes the message holds, which count against the bounds of buffered messages: the subjects can be long too.
+    size_t bytes() const { return subject.size() + reply.size() + data.size() + status_description.size(); }
 };
 
 class Connection

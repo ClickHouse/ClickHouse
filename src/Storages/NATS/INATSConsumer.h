@@ -38,6 +38,9 @@ public:
         String subject;
         /// The subject to acknowledge a JetStream message on. Empty for core NATS, which has no acknowledgements.
         String reply;
+
+        /// The bytes that count against the bound of buffered messages.
+        size_t bytes() const { return message.size() + subject.size() + reply.size(); }
     };
 
     [[nodiscard]] bool isSubscribed() const { return subscribed; }
