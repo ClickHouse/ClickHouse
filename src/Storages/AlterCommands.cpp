@@ -2312,11 +2312,17 @@ void checkRenameReferences(const StorageInMemoryMetadata & metadata, const Alter
             self(child, aliases, self);
     };
 
-    auto check = [&](const ASTPtr & ast)
+    /// The defaults are resolved together when a column is missing from an INSERT, so an alias of one is visible to the others.
+    Names default_aliases;
+    for (const auto & column : metadata.columns)
+        if (column.default_desc.expression)
+            collect_aliases(column.default_desc.expression, default_aliases, collect_aliases);
+
+    auto check = [&](const ASTPtr & ast, bool is_default = false)
     {
         if (!ast)
             return;
-        rename_data.expression_aliases.clear();
+        rename_data.expression_aliases = is_default ? default_aliases : Names{};
         collect_aliases(ast, rename_data.expression_aliases, collect_aliases);
         ASTPtr copy = ast->clone();
         rename_visitor.visit(copy);
@@ -2324,7 +2330,7 @@ void checkRenameReferences(const StorageInMemoryMetadata & metadata, const Alter
 
     for (const auto & column : metadata.columns)
     {
-        check(column.default_desc.expression);
+        check(column.default_desc.expression, true);
         check(column.ttl);
     }
     check(metadata.table_ttl.definition_ast);

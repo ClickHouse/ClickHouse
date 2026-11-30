@@ -282,6 +282,35 @@ CREATE TABLE t_alias_taken
 ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
 ALTER TABLE t_alias_taken RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
 
+-- An alias declared in the default of another column binds the reference too.
+CREATE TABLE t_alias_shared
+(
+    s Tuple(x UInt32),
+    d UInt32 DEFAULT (CAST(tuple(100), 'Tuple(x UInt32)') AS s).x,
+    a UInt32 DEFAULT s.x
+)
+ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_alias_shared RENAME COLUMN s TO r; -- { serverError BAD_ARGUMENTS }
+
+-- A rename to a dotted name must not take a reference over from the column that owns its first part.
+CREATE TABLE t_dotted_rewritten
+(
+    s Tuple(y UInt32) ALIAS CAST(tuple(20), 'Tuple(y UInt32)'),
+    r Tuple(x Tuple(y UInt32)),
+    a UInt32 ALIAS s.y
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
+ALTER TABLE t_dotted_rewritten RENAME COLUMN s TO `r.x`; -- { serverError BAD_ARGUMENTS }
+
+CREATE TABLE t_dotted_unchanged
+(
+    s Tuple(y UInt32),
+    r Tuple(x Tuple(y UInt32)) ALIAS CAST(tuple(tuple(20)), 'Tuple(x Tuple(y UInt32))'),
+    a UInt32 ALIAS r.x.y
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
+ALTER TABLE t_dotted_unchanged RENAME COLUMN s TO `r.x`; -- { serverError BAD_ARGUMENTS }
+
 DROP TABLE t_rebind;
 DROP TABLE t_alias_owner;
 DROP TABLE t_nested;
@@ -300,3 +329,6 @@ DROP TABLE t_expression_alias;
 DROP TABLE t_json;
 DROP TABLE t_alias_bound;
 DROP TABLE t_alias_taken;
+DROP TABLE t_alias_shared;
+DROP TABLE t_dotted_rewritten;
+DROP TABLE t_dotted_unchanged;

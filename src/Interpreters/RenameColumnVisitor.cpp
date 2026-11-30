@@ -32,6 +32,17 @@ bool hasColumnPrefix(const ColumnsDescription & columns, const String & name, si
     return columns.has(name);
 }
 
+/// Whether `name` or one of its dotted prefixes other than `excluded` is a column of the table.
+bool hasColumnPrefixExcept(const ColumnsDescription & columns, const String & name, const String & excluded)
+{
+    for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
+    {
+        if (name.substr(0, pos) != excluded && columns.has(name.substr(0, pos)))
+            return true;
+    }
+    return name != excluded && columns.has(name);
+}
+
 /// Whether `name` refers to a subcolumn of the column `column_name`: a column named `name` takes precedence over it, and
 /// so does a subcolumn of another column if `column_name` is an alias, which has no real subcolumns.
 bool isSubcolumnOf(const ColumnsDescription & columns, const String & column_name, const String & name)
@@ -119,7 +130,7 @@ void RenameColumnData::visit(ASTIdentifier & identifier, ASTPtr & ast) const
 
         /// A reference that is not renamed must not start to refer to the renamed column instead of the other column it refers to now.
         if (!refers_to_column && identifier_column_name->starts_with(rename_to + ".")
-            && hasColumnPrefix(*columns_before, *identifier_column_name, rename_to.size())
+            && hasColumnPrefixExcept(*columns_before, *identifier_column_name, column_name)
             && isSubcolumnOf(*columns_after, rename_to, *identifier_column_name))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot rename column {} to {}: the reference {} would refer to the renamed column instead of the column it refers to now",
@@ -153,7 +164,7 @@ void RenameColumnData::visit(ASTIdentifier & identifier, ASTPtr & ast) const
         String renamed_name = rename_to + identifier_column_name->substr(column_name.size());
         check_not_captured(renamed_name);
 
-        if (columns_after && hasColumnPrefix(*columns_after, renamed_name, rename_to.size()))
+        if (columns_after && hasColumnPrefixExcept(*columns_after, renamed_name, rename_to))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot rename column {} to {}: the reference {} would refer to the column {}",
                 backQuote(column_name), backQuote(rename_to), backQuote(*identifier_column_name), backQuote(renamed_name));
