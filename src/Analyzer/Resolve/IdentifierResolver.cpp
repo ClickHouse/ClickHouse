@@ -1,4 +1,5 @@
 #include <Analyzer/IQueryTreeNode.h>
+#include <Analyzer/Identifier.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
@@ -27,6 +28,9 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/JoinNode.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/UnionNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 
 #include <Analyzer/Resolve/IdentifierResolver.h>
@@ -36,9 +40,15 @@
 
 #include <Core/Settings.h>
 #include <fmt/ranges.h>
+#include "config.h"
+#if CLICKHOUSE_CLOUD
+#include <Access/AccessControl.h>
+#include <Interpreters/SharedSystemDatabase.h>
+#endif
 #include <Core/Joins.h>
 #include <base/scope_guard.h>
 #include <ranges>
+#include <Databases/IDatabase.h>
 
 
 namespace DB
@@ -47,8 +57,10 @@ namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool single_join_prefer_left_table;
+    extern const SettingsBool joined_subquery_requires_alias;
     extern const SettingsBool analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
+    extern const SettingsBool enable_table_namespaces;
     extern const SettingsBool semi_join_include_columns_from_both_sides;
     extern const SettingsBool anti_join_include_columns_from_both_sides;
 }
@@ -57,6 +69,7 @@ namespace ErrorCodes
 {
     extern const int UNKNOWN_IDENTIFIER;
     extern const int AMBIGUOUS_IDENTIFIER;
+    extern const int ALIAS_REQUIRED;
     extern const int INVALID_IDENTIFIER;
     extern const int UNSUPPORTED_METHOD;
     extern const int LOGICAL_ERROR;
@@ -284,29 +297,102 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
 
 /// Resolve identifier functions implementation
 
+/// `a.b` is also read as table `a.b` of the current database only if that database has table namespaces.
+/// `system` always names the system database. The reading is also skipped when the context does not allow it
+/// (stored definitions).
+static bool canBeTablePathInCurrentDatabase(const Identifier & table_identifier, const ContextPtr & context)
+{
+    if (!context->isCompoundTableIdentifierQualificationAllowed())
+        return false;
+
+    if (table_identifier[0] == DatabaseCatalog::SYSTEM_DATABASE)
+        return false;
+
+    const String current_database = context->getCurrentDatabase();
+    if (current_database.empty())
+        return false;
+
+    auto database = DatabaseCatalog::instance().tryGetDatabase(current_database);
+    return database && database->isDatalakeCatalog();
+}
+
+/// Temporary tables of the current session are always accessible.
+static bool isTableMetadataVisible(const TableNode & table_node, const ContextPtr & context)
+{
+    return !table_node.getTemporaryTableName().empty()
+        || IdentifierResolver::hasAccessToTableMetadata(
+            table_node.getStorage(), table_node.getStorageID(), table_node.getStorageSnapshot(), context);
+}
+
 /// Try resolve table identifier from database catalog
 std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
-    const Identifier & table_identifier, const ContextPtr & context, const StoragePtr & replaced_storage)
+    const Identifier & table_identifier,
+    const ContextPtr & context,
+    bool allow_compound_table_identifier_qualification,
+    const StoragePtr & replaced_storage)
 {
+    const bool allow_table_namespaces = context->getSettingsRef()[Setting::enable_table_namespaces];
     size_t parts_size = table_identifier.getPartsSize();
-    if (parts_size < 1 || parts_size > 2)
+    if (parts_size < 1
+        || (parts_size > 2 && !allow_table_namespaces))
         throw Exception(ErrorCodes::INVALID_IDENTIFIER,
             "Expected table identifier to contain 1 or 2 parts. Actual '{}'",
             table_identifier.getFullName());
 
-    std::string database_name;
-    std::string table_name;
-
-    if (table_identifier.isCompound())
+    std::shared_ptr<TableNode> result;
+    if (!table_identifier.isCompound())
     {
-        database_name = table_identifier[0];
-        table_name = table_identifier[1];
+        result = tryResolveTableIdentifier("", table_identifier[0], context, replaced_storage);
+    }
+    else if (!allow_table_namespaces)
+    {
+        result = tryResolveTableIdentifier(table_identifier[0], table_identifier[1], context, replaced_storage);
     }
     else
     {
-        table_name = table_identifier[0];
+        std::shared_ptr<TableNode> current_database_result;
+        if (allow_compound_table_identifier_qualification && canBeTablePathInCurrentDatabase(table_identifier, context))
+            current_database_result = tryResolveTableIdentifier("", table_identifier.getFullName(), context, replaced_storage);
+
+        IdentifierView table_identifier_view = table_identifier;
+        table_identifier_view.popFirst();
+        auto specified_database_result = tryResolveTableIdentifier(
+            table_identifier[0], std::string(table_identifier_view.getFullName()), context, replaced_storage);
+
+        if (current_database_result && specified_database_result)
+        {
+            const bool current_visible = isTableMetadataVisible(*current_database_result, context);
+            const bool specified_visible = isTableMetadataVisible(*specified_database_result, context);
+
+            /// A table the user cannot see does not make the name ambiguous.
+            if (current_visible && specified_visible)
+                throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
+                    "Ambiguous table identifier '{}'", table_identifier.getFullName());
+            if (current_visible)
+                return current_database_result;
+            if (specified_visible)
+                return specified_database_result;
+
+            /// Neither is visible: deny the table the identifier means without table namespaces.
+            context->checkAccess(AccessType::SELECT, specified_database_result->getStorageID());
+            return specified_database_result;
+        }
+
+        result = current_database_result ? std::move(current_database_result) : std::move(specified_database_result);
     }
 
+    /// The standard check reports the table-level requirement without naming any column.
+    if (result && !isTableMetadataVisible(*result, context))
+        context->checkAccess(AccessType::SELECT, result->getStorageID());
+    return result;
+}
+
+std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
+    const std::string & database_name,
+    const std::string & table_name,
+    const ContextPtr & context,
+    const StoragePtr & replaced_storage)
+{
     StorageID storage_id(database_name, table_name);
 
     /// The destination of `INSERT INTO FUNCTION ... RETURNING` is not in the database catalog,
@@ -365,7 +451,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
         // We try to get the table with the database name and the table name.
         auto database = DatabaseCatalog::instance().tryGetDatabase(storage_id.getDatabaseName());
         if (database)
-            storage = database->tryGetTable(table_name, context);
+            storage = database->tryGetTable(storage_id.table_name, context);
         /// Adopt the replacement's identity so TableNode stays resolvable by UUID.
         if (storage)
             storage_id = storage->getStorageID();
@@ -425,33 +511,51 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
 /// check the planner performs later for the columns the query actually reads, and a query that
 /// can be executed can always be analyzed. Table expressions constructed programmatically
 /// (e.g. by `MutationsInterpreter`) do not pass through here and keep their own access semantics.
-void IdentifierResolver::checkAccessToTableMetadata(
+bool IdentifierResolver::hasAccessToTableMetadata(
     const StoragePtr & storage,
     const StorageID & storage_id,
     const StorageSnapshotPtr & storage_snapshot,
     const ContextPtr & context)
 {
     if (!storage_id.hasDatabase())
-        return;
+        return true;
 
     if (isInsertedDataOfTableFunction(storage, storage_id, context))
-        return;
+        return true;
 
     /// Probe the raw rights so that probing does not pollute `used_privileges` of the query log.
     /// `SELECT` is checked in addition to `SHOW_COLUMNS` because the implicit `SELECT` on the
     /// `system` and `information_schema` databases is granted after implications are derived.
-    const auto access_rights = context->getAccess()->getAccessRightsWithImplicit();
+    auto access_rights = context->getAccess()->getAccessRightsWithImplicit();
+    /// The names the rights are checked against.
+    String access_database = storage_id.database_name;
+    String access_table_name = storage_id.table_name;
+#if CLICKHOUSE_CLOUD
+    /// With the log pipeline the tables backing a system log are visible as the log table itself.
+    if (context->getAccessControl().isSystemLogPipelineEnabled())
+    {
+        if (auto access_table = SharedSystemDatabase::getAccessTable(storage_id.database_name, storage_id.table_name); access_table && !access_table->second.empty())
+        {
+            access_database = String(access_table->first);
+            access_table_name = String(access_table->second);
+            /// The implicit grant of `system.user_query_log` is for the storage that filters the rows, not for a
+            /// physical table of the name: only explicit rights make its columns visible, see ContextAccess::checkAccessImpl.
+            if (access_table_name == "user_query_log" && context->getAccessControl().isUserQueryLogEnabled())
+                access_rights = context->getAccess()->getAccessRights();
+        }
+    }
+#endif
     auto is_visible = [&](const String & column_name)
     {
-        return access_rights->isGranted(AccessType::SELECT, storage_id.database_name, storage_id.table_name, column_name)
-            || access_rights->isGranted(AccessType::SHOW_COLUMNS, storage_id.database_name, storage_id.table_name, column_name);
+        return access_rights->isGranted(AccessType::SELECT, access_database, access_table_name, column_name)
+            || access_rights->isGranted(AccessType::SHOW_COLUMNS, access_database, access_table_name, column_name);
     };
     const auto & metadata = *storage_snapshot->metadata;
     const auto & columns = metadata.getColumns();
     for (const auto & column : columns)
     {
         if (is_visible(column.name))
-            return;
+            return true;
 
         /// A grant on the exact name of a subcolumn (e.g. ``GRANT SELECT(`json.a`)``) takes precedence over its column
         /// in the `SELECT` check (see `ColumnsDescription::getColumnNamesForSelectAccessCheck`), so it makes the table
@@ -461,8 +565,8 @@ void IdentifierResolver::checkAccessToTableMetadata(
         for (const auto access_type : {AccessType::SELECT, AccessType::SHOW_COLUMNS})
         {
             if (!columns.getSubcolumnsWithExplicitGrant(
-                     *access_rights, access_type, storage_id.database_name, storage_id.table_name, column.name).empty())
-                return;
+                     *access_rights, access_type, access_database, access_table_name, column.name).empty())
+                return true;
         }
     }
     /// A grant on a virtual column alone is enough to read it. An `Alias` reports its target's virtual columns, so there
@@ -472,24 +576,30 @@ void IdentifierResolver::checkAccessToTableMetadata(
         if (is_visible(column.name)
             && (!alias || alias->isTargetTableGranted(context, AccessType::SELECT, column.name)
                 || alias->isTargetTableGranted(context, AccessType::SHOW_COLUMNS, column.name)))
-            return;
+            return true;
 
-    /// Not a single column of the table is visible to the user. Report the denial through the
-    /// standard check, so the message and the query log get the table-level requirement without
-    /// naming any column.
-    context->checkAccess(AccessType::SELECT, storage_id);
+    return false;
+}
+
+void IdentifierResolver::checkAccessToTableMetadata(
+    const StoragePtr & storage,
+    const StorageID & storage_id,
+    const StorageSnapshotPtr & storage_snapshot,
+    const ContextPtr & context)
+{
+    /// Report the denial through the standard check, so the message names the table, not a column.
+    if (!hasAccessToTableMetadata(storage, storage_id, storage_snapshot, context))
+        context->checkAccess(AccessType::SELECT, storage_id);
 }
 
 IdentifierResolveResult IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-    const Identifier & table_identifier, const ContextPtr & context, const StoragePtr & replaced_storage)
+    const Identifier & table_identifier,
+    const ContextPtr & context,
+    bool allow_compound_table_identifier_qualification,
+    const StoragePtr & replaced_storage)
 {
-    if (auto result = tryResolveTableIdentifier(table_identifier, context, replaced_storage))
-    {
-        /// Temporary tables of the current session are always accessible.
-        if (result->getTemporaryTableName().empty())
-            checkAccessToTableMetadata(result->getStorage(), result->getStorageID(), result->getStorageSnapshot(), context);
+    if (auto result = tryResolveTableIdentifier(table_identifier, context, allow_compound_table_identifier_qualification, replaced_storage))
         return { .resolved_identifier = std::move(result), .resolve_place = IdentifierResolvePlace::DATABASE_CATALOG };
-    }
 
     return {};
 }
@@ -686,6 +796,41 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromTableColumns(const 
     return {};
 }
 
+namespace
+{
+
+/// Parts of the identifier consumed by the table name at `start`, "ns.t" eats 2 parts of
+/// ns.t.column, or 1 quoted dotted part. allow_multipart=0 keeps old single-part match
+size_t numberOfPartsMatchingTableName(const Identifier & identifier, size_t start, const String & table_name, bool allow_multipart)
+{
+    if (table_name.empty())
+        return 0;
+
+    if (!allow_multipart)
+        return (start < identifier.getPartsSize() && identifier[start] == table_name) ? 1 : 0;
+
+    const auto & parts = identifier.getParts();
+    size_t part = start;
+    size_t offset = 0;
+
+    while (part < parts.size())
+    {
+        const String & component = parts[part];
+        if (table_name.compare(offset, component.size(), component) != 0)
+            return 0;
+        offset += component.size();
+        ++part;
+        if (offset == table_name.size())
+            return part - start;
+        if (table_name[offset] != '.')
+            return 0;
+        ++offset;
+    }
+    return 0;
+}
+
+}
+
 bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLookup & identifier_lookup,
     const TableExpressionNodePtr & table_expression_node,
     const IdentifierResolveScope & scope)
@@ -720,10 +865,12 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
         if (table_node->isMaterializedCTE())
             materialized_cte_name = table_node->getMaterializedCTE()->cte_name;
 
+    const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
+
     if (identifier_lookup.isTableExpressionLookup())
     {
         size_t parts_size = identifier_lookup.identifier.getPartsSize();
-        if (parts_size != 1 && parts_size != 2)
+        if (parts_size != 1 && parts_size != 2 && !allow_table_paths)
             throw Exception(ErrorCodes::INVALID_IDENTIFIER,
                 "Expected identifier '{}' to contain 1 or 2 parts to be resolved as table expression. In scope {}",
                 identifier_lookup.identifier.getFullName(),
@@ -733,8 +880,13 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
             return true;
         if (parts_size == 1 && !materialized_cte_name.empty() && path_start == materialized_cte_name)
             return true;
-        if (parts_size == 2 && path_start == database_name && identifier[1] == table_name)
-            return true;
+        if (parts_size > 1)
+        {
+            IdentifierView identifier_view = identifier;
+            identifier_view.popFirst();
+            if (identifier[0] == database_name && identifier_view.getFullName() == table_name)
+                return true;
+        }
         return false;
     }
 
@@ -744,7 +896,11 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
     if (identifier.getPartsSize() == 1)
         return false;
 
-    if ((!table_name.empty() && path_start == table_name) || (table_expression_node->hasAlias() && path_start == table_expression_node->getAlias()))
+    if (size_t consumed = numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths);
+        consumed > 0 && consumed < identifier.getPartsSize())
+        return true;
+
+    if (table_expression_node->hasAlias() && path_start == table_expression_node->getAlias())
         return true;
 
     if (!materialized_cte_name.empty() && path_start == materialized_cte_name)
@@ -753,8 +909,12 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
     if (identifier.getPartsSize() == 2)
         return false;
 
-    if (!database_name.empty() && path_start == database_name && identifier[1] == table_name)
-        return true;
+    if (!database_name.empty() && identifier[0] == database_name)
+    {
+        size_t consumed = numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths);
+        if (consumed > 0 && 1 + consumed < identifier.getPartsSize())
+            return true;
+    }
 
     return false;
 }
@@ -816,8 +976,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
     const TableExpressionNodePtr & table_expression_node,
     const AnalysisTableExpressionData & table_expression_data,
     IdentifierResolveScope & scope,
-    size_t identifier_column_qualifier_parts,
-    bool can_be_not_found)
+    size_t identifier_column_qualifier_parts)
 {
     const auto & identifier = identifier_lookup.identifier;
 
@@ -858,31 +1017,6 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
 
     bool clone_is_needed = true;
 
-    /// `table_expression_name` is the alias when the table expression has one, so a query that lost a comma
-    /// in the FROM clause - `FROM date_dim AS dt, store_sales item` - reports that `item.i_brand` cannot be
-    /// resolved from "table with name item" while a table named `item` does exist. Name the table the alias
-    /// actually refers to, which is what makes the mistake visible.
-    String table_expression_source = table_expression_data.table_expression_description;
-    if (!table_expression_data.table_expression_name.empty())
-    {
-        table_expression_source += " with name " + table_expression_data.table_expression_name;
-
-        /// A materialized CTE is a table node over a temporary table whose name is generated, so use the
-        /// name the user wrote instead of leaking `_materialized_cte_<name>_<rng>`.
-        String underlying_name = table_expression_data.table_name;
-        if (const auto * table_node = table_expression_node->as<TableNode>())
-            if (table_node->isMaterializedCTE())
-                underlying_name = table_node->getMaterializedCTE()->cte_name;
-
-        const bool name_is_an_alias = !underlying_name.empty()
-            && table_expression_data.table_expression_name != underlying_name
-            && table_expression_data.table_expression_name
-                != table_expression_data.database_name + "." + underlying_name;
-
-        if (name_is_an_alias)
-            table_expression_source += " (an alias of " + underlying_name + ")";
-    }
-
     if (!result_expression)
     {
         /// Here we try to create Nested from Array columns with the `identifier` prefix.
@@ -897,24 +1031,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
     }
 
     if (!result_expression)
-    {
-        if (can_be_not_found)
-            return {};
-        std::unordered_set<Identifier> valid_identifiers;
-        TypoCorrection::collectTableExpressionValidIdentifiers(
-            identifier,
-            *table_expression_node,
-            table_expression_data,
-            valid_identifiers);
-
-        auto hints = TypoCorrection::collectIdentifierTypoHints(identifier, valid_identifiers);
-
-        throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "Identifier '{}' cannot be resolved from {}{}. In scope {}",
-            identifier.getFullName(),
-            table_expression_source,
-            getHintsErrorMessageSuffix(hints),
-            scope.scope_node->formatASTForErrorMessage());
-    }
+        return {};
 
     if (clone_is_needed)
     {
@@ -974,10 +1091,12 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
 
     auto & table_expression_data = scope.getTableExpressionDataOrThrow(table_expression_node);
 
+    const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
+
     if (identifier_lookup.isTableExpressionLookup())
     {
         size_t parts_size = identifier_lookup.identifier.getPartsSize();
-        if (parts_size != 1 && parts_size != 2)
+        if (parts_size != 1 && parts_size != 2 && !allow_table_paths)
             throw Exception(ErrorCodes::INVALID_IDENTIFIER,
                 "Expected identifier '{}' to contain 1 or 2 parts to be resolved as table expression. In scope {}",
                 identifier_lookup.identifier.getFullName(),
@@ -986,9 +1105,10 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
         const auto & table_name = table_expression_data.table_name;
         const auto & database_name = table_expression_data.database_name;
 
-        if (parts_size == 1 && path_start == table_name)
+        if (numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths) == parts_size)
             return { .resolved_identifier = table_expression_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
-        else if (parts_size == 2 && path_start == database_name && identifier[1] == table_name)
+        if (parts_size > 1 && !database_name.empty() && path_start == database_name
+            && numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths) + 1 == parts_size)
             return { .resolved_identifier = table_expression_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
 
         /** A materialized CTE is stored under an internal temporary table name, but it has to be addressable
@@ -1004,6 +1124,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
                 return { .resolved_identifier = table_expression_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
         }
 
+        /// longer identifiers fall through to CTE/parent-scope/catalog resolution, which handle table paths
         return {};
     }
 
@@ -1017,7 +1138,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
         && identifier.getPartsSize() > 1)
     {
         const auto & table_name_compat = table_expression_data.table_name;
-        const bool prefix_matches_table_name = !table_name_compat.empty() && path_start == table_name_compat;
+        const size_t table_name_parts = numberOfPartsMatchingTableName(identifier, 0, table_name_compat, allow_table_paths);
+        const bool prefix_matches_table_name = table_name_parts > 0 && table_name_parts < identifier.getPartsSize();
         const bool prefix_matches_alias
             = table_expression_node->hasAlias() && path_start == table_expression_node->getAlias();
         /** A materialized CTE is stored under an internal temporary table name, so its `table_name` never
@@ -1033,21 +1155,31 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
             prefix_matches_cte_name
                 = table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name;
         }
-        if (prefix_matches_table_name || prefix_matches_alias || prefix_matches_cte_name)
+        /// An alias or a CTE name is a single qualifier part and takes priority over a table path (`ns.t`)
+        if (prefix_matches_alias || prefix_matches_cte_name)
         {
             auto alias_prefix_result = tryResolveIdentifierFromStorage(
                 identifier_lookup, table_expression_node, table_expression_data, scope,
-                1 /*identifier_column_qualifier_parts*/, true /*can_be_not_found*/);
+                1 /*identifier_column_qualifier_parts*/);
             if (alias_prefix_result.resolved_identifier)
                 return alias_prefix_result;
+        }
+
+        if (prefix_matches_table_name)
+        {
+            auto table_prefix_result = tryResolveIdentifierFromStorage(
+                identifier_lookup, table_expression_node, table_expression_data, scope,
+                table_name_parts /*identifier_column_qualifier_parts*/);
+            if (table_prefix_result.resolved_identifier)
+                return table_prefix_result;
         }
     }
 
      /** If identifier first part binds to some column start or table has full identifier name. Then we can try to find whole identifier in table.
-       * 1. Try to bind identifier first part to column in table, if true get full identifier from table or throw exception.
-       * 2. Try to bind identifier first part to table name or storage alias, if true remove first part and try to get full identifier from table or throw exception.
+       * 1. Try to bind identifier first part to column in table, if true get full identifier from table or return nothing.
+       * 2. Try to bind identifier first part to storage alias, then identifier first parts to table name (a table path takes as many parts as it has components), if true remove them and try to get the rest of the identifier from table or return nothing.
        * Storage alias works for subquery, table function as well.
-       * 3. Try to bind identifier first parts to database name and table name, if true remove first two parts and try to get full identifier from table or throw exception.
+       * 3. Try to bind identifier first parts to database name and table name, if true remove them and try to get the rest of the identifier from table or return nothing.
        */
     if (table_expression_data.hasFullIdentifierName(IdentifierView(identifier)))
         return tryResolveIdentifierFromStorage(identifier_lookup, table_expression_node, table_expression_data, scope, 0 /*identifier_column_qualifier_parts*/);
@@ -1056,12 +1188,11 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
     {
         /** This check is insufficient to determine whether and identifier can be resolved from table expression.
           * A further check will be performed in `tryResolveIdentifierFromStorage` to see if we have such a subcolumn.
-          * In cases where the subcolumn cannot be found we want to have `nullptr` instead of exception.
-          * So, we set `can_be_not_found = true` to have an attempt to resolve the identifier from another table expression.
+          * When the subcolumn cannot be found, the lookup returns nothing, so another table expression is tried.
           * Example: `SELECT t.t from (SELECT 1 as t) AS a FULL JOIN (SELECT 1 as t) as t ON a.t = t.t;`
           * Initially, we will try to resolve t.t from `a` because `t.` is bound to `1 as t`. However, as it is not a nested column, we will need to resolve it from the second table expression.
           */
-        auto lookup_result = tryResolveIdentifierFromStorage(identifier_lookup, table_expression_node, table_expression_data, scope, 0 /*identifier_column_qualifier_parts*/, true /*can_be_not_found*/);
+        auto lookup_result = tryResolveIdentifierFromStorage(identifier_lookup, table_expression_node, table_expression_data, scope, 0 /*identifier_column_qualifier_parts*/);
         if (lookup_result.resolved_identifier)
             return lookup_result;
     }
@@ -1072,71 +1203,34 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
     const auto & table_name = table_expression_data.table_name;
     const auto & database_name = table_expression_data.database_name;
 
-    /** The identifier first part can match a table name or an alias of one table expression and at the same
-      * time be the database name of some table expression in the scope. Then the identifier as a whole can be
-      * qualified with the table name or the alias, with the database name and the table name, or refer to
-      * another table expression from that database.
-      * Resolution with a single-part qualifier is attempted first, but it must be allowed to fail, so that the
-      * other interpretations are attempted next.
+    /** A qualifier that matches this table expression does not own the identifier: a miss returns nothing, so that
+      * a database-qualified reading, another table expression, or a parent scope is tried.
       * Example: SELECT db1.db1.id FROM db1.db1;
-      * Example: SELECT db1.tbl.id FROM db1.db1 JOIN db1.tbl USING (id);
-      * Example: SELECT db1.tbl.id FROM (SELECT 1 AS id) AS db1 JOIN db1.tbl USING (id);
-      * Parent scopes participate as well: resolution from a parent scope (a correlated identifier) is
-      * attempted only after the current scope returns no result, so an early exception here would make
-      * the outer interpretation unreachable.
       * Example: SELECT (SELECT db1.tbl.id FROM db2.db1 LIMIT 1) FROM db1.tbl;
-      * The fall-through is only valid when there is an actual database-and-table interpretation to try:
-      * some table expression in this scope or in a parent scope is the table `identifier[1]` inside the
-      * database `path_start`. Without such a candidate a failed lookup must throw as before; e.g. a
-      * two-part `db.x` against the table `db` with no table `x` in the database `db` must not fall
-      * through to a column literally named `db.x` of a sibling table expression.
-      * For a two-part identifier the database-and-table interpretation is the table expression itself,
-      * which is not a valid column expression, so an expression lookup must still throw
-      * (e.g. plain `db.db` selected from the table `db.db`). The only exception is the qualifier of
-      * a qualified matcher (`db.db.*`): it is resolved as an expression first, and that lookup must be
-      * allowed to fail so that the matcher can resolve the qualifier as a table expression next.
-      * The candidate check is evaluated lazily, only after a failed qualifier lookup, to avoid
-      * scanning the scope chain on the hot path of successful resolution.
       */
-    auto identifier_can_fall_through_to_database_and_table = [&]() -> bool
-    {
-        if (identifier.getPartsSize() == 2 && !identifier_lookup.is_matcher_qualifier)
-            return false;
+    /// An alias is a single qualifier part; a table path ("ns.t") consumes as many parts as it has components.
+    const bool prefix_matches_alias = table_expression_node->hasAlias() && path_start == table_expression_node->getAlias();
+    const size_t table_name_parts = numberOfPartsMatchingTableName(identifier, 0, table_name, allow_table_paths);
+    const bool prefix_matches_table_name = table_name_parts > 0 && table_name_parts < identifier.getPartsSize();
 
-        for (const IdentifierResolveScope * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
-        {
-            for (const auto & [_, other_table_expression_data] : current_scope->table_expression_node_to_data)
-            {
-                if (!other_table_expression_data.database_name.empty() && path_start == other_table_expression_data.database_name
-                    && identifier[1] == other_table_expression_data.table_name)
-                    return true;
-            }
-        }
-
-        return false;
-    };
-
-    if ((!table_name.empty() && path_start == table_name) || (table_expression_node->hasAlias() && path_start == table_expression_node->getAlias()))
+    /// The alias is tried first, the table path only if the alias lookup finds nothing.
+    if (prefix_matches_alias)
     {
         auto lookup_result = tryResolveIdentifierFromStorage(
-            identifier_lookup,
-            table_expression_node,
-            table_expression_data,
-            scope,
-            1 /*identifier_column_qualifier_parts*/,
-            true /*can_be_not_found*/);
+            identifier_lookup, table_expression_node, table_expression_data, scope, 1 /*identifier_column_qualifier_parts*/);
 
         if (lookup_result.resolved_identifier)
             return lookup_result;
+    }
 
-        /// No other interpretation is possible: repeat the lookup to throw the proper exception.
-        if (!identifier_can_fall_through_to_database_and_table())
-            return tryResolveIdentifierFromStorage(
-                identifier_lookup,
-                table_expression_node,
-                table_expression_data,
-                scope,
-                1 /*identifier_column_qualifier_parts*/);
+    /// A one-part table name equal to the alias is the lookup above.
+    if (prefix_matches_table_name && !(prefix_matches_alias && table_name_parts == 1))
+    {
+        auto lookup_result = tryResolveIdentifierFromStorage(
+            identifier_lookup, table_expression_node, table_expression_data, scope, table_name_parts /*identifier_column_qualifier_parts*/);
+
+        if (lookup_result.resolved_identifier)
+            return lookup_result;
     }
 
     if (table_expression_node_type == QueryTreeNodeType::TABLE)
@@ -1149,27 +1243,118 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
                 table_expression_node,
                 table_expression_data,
                 scope,
-                1 /*identifier_column_qualifier_parts*/,
-                true /*can_be_not_found*/);
+                1 /*identifier_column_qualifier_parts*/);
 
             if (lookup_result.resolved_identifier)
                 return lookup_result;
-
-            if (!identifier_can_fall_through_to_database_and_table())
-                return tryResolveIdentifierFromStorage(
-                    identifier_lookup,
-                    table_expression_node,
-                    table_expression_data,
-                    scope,
-                    1 /*identifier_column_qualifier_parts*/);
         }
     }
 
     if (identifier.getPartsSize() == 2)
         return {};
 
-    if (!database_name.empty() && path_start == database_name && identifier[1] == table_name)
-        return tryResolveIdentifierFromStorage(identifier_lookup, table_expression_node, table_expression_data, scope, 2 /*identifier_column_qualifier_parts*/);
+    if (!database_name.empty() && path_start == database_name)
+    {
+        if (size_t consumed = numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths);
+            consumed > 0 && consumed + 1 < identifier.getPartsSize())
+            return tryResolveIdentifierFromStorage(identifier_lookup, table_expression_node, table_expression_data, scope, consumed + 1 /*identifier_column_qualifier_parts*/);
+    }
+
+    return {};
+}
+
+String IdentifierResolver::describeTableExpressionForErrorMessage(
+    const TableExpressionNodePtr & table_expression_node,
+    const AnalysisTableExpressionData & table_expression_data)
+{
+    /// Name the table an alias refers to, so that a lost comma in `FROM date_dim AS dt, store_sales item`
+    /// is visible from "cannot be resolved from table with name item (an alias of store_sales)".
+    String table_expression_source = table_expression_data.table_expression_description;
+    if (table_expression_data.table_expression_name.empty())
+        return table_expression_source;
+
+    table_expression_source += " with name " + table_expression_data.table_expression_name;
+
+    /// Use the CTE name instead of the generated `_materialized_cte_<name>_<rng>` of a materialized CTE.
+    String underlying_name = table_expression_data.table_name;
+    if (const auto * table_node = table_expression_node->as<TableNode>())
+        if (table_node->isMaterializedCTE())
+            underlying_name = table_node->getMaterializedCTE()->cte_name;
+
+    const bool name_is_an_alias = !underlying_name.empty()
+        && table_expression_data.table_expression_name != underlying_name
+        && table_expression_data.table_expression_name != table_expression_data.database_name + "." + underlying_name;
+
+    if (name_is_an_alias)
+        table_expression_source += " (an alias of " + underlying_name + ")";
+
+    return table_expression_source;
+}
+
+IdentifierResolver::QualifyingTableExpression IdentifierResolver::tryFindTableExpressionByQualifier(
+    const Identifier & identifier,
+    const IdentifierResolveScope & scope)
+{
+    const size_t parts_size = identifier.getPartsSize();
+    if (parts_size < 2)
+        return {};
+
+    const auto & path_start = identifier[0];
+
+    /// The longest qualifier wins: database and table over the whole scope chain first, then an alias, table path or materialized CTE name.
+    for (const bool database_and_table : {true, false})
+    {
+        if (database_and_table && parts_size < 3)
+            continue;
+
+        for (const auto * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
+        {
+            TableExpressionNodePtr join_tree_node = current_scope->expression_join_tree_node;
+            if (!join_tree_node)
+                if (const auto * query_node = current_scope->scope_node->as<QueryNode>(); query_node && query_node->getJoinTreeNode())
+                    join_tree_node = query_node->getJoinTreeNodeTyped();
+            if (!join_tree_node)
+                continue;
+
+            const bool allow_table_paths = current_scope->context->getSettingsRef()[Setting::enable_table_namespaces];
+
+            for (const auto & table_expression_node : extractTableExpressions(join_tree_node))
+            {
+                auto it = current_scope->table_expression_node_to_data.find(table_expression_node);
+                if (it == current_scope->table_expression_node_to_data.end())
+                    continue;
+
+                const auto & data = it->second;
+
+                bool matches = false;
+                if (database_and_table)
+                {
+                    if (!data.database_name.empty() && path_start == data.database_name)
+                    {
+                        const size_t consumed = numberOfPartsMatchingTableName(identifier, 1, data.table_name, allow_table_paths);
+                        matches = consumed > 0 && consumed + 1 < parts_size;
+                    }
+                }
+                else
+                {
+                    matches = table_expression_node->hasAlias() && path_start == table_expression_node->getAlias();
+
+                    if (!matches)
+                    {
+                        const size_t consumed = numberOfPartsMatchingTableName(identifier, 0, data.table_name, allow_table_paths);
+                        matches = consumed > 0 && consumed < parts_size;
+                    }
+
+                    if (!matches)
+                        if (const auto * table_node = table_expression_node->as<TableNode>())
+                            matches = table_node->isMaterializedCTE() && path_start == table_node->getMaterializedCTE()->cte_name;
+                }
+
+                if (matches)
+                    return {table_expression_node, &data};
+            }
+        }
+    }
 
     return {};
 }
@@ -1230,6 +1415,223 @@ static JoinTableSide choseSideForEqualIdenfifiersFromJoin(
     return JoinTableSide::Left;
 }
 
+/** A subquery, union or table function without an alias cannot be referenced by name.
+  *
+  * Exceptions are the table expressions that have a name of their own: a CTE, a parameterized view, and a view that was
+  * inlined as a subquery (its name is kept in the table expression data, see `QueryAnalyzer::inlineViewSubqueryIfNeeded`).
+  *
+  * `ARRAY JOIN` is transparent for this purpose: it keeps the columns of the table expression it wraps, and an
+  * array-joined column is a column of that table expression, so it is qualifiable only if the wrapped table
+  * expression is. The column source of an array-joined column is the `ArrayJoinNode` itself, hence the unwrapping.
+  */
+static QueryTreeNodePtr getUnaliasedSubqueryOrTableFunctionTableExpression(const QueryTreeNodePtr & table_expression, const IdentifierResolveScope & scope)
+{
+    if (!table_expression || table_expression->hasAlias())
+        return nullptr;
+
+    switch (table_expression->getNodeType())
+    {
+        case QueryTreeNodeType::QUERY:
+            if (!table_expression->as<QueryNode &>().getCTEName().empty())
+                return nullptr;
+            break;
+        case QueryTreeNodeType::UNION:
+            if (!table_expression->as<UnionNode &>().getCTEName().empty())
+                return nullptr;
+            break;
+        case QueryTreeNodeType::TABLE_FUNCTION:
+            if (table_expression->as<TableFunctionNode &>().isParameterizedView())
+                return nullptr;
+            break;
+        case QueryTreeNodeType::ARRAY_JOIN:
+            return getUnaliasedSubqueryOrTableFunctionTableExpression(table_expression->as<ArrayJoinNode &>().getTableExpressionNode(), scope);
+        default:
+            return nullptr;
+    }
+
+    /// An inlined view is a subquery named by the view. The table expression data is kept in the query scope that owns
+    /// the table expression, while the active scope can be a nested one (e.g. a lambda scope), so look through the
+    /// enclosing scopes.
+    const auto table_expression_key = static_pointer_cast<ITableExpressionNode>(table_expression);
+    for (const auto * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
+    {
+        if (auto it = current_scope->table_expression_node_to_data.find(table_expression_key);
+            it != current_scope->table_expression_node_to_data.end())
+        {
+            if (!it->second.table_name.empty())
+                return nullptr;
+            break;
+        }
+    }
+
+    return table_expression;
+}
+
+/** Returns true if the column is a key of a `JOIN ... USING` in the join tree: one of the columns the `USING` key is
+  * merged from. Such a column is owned by the join result, which exposes the merged key under its bare name. Qualifying
+  * the table expression the column comes from does not make the merged key qualifiable, so an alias of that table
+  * expression would not resolve an ambiguity of the key either.
+  *
+  * Example: SELECT k FROM (SELECT 1 AS k) INNER JOIN (SELECT 1 AS k) AS r USING (k), (SELECT 2 AS k) AS o;
+  */
+static bool isJoinUsingKeyColumn(const IQueryTreeNode * join_tree_node, const ColumnNode & column_node)
+{
+    if (!join_tree_node)
+        return false;
+
+    if (const auto * join_node = join_tree_node->as<JoinNode>())
+    {
+        if (join_node->isUsingJoinExpression())
+        {
+            for (const auto & using_node : join_node->getJoinExpression()->as<const ListNode &>().getNodes())
+            {
+                const auto * using_column_node = using_node->as<ColumnNode>();
+                if (!using_column_node || using_column_node->getColumnName() != column_node.getColumnName())
+                    continue;
+
+                const auto & using_expression = using_column_node->getExpression();
+                if (!using_expression)
+                    continue;
+
+                for (const auto & argument : using_expression->as<const ListNode &>().getNodes())
+                {
+                    const auto * argument_column_node = argument->as<ColumnNode>();
+                    if (argument_column_node
+                        && argument_column_node->getColumnName() == column_node.getColumnName()
+                        && argument_column_node->getColumnSourceOrNull() == column_node.getColumnSourceOrNull())
+                        return true;
+                }
+            }
+        }
+
+        return isJoinUsingKeyColumn(join_node->getLeftTableExpressionNode().get(), column_node)
+            || isJoinUsingKeyColumn(join_node->getRightTableExpressionNode().get(), column_node);
+    }
+
+    if (const auto * cross_join_node = join_tree_node->as<CrossJoinNode>())
+    {
+        for (const auto & table_expression : cross_join_node->getTableExpressions())
+            if (isJoinUsingKeyColumn(table_expression.get(), column_node))
+                return true;
+        return false;
+    }
+
+    if (const auto * array_join_node = join_tree_node->as<ArrayJoinNode>())
+        return isJoinUsingKeyColumn(array_join_node->getTableExpressionNode().get(), column_node);
+
+    return false;
+}
+
+QueryTreeNodePtr IdentifierResolver::getUnaliasedSubqueryOrTableFunctionSource(const QueryTreeNodePtr & resolved_expression, const IdentifierResolveScope & scope)
+{
+    if (const auto * column_node = resolved_expression->as<ColumnNode>())
+    {
+        const auto * nearest_query_scope = scope.getNearestQueryScope();
+        const auto * nearest_query_node = nearest_query_scope ? nearest_query_scope->scope_node->as<QueryNode>() : nullptr;
+        if (nearest_query_node && isJoinUsingKeyColumn(nearest_query_node->getJoinTreeNode().get(), *column_node))
+            return nullptr;
+
+        return getUnaliasedSubqueryOrTableFunctionTableExpression(column_node->getColumnSourceOrNull(), scope);
+    }
+
+    /// Subcolumns and `Nested` columns are resolved into functions (`getSubcolumn`, `nested`) over the actual columns.
+    if (const auto * function_node = resolved_expression->as<FunctionNode>())
+    {
+        for (const auto & argument : function_node->getArguments().getNodes())
+        {
+            if (auto column_source = getUnaliasedSubqueryOrTableFunctionSource(argument, scope))
+                return column_source;
+        }
+    }
+
+    return nullptr;
+}
+
+/** Returns true if the table expression is an operand of the `PASTE JOIN`, directly or through nested `PASTE JOIN`s.
+  * Equally named columns of such operands are rejected by `QueryAnalyzer::checkDuplicateTableNamesOrAliasForPasteJoin`
+  * or reported as ambiguous, while a subquery behind `ARRAY JOIN` or another kind of join escapes that validation and
+  * would let `single_join_prefer_left_table` silently pick a side.
+  *
+  * Example: SELECT x FROM (SELECT [1] AS arr) ARRAY JOIN arr AS x PASTE JOIN (SELECT 0 AS x);
+  */
+static bool isPasteJoinOperand(const JoinNode * paste_join_node, const IQueryTreeNode * table_expression)
+{
+    for (const auto & operand : {paste_join_node->getLeftTableExpressionNode(), paste_join_node->getRightTableExpressionNode()})
+    {
+        if (operand.get() == table_expression)
+            return true;
+
+        if (const auto * operand_join_node = operand->as<JoinNode>();
+            operand_join_node && operand_join_node->getKind() == JoinKind::Paste && isPasteJoinOperand(operand_join_node, table_expression))
+            return true;
+    }
+
+    return false;
+}
+
+QueryTreeNodePtr IdentifierResolver::getUnaliasedTableExpressionRequiringAlias(
+    const QueryTreeNodePtr & first_resolved_expression,
+    const QueryTreeNodePtr & second_resolved_expression,
+    const JoinNode * combining_join_node,
+    const IdentifierResolveScope & scope)
+{
+    bool combined_by_paste_join = combining_join_node && combining_join_node->getKind() == JoinKind::Paste;
+    for (const auto * resolved_expression : {&first_resolved_expression, &second_resolved_expression})
+    {
+        auto unaliased_table_expression = getUnaliasedSubqueryOrTableFunctionSource(*resolved_expression, scope);
+        if (!unaliased_table_expression)
+            continue;
+
+        if (combined_by_paste_join
+            && unaliased_table_expression->getNodeType() == QueryTreeNodeType::QUERY
+            && isPasteJoinOperand(combining_join_node, unaliased_table_expression.get()))
+            continue;
+
+        return unaliased_table_expression;
+    }
+
+    return nullptr;
+}
+
+/** An identifier that resolves to a column of several table expressions of a join can be pinned to one of them only by
+  * qualifying it with the name or alias of that table expression. A subquery, union or table function without an alias
+  * has no such name, so with `joined_subquery_requires_alias` enabled the ambiguity is reported as a missing alias
+  * instead of being reported as a plain ambiguity or silently resolved by `single_join_prefer_left_table` or by
+  * `choseSideForEqualIdenfifiersFromJoin`.
+  *
+  * This is the only situation where the missing alias matters: an identifier that resolves from a single table
+  * expression does not need to be qualified, so no alias is required for it.
+  *
+  * Returns the unaliased table expression that makes the identifier unqualifiable, or `nullptr` when no alias is required.
+  */
+static QueryTreeNodePtr getUnaliasedTableExpressionOfAmbiguousIdentifier(
+    const QueryTreeNodePtr & join_node,
+    const QueryTreeNodePtr & first_resolved_identifier,
+    const QueryTreeNodePtr & second_resolved_identifier,
+    const IdentifierResolveScope & scope)
+{
+    if (!scope.context->getSettingsRef()[Setting::joined_subquery_requires_alias])
+        return nullptr;
+
+    return IdentifierResolver::getUnaliasedTableExpressionRequiringAlias(
+        first_resolved_identifier, second_resolved_identifier, join_node->as<const JoinNode>(), scope);
+}
+
+[[noreturn]] static void throwAliasRequiredForAmbiguousIdentifier(
+    const IdentifierLookup & identifier_lookup,
+    const QueryTreeNodePtr & join_node,
+    const QueryTreeNodePtr & unaliased_table_expression,
+    const IdentifierResolveScope & scope)
+{
+    throw Exception(ErrorCodes::ALIAS_REQUIRED,
+        "JOIN {} ambiguous identifier '{}' cannot be qualified: no alias for subquery or table function {}. "
+        "In scope {} (set joined_subquery_requires_alias = 0 to disable restriction)",
+        join_node->formatASTForErrorMessage(),
+        identifier_lookup.identifier.getFullName(),
+        unaliased_table_expression->formatASTForErrorMessage(),
+        scope.scope_node->formatASTForErrorMessage());
+}
+
 /** A qualifier that is the alias of one table expression and the table name of another refers to the
   * alias: an alias replaces the table name of the table expression it is given to, which is how the old
   * analyzer and other SQL implementations read it. Returns the side the qualifier is an alias of, or
@@ -1255,9 +1657,12 @@ static JoinTableSide choseSideForEqualIdenfifiersFromJoin(
 static std::optional<JoinTableSide> choseSideByQualifierAliasFromJoin(
     const QueryTreeNodePtr & left_resolved_identifier,
     const QueryTreeNodePtr & right_resolved_identifier,
-    const std::string & qualifier,
+    const Identifier & identifier,
     const IdentifierResolveScope & scope)
 {
+    const auto & qualifier = identifier.front();
+    const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
+
     auto get_column_source = [](QueryTreeNodePtr resolved_identifier) -> TableExpressionNodePtr
     {
         while (const auto * function = resolved_identifier->as<FunctionNode>())
@@ -1299,7 +1704,9 @@ static std::optional<JoinTableSide> choseSideByQualifierAliasFromJoin(
         if (it == scope.table_expression_node_to_data.end())
             return false;
 
-        if (!it->second.table_name.empty() && it->second.table_name == qualifier)
+        /// A table name that consumes the whole identifier leaves no part for a column.
+        const size_t consumed = numberOfPartsMatchingTableName(identifier, 0, it->second.table_name, allow_table_paths);
+        if (consumed > 0 && consumed < identifier.getPartsSize())
             return true;
 
         if (const auto * table_node = source->as<TableNode>())
@@ -1359,6 +1766,20 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromCrossJoin(co
 
         if (resolve_result.resolved_identifier->isEqual(*identifier.resolved_identifier, IQueryTreeNode::CompareOptions{.compare_aliases = false}))
         {
+            /** Two structurally equal table expressions still hold different rows of the result: a cross join pairs
+              * every row of one operand with every row of the other, so which operand the identifier binds to is
+              * observable. `choseSideForEqualIdenfifiersFromJoin` below picks that operand by which of the two carries
+              * an alias, so for an unaliased subquery or table function the result would depend on an alias that
+              * cannot be written for it. Require the alias, exactly as for the plainly ambiguous case below.
+              */
+            if (auto unaliased_table_expression = getUnaliasedTableExpressionOfAmbiguousIdentifier(table_expression_node, resolve_result.resolved_identifier, identifier.resolved_identifier, scope))
+            {
+                /// A tolerant lookup lets an alias of the same name take over the ambiguous identifier instead.
+                if (identifier_lookup.allow_ambiguous_join_tree_identifier)
+                    return IdentifierResolveResult::ambiguousInJoinTree();
+                throwAliasRequiredForAmbiguousIdentifier(identifier_lookup, table_expression_node, unaliased_table_expression, scope);
+            }
+
             const auto & identifier_path_part = identifier_lookup.identifier.front();
             auto * left_resolved_identifier_column = resolve_result.resolved_identifier->as<ColumnNode>();
             auto * right_resolved_identifier_column = identifier.resolved_identifier->as<ColumnNode>();
@@ -1373,21 +1794,32 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromCrossJoin(co
         else if (auto qualifier_alias_side = identifier_lookup.identifier.isShort()
                      ? std::optional<JoinTableSide>{}
                      : choseSideByQualifierAliasFromJoin(
-                         resolve_result.resolved_identifier, identifier.resolved_identifier, identifier_lookup.identifier.front(), scope))
+                         resolve_result.resolved_identifier, identifier.resolved_identifier, identifier_lookup.identifier, scope))
         {
             if (*qualifier_alias_side == JoinTableSide::Right)
                 resolve_result = identifier;
         }
-        else if (!prefer_left_table)
+        else
         {
-            if (identifier_lookup.allow_ambiguous_join_tree_identifier)
-                return IdentifierResolveResult::ambiguousInJoinTree();
+            if (auto unaliased_table_expression = getUnaliasedTableExpressionOfAmbiguousIdentifier(table_expression_node, resolve_result.resolved_identifier, identifier.resolved_identifier, scope))
+            {
+                /// A tolerant lookup lets an alias of the same name take over the ambiguous identifier instead.
+                if (identifier_lookup.allow_ambiguous_join_tree_identifier)
+                    return IdentifierResolveResult::ambiguousInJoinTree();
+                throwAliasRequiredForAmbiguousIdentifier(identifier_lookup, table_expression_node, unaliased_table_expression, scope);
+            }
 
-            throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
-                "JOIN {} ambiguous identifier '{}'. In scope {}",
-                table_expression_node->formatASTForErrorMessage(),
-                identifier_lookup.identifier.getFullName(),
-                scope.scope_node->formatASTForErrorMessage());
+            if (!prefer_left_table)
+            {
+                if (identifier_lookup.allow_ambiguous_join_tree_identifier)
+                    return IdentifierResolveResult::ambiguousInJoinTree();
+
+                throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
+                    "JOIN {} ambiguous identifier '{}'. In scope {}",
+                    table_expression_node->formatASTForErrorMessage(),
+                    identifier_lookup.identifier.getFullName(),
+                    scope.scope_node->formatASTForErrorMessage());
+            }
         }
     }
 
@@ -1699,26 +2131,35 @@ void SemiAntiJoinSideChecker::throwIfTableAccessDenied(
         scope_node.formatASTForErrorMessage());
 }
 
-/// With `database_qualified = false`, the qualifier is the first identifier part matched against
-/// aliases, table names and materialized CTE names. With `database_qualified = true`, the first two identifier parts are
-/// matched against the database and table names of the leaf table expressions (`db.table.column`);
-/// this binding is weaker and must not compete with a successful alias / table-name resolution,
-/// it is only used to rescue a miss (see tryResolveIdentifierFromJoin).
+/// How `qualifierBindsToJoinSubtree` reads the leading parts of an identifier.
+enum class QualifierBinding : UInt8
+{
+    /// The first part is an alias, or the first parts are a table name or a materialized CTE name.
+    TableName,
+    /// `db.table`; an expression needs a part left for the column.
+    DatabaseAndTableName,
+    /// `db.table` with or without a column part; only to retry a side that `TableName` pruned.
+    DatabaseAndTableNameRescue,
+};
+
+/// Whether the leading parts of the identifier name a table expression of the subtree, read as `binding` says.
+/// The database-qualified readings are weaker and must not compete with a successful alias / table-name resolution.
 static bool qualifierBindsToJoinSubtree(
     const TableExpressionNodePtr & join_tree_node,
-    const Identifier & identifier,
+    const IdentifierLookup & identifier_lookup,
     const IdentifierResolveScope & scope,
-    bool database_qualified)
+    QualifierBinding binding)
 {
     if (!join_tree_node)
         return false;
 
+    const auto & identifier = identifier_lookup.identifier;
     const auto & qualifier = identifier.front();
 
     if (qualifier.empty())
         return false;
 
-    if (!database_qualified && join_tree_node->hasAlias() && join_tree_node->getAlias() == qualifier)
+    if (binding == QualifierBinding::TableName && join_tree_node->hasAlias() && join_tree_node->getAlias() == qualifier)
         return true;
 
     switch (join_tree_node->getNodeType())
@@ -1726,8 +2167,8 @@ static bool qualifierBindsToJoinSubtree(
         case QueryTreeNodeType::JOIN:
         {
             const auto & join = join_tree_node->as<JoinNode &>();
-            return qualifierBindsToJoinSubtree(join.getLeftTableExpressionNodeTyped(), identifier, scope, database_qualified)
-                || qualifierBindsToJoinSubtree(join.getRightTableExpressionNodeTyped(), identifier, scope, database_qualified);
+            return qualifierBindsToJoinSubtree(join.getLeftTableExpressionNodeTyped(), identifier_lookup, scope, binding)
+                || qualifierBindsToJoinSubtree(join.getRightTableExpressionNodeTyped(), identifier_lookup, scope, binding);
         }
         case QueryTreeNodeType::CROSS_JOIN:
         {
@@ -1736,7 +2177,7 @@ static bool qualifierBindsToJoinSubtree(
             for (size_t i = 0; i < num_tables; ++i)
             {
                 auto expr = cross.getTableExpressionTypedAt(i);
-                if (qualifierBindsToJoinSubtree(expr, identifier, scope, database_qualified))
+                if (qualifierBindsToJoinSubtree(expr, identifier_lookup, scope, binding))
                     return true;
             }
             return false;
@@ -1744,7 +2185,7 @@ static bool qualifierBindsToJoinSubtree(
         case QueryTreeNodeType::ARRAY_JOIN:
         {
             const auto & arr = join_tree_node->as<ArrayJoinNode &>();
-            return qualifierBindsToJoinSubtree(arr.getTableExpressionNodeTyped(), identifier, scope, database_qualified);
+            return qualifierBindsToJoinSubtree(arr.getTableExpressionNodeTyped(), identifier_lookup, scope, binding);
         }
         default:
             break;
@@ -1753,11 +2194,21 @@ static bool qualifierBindsToJoinSubtree(
     auto it = scope.table_expression_node_to_data.find(join_tree_node);
     if (it == scope.table_expression_node_to_data.end())
         return false;
-    if (database_qualified)
-        return !it->second.database_name.empty() && it->second.database_name == qualifier
-            && it->second.table_name == identifier[1];
+    const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
+    if (binding != QualifierBinding::TableName)
+    {
+        if (it->second.database_name.empty() || it->second.database_name != qualifier)
+            return false;
 
-    if (!it->second.table_name.empty() && it->second.table_name == qualifier)
+        const size_t consumed = numberOfPartsMatchingTableName(identifier, 1, it->second.table_name, allow_table_paths);
+        if (binding == QualifierBinding::DatabaseAndTableNameRescue || identifier_lookup.isTableExpressionLookup())
+            return consumed > 0;
+        return consumed > 0 && 1 + consumed < identifier.getPartsSize();
+    }
+
+    /// An expression needs a part left for the column; a table lookup is the whole qualifier.
+    const size_t consumed = numberOfPartsMatchingTableName(identifier, 0, it->second.table_name, allow_table_paths);
+    if (consumed > 0 && (identifier_lookup.isTableExpressionLookup() || consumed < identifier.getPartsSize()))
         return true;
 
     /// A materialized CTE is registered under its internal temporary table name;
@@ -1811,9 +2262,9 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
             /// expression lookup (`db.table.*` is looked up by its qualifier `db.table`), while an
             /// expression lookup needs a third part for the column name (`db.table.column`).
             const size_t min_database_qualified_parts = is_table_lookup ? 2 : 3;
-            const bool binds_qualifier = qualifierBindsToJoinSubtree(join_tree_node, identifier_lookup.identifier, scope, /*database_qualified=*/false)
+            const bool binds_qualifier = qualifierBindsToJoinSubtree(join_tree_node, identifier_lookup, scope, QualifierBinding::TableName)
                 || (identifier_lookup.identifier.getPartsSize() >= min_database_qualified_parts
-                    && qualifierBindsToJoinSubtree(join_tree_node, identifier_lookup.identifier, scope, /*database_qualified=*/true));
+                    && qualifierBindsToJoinSubtree(join_tree_node, identifier_lookup, scope, QualifierBinding::DatabaseAndTableName));
             if ((is_table_lookup || is_qualified_expr) && binds_qualifier)
                 denied_qualified_access = side;
             return QueryTreeNodePtr{};
@@ -1855,8 +2306,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
     bool binds_right = true;
     if (prefer_alias && identifier_lookup.isExpressionLookup() && identifier_lookup.identifier.getPartsSize() > 1)
     {
-        binds_left = qualifierBindsToJoinSubtree(from_join_node.getLeftTableExpressionNodeTyped(), identifier_lookup.identifier, scope, /*database_qualified=*/ false);
-        binds_right = qualifierBindsToJoinSubtree(from_join_node.getRightTableExpressionNodeTyped(), identifier_lookup.identifier, scope, /*database_qualified=*/ false);
+        binds_left = qualifierBindsToJoinSubtree(from_join_node.getLeftTableExpressionNodeTyped(), identifier_lookup, scope, QualifierBinding::TableName);
+        binds_right = qualifierBindsToJoinSubtree(from_join_node.getRightTableExpressionNodeTyped(), identifier_lookup, scope, QualifierBinding::TableName);
     }
 
     QueryTreeNodePtr left_resolved_identifier = nullptr;
@@ -1878,9 +2329,9 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
       */
     if (binds_left != binds_right && !left_resolved_identifier && !right_resolved_identifier)
     {
-        if (binds_left && qualifierBindsToJoinSubtree(from_join_node.getRightTableExpressionNodeTyped(), identifier_lookup.identifier, scope, /*database_qualified=*/ true))
+        if (binds_left && qualifierBindsToJoinSubtree(from_join_node.getRightTableExpressionNodeTyped(), identifier_lookup, scope, QualifierBinding::DatabaseAndTableNameRescue))
             right_resolved_identifier = try_resolve_identifier_from_join_tree_node(from_join_node.getRightTableExpressionNodeTyped(), join_kind != JoinKind::Right, JoinTableSide::Right);
-        else if (binds_right && qualifierBindsToJoinSubtree(from_join_node.getLeftTableExpressionNodeTyped(), identifier_lookup.identifier, scope, /*database_qualified=*/ true))
+        else if (binds_right && qualifierBindsToJoinSubtree(from_join_node.getLeftTableExpressionNodeTyped(), identifier_lookup, scope, QualifierBinding::DatabaseAndTableNameRescue))
             left_resolved_identifier = try_resolve_identifier_from_join_tree_node(from_join_node.getLeftTableExpressionNodeTyped(), join_kind == JoinKind::Right, JoinTableSide::Left);
 
         if (ambiguous_in_join_tree)
@@ -2063,6 +2514,19 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
         }
         else if (resolvedIdenfiersFromJoinAreEquals(left_resolved_identifier, right_resolved_identifier, scope))
         {
+            /** Equal lineage is not equal values: an OUTER JOIN default-fills the side that did not match, so the side
+              * chosen below is observable. `choseSideForEqualIdenfifiersFromJoin` picks it by which side carries an
+              * alias, so for an unaliased subquery or table function the result would depend on an alias that cannot
+              * be written for it. Require the alias, exactly as for the plainly ambiguous case below.
+              */
+            if (auto unaliased_table_expression = getUnaliasedTableExpressionOfAmbiguousIdentifier(table_expression_node, left_resolved_identifier, right_resolved_identifier, scope))
+            {
+                /// A tolerant lookup lets an alias of the same name take over the ambiguous identifier instead.
+                if (identifier_lookup.allow_ambiguous_join_tree_identifier)
+                    return IdentifierResolveResult::ambiguousInJoinTree();
+                throwAliasRequiredForAmbiguousIdentifier(identifier_lookup, table_expression_node, unaliased_table_expression, scope);
+            }
+
             const auto & identifier_path_part = identifier_lookup.identifier.front();
             auto * left_resolved_identifier_column = left_resolved_identifier->as<ColumnNode>();
             auto * right_resolved_identifier_column = right_resolved_identifier->as<ColumnNode>();
@@ -2081,7 +2545,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
         else if (auto qualifier_alias_side = identifier_lookup.identifier.isShort()
                      ? std::optional<JoinTableSide>{}
                      : choseSideByQualifierAliasFromJoin(
-                         left_resolved_identifier, right_resolved_identifier, identifier_lookup.identifier.front(), scope))
+                         left_resolved_identifier, right_resolved_identifier, identifier_lookup.identifier, scope))
         {
             resolved_side = qualifier_alias_side;
             resolved_identifier = (resolved_side == JoinTableSide::Left) ? left_resolved_identifier : right_resolved_identifier;
@@ -2100,22 +2564,33 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
             resolved_side = JoinTableSide::Left;
             resolved_identifier = left_resolved_identifier;
         }
-        else if (scope.joins_count == 1 && scope.context->getSettingsRef()[Setting::single_join_prefer_left_table])
-        {
-            resolved_side = JoinTableSide::Left;
-            resolved_identifier = left_resolved_identifier;
-        }
-        else if (identifier_lookup.allow_ambiguous_join_tree_identifier)
-        {
-            return IdentifierResolveResult::ambiguousInJoinTree();
-        }
         else
         {
-            throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
-                "JOIN {} ambiguous identifier '{}'. In scope {}",
-                table_expression_node->formatASTForErrorMessage(),
-                identifier_lookup.identifier.getFullName(),
-                scope.scope_node->formatASTForErrorMessage());
+            if (auto unaliased_table_expression = getUnaliasedTableExpressionOfAmbiguousIdentifier(table_expression_node, left_resolved_identifier, right_resolved_identifier, scope))
+            {
+                /// A tolerant lookup lets an alias of the same name take over the ambiguous identifier instead.
+                if (identifier_lookup.allow_ambiguous_join_tree_identifier)
+                    return IdentifierResolveResult::ambiguousInJoinTree();
+                throwAliasRequiredForAmbiguousIdentifier(identifier_lookup, table_expression_node, unaliased_table_expression, scope);
+            }
+
+            if (scope.joins_count == 1 && scope.context->getSettingsRef()[Setting::single_join_prefer_left_table])
+            {
+                resolved_side = JoinTableSide::Left;
+                resolved_identifier = left_resolved_identifier;
+            }
+            else if (identifier_lookup.allow_ambiguous_join_tree_identifier)
+            {
+                return IdentifierResolveResult::ambiguousInJoinTree();
+            }
+            else
+            {
+                throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
+                    "JOIN {} ambiguous identifier '{}'. In scope {}",
+                    table_expression_node->formatASTForErrorMessage(),
+                    identifier_lookup.identifier.getFullName(),
+                    scope.scope_node->formatASTForErrorMessage());
+            }
         }
     }
     else if (left_resolved_identifier)
@@ -2218,7 +2693,7 @@ QueryTreeNodePtr IdentifierResolver::matchArrayJoinSubcolumns(
     }
 
     const auto & argument_nodes = resolved_function->getArguments().getNodes();
-    if (argument_nodes.size() != 2 && !array_join_parent_column->isEqual(*argument_nodes.at(0)))
+    if (argument_nodes.size() != 2 || !array_join_parent_column->isEqual(*argument_nodes.at(0)))
         return {};
 
     const auto * second_argument = argument_nodes.at(1)->as<ConstantNode>();
