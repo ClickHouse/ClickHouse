@@ -38,23 +38,24 @@
                  min_insert_block_size_rows = 200000, min_insert_block_size_bytes = 0
     </query>
 
-    <create_query>DROP TABLE IF EXISTS {database}.wr_small</create_query>
-    <create_query>
-        CREATE TABLE {database}.wr_small
-        (
-            l_orderkey Int32, l_partkey Int32, l_suppkey Int32, l_linenumber Int32,
-            l_quantity Float64, l_extendedprice Float64, l_discount Float64, l_tax Float64,
-            l_returnflag String, l_linestatus String,
-            l_shipdate Date, l_commitdate Date, l_receiptdate Date,
-            l_shipinstruct String, l_shipmode String, l_comment String
-        )
-        ENGINE = DeltaLakeLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/delta_lake_write_wr_small_' || toString(toUnixTimestamp64Micro(now64(6))) || '/')
-    </create_query>
-    <create_query>INSERT INTO {database}.wr_small SELECT * FROM tpch10.lineitem LIMIT 100000 SETTINGS max_threads = 1, max_insert_threads = 1, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0</create_query>
-
-    <!-- insert_small_commits: 5 tiny commits per run; the kernel commit and the log read dominate. -->
-    <query file="write_small_commits.sql"/>
+    <!-- insert_small_commits: 5 tiny commits per run, each run into a new table; the kernel commit dominates.
+         A new table per run, because every commit reads the whole `_delta_log` and the writer makes no
+         checkpoints: on one table the time of a run grows with the number of the earlier runs.
+         A shell query, because the timed unit is several statements; substitutions and `settings` do not
+         apply to it. -->
+    <query type="shell"><![CDATA[
+        ${CLICKHOUSE_CLIENT} --allow_delta_lake_writes 1 --allow_delta_lake_create_table 1 --max_threads 1 --max_insert_threads 1 --query "
+            DROP TABLE IF EXISTS delta_lake_write.wr_small_run;
+            CREATE TABLE delta_lake_write.wr_small_run AS delta_lake_write.wr_large
+            ENGINE = DeltaLakeLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/delta_lake_write_wr_small_run_' || toString(toUnixTimestamp64Micro(now64(6))) || '/');
+            INSERT INTO delta_lake_write.wr_small_run SELECT * FROM tpch10.lineitem LIMIT 100;
+            INSERT INTO delta_lake_write.wr_small_run SELECT * FROM tpch10.lineitem LIMIT 100;
+            INSERT INTO delta_lake_write.wr_small_run SELECT * FROM tpch10.lineitem LIMIT 100;
+            INSERT INTO delta_lake_write.wr_small_run SELECT * FROM tpch10.lineitem LIMIT 100;
+            INSERT INTO delta_lake_write.wr_small_run SELECT * FROM tpch10.lineitem LIMIT 100;
+            DROP TABLE delta_lake_write.wr_small_run"
+    ]]></query>
 
     <drop_query>DROP TABLE IF EXISTS {database}.wr_large</drop_query>
-    <drop_query>DROP TABLE IF EXISTS {database}.wr_small</drop_query>
+    <drop_query>DROP TABLE IF EXISTS {database}.wr_small_run</drop_query>
 </test>
