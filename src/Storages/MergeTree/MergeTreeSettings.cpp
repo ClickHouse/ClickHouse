@@ -2375,7 +2375,8 @@ from it. Without it, the time is kept only in memory: after a server restart eve
 rows gets a TTL merge at once, and every replica of a `ReplicatedMergeTree` table counts the timeout
 from the TTL merges it assigned itself.
 
-When disabled, the stored times are ignored, and the merges do not carry them over to the new parts.
+When disabled, the stored times are ignored, and the merges and the mutations that write `ttl.txt` again
+do not carry them over to the new parts.
 
 Enable it only after all replicas are upgraded to a version that knows this setting: the older versions
 write `ttl.txt` without the time, so a TTL merge executed by them is not byte-identical to the same merge

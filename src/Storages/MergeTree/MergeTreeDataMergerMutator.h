@@ -10,13 +10,10 @@
 #include <Storages/MergeTree/MutateTask.h>
 
 #include <expected>
-#include <map>
 #include <optional>
 
 namespace DB
 {
-
-using PartitionIdToTTLs = std::map<String, time_t>;
 
 struct SelectMergeFailure
 {
@@ -37,9 +34,16 @@ class MergeTreeDataMergerMutator
 {
     void updateTTLMergeTimes(const MergeSelectorChoices & choices, const MergeTreeSettingsPtr & settings, time_t current_time);
 
-    /// Add the times of the TTL merges kept in memory to the ones stored in the parts, which are dropped
-    /// without `persist_ttl_merge_times`. The TTL merge selectors postpone the partitions by them.
-    void addTTLMergeTimes(PartitionsStatistics & partitions_stats, const MergeTreeSettings & settings) const;
+    /// Collect the parts ranges and the partition statistics, with the times of the TTL merges kept in memory.
+    /// Every selection must use it, so that the TTL merge selectors postpone the partitions correctly.
+    CollectedPartsRanges collectRangesAndStatistics(
+        const PartsCollectorPtr & parts_collector,
+        const StorageMetadataPtr & metadata_snapshot,
+        const StoragePolicyPtr & storage_policy,
+        const MergeTreeSettings & settings,
+        time_t current_time,
+        const std::optional<PartitionIdsHint> & partitions_hint,
+        LogSeriesLimiter & series_log) const;
 
 public:
     /// Undo the TTL merge time that `updateTTLMergeTimes` advanced for a TTL merge that was selected but

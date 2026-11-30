@@ -147,18 +147,6 @@ std::unordered_map<String, PartsRanges> combineByPartitions(PartsRanges && range
     return ranges_by_partitions;
 }
 
-CollectedPartsRanges collectAllPossibleRanges(
-    const PartsCollectorPtr & parts_collector,
-    const StorageMetadataPtr & metadata_snapshot,
-    const StoragePolicyPtr & storage_policy,
-    const time_t & current_time,
-    const std::optional<PartitionIdsHint> & partitions_hint,
-    LogSeriesLimiter & series_log)
-{
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergerMutatorsGetPartsForMergeElapsedMicroseconds);
-    return parts_collector->grabAllPossibleRanges(metadata_snapshot, storage_policy, current_time, partitions_hint, series_log);
-}
-
 }
 
 std::string convertMergeConstraintsToString(const MergeConstraints & constraints)
@@ -267,27 +255,25 @@ void MergeTreeDataMergerMutator::rollbackTTLMergeTime(const String & partition_i
     }
 }
 
-void MergeTreeDataMergerMutator::addTTLMergeTimes(PartitionsStatistics & partitions_stats, const MergeTreeSettings & settings) const
+CollectedPartsRanges MergeTreeDataMergerMutator::collectRangesAndStatistics(
+    const PartsCollectorPtr & parts_collector,
+    const StorageMetadataPtr & metadata_snapshot,
+    const StoragePolicyPtr & storage_policy,
+    const MergeTreeSettings & settings,
+    time_t current_time,
+    const std::optional<PartitionIdsHint> & partitions_hint,
+    LogSeriesLimiter & series_log) const
 {
-    const bool persist_ttl_merge_times = settings[MergeTreeSetting::persist_ttl_merge_times];
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergerMutatorsGetPartsForMergeElapsedMicroseconds);
+    auto collected = parts_collector->grabAllPossibleRanges(metadata_snapshot, storage_policy, current_time, partitions_hint, series_log);
 
-    const auto add = [](time_t & time, const PartitionIdToTTLs & times_in_memory, const String & partition_id)
-    {
-        if (auto it = times_in_memory.find(partition_id); it != times_in_memory.end())
-            time = std::max(time, it->second);
-    };
+    applyInMemoryTTLMergeTimes(
+        collected.partitions_stats,
+        delete_ttl_merge_times_by_partition,
+        recompress_ttl_merge_times_by_partition,
+        /*use_stored_times=*/settings[MergeTreeSetting::persist_ttl_merge_times]);
 
-    for (auto & [partition_id, stats] : partitions_stats)
-    {
-        if (!persist_ttl_merge_times)
-        {
-            stats.last_delete_ttl_merge_time = 0;
-            stats.last_recompression_ttl_merge_time = 0;
-        }
-
-        add(stats.last_delete_ttl_merge_time, delete_ttl_merge_times_by_partition, partition_id);
-        add(stats.last_recompression_ttl_merge_time, recompress_ttl_merge_times_by_partition, partition_id);
-    }
+    return collected;
 }
 
 PartitionIdsHint MergeTreeDataMergerMutator::getPartitionsThatMayBeMerged(
@@ -303,7 +289,7 @@ PartitionIdsHint MergeTreeDataMergerMutator::getPartitionsThatMayBeMerged(
     const bool can_use_ttl_merges = !ttl_merges_blocker.isCancelled();
     LogSeriesLimiter series_log(log, 1, /*interval_s_=*/60 * 30);
 
-    auto collected = collectAllPossibleRanges(parts_collector, metadata_snapshot, storage_policy, current_time, std::nullopt, series_log);
+    auto collected = collectRangesAndStatistics(parts_collector, metadata_snapshot, storage_policy, *settings, current_time, std::nullopt, series_log);
     if (collected.ranges.empty())
         return {};
 
@@ -311,7 +297,6 @@ PartitionIdsHint MergeTreeDataMergerMutator::getPartitionsThatMayBeMerged(
     if (ranges.empty())
         return {};
 
-    addTTLMergeTimes(collected.partitions_stats, *settings);
     const auto & partitions_stats = collected.partitions_stats;
     const auto ranges_by_partitions = combineByPartitions(std::move(ranges));
 
@@ -361,7 +346,7 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
     const bool can_use_ttl_merges = !ttl_merges_blocker.isCancelled();
     LogSeriesLimiter series_log(log, 1, /*interval_s_=*/60 * 30);
 
-    auto collected = collectAllPossibleRanges(parts_collector, metadata_snapshot, storage_policy, current_time, partitions_hint, series_log);
+    auto collected = collectRangesAndStatistics(parts_collector, metadata_snapshot, storage_policy, *settings, current_time, partitions_hint, series_log);
     if (collected.ranges.empty())
     {
         return std::unexpected(SelectMergeFailure{
@@ -379,7 +364,6 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
         });
     }
 
-    addTTLMergeTimes(collected.partitions_stats, *settings);
     const auto & partitions_stats = collected.partitions_stats;
     auto merge_choices = chooseMergesFrom(
         selector, *merge_predicate,

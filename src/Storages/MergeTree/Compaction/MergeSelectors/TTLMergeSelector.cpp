@@ -1,9 +1,16 @@
 #include <Storages/MergeTree/Compaction/MergeSelectors/TTLMergeSelector.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 #include <base/arithmeticOverflow.h>
 
 namespace DB
 {
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsInt64 merge_with_recompression_ttl_timeout;
+    extern const MergeTreeSettingsInt64 merge_with_ttl_timeout;
+}
 
 static bool canIncludeToRange(size_t part_size, size_t part_rows, time_t part_ttl, time_t current_time, size_t usable_memory, size_t usable_rows)
 {
@@ -257,8 +264,9 @@ time_t TTLPartDropMergeSelector::getLastTTLMergeTime(const PartitionStatistics &
     return 0;
 }
 
-TTLRowDeleteMergeSelector::TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
-    : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
+TTLRowDeleteMergeSelector::TTLRowDeleteMergeSelector(
+    const PartitionsStatistics & partitions_stats_, const MergeTreeSettings & settings, time_t current_time_)
+    : ITTLMergeSelector(partitions_stats_, settings[MergeTreeSetting::merge_with_ttl_timeout], current_time_)
 {
 }
 
@@ -283,8 +291,9 @@ time_t TTLRowDeleteMergeSelector::getLastTTLMergeTime(const PartitionStatistics 
     return partition_stats.last_delete_ttl_merge_time;
 }
 
-TTLColumnDeleteMergeSelector::TTLColumnDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
-    : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
+TTLColumnDeleteMergeSelector::TTLColumnDeleteMergeSelector(
+    const PartitionsStatistics & partitions_stats_, const MergeTreeSettings & settings, time_t current_time_)
+    : ITTLMergeSelector(partitions_stats_, settings[MergeTreeSetting::merge_with_ttl_timeout], current_time_)
 {
 }
 
@@ -309,8 +318,9 @@ time_t TTLColumnDeleteMergeSelector::getLastTTLMergeTime(const PartitionStatisti
     return partition_stats.last_delete_ttl_merge_time;
 }
 
-TTLRecompressMergeSelector::TTLRecompressMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
-    : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
+TTLRecompressMergeSelector::TTLRecompressMergeSelector(
+    const PartitionsStatistics & partitions_stats_, const MergeTreeSettings & settings, time_t current_time_)
+    : ITTLMergeSelector(partitions_stats_, settings[MergeTreeSetting::merge_with_recompression_ttl_timeout], current_time_)
 {
 }
 

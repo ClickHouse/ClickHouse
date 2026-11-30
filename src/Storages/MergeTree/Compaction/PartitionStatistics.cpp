@@ -24,4 +24,29 @@ PartitionsStatistics calculateStatisticsForParts(const std::vector<MergeTreeData
     return stats;
 }
 
+void applyInMemoryTTLMergeTimes(
+    PartitionsStatistics & partitions_stats,
+    const PartitionIdToTTLs & delete_merge_times,
+    const PartitionIdToTTLs & recompress_merge_times,
+    bool use_stored_times)
+{
+    const auto apply = [](time_t & time, const PartitionIdToTTLs & times_in_memory, const String & partition_id)
+    {
+        if (auto it = times_in_memory.find(partition_id); it != times_in_memory.end())
+            time = std::max(time, it->second);
+    };
+
+    for (auto & [partition_id, stats] : partitions_stats)
+    {
+        if (!use_stored_times)
+        {
+            stats.last_delete_ttl_merge_time = 0;
+            stats.last_recompression_ttl_merge_time = 0;
+        }
+
+        apply(stats.last_delete_ttl_merge_time, delete_merge_times, partition_id);
+        apply(stats.last_recompression_ttl_merge_time, recompress_merge_times, partition_id);
+    }
+}
+
 }

@@ -8,6 +8,8 @@
 namespace DB
 {
 
+struct MergeTreeSettings;
+
 /** Merge selector, which is used to remove values with expired ttl.
   * It selects parts to merge by greedy algorithm:
   *  1. Finds part with the most earliest expired ttl and includes it to result.
@@ -39,6 +41,7 @@ protected:
     [[nodiscard]] virtual bool canConsiderPart(const PartProperties & part) const = 0;
 
     /// Time of the last TTL merge of the kind of the selector in the partition, zero if there is none.
+    /// The constructor of the selector takes the timeout of the same kind.
     [[nodiscard]] virtual time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const = 0;
 
 private:
@@ -93,7 +96,7 @@ private:
 class TTLRowDeleteMergeSelector : public ITTLMergeSelector
 {
 public:
-    TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
+    TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, const MergeTreeSettings & settings, time_t current_time_);
 
 private:
     [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
@@ -113,7 +116,7 @@ private:
 class TTLColumnDeleteMergeSelector : public ITTLMergeSelector
 {
 public:
-    TTLColumnDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
+    TTLColumnDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, const MergeTreeSettings & settings, time_t current_time_);
 
 private:
     /// Returns the earliest due time among the unfinished column TTLs of the part, so that a row TTL
@@ -122,7 +125,7 @@ private:
 
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
-    /// Shares the timeout with `TTLRowDeleteMergeSelector`: both assign `TTLDelete` merges.
+    /// Shares the timeout and the time with `TTLRowDeleteMergeSelector`: both assign `TTLDelete` merges.
     [[nodiscard]] time_t getLastTTLMergeTime(const PartitionStatistics & partition_stats) const override;
 };
 
@@ -130,7 +133,7 @@ private:
 class TTLRecompressMergeSelector : public ITTLMergeSelector
 {
 public:
-    TTLRecompressMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
+    TTLRecompressMergeSelector(const PartitionsStatistics & partitions_stats_, const MergeTreeSettings & settings, time_t current_time_);
 
 private:
     /// Return part min recompression TTL.
