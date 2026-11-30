@@ -269,8 +269,11 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     {
         if (args.size() == min_num_args)
         {
-            /// timeSeriesSelector( 'my_time_series_table', ... )
-            time_series_storage_id.table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            /// timeSeriesSelector( '[my_db.]my_time_series_table', ... )
+            auto table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
+            time_series_storage_id.database_name = qualified_name.database;
+            time_series_storage_id.table_name = qualified_name.table;
         }
         else
         {
