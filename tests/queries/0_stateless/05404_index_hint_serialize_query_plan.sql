@@ -1,5 +1,7 @@
 -- Tags: no-fasttest
 -- Tag no-fasttest: IcebergLocal needs Parquet
+-- The reference counts the rows of whole granules, which depend on the sort direction of the key.
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
 
 DROP TABLE IF EXISTS t_index_hint_serialized;
 CREATE TABLE t_index_hint_serialized (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY a
