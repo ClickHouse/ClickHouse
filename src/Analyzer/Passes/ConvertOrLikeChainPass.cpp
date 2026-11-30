@@ -10,6 +10,7 @@
 
 #include <Common/likePatternToRegexp.h>
 #include <Common/isValidUTF8.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Core/Field.h>
 
@@ -306,6 +307,8 @@ public:
         };
         std::vector<PerKeyData> per_key_data;
         QueryTreeNodePtrWithHashMap<size_t> key_to_index;
+        /// References to one identifier share a node, and the tree hash of a column includes its whole source.
+        UnorderedMapWithMemoryTracking<QueryTreeNodePtr, QueryTreeNodePtrWithHash> keys;
 
         for (auto & argument : function_node->getArguments())
         {
@@ -397,12 +400,13 @@ public:
                 }
             }
 
-            auto it = key_to_index.find(like_first_argument);
+            const auto & key = keys.try_emplace(like_first_argument, like_first_argument).first->second;
+            auto it = key_to_index.find(key);
             size_t idx = 0;
             if (it == key_to_index.end())
             {
                 idx = per_key_data.size();
-                key_to_index.emplace(like_first_argument, idx);
+                key_to_index.emplace(key, idx);
                 per_key_data.emplace_back();
                 per_key_data.back().key = like_first_argument;
                 per_key_data.back().slot_index = slots.size();
