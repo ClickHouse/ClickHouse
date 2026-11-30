@@ -12,6 +12,7 @@
 #include <boost/algorithm/string/split.hpp>
 #include <fmt/ranges.h>
 
+#include <limits>
 #include <unistd.h>
 
 
@@ -552,6 +553,10 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
     const UInt64 stripe_size = cell_size * data_units;
     const UInt64 group_length = group.block.num_bytes;
 
+    /// A `pread` keeps its readers for its next stripes, but they read only up to the stripe of its end.
+    const UInt64 stripes_to_read = state.sequential ? std::numeric_limits<UInt64>::max()
+        : (std::min<UInt64>(group_length, offset_in_group + size) + stripe_size - 1) / stripe_size;
+
     /// Read within one stripe.
     const UInt64 stripe = offset_in_group / stripe_size;
     size = std::min<UInt64>({size, group_length - offset_in_group, (stripe + 1) * stripe_size - offset_in_group});
@@ -588,14 +593,14 @@ size_t InputStream::readStriped(ReadState & state, const LocatedBlock & group, c
         if (!unit.reader || unit.position != offset)
         {
             unit.reader.reset();
+            const UInt64 end = stripes_to_read > block.block.num_bytes / cell_size
+                ? block.block.num_bytes : stripes_to_read * cell_size;
             unit.reader = openBlockReader(client->getBlockReaderContext(), block.datanode, block.block, block.token,
-                offset, block.block.num_bytes - offset, /* allow_local= */ !being_written);
+                offset, end - offset, /* allow_local= */ !being_written);
             unit.position = offset;
         }
         readFully(*unit.reader, out, bytes, fmt::format("the internal block {}", block.block.block_id));
         unit.position += bytes;
-        if (!state.sequential)
-            unit.reader.reset();
     };
 
     auto try_read_unit = [&](size_t index, UInt64 offset, size_t bytes, char * out)
