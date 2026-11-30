@@ -137,7 +137,6 @@ namespace
         return indices;
     }
 
-    /// A reader holds about two buffers of DBMS_DEFAULT_BUFFER_SIZE: a part is several times that.
     constexpr size_t RIGHT_PART_BYTES = 8 * DBMS_DEFAULT_BUFFER_SIZE;
 }
 
@@ -869,8 +868,7 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
 
         const auto right_parts = current_bucket->startJoining();
         const size_t load_threads = std::min(max_threads, right_parts.size());
-        /// Only on request: under a memory limit, the previous bucket's freed pages are not reused by a parallel load. Not in legacy mode,
-        /// nor with `max_bytes_in_join`, which would count every bucket's empty two-level table.
+        /// Not with join size limits, which would count every bucket's empty two-level table.
         bool parallel = load_threads > 1 && !table_join->legacyJoinSizeLimitsTriggerSpilling() && table_join->sizeLimits().max_bytes == 0
             && table_join->hashJoinLayout() == HashJoinLayout::PARALLEL
             && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, {}, 0);
@@ -943,7 +941,6 @@ size_t GraceHashJoin::loadBucketInParallel(const VectorWithMemoryTracking<RightP
     ThreadPoolCallbackRunnerLocal<void> runner(*load_pool, ThreadName::GRACE_HASH_JOIN_LOAD);
     for (size_t stream = 1; stream < threads; ++stream)
         runner.enqueueAndKeepTrack([load, stream] { load(stream); });
-    /// This thread loads parts as well, so the bucket is loaded even if no pool thread starts.
     load(0);
     runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
     return num_rows->load();
@@ -1042,7 +1039,6 @@ ProcessorMemoryStats GraceHashJoin::getMemoryStats() const
 
 size_t GraceHashJoin::spill(size_t at_least_bytes)
 {
-    /// No insert of a parallel load is in flight while the bucket is split.
     std::lock_guard load_lock(load_mutex);
     std::lock_guard lock(hash_join_mutex);
     if (!at_least_bytes || !canForceRepartition())
@@ -1072,7 +1068,6 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
     if (current_block.rows() == 0)
         return;
 
-    /// A join with several slots takes concurrent inserts, so they share the lock; a split takes it alone.
     bool block_added = false;
     if (parallel_load)
     {

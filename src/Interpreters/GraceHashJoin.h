@@ -213,7 +213,6 @@ private:
     /// Taken shared by the inserts of a bucket loaded on several threads, and
     /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
     SharedMutex load_mutex;
-    /// The same threads load every bucket.
     std::unique_ptr<ThreadPool> load_pool;
 
     /// What the buckets built and already released held, for the `max_rows_in_join` /
