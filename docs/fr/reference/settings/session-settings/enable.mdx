@@ -782,6 +782,70 @@ Une table comportant des codecs de sous-colonnes ne peut pas être rattachée pa
 
 Active le codec de compression `SZ3`.
 
+## enable_table_namespaces {#enable_table_namespaces}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre expérimental permettant une résolution des identifiants de table avec points tenant compte des espaces de noms."}]}]} />
+
+Autorise une résolution des identifiants de table avec points tenant compte des espaces de noms.
+
+Lorsque le paramètre est activé, un path de table avec points tel que `db.ns.table` dans une expression de table désigne la table `ns.table`
+de la base de données `db`, au même titre que le nom entre guillemets ``db.`ns.table` ``. Sans ce paramètre, une requête qui lit une telle
+expression de table est rejetée avec `INVALID_IDENTIFIER`, et il faut utiliser le nom entre guillemets. La vérification est effectuée par
+l&#39;analyseur sur l&#39;expression de table telle qu&#39;elle est écrite. Les statements qui désignent directement leur target table (`INSERT`,
+`CREATE`, `DROP`, `ALTER`, `DESCRIBE`, etc.) acceptent le path quelle que soit la valeur du paramètre. Les statements que
+le serveur réécrit avant l&#39;analyse, comme `SHOW ... WHERE` ou une mutation, peuvent également accepter le path.
+Une définition stockée (la requête d&#39;une vue ou d&#39;une vue matérialisée, une contrainte, une fonction SQL) est vérifiée
+comme une requête, à chaque analyse, avec les paramètres alors en vigueur : ceux de l&#39;utilisateur qui lit la vue,
+insère dans la table ou appelle la fonction. Un `TTL` de table est analysé avec les paramètres du serveur, et une vue matérialisée
+actualisable n&#39;est pas rafraîchie avec les paramètres de la session qui l&#39;a créée ; un paramètre de session ne
+s&#39;applique donc pas à ces cas. Pour rendre une définition indépendante de ces paramètres, utilisez le nom entre guillemets ou ajoutez
+`SETTINGS enable_table_namespaces = 1` à la requête qu&#39;elle contient ; la clause est toutefois ignorée pour un utilisateur
+avec `readonly = 1`, alors que le nom entre guillemets fonctionne pour tout le monde. Une définition est stockée avec le nom entre guillemets : une fois
+chargée à partir du texte stocké (après un restart ou un `ATTACH`), un path figurant dans l&#39;une de ses expressions de table ne nécessite donc plus
+le paramètre.
+Lorsque le paramètre est activé, l&#39;analyseur effectue en outre les opérations suivantes :
+
+* résout un nom en deux parties `a.b` dans une expression de table comme la table `b` de la base de données `a`, mais aussi comme la table `a.b`
+  de la base de données courante si cette base de données prend en charge les espaces de noms de tables (un catalogue de lac de données) et si `a` n&#39;est pas
+  `system`. La résolution échoue avec `AMBIGUOUS_IDENTIFIER` lorsque les deux existent et que l&#39;utilisateur a accès aux deux ;
+  si l&#39;utilisateur n&#39;a accès qu&#39;à l&#39;une d&#39;elles, c&#39;est celle-ci qui est utilisée. La base de données `a` doit exister ;
+  dans le cas contraire, la requête échoue avec `UNKNOWN_DATABASE`, même si la table `a.b` existe.
+  L&#39;interprétation relative à la base de données courante ne s&#39;applique pas au SQL stocké dans des définitions (corps de vues et de vues matérialisées,
+  conditions de politiques de ligne, mutations, expressions de colonne `DEFAULT` / `MATERIALIZED` / `ALIAS`,
+  requêtes de source du dictionnaire `ClickHouse` exécutées sur le même serveur, corps de fonctions SQL, requêtes
+  d&#39;entrée d&#39;une table `Executable` ou `ExecutablePool`, argument de requête de la fonction de table lorsqu&#39;une
+  table est créée avec `CREATE TABLE ... AS f(...)` et lorsqu&#39;elle est lue), où `a.b` désigne toujours
+  la table `b` de la base de données `a`,
+  sauf dans l&#39;argument de requête des fonctions de table `view`, `viewIfPermitted`, `eval`, `obfuscate`,
+  `explain` et `executable` appelées par ce SQL. Elle ne s&#39;applique pas non plus à une table qu&#39;un moteur lit
+  par son nom stocké : une table d&#39;une table `Merge` ou de la fonction de table `merge`, la table que
+  la fonction de table `loop` lit par son nom, et la table qu&#39;une
+  table `Distributed` ou les fonctions de table `remote` / `cluster` lisent depuis un partitionné que l&#39;initiateur
+  planifie lui-même (sa réplique locale avec `prefer_localhost_replica`, ou un partitionné qui reçoit un plan de requête
+  sérialisé). Un partitionné qui reçoit la requête sous forme de texte la lit avec sa propre base de données courante. Un filtre
+  issu de `additional_table_filters` appliqué à une telle table est lui aussi lu tel qu&#39;écrit. Pour `loop`, il en va de même
+  d&#39;un filtre issu de `additional_result_filter`. Une table `Buffer` reposant sur
+  une telle table (par exemple, sur une table `Distributed`) lit les lignes qu&#39;elle contient encore au moyen d&#39;une requête
+  générée à partir de la requête appelante, et les noms de tables de cette requête sont eux aussi lus tels qu&#39;écrits.
+  Une fonction de table cluster (`s3Cluster`, `fileCluster`, `urlCluster`, etc.) calcule son en-tête
+  à partir d&#39;une requête générée à partir de la requête appelante, et les noms de tables de cette requête sont eux aussi lus tels qu&#39;écrits.
+  La table temporaire d&#39;une sous-requête `GLOBAL IN` envoyée aux partitionnés avec un filtre poussé vers ceux-ci tire sa structure
+  d&#39;une requête générée à partir de la requête appelante, et les noms de tables de cette requête sont eux aussi lus tels qu&#39;écrits.
+  Lorsque `parallel_distributed_insert_select` exécute un `INSERT ... SELECT` depuis une table `Distributed` (ou depuis
+  `remote` / `cluster` désignant une table) vers une table `Distributed` sur les partitionnés, la table du partitionné est lue
+  au moyen d&#39;une requête réécrite. Sur la réplique locale (avec `prefer_localhost_replica`), les noms de tables de cette
+  requête, y compris ceux de ses sous-requêtes, sont eux aussi lus tels qu&#39;écrits.
+  Les parties de la requête appelante résolues à l&#39;intérieur
+  d&#39;un corps de fonction SQL sont elles aussi lues telles qu&#39;écrites : une lambda passée en argument, une lambda `WITH` que le corps
+  appelle, et une CTE à laquelle le corps ou une telle lambda fait référence. Une telle CTE reste lue telle qu&#39;écrite lors de ses utilisations
+  ultérieures dans la même requête ;
+* permet à un qualificateur de colonne de couvrir les parties d&#39;un tel nom de table, de sorte que `ns.table.column` et
+  `db.ns.table.column` désignent une colonne de la table `ns.table`.
+
 ## enable_time_series_aggregate_functions {#enable_time_series_aggregate_functions}
 
 <PrivatePreviewBadge />

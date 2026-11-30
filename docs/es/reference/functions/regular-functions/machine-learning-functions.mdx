@@ -32,6 +32,16 @@ Introducido en: v26.8.0
 
 Devuelve el id del centroide más cercano (L2) a un vector. Los centroides se especifican como un array constante de arrays, donde el id es la posición (empezando en 0) dentro de dicho array, o como el nombre de un `Dictionary` que contiene los atributos `cid` y `vec`, donde el id es `cid`.
 
+Si el diccionario también tiene las columnas `level` y `parent`, la búsqueda es de dos niveles y aproximada:
+
+* Las filas con `level` 0 son centroides hoja. Solo se devuelven sus ids.
+* Las filas con `level` 1 son centroides gruesos. El `parent` de una hoja es el `cid` de su centroide grueso.
+* El vector se compara con todos los centroides gruesos y, después, solo con las hojas de los 16 más cercanos.
+* El resultado es la hoja más cercana de entre ellas. Es la hoja más cercana de todas cuando su centroide grueso está entre los 16, y siempre que haya como máximo 16 centroides gruesos con hojas.
+* Los centroides gruesos sin hojas se ignoran.
+
+Se produce un error si solo existe una de las columnas `level` y `parent`, si hay un `level` distinto de 0 o 1, si una hoja tiene un `parent` que no es el `cid` de un centroide grueso, si no hay hojas o si dos centroides gruesos tienen el mismo `cid`.
+
 <Note>
   Esta función es no determinista: puede devolver resultados distintos para los mismos argumentos.
 </Note>
@@ -45,7 +55,7 @@ assignCentroid(vec, centroids | dict_name)
 **Argumentos**
 
 * `vec` — Vector que se va a asignar. Su dimensión debe coincidir con la dimensión de los centroides. Los tipos de elemento distintos de `Float32` se convierten a `Float32`, que es lo que utiliza el kernel de puntuación. [`Array(Float32)`](/es/reference/data-types/array) o [`Array(Float64)`](/es/reference/data-types/array) o [`Array(BFloat16)`](/es/reference/data-types/array) o [`Array(Int8)`](/es/reference/data-types/array) o [`Array(UInt8)`](/es/reference/data-types/array)
-* `centroids` — Los centroides con los que se compara, que deben ser constantes. Se indican como un array de arrays no vacíos y de igual tamaño con cualquiera de los tipos de elemento aceptados para `vec` (no necesariamente el mismo), siendo el id la posición en ese array (empezando en 0); o como el nombre de un `Dictionary` con un atributo `cid` de un integer type sin signo que quepa en `UInt32` y un atributo `vec` de tipo `Array(Float32)`, en cuyo caso el id es `cid`. El diccionario se lee una sola vez y se mantiene cached hasta que se vuelve a cargar. [`Array(Array(Float32))`](/es/reference/data-types/array) o [`Array(Array(Float64))`](/es/reference/data-types/array) o [`Array(Array(BFloat16))`](/es/reference/data-types/array) o [`Array(Array(Int8))`](/es/reference/data-types/array) o [`Array(Array(UInt8))`](/es/reference/data-types/array) o [`String`](/es/reference/data-types/string)
+* `centroids` — Los centroides con los que se compara, que deben ser constantes. Se indican como un array de arrays no vacíos y de igual tamaño con cualquiera de los tipos de elemento aceptados para `vec` (no necesariamente el mismo), siendo el id la posición en ese array (empezando en 0); o como el nombre de un `Dictionary` con un atributo `cid` de un integer type sin signo que quepa en `UInt32` y un atributo `vec` de tipo `Array(Float32)`, en cuyo caso el id es `cid`. Las columnas opcionales `level` y `parent`, de tipos de enteros sin signo, activan la búsqueda de dos niveles. El diccionario se lee una sola vez y se mantiene cached hasta que se vuelve a cargar. [`Array(Array(Float32))`](/es/reference/data-types/array) o [`Array(Array(Float64))`](/es/reference/data-types/array) o [`Array(Array(BFloat16))`](/es/reference/data-types/array) o [`Array(Array(Int8))`](/es/reference/data-types/array) o [`Array(Array(UInt8))`](/es/reference/data-types/array) o [`String`](/es/reference/data-types/string)
 
 **Valor devuelto**
 

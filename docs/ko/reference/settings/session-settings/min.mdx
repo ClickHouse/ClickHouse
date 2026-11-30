@@ -82,7 +82,7 @@ String 유형의 URL 컬럼(값당 평균 크기 60바이트)을 기록한다고
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "24"},{"label": "새 설정입니다."}]}]} />
 
-파이프라인 생성 중 분할 작업이 수행된 후 `Resize` 또는 `StrictResize` 프로세서의 최소 출력 스트림 수를 지정합니다. 결과 스트림 수가 이 값보다 적으면 분할 작업은 수행되지 않습니다.
+파이프라인 생성 중 분할 작업이 수행된 후 `Resize`, `StrictResize` 또는 `StickyResize` 프로세서의 최소 출력 스트림 수를 지정합니다. 결과 스트림 수가 이 값보다 적으면 분할 작업은 수행되지 않습니다. `StickyResize`는 스레드 수 이상의 스트림을 사용하는 `file`, `url` 및 객체 스토리지 읽기 다음에 배치되며, 분할 후에는 각 스트림이 자신이 속한 그룹의 스트림에서만 청크를 가져옵니다.
 
 ### Resize Node란 무엇입니까 {#what-is-a-resize-node}
 
@@ -114,7 +114,7 @@ String 유형의 URL 컬럼(값당 평균 크기 60바이트)을 기록한다고
 
 ### 설정 비활성화 {#disabling-the-setting}
 
-`Resize` 노드의 split을 비활성화하려면 이 설정을 0으로 설정합니다. 그러면 파이프라인 생성 중 `Resize` 노드가 분할되지 않아 더 작은 노드로 나뉘지 않고 원래 구조를 유지합니다.
+`Resize`, `StrictResize`, `StickyResize` 노드의 분할을 비활성화하려면 이 설정을 0으로 설정합니다. 그러면 파이프라인 생성 중 이러한 노드가 분할되지 않아 더 작은 노드로 나뉘지 않고 원래 구조를 유지합니다.
 
 ## min_rows_for_packed_string_keys_in_hash_join {#min_rows_for_packed_string_keys_in_hash_join}
 

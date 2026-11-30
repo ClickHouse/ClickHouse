@@ -778,6 +778,64 @@ IN 서브쿼리용으로 생성된 Set 객체를 동일한 뮤테이션의 여�
 
 `SZ3` 압축 코덱을 활성화합니다.
 
+## enable_table_namespaces {#enable_table_namespaces}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "점으로 구분된 테이블 식별자를 네임스페이스 인식 방식으로 해석하는 새 실험적 설정입니다."}]}]} />
+
+점으로 구분된 테이블 식별자(identifiers)를 네임스페이스를 인식하는 방식으로 해석할 수 있도록 합니다.
+
+이 설정이 활성화되면 테이블 표현식에서 `db.ns.table`과 같이 점으로 구분된 테이블 경로는 데이터베이스 `db`의 테이블 `ns.table`을 가리키며,
+인용 부호로 감싼 이름 ``db.`ns.table` ``과 동일하게 처리됩니다. 이 설정이 없으면 이러한 테이블 표현식에서 데이터를 읽는 쿼리는
+`INVALID_IDENTIFIER` 오류로 거부되므로 인용 부호로 감싼 이름을 사용해야 합니다. 이 검사는 분석기가 작성된 그대로의
+테이블 표현식을 대상으로 수행합니다. target table을 직접 지정하는 SQL 문(`INSERT`,
+`CREATE`, `DROP`, `ALTER`, `DESCRIBE` 등)은 설정과 관계없이 경로를 허용합니다. `SHOW ... WHERE`나 뮤테이션처럼
+서버가 분석 전에 재작성하는 SQL 문도 경로를 허용할 수 있습니다.
+저장된 정의(뷰(view) 또는 materialized view의 쿼리, CONSTRAINT, SQL 함수)는 쿼리와 동일한 방식으로 검사되며, 분석될 때마다 그 시점에 적용되는 설정, 즉
+뷰를 읽거나 테이블에 삽입하거나 함수를 호출하는 사용자의 설정이 사용됩니다. 테이블 `TTL`은 서버 설정으로 분석되고, 새로 고침 가능한
+materialized view는 이를 생성한 세션의 설정으로 갱신되지 않으므로 이들에는 세션 설정이
+적용되지 않습니다. 정의가 이러한 설정에 영향을 받지 않도록 하려면 인용 부호로 감싼 이름을 사용하거나 정의 내부의 쿼리에
+`SETTINGS enable_table_namespaces = 1`을 추가하십시오. 단, 이 절은
+`readonly = 1`인 사용자에게는 무시되지만, 인용 부호로 감싼 이름은 모든 사용자에게 적용됩니다. 정의는 인용 부호로 감싼 이름으로 저장되므로,
+저장된 텍스트에서 다시 로드된 후(재시작 또는 `ATTACH` 이후)에는 해당 정의의 테이블 표현식에 있는 경로에 더 이상
+이 설정이 필요하지 않습니다.
+이 설정이 활성화되면 분석기는 추가로 다음을 수행합니다.
+
+* 테이블 표현식의 두 부분으로 된 이름 `a.b`를 데이터베이스 `a`의 테이블 `b`로 해석하며, 현재 데이터베이스가 테이블 네임스페이스를 지원하고(데이터 레이크 카탈로그) `a`가
+  `system`이 아니면 현재 데이터베이스의 테이블 `a.b`로도 해석합니다. 둘 다 존재하고 사용자가 둘 모두에 액세스할 수 있으면 `AMBIGUOUS_IDENTIFIER` 오류가 발생합니다.
+  사용자가 둘 중 하나에만 액세스할 수 있으면 그 테이블이 사용됩니다. 데이터베이스 `a`는 반드시 존재해야 하며,
+  존재하지 않으면 테이블 `a.b`가 존재하더라도 쿼리가 `UNKNOWN_DATABASE` 오류로 실패합니다.
+  현재 데이터베이스 기준 해석은 정의에 저장된 SQL(뷰(view) 및 materialized view
+  본문, 행 정책(row policy) 조건, 뮤테이션, 컬럼 `DEFAULT` / `MATERIALIZED` / `ALIAS` 표현식,
+  동일한 서버에서 실행되는 `ClickHouse` 딕셔너리 소스 쿼리, SQL 함수 본문, `Executable` 또는 `ExecutablePool` 테이블의 입력
+  쿼리, `CREATE TABLE ... AS f(...)`로 테이블을 생성할 때와 해당 테이블을 읽을 때의 테이블 함수 쿼리 인수)에는 적용되지 않으며, 이때 `a.b`는 항상
+  데이터베이스 `a`의 테이블 `b`입니다.
+  단, 이러한 SQL이 호출하는 테이블 함수 `view`, `viewIfPermitted`, `eval`, `obfuscate`,
+  `explain`, `executable`의 쿼리 인수는 예외입니다. 엔진이 저장된 이름으로 읽는 테이블에도 적용되지 않습니다.
+  즉, `Merge` 테이블 또는 `merge` 테이블 함수의 테이블, `loop` 테이블 함수가 이름으로 읽는 테이블,
+  그리고 `Distributed` 테이블 또는 `remote` / `cluster` 테이블 함수가 initiator가
+  직접 계획하는 세그먼트(`prefer_localhost_replica` 사용 시의 로컬 레플리카, 또는 직렬화된 쿼리 실행 계획(query plan)을 받는 세그먼트)에서 읽는 테이블이 여기에 해당합니다.
+  쿼리를 텍스트로 받는 세그먼트는 자신의 현재 데이터베이스(current database)를 기준으로 쿼리를 해석합니다. 이러한 테이블에 적용되는
+  `additional_table_filters`의 필터(filter)도 작성된 그대로 해석됩니다. `loop`에서는
+  `additional_result_filter`의 필터도 마찬가지입니다. 이러한 테이블 위에 있는 `Buffer` 테이블(예: `Distributed` 테이블 위의 `Buffer` 테이블)은
+  아직 보유 중인 행을 호출 쿼리로부터 생성된 쿼리를 통해 읽으며, 이 쿼리의 테이블 이름도 작성된 그대로 해석됩니다.
+  클러스터 테이블 함수(cluster table function)(`s3Cluster`, `fileCluster`, `urlCluster` 등)는 호출 쿼리로부터 생성된 쿼리를 바탕으로 헤더를 계산하며,
+  이 쿼리의 테이블 이름도 작성된 그대로 해석됩니다.
+  푸시다운된 필터와 함께 세그먼트로 전송되는 `GLOBAL IN` 서브쿼리의 임시 테이블은 호출 쿼리로부터 생성된 쿼리에서 structure를 가져오며,
+  이 쿼리의 테이블 이름도 작성된 그대로 해석됩니다.
+  `parallel_distributed_insert_select`가 `Distributed` 테이블(또는 테이블을 지정한
+  `remote` / `cluster`)에서 세그먼트의 `Distributed` 테이블로 `INSERT ... SELECT`를 실행하면, 세그먼트의 테이블은
+  재작성된 쿼리를 통해 읽힙니다. 로컬 레플리카(`prefer_localhost_replica` 사용 시)에서는 이
+  쿼리의 테이블 이름(서브쿼리 내 테이블 이름 포함)도 작성된 그대로 해석됩니다.
+  호출 쿼리 중 SQL 함수 본문 내부에서 해석되는 부분도 작성된 그대로 해석됩니다.
+  즉, 인수로 전달된 람다, 본문이 호출하는 `WITH` 람다, 그리고 본문 또는 이러한 람다가 참조하는 공통 테이블 식(CTE)이 여기에 해당합니다. 이러한 CTE는
+  같은 쿼리에서 이후에 사용될 때도 작성된 그대로 해석됩니다.
+* 컬럼 한정자가 이러한 테이블 이름의 여러 부분에 걸칠 수 있도록 하므로, `ns.table.column`과
+  `db.ns.table.column`은 테이블 `ns.table`의 컬럼을 참조합니다.
+
 ## enable_time_series_aggregate_functions {#enable_time_series_aggregate_functions}
 
 <PrivatePreviewBadge />

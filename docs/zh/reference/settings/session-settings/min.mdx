@@ -80,9 +80,9 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 <SettingsInfoBlock type="UInt64" default_value="24" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "24"},{"label": "新设置。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "24"},{"label": "新增设置。"}]}]} />
 
-指定在管道生成期间执行拆分后，`Resize` 或 `StrictResize` 处理器的最少输出流数量。如果生成的流数量小于该值，则不会执行拆分操作。
+指定在管道生成期间执行拆分后，`Resize`、`StrictResize` 或 `StickyResize` 处理器的最少输出流数量。如果生成的流数量小于该值，则不会执行拆分操作。`StickyResize` 位于 `file`、`url` 和对象存储读取之后，这些读取的流数量不少于线程数；拆分后，每个流只从其所在组内的流中获取数据块。
 
 ### 什么是 Resize 节点 {#what-is-a-resize-node}
 
@@ -114,7 +114,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 ### 禁用该设置 {#disabling-the-setting}
 
-要禁用对 `Resize` 节点的拆分，请将此设置设为 0。这样会阻止在管道生成期间拆分 `Resize` 节点，使其保留原有结构，而不会被拆分为更小的节点。
+要禁用对 `Resize`、`StrictResize` 和 `StickyResize` 节点的拆分，请将此设置设为 0。这样会阻止在管道生成期间拆分这些节点，使其保留原有结构，而不会被拆分为更小的节点。
 
 ## min_rows_for_packed_string_keys_in_hash_join {#min_rows_for_packed_string_keys_in_hash_join}
 

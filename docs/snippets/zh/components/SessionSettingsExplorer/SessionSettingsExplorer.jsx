@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Mintlify 的生产环境渲染器在求值导出的组件时，
-  // 不会保留模块作用域内的绑定。使用惰性状态可将生成的数据保留在
-  // 该求值作用域中，同时确保每次挂载只构建一次。
+  // Mintlify 的生产环境渲染器在求值导出组件时不会
+  // 保留模块作用域绑定。惰性 state 将生成的数据保留在
+  // 该求值作用域中，同时确保每次挂载仅构造一次。
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -773,7 +773,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 78,
+      count: 79,
       settings: [
         { name: "enable_adaptive_aggregator", path: "/enable#enable_adaptive_aggregator", default: "1" },
         { name: "enable_adaptive_memory_spill_scheduler", path: "/enable#enable_adaptive_memory_spill_scheduler", default: "0" },
@@ -837,6 +837,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_streaming_queries", path: "/enable#enable_streaming_queries", default: "0" },
         { name: "enable_subcolumn_codecs", path: "/enable#enable_subcolumn_codecs", default: "0" },
         { name: "enable_sz3_codec", path: "/enable#enable_sz3_codec", default: "0" },
+        { name: "enable_table_namespaces", path: "/enable#enable_table_namespaces", default: "0" },
         { name: "enable_time_series_aggregate_functions", path: "/enable#enable_time_series_aggregate_functions", default: "0" },
         { name: "enable_time_series_table", path: "/enable#enable_time_series_table", default: "0" },
         { name: "enable_time_time64_type", path: "/enable#enable_time_time64_type", default: "1" },
@@ -1529,7 +1530,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "max_expanded_ast_elements", path: "/max#max_expanded_ast_elements", default: "500000" },
         { name: "max_fetch_partition_retries_count", path: "/max#max_fetch_partition_retries_count", default: "5" },
         { name: "max_final_threads", path: "/max#max_final_threads", default: "auto(N)" },
-        { name: "max_generic_compression_threads", path: "/max#max_generic_compression_threads", default: "1" },
+        { name: "max_generic_compression_threads", path: "/max#max_generic_compression_threads", default: "auto(N)" },
         { name: "max_http_get_redirects", path: "/max#max_http_get_redirects", default: "0" },
         { name: "max_limit_for_vector_search_queries", path: "/max#max_limit_for_vector_search_queries", default: "1000" },
         { name: "max_os_cpu_wait_time_ratio_to_throw", path: "/max#max_os_cpu_wait_time_ratio_to_throw", default: "0" },
@@ -2158,7 +2159,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       count: 3,
       settings: [
         { name: "optimize_if_chain_to_multiif", path: "/optimize-if#optimize_if_chain_to_multiif", default: "0" },
-        { name: "optimize_if_transform_const_strings_to_lowcardinality", path: "/optimize-if#optimize_if_transform_const_strings_to_lowcardinality", default: "0" },
+        { name: "optimize_if_transform_const_strings_to_lowcardinality", path: "/optimize-if#optimize_if_transform_const_strings_to_lowcardinality", default: "1" },
         { name: "optimize_if_transform_strings_to_enum", path: "/optimize-if#optimize_if_transform_strings_to_enum", default: "0" }
       ],
       children: []
@@ -2961,7 +2962,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_*",
-      count: 27,
+      count: 28,
       settings: [
         { name: "use_aggregation_memory_tracker", path: "/use#use_aggregation_memory_tracker", default: "1" },
         { name: "use_async_executor_for_materialized_views", path: "/use#use_async_executor_for_materialized_views", default: "0" },
@@ -2969,6 +2970,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "use_client_time_zone", path: "/use#use_client_time_zone", default: "0" },
         { name: "use_columns_cache", path: "/use#use_columns_cache", default: "0" },
         { name: "use_concurrency_control", path: "/use#use_concurrency_control", default: "1" },
+        { name: "use_concurrency_control_for_indexes", path: "/use#use_concurrency_control_for_indexes", default: "1" },
         { name: "use_concurrency_control_for_max_threads", path: "/use#use_concurrency_control_for_max_threads", default: "1" },
         { name: "use_constant_folding_in_index_analysis", path: "/use#use_constant_folding_in_index_analysis", default: "0" },
         { name: "use_datalake_metadata_statistics", path: "/use#use_datalake_metadata_statistics", default: "0" },
@@ -3174,7 +3176,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "其他",
-      count: 164,
+      count: 165,
       settings: [
         { name: "adaptive_aggregator_disable_thaw", path: "/other#adaptive_aggregator_disable_thaw", default: "0" },
         { name: "adaptive_aggregator_freeze_threshold", path: "/other#adaptive_aggregator_freeze_threshold", default: "16384" },
@@ -3335,6 +3337,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "wait_changes_become_visible_after_commit_mode", path: "/other#wait_changes_become_visible_after_commit_mode", default: "wait_unknown" },
         { name: "wait_changes_become_visible_timeout_ms", path: "/other#wait_changes_become_visible_timeout_ms", default: "10000" },
         { name: "weight", path: "/other#weight", default: "1" },
+        { name: "window_sliding_aggregation_min_frame_rows", path: "/other#window_sliding_aggregation_min_frame_rows", default: "1000" },
         { name: "workload", path: "/other#workload", default: "default" },
         { name: "workload_admission_timeout_ms", path: "/other#workload_admission_timeout_ms", default: "0" },
         { name: "workload_priority", path: "/other#workload_priority", default: "0" },
@@ -3590,7 +3593,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       {isSearching && (
         <div className="mt-2 text-right text-xs text-gray-500 dark:text-gray-400">
           <span>
-            {matchingCount} 个匹配的{matchingCount === 1 ? "设置项" : "设置项"}
+            {matchingCount} 个匹配{matchingCount === 1 ? "设置" : "设置"}
           </span>
         </div>
       )}
@@ -3614,7 +3617,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         {filteredEntries.length > 0 ? (
           filteredEntries.map((entry, index) => renderGroup(entry, [], index === filteredEntries.length - 1))
         ) : (
-          <div className="py-2 text-gray-500 dark:text-gray-400">无匹配的设置</div>
+          <div className="py-2 text-gray-500 dark:text-gray-400">无匹配设置</div>
         )}
       </div>
     </div>

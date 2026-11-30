@@ -2254,6 +2254,18 @@ system.replicas のスレッドプール内でキューに入っている、ま�
 
 TCPサーバーへの接続数 (ネイティブインターフェイスを使用するクライアントからの接続) 。サーバー間の分散クエリ接続も含みます
 
+### TCPServerThreads {#tcpserverthreads}
+
+TCP ベースのリスナー (ネイティブ、HTTP、MySQL、PostgreSQL、サーバー間、Keeper、および `TCPServer` 上に構築されたその他のサーバー) の接続を処理するスレッドプール内のスレッド数。
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+TCP ベースのリスナーのスレッドプールにおいて、接続を処理中のスレッド数。
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+TCPベースのリスナーのスレッドプール内で、キューに入っているジョブまたは実行中のジョブの数。各ジョブは1つの接続を処理します。ただし、ジョブの開始前にリスナーが停止していた場合、そのジョブは直ちに終了します。
+
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 外部集約時に作成される一時ファイル数

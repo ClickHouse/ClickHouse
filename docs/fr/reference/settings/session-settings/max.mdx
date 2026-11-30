@@ -123,9 +123,9 @@ Valeurs possibles :
 
 ## max_generic_compression_threads {#max_generic_compression_threads}
 
-<SettingsInfoBlock type="UInt64" default_value="1" />
+<SettingsInfoBlock type="MaxThreads" default_value="auto(N)" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre permettant de contrôler le nombre de fils d’exécution utilisés pour la compression gzip parallèle des flux de sortie."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant de compresser les flux de sortie gzip sur plusieurs fils d’exécution, `auto` (le nombre de cœurs CPU) par défaut. Les versions antérieures compressaient sur un seul fil d’exécution."}]}]} />
 
 Nombre maximal de fils d’exécution utilisés pour compresser une sortie compressée par un algorithme de flux générique (actuellement `gzip`) lors de l’écriture vers des formats de sortie, des fichiers ou du stockage, ainsi que lors de la compression des réponses HTTP aux requêtes, que ce soit avec `Content-Encoding: gzip` ou avec le codec du corps de la réponse sélectionné par le paramètre `compression`.
 
@@ -133,10 +133,11 @@ La sortie reste au format `gzip` standard et peut être lue par n’importe quel
 
 Valeurs possibles :
 
-* 0 ou 1 — compression single-threaded (par défaut).
-* Entier positif supérieur à 1 — compression sur ce nombre maximal de fils d’exécution.
+* 0 ou `auto` - le nombre de cœurs CPU (par défaut). Pour `INTO OUTFILE`, dont la compression est effectuée par `clickhouse-client` et `clickhouse-local` eux-mêmes, il s’agit du nombre de cœurs CPU de la machine cliente.
+* 1 - compression sur un seul fil d’exécution.
+* Entier positif supérieur à 1 - compression sur ce nombre maximal de fils d’exécution.
 
-Des valeurs plus élevées entraînent une utilisation de la mémoire plus importante.
+Chaque flux de compression met en tampon jusqu’à ce nombre de blocs de 256 KiB (256 au maximum) : il commence avec un seul bloc et s’agrandit à mesure que sa sortie augmente, de sorte que des valeurs plus élevées entraînent une utilisation de la mémoire plus importante pour les sorties volumineuses. Les niveaux `gzip` supérieurs à `9` sont toujours compressés sur un seul fil d’exécution.
 
 Pour les réponses HTTP aux requêtes, le tampon de compression est configuré avant l’exécution de la requête, comme pour les autres paramètres de mise en forme des réponses HTTP (`enable_http_compression`, `http_zlib_compression_level`, `compression`). Dans ce cas, le paramètre doit être fourni via le paramètre d’URL HTTP ou un profil utilisateur ; une clause `SETTINGS` dans la requête n’a aucun effet sur la compression de la réponse HTTP elle-même (elle s’applique néanmoins aux fichiers et au stockage écrits par la requête, par exemple `INSERT INTO FUNCTION file(...)` ou `SELECT ... INTO OUTFILE`).
 

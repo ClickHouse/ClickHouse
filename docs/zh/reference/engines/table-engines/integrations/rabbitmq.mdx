@@ -126,14 +126,14 @@ CREATE TABLE queue (
 
 ## 说明 {#description}
 
-`SELECT` 并不特别适合读取消息 (调试场景除外) ，因为每条消息只能读取一次。更实用的做法是使用 [materialized views](/zh/reference/statements/create/view) 创建实时处理链路。为此：
+`SELECT` 并不特别适合读取消息 (调试场景除外) ，因为每条消息只能读取一次。更实用的做法是使用 [物化视图](/zh/reference/statements/create/view) 创建实时处理链路。为此：
 
 1. 使用该引擎创建一个 RabbitMQ 消费者，并将其视为数据 stream。
 2. 创建一个具有所需结构的表。
-3. 创建一个 materialized view，将来自该引擎的数据转换后写入之前创建的表中。
+3. 创建一个物化视图，将来自该引擎的数据转换后写入之前创建的表中。
 
 当 `MATERIALIZED VIEW` 连接到该引擎时，它会在后台开始收集数据。这样你就可以持续从 RabbitMQ 接收消息，并使用 `SELECT` 将其转换为所需格式。
-一个 RabbitMQ 表可以拥有任意多个 materialized views。
+一个 RabbitMQ 表可以拥有任意多个物化视图。
 
 可以根据 `rabbitmq_exchange_type` 和指定的 `rabbitmq_routing_key_list` 对数据进行路由。
 每个表最多只能有一个 exchange。一个 exchange 可以由多个表共享，这样就能同时路由到多个表。
@@ -152,7 +152,7 @@ exchange 类型选项：
 * 在并非所有消息都被成功消费时，能够从某些持久化队列恢复读取。要从某个特定队列恢复消费，请在 `rabbitmq_queue_base` 设置中指定其名称，并且不要指定 `rabbitmq_num_consumers` 和 `rabbitmq_num_queues` (默认为 1) 。要从为特定表声明的所有队列恢复消费，只需指定相同的设置：`rabbitmq_queue_base`、`rabbitmq_num_consumers`、`rabbitmq_num_queues`。默认情况下，队列名称对各表都是唯一的。
 * 复用队列，因为它们被声明为持久化且不会被自动删除。 (可通过任意 RabbitMQ CLI 工具删除。)
 
-为了提高性能，接收到的消息会被分组为大小为 [max&#95;insert&#95;block&#95;size](/zh/reference/settings/session-settings/max-insert#max_insert_block_size) 的块。如果该块未能在 [stream&#95;flush&#95;interval&#95;ms](/zh/reference/settings/session-settings/stream#stream_flush_interval_ms) 毫秒内形成，则无论块是否完整，数据都会被 flush 到表中。
+为了提高性能，接收到的消息会被分组为大小为 [max&#95;insert&#95;block&#95;size](/zh/reference/settings/session-settings/max-insert#max_insert_block_size) 的块。如果该块未能在 [stream&#95;flush&#95;interval&#95;ms](/zh/reference/settings/session-settings/stream#stream_flush_interval_ms) 毫秒内形成，则无论块是否完整，数据都会被 flush 到表中。broker 在每个队列上最多向每个消费者发送 65535 条未确认消息 (存在多个队列时会更少) ，因此当读取的消息达到该数量且没有待处理的消息时，块也会结束。
 
 如果在指定 `rabbitmq_exchange_type` 的同时还指定了 `rabbitmq_num_consumers` 和/或 `rabbitmq_num_queues` 设置，那么：
 
@@ -161,7 +161,7 @@ exchange 类型选项：
 
 对于插入查询，会为每条已发布消息添加消息元数据：`messageID` 和 `republished` 标志 (如果消息被发布超过一次，则为 true) ——可通过消息请求头访问。
 
-不要将同一个表同时用于 inserts 和 materialized views。
+不要将同一个表同时用于 inserts 和物化视图。
 
 示例：
 

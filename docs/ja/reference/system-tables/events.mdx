@@ -3879,7 +3879,7 @@ Keeper がバッチ処理した書き込みリクエストの総数
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-ローカルスレッドプールを拡張するために、グローバルスレッドプールからスレッドが借り出された総回数を示します。
+ローカルスレッドプールが、グローバルスレッドプールから借用されたスレッド、または接続を処理するプールの場合は新しいスレッドによって拡張された総回数を示します。
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3895,11 +3895,11 @@ Keeper がバッチ処理した書き込みリクエストの総数
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-ローカルスレッドプールからグローバルスレッドプールへスレッドが返却された累計回数を示します。
+ローカルスレッドプールがスレッドを解放した累計回数を示します。解放は、グローバルスレッドプールへの返却によって行われるか、接続を処理するプールの場合はスレッドの終了によって行われます。
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-ローカルスレッドプールがグローバルプールからスレッドを借りるまでの待機に費やした合計時間。
+ローカルスレッドプールがグローバルプールからスレッドを借りるまで、または接続を処理するプールの場合はスレッドを作成するまでの待機に費やした合計時間。
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -5525,6 +5525,10 @@ MergeTree のマージ時に一から再構築されたプロジェクション�
 
 リフレッシャブルmaterialized viewのリフレッシュ回数
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+リフレッシャブルmaterialized viewがリフレッシュスケジュールの状態の永続化に失敗した回数です。この場合、スケジュール状態の遷移は適用されず、後で再試行されます
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 リフレッシャブルmaterialized view からの SELECT が失敗した際に、暗黙的な SYNC REPLICA の再試行が行われた回数
@@ -5656,6 +5660,10 @@ ReplicatedMergeTree テーブルのレプリカから データパーツ のダ�
 ### ReplicatedPartFetches {#replicatedpartfetches}
 
 ReplicatedMergeTree テーブルのレプリカから データパーツ がダウンロードされた回数
+
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+ReplicatedMergeTreeテーブルの有効なレプリカのいずれも、対象のパーツまたはそれを包含するパーツを(まだ)保持していなかったために、データパーツのフェッチを開始できなかった回数です。これは通常一時的な状態です。パーツがまだ公開されていないか、より大きなパーツにマージ済みで、代わりにそちらがフェッチされることが原因です。
 
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 

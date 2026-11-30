@@ -3880,7 +3880,7 @@ Temps total pendant lequel les threads ont exécuté le travail réel.
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-Indique le nombre total de fois où des threads ont été empruntés au pool de threads global afin d’étendre des pools de threads locaux.
+Indique le nombre total de fois où des pools de threads locaux ont été étendus avec un thread emprunté au Pool de threads global ou, pour les pools qui gèrent des connexions, avec un nouveau thread.
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3896,11 +3896,11 @@ Temps total passé par les threads à attendre des verrous dans les pools de thr
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-Indique le nombre total de fois où des threads ont été renvoyés du pool de threads local vers le pool global de threads.
+Indique le nombre total de fois où des pools de threads locaux ont libéré un thread, soit en le renvoyant vers le Pool de threads global, soit, pour les pools servant des connexions, en y mettant fin.
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-Temps total pendant lequel les pools de threads locaux ont attendu de pouvoir emprunter un thread au pool global.
+Temps total pendant lequel les pools de threads locaux ont attendu de pouvoir emprunter un thread au pool global ou, pour les pools desservant des connexions, d’en créer un.
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -5526,6 +5526,10 @@ Nombre de fois où l’actualisation des vues matérialisées actualisables a é
 
 Nombre d’actualisations des vues matérialisées actualisables
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+Nombre de fois où une vue matérialisée actualisable n&#39;a pas pu persister l&#39;état de sa planification de rafraîchissement : la transition d&#39;état de la planification n&#39;a donc pas été appliquée et sera réessayée
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 Nombre de fois où un SELECT sur une vue matérialisée actualisable a échoué et relancé un SYNC REPLICA implicite
@@ -5657,6 +5661,10 @@ Nombre de fois qu&#39;une partie de données n&#39;a pas pu être téléchargée
 ### ReplicatedPartFetches {#replicatedpartfetches}
 
 Nombre de fois qu’une partie de données a été téléchargée depuis une réplique d’une table ReplicatedMergeTree.
+
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+Nombre de fois où la récupération d&#39;une part n&#39;a pas pu démarrer, faute de réplique active d&#39;une table ReplicatedMergeTree possédant (encore) cette part ou une part la couvrant. Cette situation est généralement transitoire : soit la part n&#39;est pas encore publiée, soit elle a été fusionnée dans une part plus grande, qui est alors récupérée à sa place.
 
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 

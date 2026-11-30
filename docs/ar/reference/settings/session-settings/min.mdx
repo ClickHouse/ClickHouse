@@ -82,7 +82,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "24"},{"label": "إعداد جديد."}]}]} />
 
-يحدّد الحد الأدنى لعدد تدفقات الإخراج للمعالج `Resize` أو `StrictResize` بعد تنفيذ عملية التقسيم أثناء إنشاء خط المعالجة. وإذا كان عدد التدفقات الناتج أقل من هذه القيمة، فلن تُجرى عملية التقسيم.
+يحدّد الحد الأدنى لعدد تدفقات الإخراج للمعالج `Resize` أو `StrictResize` أو `StickyResize` بعد تنفيذ عملية التقسيم أثناء إنشاء مسار تنفيذ الاستعلام. وإذا كان عدد التدفقات الناتج أقل من هذه القيمة، فلن تُجرى عملية التقسيم. يلي `StickyResize` عمليات القراءة من `file` و`url` والتخزين الكائني التي يكون عدد تدفقاتها مساويًا لعدد خيوط التنفيذ على الأقل؛ وبعد تقسيمه، لا يأخذ كل دفق المقاطع إلا من تدفقات مجموعته.
 
 ### ما هي عقدة Resize {#what-is-a-resize-node}
 
@@ -114,7 +114,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 ### تعطيل الإعداد {#disabling-the-setting}
 
-لتعطيل تقسيم عُقد `Resize`، اضبط هذا الإعداد على 0. سيؤدي ذلك إلى منع تقسيم عُقد `Resize` أثناء إنشاء خط المعالجة، مما يسمح لها بالاحتفاظ ببنيتها الأصلية من دون تجزئتها إلى عُقد أصغر.
+لتعطيل تقسيم عُقد `Resize` و`StrictResize` و`StickyResize`، اضبط هذا الإعداد على 0. سيؤدي ذلك إلى منع تقسيم هذه العُقد أثناء إنشاء مسار تنفيذ الاستعلام، مما يسمح لها بالاحتفاظ ببنيتها الأصلية من دون تجزئتها إلى عُقد أصغر.
 
 ## min_rows_for_packed_string_keys_in_hash_join {#min_rows_for_packed_string_keys_in_hash_join}
 

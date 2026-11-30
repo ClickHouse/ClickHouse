@@ -71,6 +71,16 @@ La caché también se aplica a los archivos `Parquet` leídos desde el sistema d
 
 Respeta el control de concurrencia del servidor (consulta los ajustes globales del servidor `concurrent_threads_soft_limit_num` y `concurrent_threads_soft_limit_ratio_to_cores`). Si se desactiva, permite usar un mayor número de hilos incluso si el servidor está sobrecargado (no se recomienda para el uso normal y se necesita principalmente para pruebas).
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para tomar slots de CPU para los threads que analizan índices. Mantenga el valor predeterminado independientemente de `compatibility`."}]}]} />
+
+Toma slots de CPU del control de concurrencia del Servidor, o del planificador de workload si hay un recurso de CPU definido, para los threads que analizan los índices de las tablas `MergeTree` (consulte `max_threads_for_indexes`). Solo se inicia un thread por cada slot de CPU concedido, por lo que el análisis utiliza menos threads cuando el Servidor está sobrecargado. Si está deshabilitado, el análisis siempre utiliza todos sus threads.
+
+Solo se aplica si `use_concurrency_control` está habilitado.
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

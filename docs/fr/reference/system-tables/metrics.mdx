@@ -2255,6 +2255,18 @@ Nombre de jobs en file d’attente ou en cours d’exécution dans le pool de th
 
 Nombre de connexions au serveur TCP (clients via l’interface native), y compris les connexions inter-serveurs pour les requêtes distribuées
 
+### TCPServerThreads {#tcpserverthreads}
+
+Nombre de fils d’exécution du thread pool qui gère les connexions des points d’écoute basés sur TCP : natif, HTTP, MySQL, PostgreSQL, interserveur, Keeper et les autres serveurs reposant sur `TCPServer`.
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+Nombre de fils d’exécution du thread pool des points d’écoute TCP qui traitent une connexion.
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+Nombre de jobs en file d’attente ou actifs dans le thread pool des points d’écoute TCP. Un job prend en charge une connexion, ou se termine immédiatement si son point d’écoute s’est arrêté avant le démarrage du job.
+
 ### Fichiers temporaires pour l’agrégation {#temporaryfilesforaggregation}
 
 Nombre de fichiers temporaires créés lors d’une agrégation externe

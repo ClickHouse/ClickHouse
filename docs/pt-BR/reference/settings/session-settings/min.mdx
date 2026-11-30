@@ -82,7 +82,7 @@ Razão mínima entre os tempos de espera da CPU do SO (métrica OSCPUWaitMicrose
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "24"},{"label": "Nova configuração."}]}]} />
 
-Especifica o número mínimo de streams de saída de um processador `Resize` ou `StrictResize` após a divisão ser realizada durante a geração do pipeline. Se o número resultante de streams for menor que esse valor, a operação de divisão não será realizada.
+Especifica o número mínimo de streams de saída de um processador `Resize`, `StrictResize` ou `StickyResize` após a divisão ser realizada durante a geração do pipeline. Se o número resultante de streams for menor que esse valor, a operação de divisão não será realizada. `StickyResize` vem após leituras de `file`, `url` e de armazenamento de objetos com pelo menos tantos streams quanto threads; após sua divisão, cada stream obtém blocos apenas dos streams do seu grupo.
 
 ### O que é um nó Resize {#what-is-a-resize-node}
 
@@ -114,7 +114,7 @@ A configuração `min_outstreams_per_resize_after_split` garante que a divisão 
 
 ### Desativando a configuração {#disabling-the-setting}
 
-Para desativar a divisão de nós `Resize`, defina esta configuração como 0. Isso impedirá a divisão de nós `Resize` durante a geração do pipeline, permitindo que mantenham sua estrutura original sem serem divididos em nós menores.
+Para desativar a divisão de nós `Resize`, `StrictResize` e `StickyResize`, defina esta configuração como 0. Isso impedirá a divisão desses nós durante a geração do pipeline, permitindo que mantenham sua estrutura original sem serem divididos em nós menores.
 
 ## min_rows_for_packed_string_keys_in_hash_join {#min_rows_for_packed_string_keys_in_hash_join}
 

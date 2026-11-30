@@ -783,6 +783,70 @@ Uma tabela com codecs de subcoluna não pode ser anexada por um servidor de vers
 
 Habilita o codec de compressão `SZ3`.
 
+## enable_table_namespaces {#enable_table_namespaces}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração experimental para a resolução de identificadores de tabela com pontos levando em conta namespaces."}]}]} />
+
+Permite a resolução de identificadores de tabela com pontos levando em conta namespaces.
+
+Quando a configuração está habilitada, um caminho de tabela com pontos, como `db.ns.table`, em uma expressão de tabela designa a tabela `ns.table`
+do banco de dados `db`, da mesma forma que o nome entre aspas ``db.`ns.table` ``. Sem a configuração, uma consulta que lê de uma
+expressão de tabela desse tipo é rejeitada com `INVALID_IDENTIFIER`, e é necessário usar o nome entre aspas. A verificação é feita pelo
+analisador na expressão de tabela tal como foi escrita. Instruções que nomeiam diretamente sua tabela de destino (`INSERT`,
+`CREATE`, `DROP`, `ALTER`, `DESCRIBE` e similares) aceitam o caminho independentemente da configuração. Instruções que
+o servidor reescreve antes da análise, como `SHOW ... WHERE` ou uma mutação, também podem aceitar o caminho.
+Uma definição armazenada (a consulta de uma visão ou de uma visão materializada, uma constraint, uma função SQL) é verificada
+como uma consulta, sempre que é analisada e com as configurações vigentes nesse contexto: as do usuário que lê a visão,
+insere na tabela ou chama a função. O `TTL` da tabela é analisado com as configurações do servidor, e uma visão materializada
+atualizável não é atualizada com as configurações da sessão que a criou; portanto, uma configuração de sessão não
+se aplica a eles. Para tornar uma definição independente dessas configurações, use o nome entre aspas ou adicione
+`SETTINGS enable_table_namespaces = 1` à consulta dentro dela; a cláusula é ignorada para um usuário
+com `readonly = 1`, enquanto o nome entre aspas funciona para todos. Uma definição é armazenada com o nome entre aspas; portanto, depois que ela
+é carregada a partir do texto armazenado (após um restart ou `ATTACH`), um caminho em uma de suas expressões de tabela deixa de precisar
+da configuração.
+Quando a configuração está habilitada, o analisador também:
+
+* resolve um nome de duas partes `a.b` em uma expressão de tabela como a tabela `b` do banco de dados `a` e também como a tabela `a.b`
+  do banco de dados atual, se esse banco de dados oferecer suporte a namespaces de tabela (um catálogo do lago de dados) e `a` não for
+  `system`. Falha com `AMBIGUOUS_IDENTIFIER` quando ambas existem e o usuário tem acesso a ambas;
+  se o usuário tiver acesso a apenas uma delas, essa será usada. O banco de dados `a` deve existir;
+  caso contrário, a consulta falha com `UNKNOWN_DATABASE`, mesmo que a tabela `a.b` exista.
+  A interpretação pelo banco de dados atual não se aplica a SQL armazenado em definições (corpos de visões e de visões materializadas,
+  condições de política de linha, mutações, expressões de coluna `DEFAULT` / `MATERIALIZED` / `ALIAS`,
+  consultas de fonte de dicionário `ClickHouse` executadas no mesmo servidor, corpos de funções SQL, as consultas
+  de entrada de uma tabela `Executable` ou `ExecutablePool`, o argumento de consulta da função de tabela quando
+  uma tabela é criada com `CREATE TABLE ... AS f(...)` e quando ela é lida), em que `a.b` é sempre
+  a tabela `b` do banco de dados `a`,
+  exceto no argumento de consulta das funções de tabela `view`, `viewIfPermitted`, `eval`, `obfuscate`,
+  `explain` e `executable` chamadas por esse SQL. Também não se aplica a uma tabela que um motor lê
+  pelo nome armazenado: uma tabela de uma tabela `Merge` ou da função de tabela `merge`, a tabela que
+  a função de tabela `loop` lê pelo nome e a tabela que
+  uma tabela `Distributed` ou as funções de tabela `remote` / `cluster` leem de um shard que o próprio iniciador
+  planeja (sua réplica local com `prefer_localhost_replica` ou um shard que recebe um plano de consulta
+  serializado). Um shard que recebe a consulta como texto a interpreta com seu próprio banco de dados atual. Um filtro
+  de `additional_table_filters` aplicado a essa tabela também é interpretado conforme foi gravado. No caso de `loop`, o mesmo vale para
+  um filtro de `additional_result_filter`. Uma tabela `Buffer` sobre
+  essa tabela (por exemplo, sobre uma tabela `Distributed`) lê as linhas que ainda mantém por meio de uma consulta
+  gerada a partir da consulta chamadora, e os nomes de tabela nessa consulta também são interpretados conforme foram gravados.
+  Uma função de tabela cluster (`s3Cluster`, `fileCluster`, `urlCluster` e similares) calcula seu cabeçalho
+  a partir de uma consulta gerada com base na consulta chamadora, e os nomes de tabela nessa consulta também são interpretados conforme foram gravados.
+  A tabela temporária de uma subconsulta `GLOBAL IN` enviada aos shards com um filtro propagado obtém sua estrutura
+  de uma consulta gerada com base na consulta chamadora, e os nomes de tabela nessa consulta também são interpretados conforme foram gravados.
+  Quando `parallel_distributed_insert_select` executa um `INSERT ... SELECT` de uma tabela `Distributed` (ou de
+  `remote` / `cluster` referenciando uma tabela) para uma tabela `Distributed` nos shards, a tabela do shard é lida
+  por meio de uma consulta reescrita. Na réplica local (com `prefer_localhost_replica`), os nomes de tabela dessa
+  consulta, incluindo os de suas subconsultas, também são interpretados conforme foram gravados.
+  Partes da consulta chamadora resolvidas dentro
+  do corpo de uma função SQL também são interpretadas conforme foram gravadas: uma lambda passada como argumento, uma lambda `WITH` que o corpo
+  chama e uma CTE à qual o corpo ou essa lambda se refere. Essa CTE continua sendo interpretada conforme foi gravada em seus usos
+  posteriores na mesma consulta;
+* permite que um qualificador de coluna abranja as partes desse nome de tabela, de modo que `ns.table.column` e
+  `db.ns.table.column` se referem a uma coluna da tabela `ns.table`.
+
 ## enable_time_series_aggregate_functions {#enable_time_series_aggregate_functions}
 
 <PrivatePreviewBadge />

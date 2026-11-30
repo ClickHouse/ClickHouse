@@ -82,7 +82,7 @@ String 型の URL カラム (値 1 つあたりの平均サイズが 60 バイ�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "24"},{"label": "新しい設定"}]}]} />
 
-パイプライン生成時に分割が実行された後の、`Resize` または `StrictResize` プロセッサの出力ストリーム数の最小値を指定します。結果のストリーム数がこの値未満の場合、分割操作は実行されません。
+パイプライン生成時に分割が実行された後の、`Resize`、`StrictResize` または `StickyResize` プロセッサの出力ストリーム数の最小値を指定します。結果のストリーム数がこの値未満の場合、分割操作は実行されません。`StickyResize` は、スレッド数以上のストリームを持つ `file`、`url` およびオブジェクトストレージの読み取りの後段に配置されます。分割後、各ストリームは自身のグループに属するストリームからのみ chunk を受け取ります。
 
 ### Resize ノードとは {#what-is-a-resize-node}
 
@@ -114,7 +114,7 @@ String 型の URL カラム (値 1 つあたりの平均サイズが 60 バイ�
 
 ### 設定を無効にする {#disabling-the-setting}
 
-`Resize` ノードの分割を無効にするには、この設定を 0 に設定します。これにより、パイプライン生成時に `Resize` ノードが分割されなくなり、より小さなノードに分けられることなく、元の構造を維持できます。
+`Resize`、`StrictResize`、`StickyResize` ノードの分割を無効にするには、この設定を 0 に設定します。これにより、パイプライン生成時にこれらのノードが分割されなくなり、より小さなノードに分けられることなく、元の構造を維持できます。
 
 ## min_rows_for_packed_string_keys_in_hash_join {#min_rows_for_packed_string_keys_in_hash_join}
 

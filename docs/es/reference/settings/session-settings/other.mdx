@@ -2133,6 +2133,21 @@ transacción en esta réplica. Si se agota el tiempo de espera, lanzan `TIMEOUT_
 
 Peso base de planificación de la consulta dentro de su workload, utilizado por el planificador de workload `fair` (consulte el ajuste de workload `scheduler`). Cuando varias consultas compiten dentro del mismo workload, las que tienen un peso mayor reciben una parte proporcionalmente mayor de un recurso de tiempo compartido (CPU, IO). El planificador predeterminado `fifo` lo ignora. Un valor no positivo (`<= 0`) carece de sentido para el reparto equitativo, por lo que se trata como el valor predeterminado `1.0`.
 
+## window_sliding_aggregation_min_frame_rows {#window_sliding_aggregation_min_frame_rows}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "Nuevo ajuste. Las funciones de agregación sobre tramas largas de ventana deslizante se calculan a partir de estados de agregación parciales fusionados."}]}]} />
+
+Tamaño mínimo de la trama de ventana, en filas, a partir del cual una función de agregación sobre una trama con inicio móvil, por ejemplo `sum(x) OVER (ORDER BY t ROWS BETWEEN 10000 PRECEDING AND CURRENT ROW)`, se calcula a partir de estados de agregación parciales fusionados en lugar de volver a agregar todas las filas de la trama para cada fila. De este modo, el coste por fila no aumenta con el tamaño de la trama.
+
+Se aplica a funciones de agregación con un estado pequeño de tamaño fijo, como `sum`, `avg`, `min`, `max` o `stddevPop` sobre números. El resto de funciones, las tramas que comienzan en `UNBOUNDED PRECEDING` y las tramas más cortas se calculan igual que antes. Los resultados de las funciones sobre valores de coma flotante pueden diferir en los últimos dígitos, como ocurre al ejecutar un `GROUP BY` en un solo thread o en varios.
+
+Valores posibles:
+
+* 0 — Deshabilitado.
+* Un entero positivo — Tamaño mínimo de la trama, en filas, que se calcula a partir de estados de agregación parciales.
+
 ## workload {#workload}
 
 <SettingsInfoBlock type="String" default_value="default" />

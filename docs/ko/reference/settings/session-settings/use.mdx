@@ -71,6 +71,16 @@ materialized view 쿼리를 async 방식으로, 필요에 따라 멀티스레드
 
 서버의 동시성 제어를 따릅니다(`concurrent_threads_soft_limit_num` 및 `concurrent_threads_soft_limit_ratio_to_cores` 전역 서버 설정 참조). 비활성화하면 서버에 과부하가 걸린 경우에도 더 많은 스레드를 사용할 수 있습니다(일반적인 사용에는 권장되지 않으며, 주로 테스트에 필요합니다).
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "인덱스를 분석하는 스레드에 CPU 슬롯을 할당하는 새로운 설정입니다. `compatibility`와 관계없이 기본값을 유지합니다."}]}]} />
+
+`MergeTree` 테이블의 인덱스를 분석하는 스레드(`max_threads_for_indexes` 참조)에 서버의 동시성 제어(concurrency control)의 CPU 슬롯을 할당합니다. CPU 리소스가 정의되어 있으면 워크로드 스케줄러의 CPU 슬롯을 할당합니다. 스레드는 CPU 슬롯이 부여된 경우에만 시작되므로, 서버가 과부하 상태이면 분석에 사용되는 스레드 수가 줄어듭니다. 비활성화하면 분석에 항상 모든 스레드가 사용됩니다.
+
+이 설정은 `use_concurrency_control`이 활성화된 경우에만 적용됩니다.
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

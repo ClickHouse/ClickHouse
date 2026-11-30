@@ -148,18 +148,18 @@ Exchange type のオプション:
 
 設定 `rabbitmq_queue_base` は、次のケースで使用できます。
 
-* 複数のテーブルでキューを共有し、同じキューに対して複数のコンシューマーを登録できるようにするためです。これにより、パフォーマンスが向上します。`rabbitmq_num_consumers` および/または `rabbitmq_num_queues` 設定を使う場合、これらのパラメーターが同じであればキューを完全に一致させられます。
+* 複数のテーブルでキューを共有し、同じキューに対して複数のコンシューマーを登録できるようにするためです。これにより、パフォーマンスが向上します。`rabbitmq_num_consumers` および/または `rabbitmq_num_queues` 設定を使う場合、これらのパラメータが同じであればキューを完全に一致させられます。
 * すべてのメッセージを正常に消費できなかった場合に、特定の durable キューからの読み取りを復旧できるようにするためです。特定の 1 つのキューから消費を再開するには、`rabbitmq_queue_base` 設定にその名前を設定し、`rabbitmq_num_consumers` と `rabbitmq_num_queues` は指定しないでください (デフォルトは 1) 。特定のテーブル用に宣言されたすべてのキューから消費を再開するには、同じ設定、つまり `rabbitmq_queue_base`、`rabbitmq_num_consumers`、`rabbitmq_num_queues` を指定してください。デフォルトでは、キュー名はテーブルごとに一意になります。
 * キューは durable で自動削除されないため、それらを再利用するためです。 (削除する場合は RabbitMQ CLI ツールのいずれかを使用できます。)
 
-パフォーマンスを向上させるため、受信したメッセージは [max&#95;insert&#95;block&#95;size](/ja/reference/settings/session-settings/max-insert#max_insert_block_size) のサイズの ブロック にまとめられます。ブロック が [stream&#95;flush&#95;interval&#95;ms](/ja/reference/settings/session-settings/stream#stream_flush_interval_ms) ミリ秒以内に形成されなかった場合、ブロック が完全でなくてもデータはテーブルにフラッシュされます。
+パフォーマンスを向上させるため、受信したメッセージは [max&#95;insert&#95;block&#95;size](/ja/reference/settings/session-settings/max-insert#max_insert_block_size) のサイズの ブロック にまとめられます。ブロック が [stream&#95;flush&#95;interval&#95;ms](/ja/reference/settings/session-settings/stream#stream_flush_interval_ms) ミリ秒以内に形成されなかった場合、ブロック が完全でなくてもデータはテーブルにフラッシュされます。ブローカーは各コンシューマーに対し、確認応答 (ack) されていないメッセージをキューごとに最大 65535 件まで送信します (キューが複数ある場合はこれより少なくなります) 。そのため、この件数のメッセージを読み取り、保留中のメッセージがなくなった時点でも ブロック は終了します。
 
 `rabbitmq_num_consumers` および/または `rabbitmq_num_queues` 設定を `rabbitmq_exchange_type` とともに指定する場合は、次の条件があります。
 
 * `rabbitmq-consistent-hash-exchange` プラグインを有効にする必要があります。
-* 公開されるメッセージの `message_id` プロパティを指定する必要があります (各メッセージ/バッチごとに一意) 。
+* パブリッシュされるメッセージの `message_id` プロパティを指定する必要があります (各メッセージ/バッチごとに一意) 。
 
-INSERT クエリ にはメッセージメタデータがあり、公開された各メッセージに対して `messageID` と `republished` フラグ (複数回公開された場合は true) が追加されます。これらにはメッセージヘッダー経由でアクセスできます。
+INSERT クエリ にはメッセージメタデータがあり、パブリッシュされた各メッセージに対して `messageID` と `republished` フラグ (複数回パブリッシュされた場合は true) が追加されます。これらにはメッセージヘッダー経由でアクセスできます。
 
 INSERT と materialized view に同じテーブルを使用しないでください。
 

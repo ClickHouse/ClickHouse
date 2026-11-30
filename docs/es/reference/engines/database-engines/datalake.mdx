@@ -69,6 +69,92 @@ Se admiten los siguientes ajustes:
 | `snapshot_loading_mode`            | Para catálogos basados en Iceberg REST: el parámetro de consulta `snapshots` de la solicitud de carga de tabla. `all` carga todas las instantáneas de la tabla; `refs` carga solo las instantáneas referenciadas por ramas y etiquetas. `auto` (el valor predeterminado) usa el `snapshot-loading-mode` que el catálogo anuncia en su configuración, o `all` si no anuncia ninguno. Si los `overrides` del catálogo incluyen un `snapshot-loading-mode`, este se usa aunque se haya establecido este ajuste. ClickHouse lee las instantáneas del archivo de metadata de la tabla, por lo que `refs` solo reduce el tamaño de la respuesta del catálogo, algo relevante en tablas con un historial de instantáneas extenso. Requiere compatibilidad por parte del catálogo: algunos catálogos rechazan `refs` en tablas con archivos de estadísticas u omiten `metadata-location` en la respuesta. |
 | `iceberg_timezone_for_timestamptz` | Zona horaria del tipo `DateTime64` al que se asignan las columnas Iceberg `timestamptz` y `timestamptz_ns` de las tablas de la base de datos. Valor predeterminado: `UTC`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
+## Referenciar tablas en espacios de nombres {#referencing-tables-in-namespaces}
+
+<Note>
+  La resolución de nombres que tiene en cuenta los espacios de nombres es una funcionalidad experimental, deshabilitada de forma predeterminada. Actívela
+  con `SET enable_table_namespaces = 1`. Una ruta con puntos como
+  `catalog_name.namespace.table` es una forma abreviada de la forma entre comillas
+  `` catalog_name.`namespace.table` `` y requiere el parámetro de configuración en cualquier consulta que lea de ella; sin dicho
+  parámetro, la consulta se rechaza y hay que usar la forma entre comillas. Las sentencias que indican su tabla de destino
+  (`INSERT`, `CREATE`, `DROP`, `ALTER`, `DESCRIBE` y similares) aceptan la ruta independientemente del
+  parámetro de configuración. Una definición almacenada, como la consulta de una vista o de una vista materializada, se comprueba igual que una
+  consulta cada vez que se analiza, empezando por la sentencia `CREATE`; consulte más abajo.
+</Note>
+
+Los catálogos de lagos de datos organizan las tablas en espacios de nombres, que pueden anidarse en
+varios niveles. Por lo tanto, el nombre completo de una tabla dentro del catálogo es
+`namespace.table` (o `namespace1.namespace2.table` en el caso de un espacio de nombres anidado),
+y siempre se puede hacer referencia a ella escribiendo ese nombre entre comillas como un único identificador:
+
+```sql
+SELECT * FROM catalog_name.`namespace.table`;
+```
+
+También puede escribir cada parte por separado con puntos:
+
+* `db.ns.table` (tres o más partes) en una expresión de tabla requiere `enable_table_namespaces`
+  y se interpreta como la ruta de tabla `ns.table` dentro de la base de datos `db`; a continuación
+  se le aplica la misma regla de dos partes que a `a.b` (véase más abajo), con `a` = `db`.
+* Con `enable_table_namespaces` activado, un nombre de dos partes `a.b` en una
+  expresión de tabla se resuelve como la tabla `b` de la base de datos `a`, y también como la tabla
+  `a.b` de la base de datos actual si esa base de datos admite espacios de nombres de tablas
+  (un catálogo de lago de datos) y `a` no es `system`. Para referenciar un espacio de nombres del catálogo llamado
+  `system`, use `` `system.t` `` o `catalog_name.system.t`.
+  La base de datos `a` debe existir; si solo existe una de las dos tablas, se usa esa;
+  si existen ambas y el usuario tiene acceso a las dos, la consulta falla con
+  `AMBIGUOUS_IDENTIFIER`, y si el usuario solo tiene acceso a una, se usa esa. Las demás
+  sentencias (`EXISTS`, `DESCRIBE`, `INSERT`, `SHOW CREATE TABLE`, DDL)
+  siempre interpretan `a.b` como la tabla `b` de la base de datos `a`.
+* El SQL almacenado en definiciones (cuerpos de vistas y vistas materializadas, condiciones de políticas de filas,
+  mutaciones, expresiones de columna `DEFAULT` / `MATERIALIZED` / `ALIAS`,
+  consultas de origen de diccionarios `ClickHouse` ejecutadas en el mismo
+  servidor, cuerpos de funciones SQL, consultas de entrada de una tabla `Executable` o
+  `ExecutablePool`, el argumento de consulta de la función de tabla cuando se lee una tabla
+  creada con `CREATE TABLE ... AS f(...)`) siempre interpreta `a.b` como
+  la tabla `b` de la base de datos `a`; el argumento de consulta de las funciones de tabla `view`,
+  `viewIfPermitted`, `eval`, `obfuscate`, `explain` y `executable` que invoque dicho
+  SQL mantiene la regla de dos partes. En una definición almacenada, referencie una tabla del catálogo como
+  ``catalog_name.`ns.t` ``. La forma de ruta `catalog_name.ns.t` requiere
+  `enable_table_namespaces` cada vez que se analiza la definición, con los ajustes vigentes
+  en ese momento: los del usuario que crea la vista, la lee o inserta en la tabla de origen
+  de una vista materializada. El `TTL` de la tabla se analiza con los ajustes del servidor, y una vista materializada
+  actualizable no se actualiza con los ajustes de la sesión que la creó, por lo que en esos casos no se aplica un parámetro de configuración
+  de sesión. Para que una definición no dependa de estos ajustes, use el nombre
+  entre comillas o añada `SETTINGS enable_table_namespaces = 1` a la consulta que contiene; la cláusula
+  se ignora para los usuarios con `readonly = 1`, mientras que el nombre entre comillas funciona para todos. Las definiciones se
+  escriben en disco con el nombre entre comillas, de modo que, tras un reinicio o un `ATTACH`, una ruta en una de sus expresiones de tabla
+  ya no necesita el parámetro de configuración, mientras que una ruta usada como operando derecho de `IN`
+  (`x IN catalog_name.ns.t`) o como calificador de columna (`catalog_name.ns.t.x`) se almacena tal como se escribió
+  y sigue necesitándolo. Una `QUERY` de diccionario se conserva como texto, se ejecuta en el contexto propio del diccionario y requiere el
+  parámetro de configuración en la cláusula `SETTINGS` de la propia consulta. En cuerpos de vistas y expresiones de columna, `` `ns.t` ``
+  también funciona si el catálogo es la base de datos actual en el momento de la creación: en ese caso se califica
+  y se almacena como ``catalog_name.`ns.t` ``.
+
+```sql
+-- Equivalent to catalog_name.`namespace.table`
+SELECT * FROM catalog_name.namespace.table;
+
+-- Equivalent to catalog_name.`namespace1.namespace2.table`
+SELECT * FROM catalog_name.namespace1.namespace2.table;
+```
+
+La forma de ruta se acepta en todas las sentencias que analizan un nombre de tabla con la
+gramática común de nombres de tabla: `SELECT`, `INSERT`, `CREATE TABLE`, `DROP TABLE`,
+`ALTER TABLE`, `RENAME TABLE`, `OPTIMIZE TABLE`, `CHECK TABLE`, comandos `SYSTEM`,
+`EXISTS TABLE`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW COLUMNS` y `SHOW INDEXES`.
+No se acepta en las listas de tablas de `BACKUP` / `RESTORE`, en las sentencias de access-control
+(`GRANT`, políticas de filas y de enmascaramiento) ni como argumento de tabla de la función de tabla
+`remote`; en esos casos, utilice la forma entre comillas. Con el parámetro de configuración habilitado, un calificador de columna puede
+escribir la ruta de la tabla del mismo modo: `SELECT namespace.table.column FROM catalog_name.namespace.table`.
+
+Un componente entre comillas invertidas que contiene un punto representa la misma ruta que las
+partes por separado, exactamente igual que con los nombres de columnas: ``catalog_name.`a.b`.table``,
+`catalog_name.a.b.table` y `` catalog_name.`a.b.table` `` hacen referencia a la misma
+tabla. Los objetos del catálogo cuyos nombres nativos contienen puntos literales no se pueden distinguir
+de las rutas anidadas, ya que los propios catálogos representan los espacios de nombres anidados
+con puntos.
+
 ## Ejemplos {#examples}
 
 Consulte las secciones siguientes para ver ejemplos de uso del motor `DataLakeCatalog`:

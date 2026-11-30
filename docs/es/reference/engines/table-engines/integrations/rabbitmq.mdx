@@ -149,19 +149,19 @@ Opciones de tipo de exchange:
 La setting `rabbitmq_queue_base` puede usarse en los siguientes casos:
 
 * para permitir que distintas tablas compartan colas, de modo que puedan registrarse varios consumidores para las mismas colas, lo que mejora el rendimiento. Si se usan las settings `rabbitmq_num_consumers` y/o `rabbitmq_num_queues`, se logra una coincidencia exacta de las colas cuando estos parámetros son iguales.
-* para poder restaurar la lectura desde determinadas colas duraderas cuando no todos los mensajes se hayan consumido correctamente. Para reanudar el consumption desde una cola específica, establezca su nombre en la setting `rabbitmq_queue_base` y no especifique `rabbitmq_num_consumers` ni `rabbitmq_num_queues` (el valor predeterminado es 1). Para reanudar el consumption desde todas las colas declaradas para una tabla específica, simplemente especifique las mismas settings: `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`. De forma predeterminada, los nombres de las colas serán únicos para cada tabla.
+* para poder restaurar la lectura desde determinadas colas duraderas cuando no todos los mensajes se hayan consumido correctamente. Para reanudar el consumo desde una cola específica, establezca su nombre en la setting `rabbitmq_queue_base` y no especifique `rabbitmq_num_consumers` ni `rabbitmq_num_queues` (el valor predeterminado es 1). Para reanudar el consumo desde todas las colas declaradas para una tabla específica, simplemente especifique las mismas settings: `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`. De forma predeterminada, los nombres de las colas serán únicos para cada tabla.
 * para reutilizar colas, ya que se declaran como duraderas y no se eliminan automáticamente. (Pueden eliminarse con cualquiera de las herramientas de CLI de RabbitMQ).
 
-Para mejorar el rendimiento, los mensajes recibidos se agrupan en bloques del tamaño de [max&#95;insert&#95;block&#95;size](/es/reference/settings/session-settings/max-insert#max_insert_block_size). Si el bloque no se forma dentro de [stream&#95;flush&#95;interval&#95;ms](/es/reference/settings/session-settings/stream#stream_flush_interval_ms) milisegundos, los datos se volcarán en la tabla independientemente de que el bloque esté completo.
+Para mejorar el rendimiento, los mensajes recibidos se agrupan en bloques del tamaño de [max&#95;insert&#95;block&#95;size](/es/reference/settings/session-settings/max-insert#max_insert_block_size). Si el bloque no se forma dentro de [stream&#95;flush&#95;interval&#95;ms](/es/reference/settings/session-settings/stream#stream_flush_interval_ms) milisegundos, los datos se volcarán en la tabla independientemente de que el bloque esté completo. El broker envía a cada consumidor como máximo 65535 mensajes sin confirmar por cola (menos si hay varias colas), por lo que un bloque también se cierra cuando se han leído esos mensajes y no queda ninguno pendiente.
 
 Si las settings `rabbitmq_num_consumers` y/o `rabbitmq_num_queues` se especifican junto con `rabbitmq_exchange_type`, entonces:
 
 * Debe estar habilitado el plugin `rabbitmq-consistent-hash-exchange`.
-* Debe especificarse la property `message_id` de los mensajes publicados (única para cada mensaje/Batch).
+* Debe especificarse la property `message_id` de los mensajes publicados (única para cada mensaje/batch).
 
-Para la consulta de insert, hay metadatos de mensaje que se agregan a cada mensaje publicado: `messageID` y la marca `republished` (`true` si se publicó más de una vez); se puede acceder a ellos mediante los headers del mensaje.
+Para la consulta de inserción, hay metadatos de mensaje que se agregan a cada mensaje publicado: `messageID` y el parámetro `republished` (`true` si se publicó más de una vez); se puede acceder a ellos mediante los headers del mensaje.
 
-No use la misma tabla para inserts y vistas materializadas.
+No use la misma tabla para inserciones y vistas materializadas.
 
 Ejemplo:
 

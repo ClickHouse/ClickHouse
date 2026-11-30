@@ -737,9 +737,9 @@ TTL date_time + INTERVAL 15 HOUR
 
 ### TTL de colonne {#mergetree-column-ttl}
 
-Lorsque les valeurs de la colonne expirent, ClickHouse les remplace par les valeurs par défaut du type de données de la colonne. Si toutes les valeurs de la colonne d&#39;une part de données expirent, ClickHouse supprime cette colonne de la part de données dans le système de fichiers.
+Lorsque les valeurs de la colonne expirent, ClickHouse les remplace par les valeurs par défaut du type de données de la colonne. Si toutes les valeurs de la colonne d&#39;une partie de données expirent, ClickHouse supprime cette colonne de la partie de données dans le système de fichiers.
 
-La clause `TTL` ne peut pas être utilisée pour les colonnes de clé, ni pour les colonnes dont les sous-colonnes sont utilisées dans la clé de tri ou de partitionnement.
+La clause `TTL` ne peut pas être utilisée pour les colonnes de clé, ni pour les colonnes dont les sous-colonnes sont utilisées dans la clé de tri ou de partitionnement. Elle ne peut pas non plus être utilisée pour les colonnes `ALIAS` ou `EPHEMERAL`, car celles-ci ne sont pas stockées.
 
 **Exemples**
 

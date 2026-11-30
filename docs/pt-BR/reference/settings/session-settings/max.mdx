@@ -123,9 +123,9 @@ Valores possíveis:
 
 ## max_generic_compression_threads {#max_generic_compression_threads}
 
-<SettingsInfoBlock type="UInt64" default_value="1" />
+<SettingsInfoBlock type="MaxThreads" default_value="auto(N)" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para controlar o número de threads usadas na compressão gzip paralela de fluxos de saída."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração para comprimir fluxos de saída gzip em várias threads, `auto` (o número de núcleos de CPU) por padrão. Versões anteriores faziam a compressão em uma única thread."}]}]} />
 
 O número máximo de threads usadas para comprimir saídas com compressão genérica em fluxo (atualmente `gzip`) ao gravar em formatos de saída, arquivos ou armazenamento, e ao comprimir respostas de consultas HTTP — tanto com `Content-Encoding: gzip` quanto com o codec do corpo da resposta selecionado pela configuração `compression`.
 
@@ -133,10 +133,11 @@ A saída permanece no formato `gzip` padrão e pode ser lida por qualquer descom
 
 Valores possíveis:
 
-* 0 ou 1 — compressão de thread única (padrão).
-* Inteiro positivo maior que 1 — compressão em até essa quantidade de threads.
+* 0 ou `auto` - o número de núcleos de CPU (padrão). Para `INTO OUTFILE`, cuja compressão é feita pelo próprio `clickhouse-client` ou `clickhouse-local`, é o número de núcleos de CPU da máquina cliente.
+* 1 - compressão de thread única.
+* Inteiro positivo maior que 1 - compressão em até essa quantidade de threads.
 
-Valores mais altos resultam em maior uso de memória.
+Cada fluxo de compressão armazena em buffer até essa quantidade de blocos de 256 KiB (no máximo 256): começa com um bloco e cresce à medida que a saída aumenta, de modo que valores mais altos resultam em maior uso de memória para saídas grandes. Níveis de `gzip` acima de `9` são sempre comprimidos em uma única thread.
 
 Para respostas de consultas HTTP, o buffer de compressão é configurado antes da execução da consulta, assim como as demais configurações de modelagem da resposta HTTP (`enable_http_compression`, `http_zlib_compression_level`, `compression`). Nesse caso, a configuração deve ser fornecida pelo parâmetro de URL HTTP ou por um perfil de usuário; uma cláusula `SETTINGS` dentro da consulta não afeta a compressão da própria resposta HTTP (mas continua valendo para arquivos e armazenamento gravados pela consulta, por exemplo, `INSERT INTO FUNCTION file(...)` ou `SELECT ... INTO OUTFILE`).
 

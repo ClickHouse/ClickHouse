@@ -69,6 +69,83 @@ catalog_type,
 | `snapshot_loading_mode`            | 适用于基于 Iceberg REST 的目录：对应 load-table 请求的 `snapshots` 查询参数。`all` 加载表的全部快照，`refs` 仅加载分支和标签所引用的快照。`auto` (默认值) 使用目录在其配置中声明的 `snapshot-loading-mode`；若目录未声明，则使用 `all`。即使设置了此项，目录 `overrides` 中的 `snapshot-loading-mode` 仍会优先生效。ClickHouse 从表的元数据文件中读取快照，因此 `refs` 只会减小目录响应的大小，这对快照历史较长的表尤为重要。此设置需要目录支持：某些目录会针对带有统计信息文件的表拒绝 `refs`，或在响应中省略 `metadata-location`。 |
 | `iceberg_timezone_for_timestamptz` | 数据库中各表的 Iceberg `timestamptz` 和 `timestamptz_ns` 列所映射的 `DateTime64` 类型的时区。默认值：`UTC`。                                                                                                                                                                                                                                                                       |
 
+## 引用命名空间中的表 {#referencing-tables-in-namespaces}
+
+<Note>
+  支持命名空间的名称解析是一项实验性功能，默认处于禁用状态。可通过
+  `SET enable_table_namespaces = 1` 启用。诸如
+  `catalog_name.namespace.table` 这样的点号路径是引号形式
+  `` catalog_name.`namespace.table` `` 的简写，从中读取数据的查询需要启用该设置；若未启用该
+  设置，此类查询将被拒绝，必须改用引号形式。指定目标表的语句 (`INSERT`、`CREATE`、`DROP`、`ALTER`、`DESCRIBE` 等) 无论
+  是否启用该设置，都可以接受该路径。已存储的定义 (例如视图或 materialized view 的查询) 每次被分析时都会按
+  查询的规则进行检查，从 `CREATE` 语句开始即是如此；详见下文。
+</Note>
+
+数据湖目录将表组织在命名空间中，命名空间可以嵌套多个
+级别。因此，表在目录中的完全限定名称为
+`namespace.table` (嵌套命名空间则为 `namespace1.namespace2.table`) ，
+并且始终可以将该名称用引号括起来作为单个标识符进行引用：
+
+```sql
+SELECT * FROM catalog_name.`namespace.table`;
+```
+
+也可以用点号把每一部分都完整写出来：
+
+* 在表表达式中使用 `db.ns.table` (三段或更多段) 需要启用 `enable_table_namespaces`，
+  它会被解析为数据库 `db` 中的表路径 `ns.table`；随后
+  按照下文 `a.b` 的两段规则处理，其中 `a` = `db`。
+* 启用 `enable_table_namespaces` 后，表表达式中的两段名称 `a.b`
+  会被解析为数据库 `a` 中的表 `b`；同时，如果当前数据库支持表命名空间
+  (数据湖目录) 且 `a` 不是 `system`，还会被解析为当前数据库中的表
+  `a.b`。名为 `system` 的目录命名空间需通过 `` `system.t` `` 或 `catalog_name.system.t` 引用。
+  数据库 `a` 必须存在；若两个表中只有一个存在，则使用该表；
+  若两个表都存在且用户对两者均有访问权限，查询将失败并报错
+  `AMBIGUOUS_IDENTIFIER`；若用户只能访问其中一个，则使用该表。其他
+  语句 (`EXISTS`、`DESCRIBE`、`INSERT`、`SHOW CREATE TABLE`、DDL)
+  始终将 `a.b` 解析为数据库 `a` 中的表 `b`。
+* 存储在定义中的 SQL (视图和 materialized view 的定义体、行策略
+  条件、mutation、列的 `DEFAULT` / `MATERIALIZED` / `ALIAS`
+  表达式、在同一服务器上执行的 `ClickHouse` 字典源查询、
+  SQL 函数体、`Executable` 或 `ExecutablePool` 表的输入查询、
+  读取以 `CREATE TABLE ... AS f(...)` 创建的表时表函数的查询参数) 始终将 `a.b` 解析为
+  数据库 `a` 中的表 `b`；而此类 SQL 所调用的表函数 `view`、
+  `viewIfPermitted`、`eval`、`obfuscate`、`explain` 和 `executable` 的查询参数
+  仍沿用两段规则。在已存储的定义中，应以
+  ``catalog_name.`ns.t` `` 形式引用目录表。路径形式 `catalog_name.ns.t` 在每次分析该定义时都需要启用
+  `enable_table_namespaces`，并以当时生效的设置为准：即创建视图、读取视图或向 materialized view 的源表
+  插入数据的用户的设置。表级 `TTL` 使用服务器设置进行分析，而可刷新的
+  materialized view 在刷新时不会沿用创建它的会话的设置，因此会话
+  设置对二者均不起作用。若要使定义不受这些设置影响，请使用用引号括起的
+  名称，或在定义内部的查询中添加 `SETTINGS enable_table_namespaces = 1`；对于 `readonly = 1` 的用户，
+  该子句会被忽略，而用引号括起的名称对所有用户都有效。定义在
+  写入磁盘时使用用引号括起的名称，因此在重启或执行 `ATTACH` 之后，其表表达式中的路径
+  不再需要该设置；而作为 `IN` 右操作数的路径
+  (`x IN catalog_name.ns.t`) 以及作为列限定符的路径 (`catalog_name.ns.t.x`) 会按原样存储，
+  仍然需要该设置。字典 `QUERY` 以文本形式保存，在字典自身的上下文中运行，需要在
+  该查询自身的 `SETTINGS` 子句中指定该设置。在视图定义体和列表达式中，如果创建时目录是当前数据库，
+  也可以使用 `` `ns.t` ``：此时它会被补全限定
+  并存储为 ``catalog_name.`ns.t` ``。
+
+```sql
+-- Equivalent to catalog_name.`namespace.table`
+SELECT * FROM catalog_name.namespace.table;
+
+-- Equivalent to catalog_name.`namespace1.namespace2.table`
+SELECT * FROM catalog_name.namespace1.namespace2.table;
+```
+
+凡是使用通用表名语法解析表名的语句，都接受这种路径形式：`SELECT`、`INSERT`、`CREATE TABLE`、`DROP TABLE`、
+`ALTER TABLE`、`RENAME TABLE`、`OPTIMIZE TABLE`、`CHECK TABLE`、`SYSTEM` 命令、
+`EXISTS TABLE`、`DESCRIBE`、`SHOW CREATE TABLE`、`SHOW COLUMNS` 以及 `SHOW INDEXES`。
+`BACKUP` / `RESTORE` 的表列表、access-control 语句
+(`GRANT`、行策略和脱敏策略) 以及 `remote` 表函数的表参数均不接受这种形式，在这些场景中请使用用引号括起的形式。启用该设置后，列限定符也可以用同样的方式
+书写表路径：`SELECT namespace.table.column FROM catalog_name.namespace.table`。
+
+与列名的规则完全相同，用反引号括起且包含点号的组成部分，与拆开写的各个部分表示相同的路径：``catalog_name.`a.b`.table``、
+`catalog_name.a.b.table` 和 `` catalog_name.`a.b.table` `` 指向同一张
+表。如果目录对象的原生名称本身包含点号字符，则无法将其与嵌套路径区分开来，因为目录本身就用点号来表示嵌套命名空间。
+
 ## 示例 {#examples}
 
 有关使用 DataLakeCatalog 引擎 的示例，请参见以下章节：

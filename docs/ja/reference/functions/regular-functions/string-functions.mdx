@@ -1424,6 +1424,156 @@ SELECT endsWithUTF8('данных', 'ых');
 └──────────────────────────────┘
 ```
 
+## extractHTMLAll {#extractHTMLAll}
+
+導入バージョン: v26.12.0
+
+CSS セレクターに一致する HTML ドキュメントのすべてのフラグメントを、ドキュメント内の出現順に返します。JavaScript の `document.querySelectorAll` と同様の動作です。
+一致した要素がネストしている場合は、両方が返されます。
+
+セレクターは CSS セレクターの部分集合をサポートしており、ブラウザーの `document.querySelector` と互換性があります。
+
+* 型セレクターおよび全称セレクター: `div`、`*`
+* ID およびクラス: `#main`、`.item`
+* 属性セレクター: `[href]`、`[lang=en]`、`[class~=item]`、`[lang|=en]`、`[href^=https]`、`[href$=".pdf"]`、`[href*=example]`。値は大文字と小文字を区別して比較されますが、HTML 標準で大文字と小文字を区別しないと定められている属性 (`type`、`rel`、`lang`、`method` など) は例外です。この挙動はフラグ `i` および `s` でオーバーライドできます: `[title=hello i]`、`[type=text s]`
+* コンビネータ: 子孫 (`div p`)、子 (`ul > li`)、隣接兄弟 (`h2 + p`)、後続兄弟 (`h2 ~ p`)
+* 疑似クラス `:first-child`、`:nth-child(an+b)` (`odd` および `even` も可)、複合セレクターのリストを指定する `:not(...)`、`:root`
+* セレクターリスト: `h1, h2`
+
+返される結果は、セレクター末尾に任意で指定する疑似要素によって決まります (Scrapy と同様):
+
+* デフォルトでは、一致した要素がタグと内容を含めて返されます (`outerHTML` と同様)。
+* `::text` は要素のテキスト内容を返します。テキストは `extractTextFromHTML` 関数のルールに従って抽出されますが、`script` および `style` 要素の内容はそのまま返され (JSON-LD の抽出に便利です)、`title` および `textarea` の内容は空白文字を折りたたんだ状態で返されます。
+* `::attr(name)` は属性の値を返します。この属性を持たない要素はスキップされます。
+
+HTML は単一パスで近似的にパースされますが、HTML パーサーの主要なルールは考慮されます。対象となるのは、
+空要素 (`br`、`img` など)、自己終了タグ (`<x/>`)、コメント、`CDATA`、生のテキスト要素 (`script`、`style`、`textarea`、`title`)、
+終了タグを省略できる要素 (`p`、`li`、`td`、`tr`、`option` など)、および対応する開始タグのない終了タグです。
+タグ名と属性名は大文字と小文字を区別しません。欠損している `html`、`head`、`body` 要素は補完されません。
+HTML エンティティはデコードされません。デコードには `decodeHTMLComponent` 関数を使用してください。
+
+**構文**
+
+```sql
+extractHTMLAll(html, selector)
+```
+
+**引数**
+
+* `html` — HTML ドキュメントまたはフラグメント。[`String`](/ja/reference/data-types/string)
+* `selector` — CSS セレクター。[`String`](/ja/reference/data-types/string)
+
+**戻り値**
+
+一致したフラグメントの配列を返します。[`Array(String)`](/ja/reference/data-types/array)
+
+**例**
+
+**要素**
+
+```sql title=Query
+SELECT extractHTMLAll('<ul><li>One<li>Two</ul>', 'li')
+```
+
+```response title=Response
+['<li>One','<li>Two']
+```
+
+**リンク**
+
+```sql title=Query
+SELECT extractHTMLAll('<a href="/a">A</a> <a name="x">X</a> <a href="/b">B</a>', 'a::attr(href)')
+```
+
+```response title=Response
+['/a','/b']
+```
+
+**テーブルのセル**
+
+```sql title=Query
+SELECT extractHTMLAll('<table><tr><td>1<td>2<tr><td>3<td>4</table>', 'tr > td:nth-child(2)::text')
+```
+
+```response title=Response
+['2','4']
+```
+
+## extractHTMLOne {#extractHTMLOne}
+
+導入バージョン: v26.12.0
+
+CSS セレクターに一致する HTML ドキュメントの最初のフラグメントを返します。JavaScript の `document.querySelector` と同様の動作です。
+一致するものがない場合は空文字列を返します。
+
+セレクターは、ブラウザーの `document.querySelector` と互換性のある CSS セレクターの部分集合をサポートします。
+
+* 型セレクターおよび全称セレクター: `div`、`*`
+* ID とクラス: `#main`、`.item`
+* 属性セレクター: `[href]`、`[lang=en]`、`[class~=item]`、`[lang|=en]`、`[href^=https]`、`[href$=".pdf"]`、`[href*=example]`。値は大文字と小文字を区別して比較されますが、HTML 標準で大文字と小文字を区別しないと定められている属性 (`type`、`rel`、`lang`、`method` など) は例外です。この動作はフラグ `i` および `s` でオーバーライドできます: `[title=hello i]`、`[type=text s]`
+* コンビネータ: 子孫 (`div p`)、子 (`ul > li`)、隣接兄弟 (`h2 + p`)、後続兄弟 (`h2 ~ p`)
+* 疑似クラス `:first-child`、`:nth-child(an+b)` (`odd` および `even` も可)、複合セレクターのリストを指定する `:not(...)`、`:root`
+* セレクターリスト: `h1, h2`
+
+返される結果は、セレクター末尾に任意で指定する疑似要素によって決まります (Scrapy と同様)。
+
+* デフォルトでは、一致した要素がタグと内容を含めて返されます (`outerHTML` と同様)。
+* `::text` は要素のテキスト内容を返します。テキストは `extractTextFromHTML` 関数の規則に従って抽出されますが、`script` および `style` 要素の内容はそのまま返され (JSON-LD の抽出に便利です)、`title` および `textarea` の内容は空白文字を折りたたんだ状態で返されます。
+* `::attr(name)` は属性の値を返します。この属性を持たない要素はスキップされます。
+
+HTML は単一パスで近似的にパースされますが、HTML パーサーの主要な規則は考慮されます:
+空要素 (`br`、`img` など)、自己終了タグ (`<x/>`)、コメント、`CDATA`、生のテキスト要素 (`script`、`style`、`textarea`、`title`)、
+終了タグを持たない要素 (`p`、`li`、`td`、`tr`、`option` など)、および対応しない終了タグ。
+タグ名と属性名は大文字と小文字を区別しません。欠損している `html`、`head`、`body` 要素は補完されません。
+HTML エンティティはデコードされません。デコードするには `decodeHTMLComponent` 関数を使用してください。
+
+**構文**
+
+```sql
+extractHTMLOne(html, selector)
+```
+
+**引数**
+
+* `html` — HTMLドキュメントまたはフラグメント。[`String`](/ja/reference/data-types/string)
+* `selector` — CSSセレクター。[`String`](/ja/reference/data-types/string)
+
+**戻り値**
+
+最初に一致したフラグメントを返します。一致しない場合は空文字列を返します。[`String`](/ja/reference/data-types/string)
+
+**例**
+
+**要素**
+
+```sql title=Query
+SELECT extractHTMLOne('<ul><li>One</li><li class="x">Two</li></ul>', 'li.x')
+```
+
+```response title=Response
+<li class="x">Two</li>
+```
+
+**テキスト**
+
+```sql title=Query
+SELECT extractHTMLOne('<html><head><title>Hello</title></head><body><h1>Title <b>here</b></h1></body></html>', 'h1::text')
+```
+
+```response title=Response
+Title here
+```
+
+**属性**
+
+```sql title=Query
+SELECT extractHTMLOne('<meta property="og:image" content="https://example.com/a.png">', 'meta[property="og:image"]::attr(content)')
+```
+
+```response title=Response
+https://example.com/a.png
+```
+
 ## extractTextFromHTML {#extractTextFromHTML}
 
 導入バージョン: v21.3.0

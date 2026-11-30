@@ -1454,6 +1454,51 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## removeGarbageParametersFromURL {#removeGarbageParametersFromURL}
+
+導入バージョン: v26.12.0
+
+セッション ID、シグネチャ、ハッシュ値、JWT など、値がランダムなトークンのように見える URL パラメータを削除します。
+
+値は、次の両方の条件を満たす場合に削除されます。
+
+* 16 桁以上の 16進数であるか、パディングを除いて 11 文字以上の base64 であること。16進数の桁のみで構成される値は 16進数としてチェックされます。base64 は標準の文字集合と URLセーフな文字集合のどちらも使用でき、パディングとして最大 2 個の `=` を含めることができます。また、JWT のように `.` で区切られ、各パーツが 11 文字以上であってもよく、最後のパーツは空でも構いません。
+* 文字のヒストグラムが一様に近いこと。つまり、英字、数字、その他の文字がランダムな文字列と同程度の割合で出現し、特定の文字がランダムな文字列よりも極端に多く繰り返されないこと。
+
+パラメータを削除する際は、隣接する `&` も 1 つあわせて削除されます。`?` および `#` の区切り文字は、`cutURLParameter` と同様に保持されます。
+
+`=` を含まないパラメータは保持されます。値はデコードされないため、`%2B`、`%2F`、`%3D` は base64 の文字とはみなされません。
+
+`BlackFriday2024` のように英字と数字が混在する短い値は、ランダムと判定されて削除される場合があります。
+
+**構文**
+
+```sql
+removeGarbageParametersFromURL(url)
+```
+
+**引数**
+
+* `url` — URL。[`String`](/ja/reference/data-types/string)
+
+**戻り値**
+
+値がランダムに見えるパラメータを取り除いた URL を返します。[`String`](/ja/reference/data-types/string)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en&ts=1458904227333') AS url;
+```
+
+```response title=Response
+┌─url───────────────────────────────────────────┐
+│ https://example.com/?lang=en&ts=1458904227333 │
+└───────────────────────────────────────────────┘
+```
+
 ## topLevelDomain {#topLevelDomain}
 
 導入バージョン: v1.1.0

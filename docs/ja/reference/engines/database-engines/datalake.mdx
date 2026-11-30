@@ -69,6 +69,90 @@ catalog_type,
 | `snapshot_loading_mode`            | Iceberg REST ベースのカタログ向け: load-table リクエストの `snapshots` クエリパラメータを指定します。`all` はテーブルのすべてのスナップショットを読み込み、`refs` はブランチとタグから参照されているスナップショットのみを読み込みます。`auto` (既定値) では、カタログが設定で提示する `snapshot-loading-mode` を使用し、提示がない場合は `all` を使用します。カタログの `overrides` に `snapshot-loading-mode` が含まれている場合は、この設定を指定していてもそちらが使用されます。ClickHouse はスナップショットをテーブルのメタデータファイルから読み取るため、`refs` の効果はカタログの応答サイズの削減のみですが、スナップショット履歴が長いテーブルではこれが大きな意味を持ちます。カタログ側の対応が必要です。カタログによっては、統計ファイルを持つテーブルに対する `refs` を拒否したり、応答に `metadata-location` を含めなかったりします。 |
 | `iceberg_timezone_for_timestamptz` | データベース内のテーブルにある Iceberg の `timestamptz` 列および `timestamptz_ns` 列のマッピング先となる `DateTime64` 型のタイムゾーン。既定値: `UTC`。                                                                                                                                                                                                                                                                                                                                                                                                         |
 
+## 名前空間内のテーブルを参照する {#referencing-tables-in-namespaces}
+
+<Note>
+  名前空間を考慮した名前解決は実験的機能であり、デフォルトでは無効になっています。
+  `SET enable_table_namespaces = 1` で有効化できます。`catalog_name.namespace.table` のようなドット区切りのパスは、
+  引用符で囲まれた形式 `` catalog_name.`namespace.table` `` の省略形であり、このパスから読み取るクエリではこの設定が必要です。設定がない場合、
+  そのようなクエリは拒否されるため、引用符で囲まれた形式を使用する必要があります。対象テーブルを指定する文
+  (`INSERT`、`CREATE`、`DROP`、`ALTER`、`DESCRIBE` など) は、設定に関係なくこのパスを受け付けます。
+  ビューや materialized view のクエリといった保存済みの定義は、`CREATE` 文の実行時をはじめ、
+  解析されるたびに通常のクエリと同様にチェックされます。詳細は後述します。
+</Note>
+
+データレイクカタログでは、テーブルが名前空間ごとに整理されており、名前空間は
+複数の階層にネストできます。そのため、カタログ内でのテーブルの完全修飾名は
+`namespace.table` (ネストされた名前空間の場合は `namespace1.namespace2.table`) となり、
+この名前全体を引用符で囲んで単一の識別子として指定すれば、いつでも参照できます。
+
+```sql
+SELECT * FROM catalog_name.`namespace.table`;
+```
+
+名前の各要素をすべてドットで区切って明示的に記述することもできます：
+
+* テーブル式内の `db.ns.table`(3 つ以上のパーツ)を使用するには `enable_table_namespaces` が必要で、
+  データベース `db` 内のテーブルパス `ns.table` として解釈されます。その後は
+  `a` = `db` として、後述の `a.b` と同じ 2 パーツの規則が適用されます。
+* `enable_table_namespaces` が有効な場合、テーブル式内の 2 パーツの名前 `a.b` は、
+  データベース `a` のテーブル `b` として解決されます。さらに、現在のデータベースがテーブル名前空間をサポートしており
+  (データレイクカタログ)、かつ `a` が `system` でない場合は、現在のデータベースのテーブル
+  `a.b` としても解決されます。`system` という名前のカタログ名前空間は
+  `` `system.t` `` または `catalog_name.system.t` の形式で参照します。
+  データベース `a` は存在している必要があります。2 つのテーブルのうち一方のみが存在する場合はそちらが使用されます。
+  両方が存在し、ユーザーが両方にアクセスできる場合、クエリは
+  `AMBIGUOUS_IDENTIFIER` で失敗します。ユーザーが一方にしかアクセスできない場合は、そちらが使用されます。その他の
+  文(`EXISTS`、`DESCRIBE`、`INSERT`、`SHOW CREATE TABLE`、DDL)では、
+  `a.b` は常にデータベース `a` のテーブル `b` として解釈されます。
+* 定義内に保存された SQL(ビューおよび materialized view のボディ、行ポリシーの
+  状態、ミューテーション、カラムの `DEFAULT` / `MATERIALIZED` / `ALIAS`
+  式、同一サーバー上で実行される `ClickHouse` Dictionary ソースのクエリ、
+  SQL関数のボディ、`Executable` または
+  `ExecutablePool` テーブルの入力クエリ、`CREATE TABLE ... AS f(...)` で作成されたテーブルを読み取る際の
+  テーブル関数のクエリ引数)では、`a.b` は常に
+  データベース `a` のテーブル `b` として解釈されます。ただし、そうした SQL から呼び出されるテーブル関数 `view`、
+  `viewIfPermitted`、`eval`、`obfuscate`、`explain`、`executable` のクエリ引数には、
+  引き続き 2 パーツの規則が適用されます。保存される定義内では、カタログテーブルを
+  ``catalog_name.`ns.t` `` の形式で参照してください。パス形式の `catalog_name.ns.t` を使用する場合、
+  定義が解析されるたびに、その時点で有効な設定で `enable_table_namespaces` が有効になっている必要があります。
+  ここでの設定とは、ビューを作成するユーザー、ビューを読み取るユーザー、または materialized view の
+  ソーステーブルに挿入するユーザーの設定です。テーブルの `TTL` はサーバー設定で解析され、また更新可能な
+  materialized view のリフレッシュには作成時の session の設定が使われないため、
+  これらには session の設定が適用されません。定義をこれらの設定に依存させないようにするには、引用符で囲まれた
+  名前を使用するか、定義内のクエリに `SETTINGS enable_table_namespaces = 1` を追加してください。この句は
+  `readonly = 1` のユーザーには無視されますが、引用符で囲まれた名前はどのユーザーでも機能します。定義は
+  引用符で囲まれた名前でディスクに書き込まれるため、再起動や `ATTACH` の後は、定義のテーブル式内のパスに
+  この設定は不要になります。一方、`IN` の右オペランドとしてのパス
+  (`x IN catalog_name.ns.t`)やカラム修飾子としてのパス(`catalog_name.ns.t.x`)は記述されたまま保存されるため、
+  引き続きこの設定が必要です。辞書の `QUERY` はテキストのまま保持され、辞書自身のコンテキストで実行されるため、
+  そのクエリ自体の `SETTINGS` 句で設定を指定する必要があります。ビューのボディおよびカラム式では、作成時にカタログが
+  現在のデータベースであれば `` `ns.t` `` も使用できます。この場合は作成時に修飾され、
+  ``catalog_name.`ns.t` `` として保存されます。
+
+```sql
+-- Equivalent to catalog_name.`namespace.table`
+SELECT * FROM catalog_name.namespace.table;
+
+-- Equivalent to catalog_name.`namespace1.namespace2.table`
+SELECT * FROM catalog_name.namespace1.namespace2.table;
+```
+
+パス形式は、共通のテーブル名構文でテーブル名をパースするすべての文で使用できます。対象となるのは
+`SELECT`、`INSERT`、`CREATE TABLE`、`DROP TABLE`、
+`ALTER TABLE`、`RENAME TABLE`、`OPTIMIZE TABLE`、`CHECK TABLE`、`SYSTEM` コマンド、
+`EXISTS TABLE`、`DESCRIBE`、`SHOW CREATE TABLE`、`SHOW COLUMNS`、`SHOW INDEXES` です。
+一方、`BACKUP` / `RESTORE` のテーブルリスト、access-control 文
+(`GRANT`、行ポリシーおよびマスキングポリシー) 、`remote` テーブル関数のテーブル引数では使用できないため、
+これらの箇所では引用符で囲まれた形式を使用してください。この設定が有効な場合、カラム修飾子でも同様にテーブルパスを
+記述できます: `SELECT namespace.table.column FROM catalog_name.namespace.table`。
+
+ドットを含むバッククォートで囲まれた要素は、カラム名の場合とまったく同様に、個々のパーツに分けて記述した場合と同じパスを表します。
+つまり、``catalog_name.`a.b`.table``、
+`catalog_name.a.b.table`、`` catalog_name.`a.b.table` `` はいずれも同じ
+テーブルを指します。カタログ自体がネストされた名前空間をドットで表記するため、ネイティブな名前にリテラルのドットを含むカタログオブジェクトは、
+ネストされたパスと区別できません。
+
 ## 例 {#examples}
 
 `DataLakeCatalog` エンジン の使用例については、以下のセクションを参照してください。

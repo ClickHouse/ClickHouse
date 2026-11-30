@@ -69,6 +69,91 @@ Les paramètres suivants sont pris en charge :
 | `snapshot_loading_mode`            | Pour les catalogues basés sur Iceberg REST : le paramètre de requête `snapshots` de la requête load-table. `all` charge tous les snapshots de la table, `refs` charge uniquement les snapshots référencés par les branches et les tags. `auto` (valeur par défaut) utilise le `snapshot-loading-mode` annoncé par le catalogue dans sa configuration, ou `all` s’il n’en annonce aucun. Un `snapshot-loading-mode` défini dans les `overrides` du catalogue est utilisé même lorsque ce paramètre est défini. ClickHouse lit les snapshots depuis le fichier de métadonnées de la table ; `refs` ne fait donc que réduire la taille de la réponse du catalogue, ce qui compte pour les tables ayant un long historique des instantanés. Nécessite la prise en charge par le catalogue : certains catalogues rejettent `refs` pour les tables comportant des fichiers de statistiques, ou omettent `metadata-location` de la réponse. |
 | `iceberg_timezone_for_timestamptz` | Fuseau horaire du type `DateTime64` vers lequel sont mappées les colonnes Iceberg `timestamptz` et `timestamptz_ns` des tables de la base de données. Par défaut : `UTC`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
+## Référencer des tables dans des espaces de noms {#referencing-tables-in-namespaces}
+
+<Note>
+  La résolution de noms tenant compte des espaces de noms est une fonctionnalité expérimentale, désactivée par défaut. Activez-la
+  avec `SET enable_table_namespaces = 1`. Un chemin pointé tel que
+  `catalog_name.namespace.table` est un raccourci pour la forme entre guillemets
+  `` catalog_name.`namespace.table` `` et nécessite ce paramètre dans toute requête qui lit cette table ; sans ce
+  paramètre, une telle requête est rejetée et il faut utiliser la forme entre guillemets. Les statements qui désignent leur table
+  cible (`INSERT`, `CREATE`, `DROP`, `ALTER`, `DESCRIBE`, etc.) acceptent le chemin quelle que soit la valeur du
+  paramètre. Une définition stockée, telle que la requête d&#39;une vue ou d&#39;une vue matérialisée, est vérifiée comme une
+  requête à chaque analyse, à commencer par l&#39;instruction `CREATE` ; voir ci-dessous.
+</Note>
+
+Les catalogues de lac de données organisent les tables en espaces de noms, qui peuvent être imbriqués sur
+plusieurs niveaux. Le nom pleinement qualifié d&#39;une table dans le catalogue est donc
+`namespace.table` (ou `namespace1.namespace2.table` pour un espace de noms imbriqué),
+et il est toujours possible de la référencer en mettant ce nom entre guillemets sous la forme d&#39;un identifiant unique :
+
+```sql
+SELECT * FROM catalog_name.`namespace.table`;
+```
+
+Vous pouvez également écrire explicitement chaque élément du nom en les séparant par des points :
+
+* `db.ns.table` (trois parties ou plus) dans une expression de table nécessite `enable_table_namespaces`
+  et est interprété comme le chemin de table `ns.table` dans la base de données `db`. Il est ensuite
+  soumis à la même règle à deux parties que `a.b` ci-dessous, avec `a` = `db`.
+* Lorsque `enable_table_namespaces` est activé, un nom à deux parties `a.b` dans unen  expression de table est résolu à la fois comme la table `b` de la base de données `a` et comme la table
+  `a.b` de la base de données courante si celle-ci prend en charge les espaces de noms de tables
+  (un catalogue de lac de données) et si `a` n&#39;est pas `system`. Un espace de noms de catalogue nommé
+  `system` se référence sous la forme `` `system.t` `` ou `catalog_name.system.t`.
+  La base de données `a` doit exister ; lorsqu&#39;une seule des deux tables existe, c&#39;est elle qui est utilisée,
+  et lorsque les deux existent et que l&#39;utilisateur a accès aux deux, la requête échoue avec l&#39;erreur
+  `AMBIGUOUS_IDENTIFIER` ; si l&#39;utilisateur n&#39;a accès qu&#39;à l&#39;une d&#39;elles, c&#39;est celle-ci qui est utilisée. Les autres
+  statements (`EXISTS`, `DESCRIBE`, `INSERT`, `SHOW CREATE TABLE`, DDL)
+  interprètent toujours `a.b` comme la table `b` de la base de données `a`.
+* Le SQL stocké dans des définitions (corps de vues et de vues matérialisées, conditions
+  de politique de ligne, mutations, expressions de colonne `DEFAULT` / `MATERIALIZED` / `ALIAS`,
+  requêtes de source du dictionnaire `ClickHouse` exécutées sur le même
+  serveur, corps de fonctions SQL, requêtes d&#39;entrée d&#39;une table `Executable` ou
+  `ExecutablePool`, argument de requête de la fonction de table lors de la lecture d&#39;une table
+  créée avec `CREATE TABLE ... AS f(...)`) interprète toujours `a.b` comme la
+  table `b` de la base de données `a` ; l&#39;argument de requête des fonctions de table `view`,
+  `viewIfPermitted`, `eval`, `obfuscate`, `explain` et `executable` appelées par ce
+  SQL reste soumis à la règle à deux parties. Dans une définition stockée, référencez une table de catalogue sous la forme
+  ``catalog_name.`ns.t` ``. La forme de chemin `catalog_name.ns.t` nécessite
+  `enable_table_namespaces` à chaque analyse de la définition, avec les paramètres en
+  vigueur à ce moment-là : ceux de l&#39;utilisateur qui crée la vue, la lit ou insère des données dans la table source
+  d&#39;une vue matérialisée. Un `TTL` de table est analysé avec les paramètres du serveur, et une vue matérialisée
+  actualisable n&#39;est pas rafraîchie avec les paramètres de la session qui l&#39;a créée ; un paramètre
+  de session ne s&#39;y applique donc pas. Pour rendre une définition indépendante de ces paramètres, utilisez le nom
+  entre guillemets ou ajoutez `SETTINGS enable_table_namespaces = 1` à la requête qu&#39;elle contient ; cette clause
+  est ignorée pour un utilisateur avec `readonly = 1`, tandis que le nom entre guillemets fonctionne pour tous. Une définition est
+  écrite sur disque avec le nom entre guillemets ; ainsi, après un redémarrage ou un `ATTACH`, un chemin dans l&#39;une de ses expressions de table
+  n&#39;a plus besoin du paramètre, alors qu&#39;un chemin utilisé comme opérande droit de `IN`
+  (`x IN catalog_name.ns.t`) ou comme qualificatif de colonne (`catalog_name.ns.t.x`) est stocké tel qu&#39;écrit
+  et en a toujours besoin. Une `QUERY` de dictionnaire est conservée sous forme de texte, s&#39;exécute dans le contexte propre du dictionnaire et nécessite que le
+  paramètre figure dans la clause `SETTINGS` de la requête elle-même. Dans les corps de vues et les expressions de colonne, `` `ns.t` ``
+  fonctionne également lorsque le catalogue est la base de données courante au moment de la création : il est alors qualifié
+  et stocké sous la forme ``catalog_name.`ns.t` ``.
+
+```sql
+-- Equivalent to catalog_name.`namespace.table`
+SELECT * FROM catalog_name.namespace.table;
+
+-- Equivalent to catalog_name.`namespace1.namespace2.table`
+SELECT * FROM catalog_name.namespace1.namespace2.table;
+```
+
+La forme avec chemin est acceptée par tous les statements qui analysent un nom de table selon la
+grammaire commune des noms de table : `SELECT`, `INSERT`, `CREATE TABLE`, `DROP TABLE`,
+`ALTER TABLE`, `RENAME TABLE`, `OPTIMIZE TABLE`, `CHECK TABLE`, les commandes `SYSTEM`,
+`EXISTS TABLE`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW COLUMNS` et `SHOW INDEXES`.
+Elle n’est pas acceptée dans les listes de tables de `BACKUP` / `RESTORE`, dans les statements de contrôle d’accès
+(`GRANT`, politiques de ligne et de masquage), ni comme argument de table de la fonction de table
+`remote` ; dans ces cas, utilisez la forme entre guillemets. Lorsque le paramètre est activé, un qualificateur de colonne peut
+exprimer le chemin de la table de la même manière : `SELECT namespace.table.column FROM catalog_name.namespace.table`.
+
+Un composant entre accents graves contenant un point désigne le même chemin que les
+parties séparées, exactement comme pour les noms de colonnes : ``catalog_name.`a.b`.table``,
+`catalog_name.a.b.table` et `` catalog_name.`a.b.table` `` désignent la même
+table. Les objets de catalogue dont les noms natifs contiennent des points littéraux ne peuvent pas être distingués
+des chemins imbriqués, car les catalogues eux-mêmes utilisent des points pour noter les espaces de noms
+imbriqués.
+
 ## Exemples {#examples}
 
 Consultez les sections ci-dessous pour voir des exemples d&#39;utilisation du moteur `DataLakeCatalog` :

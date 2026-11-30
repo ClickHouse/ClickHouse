@@ -1423,6 +1423,156 @@ SELECT endsWithUTF8('данных', 'ых');
 └──────────────────────────────┘
 ```
 
+## extractHTMLAll {#extractHTMLAll}
+
+引入版本：v26.12.0
+
+按文档顺序返回 HTML 文档中与 CSS 选择器匹配的所有片段，类似于 JavaScript 中的 `document.querySelectorAll`。
+如果匹配的元素相互嵌套，则会同时返回。
+
+选择器支持 CSS 选择器的一个子集，与浏览器中的 `document.querySelector` 兼容：
+
+* 类型选择器和通用选择器：`div`、`*`；
+* ID 和类：`#main`、`.item`；
+* 属性选择器：`[href]`、`[lang=en]`、`[class~=item]`、`[lang|=en]`、`[href^=https]`、`[href$=".pdf"]`、`[href*=example]`；值的比较区分大小写，但 HTML 标准中列为不区分大小写的属性 (如 `type`、`rel`、`lang`、`method`) 除外，且可以通过标志 `i` 和 `s` 覆盖此行为：`[title=hello i]`、`[type=text s]`；
+* 组合器：后代 (`div p`) 、子元素 (`ul > li`) 、相邻兄弟 (`h2 + p`) 、后续兄弟 (`h2 ~ p`) ；
+* 伪类 `:first-child`、`:nth-child(an+b)` (也支持 `odd` 和 `even`) 、接受复合选择器列表的 `:not(...)`、`:root`；
+* 选择器列表：`h1, h2`。
+
+返回结果由选择器末尾的可选伪元素决定 (与 Scrapy 类似) ：
+
+* 默认返回匹配元素本身，包括其标签和内容 (类似于 `outerHTML`) ；
+* `::text` 返回元素的文本内容，按 `extractTextFromHTML` 函数的规则提取，但 `script` 和 `style` 元素的内容按原样返回 (便于提取 JSON-LD) ，`title` 和 `textarea` 的内容则会折叠空白字符；
+* `::attr(name)` 返回该属性的值；不含该属性的元素将被跳过。
+
+HTML 采用单遍近似解析，但会兼顾 HTML 解析器最重要的规则：
+空元素 (`br`、`img` 等) 、自闭合标签 (`<x/>`) 、注释、`CDATA`、原始文本元素 (`script`、`style`、`textarea`、`title`) 、
+无结束标签的元素 (`p`、`li`、`td`、`tr`、`option` 等) 以及未匹配的结束标签。
+标签名和属性名不区分大小写。不会自动插入缺失的 `html`、`head` 和 `body` 元素。
+HTML 实体不会被解码，如需解码，请使用 `decodeHTMLComponent` 函数。
+
+**语法**
+
+```sql
+extractHTMLAll(html, selector)
+```
+
+**参数**
+
+* `html` — HTML 文档或片段。[`String`](/zh/reference/data-types/string)
+* `selector` — CSS 选择器。[`String`](/zh/reference/data-types/string)
+
+**返回值**
+
+返回由所有匹配片段组成的数组。[`Array(String)`](/zh/reference/data-types/array)
+
+**示例**
+
+**元素**
+
+```sql title=Query
+SELECT extractHTMLAll('<ul><li>One<li>Two</ul>', 'li')
+```
+
+```response title=Response
+['<li>One','<li>Two']
+```
+
+**链接**
+
+```sql title=Query
+SELECT extractHTMLAll('<a href="/a">A</a> <a name="x">X</a> <a href="/b">B</a>', 'a::attr(href)')
+```
+
+```response title=Response
+['/a','/b']
+```
+
+**表格单元格**
+
+```sql title=Query
+SELECT extractHTMLAll('<table><tr><td>1<td>2<tr><td>3<td>4</table>', 'tr > td:nth-child(2)::text')
+```
+
+```response title=Response
+['2','4']
+```
+
+## extractHTMLOne {#extractHTMLOne}
+
+引入版本：v26.12.0
+
+返回 HTML 文档中第一个与 CSS 选择器匹配的片段，作用类似于 JavaScript 中的 `document.querySelector`。
+如果没有任何匹配项，则返回空字符串。
+
+该选择器支持 CSS 选择器的一个子集，与浏览器中的 `document.querySelector` 兼容：
+
+* 类型选择器和通用选择器：`div`、`*`；
+* ID 选择器和类选择器：`#main`、`.item`；
+* 属性选择器：`[href]`、`[lang=en]`、`[class~=item]`、`[lang|=en]`、`[href^=https]`、`[href$=".pdf"]`、`[href*=example]`；值的比较区分大小写，但 HTML 标准中列为不区分大小写的属性 (如 `type`、`rel`、`lang`、`method`) 除外，且可以通过标志 `i` 和 `s` 覆盖此行为：`[title=hello i]`、`[type=text s]`；
+* 组合器：后代 (`div p`) 、子元素 (`ul > li`) 、相邻兄弟 (`h2 + p`) 、后续兄弟 (`h2 ~ p`) ；
+* 伪类 `:first-child`、`:nth-child(an+b)` (也支持 `odd` 和 `even`) 、接受复合选择器列表的 `:not(...)`、`:root`；
+* 选择器列表：`h1, h2`。
+
+返回结果由选择器末尾的可选伪元素决定 (与 Scrapy 类似) ：
+
+* 默认情况下，返回匹配的元素及其标签和内容 (类似于 `outerHTML`) ；
+* `::text` 返回元素的文本内容，按照 `extractTextFromHTML` 函数的规则提取，但 `script` 和 `style` 元素的内容按原样返回 (便于提取 JSON-LD) ，`title` 和 `textarea` 的内容则会折叠空白字符；
+* `::attr(name)` 返回该属性的值；不含该属性的元素将被跳过。
+
+HTML 通过单遍扫描进行近似解析，但会遵循 HTML 解析器最重要的规则：
+空元素 (`br`、`img`、...) 、自闭合标签 (`<x/>`) 、注释、`CDATA`、原始文本元素 (`script`、`style`、`textarea`、`title`) 、
+无结束标签的元素 (`p`、`li`、`td`、`tr`、`option`、...) 以及不匹配的结束标签。
+标签名和属性名不区分大小写。缺失的 `html`、`head` 和 `body` 元素不会被自动插入。
+HTML 实体不会被解码，如需解码，请使用 `decodeHTMLComponent` 函数。
+
+**语法**
+
+```sql
+extractHTMLOne(html, selector)
+```
+
+**参数**
+
+* `html` — HTML 文档或片段。[`String`](/zh/reference/data-types/string)
+* `selector` — CSS 选择器。[`String`](/zh/reference/data-types/string)
+
+**返回值**
+
+返回第一个匹配的片段；若无匹配，则返回空字符串。[`String`](/zh/reference/data-types/string)
+
+**示例**
+
+**元素**
+
+```sql title=Query
+SELECT extractHTMLOne('<ul><li>One</li><li class="x">Two</li></ul>', 'li.x')
+```
+
+```response title=Response
+<li class="x">Two</li>
+```
+
+**文本**
+
+```sql title=Query
+SELECT extractHTMLOne('<html><head><title>Hello</title></head><body><h1>Title <b>here</b></h1></body></html>', 'h1::text')
+```
+
+```response title=Response
+Title here
+```
+
+**属性**
+
+```sql title=Query
+SELECT extractHTMLOne('<meta property="og:image" content="https://example.com/a.png">', 'meta[property="og:image"]::attr(content)')
+```
+
+```response title=Response
+https://example.com/a.png
+```
+
 ## extractTextFromHTML {#extractTextFromHTML}
 
 引入版本：v21.3.0

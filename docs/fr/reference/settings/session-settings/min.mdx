@@ -82,7 +82,7 @@ Rapport minimal entre les temps d’attente du CPU au niveau de l’OS (métriqu
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "24"},{"label": "Nouveau paramètre."}]}]} />
 
-Définit le nombre minimal de flux de sortie d’un processeur `Resize` ou `StrictResize` après l’exécution de la division lors de la génération du pipeline. Si le nombre de flux résultant est inférieur à cette valeur, l’opération de division n’est pas effectuée.
+Définit le nombre minimal de flux de sortie d’un processeur `Resize`, `StrictResize` ou `StickyResize` après l’exécution de la division lors de la génération du pipeline. Si le nombre de flux résultant est inférieur à cette valeur, l’opération de division n’est pas effectuée. `StickyResize` intervient après les lectures `file`, `url` et depuis le stockage d’objet disposant d’au moins autant de flux que de fils d’exécution ; après sa division, un flux ne récupère des fragments que depuis les flux de son groupe.
 
 ### Qu’est-ce qu’un nœud Resize {#what-is-a-resize-node}
 
@@ -114,7 +114,7 @@ Le paramètre `min_outstreams_per_resize_after_split` garantit que la division d
 
 ### Désactivation du paramètre {#disabling-the-setting}
 
-Pour désactiver la division des nœuds `Resize`, définissez ce paramètre sur 0. Cela empêche la division des nœuds `Resize` lors de la génération du pipeline, ce qui leur permet de conserver leur structure d&#39;origine sans être divisés en nœuds plus petits.
+Pour désactiver la division des nœuds `Resize`, `StrictResize` et `StickyResize`, définissez ce paramètre sur 0. Cela empêche la division de ces nœuds lors de la génération du pipeline, ce qui leur permet de conserver leur structure d&#39;origine sans être divisés en nœuds plus petits.
 
 ## min_rows_for_packed_string_keys_in_hash_join {#min_rows_for_packed_string_keys_in_hash_join}
 

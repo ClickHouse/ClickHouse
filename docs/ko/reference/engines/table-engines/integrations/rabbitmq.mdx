@@ -152,7 +152,7 @@ Exchange 유형 옵션:
 * 모든 메시지가 성공적으로 처리되지 않았을 때 특정 durable 큐에서 읽기를 복원할 수 있습니다. 특정 큐 하나에서 읽기를 재개하려면 `rabbitmq_queue_base` 설정에 해당 큐 이름을 지정하고 `rabbitmq_num_consumers` 및 `rabbitmq_num_queues`는 지정하지 마십시오(기본값은 1). 특정 테이블에 대해 선언된 모든 큐에서 읽기를 재개하려면 `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`에 이전과 동일한 설정을 지정하면 됩니다. 기본적으로 큐 이름은 테이블마다 고유합니다.
 * 큐가 durable로 선언되어 있고 자동 삭제되지 않으므로 재사용할 수 있습니다. (RabbitMQ CLI 도구를 사용해 삭제할 수 있습니다.)
 
-성능을 높이기 위해 수신된 메시지는 [max&#95;insert&#95;block&#95;size](/ko/reference/settings/session-settings/max-insert#max_insert_block_size) 크기의 블록으로 그룹화됩니다. [stream&#95;flush&#95;interval&#95;ms](/ko/reference/settings/session-settings/stream#stream_flush_interval_ms) 밀리초 안에 블록이 형성되지 않으면, 블록이 완전하지 않더라도 데이터가 테이블로 플러시됩니다.
+성능을 높이기 위해 수신된 메시지는 [max&#95;insert&#95;block&#95;size](/ko/reference/settings/session-settings/max-insert#max_insert_block_size) 크기의 블록으로 그룹화됩니다. [stream&#95;flush&#95;interval&#95;ms](/ko/reference/settings/session-settings/stream#stream_flush_interval_ms) 밀리초 안에 블록이 형성되지 않으면, 블록이 완전하지 않더라도 데이터가 테이블로 플러시됩니다. 브로커는 각 consumer에게 큐당 최대 65535개의 미확인(unacknowledged) 메시지를 전송하므로(큐가 여러 개이면 더 적음), 그만큼의 메시지를 읽고 대기 중인 메시지가 없으면 그 시점에도 블록이 종료됩니다.
 
 `rabbitmq_num_consumers` 및/또는 `rabbitmq_num_queues` 설정이 `rabbitmq_exchange_type`와 함께 지정된 경우:
 

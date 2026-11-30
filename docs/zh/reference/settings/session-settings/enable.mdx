@@ -771,6 +771,62 @@ WHERE (_part, _part_offset) IN (
 
 启用 `SZ3` 压缩编解码器。
 
+## enable_table_namespaces {#enable_table_namespaces}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增实验性设置，用于对带点号的表标识符进行命名空间感知解析。"}]}]} />
+
+允许对带点号的表标识符进行命名空间感知解析。
+
+启用该设置后，表表达式中形如 `db.ns.table` 的带点号表路径表示数据库 `db` 中的表 `ns.table`，
+等同于用引号括起的名称 ``db.`ns.table` ``。未启用该设置时，从此类表表达式读取数据的查询会被拒绝并报 `INVALID_IDENTIFIER` 错误，
+此时必须使用用引号括起的名称。该检查由 analyzer 针对表表达式的原始写法执行。直接指定 target table 的语句 (`INSERT`、
+`CREATE`、`DROP`、`ALTER`、`DESCRIBE` 等) 无论是否启用该设置都接受该路径。服务器在分析前会进行重写的语句，
+例如 `SHOW ... WHERE` 或变更，也可能接受该路径。
+已存储的定义 (视图或 materialized view 的查询、约束、SQL 函数) 会像查询一样接受检查，且每次分析时都使用当时生效的设置，
+即读取该视图、向该表插入数据或调用该函数的用户的设置。表级 `TTL` 使用服务器设置进行分析，而可刷新的
+materialized view 在刷新时并不使用创建它的会话的设置，因此会话设置对两者均不适用。若要使定义不受这些设置影响，请使用用引号括起的名称，或在定义内部的查询中添加
+`SETTINGS enable_table_namespaces = 1`；但对于 `readonly = 1` 的用户，该子句会被忽略，而用引号括起的名称对所有用户均有效。定义会以用引号括起的名称存储，因此一旦
+从已存储的文本加载 (重启或执行 `ATTACH` 之后) ，其表表达式中的路径便不再需要
+该设置。
+启用该设置后，analyzer 还会：
+
+* 将表表达式中的两段式名称 `a.b` 解析为数据库 `a` 中的表 `b`；如果当前数据库支持表命名空间 (数据湖目录) 且 `a` 不是
+  `system`，则还会将其解析为当前数据库中的表 `a.b`。如果两者都存在且用户对两者都有访问权限，则查询失败并返回 `AMBIGUOUS_IDENTIFIER`；
+  如果用户只能访问其中之一，则使用该表。数据库 `a` 必须存在；
+  如果不存在，即使表 `a.b` 存在，查询也会失败并返回 `UNKNOWN_DATABASE`。
+  按当前数据库解析的规则不适用于定义中存储的 SQL (视图和 materialized view 的
+  定义体、行策略条件、变更、列的 `DEFAULT` / `MATERIALIZED` / `ALIAS` 表达式、
+  在同一服务器上执行的 `ClickHouse` 字典源查询、SQL 函数体、`Executable` 或 `ExecutablePool` 表的输入
+  查询，以及使用 `CREATE TABLE ... AS f(...)` 创建表时和读取该表时表函数的查询参数) ，在这些情况下 `a.b` 始终表示
+  数据库 `a` 中的表 `b`，
+  但此类 SQL 所调用的表函数 `view`、`viewIfPermitted`、`eval`、`obfuscate`、
+  `explain` 和 `executable` 的查询参数除外。该规则同样不适用于引擎按已存储名称读取的表：`Merge` 表或 `merge` 表函数中的表、
+  `loop` 表函数按名称读取的表，以及
+  `Distributed` 表或 `remote` / `cluster` 表函数从由发起服务器自行规划的分片中读取的表
+  (启用 `prefer_localhost_replica` 时的本地副本，或接收已序列化查询计划的分片) 。以文本形式接收查询的分片则使用其自身的当前数据库进行解析。应用于此类表的
+  `additional_table_filters` 过滤器同样按原样解析。对于 `loop`，
+  `additional_result_filter` 过滤器也是如此。建立在此类表之上的 `Buffer` 表
+  (例如建立在 `Distributed` 表之上) 会通过由调用查询生成的查询读取其中仍缓存的行，
+  该查询中的表名同样按原样解析。
+  cluster 表函数 (`s3Cluster`、`fileCluster`、`urlCluster` 等) 会根据由调用查询生成的查询计算表头，
+  该查询中的表名同样按原样解析。
+  带有下推过滤器并发送到各分片的 `GLOBAL IN` 子查询，其临时表的结构
+  取自由调用查询生成的查询，该查询中的表名同样按原样解析。
+  当 `parallel_distributed_insert_select` 在各分片上执行从 `Distributed` 表 (或从
+  指定了表的 `remote` / `cluster`) 到 `Distributed` 表的 `INSERT ... SELECT` 时，分片上的表
+  通过重写后的查询读取。在本地副本上 (启用 `prefer_localhost_replica` 时) ，该
+  查询中的表名 (包括其子查询中的表名) 同样按原样解析。
+  调用查询中在
+  SQL 函数体内解析的部分同样按原样解析：作为参数传入的 lambda、函数体
+  调用的 `WITH` lambda，以及函数体或此类 lambda 引用的 CTE。此类 CTE 在同一查询中后续
+  被使用时也仍按原样解析；
+* 允许列限定符跨越此类表名的各个组成部分，因此 `ns.table.column` 和
+  `db.ns.table.column` 均指表 `ns.table` 中的列。
+
 ## enable_time_series_aggregate_functions {#enable_time_series_aggregate_functions}
 
 <PrivatePreviewBadge />

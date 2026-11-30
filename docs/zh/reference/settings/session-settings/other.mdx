@@ -2102,6 +2102,21 @@ SELECT idx, i FROM null_in WHERE i IN (1, NULL) SETTINGS transform_null_in = 1;
 
 查询在其所属工作负载内的基础调度权重，供 `fair` 工作负载调度器使用 (参见 `scheduler` 工作负载设置) 。当多个查询在同一工作负载内争用时间共享资源 (CPU、IO) 时，权重越高的查询按比例分得的份额越大。默认的 `fifo` 调度器会忽略此设置。非正值 (`<= 0`) 对公平分配没有意义，将按默认值 `1.0` 处理。
 
+## window_sliding_aggregation_min_frame_rows {#window_sliding_aggregation_min_frame_rows}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "新增设置。基于长滑动窗口帧的聚合函数将通过已合并的部分聚合状态进行计算。"}]}]} />
+
+对于起始位置会移动的窗口帧上的聚合函数 (例如 `sum(x) OVER (ORDER BY t ROWS BETWEEN 10000 PRECEDING AND CURRENT ROW)`) ，当窗口帧的行数达到此最小值时，将通过已合并的部分聚合状态进行计算，而不是针对每一行重新累加窗口帧中的所有行。这样，每行的计算开销不会随窗口帧的增大而增长。
+
+该设置适用于状态较小且大小固定的聚合函数，例如作用于数值的 `sum`、`avg`、`min`、`max` 或 `stddevPop`。其他函数、从 `UNBOUNDED PRECEDING` 开始的窗口帧以及较短的窗口帧仍按原有方式计算。作用于浮点值的函数，其结果可能在最后几个数字位上有所不同，这与单线程和多线程执行 `GROUP BY` 时的差异类似。
+
+可选值：
+
+* 0 — 禁用。
+* 正整数 — 通过部分聚合状态进行计算的最小窗口帧行数。
+
 ## workload {#workload}
 
 <SettingsInfoBlock type="String" default_value="default" />

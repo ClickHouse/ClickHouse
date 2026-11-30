@@ -3879,7 +3879,7 @@ Keeper가 배치 단위로 처리한 쓰기 요청의 총 개수
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-로컬 스레드 풀을 확장하기 위해 Global Thread 풀에서 스레드를 빌린 총 횟수를 나타냅니다.
+로컬 스레드 풀이 Global Thread 풀에서 빌린 스레드로 확장되거나, 연결을 처리하는 풀에서는 새 스레드로 확장된 총 횟수를 나타냅니다.
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3895,11 +3895,11 @@ Keeper가 배치 단위로 처리한 쓰기 요청의 총 개수
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-로컬 스레드 풀에서 Global Thread 풀로 스레드가 반환된 전체 횟수를 나타냅니다.
+로컬 스레드 풀이 스레드를 해제한 전체 횟수를 나타냅니다. 스레드는 Global Thread 풀로 반환되며, 연결을 처리하는 풀에서는 종료되는 방식으로 해제됩니다.
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-로컬 스레드 풀들이 전역 풀에서 스레드를 빌리기 위해 대기한 총 시간입니다.
+로컬 스레드 풀들이 전역 풀에서 스레드를 빌리거나, 연결을 처리하는 풀에서는 스레드를 생성하기 위해 대기한 총 시간입니다.
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -5525,6 +5525,10 @@ MergeTree 머지 중 처음부터 재구축된 프로젝션 수입니다.
 
 갱신 가능 구체화 뷰가 갱신된 횟수입니다.
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+갱신 가능 구체화 뷰가 갱신 일정 상태를 영구 저장하지 못한 횟수입니다. 이로 인해 일정 상태 전환이 적용되지 않았으며, 이후 재시도됩니다.
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 갱신 가능 구체화 뷰의 SELECT가 암시적으로 SYNC REPLICA를 수행하다 실패해 재시도한 횟수
@@ -5656,6 +5660,10 @@ ReplicatedMergeTree 테이블의 레플리카에서 데이터 파트를 다운�
 ### ReplicatedPartFetches {#replicatedpartfetches}
 
 ReplicatedMergeTree 테이블의 레플리카로부터 데이터 파트를 다운로드한 횟수입니다.
+
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+ReplicatedMergeTree 테이블의 활성 레플리카 중 해당 데이터 파트(data part) 또는 커버링 파트를 (아직) 보유한 레플리카가 없어 데이터 파트 가져오기를 시작하지 못한 횟수입니다. 대개 일시적인 현상으로, 파트가 아직 생성되지 않았거나 더 큰 파트로 머지되어 해당 파트를 대신 가져오는 경우에 발생합니다.
 
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 

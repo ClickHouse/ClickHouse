@@ -2255,6 +2255,18 @@ Número de jobs na fila ou em execução no pool de threads do rastreador de tar
 
 Número de conexões ao servidor TCP (clientes com interface nativa), incluindo também conexões de consulta distribuída entre servidores
 
+### TCPServerThreads {#tcpserverthreads}
+
+Número de threads no pool de threads que atende às conexões dos listeners baseados em TCP: nativo, HTTP, MySQL, PostgreSQL, entre servidores, Keeper e os demais servidores implementados sobre `TCPServer`.
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+Número de threads no pool de threads dos listeners baseados em TCP que estão atendendo a uma conexão.
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+Número de Jobs ativos ou na fila do pool de threads dos listeners baseados em TCP. Cada Job atende a uma conexão ou termina imediatamente se o listener correspondente tiver sido interrompido antes de o Job iniciar.
+
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 Número de arquivos temporários criados para agregação externa

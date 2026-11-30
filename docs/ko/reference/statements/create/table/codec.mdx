@@ -13,7 +13,7 @@ import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
 import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/ExperimentalBadge.jsx";
 import { CloudNotSupportedBadge } from "/snippets/ko/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
-기본적으로 ClickHouse는 자가 관리형 버전에서 `lz4` 압축을 사용하고, ClickHouse Cloud에서는 `zstd`를 사용합니다.
+기본적으로 ClickHouse는 `ZSTD(3)`로 데이터를 압축합니다. `MergeTree` 테이블의 파트 중 기록 시점의 크기가 100 MiB 미만인 파트는 더 빠른 `LZ4`로 압축되며, 이후 크기가 커지면 머지 과정에서 `ZSTD(3)`로 재압축됩니다([compression](/ko/reference/settings/server-settings/settings/other#compression) 서버 설정 참조).
 
 `MergeTree` 엔진 계열에서는 서버 구성의 [compression](/ko/reference/settings/server-settings/settings/other#compression) 섹션에서 기본 압축 메서드를 변경할 수 있습니다.
 
@@ -53,11 +53,11 @@ ALTER TABLE codec_example MODIFY COLUMN float_value CODEC(Default);
 다음 테이블 엔진에서 압축을 지원합니다.
 
 * [MergeTree](/ko/reference/engines/table-engines/mergetree-family/mergetree) 계열. 컬럼 압축 코덱을 지원하며 [compression](/ko/reference/settings/server-settings/settings/other#compression) 설정에서 기본 압축 메서드를 선택할 수 있습니다.
-* [Log](/ko/reference/engines/table-engines/log-family/index) 계열. 기본적으로 `lz4` 압축 메서드를 사용하며 컬럼 압축 코덱을 지원합니다.
+* [Log](/ko/reference/engines/table-engines/log-family/index) 계열. 기본적으로 `ZSTD(3)`을 사용하며 컬럼 압축 코덱을 지원합니다.
 * [Set](/ko/reference/engines/table-engines/special/set). 기본 압축만 지원합니다.
 * [Join](/ko/reference/engines/table-engines/special/join). 기본 압축만 지원합니다.
 
-ClickHouse는 범용 코덱과 특화 코덱을 지원합니다.
+ClickHouse는 범용 코덱과 특화된 코덱을 지원합니다.
 
 ## 범용 코덱 {#general-purpose-codecs}
 
@@ -67,7 +67,7 @@ ClickHouse는 범용 코덱과 특화 코덱을 지원합니다.
 
 ### LZ4 {#lz4}
 
-`LZ4` — 기본적으로 사용되는 무손실 [데이터 압축 알고리즘](https://github.com/lz4/lz4)입니다. LZ4의 고속 압축을 적용합니다.
+`LZ4` — 무손실 [데이터 압축 알고리즘](https://github.com/lz4/lz4)입니다. LZ4의 고속 압축을 적용합니다. 작은 `MergeTree` 파트에는 기본적으로 이 알고리즘이 사용됩니다.
 
 ### LZ4HC {#lz4hc}
 
@@ -85,7 +85,7 @@ ClickHouse는 범용 코덱과 특화 코덱을 지원합니다.
 
 `ZXC[(level)]` — `level`을 구성할 수 있는 비대칭 [`zxc` 압축 알고리즘](https://github.com/hellobertrand/zxc)입니다. 설정 가능한 수준: [1, 7]. 기본 수준: 3.
 
-`ZXC`는 느린 압축을 감수하는 대신 매우 빠른 압축 해제를 제공하며, 압축률은 `LZ4`와 `ZSTD` 사이입니다. 한 번 압축하고 여러 번 압축 해제하는 패턴에 적합하며, 최신 ARM 코어에서 가장 빠른 압축 해제 성능을 제공합니다. 수준이 높을수록 압축률은 향상되고 압축 속도는 느려지지만, 압축 해제는 계속 빠릅니다.
+`ZXC`는 `LZ4`와 같은 유형의 코덱으로, 한 번 압축하고 여러 번 압축 해제하는 패턴에 맞게 설계되었습니다. 압축에 더 많은 CPU 시간을 사용하는 대신 `LZ4`보다 압축 해제 속도가 빠릅니다. 수준이 높을수록 압축률은 향상되고 압축 속도는 느려지지만, 압축 해제는 계속 빠릅니다. `LZ4` 및 `ZSTD`와의 비교와 수준 선택에 대해서는 [LZ4, ZXC, ZSTD 중 선택하기](#choosing-between-lz4-zxc-and-zstd)를 참조하십시오.
 
 <Note>
   이 코덱은 베타 단계이며, 사용하려면 `SET enable_zxc_codec = 1`을 설정해야 합니다.
@@ -110,6 +110,100 @@ ClickHouse는 범용 코덱과 특화 코덱을 지원합니다.
 ### 더 이상 사용되지 않음: DEFLATE_QPL {#deflate_qpl}
 
 <CloudNotSupportedBadge />
+
+### LZ4, ZXC, ZSTD 중에서 선택하기 {#choosing-between-lz4-zxc-and-zstd}
+
+* `LZ4`는 압축률은 보통 수준이지만 압축과 압축 해제가 빠릅니다. 작은 `MergeTree` 파트에는 기본적으로 `LZ4`가 사용됩니다.
+* `ZSTD`(기본 코덱(Default Codec)은 `ZSTD(3)`)는 데이터 크기가 중요할 때 압축률과 속도의 균형이 좋은 선택입니다. `ZSTD(1)`을 사용하면 데이터가 `LZ4`보다 33%~~47% 작아지며, 아래 `hits` 테이블 기준으로 압축은 1.5~~1.7배, 압축 해제는 약 2배 느립니다.
+* 기본 수준 3의 `ZXC`는 `LZ4`에 가까운 압축률을 보이며, 데이터가 1%~~22% 더 작아집니다. 압축은 `LZ4`보다 약 3배 느리지만 압축 해제는 1.3~~2.4배 빠르므로, 한 번 기록된 후 여러 번 읽히는 데이터에 적합합니다.
+
+이 수치는 아래 측정 결과에서 가져온 것입니다. 수치는 데이터에 따라 달라지므로, 코덱을 변경하기 전에 실제 테이블에서 먼저 테스트해 보십시오.
+
+#### 5개 테이블 상세 비교 {#detailed-comparison-on-five-tables}
+
+모든 컬럼을 동일한 코덱으로 압축했을 때 5개 테이블의 압축률은 다음과 같습니다.
+
+| 코덱        | `hits` | Amazon reviews | OnTime |  NOAA | Bluesky |
+| --------- | -----: | -------------: | -----: | ----: | ------: |
+| `LZ4`     |   4.12 |           1.71 |   2.20 |  6.65 |    2.07 |
+| `LZ4HC`   |   5.70 |           2.41 |   3.49 |  7.91 |    2.29 |
+| `ZXC(1)`  |   3.42 |           1.20 |   2.05 |  5.96 |    1.83 |
+| `ZXC(2)`  |   3.70 |           1.51 |   2.20 |  6.11 |    1.98 |
+| `ZXC(3)`  |   4.45 |           1.85 |   2.81 |  6.85 |    2.09 |
+| `ZXC(4)`  |   4.66 |           2.04 |   2.93 |  6.94 |    2.15 |
+| `ZXC(5)`  |   5.02 |           2.16 |   3.22 |  7.63 |    2.20 |
+| `ZXC(6)`  |   5.78 |           2.63 |   3.62 |  7.98 |    3.10 |
+| `ZXC(7)`  |   6.31 |           2.85 |   4.22 | 11.13 |    3.26 |
+| `ZSTD(1)` |   6.16 |           2.63 |   4.14 | 11.10 |    3.31 |
+| `ZSTD(3)` |   6.68 |           2.93 |   4.27 | 11.23 |    3.34 |
+
+사용한 테이블은 [ClickBench](https://github.com/ClickHouse/ClickBench)의 `hits`(웹 분석, 1억 개 행, 105개 컬럼), 2015년 [Amazon reviews](/ko/get-started/sample-datasets/amazon-reviews)(4,200만 개 행, 대부분 텍스트), 2013–2022년 [OnTime](/ko/get-started/sample-datasets/ontime)(5,600만 개 행, 109개 컬럼, 대부분 숫자와 `LowCardinality` 문자열), [NOAA](/ko/get-started/sample-datasets/noaa)(기상 측정값 10.7억 개 행), 그리고 `JSON` 열(column)에 저장된 [JSONBench](https://github.com/ClickHouse/JSONBench)의 Bluesky 이벤트 1,000만 개입니다.
+
+`hits` 테이블의 압축 속도(CPU 코어 1개 기준, 초당 처리한 비압축 데이터 MB)는 다음과 같습니다.
+
+| 코덱        | Intel Xeon 6975P-C | AMD EPYC 9R45 | AWS Graviton4 | AWS Graviton3 |
+| --------- | -----------------: | ------------: | ------------: | ------------: |
+| `LZ4`     |               1180 |          1425 |          1127 |           961 |
+| `LZ4HC`   |               40.1 |          50.3 |          42.6 |          33.3 |
+| `ZXC(1)`  |                979 |          1233 |           988 |           825 |
+| `ZXC(2)`  |                838 |          1050 |           846 |           707 |
+| `ZXC(3)`  |                417 |           515 |           443 |           353 |
+| `ZXC(4)`  |                328 |           408 |           350 |           277 |
+| `ZXC(5)`  |                179 |           217 |           183 |           145 |
+| `ZXC(6)`  |               14.6 |          18.4 |          13.7 |          10.6 |
+| `ZXC(7)`  |                9.1 |          11.6 |           8.5 |           6.6 |
+| `ZSTD(1)` |                737 |           924 |           677 |           577 |
+| `ZSTD(3)` |                711 |           865 |           659 |           526 |
+
+`hits` 테이블의 압축 해제 속도(단위 동일)는 다음과 같습니다.
+
+| 코덱        | Intel Xeon 6975P-C | AMD EPYC 9R45 | AWS Graviton4 | AWS Graviton3 |
+| --------- | -----------------: | ------------: | ------------: | ------------: |
+| `LZ4`     |               4217 |          5249 |          4035 |          3416 |
+| `LZ4HC`   |               5377 |          6642 |          5041 |          4333 |
+| `ZXC(1)`  |               6219 |          7726 |          7008 |          5710 |
+| `ZXC(2)`  |               6285 |          7780 |          6966 |          5683 |
+| `ZXC(3)`  |               6096 |          7447 |          6696 |          5606 |
+| `ZXC(4)`  |               5895 |          7130 |          6481 |          5420 |
+| `ZXC(5)`  |               6050 |          7337 |          6625 |          5542 |
+| `ZXC(6)`  |               5540 |          6596 |          5755 |          4776 |
+| `ZXC(7)`  |               4859 |          5734 |          4844 |          3991 |
+| `ZSTD(1)` |               2006 |          2502 |          2010 |          1742 |
+| `ZSTD(3)` |               2579 |          3188 |          2447 |          2081 |
+
+나머지 4개 테이블에서 `ZXC(3)`의 압축 해제 속도는 `LZ4`보다 x86-64에서 1.3~~2.1배, ARM에서 1.5~~2.4배 빠릅니다.
+
+<Accordion title="테이블 전체에 미치는 영향">
+  아래 표는 `hits` 테이블 전체에 미치는 영향을 `LZ4`를 사용한 동일 테이블 대비 비율로 나타낸 것이며, 4대의 머신에서 측정한 값의 범위입니다. `INSERT`는 16개 스레드로 테이블 전체를 `INSERT ... SELECT`한 결과이고, 머지는 이 작업으로 생성된 파트를 머지한 결과입니다(일부 수준은 측정하지 않음). 스캔은 단일 스레드로 모든 컬럼을 읽은 결과이며, ClickBench 쿼리 시간은 페이지 캐시가 워밍된 상태에서 43개 쿼리의 실행 시간을 합산한 값입니다.
+
+  | 코덱        |   크기 | `INSERT`, CPU 시간 | 머지, CPU 시간 | 스캔, CPU 시간 | ClickBench 쿼리, 시간 |
+  | --------- | ---: | ---------------: | ---------: | ---------: | ----------------: |
+  | `LZ4HC`   | 0.72 |         8.1–10.1 |      11–15 |  0.84–0.87 |         0.95–0.98 |
+  | `ZXC(1)`  | 1.20 |        1.07–1.17 |  1.02–1.11 |  0.81–0.88 |         0.97–1.00 |
+  | `ZXC(2)`  | 1.11 |        1.09–1.13 |          — |  0.82–0.87 |         0.95–1.00 |
+  | `ZXC(3)`  | 0.93 |        1.48–1.58 |  1.59–1.92 |  0.82–0.89 |         0.95–0.99 |
+  | `ZXC(4)`  | 0.88 |        1.67–1.83 |          — |  0.83–0.89 |         0.95–1.00 |
+  | `ZXC(5)`  | 0.82 |          2.4–2.8 |    3.1–4.0 |  0.81–0.86 |         0.94–0.98 |
+  | `ZXC(6)`  | 0.71 |            21–31 |          — |  0.87–0.91 |         0.96–0.99 |
+  | `ZXC(7)`  | 0.65 |            32–49 |          — |  0.94–0.99 |         0.99–1.02 |
+  | `ZSTD(1)` | 0.67 |        1.15–1.21 |  1.36–1.44 |  1.52–1.70 |         1.07–1.13 |
+  | `ZSTD(3)` | 0.62 |        1.22–1.27 |  1.34–1.42 |  1.32–1.40 |         1.07–1.13 |
+</Accordion>
+
+<Accordion title="ZXC의 수준 및 기타 세부 사항">
+  `ZXC`의 수준은 세 그룹으로 나뉩니다.
+
+  * 수준 1은 `LZ4` 대비 0.7~~2.4배, 수준 2는 0.6~~0.9배의 속도로 압축하지만, 데이터 크기는 `LZ4`보다 큽니다. 수준 1은 7%~42%, 수준 2는 최대 13% 더 큽니다. 따라서 이 수준들은 압축 해제 속도가 중요할 때만 유용합니다.
+  * 수준 3, 4, 5는 `LZ4`보다 압축률이 높으며, 압축 속도는 일반적으로 각각 `LZ4`의 1/3, 1/4, 1/7 수준입니다. `LZ4HC`를 사용하면 데이터가 수준 5보다 4%~~12% 더 작아지지만, 압축 속도는 1.5~~7배 느립니다.
+  * 수준 6과 7은 엔트로피 코딩을 추가로 적용합니다. 수준 6은 `LZ4HC`보다 압축률이 높고, 수준 7은 `ZSTD(1)`과 비슷한 수준으로 압축하며, 두 수준 모두 `ZSTD(1)`보다 압축 해제 속도가 2~~4배 빠릅니다. 대신 압축 속도는 이 코덱들 중 가장 느린 CPU 코어당 6~~50 MB/s로, `LZ4HC`보다 느리고 `ZSTD(1)`보다 20~90배 느립니다.
+
+  다음 사항을 고려하십시오.
+
+  * 압축 해제는 쿼리 작업의 일부일 뿐입니다. 단일 스레드에서 `hits`의 모든 컬럼을 읽는 쿼리는 `ZXC(3)`을 사용할 때 `LZ4`보다 CPU 시간이 11%~18% 적게 들고, ClickBench의 43개 쿼리는 소요 시간이 1%~5% 줄어듭니다. 모든 CPU 코어가 동시에 모든 컬럼을 읽으면 차이가 줄어들어, CPU 시간은 `LZ4` 대비 9% 감소에서 3% 증가 사이가 됩니다.
+  * `ZXC`에는 압축 블록당 고정 비용이 있습니다. 약 35바이트의 공간과 함께, 압축 시 1~~3마이크로초, 압축 해제 시 약 0.5마이크로초가 소요됩니다. 이는 `MergeTree`가 큰 파트에 기록하는 64 KiB~~1 MiB 크기의 블록에서는 무시할 만한 수준입니다. 그러나 16 KiB 미만의 블록에서는 `ZXC`가 `LZ4`보다 나은 점이 없으며, 1 KiB 미만의 블록은 `LZ4`보다 압축률도 낮고 압축 속도도 몇 배 느립니다. 이러한 블록은 작은 데이터 파트(small parts)와 `JSON`의 희소 서브컬럼에서 발생합니다.
+  * 다섯 개 테이블 중 가장 불리한 경우는 Bluesky 테이블입니다. 테이블의 절반 이상이 식별자(identifiers)와 콘텐츠 해시로 이루어져 있으며, `ZXC(3)`은 이 테이블을 `LZ4`보다 5~~7배 느리게 압축하면서도 결과 크기는 같습니다. 테이블의 1/3을 차지하며 base32로 기록된 해시에서는 `ZXC(3)`이 `LZ4`보다 6~~9배 느립니다.
+  * 이 수치는 AWS `m8i`, `m8a`, `m8g`, `r7g` 인스턴스에서 ClickHouse 26.12와 `zxc` 1.0.1을 사용하여, `MergeTree`가 실제로 압축하는 형태의 데이터 블록을 대상으로 측정한 결과입니다. 수치는 데이터에 따라 달라지므로, 이 코덱으로 전환하기 전에 실제 테이블에서 직접 테스트해 보십시오.
+</Accordion>
 
 ## 특수 코덱 {#specialized-codecs}
 
@@ -335,7 +429,7 @@ INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number
 OPTIMIZE TABLE adaptive FINAL;
 ```
 
-[`mergeTreeCodecBlockCounts`](/ko/reference/functions/table-functions/mergeTreeCodecBlockCounts) 테이블 함수를 사용하면 작동 방식을 확인할 수 있습니다. 여기서 `time`은 꾸준히 증가하므로, 블록 내에서 변하는 비트만 저장하는 `T64`를 적용한 뒤 그 비트들이 이루는 규칙적인 패턴을 기본 `LZ4`로 압축하는 조합이 모든 블록에서 기본 코덱만 사용한 경우보다 더 효과적이었습니다. `user_id`에는 어떤 코덱으로도 줄일 수 없는 해시가 저장되어 있으므로 해당 블록은 원시 형식으로 저장되었습니다:
+[`mergeTreeCodecBlockCounts`](/ko/reference/functions/table-functions/mergeTreeCodecBlockCounts) 테이블 함수를 사용하면 작동 방식을 확인할 수 있습니다. 여기서 `time`은 꾸준히 증가하므로, 블록 내에서 변하는 비트만 저장하는 `T64`를 적용한 뒤 그 비트들이 이루는 규칙적인 패턴을 `LZ4`(이처럼 작은 데이터 파트의 기본값)로 압축하는 조합이 모든 블록에서 기본 코덱만 사용한 경우보다 더 효과적이었습니다. `user_id`에는 어떤 코덱으로도 줄일 수 없는 해시가 저장되어 있으므로 해당 블록은 원시 형식으로 저장되었습니다:
 
 ```sql
 SELECT column, codec_block_counts FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');

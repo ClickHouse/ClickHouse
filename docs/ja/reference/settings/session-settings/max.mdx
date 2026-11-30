@@ -123,9 +123,9 @@ ClickHouse では、データはブロック単位で処理されます。ブロ
 
 ## max_generic_compression_threads {#max_generic_compression_threads}
 
-<SettingsInfoBlock type="UInt64" default_value="1" />
+<SettingsInfoBlock type="MaxThreads" default_value="auto(N)" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "出力ストリームの並列 gzip 圧縮に使用するスレッド数を制御する新しい設定。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "gzip 出力ストリームを複数のスレッドで圧縮する新しい設定。デフォルトは `auto` (CPU コア数) です。以前のバージョンでは 1 つのスレッドで圧縮していました。"}]}]} />
 
 出力フォーマット、ファイル、またはストレージへの書き込み時、および HTTP クエリの応答を圧縮する際 (`Content-Encoding: gzip` を使用する場合と、`compression` 設定で選択されたレスポンスボディのコーデックを使用する場合の両方) に、汎用ストリーム圧縮された出力 (現在は `gzip`) の圧縮に使用するスレッドの最大数です。
 
@@ -133,10 +133,11 @@ ClickHouse では、データはブロック単位で処理されます。ブロ
 
 設定可能な値:
 
-* 0 または 1 — シングルスレッドで圧縮します (デフォルト) 。
-* 1 より大きい正の整数 — 最大でこの数のスレッドを使用して圧縮します。
+* 0 または `auto` - CPU コア数 (デフォルト) 。`clickhouse-client` および `clickhouse-local` が自身で圧縮を行う `INTO OUTFILE` の場合は、クライアントマシンの CPU コア数になります。
+* 1 - シングルスレッドで圧縮します。
+* 1 より大きい正の整数 - 最大でこの数のスレッドを使用して圧縮します。
 
-値を大きくするほどメモリ使用量が増加します。
+各圧縮ストリームは、256 KiB のブロックを最大でこの数 (上限 256) までバッファします。最初は 1 ブロックから始まり、出力量に応じて増えていくため、値を大きくするほど、大きな出力に対するメモリ使用量が増加します。`9` を超える `gzip` レベルは常に 1 つのスレッドで圧縮されます。
 
 HTTP クエリの応答では、他の HTTP 応答整形設定 (`enable_http_compression`、`http_zlib_compression_level`、`compression`) と同様に、圧縮用バッファはクエリの実行前に構成されます。そのため、この設定は HTTP URL パラメーターまたはユーザープロファイルで指定する必要があります。クエリ内の `SETTINGS` 句は HTTP 応答自体の圧縮には影響しません (ただし、`INSERT INTO FUNCTION file(...)` や `SELECT ... INTO OUTFILE` など、クエリによって書き込まれるファイルやストレージには引き続き適用されます) 。
 

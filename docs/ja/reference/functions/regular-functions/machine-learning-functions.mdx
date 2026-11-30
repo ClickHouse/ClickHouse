@@ -32,6 +32,16 @@ doc_type: 'reference'
 
 ベクトルに最も近い(L2)セントロイドの id を返します。セントロイドは、定数の配列の配列として指定でき、この場合 id はその配列内の 0 始まりの位置を表します。または、属性 `cid` と `vec` を持つ `Dictionary` の名前として指定でき、この場合 id は `cid` になります。
 
+辞書にカラム `level` と `parent` もある場合、検索は二段階の近似検索になります:
+
+* `level` が 0 の行は leaf セントロイドです。返されるのはこれらの id のみです。
+* `level` が 1 の行は粗いセントロイドです。leaf の `parent` は、その leaf が属する粗いセントロイドの `cid` です。
+* ベクトルはまずすべての粗いセントロイドと比較され、次に最も近い 16 個の粗いセントロイドに属する leaf とのみ比較されます。
+* 結果は、それらの leaf のうち最も近いものです。全体で最も近い leaf が属する粗いセントロイドが上位 16 個に含まれていれば、結果はその leaf と一致します。leaf を持つ粗いセントロイドが 16 個以下の場合は、常に一致します。
+* leaf を持たない粗いセントロイドは無視されます。
+
+`level` と `parent` の一方しか存在しない場合、`level` が 0 または 1 以外の場合、`parent` が粗いセントロイドの `cid` と一致しない leaf がある場合、leaf が 1 つも存在しない場合、または同じ `cid` を持つ粗いセントロイドが 2 つある場合は、エラーになります。
+
 <Note>
   この関数は非決定的です。同じ引数に対して異なる結果を返すことがあります。
 </Note>
@@ -45,7 +55,7 @@ assignCentroid(vec, centroids | dict_name)
 **引数**
 
 * `vec` — 割り当て対象のベクトル。その次元数はセントロイドの次元数と一致する必要があります。`Float32` 以外の要素型は `Float32` に変換されます (スコアリングkernelが使用する型です) 。[`Array(Float32)`](/ja/reference/data-types/array) または [`Array(Float64)`](/ja/reference/data-types/array) または [`Array(BFloat16)`](/ja/reference/data-types/array) または [`Array(Int8)`](/ja/reference/data-types/array) または [`Array(UInt8)`](/ja/reference/data-types/array)
-* `centroids` — スコアリング対象のセントロイドで、定数である必要があります。`vec` で受け付けられる任意の要素型 (同じ型である必要はありません) を持つ、サイズが等しく空でない配列の配列として指定する場合、id はその配列内の0始まりの位置になります。または、`UInt32` に収まるunsigned integer typeの属性 `cid` と `Array(Float32)` 型の属性 `vec` を持つ `Dictionary` の名前として指定する場合、id は `cid` になります。この辞書は一度だけ読み込まれ、reloadされるまでキャッシュされます。[`Array(Array(Float32))`](/ja/reference/data-types/array) または [`Array(Array(Float64))`](/ja/reference/data-types/array) または [`Array(Array(BFloat16))`](/ja/reference/data-types/array) または [`Array(Array(Int8))`](/ja/reference/data-types/array) または [`Array(Array(UInt8))`](/ja/reference/data-types/array) または [`String`](/ja/reference/data-types/string)
+* `centroids` — スコアリング対象のセントロイドで、定数である必要があります。`vec` で受け付けられる任意の要素型 (同じ型である必要はありません) を持つ、サイズが等しく空でない配列の配列として指定する場合、id はその配列内の0始まりの位置になります。または、`UInt32` に収まる符号なし整数型の属性 `cid` と `Array(Float32)` 型の属性 `vec` を持つ `Dictionary` の名前として指定する場合、id は `cid` になります。符号なし整数型の任意のカラム `level` と `parent` を指定すると、二段階検索が選択されます。この辞書は一度だけ読み込まれ、reloadされるまでキャッシュされます。[`Array(Array(Float32))`](/ja/reference/data-types/array) または [`Array(Array(Float64))`](/ja/reference/data-types/array) または [`Array(Array(BFloat16))`](/ja/reference/data-types/array) または [`Array(Array(Int8))`](/ja/reference/data-types/array) または [`Array(Array(UInt8))`](/ja/reference/data-types/array) または [`String`](/ja/reference/data-types/string)
 
 **戻り値**
 

@@ -32,6 +32,16 @@ doc_type: 'reference'
 
 벡터에 가장 가까운 (L2) 센트로이드의 id를 반환합니다. 센트로이드는 배열로 이루어진 상수 배열(배열의 배열)로 지정할 수 있으며, 이 경우 id는 해당 배열에서 0부터 시작하는 위치입니다. 또는 `cid`와 `vec` 속성을 가진 `Dictionary`의 이름으로 지정할 수 있으며, 이 경우 id는 `cid` 값입니다.
 
+딕셔너리(dictionary)에 `level` 및 `parent` 컬럼도 있으면 2단계 방식의 근사 검색이 수행됩니다.
+
+* `level`이 0인 행(rows)은 리프 센트로이드입니다. 이들의 id만 반환됩니다.
+* `level`이 1인 행(rows)은 상위(coarse) 센트로이드입니다. 리프의 `parent`는 해당 리프가 속한 상위 센트로이드의 `cid`입니다.
+* 벡터는 먼저 모든 상위 센트로이드와 비교된 다음, 가장 가까운 16개 상위 센트로이드에 속한 리프와만 비교됩니다.
+* 결과는 이 리프 중 가장 가까운 리프입니다. 전체에서 가장 가까운 리프의 상위 센트로이드가 16개 안에 포함되면 결과는 해당 리프와 일치하며, 리프를 가진 상위 센트로이드가 16개 이하이면 항상 일치합니다.
+* 리프가 없는 상위 센트로이드는 무시됩니다.
+
+`level`과 `parent` 중 하나만 있는 경우, `level`이 0 또는 1이 아닌 경우, 리프의 `parent`가 상위 센트로이드의 `cid`가 아닌 경우, 리프가 없는 경우, 또는 두 상위 센트로이드의 `cid`가 동일한 경우에는 오류가 발생합니다.
+
 <Note>
   이 함수는 비결정적입니다. 동일한 인수에 대해 서로 다른 결과를 반환할 수 있습니다.
 </Note>
@@ -45,7 +55,7 @@ assignCentroid(vec, centroids | dict_name)
 **인수**
 
 * `vec` — 할당할 벡터입니다. 차원이 센트로이드의 차원과 일치해야 합니다. `Float32` 이외의 원소 타입은 스코어링 커널이 사용하는 `Float32`로 변환됩니다. [`Array(Float32)`](/ko/reference/data-types/array) 또는 [`Array(Float64)`](/ko/reference/data-types/array) 또는 [`Array(BFloat16)`](/ko/reference/data-types/array) 또는 [`Array(Int8)`](/ko/reference/data-types/array) 또는 [`Array(UInt8)`](/ko/reference/data-types/array)
-* `centroids` — 점수를 계산할 대상 센트로이드이며, 상수여야 합니다. 크기가 동일하고 비어 있지 않은 배열들의 배열로 지정하며, 각 배열의 원소 타입은 `vec`에 허용되는 타입 중 어느 것이든 가능합니다(반드시 동일할 필요는 없음). 이 경우 id는 해당 배열에서 0부터 시작하는 위치가 됩니다. 또는 `UInt32`에 들어맞는 unsigned integer 타입의 `cid` 속성과 `Array(Float32)` 타입의 `vec` 속성을 가진 `Dictionary`의 이름으로 지정하며, 이 경우 id는 `cid`가 됩니다. 딕셔너리(dictionary)는 한 번만 읽히며 다시 로드될 때까지 캐시됩니다. [`Array(Array(Float32))`](/ko/reference/data-types/array) 또는 [`Array(Array(Float64))`](/ko/reference/data-types/array) 또는 [`Array(Array(BFloat16))`](/ko/reference/data-types/array) 또는 [`Array(Array(Int8))`](/ko/reference/data-types/array) 또는 [`Array(Array(UInt8))`](/ko/reference/data-types/array) 또는 [`String`](/ko/reference/data-types/string)
+* `centroids` — 점수를 계산할 대상 센트로이드이며, 상수여야 합니다. 크기가 동일하고 비어 있지 않은 배열들의 배열로 지정하며, 각 배열의 원소 타입은 `vec`에 허용되는 타입 중 어느 것이든 가능합니다(반드시 동일할 필요는 없음). 이 경우 id는 해당 배열에서 0부터 시작하는 위치가 됩니다. 또는 `UInt32`에 들어맞는 부호 없는 정수 타입의 `cid` 속성과 `Array(Float32)` 타입의 `vec` 속성을 가진 `Dictionary`의 이름으로 지정하며, 이 경우 id는 `cid`가 됩니다. 부호 없는 정수 타입의 선택적 컬럼 `level`과 `parent`가 있으면 2단계 검색을 사용합니다. 딕셔너리(dictionary)는 한 번만 읽히며 다시 로드될 때까지 캐시됩니다. [`Array(Array(Float32))`](/ko/reference/data-types/array) 또는 [`Array(Array(Float64))`](/ko/reference/data-types/array) 또는 [`Array(Array(BFloat16))`](/ko/reference/data-types/array) 또는 [`Array(Array(Int8))`](/ko/reference/data-types/array) 또는 [`Array(Array(UInt8))`](/ko/reference/data-types/array) 또는 [`String`](/ko/reference/data-types/string)
 
 **반환 값**
 

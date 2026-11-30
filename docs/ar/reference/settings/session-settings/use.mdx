@@ -71,6 +71,16 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 يراعي التحكم في التزامن على مستوى الخادم (راجع إعدادات الخادم العامة `concurrent_threads_soft_limit_num` و `concurrent_threads_soft_limit_ratio_to_cores`). وإذا كان معطّلًا، فسيتيح استخدام عدد أكبر من الخيوط حتى إذا كان الخادم مثقَلًا بالأحمال (وهذا غير موصى به للاستخدام العادي، ويُحتاج إليه غالبًا في الاختبارات).
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لحجز خانات تنفيذ CPU لخيوط التنفيذ التي تحلّل الفهارس. احتفظ بالقيمة الافتراضية بغض النظر عن قيمة `compatibility`."}]}]} />
+
+يحجز هذا الإعداد خانات تنفيذ CPU من آلية التحكم في التزامن الخاصة بالخادم، أو من مُجدول أحمال العمل إذا كان مورد وحدة المعالجة المركزية معرَّفًا، وذلك لخيوط التنفيذ التي تحلّل فهارس جداول `MergeTree` (راجع `max_threads_for_indexes`). لا يبدأ أي خيط تنفيذ إلا بعد منحه وحدة CPU، ولذلك يستخدم التحليل عددًا أقل من خيوط التنفيذ عندما يكون الخادم مثقلًا بالحمل. وعند تعطيل هذا الإعداد، يستخدم التحليل جميع خيوط التنفيذ المخصصة له دائمًا.
+
+لا يسري هذا الإعداد إلا إذا كان `use_concurrency_control` مفعّلًا.
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

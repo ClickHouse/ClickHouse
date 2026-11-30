@@ -1454,6 +1454,51 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## removeGarbageParametersFromURL {#removeGarbageParametersFromURL}
+
+Introduzido em: v26.12.0
+
+Remove parâmetros de URL cujos valores parecem tokens aleatórios, como IDs de sessão, assinaturas, hashes e JWTs.
+
+Um valor é removido quando ambas as condições são atendidas:
+
+* É hexadecimal com pelo menos 16 dígitos ou base64 com pelo menos 11 caracteres sem preenchimento. Um valor composto apenas por dígitos hexadecimais é verificado como hexadecimal. O base64 pode usar o alfabeto padrão ou o alfabeto seguro para URLs, com até dois `=` de preenchimento. Ele pode ser dividido por `.` em partes de pelo menos 11 caracteres cada, como em JWT, e a última parte pode ser vazia.
+* Seu histograma de símbolos é próximo do uniforme. Letras, dígitos e outros símbolos ocorrem nas proporções de uma string aleatória, e nenhum símbolo se repete com frequência muito maior do que em uma string desse tipo.
+
+Um parâmetro removido é eliminado junto com um `&` adjacente. Os delimitadores `?` e `#` são mantidos, assim como em `cutURLParameter`.
+
+Parâmetros sem `=` são mantidos. Os valores não são decodificados; portanto, `%2B`, `%2F` e `%3D` não são considerados símbolos base64.
+
+Valores curtos que misturam letras e dígitos, como `BlackFriday2024`, podem parecer aleatórios e acabar sendo removidos.
+
+**Sintaxe**
+
+```sql
+removeGarbageParametersFromURL(url)
+```
+
+**Argumentos**
+
+* `url` — URL. [`String`](/pt-BR/reference/data-types/string)
+
+**Valor retornado**
+
+Retorna a URL sem os parâmetros cujos valores parecem aleatórios. [`String`](/pt-BR/reference/data-types/string)
+
+**Exemplos**
+
+**Exemplo de uso**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en&ts=1458904227333') AS url;
+```
+
+```response title=Response
+┌─url───────────────────────────────────────────┐
+│ https://example.com/?lang=en&ts=1458904227333 │
+└───────────────────────────────────────────────┘
+```
+
 ## topLevelDomain {#topLevelDomain}
 
 Introduzido em: v1.1.0

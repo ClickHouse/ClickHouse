@@ -122,9 +122,9 @@ ClickHouse에서는 데이터를 블록 단위로 처리하며, 블록은 컬럼
 
 ## max_generic_compression_threads {#max_generic_compression_threads}
 
-<SettingsInfoBlock type="UInt64" default_value="1" />
+<SettingsInfoBlock type="MaxThreads" default_value="auto(N)" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "출력 스트림의 병렬 gzip 압축에 사용되는 스레드 수를 제어하는 새로운 설정입니다."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "gzip 출력 스트림을 여러 스레드에서 압축하는 새로운 설정이며, 기본값은 `auto`(CPU 코어 수)입니다. 이전 버전에서는 하나의 스레드에서 압축했습니다."}]}]} />
 
 출력 형식, 파일 또는 스토리지에 데이터를 쓸 때와 HTTP 쿼리 응답을 압축할 때 범용 스트림 압축 출력(현재는 `gzip`)을 압축하는 데 사용하는 최대 스레드 수입니다. HTTP 쿼리 응답은 `Content-Encoding: gzip`을 사용하는 경우와 `compression` 설정으로 선택한 응답 본문 코덱을 사용하는 경우 모두에 적용됩니다.
 
@@ -132,10 +132,11 @@ ClickHouse에서는 데이터를 블록 단위로 처리하며, 블록은 컬럼
 
 가능한 값:
 
-* 0 또는 1 — single-threaded 압축(기본값).
-* 1보다 큰 양의 정수 — 최대 해당 개수의 스레드에서 압축합니다.
+* 0 또는 `auto` - CPU 코어 수(기본값). `clickhouse-client`와 `clickhouse-local`이 직접 압축하는 `INTO OUTFILE`에서는 클라이언트 머신의 CPU 코어 수입니다.
+* 1 - single-threaded 압축.
+* 1보다 큰 양의 정수 - 최대 해당 개수의 스레드에서 압축합니다.
 
-값이 클수록 메모리 사용량(memory usage)이 증가합니다.
+각 압축 스트림은 256 KiB 크기의 블록을 최대 이 값만큼(최대 256개) 버퍼링합니다. 블록 하나로 시작하여 출력량에 따라 늘어나므로, 값이 클수록 대용량 출력에서 메모리 사용량(memory usage)이 증가합니다. `9`보다 높은 `gzip` 레벨은 항상 하나의 스레드에서 압축됩니다.
 
 HTTP 쿼리 응답의 경우 압축 버퍼는 다른 HTTP 응답 형태 지정 설정(`enable_http_compression`, `http_zlib_compression_level`, `compression`)과 마찬가지로 쿼리 실행 전에 구성됩니다. 따라서 이 설정은 HTTP URL 매개변수 또는 사용자 프로필을 통해 지정해야 합니다. 쿼리 내 `SETTINGS` 절은 HTTP 응답 자체의 압축에는 영향을 주지 않습니다. 단, 쿼리가 기록하는 파일 및 스토리지에는 계속 적용됩니다(예: `INSERT INTO FUNCTION file(...)` 또는 `SELECT ... INTO OUTFILE`).
 

@@ -2254,6 +2254,18 @@ system.replicas 线程池中正在执行任务的线程数。
 
 TCP 服务器的连接数 (使用原生接口的客户端) ，也包括服务器之间的分布式查询连接
 
+### TCPServerThreads {#tcpserverthreads}
+
+线程池中的线程数，该线程池负责处理基于 TCP 的监听器的连接，包括原生、HTTP、MySQL、PostgreSQL、服务端间、Keeper 以及其他基于 `TCPServer` 构建的服务端。
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+基于 TCP 的监听器线程池中正在为连接提供服务的线程数。
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+基于 TCP 的监听器线程池中处于排队或活跃状态的作业数量。每个作业处理一个连接；如果监听器在作业启动前就已停止，该作业会立即结束。
+
 ### 外部聚合产生的临时 File 数量 {#temporaryfilesforaggregation}
 
 外部聚合产生的临时 File 数量

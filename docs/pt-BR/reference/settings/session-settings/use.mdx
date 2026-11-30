@@ -71,6 +71,16 @@ O cache também se aplica a arquivos `Parquet` lidos do sistema de arquivos loca
 
 Respeita o controle de concorrência do servidor (consulte as configurações globais do servidor `concurrent_threads_soft_limit_num` e `concurrent_threads_soft_limit_ratio_to_cores`). Se estiver desabilitado, permite usar um número maior de threads mesmo que o servidor esteja sobrecarregado (não recomendado para uso normal e necessário principalmente para testes).
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para obter slots de CPU para as threads que analisam índices. Mantém o valor padrão independentemente de `compatibility`."}]}]} />
+
+Obtém slots de CPU do controle de concorrência do servidor (ou do scheduler de carga de trabalho, caso um recurso de CPU esteja definido) para as threads que analisam os índices de tabelas `MergeTree` (consulte `max_threads_for_indexes`). Cada thread só é iniciada mediante um slot de CPU concedido, de modo que a análise usa menos threads quando o servidor está sobrecarregado. Quando desabilitada, a análise sempre usa todas as suas threads.
+
+Aplica-se somente quando `use_concurrency_control` está habilitado.
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

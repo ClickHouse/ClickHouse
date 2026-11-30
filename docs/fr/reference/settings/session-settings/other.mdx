@@ -2133,6 +2133,21 @@ transaction sur cette réplique. Une fois ce délai écoulé, ils lèvent l&#39;
 
 Poids de planification de base de la requête au sein de sa charge de travail, utilisé par le planificateur de charge de travail `fair` (voir le paramètre de charge de travail `scheduler`). Lorsque plusieurs requêtes sont en concurrence au sein d&#39;une même charge de travail, celles dont le poids est plus élevé obtiennent une part proportionnellement plus importante d&#39;une ressource partagée dans le temps (CPU, IO). Ce paramètre est ignoré par le planificateur par défaut `fifo`. Une valeur négative ou nulle (`<= 0`) n&#39;a pas de sens pour le partage équitable et est remplacée par la valeur par défaut `1.0`.
 
+## window_sliding_aggregation_min_frame_rows {#window_sliding_aggregation_min_frame_rows}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "Nouveau paramètre. Les fonctions d’agrégation sur de longs cadres de fenêtre glissante sont calculées à partir d’états d’agrégation partiels fusionnés."}]}]} />
+
+Taille minimale du cadre de fenêtre, en lignes, à partir de laquelle une fonction d’agrégation sur un cadre dont le début est mobile, par exemple `sum(x) OVER (ORDER BY t ROWS BETWEEN 10000 PRECEDING AND CURRENT ROW)`, est calculée à partir d’états d’agrégation partiels fusionnés, au lieu de réagréger toutes les lignes du cadre pour chaque ligne. Le coût par ligne n’augmente ainsi plus avec la taille du cadre.
+
+Ce paramètre s’applique aux fonctions d’agrégation dont l’état est petit et de taille fixe, comme `sum`, `avg`, `min`, `max` ou `stddevPop` sur des nombres. Les autres fonctions, les cadres commençant à `UNBOUNDED PRECEDING` et les cadres plus courts sont calculés comme auparavant. Les résultats des fonctions sur des valeurs à virgule flottante peuvent différer sur les derniers chiffres, comme entre un `GROUP BY` exécuté sur un seul fil d’exécution et sur plusieurs.
+
+Valeurs possibles :
+
+* 0 — Désactivé.
+* Un entier positif — Taille minimale du cadre, en lignes, à partir de laquelle le calcul s’effectue à partir d’états d’agrégation partiels.
+
 ## workload {#workload}
 
 <SettingsInfoBlock type="String" default_value="default" />

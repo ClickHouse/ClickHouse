@@ -378,9 +378,9 @@ La dépendance comme l’élément dépendant peuvent chacun sauter des créneau
 
 #### Utilisation de DEPENDS ON pour le traitement de flux par lots {#using-depends-on-for-batched-stream-processing}
 
-Si `REFRESH EVERY` n’est pas utilisé, la vue dépendante X se rafraîchit si toutes ses dépendances ont été rafraîchies au moins une fois depuis le dernier rafraîchissement de X. `REFRESH AFTER T` ajoute un délai : la vue dépendante commencera à se rafraîchir T unités de temps après qu’une dépendance a terminé un rafraîchissement.
+Si `REFRESH EVERY` n’est pas utilisé, la vue dépendante X se rafraîchit si toutes ses dépendances ont été rafraîchies au moins une fois depuis le dernier rafraîchissement de X. `REFRESH AFTER T` ajoute un délai : la vue dépendante commencera à se rafraîchir T unités de temps après qu’une dépendance a terminé un rafraîchissement.
 
-Les dépendances circulaires sont autorisées et utiles. Considérez ce graphe de vues matérialisées actualisables :
+Les dépendances circulaires sont autorisées et utiles. Considérez ce graphe de vues matérialisées actualisables :
 
 1. X prend un lot de lignes d’un flux et les place dans une table.
 2. Ensuite, Y et Z lisent tous deux dans cette table, effectuent des agrégations différentes et ajoutent les résultats à d’autres tables.
@@ -400,7 +400,7 @@ Les dépendances circulaires sont autorisées et utiles. Considérez ce graphe d
             └─┘ └─┘
 ```
 
-Exemple complet :
+Exemple complet :
 
 ```sql
 CREATE TABLE current_batch (t UInt64, v Int64) ENGINE ReplicatedMergeTree ORDER BY t;
@@ -420,7 +420,7 @@ SYSTEM REFRESH VIEW current_batch_v;
 
 Les chaînes plus longues fonctionnent également.
 
-Cela ne fonctionne correctement que lorsque la coordination du rafraîchissement est activée, c’est-à-dire lorsque les vues se trouvent dans une base de données Replicated ou Shared database. Sans coordination, le redémarrage du serveur interrompt le cycle, ce qui nécessite un `SYSTEM REFRESH VIEW` manuel après chaque redémarrage, plutôt qu’une seule fois après la création des vues.
+Cela ne fonctionne correctement que lorsque la coordination du rafraîchissement est activée, c’est-à-dire lorsque les vues se trouvent dans une base de données Replicated ou Shared database. Sans coordination, le cycle survit également à un redémarrage du serveur, mais seulement une fois que chaque vue qui en fait partie a persisté l’état d’un rafraîchissement terminé : si aucun n’est trouvé au redémarrage, chaque vue reste en attente des autres, et il faut donc relancer manuellement le `SYSTEM REFRESH VIEW` ci-dessus. Les vues d’une base de données `Ordinary`, `Memory` ou `Lazy`, ainsi que les vues dont la cible ne conserve ses données qu’en mémoire, est une table `TimeSeries` ou une table `Distributed` avec un shard local, ne le persistent jamais ; pour elles, cette commande est donc nécessaire après chaque redémarrage, et non une seule fois après la création des vues.
 
 ### Paramètres de rafraîchissement {#refresh-settings}
 

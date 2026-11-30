@@ -71,6 +71,16 @@ import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/Exp
 
 Учитывать управление параллелизмом на сервере (см. глобальные настройки сервера `concurrent_threads_soft_limit_num` и `concurrent_threads_soft_limit_ratio_to_cores`). Если отключено, позволяет использовать больше потоков, даже если сервер перегружен (не рекомендуется для обычной работы и в основном требуется для тестов).
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка, позволяющая потокам, анализирующим индексы, занимать слоты CPU. Значение по умолчанию сохраняется независимо от `compatibility`."}]}]} />
+
+Занимать слоты CPU механизма управления параллелизмом сервера или планировщика рабочих нагрузок (если определён ресурс CPU) для потоков, анализирующих индексы таблиц `MergeTree` (см. `max_threads_for_indexes`). Поток запускается только для выданного слота CPU, поэтому при перегрузке сервера анализ выполняется меньшим числом потоков. Если настройка отключена, анализ всегда использует все свои потоки.
+
+Применяется, только если включена настройка `use_concurrency_control`.
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

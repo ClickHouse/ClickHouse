@@ -1454,6 +1454,51 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## removeGarbageParametersFromURL {#removeGarbageParametersFromURL}
+
+引入版本：v26.12.0
+
+移除值看起来像随机标记的 URL 参数，例如会话 ID、签名、哈希值和 JWT。
+
+当以下两个条件同时满足时，该值会被移除：
+
+* 该值是至少 16 个数字位的十六进制串，或不含填充且至少 11 个字符的 base64 串。仅由十六进制数字位组成的值按十六进制检查。base64 可以使用标准字符集或 URL 安全字符集，末尾最多可带两个 `=` 作为填充。它可以按 `.` 拆分为若干段，每段至少 11 个字符 (如 JWT) ，且最后一段可以为空。
+* 其字符直方图接近均匀分布，即字母、数字位和其他字符的出现比例与随机字符串相当，且没有任何字符的重复频率明显高于随机字符串。
+
+被移除的参数会连同其相邻的一个 `&` 一并移除。`?` 和 `#` 分隔符会保留，这一点与 `cutURLParameter` 相同。
+
+不含 `=` 的参数会被保留。值不会被解码，因此 `%2B`、`%2F` 和 `%3D` 不算作 base64 字符。
+
+混合字母和数字位的短值 (例如 `BlackFriday2024`) 可能被视为随机值而被移除。
+
+**语法**
+
+```sql
+removeGarbageParametersFromURL(url)
+```
+
+**参数**
+
+* `url` — URL。[`String`](/zh/reference/data-types/string)
+
+**返回值**
+
+返回移除了取值看似随机的参数后的 URL。[`String`](/zh/reference/data-types/string)
+
+**示例**
+
+**使用示例**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en&ts=1458904227333') AS url;
+```
+
+```response title=Response
+┌─url───────────────────────────────────────────┐
+│ https://example.com/?lang=en&ts=1458904227333 │
+└───────────────────────────────────────────────┘
+```
+
 ## topLevelDomain {#topLevelDomain}
 
 引入版本：v1.1.0

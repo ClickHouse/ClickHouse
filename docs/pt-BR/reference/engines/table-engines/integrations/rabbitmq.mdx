@@ -128,7 +128,7 @@ Configuração adicional:
 
 `SELECT` não é particularmente útil para ler mensagens (exceto para depuração), porque cada mensagem só pode ser lida uma vez. É mais prático criar fluxos em tempo real usando [visões materializadas](/pt-BR/reference/statements/create/view). Para isso:
 
-1. Use o motor para criar um consumidor RabbitMQ e trate-o como um fluxo de dados.
+1. Use o motor para criar um consumidor RabbitMQ e trate-o como um stream de dados.
 2. Crie uma tabela com a estrutura desejada.
 3. Crie uma visão materializada que converta os dados do motor e os grave em uma tabela criada anteriormente.
 
@@ -152,7 +152,7 @@ A configuração `rabbitmq_queue_base` pode ser usada nos seguintes casos:
 * para possibilitar a restauração da leitura a partir de determinadas filas duráveis quando nem todas as mensagens tiverem sido consumidas com sucesso. Para retomar o consumo de uma fila específica, defina seu nome na configuração `rabbitmq_queue_base` e não especifique `rabbitmq_num_consumers` nem `rabbitmq_num_queues` (o padrão é 1). Para retomar o consumo de todas as filas que foram declaradas para uma tabela específica, basta especificar as mesmas configurações: `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`. Por padrão, os nomes das filas serão exclusivos para as tabelas.
 * para reutilizar filas, já que elas são declaradas como duráveis e não são excluídas automaticamente. (Podem ser excluídas por qualquer uma das ferramentas de CLI do RabbitMQ.)
 
-Para melhorar o desempenho, as mensagens recebidas são agrupadas em blocos do tamanho de [max&#95;insert&#95;block&#95;size](/pt-BR/reference/settings/session-settings/max-insert#max_insert_block_size). Se o bloco não tiver sido formado dentro de [stream&#95;flush&#95;interval&#95;ms](/pt-BR/reference/settings/session-settings/stream#stream_flush_interval_ms) milissegundos, os dados serão descarregados para a tabela independentemente de o bloco estar completo.
+Para melhorar o desempenho, as mensagens recebidas são agrupadas em blocos do tamanho de [max&#95;insert&#95;block&#95;size](/pt-BR/reference/settings/session-settings/max-insert#max_insert_block_size). Se o bloco não tiver sido formado dentro de [stream&#95;flush&#95;interval&#95;ms](/pt-BR/reference/settings/session-settings/stream#stream_flush_interval_ms) milissegundos, os dados serão descarregados para a tabela independentemente de o bloco estar completo. O broker envia a cada consumidor no máximo 65535 mensagens não confirmadas por fila (menos quando há várias filas); portanto, um bloco também é finalizado quando essa quantidade de mensagens tiver sido lida e não houver nenhuma pendente.
 
 Se as configurações `rabbitmq_num_consumers` e/ou `rabbitmq_num_queues` forem especificadas junto com `rabbitmq_exchange_type`, então:
 

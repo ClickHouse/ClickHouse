@@ -420,7 +420,7 @@ SYSTEM REFRESH VIEW current_batch_v;
 
 Las cadenas más largas también funcionan.
 
-Esto solo funciona bien cuando la coordinación de actualización está habilitada, es decir, cuando las vistas están en una base de datos Replicated o Shared. Sin coordinación, un reinicio del servidor interrumpe el ciclo, por lo que se requiere un `SYSTEM REFRESH VIEW` manual después de cada reinicio, en lugar de solo una vez tras crear las vistas.
+Esto solo funciona bien cuando la coordinación de actualización está habilitada, es decir, cuando las vistas están en una base de datos Replicated o Shared. Sin coordinación, el ciclo también sobrevive a un reinicio del servidor, pero solo si cada una de sus vistas ya ha persistido el estado de una actualización completada: si al reiniciar no se encuentra ninguno, todas las vistas quedan esperando a las demás, por lo que vuelve a ser necesario el `SYSTEM REFRESH VIEW` manual indicado arriba. Las vistas de una base de datos `Ordinary`, `Memory` o `Lazy`, así como las vistas cuyo destino conserva sus datos solo en memoria, es una tabla `TimeSeries` o es una tabla `Distributed` con un segmento local, nunca lo persisten, por lo que en su caso es necesario después de cada reinicio, en lugar de solo una vez tras crear las vistas.
 
 ### Parámetros de actualización {#refresh-settings}
 

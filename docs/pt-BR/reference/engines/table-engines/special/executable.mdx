@@ -12,14 +12,16 @@ doc_type: 'reference'
 
 Os motores de tabela `Executable` e `ExecutablePool` permitem definir uma tabela cujas linhas são geradas por um script que você define (ao gravar linhas em **stdout**). O script executável é armazenado no diretório `user_scripts` e pode ler dados de qualquer origem.
 
+<Note>
+  Com a configuração do servidor [`filesystem_isolation`](/pt-BR/reference/settings/server-settings/settings/other#filesystem_isolation), habilitada pelo `config.xml` instalado pelos pacotes, o script é executado no sistema de arquivos isolado do servidor. Ele pode ser iniciado a partir de `user_scripts_path`, mas seu interpretador, as bibliotecas de que ele precisa e os arquivos que ele lê precisam ficar visíveis por meio de `filesystem_isolation_paths`. A imagem Docker padrão, construída `FROM scratch`, não possui shell nem interpretador. Consulte [UDFs executáveis com isolamento de sistema de arquivos](/pt-BR/reference/functions/regular-functions/udf#filesystem-isolation).
+</Note>
+
 * Tabelas `Executable`: o script é executado em cada consulta
 * Tabelas `ExecutablePool`: mantêm um pool de processos persistentes e usam processos desse pool para leituras
 
 Opcionalmente, é possível incluir uma ou mais consultas de entrada que transmitem seus resultados para **stdin**, para que o script possa lê-los.
 
-<div id="creating-an-executable-table">
-  ## Criando uma tabela `Executable`
-</div>
+## Criando uma tabela `Executable` {#creating-an-executable-table}
 
 O mecanismo de tabela `Executable` requer dois parâmetros: o nome do script e o formato dos dados de entrada. Opcionalmente, é possível passar uma ou mais consultas de entrada:
 
@@ -101,9 +103,7 @@ SELECT * FROM my_executable_table
 └───┴────────────┘
 ```
 
-<div id="passing-query-results-to-a-script">
-  ## Passando resultados de consulta para um script
-</div>
+## Passando resultados de consulta para um script {#passing-query-results-to-a-script}
 
 Os usuários do site Hacker News deixam comentários. O Python inclui um kit de ferramentas de processamento de linguagem natural (`nltk`) com um `SentimentIntensityAnalyzer` para determinar se os comentários são positivos, negativos ou neutros, inclusive atribuindo um valor entre -1 (um comentário muito negativo) e 1 (um comentário muito positivo). Vamos criar uma tabela `Executable` que calcula o sentimento dos comentários do Hacker News usando `nltk`.
 
@@ -202,9 +202,7 @@ A resposta é assim:
 └──────────┴───────────┘
 ```
 
-<div id="creating-an-executablepool-table">
-  ## Criando uma tabela `ExecutablePool`
-</div>
+## Criando uma tabela `ExecutablePool` {#creating-an-executablepool-table}
 
 A sintaxe de `ExecutablePool` é semelhante à de `Executable`, mas há algumas configurações importantes exclusivas de uma tabela `ExecutablePool`:
 

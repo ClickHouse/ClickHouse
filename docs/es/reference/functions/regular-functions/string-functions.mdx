@@ -1424,6 +1424,156 @@ SELECT endsWithUTF8('данных', 'ых');
 └──────────────────────────────┘
 ```
 
+## extractHTMLAll {#extractHTMLAll}
+
+Introducido en: v26.12.0
+
+Devuelve todos los fragmentos de un documento HTML que coinciden con un selector CSS, en el orden del documento, de forma similar a `document.querySelectorAll` en JavaScript.
+Si los elementos coincidentes están anidados, se devuelven ambos.
+
+El selector admite un subconjunto de selectores CSS, compatible con `document.querySelector` en los navegadores:
+
+* selectores de tipo y el selector universal: `div`, `*`;
+* identificadores y clases: `#main`, `.item`;
+* selectores de atributo: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`; los valores se comparan distinguiendo entre mayúsculas y minúsculas, excepto en los atributos que el estándar HTML define como no sensibles a mayúsculas y minúsculas (como `type`, `rel`, `lang`, `method`), y este comportamiento se puede sobrescribir con los indicadores `i` y `s`: `[title=hello i]`, `[type=text s]`;
+* combinadores: descendiente (`div p`), hijo (`ul > li`), hermano siguiente (`h2 + p`), hermanos posteriores (`h2 ~ p`);
+* pseudoclases `:first-child`, `:nth-child(an+b)` (también `odd` y `even`), `:not(...)` con una lista de selectores compuestos, `:root`;
+* listas de selectores: `h1, h2`.
+
+El resultado se determina mediante un pseudoelemento opcional al final del selector (como en Scrapy):
+
+* de forma predeterminada, se devuelve el elemento coincidente con sus etiquetas y su contenido (como `outerHTML`);
+* `::text` devuelve el contenido de texto del elemento, extraído según las reglas de la función `extractTextFromHTML`, salvo que el contenido de los elementos `script` y `style` se devuelve tal cual (útil para extraer JSON-LD), y el de `title` y `textarea`, con los espacios en blanco contraídos;
+* `::attr(name)` devuelve el valor del atributo; los elementos que no tienen este atributo se omiten.
+
+El HTML se analiza de forma aproximada en una sola pasada, pero teniendo en cuenta las reglas más importantes de los analizadores sintácticos HTML:
+elementos vacíos (`br`, `img`, ...), etiquetas de cierre automático (`<x/>`), comentarios, `CDATA`, elementos de texto sin procesar (`script`, `style`, `textarea`, `title`),
+elementos sin etiqueta de cierre (`p`, `li`, `td`, `tr`, `option`, ...) y etiquetas de cierre sin su correspondiente etiqueta de apertura.
+Los nombres de etiquetas y atributos no distinguen entre mayúsculas y minúsculas. Si faltan los elementos `html`, `head` y `body`, no se insertan.
+Las entidades HTML no se decodifican; para ello, utilice la función `decodeHTMLComponent`.
+
+**Sintaxis**
+
+```sql
+extractHTMLAll(html, selector)
+```
+
+**Argumentos**
+
+* `html` — Documento o fragmento HTML. [`String`](/es/reference/data-types/string)
+* `selector` — Selector CSS. [`String`](/es/reference/data-types/string)
+
+**Valor devuelto**
+
+Devuelve un array con los fragmentos coincidentes. [`Array(String)`](/es/reference/data-types/array)
+
+**Ejemplos**
+
+**Elementos**
+
+```sql title=Query
+SELECT extractHTMLAll('<ul><li>One<li>Two</ul>', 'li')
+```
+
+```response title=Response
+['<li>One','<li>Two']
+```
+
+**Enlaces**
+
+```sql title=Query
+SELECT extractHTMLAll('<a href="/a">A</a> <a name="x">X</a> <a href="/b">B</a>', 'a::attr(href)')
+```
+
+```response title=Response
+['/a','/b']
+```
+
+**Celdas de tabla**
+
+```sql title=Query
+SELECT extractHTMLAll('<table><tr><td>1<td>2<tr><td>3<td>4</table>', 'tr > td:nth-child(2)::text')
+```
+
+```response title=Response
+['2','4']
+```
+
+## extractHTMLOne {#extractHTMLOne}
+
+Introducido en: v26.12.0
+
+Devuelve el primer fragmento de un documento HTML que coincide con un selector CSS, de forma similar a `document.querySelector` en JavaScript.
+Devuelve una cadena vacía si no hay ninguna coincidencia.
+
+El selector admite un subconjunto de los selectores CSS, compatible con `document.querySelector` en los navegadores:
+
+* selectores de tipo y el selector universal: `div`, `*`;
+* identificadores y clases: `#main`, `.item`;
+* selectores de atributo: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`; los valores se comparan distinguiendo entre mayúsculas y minúsculas, excepto en los atributos que el estándar HTML define como no sensibles a mayúsculas y minúsculas (como `type`, `rel`, `lang`, `method`), y este comportamiento se puede sobrescribir con los indicadores `i` y `s`: `[title=hello i]`, `[type=text s]`;
+* combinadores: descendiente (`div p`), hijo (`ul > li`), hermano siguiente (`h2 + p`), hermano posterior (`h2 ~ p`);
+* pseudoclases `:first-child`, `:nth-child(an+b)` (también `odd` y `even`), `:not(...)` con una lista de selectores compuestos, `:root`;
+* listas de selectores: `h1, h2`.
+
+El resultado se determina mediante un pseudoelemento opcional al final del selector (como en Scrapy):
+
+* de forma predeterminada, se devuelve el elemento coincidente con sus etiquetas y su contenido (como `outerHTML`);
+* `::text` devuelve el contenido de texto del elemento, extraído según las reglas de la función `extractTextFromHTML`, salvo que el contenido de los elementos `script` y `style` se devuelve tal cual (útil para extraer JSON-LD) y el de `title` y `textarea`, con los espacios en blanco contraídos;
+* `::attr(name)` devuelve el valor del atributo; los elementos sin este atributo se omiten.
+
+El HTML se analiza de forma aproximada en una sola pasada, pero teniendo en cuenta las reglas más importantes de los analizadores sintácticos de HTML:
+elementos vacíos (`br`, `img`, ...), etiquetas de cierre automático (`<x/>`), comentarios, `CDATA`, elementos de texto sin procesar (`script`, `style`, `textarea`, `title`),
+elementos sin etiqueta de cierre (`p`, `li`, `td`, `tr`, `option`, ...) y etiquetas de cierre sin pareja.
+Los nombres de etiquetas y atributos no distinguen entre mayúsculas y minúsculas. Si faltan los elementos `html`, `head` y `body`, no se insertan.
+Las entidades HTML no se decodifican; para ello, utilice la función `decodeHTMLComponent`.
+
+**Sintaxis**
+
+```sql
+extractHTMLOne(html, selector)
+```
+
+**Argumentos**
+
+* `html` — documento o fragmento HTML. [`String`](/es/reference/data-types/string)
+* `selector` — selector CSS. [`String`](/es/reference/data-types/string)
+
+**Valor devuelto**
+
+Devuelve el primer fragmento coincidente o una cadena vacía. [`String`](/es/reference/data-types/string)
+
+**Ejemplos**
+
+**Elemento**
+
+```sql title=Query
+SELECT extractHTMLOne('<ul><li>One</li><li class="x">Two</li></ul>', 'li.x')
+```
+
+```response title=Response
+<li class="x">Two</li>
+```
+
+**Texto**
+
+```sql title=Query
+SELECT extractHTMLOne('<html><head><title>Hello</title></head><body><h1>Title <b>here</b></h1></body></html>', 'h1::text')
+```
+
+```response title=Response
+Title here
+```
+
+**Atributo**
+
+```sql title=Query
+SELECT extractHTMLOne('<meta property="og:image" content="https://example.com/a.png">', 'meta[property="og:image"]::attr(content)')
+```
+
+```response title=Response
+https://example.com/a.png
+```
+
 ## extractTextFromHTML {#extractTextFromHTML}
 
 Introducido en: v21.3.0

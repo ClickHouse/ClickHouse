@@ -1454,6 +1454,51 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## removeGarbageParametersFromURL {#removeGarbageParametersFromURL}
+
+Introduit dans : v26.12.0
+
+Supprime les paramètres d’URL dont les valeurs ressemblent à des jetons aléatoires, tels que des ID de session, des signatures, des valeurs de hachage et des JWT.
+
+Une valeur est supprimée lorsque les deux conditions suivantes sont remplies :
+
+* Elle est en hexadécimal d’au moins 16 chiffres, ou en base64 d’au moins 11 caractères sans remplissage. Une valeur composée uniquement de chiffres hexadécimaux est traitée comme de l’hexadécimal. Le base64 peut utiliser l’alphabet standard ou l’alphabet compatible avec les URL, avec jusqu’à deux `=` de remplissage. La valeur peut être divisée par `.` en segments d’au moins 11 caractères chacun, comme dans un JWT, et le dernier segment peut être vide.
+* Son histogramme de symboles est proche d’une distribution uniforme. Les lettres, les chiffres et les autres symboles apparaissent dans les mêmes proportions que dans une chaîne aléatoire, et aucun symbole ne se répète beaucoup plus souvent que dans une telle chaîne.
+
+Un paramètre supprimé est retiré avec l’un des `&` adjacents. Les délimiteurs `?` et `#` sont conservés, comme avec `cutURLParameter`.
+
+Les paramètres sans `=` sont conservés. Les valeurs ne sont pas décodées : `%2B`, `%2F` et `%3D` ne sont donc pas considérés comme des symboles base64.
+
+Les valeurs courtes mêlant lettres et chiffres, comme `BlackFriday2024`, peuvent sembler aléatoires et être supprimées.
+
+**Syntaxe**
+
+```sql
+removeGarbageParametersFromURL(url)
+```
+
+**Arguments**
+
+* `url` — URL. [`String`](/fr/reference/data-types/string)
+
+**Valeur renvoyée**
+
+Renvoie l’URL sans les paramètres dont les valeurs semblent aléatoires. [`String`](/fr/reference/data-types/string)
+
+**Exemples**
+
+**Exemple d’utilisation**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en&ts=1458904227333') AS url;
+```
+
+```response title=Response
+┌─url───────────────────────────────────────────┐
+│ https://example.com/?lang=en&ts=1458904227333 │
+└───────────────────────────────────────────────┘
+```
+
 ## topLevelDomain {#topLevelDomain}
 
 Introduit dans : v1.1.0

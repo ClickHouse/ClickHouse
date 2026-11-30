@@ -2120,6 +2120,21 @@ N번째 데이터 패킷에서 데이터를 보내는 대신 알 수 없는 패�
 
 `fair` 워크로드 스케줄러에서 사용하는, 워크로드 내 쿼리의 기본 스케줄링 가중치입니다(`scheduler` 워크로드 설정 참조). 동일한 워크로드 내에서 쿼리끼리 경쟁할 때 가중치가 높은 쿼리일수록 시간 공유 리소스(CPU, IO)를 그에 비례하여 더 많이 할당받습니다. 기본 스케줄러인 `fifo`에서는 이 설정이 무시됩니다. 0 이하의 값(`<= 0`)은 공정 분배에서 의미가 없으므로 기본값인 `1.0`으로 처리됩니다.
 
+## window_sliding_aggregation_min_frame_rows {#window_sliding_aggregation_min_frame_rows}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "새 설정입니다. 긴 슬라이딩 윈도우 프레임에 대한 집계 함수는 머지된 부분 집계 상태로부터 계산됩니다."}]}]} />
+
+시작 지점이 이동하는 프레임에 대한 집계 함수(예: `sum(x) OVER (ORDER BY t ROWS BETWEEN 10000 PRECEDING AND CURRENT ROW)`)를 행마다 프레임의 모든 행을 다시 더하지 않고 머지된 부분 집계 상태(partial aggregation state)로부터 계산하도록 하는 최소 윈도우 프레임 크기(행 단위)입니다. 이 방식을 사용하면 프레임 크기가 커져도 행당 비용이 늘어나지 않습니다.
+
+이 설정은 숫자에 대한 `sum`, `avg`, `min`, `max`, `stddevPop`처럼 고정 크기의 작은 상태를 가지는 집계 함수에 적용됩니다. 그 외의 함수, `UNBOUNDED PRECEDING`에서 시작하는 프레임, 그리고 이보다 짧은 프레임은 기존 방식대로 계산됩니다. 부동 소수점 값에 대한 함수의 결과는 단일 스레드와 여러 스레드에서 실행한 `GROUP BY` 결과가 다를 수 있는 것처럼 마지막 자릿수가 달라질 수 있습니다.
+
+가능한 값:
+
+* 0 — 비활성화됨.
+* 양의 정수 — 부분 집계 상태로부터 계산되는 최소 프레임 크기(행 단위).
+
 ## 워크로드 {#workload}
 
 <SettingsInfoBlock type="String" default_value="default" />

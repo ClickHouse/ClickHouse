@@ -380,7 +380,7 @@ Tanto a dependência quanto o dependente podem, independentemente, pular interva
 
 Se `REFRESH EVERY` não for usado, a visão dependente X será atualizada se todas as suas dependências tiverem sido atualizadas pelo menos uma vez desde a última atualização de X. `REFRESH AFTER T` adiciona um atraso: a dependente iniciará a atualização T unidades de tempo após a dependência concluir uma atualização.
 
-Dependências circulares são permitidas e úteis. Considere este grafo de visões materializadas atualizáveis:
+Dependências circulares são permitidas e úteis. Considere este grafo de views materializadas atualizáveis:
 
 1. X pega um lote de linhas de algum stream e as coloca em uma tabela.
 2. Em seguida, Y e Z leem dessa tabela, fazem agregações diferentes e acrescentam os resultados a outras tabelas.
@@ -420,7 +420,7 @@ SYSTEM REFRESH VIEW current_batch_v;
 
 Cadeias mais longas também funcionam.
 
-Isso só funciona bem quando a coordenação da atualização está habilitada, ou seja, quando as visões estão em um banco de dados Replicated ou Shared. Sem coordenação, a reinicialização do servidor interrompe o ciclo, exigindo um `SYSTEM REFRESH VIEW` manual após cada reinicialização, em vez de apenas uma vez após a criação das visões.
+Isso só funciona bem quando a coordenação da atualização está habilitada, ou seja, quando as visões estão em um banco de dados Replicated ou Shared. Sem coordenação, o ciclo também sobrevive a uma reinicialização do servidor, mas somente depois que cada visão nele tiver persistido o estado de uma atualização concluída: se, na reinicialização, nenhuma visão tiver esse estado persistido, cada uma ficará aguardando as outras, e o `SYSTEM REFRESH VIEW` manual acima será necessário novamente. Visões em um banco de dados `Ordinary`, `Memory` ou `Lazy`, bem como visões cujo destino mantém os dados apenas em memória, é uma tabela `TimeSeries` ou é uma tabela `Distributed` com um shard local, nunca persistem esse estado; portanto, para elas, o comando é necessário após cada reinicialização, e não apenas uma vez após a criação das visões.
 
 ### Configurações de atualização {#refresh-settings}
 

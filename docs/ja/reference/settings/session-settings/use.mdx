@@ -71,6 +71,16 @@ DateTime 文字列の値を解釈する際に、server timezone ではなくク�
 
 サーバーの同時実行制御 (グローバルなサーバー設定 `concurrent_threads_soft_limit_num` および `concurrent_threads_soft_limit_ratio_to_cores` を参照) を適用します。無効にすると、サーバーが過負荷状態でもより多くのスレッドを使用できるようになります (通常の用途では推奨されず、主にテストで必要になります) 。
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "索引を解析するスレッド用に CPU スロットを取得する新しい設定です。`compatibility` の値に関係なく、デフォルト値のままとなります。"}]}]} />
+
+`MergeTree` テーブルの索引を解析するスレッド (`max_threads_for_indexes` を参照) 用に、サーバーの同時実行制御から CPU スロットを取得します。CPU リソースが定義されている場合は、ワークロードスケジューラから取得します。スレッドは付与済みの CPU スロットの分だけ起動されるため、サーバーが過負荷状態のときは、解析に使用されるスレッド数が少なくなります。無効の場合、解析には常にすべてのスレッドが使用されます。
+
+この設定は、`use_concurrency_control` が有効な場合にのみ適用されます。
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -2132,6 +2132,21 @@ transação nesta réplica. Ao expirar esse tempo, eles lançam `TIMEOUT_EXCEEDE
 
 Peso base de agendamento da consulta dentro de sua carga de trabalho, usado pelo scheduler de carga de trabalho `fair` (veja a configuração de carga de trabalho `scheduler`). Consultas com peso maior recebem uma parcela proporcionalmente maior de um recurso compartilhado por tempo (CPU, E/S) quando competem dentro da mesma carga de trabalho. É ignorado pelo scheduler padrão `fifo`. Um valor não positivo (`<= 0`) não faz sentido para a divisão justa e é tratado como o padrão `1.0`.
 
+## window_sliding_aggregation_min_frame_rows {#window_sliding_aggregation_min_frame_rows}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "Nova configuração. Funções de agregação sobre quadros longos de janela deslizante são calculadas a partir de estados de agregação parciais mesclados."}]}]} />
+
+O menor quadro de janela, em linhas, a partir do qual uma função de agregação sobre um quadro com início móvel (por exemplo, `sum(x) OVER (ORDER BY t ROWS BETWEEN 10000 PRECEDING AND CURRENT ROW)`) é calculada a partir de estados de agregação parciais mesclados, em vez de somar novamente todas as linhas do quadro a cada linha. Dessa forma, o custo por linha não cresce com o tamanho do quadro.
+
+Aplica-se a funções de agregação com um estado pequeno e de tamanho fixo, como `sum`, `avg`, `min`, `max` ou `stddevPop` sobre números. Outras funções, quadros que começam em `UNBOUNDED PRECEDING` e quadros mais curtos continuam sendo calculados como antes. Os resultados de funções sobre valores de ponto flutuante podem diferir nos últimos dígitos, assim como ocorre entre um `GROUP BY` executado em uma única thread e em várias threads.
+
+Valores possíveis:
+
+* 0 — Desabilitado.
+* Um inteiro positivo — O menor quadro, em linhas, calculado a partir de estados de agregação parciais.
+
 ## workload {#workload}
 
 <SettingsInfoBlock type="String" default_value="default" />

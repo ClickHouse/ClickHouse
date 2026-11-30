@@ -3880,7 +3880,7 @@ Tiempo total que los hilos han dedicado a ejecutar el trabajo propiamente dicho.
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-Cuenta el número total de veces que se han tomado prestados hilos del pool global de hilos para ampliar los pools de hilos locales.
+Cuenta el número total de veces que los pools de hilos locales se han ampliado con un hilo tomado prestado del pool global de hilos o, en el caso de los pools que atienden conexiones, con un hilo nuevo.
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3896,11 +3896,11 @@ Tiempo total que los hilos han pasado esperando bloqueos en los pools de hilos l
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-Cuenta el número total de veces que los hilos se han devuelto al pool global de hilos desde los pools locales de hilos.
+Cuenta el número total de veces que los pools locales de hilos han liberado un hilo, ya sea devolviéndolo al pool global de hilos o, en el caso de los pools que atienden conexiones, finalizándolo.
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-Tiempo total que los pools locales de hilos han pasado esperando para obtener prestado un hilo del pool global.
+Tiempo total que los pools locales de hilos han pasado esperando para obtener prestado un hilo del pool global o, en el caso de los pools que atienden conexiones, para crear uno.
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -5526,6 +5526,10 @@ Cuántas veces falló la actualización de las vistas materializadas actualizabl
 
 Número de veces que se actualizaron las vistas materializadas actualizables
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+Número de veces que una vista materializada actualizable no pudo persistir el estado de la programación de su actualización, por lo que la transición de estado de la programación no se aplicó y se volverá a intentar
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 Cuántas veces falló un SELECT de una vista materializada actualizable y se reintentó una SYNC REPLICA implícita
@@ -5657,6 +5661,10 @@ Número de veces que falló la descarga de una parte de datos desde una réplica
 ### ReplicatedPartFetches {#replicatedpartfetches}
 
 Número de veces que se descargó una parte de datos desde una réplica de una tabla ReplicatedMergeTree.
+
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+Número de veces que no se pudo iniciar la recuperación de una parte de datos porque ninguna réplica activa de una tabla ReplicatedMergeTree tenía (todavía) la parte o una parte que la abarcara. Suele ser transitorio: la parte aún no se ha publicado o se fusionó en una parte más grande, que es la que se recupera en su lugar.
 
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 

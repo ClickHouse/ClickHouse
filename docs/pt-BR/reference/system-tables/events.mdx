@@ -3880,7 +3880,7 @@ Tempo total que as threads passaram executando o trabalho propriamente dito.
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-Conta o número total de vezes em que threads foram emprestadas do pool global de threads para expandir os pools locais de threads.
+Conta o número total de vezes em que os pools locais de threads foram expandidos com uma thread emprestada do pool global de threads ou, no caso dos pools que atendem conexões, com uma nova thread.
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3896,11 +3896,11 @@ Tempo total que as threads passaram aguardando locks nos pools de threads locais
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-Conta o número total de vezes que threads foram devolvidas dos pools locais de threads ao pool global de threads.
+Conta o número total de vezes que pools locais de threads liberaram uma thread, devolvendo-a ao pool global de threads ou, no caso dos pools que atendem conexões, encerrando-a.
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-Tempo total que os pools de threads locais passaram aguardando para obter uma thread emprestada do pool global.
+Tempo total que os pools de threads locais passaram aguardando para obter uma thread emprestada do pool global ou, no caso dos pools que atendem conexões, para criar uma.
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -5526,6 +5526,10 @@ Quantas vezes as views materializadas atualizáveis falharam ao serem atualizada
 
 Número de vezes que as views materializadas atualizáveis foram atualizadas
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+Número de vezes que uma view materializada atualizável não conseguiu persistir o estado do seu agendamento de atualização; com isso, a transição de estado do agendamento não foi aplicada e será tentada novamente
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 Número de vezes que um SELECT em uma view materializada atualizável falhou e tentou novamente uma SYNC REPLICA implícita
@@ -5657,6 +5661,10 @@ Número de vezes em que falhou o download de uma parte de dados de uma réplica 
 ### ReplicatedPartFetches {#replicatedpartfetches}
 
 Número de vezes que uma parte de dados foi baixada de uma réplica de uma tabela ReplicatedMergeTree.
+
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+Número de vezes em que a obtenção de uma parte de dados não pôde ser iniciada porque nenhuma réplica ativa de uma tabela ReplicatedMergeTree tinha (ainda) a parte ou uma parte que a abrangesse. Geralmente, é uma situação transitória: a parte ainda não foi publicada ou foi mesclada em uma parte maior, que é obtida em seu lugar.
 
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 

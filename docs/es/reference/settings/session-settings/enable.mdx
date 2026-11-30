@@ -783,6 +783,70 @@ Un servidor de una versión anterior no puede adjuntar una tabla con códecs de 
 
 Habilita el códec de compresión `SZ3`.
 
+## enable_table_namespaces {#enable_table_namespaces}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nuevo ajuste experimental para la resolución de identificadores de tabla con puntos teniendo en cuenta los espacios de nombres."}]}]} />
+
+Permite resolver identificadores de tabla con puntos teniendo en cuenta los espacios de nombres.
+
+Cuando el parámetro de configuración está habilitado, una ruta de tabla con puntos como `db.ns.table` en una expresión de tabla hace referencia a la tabla `ns.table`
+de la base de datos `db`, igual que el nombre entre comillas ``db.`ns.table` ``. Sin este parámetro de configuración, una consulta que lee de una
+expresión de tabla así se rechaza con `INVALID_IDENTIFIER` y es necesario usar el nombre entre comillas. La comprobación la realiza
+el analizador sobre la expresión de tabla tal como está escrita. Las sentencias que nombran directamente su tabla de destino (`INSERT`,
+`CREATE`, `DROP`, `ALTER`, `DESCRIBE` y similares) aceptan la ruta independientemente del parámetro de configuración. Las sentencias que
+el servidor reescribe antes del análisis, como `SHOW ... WHERE` o una mutación, también pueden aceptar la ruta.
+Una definición almacenada (la consulta de una vista o de una vista materializada, una restricción, una función SQL) se comprueba
+como una consulta, cada vez que se analiza y con los ajustes vigentes en ese momento: los del usuario que lee la vista,
+inserta en la tabla o llama a la función. El `TTL` de una tabla se analiza con los ajustes del servidor, y una vista materializada
+actualizable no se actualiza con los ajustes de la sesión que la creó, por lo que un ajuste de sesión no
+se aplica en estos casos. Para que una definición no dependa de estos ajustes, use el nombre entre comillas o añada
+`SETTINGS enable_table_namespaces = 1` a la consulta que contiene; la cláusula se ignora para un usuario
+con `readonly = 1`, mientras que el nombre entre comillas funciona para todos. Una definición se almacena con el nombre entre comillas, por lo que, una vez
+cargada a partir del texto almacenado (tras un reinicio o un `ATTACH`), una ruta en una de sus expresiones de tabla ya no necesita
+el parámetro de configuración.
+Cuando el parámetro de configuración está habilitado, el analizador además:
+
+* resuelve un nombre de dos partes `a.b` en una expresión de tabla como la tabla `b` de la base de datos `a`, y también como la tabla `a.b`
+  de la base de datos actual si esa base de datos admite espacios de nombres de tablas (un catálogo de lago de datos) y `a` no es
+  `system`. Falla con `AMBIGUOUS_IDENTIFIER` cuando ambas existen y el usuario tiene acceso a las dos;
+  si el usuario solo tiene acceso a una de ellas, se usa esa. La base de datos `a` debe existir;
+  si no existe, la consulta falla con `UNKNOWN_DATABASE` aunque exista la tabla `a.b`.
+  La interpretación con la base de datos actual no se aplica al SQL almacenado en definiciones (cuerpos de vistas y de vistas materializadas,
+  condiciones de políticas de filas, mutaciones, expresiones `DEFAULT` / `MATERIALIZED` / `ALIAS` de columnas,
+  consultas de origen de diccionarios `ClickHouse` ejecutadas en el mismo servidor, cuerpos de funciones SQL, las consultas
+  de entrada de una tabla `Executable` o `ExecutablePool`, el argumento de consulta de la función de tabla cuando
+  se crea una tabla con `CREATE TABLE ... AS f(...)` y cuando se lee), donde `a.b` siempre es
+  la tabla `b` de la base de datos `a`,
+  salvo en el argumento de consulta de las funciones de tabla `view`, `viewIfPermitted`, `eval`, `obfuscate`,
+  `explain` y `executable` que dicho SQL invoca. Tampoco se aplica a una tabla que un motor lee
+  por su nombre almacenado: una tabla de una tabla `Merge` o de la función de tabla `merge`, la tabla que
+  la función de tabla `loop` lee por su nombre, y la tabla que
+  una tabla `Distributed` o las funciones de tabla `remote` / `cluster` leen de un segmento que el initiator
+  planifica por sí mismo (su réplica local con `prefer_localhost_replica`, o un segmento que recibe un plan de consulta
+  serializado). Un segmento que recibe la consulta como texto la interpreta con su propia base de datos actual. Un filtro
+  de `additional_table_filters` aplicado a dicha tabla también se interpreta tal como está escrito. En el caso de `loop`, ocurre lo mismo con
+  un filtro de `additional_result_filter`. Una tabla `Buffer` sobre
+  dicha tabla (por ejemplo, sobre una tabla `Distributed`) lee las filas que aún conserva mediante una consulta
+  generada a partir de la consulta que la invoca, y los nombres de tablas de esa consulta también se interpretan tal como están escritos.
+  Una función de tabla de clúster (`s3Cluster`, `fileCluster`, `urlCluster` y similares) calcula su encabezado
+  a partir de una consulta generada a partir de la consulta que la invoca, y los nombres de tablas de esa consulta también se interpretan tal como están escritos.
+  La tabla temporal de una subconsulta `GLOBAL IN` enviada a los segmentos con un filtro propagado toma su estructura
+  de una consulta generada a partir de la consulta que la invoca, y los nombres de tablas de esa consulta también se interpretan tal como están escritos.
+  Cuando `parallel_distributed_insert_select` ejecuta un `INSERT ... SELECT` desde una tabla `Distributed` (o desde
+  `remote` / `cluster` con el nombre de una tabla) hacia una tabla `Distributed` en los segmentos, la tabla del segmento se lee
+  mediante una consulta reescrita. En la réplica local (con `prefer_localhost_replica`), los nombres de tablas de esa
+  consulta, incluidos los de sus subconsultas, también se interpretan tal como están escritos.
+  Las partes de la consulta que invoca que se resuelven dentro
+  del cuerpo de una función SQL también se interpretan tal como están escritas: una lambda pasada como argumento, una lambda `WITH` que el cuerpo
+  invoca y una CTE a la que hace referencia el cuerpo o dicha lambda. Dicha CTE se sigue interpretando tal como está escrita en sus usos
+  posteriores dentro de la misma consulta;
+* permite que un calificador de columna abarque las partes de dicho nombre de tabla, de modo que `ns.table.column` y
+  `db.ns.table.column` hacen referencia a una columna de la tabla `ns.table`.
+
 ## enable_time_series_aggregate_functions {#enable_time_series_aggregate_functions}
 
 <PrivatePreviewBadge />

@@ -13,7 +13,7 @@ import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
 import { ExperimentalBadge } from "/snippets/fr/components/ExperimentalBadge/ExperimentalBadge.jsx";
 import { CloudNotSupportedBadge } from "/snippets/fr/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
-Par défaut, ClickHouse utilise la compression `lz4` dans la version autogérée et `zstd` dans ClickHouse Cloud.
+Par défaut, ClickHouse compresse les données avec `ZSTD(3)`. Les parts des tables `MergeTree` dont la taille est inférieure à 100 Mio au moment de leur écriture sont compressées avec `LZ4`, plus rapide, puis recompressées avec `ZSTD(3)` lors des fusions, une fois devenues plus volumineuses (voir le paramètre du serveur [compression](/fr/reference/settings/server-settings/settings/other#compression)).
 
 Pour les tables utilisant un moteur de la famille `MergeTree`, vous pouvez modifier la méthode de compression par défaut dans la section [compression](/fr/reference/settings/server-settings/settings/other#compression) d’une configuration de serveur.
 
@@ -53,7 +53,7 @@ Les noms de codecs sont case-insensitive : `CODEC(ZSTD)`, `CODEC(zstd)` et `CODE
 La compression est prise en charge par les moteurs de table suivants :
 
 * Famille [MergeTree](/fr/reference/engines/table-engines/mergetree-family/mergetree). Prend en charge les codecs de compression de colonnes et la sélection de la méthode de compression par défaut via les paramètres de [compression](/fr/reference/settings/server-settings/settings/other#compression).
-* Famille [Log](/fr/reference/engines/table-engines/log-family/index). Utilise par défaut la méthode de compression `lz4` et prend en charge les codecs de compression de colonnes.
+* Famille [Log](/fr/reference/engines/table-engines/log-family/index). Utilise par défaut `ZSTD(3)` et prend en charge les codecs de compression de colonnes.
 * [Set](/fr/reference/engines/table-engines/special/set). Seule la compression par défaut est prise en charge.
 * [Join](/fr/reference/engines/table-engines/special/join). Seule la compression par défaut est prise en charge.
 
@@ -67,7 +67,7 @@ ClickHouse prend en charge les codecs à usage général et les codecs spéciali
 
 ### LZ4 {#lz4}
 
-`LZ4` — [Algorithme de compression de données](https://github.com/lz4/lz4) sans perte utilisé par défaut. Utilise la compression rapide LZ4.
+`LZ4` — [Algorithme de compression de données](https://github.com/lz4/lz4) sans perte. Utilise la compression rapide LZ4. Il est utilisé par défaut pour les petites parts `MergeTree`.
 
 ### LZ4HC {#lz4hc}
 
@@ -85,7 +85,7 @@ Les niveaux de compression élevés sont utiles dans les scénarios asymétrique
 
 `ZXC[(level)]` — algorithme de compression [`zxc`](https://github.com/hellobertrand/zxc) asymétrique avec un `level` configurable. Niveaux possibles : [1, 7]. Niveau par défaut : 3.
 
-`ZXC` sacrifie la vitesse de compression au profit d&#39;une décompression très rapide, avec un taux de compression compris entre `LZ4` et `ZSTD`. Il est bien adapté au modèle « compresser une fois, décompresser plusieurs fois » et offre les décompressions les plus rapides sur les cœurs ARM modernes. Des niveaux plus élevés améliorent la compression, mais la rendent plus lente, tandis que la décompression reste rapide.
+`ZXC` est un codec du même type que `LZ4`, conçu pour le modèle « compresser une fois, décompresser plusieurs fois » : il consacre davantage de temps CPU à la compression et décompresse plus rapidement que `LZ4`. Des niveaux plus élevés améliorent la compression, mais la rendent plus lente, tandis que la décompression reste rapide. Pour une comparaison avec `LZ4` et `ZSTD`, ainsi que pour le choix d&#39;un niveau, consultez [Choisir entre LZ4, ZXC et ZSTD](#choosing-between-lz4-zxc-and-zstd).
 
 <Note>
   Ce codec est en bêta et nécessite `SET enable_zxc_codec = 1` pour être utilisé.
@@ -110,6 +110,100 @@ Un bloc est compressé en fragments indépendants de 64 Kio, chacun formant une 
 ### Obsolète : DEFLATE_QPL {#deflate_qpl}
 
 <CloudNotSupportedBadge />
+
+### Choisir entre LZ4, ZXC et ZSTD {#choosing-between-lz4-zxc-and-zstd}
+
+* `LZ4` compresse et décompresse rapidement, avec un taux de compression modéré. Il est utilisé par défaut pour les petites parts `MergeTree`.
+* `ZSTD` (`ZSTD(3)` est le codec par défaut) offre un bon compromis entre taux de compression et vitesse lorsque la taille des données compte. Avec `ZSTD(1)`, les données sont de 33 % à 47 % plus petites qu&#39;avec `LZ4`, tandis que la table `hits` ci-dessous est compressée 1.5 à 1.7 fois plus lentement et décompressée environ deux fois plus lentement.
+* `ZXC`, avec son niveau par défaut 3, offre un taux de compression proche de celui de `LZ4` : les données sont de 1 % à 22 % plus petites. La compression est environ trois fois plus lente qu&#39;avec `LZ4` et la décompression de 1.3 à 2.4 fois plus rapide, ce qui convient aux données écrites une seule fois et lues à de nombreuses reprises.
+
+Ces chiffres sont issus des mesures ci-dessous. Ils dépendent des données : testez donc un codec sur vos propres tables avant de l&#39;adopter.
+
+#### Comparaison détaillée sur cinq tables {#detailed-comparison-on-five-tables}
+
+Taux de compression de cinq tables, chaque colonne étant compressée avec le même codec :
+
+| Codec     | `hits` | Avis Amazon | OnTime |  NOAA | Bluesky |
+| --------- | -----: | ----------: | -----: | ----: | ------: |
+| `LZ4`     |   4.12 |        1.71 |   2.20 |  6.65 |    2.07 |
+| `LZ4HC`   |   5.70 |        2.41 |   3.49 |  7.91 |    2.29 |
+| `ZXC(1)`  |   3.42 |        1.20 |   2.05 |  5.96 |    1.83 |
+| `ZXC(2)`  |   3.70 |        1.51 |   2.20 |  6.11 |    1.98 |
+| `ZXC(3)`  |   4.45 |        1.85 |   2.81 |  6.85 |    2.09 |
+| `ZXC(4)`  |   4.66 |        2.04 |   2.93 |  6.94 |    2.15 |
+| `ZXC(5)`  |   5.02 |        2.16 |   3.22 |  7.63 |    2.20 |
+| `ZXC(6)`  |   5.78 |        2.63 |   3.62 |  7.98 |    3.10 |
+| `ZXC(7)`  |   6.31 |        2.85 |   4.22 | 11.13 |    3.26 |
+| `ZSTD(1)` |   6.16 |        2.63 |   4.14 | 11.10 |    3.31 |
+| `ZSTD(3)` |   6.68 |        2.93 |   4.27 | 11.23 |    3.34 |
+
+Ces tables sont : `hits` de [ClickBench](https://github.com/ClickHouse/ClickBench) (analyse d’audience web, 100 millions de lignes, 105 colonnes), les [avis Amazon](/fr/get-started/sample-datasets/amazon-reviews) de 2015 (42 millions de lignes, essentiellement du texte), [OnTime](/fr/get-started/sample-datasets/ontime) pour 2013–2022 (56 millions de lignes, 109 colonnes, essentiellement des nombres et des chaînes de caractères `LowCardinality`), [NOAA](/fr/get-started/sample-datasets/noaa) (1.07 milliard de lignes de mesures météorologiques) et 10 millions d’événements Bluesky issus de [JSONBench](https://github.com/ClickHouse/JSONBench), stockés dans une colonne `JSON`.
+
+Vitesse de compression sur la table `hits`, en Mo de données non compressées par seconde sur un cœur CPU :
+
+| Codec     | Intel Xeon 6975P-C | AMD EPYC 9R45 | AWS Graviton4 | AWS Graviton3 |
+| --------- | -----------------: | ------------: | ------------: | ------------: |
+| `LZ4`     |               1180 |          1425 |          1127 |           961 |
+| `LZ4HC`   |               40.1 |          50.3 |          42.6 |          33.3 |
+| `ZXC(1)`  |                979 |          1233 |           988 |           825 |
+| `ZXC(2)`  |                838 |          1050 |           846 |           707 |
+| `ZXC(3)`  |                417 |           515 |           443 |           353 |
+| `ZXC(4)`  |                328 |           408 |           350 |           277 |
+| `ZXC(5)`  |                179 |           217 |           183 |           145 |
+| `ZXC(6)`  |               14.6 |          18.4 |          13.7 |          10.6 |
+| `ZXC(7)`  |                9.1 |          11.6 |           8.5 |           6.6 |
+| `ZSTD(1)` |                737 |           924 |           677 |           577 |
+| `ZSTD(3)` |                711 |           865 |           659 |           526 |
+
+Vitesse de décompression sur la table `hits`, dans les mêmes unités :
+
+| Codec     | Intel Xeon 6975P-C | AMD EPYC 9R45 | AWS Graviton4 | AWS Graviton3 |
+| --------- | -----------------: | ------------: | ------------: | ------------: |
+| `LZ4`     |               4217 |          5249 |          4035 |          3416 |
+| `LZ4HC`   |               5377 |          6642 |          5041 |          4333 |
+| `ZXC(1)`  |               6219 |          7726 |          7008 |          5710 |
+| `ZXC(2)`  |               6285 |          7780 |          6966 |          5683 |
+| `ZXC(3)`  |               6096 |          7447 |          6696 |          5606 |
+| `ZXC(4)`  |               5895 |          7130 |          6481 |          5420 |
+| `ZXC(5)`  |               6050 |          7337 |          6625 |          5542 |
+| `ZXC(6)`  |               5540 |          6596 |          5755 |          4776 |
+| `ZXC(7)`  |               4859 |          5734 |          4844 |          3991 |
+| `ZSTD(1)` |               2006 |          2502 |          2010 |          1742 |
+| `ZSTD(3)` |               2579 |          3188 |          2447 |          2081 |
+
+Sur les quatre autres tables, `ZXC(3)` décompresse les données 1.3 à 2.1 fois plus vite que `LZ4` sur x86-64, et 1.5 à 2.4 fois plus vite sur ARM.
+
+<Accordion title="Effet sur une table dans son ensemble">
+  Effet sur la table `hits` dans son ensemble, par rapport à la même table avec `LZ4`, exprimé sous forme de plage sur les quatre machines. `INSERT` correspond à un `INSERT ... SELECT` de la table entière avec 16 fils d’exécution ; les fusions sont celles des parts ainsi écrites (non mesurées pour tous les niveaux) ; le parcours lit toutes les colonnes avec un seul fil d’exécution ; et le temps des requêtes ClickBench correspond à la somme des 43 requêtes, avec un cache de pages chaud :
+
+  | Codec     | Taille | `INSERT`, temps CPU | Fusions, temps CPU | Parcours, temps CPU | Requêtes ClickBench, temps |
+  | --------- | -----: | ------------------: | -----------------: | ------------------: | -------------------------: |
+  | `LZ4HC`   |   0.72 |            8.1–10.1 |              11–15 |           0.84–0.87 |                  0.95–0.98 |
+  | `ZXC(1)`  |   1.20 |           1.07–1.17 |          1.02–1.11 |           0.81–0.88 |                  0.97–1.00 |
+  | `ZXC(2)`  |   1.11 |           1.09–1.13 |                  — |           0.82–0.87 |                  0.95–1.00 |
+  | `ZXC(3)`  |   0.93 |           1.48–1.58 |          1.59–1.92 |           0.82–0.89 |                  0.95–0.99 |
+  | `ZXC(4)`  |   0.88 |           1.67–1.83 |                  — |           0.83–0.89 |                  0.95–1.00 |
+  | `ZXC(5)`  |   0.82 |             2.4–2.8 |            3.1–4.0 |           0.81–0.86 |                  0.94–0.98 |
+  | `ZXC(6)`  |   0.71 |               21–31 |                  — |           0.87–0.91 |                  0.96–0.99 |
+  | `ZXC(7)`  |   0.65 |               32–49 |                  — |           0.94–0.99 |                  0.99–1.02 |
+  | `ZSTD(1)` |   0.67 |           1.15–1.21 |          1.36–1.44 |           1.52–1.70 |                  1.07–1.13 |
+  | `ZSTD(3)` |   0.62 |           1.22–1.27 |          1.34–1.42 |           1.32–1.40 |                  1.07–1.13 |
+</Accordion>
+
+<Accordion title="Les niveaux de ZXC et autres détails">
+  Les niveaux de `ZXC` se répartissent en trois groupes :
+
+  * Le niveau 1 compresse à une vitesse comprise entre 0.7 et 2.4 fois celle de `LZ4`, et le niveau 2 entre 0.6 et 0.9 fois, mais les données sont plus volumineuses qu’avec `LZ4` : de 7 % à 42 % avec le niveau 1 et jusqu’à 13 % avec le niveau 2. Ils ne présentent d’intérêt que pour la vitesse de décompression.
+  * Les niveaux 3, 4 et 5 compressent mieux que `LZ4`, généralement à un tiers, un quart et un septième de sa vitesse. Avec `LZ4HC`, les données sont de 4 % à 12 % plus petites qu’avec le niveau 5, mais la compression est de 1.5 à 7 fois plus lente.
+  * Les niveaux 6 et 7 ajoutent un codage entropique. Le niveau 6 compresse mieux que `LZ4HC`, et le niveau 7 à peu près aussi bien que `ZSTD(1)`, tandis que tous deux décompressent de 2 à 4 fois plus vite que `ZSTD(1)`. Leur compression est la plus lente de ces codecs : de 6 à 50 MB/s par cœur CPU, soit plus lente que `LZ4HC` et de 20 à 90 fois plus lente que `ZSTD(1)`.
+
+  À prendre en compte :
+
+  * La décompression ne représente qu’une partie du travail d’une requête. Une requête qui lit toutes les colonnes de `hits` dans un seul fil d’exécution consomme de 11 % à 18 % de temps CPU en moins avec `ZXC(3)` qu’avec `LZ4`, et les 43 requêtes de ClickBench s’exécutent de 1 % à 5 % plus vite. Lorsque tous les cœurs CPU lisent toutes les colonnes simultanément, l’écart se réduit : entre 9 % de moins et 3 % de plus de temps CPU qu’avec `LZ4`.
+  * `ZXC` a un coût fixe par bloc compressé : environ 35 octets, une à trois microsecondes à la compression et environ une demi-microseconde à la décompression. Ce coût est négligeable pour les blocs de 64 Kio à 1 Mio que `MergeTree` écrit pour les grandes parts. Pour les blocs de moins de 16 Kio, `ZXC` n’offre aucun avantage par rapport à `LZ4`, et les blocs de moins de 1 Kio sont moins bien compressés, et plusieurs fois plus lentement, qu’avec `LZ4`. De tels blocs se rencontrent dans les petites parts et dans les sous-colonnes sparse de `JSON`.
+  * La table Bluesky est le pire cas des cinq : plus de la moitié de son contenu est constituée d’identifiants et de valeurs de hachage de contenu, et `ZXC(3)` la compresse cinq à sept fois plus lentement que `LZ4`, pour une taille identique. Sur les valeurs de hachage, qui représentent un tiers de la table et sont encodées en base32, `ZXC(3)` est six à neuf fois plus lent que `LZ4`.
+  * Ces chiffres ont été obtenus avec ClickHouse 26.12 et `zxc` 1.0.1 sur des instances AWS `m8i`, `m8a`, `m8g` et `r7g`, sur les blocs de données tels que `MergeTree` les compresse. Ils dépendent des données : testez donc le codec sur vos propres tables avant de l’adopter.
+</Accordion>
 
 ## Codecs spécialisés {#specialized-codecs}
 
@@ -319,7 +413,7 @@ Les codecs spécialisés ci-dessus peuvent considérablement réduire la taille 
   Les codecs spécialisés sont actuellement sélectionnés pour les integers jusqu&#39;à 64 bits, les enums, les dates et heures, `Decimal32`/`Decimal64`, `IPv4` et `Float32`/`Float64`. Les autres colonnes font l&#39;objet d&#39;un choix entre le codec par défaut et `NONE` pour leurs valeurs.
 </Note>
 
-Un bloc sur lequel le choix est effectué n&#39;est jamais plus volumineux qu&#39;il ne le serait avec le codec par défaut, et les données incompressibles sont stockées brutes (les compresser produirait un fichier légèrement plus volumineux et plus lent à lire). Ce travail s&#39;effectue en arrière-plan, lors des merges et des mutations, où les données sont de toute façon recompressées. La vitesse d&#39;insertion n&#39;est pas affectée. Les requêtes sont souvent plus rapides, car un bloc plus petit implique moins de données à lire et à décompresser. Chaque bloc enregistre le codec avec lequel il a été écrit, de sorte qu&#39;aucun paramètre n&#39;est nécessaire pour la lecture, et cette fonctionnalité peut être désactivée à tout moment sans compromettre la lisibilité des données.
+Un bloc sur lequel le choix est effectué n&#39;est jamais plus volumineux qu&#39;il ne le serait avec le codec par défaut, et les données incompressibles sont stockées brutes (les compresser produirait un fichier légèrement plus volumineux et plus lent à lire). Ce travail s&#39;effectue en arrière-plan, lors des fusions et des mutations, où les données sont de toute façon recompressées. La vitesse d&#39;insertion n&#39;est pas affectée. Les requêtes sont souvent plus rapides, car un bloc plus petit implique moins de données à lire et à décompresser. Chaque bloc enregistre le codec avec lequel il a été écrit, de sorte qu&#39;aucun paramètre n&#39;est nécessaire pour la lecture, et cette fonctionnalité peut être désactivée à tout moment sans compromettre la lisibilité des données.
 
 ```sql
 CREATE TABLE adaptive
@@ -335,7 +429,7 @@ INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number
 OPTIMIZE TABLE adaptive FINAL;
 ```
 
-Vous pouvez observer ce comportement avec la fonction de table [`mergeTreeCodecBlockCounts`](/fr/reference/functions/table-functions/mergeTreeCodecBlockCounts). Ici, `time` augmente régulièrement ; `T64`, qui ne stocke que les bits variant au sein d’un bloc, suivi du codec par défaut `LZ4`, qui compresse le motif régulier formé par ces bits, surpasse donc le codec par défaut utilisé seul dans chaque bloc. `user_id` contient des hashes qu’aucun codec ne peut compresser, ses blocs ont donc été stockés bruts :
+Vous pouvez observer ce comportement avec la fonction de table [`mergeTreeCodecBlockCounts`](/fr/reference/functions/table-functions/mergeTreeCodecBlockCounts). Ici, `time` augmente régulièrement ; `T64`, qui ne stocke que les bits variant au sein d’un bloc, suivi de `LZ4` (le codec par défaut pour une part de cette taille), qui compresse le motif régulier formé par ces bits, surpasse donc le codec par défaut utilisé seul dans chaque bloc. `user_id` contient des valeurs de hachage qu’aucun codec ne peut compresser, ses blocs ont donc été stockés bruts :
 
 ```sql
 SELECT column, codec_block_counts FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');

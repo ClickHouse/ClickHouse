@@ -71,6 +71,16 @@ Le cache s&#39;applique également aux fichiers `Parquet` lus depuis le système
 
 Respecte le contrôle de la concurrence du serveur (voir les paramètres globaux du serveur `concurrent_threads_soft_limit_num` et `concurrent_threads_soft_limit_ratio_to_cores`). Si ce paramètre est désactivé, il permet d&#39;utiliser un plus grand nombre de threads même si le serveur est surchargé (non recommandé en usage normal, et surtout nécessaire pour les tests).
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre permettant de réserver des créneaux CPU pour les fils d’exécution qui analysent les index. Conservez la valeur par défaut, quelle que soit la valeur de `compatibility`."}]}]} />
+
+Réserve des créneaux CPU auprès du contrôle de concurrence du serveur, ou de l’ordonnanceur de charge de travail si une ressource CPU est définie, pour les fils d’exécution qui analysent les index des tables `MergeTree` (voir `max_threads_for_indexes`). Un fil d’exécution n’est démarré que pour un slot CPU accordé : l’analyse utilise donc moins de fils d’exécution lorsque le serveur est surchargé. Si ce paramètre est désactivé, l’analyse utilise toujours tous ses fils d’exécution.
+
+Ce paramètre ne s’applique que si `use_concurrency_control` est activé.
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -2255,6 +2255,18 @@ Número de trabajos en cola o activos en el pool de hilos del rastreador remoto 
 
 Número de conexiones al servidor TCP (clientes con interfaz nativa); también incluye las conexiones entre servidores para consultas distribuidas
 
+### TCPServerThreads {#tcpserverthreads}
+
+Número de threads en el pool de hilos que atiende las conexiones de los listeners basados en TCP: nativo, HTTP, MySQL, PostgreSQL, entre servidores, Keeper y los demás servidores construidos sobre `TCPServer`.
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+Número de threads del pool de hilos de los listeners basados en TCP que están atendiendo una conexión.
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+Número de trabajos en cola o activos en el pool de hilos de los listeners basados en TCP. Cada trabajo atiende una conexión o finaliza de inmediato si su listener se detuvo antes de que el trabajo comenzara.
+
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 Número de archivos temporales creados para la agregación externa

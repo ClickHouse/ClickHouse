@@ -19,13 +19,13 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "用于切换一项查询计划级别优化的新增设置：当最终聚合的输出经由带 LIMIT n 的 ORDER BY 排序，且能够证明每个桶的选择结果准确时，该优化仅物化每个两级桶中排名前 n 的组。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "用于切换一项查询计划级别优化的新增设置：当最终聚合的输出经由带 LIMIT n 的 ORDER BY 排序，且能够证明每个桶的选择结果准确时，该优化仅物化每个两级桶中排名前 n 的分组。"}]}]} />
 
-切换一项查询计划级别的优化：当最终聚合的输出经由带有 `LIMIT n` 的 `ORDER BY` 排序，且计划能够证明每个桶的选择结果准确时，该优化会在聚合的最终合并或转换过程中，仅保留每个两级桶中排名前 n 的组。结果准确无误：未进入所在桶前 n 名的组，在全局范围内至少有 n 个组排在它之前，因此不可能进入全局前 n 名。
+切换一项查询计划级别的优化：当最终聚合的输出经由带有 `LIMIT n` 的 `ORDER BY` 排序，且计划能够证明每个桶的选择结果准确时，该优化会在聚合的最终合并或转换过程中，仅保留每个两级桶中排名前 n 的分组。结果准确无误：未进入所在桶前 n 名的分组，在全局范围内至少有 n 个分组排在它之前，因此不可能进入全局前 n 名。
 
-对于按 `count` 排序的情况，该优化可以在最终转换过程中选出排名靠前的组。对于可根据部分状态确定合并后取值边界的聚合函数，该优化则可以改用阈值合并 (Fagin 阈值算法) ，跳过合并那些不可能进入前 n 名的组。降序排列时，此方式支持 `count`、结果为 `UInt64` 的无符号整数 `sum` (参数为 `UInt8` 至 `UInt64`；不包括 `UInt128` 等宽无符号整数) 以及 `uniqExact`；对于整数、日期、日期时间、小数和枚举类型，还支持降序排列的 `max` 和升序排列的 `min` (不包括浮点、`UUID`、`IPv4`、`IPv6`、`String`、`FixedString` 及其他类型) 。使用 `If` 和 `Null` 组合器时，仅 `count`、无符号 `sum` 和 `uniqExact` 保留阈值合并，且仅限结果不可为空的情况 (例如 `countIf`、参数非 `Nullable` 的 `sumIf`，或参数为 `Nullable` 的 `uniqExact`) ；参数为 `Nullable` 的 `sum` 和 `sumIf` (其结果为 `Nullable`) 、`maxIf`、`minIf`，以及参数为 `Nullable` 的 `max` 或 `min` 则使用普通合并。具体采用哪种算法，会根据聚合函数、查询形态以及部分状态的分布自动选择。
+对于按 `count` 或 `uniqExact` 排序的情况，该优化可以在最终转换过程中按其计数选出排名靠前的分组；对于按其他结果可比较的聚合函数 (例如 `sum`、`avg`、`uniq` 或 `max`，且不带 `COLLATE`) 排序的情况，则按该聚合函数的已完成结果进行选择：当 limit 与 offset 之和不超过 50 时，在每个桶中执行；超过 50 时，仅在所含分组数至少为 limit 与 offset 之和 64 倍的桶中执行。对于可根据部分状态确定合并后取值边界的聚合函数，该优化则可以改用阈值合并 (Fagin 阈值算法) ，跳过合并那些不可能进入前 n 名的分组。降序排列时，此方式支持 `count`、结果为 `UInt64` 的无符号整数 `sum` (参数为 `UInt8` 至 `UInt64`；不包括 `UInt128` 等宽无符号整数) 以及 `uniqExact`；对于整数、日期、日期时间、小数和枚举类型，还支持降序排列的 `max` 和升序排列的 `min` (不包括浮点、`UUID`、`IPv4`、`IPv6`、`String`、`FixedString` 及其他类型) 。使用 `If` 和 `Null` 组合器时，仅 `count`、无符号 `sum` 和 `uniqExact` 保留阈值合并，且仅限结果不可为空的情况 (例如 `countIf`、参数非 `Nullable` 的 `sumIf`，或参数为 `Nullable` 的 `uniqExact`) ；参数为 `Nullable` 的 `sum` 和 `sumIf` (其结果为 `Nullable`) 、`maxIf`、`minIf`，以及参数为 `Nullable` 的 `max` 或 `min` 则使用普通合并。具体采用哪种算法，会根据聚合函数、查询形态以及部分状态的分布自动选择。
 
-未进入所在桶前 n 名的组既不会被合并，也不会被标记为已完成，因此这不仅仅是一个性能开关：对于不可能进入前 n 名的组，查询中的其他聚合函数也不会再对其进行合并并将其标记为已完成。原本在此类组上合并或最终计算某个聚合函数时会抛出异常的查询，现在可能转而返回结果行。将此设置设为 0 可保留之前的行为。
+未进入所在桶前 n 名的分组不会达到已完成状态 (按排序聚合函数的已完成结果进行选择时，该排序聚合函数除外) ，阈值合并也不会对其进行合并。因此这不仅仅是一个性能开关：对于不可能进入前 n 名的分组，查询中的其他聚合函数可能不再对其进行合并或最终计算。原本在此类分组上合并或最终计算某个聚合函数时会抛出异常的查询，现在可能转而返回结果行。将此设置设为 0 可保留之前的行为。
 
 仅当设置 [query&#95;plan&#95;enable&#95;optimizations](/zh/reference/settings/session-settings/query-plan#query_plan_enable_optimizations) 为 1 时生效。
 

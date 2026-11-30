@@ -71,6 +71,16 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 遵守服务器的并发控制 (参见全局服务器设置 `concurrent_threads_soft_limit_num` 和 `concurrent_threads_soft_limit_ratio_to_cores`) 。如果禁用，即使服务器已过载，也允许使用更多线程 (不建议在正常使用场景下这样做，通常仅测试时才需要) 。
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置，用于为分析索引的线程占用 CPU 插槽。无论 `compatibility` 如何设置，均保持默认值。"}]}]} />
+
+为分析 `MergeTree` 表索引的线程 (参见 `max_threads_for_indexes`) 占用服务器并发控制的 CPU 插槽；如果定义了 CPU 资源，则占用工作负载调度器的 CPU 插槽。只有获得已授予的 CPU 插槽后才会启动线程，因此在服务器过载时，分析会使用较少的线程。禁用后，分析始终使用其全部线程。
+
+仅在启用 `use_concurrency_control` 时生效。
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

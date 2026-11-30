@@ -126,7 +126,7 @@ Configuration supplémentaire :
 
 ## Description {#description}
 
-`SELECT` n’est pas particulièrement utile pour lire des messages (sauf pour le débogage), car chaque message ne peut être lu qu’une seule fois. Il est plus pratique de créer des flux en temps réel à l’aide de [vues matérialisées](/fr/reference/statements/create/view). Pour ce faire :
+`SELECT` n’est pas particulièrement utile pour lire des messages (sauf pour le débogage), car chaque message ne peut être lu qu’une seule fois. Il est plus pratique de créer des flux en temps réel à l’aide de [vues matérialisées](/fr/reference/statements/create/view). Pour ce faire :
 
 1. Utilisez le moteur pour créer un consommateur RabbitMQ et considérez-le comme un flux de données.
 2. Créez une table avec la structure souhaitée.
@@ -138,32 +138,32 @@ Une table RabbitMQ peut avoir autant de vues matérialisées que vous le souhait
 Les données peuvent être acheminées en fonction de `rabbitmq_exchange_type` et de la `rabbitmq_routing_key_list` spécifiée.
 Il ne peut y avoir qu’un seul exchange par table. Un exchange peut être partagé entre plusieurs tables, ce qui permet un routage vers plusieurs tables en même temps.
 
-Options de type d’exchange :
+Options de type d’exchange :
 
-* `direct` - Le routage est basé sur la correspondance exacte des clés. Exemple de liste de clés de table : `key1,key2,key3,key4,key5` ; la clé du message peut être égale à l’une d’elles.
+* `direct` - Le routage est basé sur la correspondance exacte des clés. Exemple de liste de clés de table : `key1,key2,key3,key4,key5` ; la clé du message peut être égale à l’une d’elles.
 * `fanout` - Routage vers toutes les tables (où le nom de l’exchange est identique), quelles que soient les clés.
-* `topic` - Le routage est basé sur des patterns avec des clés séparées par des points. Exemples : `*.logs`, `records.*.*.2020`, `*.2018,*.2019,*.2020`.
-* `headers` - Le routage est basé sur des correspondances `key=value` avec un paramètre `x-match=all` ou `x-match=any`. Exemple de liste de clés de table : `x-match=all,format=logs,type=report,year=2020`.
-* `consistent_hash` - Les données sont réparties uniformément entre toutes les tables liées (où le nom de l’exchange est identique). Notez que ce type d’exchange doit être activé avec le plugin RabbitMQ : `rabbitmq-plugins enable rabbitmq_consistent_hash_exchange`.
+* `topic` - Le routage est basé sur des patterns avec des clés séparées par des points. Exemples : `*.logs`, `records.*.*.2020`, `*.2018,*.2019,*.2020`.
+* `headers` - Le routage est basé sur des correspondances `key=value` avec un paramètre `x-match=all` ou `x-match=any`. Exemple de liste de clés de table : `x-match=all,format=logs,type=report,year=2020`.
+* `consistent_hash` - Les données sont réparties uniformément entre toutes les tables liées (où le nom de l’exchange est identique). Notez que ce type d’exchange doit être activé avec le plugin RabbitMQ : `rabbitmq-plugins enable rabbitmq_consistent_hash_exchange`.
 
-Le paramètre `rabbitmq_queue_base` peut être utilisé dans les cas suivants :
+Le paramètre `rabbitmq_queue_base` peut être utilisé dans les cas suivants :
 
 * permettre à différentes tables de partager des files, afin que plusieurs consommateurs puissent être enregistrés pour les mêmes files, ce qui améliore les performances. Si vous utilisez les paramètres `rabbitmq_num_consumers` et/ou `rabbitmq_num_queues`, une correspondance exacte des files est obtenue si ces paramètres sont identiques.
-* pouvoir reprendre la lecture à partir de certaines files durables lorsque tous les messages n’ont pas été consommés avec succès. Pour reprendre la consommation à partir d’une file spécifique, définissez son nom dans le paramètre `rabbitmq_queue_base` et ne spécifiez pas `rabbitmq_num_consumers` ni `rabbitmq_num_queues` (valeur par défaut : 1). Pour reprendre la consommation à partir de toutes les files déclarées pour une table spécifique, indiquez simplement les mêmes paramètres : `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`. Par défaut, les noms des files seront uniques pour chaque table.
+* pouvoir reprendre la lecture à partir de certaines files durables lorsque tous les messages n’ont pas été consommés avec succès. Pour reprendre la consommation à partir d’une file spécifique, définissez son nom dans le paramètre `rabbitmq_queue_base` et ne spécifiez pas `rabbitmq_num_consumers` ni `rabbitmq_num_queues` (valeur par défaut : 1). Pour reprendre la consommation à partir de toutes les files déclarées pour une table spécifique, indiquez simplement les mêmes paramètres : `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`. Par défaut, les noms des files seront uniques pour chaque table.
 * réutiliser des files, puisqu’elles sont déclarées durables et ne sont pas supprimées automatiquement. (Elles peuvent être supprimées via n’importe lequel des outils CLI de RabbitMQ.)
 
-Pour améliorer les performances, les messages reçus sont regroupés en blocs de la taille de [max&#95;insert&#95;block&#95;size](/fr/reference/settings/session-settings/max-insert#max_insert_block_size). Si le bloc n’a pas été formé dans les [stream&#95;flush&#95;interval&#95;ms](/fr/reference/settings/session-settings/stream#stream_flush_interval_ms) millisecondes, les données seront écrites dans la table, même si le bloc n’est pas complet.
+Pour améliorer les performances, les messages reçus sont regroupés en blocs de la taille de [max&#95;insert&#95;block&#95;size](/fr/reference/settings/session-settings/max-insert#max_insert_block_size). Si le bloc n’a pas été formé dans les [stream&#95;flush&#95;interval&#95;ms](/fr/reference/settings/session-settings/stream#stream_flush_interval_ms) millisecondes, les données seront écrites dans la table, même si le bloc n’est pas complet. Le broker envoie à chaque consommateur au plus 65535 messages non acquittés par file (moins s’il y a plusieurs files) ; un bloc se termine donc également lorsque ce nombre de messages a été lu et qu’aucun n’est en attente.
 
-Si les paramètres `rabbitmq_num_consumers` et/ou `rabbitmq_num_queues` sont spécifiés avec `rabbitmq_exchange_type`, alors :
+Si les paramètres `rabbitmq_num_consumers` et/ou `rabbitmq_num_queues` sont spécifiés avec `rabbitmq_exchange_type`, alors :
 
 * le plugin `rabbitmq-consistent-hash-exchange` doit être activé.
 * la propriété `message_id` des messages publiés doit être spécifiée (unique pour chaque message/lot).
 
-Pour la requête d’insertion, des métadonnées de message sont ajoutées pour chaque message publié : `messageID` et l’indicateur `republished` (`true` s’il a été publié plus d’une fois) - ils sont accessibles via les en-têtes du message.
+Pour la requête d’insertion, des métadonnées de message sont ajoutées pour chaque message publié : `messageID` et l’indicateur `republished` (`true` s’il a été publié plus d’une fois) - ils sont accessibles via les en-têtes du message.
 
-N’utilisez pas la même table pour les inserts et les vues matérialisées.
+N’utilisez pas la même table pour les insertions et les vues matérialisées.
 
-Exemple :
+Exemple :
 
 ```sql
 CREATE TABLE queue (

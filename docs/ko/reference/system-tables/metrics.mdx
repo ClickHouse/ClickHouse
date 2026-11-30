@@ -2254,6 +2254,18 @@ tables loader 백그라운드 스레드 풀의 큐에 대기 중이거나 실행
 
 TCP 서버 연결 수(네이티브 인터페이스를 사용하는 클라이언트)이며, 서버 간 분산 쿼리 연결도 포함됩니다
 
+### TCPServerThreads {#tcpserverthreads}
+
+TCP 기반 리스너(네이티브, HTTP, MySQL, PostgreSQL, 서버 간, Keeper 및 `TCPServer` 기반으로 구축된 기타 서버)의 연결을 처리하는 스레드 풀의 스레드 수입니다.
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+TCP 기반 리스너의 스레드 풀에서 연결을 처리하고 있는 스레드 수입니다.
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+TCP 기반 리스너의 스레드 풀에서 큐에 대기 중이거나 활성 상태인 작업의 수입니다. 각 작업은 하나의 연결을 처리하며, 작업이 시작되기 전에 해당 리스너가 중지되었다면 즉시 종료됩니다.
+
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 외부 집계 시 생성되는 임시 파일 수

@@ -500,7 +500,7 @@ ClickHouse 重新加载配置并检查是否有新更改的频率
 * Linux 程序运行所需的内容：`/proc` (具有 `CAP_SYS_ADMIN` 时为服务端 PID 命名空间中新建的 `/proc`，否则为原有的 `/proc`；其中 `/proc/sys`、`/proc/sysrq-trigger`、`/proc/bus`、`/proc/fs` 和 `/proc/irq` 及其内部的挂载均为只读，与 Docker 容器的做法一致) 、`/sys` (只读) 、`/dev/null`、`/dev/zero`、`/dev/full`、`/dev/random`、`/dev/urandom`、位于 `/dev/pts` 的私有 `devpts` 实例以及供 Web 终端和 SSH 服务端的伪终端使用的 `/dev/ptmx`、`/etc` 中的网络配置 (`hosts`、`resolv.conf`、`nsswitch.conf`、`host.conf`、`gai.conf`、`services`、`protocols`) 、`/etc/passwd`、`/etc/group`、`/etc/localtime`、时区数据库和 CA 证书 (`/etc/ssl`、`/etc/pki`、`/etc/ca-certificates`、`/usr/share/ca-certificates`、`/usr/local/share/ca-certificates`) 及其中链接的目标 (`caConfig` 中指定的 CA 目录同理) 、用于解析堆栈跟踪符号的 `/usr/lib/debug`、(在没有 `CAP_SYS_ADMIN` 时) `NOTIFY_SOCKET` 环境变量所指定的服务管理器套接字，以及启用 `logger.use_syslog` 时的 `/dev/log`。如果 `/dev/log` 是符号链接 (例如 systemd 下的 `/dev/log -> /run/systemd/journal/dev-log`) ，则其目标所在目录可见，因此服务重启后在该处重新创建的套接字仍能被看到。而对于直接位于 `/dev` 中、由 syslog 守护进程在重启时重新创建的套接字，由于主机的 `/dev` 不可见，在服务端重启之前将无法再看到。
 * 云平台凭证，以只读方式挂载：容器运行时挂载在 `/run/secrets` 和 `/var/run/secrets` 中的 Secret (例如 Kubernetes 投射到 pod (容器组) 中的服务账号令牌) 、由环境变量 `AWS_WEB_IDENTITY_TOKEN_FILE` (由 EKS 为服务账号的 IAM 角色设置) 、`AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` (EKS Pod Identity) 、`AWS_CONFIG_FILE`、`AWS_SHARED_CREDENTIALS_FILE` 和 `AZURE_FEDERATED_TOKEN_FILE` (Azure 工作负载身份) 指定的文件，以及 `~/.aws` (如果它是可访问的目录) 。这些文件所在目录以及指向它们的链接的目标所在目录均可见，因此 kubelet 轮换后的令牌也能被看到；但直接位于 `/` 或 `/tmp` 中的文件除外，此类文件仅其自身可见。
 * 一个私有的空 `/tmp`。
-* 配置中 `filesystem_isolation_paths` 部分通过 `<read_only>` 和 `<read_write>` 元素列出的路径。
+* 配置中 `filesystem_isolation_paths` 部分列出的路径，通过 `<read_only>`、`<read_write>` 和 `<read_write_executable>` 元素指定。与其他可写路径一样，`<read_write>` 路径以 `noexec` 方式挂载。`<read_write_executable>` 路径既可写又可执行，因此服务器可以运行其写入该路径的程序：仅对确实需要的目录使用此元素，例如用于驱动程序的 `dynamic_user_defined_executable_functions_path` (见下文) 。对于本来就可见的路径，以授予权限更多的元素为准。
 
 路径上经过的符号链接会在隔离环境内重新创建，其目标也同样可见。对于配置中作为文件所在位置的目录 (例如证书所在的目录) ，会整体挂载，这样文件续期后被新文件替换时，新文件同样可见。如果该文件是符号链接 (例如 Let&#39;s Encrypt 的证书) ，则链接目标所在的目录也会一并挂载。不存在的可写目录会在隔离之前创建，这与服务端本身的行为一致。
 
@@ -516,7 +516,7 @@ ClickHouse 重新加载配置并检查是否有新更改的频率
 </filesystem_isolation_paths>
 ```
 
-或禁用隔离。表引擎、表函数或字典通过可见路径之外的绝对路径引用的文件同样如此。不支持可执行用户自定义函数的驱动程序 (`allow_experimental_executable_udf_drivers`) ：带有驱动程序的 `CREATE FUNCTION` 会被拒绝，因为驱动程序生成的程序位于 `dynamic_user_defined_executable_functions_path` 中，该路径可写，因而不可执行。`clickhouse-odbc-bridge` 同样在隔离环境内运行，因此要使用 `odbc` 表函数和字典，必须让 ODBC 驱动程序及其配置 (`/etc/odbc.ini`、`/etc/odbcinst.ini`) 在隔离环境内可见。
+或禁用隔离。表引擎、表函数或字典通过可见路径之外的绝对路径引用的文件同样如此。可执行用户自定义函数的驱动程序 (`allow_experimental_executable_udf_drivers`) 会在 `dynamic_user_defined_executable_functions_path` 中生成程序，该路径可写，因而不可执行：带有驱动程序的 `CREATE FUNCTION` 会被拒绝，除非该目录被声明为 `<read_write_executable>`。驱动程序及其生成的程序还需要使其解释器及所用的库可见，用于启动驱动程序的 `/usr/bin/env` 也同样需要可见。`clickhouse-odbc-bridge` 同样在隔离环境内运行，因此要使用 `odbc` 表函数和字典，必须让 ODBC 驱动程序及其配置 (`/etc/odbc.ini`、`/etc/odbcinst.ini`) 在隔离环境内可见。
 
 如果进程拥有 `CAP_SYS_ADMIN`，它不会创建用户命名空间，服务端会保留自身所用的能力，例如 `CAP_NET_BIND_SERVICE`、`CAP_IPC_LOCK`、`CAP_SYS_NICE` 和 `CAP_NET_ADMIN`，同时丢弃可用于撤销隔离的能力 (`CAP_SYS_ADMIN`、`CAP_SYS_CHROOT`、`CAP_SYS_PTRACE`、`CAP_DAC_READ_SEARCH`、`CAP_SETUID`、`CAP_SETGID`、`CAP_MKNOD`、`CAP_SYS_MODULE`、`CAP_SYS_RAWIO` 等) 。否则，它还会额外创建一个用户命名空间，仅将自身的用户和组映射到其本身，并失去全部能力，因为这些能力在新的用户命名空间之外无效：此后它将无法监听 1024 以下的端口、无法将其可执行程序锁定在内存中、无法提升线程优先级，也无法收集 `taskstats` 的按线程指标。启动时会输出一条警告，列出丢失的能力。在这两种情况下，服务端都会设置 `PR_SET_NO_NEW_PRIVS`，且所有挂载均为 `nosuid`。
 

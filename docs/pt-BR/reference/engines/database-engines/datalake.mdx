@@ -69,6 +69,92 @@ As configurações a seguir são suportadas:
 | `snapshot_loading_mode`            | Para catálogos baseados em Iceberg REST: o parâmetro de consulta `snapshots` da requisição de carregamento da tabela. `all` carrega todos os snapshots da tabela; `refs` carrega apenas os snapshots referenciados por branches e tags. `auto` (o padrão) usa o `snapshot-loading-mode` que o catálogo anuncia em sua configuração, ou `all` se ele não anunciar nenhum. Um `snapshot-loading-mode` definido em `overrides` do catálogo é usado mesmo quando a configuração está definida. O ClickHouse lê os snapshots a partir do arquivo de metadados da tabela, portanto `refs` serve apenas para reduzir a resposta do catálogo, o que faz diferença em tabelas com um histórico de snapshots longo. Requer suporte do catálogo: alguns catálogos rejeitam `refs` para tabelas com arquivos de estatísticas ou omitem `metadata-location` da resposta. |
 | `iceberg_timezone_for_timestamptz` | O fuso horário do tipo `DateTime64` para o qual são mapeadas as colunas Iceberg `timestamptz` e `timestamptz_ns` das tabelas do banco de dados. Padrão: `UTC`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
+## Referenciando tabelas em namespaces {#referencing-tables-in-namespaces}
+
+<Note>
+  A resolução de nomes com reconhecimento de namespaces é uma funcionalidade experimental, desabilitada por padrão. Para habilitá-la,
+  use `SET enable_table_namespaces = 1`. Um Caminho com pontos, como
+  `catalog_name.namespace.table`, é uma abreviação da forma entre aspas
+  `` catalog_name.`namespace.table` `` e exige essa configuração nas consultas que leem a partir dele; sem a
+  configuração, essas consultas são rejeitadas e é necessário usar a forma entre aspas. Instruções que nomeiam sua tabela de destino
+  (`INSERT`, `CREATE`, `DROP`, `ALTER`, `DESCRIBE` e similares) aceitam o Caminho independentemente da
+  configuração. Uma definição armazenada, como a consulta de uma visão ou de uma visão materializada, é verificada como uma
+  consulta sempre que é analisada, a começar pela instrução `CREATE`; veja abaixo.
+</Note>
+
+Catálogos de lago de dados organizam tabelas em namespaces, que podem ser aninhados em
+vários níveis. Portanto, o nome totalmente qualificado de uma tabela dentro do catálogo é
+`namespace.table` (ou `namespace1.namespace2.table` para um namespace aninhado),
+e ela sempre pode ser referenciada colocando esse nome entre aspas como um único identificador:
+
+```sql
+SELECT * FROM catalog_name.`namespace.table`;
+```
+
+Você também pode escrever cada parte por extenso, separada por pontos:
+
+* `db.ns.table` (três ou mais partes) em uma expressão de tabela requer `enable_table_namespaces`
+  e é lido como o Caminho de tabela `ns.table` dentro do banco de dados `db`; em seguida,
+  fica sujeito à mesma regra de duas partes de `a.b` descrita abaixo, com `a` = `db`.
+* Com `enable_table_namespaces` habilitado, um nome de duas partes `a.b` em uma
+  expressão de tabela é resolvido como a tabela `b` do banco de dados `a` e também como a tabela
+  `a.b` do banco de dados atual, se esse banco de dados oferecer suporte a namespaces de tabela
+  (um catálogo do lago de dados) e `a` não for `system`. Um namespace de catálogo chamado
+  `system` é referenciado como `` `system.t` `` ou `catalog_name.system.t`.
+  O banco de dados `a` deve existir; quando apenas uma das duas tabelas existe, ela é usada;
+  quando ambas existem e o usuário tem acesso às duas, a consulta falha com
+  `AMBIGUOUS_IDENTIFIER`; se o usuário tiver acesso a apenas uma, essa é usada. Outras
+  instruções (`EXISTS`, `DESCRIBE`, `INSERT`, `SHOW CREATE TABLE`, DDL)
+  sempre leem `a.b` como banco de dados `a`, tabela `b`.
+* SQL armazenado em definições (corpos de visões e de visões materializadas, condições de row policy,
+  mutações, expressões de coluna `DEFAULT` / `MATERIALIZED` / `ALIAS`,
+  consultas de fonte de dicionário `ClickHouse` executadas no mesmo
+  servidor, corpos de funções SQL, as consultas de entrada de uma tabela `Executable` ou
+  `ExecutablePool`, o argumento de consulta da função de tabela quando uma tabela
+  criada com `CREATE TABLE ... AS f(...)` é lida) sempre lê `a.b` como
+  banco de dados `a`, tabela `b`; já o argumento de consulta das funções de tabela `view`,
+  `viewIfPermitted`, `eval`, `obfuscate`, `explain` e `executable` chamadas por esse
+  SQL mantém a regra de duas partes. Em uma definição armazenada, referencie uma tabela de catálogo como
+  ``catalog_name.`ns.t` ``. A forma de Caminho `catalog_name.ns.t` requer
+  `enable_table_namespaces` sempre que a definição é analisada, com as configurações em
+  vigor naquele momento: as do usuário que cria a visão, a lê ou faz insert na tabela de origem
+  de uma visão materializada. O `TTL` da tabela é analisado com as configurações do servidor, e uma
+  visão materializada atualizável não é atualizada com as configurações da sessão que a criou; portanto, uma
+  configuração de sessão não se aplica a eles. Para tornar uma definição independente dessas configurações, use o nome
+  entre aspas ou adicione `SETTINGS enable_table_namespaces = 1` à consulta dentro dela; a cláusula
+  é ignorada para um usuário com `readonly = 1`, enquanto o nome entre aspas funciona para todos. Uma definição é
+  gravada em disco com o nome entre aspas; assim, após uma reinicialização ou `ATTACH`, um Caminho em uma expressão de tabela
+  da definição não precisa mais da configuração, enquanto um Caminho usado como operando à direita de `IN`
+  (`x IN catalog_name.ns.t`) ou como qualificador de coluna (`catalog_name.ns.t.x`) é armazenado como foi escrito
+  e continua precisando dela. Um `QUERY` de dicionário é mantido como texto, é executado no contexto do próprio dicionário e precisa da
+  configuração na cláusula `SETTINGS` da própria consulta. Em corpos de visões e expressões de coluna, `` `ns.t` ``
+  também funciona quando o catálogo é o banco de dados atual no momento da criação: nesse caso, ele é qualificado
+  e armazenado como ``catalog_name.`ns.t` ``.
+
+```sql
+-- Equivalent to catalog_name.`namespace.table`
+SELECT * FROM catalog_name.namespace.table;
+
+-- Equivalent to catalog_name.`namespace1.namespace2.table`
+SELECT * FROM catalog_name.namespace1.namespace2.table;
+```
+
+A forma de Caminho é aceita por toda instrução que analisa sintaticamente um nome de tabela com a
+gramática comum de nomes de tabela: `SELECT`, `INSERT`, `CREATE TABLE`, `DROP TABLE`,
+`ALTER TABLE`, `RENAME TABLE`, `OPTIMIZE TABLE`, `CHECK TABLE`, comandos `SYSTEM`,
+`EXISTS TABLE`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW COLUMNS` e `SHOW INDEXES`.
+Ela não é aceita em listas de tabelas de `BACKUP` / `RESTORE`, em instruções de access-control
+(`GRANT`, políticas de linha e de mascaramento) nem como argumento de tabela da função de tabela `remote`;
+nesses casos, use a forma entre aspas. Com a configuração habilitada, um qualificador de coluna pode
+indicar o Caminho da tabela da mesma maneira: `SELECT namespace.table.column FROM catalog_name.namespace.table`.
+
+Um componente entre crases que contém um ponto representa o mesmo Caminho que as
+partes separadas, exatamente como acontece com nomes de colunas: ``catalog_name.`a.b`.table``,
+`catalog_name.a.b.table` e `` catalog_name.`a.b.table` `` referem-se à mesma
+tabela. Não é possível distinguir objetos de catálogo cujos nomes nativos contêm pontos literais
+de Caminhos aninhados, porque os próprios catálogos representam namespaces aninhados
+com pontos.
+
 ## Exemplos {#examples}
 
 Consulte as seções abaixo para ver exemplos de uso do mecanismo `DataLakeCatalog`:

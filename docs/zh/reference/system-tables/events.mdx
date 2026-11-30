@@ -3879,7 +3879,7 @@ MergeTree 表在初始化过程中加载数据分区片段所耗费的微秒数�
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-统计为扩展本地线程池而从全局线程池借用线程的总次数。
+统计本地线程池通过从全局线程池借用线程 (对于服务连接的线程池，则为新建线程) 进行扩展的总次数。
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3895,11 +3895,11 @@ MergeTree 表在初始化过程中加载数据分区片段所耗费的微秒数�
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-统计线程从本地线程池返回至全局线程池的总次数。
+统计本地线程池释放线程的总次数：线程或被返回至全局线程池，或 (对于服务连接的线程池) 被直接终止。
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-本地线程池等待从全局线程池借用线程所花费的总时间。
+本地线程池等待从全局线程池借用线程 (对于服务连接的线程池，则为等待创建线程) 所花费的总时间。
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -5525,6 +5525,10 @@ ReadWriteBufferFromHTTP 发出的 HTTP 请求数
 
 可刷新materialized view 的刷新次数
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+可刷新materialized view 未能持久化其刷新调度计划状态的次数。发生这种情况时，调度计划状态转换不会被应用，并将稍后重试
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 从可刷新materialized view 执行 SELECT 失败后，重试隐式 SYNC REPLICA 的次数
@@ -5656,6 +5660,10 @@ Replicated 表因 ZooKeeper 中的会话过期而不得不反初始化其状态�
 ### ReplicatedPartFetches {#replicatedpartfetches}
 
 从 ReplicatedMergeTree 表的副本拉取数据分区片段的次数。
+
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+因 ReplicatedMergeTree 表的所有活跃副本 (暂时) 均不包含该数据分区片段或覆盖它的数据分区片段，而导致数据分区片段拉取无法启动的次数。这种情况通常是暂时的：该数据分区片段尚未发布，或已被合并到一个更大的数据分区片段中，此时会改为拉取后者。
 
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 

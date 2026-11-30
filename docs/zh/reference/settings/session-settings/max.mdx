@@ -123,9 +123,9 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 ## max_generic_compression_threads {#max_generic_compression_threads}
 
-<SettingsInfoBlock type="UInt64" default_value="1" />
+<SettingsInfoBlock type="MaxThreads" default_value="auto(N)" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置，用于控制对输出流进行并行 gzip 压缩时使用的线程数。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于在多个线程上压缩 gzip 输出流，默认为 `auto` (CPU 核心数) 。早期版本仅在单个线程上压缩。"}]}]} />
 
 用于压缩通用流式压缩输出 (目前为 `gzip`) 的最大线程数，适用于写入输出格式、文件或存储，以及压缩 HTTP 查询响应的场景——包括使用 `Content-Encoding: gzip` 的情况，以及使用由 `compression` 设置选定的响应体编解码器的情况。
 
@@ -133,10 +133,11 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 可选值：
 
-* 0 或 1 — 单线程压缩 (默认) 。
-* 大于 1 的正整数 — 最多使用该数量的线程进行压缩。
+* 0 或 `auto` - CPU 核心数 (默认) 。对于由 `clickhouse-client` 和 `clickhouse-local` 自行压缩的 `INTO OUTFILE`，该值为客户端机器的 CPU 核心数。
+* 1 - 单线程压缩。
+* 大于 1 的正整数 - 最多使用该数量的线程进行压缩。
 
-值越大，内存使用量越高。
+每个压缩流最多缓冲该数量个 256 KiB 的块 (最多 256 个) ：初始只有一个块，随输出增大而增加，因此对于较大的输出，值越大，内存使用量越高。`gzip` 级别高于 `9` 时始终在单个线程上压缩。
 
 对于 HTTP 查询响应，压缩缓冲区在查询执行之前就已创建，这一点与其他 HTTP 响应整形设置 (`enable_http_compression`、`http_zlib_compression_level`、`compression`) 相同。因此在这种情况下，该设置必须通过 HTTP URL 参数或用户配置文件指定；查询中的 `SETTINGS` 子句不会影响 HTTP 响应本身的压缩 (但仍对查询写入的文件和存储生效，例如 `INSERT INTO FUNCTION file(...)` 或 `SELECT ... INTO OUTFILE`) 。
 

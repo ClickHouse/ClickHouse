@@ -144,7 +144,7 @@ CREATE TABLE queue (
 * `fanout` - توجيه إلى جميع الجداول (حيث يكون اسم exchange نفسه) بغض النظر عن المفاتيح.
 * `topic` - يعتمد التوجيه على patterns بمفاتيح مفصولة بنقاط. أمثلة: `*.logs`, `records.*.*.2020`, `*.2018,*.2019,*.2020`.
 * `headers` - يعتمد التوجيه على مطابقات `key=value` مع الإعداد `x-match=all` أو `x-match=any`. مثال على قائمة مفاتيح الجدول: `x-match=all,format=logs,type=report,year=2020`.
-* `consistent_hash` - تُوزَّع البيانات بالتساوي بين جميع الجداول المرتبطة (حيث يكون اسم exchange نفسه). لاحظ أن نوع exchange هذا يجب تمكينه عبر إضافة RabbitMQ: `rabbitmq-plugins enable rabbitmq_consistent_hash_exchange`.
+* `consistent_hash` - تُوزَّع البيانات بالتساوي بين جميع الجداول المرتبطة (حيث يكون اسم exchange نفسه). لاحظ أن نوع exchange هذا يجب تمكينه عبر إضافة RabbitMQ: `rabbitmq-plugins enable rabbitmq_consistent_hash_exchange`.
 
 يمكن استخدام الإعداد `rabbitmq_queue_base` في الحالات التالية:
 
@@ -152,16 +152,16 @@ CREATE TABLE queue (
 * لإتاحة استعادة القراءة من قوائم انتظار durable محددة عندما لا تكون كل الرسائل قد استُهلكت بنجاح. لاستئناف الاستهلاك من قائمة انتظار واحدة محددة، اضبط اسمها في الإعداد `rabbitmq_queue_base` ولا تحدد `rabbitmq_num_consumers` و`rabbitmq_num_queues` (القيمة الافتراضية هي 1). ولاستئناف الاستهلاك من جميع قوائم الانتظار التي أُعلنت لجدول محدد، ما عليك سوى تحديد الإعدادات نفسها: `rabbitmq_queue_base` و`rabbitmq_num_consumers` و`rabbitmq_num_queues`. افتراضيًا، ستكون أسماء قوائم الانتظار فريدة لكل جدول.
 * لإعادة استخدام قوائم الانتظار لأنها مُعلنة كـ durable ولا تُحذف تلقائيًا. (يمكن حذفها عبر أي أداة من أدوات RabbitMQ CLI.)
 
-لتحسين الأداء، تُجمَّع الرسائل المستلمة في blocks بحجم [max&#95;insert&#95;block&#95;size](/ar/reference/settings/session-settings/max-insert#max_insert_block_size). وإذا لم تتشكّل الكتلة خلال [stream&#95;flush&#95;interval&#95;ms](/ar/reference/settings/session-settings/stream#stream_flush_interval_ms) مللي ثانية، فستُفرَّغ البيانات إلى الجدول بغض النظر عن اكتمال الكتلة.
+لتحسين الأداء، تُجمَّع الرسائل المستلمة في كتل بحجم [max&#95;insert&#95;block&#95;size](/ar/reference/settings/session-settings/max-insert#max_insert_block_size). وإذا لم تتشكّل الكتلة خلال [stream&#95;flush&#95;interval&#95;ms](/ar/reference/settings/session-settings/stream#stream_flush_interval_ms) مللي ثانية، فستُفرَّغ البيانات إلى الجدول بغض النظر عن اكتمال الكتلة. يرسل الوسيط إلى كل مستهلك 65535 رسالة غير مؤكَّدة كحد أقصى لكل قائمة انتظار (وعددًا أقل عند وجود عدة قوائم انتظار)، لذا تنتهي الكتلة أيضًا عند قراءة هذا العدد من الرسائل دون وجود رسائل معلّقة.
 
 إذا تم تحديد الإعدادين `rabbitmq_num_consumers` و/أو `rabbitmq_num_queues` مع `rabbitmq_exchange_type`، فعندئذٍ:
 
 * يجب تمكين إضافة `rabbitmq-consistent-hash-exchange`.
-* يجب تحديد الخاصية `message_id` للرسائل المنشورة (فريدة لكل رسالة/Batch).
+* يجب تحديد الخاصية `message_id` للرسائل المنشورة (فريدة لكل رسالة/دفعة).
 
-بالنسبة إلى insert query، توجد بيانات وصفية للرسالة تُضاف لكل رسالة منشورة: `messageID` والعَلم `republished` (تكون قيمته true إذا نُشرت أكثر من مرة) — ويمكن الوصول إليهما عبر headers الرسالة.
+بالنسبة إلى استعلام إدراج، توجد بيانات وصفية للرسالة تُضاف لكل رسالة منشورة: `messageID` والعلامة `republished` (تكون قيمته true إذا نُشرت أكثر من مرة) — ويمكن الوصول إليهما عبر headers الرسالة.
 
-لا تستخدم الجدول نفسه لعمليات insert والعروض المادية.
+لا تستخدم الجدول نفسه لعمليات إدراج والعروض المادية.
 
 مثال:
 

@@ -1454,6 +1454,51 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## removeGarbageParametersFromURL {#removeGarbageParametersFromURL}
+
+도입 버전: v26.12.0
+
+세션 ID, 시그니처, 해시, JWT처럼 값이 무작위 토큰으로 보이는 URL 매개변수를 제거합니다.
+
+다음 두 조건을 모두 만족하는 값은 제거됩니다.
+
+* 값이 최소 16자리의 16진수이거나, 패딩을 제외하고 최소 11개 문자로 이루어진 base64입니다. 16진수 숫자로만 구성된 값은 16진수로 검사합니다. base64는 표준 문자 집합과 URL 안전 문자 집합 중 하나를 사용할 수 있으며, 패딩으로 `=`를 최대 2개까지 포함할 수 있습니다. JWT처럼 `.`을 기준으로 각각 최소 11개 문자로 이루어진 파트로 분할될 수 있으며, 마지막 파트는 비어 있어도 됩니다.
+* 문자 히스토그램이 균등 분포에 가깝습니다. 즉, 영문자, 숫자, 기타 기호가 무작위 문자열과 비슷한 비율로 나타나며, 특정 문자가 무작위 문자열보다 훨씬 자주 반복되지 않습니다.
+
+매개변수를 제거할 때는 인접한 `&` 하나도 함께 제거됩니다. `cutURLParameter`와 마찬가지로 `?` 및 `#` 구분자는 유지됩니다.
+
+`=`가 없는 매개변수는 유지됩니다. 값은 디코딩되지 않으므로 `%2B`, `%2F`, `%3D`는 base64 문자로 간주되지 않습니다.
+
+`BlackFriday2024`처럼 영문자와 숫자가 섞인 짧은 값은 무작위 값으로 판단되어 제거될 수 있습니다.
+
+**구문**
+
+```sql
+removeGarbageParametersFromURL(url)
+```
+
+**인수**
+
+* `url` — URL. [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+값이 무작위 문자열처럼 보이는 매개변수를 제거한 URL을 반환합니다. [`String`](/ko/reference/data-types/string)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en&ts=1458904227333') AS url;
+```
+
+```response title=Response
+┌─url───────────────────────────────────────────┐
+│ https://example.com/?lang=en&ts=1458904227333 │
+└───────────────────────────────────────────────┘
+```
+
 ## topLevelDomain {#topLevelDomain}
 
 도입 버전: v1.1.0
