@@ -12,9 +12,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
-
-$CLICKHOUSE_CLIENT --query "INSERT INTO FUNCTION s3(s3_conn, filename = '${FILE}', format = 'RawBLOB') SETTINGS s3_truncate_on_insert = 1 FORMAT RawBLOB" < "$CUR_DIR/data_parquet/05896_delta_binary_packed_unique_keys.parquet"
+# The file is in `data_minio`, which is uploaded to the bucket of `s3_conn`.
+FILE="05896_delta_binary_packed_unique_keys.parquet"
 
 SETTINGS="SET use_statistics = 1, use_parquet_metadata_statistics = 1, estimate_distinct_values_from_metadata = 1,
     query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'auto',
