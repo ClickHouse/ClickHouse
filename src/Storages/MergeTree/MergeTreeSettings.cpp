@@ -2477,6 +2477,12 @@ at a query / session / profile level.
 Max number of concurrently executed queries related to the MergeTree table.
 Queries will still be limited by other `max_concurrent_queries` settings.
 
+All readers of one query on a server count as one query, for example the secondary queries
+and the distributed plan tasks of one distributed query. They are matched by the initial query ID.
+
+Queries that run at the same time with the same `query_id` also count as one query.
+Do not reuse a `query_id` for queries that can run at the same time.
+
 Possible values:
 - Positive integer.
 - `0` — No limit.
