@@ -34,7 +34,8 @@ LEGACY='data/persistent/iceberg_v1_deprecated/default/legacy_v1'
 
 # A v1 table that has only the deprecated `schema` and `partition-spec` (a bare list of fields), and a snapshot
 # with embedded `manifests` instead of a `manifest-list`. `v1.metadata.json` is the same table before the first insert.
-# Bugs optional-schema-id (`v1.metadata.json`) and metadata-validation (embedded manifests: POCO_EXCEPTION).
+# `v1.metadata.json` has no `schema-id` (https://github.com/ClickHouse/ClickHouse/issues/129991).
+# Bug metadata-validation (embedded manifests: POCO_EXCEPTION).
 for f in v1 v2
 do
     $CLICKHOUSE_LOCAL -q "
@@ -47,7 +48,7 @@ done
 # The same snapshot with variations of the metadata. Bug metadata-file-names for all of them.
 # - The fields of the partition spec have no field ids: they are assigned 1000, 1001, ... by position,
 #   in the deprecated `partition-spec` and in `partition-specs`.
-# - The snapshot has no `schema-id` (bug optional-schema-id).
+# - The snapshot has no `schema-id` (https://github.com/ClickHouse/ClickHouse/issues/129991).
 # - The v1 manifest has no `format-version`, `partition-spec-id` and `schema-id` keys; its own `partition-spec`
 #   matches the partition spec of the table.
 for f in no-partition-field-ids no-partition-field-ids-in-specs no-snapshot-schema-id no-optional-manifest-keys
@@ -84,8 +85,8 @@ SELECT 'merch_v1 00004-v3-upgraded-v1-null-counts';
 SELECT * FROM icebergLocal('$MERCH', SETTINGS iceberg_metadata_file_path = 'metadata/00004-v3-upgraded-v1-null-counts.metadata.json') ORDER BY id;
 "
 
-# A v3 table where no snapshot has a `schema-id`, which is optional in all format versions.
-# Bugs metadata-file-names and optional-schema-id.
+# A v3 table where no snapshot has a `schema-id`, which is optional in all format versions
+# (https://github.com/ClickHouse/ClickHouse/issues/129991).
 $CLICKHOUSE_LOCAL -q "
 SELECT 'merch_v1 v3-no-snapshot-schema-id';
 SELECT * FROM icebergLocal('$MERCH', SETTINGS iceberg_metadata_file_path = 'metadata/v3-no-snapshot-schema-id.metadata.json') ORDER BY id;
@@ -97,8 +98,8 @@ SELECT * FROM icebergLocal('$MERCH', SETTINGS iceberg_metadata_file_path = 'meta
 # The first v3 snapshot assigns `first_row_id` 0 to the data file: the stored values are read as they are, and the
 # missing ones are inherited (`first_row_id` + position, and the data sequence number 1).
 # Time travel to the snapshot before the upgrade: no `first_row_id` again.
-# Bug https://github.com/ClickHouse/ClickHouse/issues/130021: the values stored in the data file are returned when there
-# is no `first_row_id`.
+# The values stored in the data file are not returned when there is no `first_row_id`
+# (https://github.com/ClickHouse/ClickHouse/issues/130021).
 LINEAGE='data/persistent/row_lineage_stored_columns/warehouse/default/row_lineage_stored_columns'
 $CLICKHOUSE_LOCAL -q "
 SELECT 'row_lineage_stored_columns';
