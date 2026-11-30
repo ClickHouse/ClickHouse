@@ -16,7 +16,9 @@
 #include <Common/SettingsChanges.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
+#include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
+#include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/StorageID.h>
@@ -32,6 +34,7 @@ namespace Setting
     extern const SettingsBool cloud_mode;
     extern const SettingsBool database_replicated_allow_only_replicated_engine;
     extern const SettingsBool log_queries;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace ErrorCodes
@@ -83,9 +86,19 @@ void checkStorageSettingNames(const StorageFactory::Arguments & args)
     const auto & features = StorageFactory::instance().getStorageFeatures(args.engine_name);
     chassert(features.has_builtin_setting_fn != nullptr);
     const Settings & query_settings = local_context->getSettingsRef();
+    const bool throw_on_unknown = query_settings[Setting::throw_on_unknown_storage_setting];
     auto reject = [&](std::string_view name)
     {
-        throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown setting '{}': for storage {}", name, args.engine_name);
+        if (throw_on_unknown)
+            throw Exception(
+                ErrorCodes::UNKNOWN_SETTING,
+                "Unknown setting '{}': for storage {}. Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                name, args.engine_name);
+
+        LOG_WARNING(
+            getLogger("StorageFactory"),
+            "Ignoring unknown setting '{}' for storage {} of table {}, because `throw_on_unknown_storage_setting` is disabled",
+            name, args.engine_name, args.table_id.getNameForLogs());
     };
     auto check = [&](std::string_view name)
     {
@@ -343,12 +356,14 @@ StoragePtr StorageFactory::get(
     chassert(arguments.getContext() == arguments.getContext()->getGlobalContext());
 
     /// The storage object and its metadata outlive the query, so route them to the table-lifetime arena instead
-    /// of fragmenting the per-CPU query arenas. Settled on query end, see `MemoryTracker::settleDriftOnQueryEnd`.
+    /// of fragmenting the per-CPU query arenas. They stay charged to the query until it ends and are settled then, see
+    /// `MemoryTracker::settleDriftOnQueryEnd`, like the data inserted into `Memory`, `Set` and `Join` tables.
     StoragePtr res;
     {
         ScopedJemallocThreadArena table_metadata_arena_scope(JemallocMergeTreeArena::getArenaIndex());
         res = storages.at(name).creator_fn(arguments);
     }
+    setCurrentQueryMemoryDriftExpected();
 
     /// A replayed definition was checked when the table was created.
     if (!isReplayedTableDefinition(mode, query, local_context))
@@ -422,7 +437,7 @@ AccessRightsElements StorageFactory::getExportAccess(const ASTCreateQuery & crea
             return;
         auto it = storages.find(storage.engine->name);
         if (it != storages.end() && it->second.features.get_export_access_fn)
-            res.append_range(it->second.features.get_export_access_fn(storage.settings->changes));
+            res.append_range(it->second.features.get_export_access_fn(storage.settings->changes, /* own_engine */ true));
     };
 
     if (create.storage)
@@ -435,13 +450,24 @@ AccessRightsElements StorageFactory::getExportAccess(const ASTCreateQuery & crea
     return res;
 }
 
+AccessRightsElements StorageFactory::getExportAccess(const SettingsChanges & changes, const String & engine) const
+{
+    AccessRightsElements res;
+    for (const auto & [name, creator] : storages)
+    {
+        if (creator.features.get_export_access_fn)
+            res.append_range(creator.features.get_export_access_fn(changes, name == engine));
+    }
+    return res;
+}
+
 AccessRightsElements StorageFactory::getExportAccessOfAnyEngine(const SettingsChanges & changes) const
 {
     AccessRightsElements res;
     for (const auto & [_, creator] : storages)
     {
         if (creator.features.get_export_access_fn)
-            res.append_range(creator.features.get_export_access_fn(changes));
+            res.append_range(creator.features.get_export_access_fn(changes, /* own_engine */ true));
     }
     return res;
 }
