@@ -25,6 +25,8 @@ struct TwoLevelHashTableArena
     void * data = nullptr;
     size_t size = 0;
     std::atomic<size_t> refs = 0;
+    /// The bytes given back with `HugePageAllocator::releasePart` by the buckets that left the arena.
+    std::atomic<size_t> released = 0;
 };
 
 /// The allocator of a bucket of a `TwoLevelHashTable`. Without an arena it is the same as `Base`.
@@ -35,12 +37,21 @@ class TwoLevelHashTableBucketAllocator : private Base
 
     TwoLevelHashTableArena * arena = nullptr;
 
-    void release()
+    /// `buf` and `size` are the buffer of this bucket inside the arena.
+    void release(void * buf, size_t size)
     {
         chassert(arena);
+
+        /// Give the memory of this bucket back right away instead of keeping it until the last bucket leaves the arena:
+        /// when the grouped growth stops, the buckets leave one by one as they grow, and the arena must not stay
+        /// in memory along with all of their new buffers. Two buckets may both see that they are not the last one;
+        /// then both release their parts, and that is fine, because the parts do not overlap.
+        if (arena->refs.load(std::memory_order_relaxed) > 1)
+            arena->released.fetch_add(HugePageAllocator::releasePart(arena->data, arena->size, buf, size), std::memory_order_relaxed);
+
         if (arena->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
         {
-            HugePageAllocator::free(arena->data, arena->size);
+            HugePageAllocator::free(arena->data, arena->size, 0, arena->released.load(std::memory_order_relaxed));
             delete arena;
         }
         arena = nullptr;
@@ -78,7 +89,7 @@ public:
     void free(void * buf, size_t size, size_t alignment = 0)
     {
         if (arena)
-            release();
+            release(buf, size);
         else
             Base::free(buf, size, alignment);
     }
@@ -91,7 +102,7 @@ public:
 
         void * new_buf = Base::alloc(new_size, alignment);
         memcpy(new_buf, buf, std::min(old_size, new_size));
-        release();
+        release(buf, old_size);
         return new_buf;
     }
 

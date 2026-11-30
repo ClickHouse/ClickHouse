@@ -125,3 +125,44 @@ TEST(HugePageAllocator, ZeroFilledAtAnySize)
         HugePageAllocator::free(buf, size);
     }
 }
+
+/// A part of a directly mapped area can be given back while the rest of it stays in use,
+/// as a bucket of a two-level hash table does when it leaves the shared area of the buckets.
+TEST(HugePageAllocator, ReleasePart)
+{
+    const size_t huge_page_size = HugePageAllocator::hugePageSize();
+    if (!huge_page_size)
+        GTEST_SKIP() << "transparent huge pages are not available";
+
+    const size_t initial = getAllocatorDirectlyMappedBytes();
+    auto mapped = [&] { return getAllocatorDirectlyMappedBytes() - initial; };
+
+    const size_t page_size = static_cast<size_t>(::getPageSize());
+    const size_t size = 2 * huge_page_size;
+    auto * buf = static_cast<UInt8 *>(HugePageAllocator::alloc(size));
+    fill(buf, size);
+
+    /// Only the whole pages inside the part are released.
+    const size_t part_offset = page_size / 2;
+    const size_t part_size = 4 * page_size;
+    const size_t released = HugePageAllocator::releasePart(buf, size, buf + part_offset, part_size);
+    ASSERT_EQ(released, 3 * page_size);
+    ASSERT_EQ(mapped(), size - released);
+
+    /// The rest of the area, including the partial pages around the part, keeps its contents.
+    ASSERT_TRUE(isFilled(buf, page_size));
+    for (size_t i = part_offset + part_size; i < size; ++i)
+        ASSERT_EQ(buf[i], pattern(i)) << i;
+
+    /// A part smaller than a page releases nothing.
+    ASSERT_EQ(HugePageAllocator::releasePart(buf, size, buf + size - page_size / 2, page_size / 4), 0);
+
+    HugePageAllocator::free(buf, size, 0, released);
+    ASSERT_EQ(getAllocatorDirectlyMappedBytes(), initial);
+
+    /// An area that is not mapped directly is left as it is.
+    const size_t small_size = huge_page_size / 4;
+    auto * small = static_cast<UInt8 *>(HugePageAllocator::alloc(small_size));
+    ASSERT_EQ(HugePageAllocator::releasePart(small, small_size, small, small_size / 2), 0);
+    HugePageAllocator::free(small, small_size);
+}

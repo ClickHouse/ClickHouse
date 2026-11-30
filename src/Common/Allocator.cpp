@@ -156,12 +156,13 @@ void * mmapWithHugePages(size_t size, size_t alignment)
 #endif
 }
 
-void munmapWithHugePages(void * buf, size_t size)
+/// `released` bytes of the area were already subtracted from `directly_mapped_bytes` by `HugePageAllocator::releasePart`.
+void munmapWithHugePages(void * buf, size_t size, size_t released)
 {
     const size_t length = roundUpToPageSize(size);
     if (0 != ::munmap(buf, length))
         DB::ErrnoException::throwWithErrno(DB::ErrorCodes::CANNOT_MUNMAP, errno, "Allocator: Cannot munmap {}.", ReadableSize(size));
-    directly_mapped_bytes.fetch_sub(length, std::memory_order_relaxed);
+    directly_mapped_bytes.fetch_sub(length - released, std::memory_order_relaxed);
 }
 
 void prefaultPages([[maybe_unused]] void * buf_, [[maybe_unused]] size_t len_)
@@ -347,10 +348,11 @@ void * HugePageAllocator::alloc(size_t size, size_t alignment)
     return buf;
 }
 
-void HugePageAllocator::free(void * buf, size_t size, size_t alignment)
+void HugePageAllocator::free(void * buf, size_t size, size_t alignment, size_t released)
 {
     if (!useHugePages(size))
     {
+        chassert(released == 0);
         Allocator<true, true>().free(buf, size, alignment);
         return;
     }
@@ -358,15 +360,48 @@ void HugePageAllocator::free(void * buf, size_t size, size_t alignment)
     try
     {
         checkSize(size);
-        munmapWithHugePages(buf, size);
-        auto trace = CurrentMemoryTracker::free(size);
-        trace.onFree(buf, size);
+        chassert(released <= size);
+        munmapWithHugePages(buf, size, released);
+        auto trace = CurrentMemoryTracker::free(size - released);
+        trace.onFree(buf, size - released);
     }
     catch (...)
     {
         DB::tryLogCurrentException("HugePageAllocator::free");
         throw;
     }
+}
+
+size_t HugePageAllocator::releasePart(void * area, size_t area_size, void * part, size_t part_size)
+{
+    if (!useHugePages(area_size))
+        return 0;
+
+    chassert(static_cast<char *>(part) >= static_cast<char *>(area));
+    chassert(static_cast<char *>(part) + part_size <= static_cast<char *>(area) + area_size);
+
+    /// Only the whole pages inside the part: the neighbouring parts of the area are still in use.
+    const uintptr_t page_size = static_cast<uintptr_t>(::getPageSize());
+    const uintptr_t begin = (reinterpret_cast<uintptr_t>(part) + page_size - 1) & ~(page_size - 1);
+    const uintptr_t end = (reinterpret_cast<uintptr_t>(part) + part_size) & ~(page_size - 1);
+    if (end <= begin)
+        return 0;
+    const size_t length = end - begin;
+
+#if defined(OS_LINUX)
+    /// The mapping stays, so the final `munmap` of the whole area cannot unmap anything that is mapped in its place.
+    /// The pages are freed immediately, and they would be zero-filled if they were accessed again.
+    /// It cannot fail for a range of a private anonymous mapping; if it does, the memory stays in use and tracked.
+    if (0 != ::madvise(reinterpret_cast<void *>(begin), length, MADV_DONTNEED))
+        return 0;
+#else
+    return 0;
+#endif
+
+    directly_mapped_bytes.fetch_sub(length, std::memory_order_relaxed);
+    auto trace = CurrentMemoryTracker::free(length);
+    trace.onFree(reinterpret_cast<void *>(begin), length);
+    return length;
 }
 
 size_t HugePageAllocator::hugePageSize()

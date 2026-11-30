@@ -101,6 +101,8 @@ void testInsertFindIterate(std::initializer_list<size_t> sizes)
 
 TEST(TwoLevelHashTableGrouped, InsertFindIterate)
 {
+    if (!HugePageAllocator::hugePageSize())
+        GTEST_SKIP() << "the buckets grow together only with transparent huge pages";
     testInsertFindIterate<Map>({10, 1000, 100'000, 1'000'000});
     /// Crosses the 4x growth steps, the switch to the Robin Hood mode and the 2x growth steps after it.
     testInsertFindIterate<Map16>({3'000'000});
@@ -108,6 +110,8 @@ TEST(TwoLevelHashTableGrouped, InsertFindIterate)
 
 TEST(TwoLevelHashTableGrouped, Set)
 {
+    if (!HugePageAllocator::hugePageSize())
+        GTEST_SKIP() << "the buckets grow together only with transparent huge pages";
     auto keys = randomKeys(500'000, 1);
     std::unordered_set<UInt64> reference(keys.begin(), keys.end());
     auto set_holder = std::make_unique<Set>();
@@ -144,6 +148,8 @@ HashMap<UInt64, UInt64> makeSingleLevel(const std::vector<UInt64> & keys)
 /// The converting constructor, as in `AggregatedDataVariants::convertToTwoLevel`.
 TEST(TwoLevelHashTableGrouped, ConvertFromSingleLevel)
 {
+    if (!HugePageAllocator::hugePageSize())
+        GTEST_SKIP() << "the buckets grow together only with transparent huge pages";
     auto keys = randomKeys(200'000, 2);
     auto single_level = makeSingleLevel(keys);
     ASSERT_TRUE(single_level.has(0));
@@ -178,6 +184,8 @@ TEST(TwoLevelHashTableGrouped, ConvertFromSingleLevel)
 /// The constructor with a size hint, as in `AggregatedDataVariants::init`.
 TEST(TwoLevelHashTableGrouped, SizeHint)
 {
+    if (!HugePageAllocator::hugePageSize())
+        GTEST_SKIP() << "the buckets grow together only with transparent huge pages";
     auto keys = randomKeys(200'000, 2);
     auto single_level = makeSingleLevel(keys);
 
@@ -211,6 +219,8 @@ TEST(TwoLevelHashTableGrouped, SizeHint)
 
 TEST(TwoLevelHashTableGrouped, BucketsLeaveTheArena)
 {
+    if (!HugePageAllocator::hugePageSize())
+        GTEST_SKIP() << "the buckets grow together only with transparent huge pages";
     auto keys = randomKeys(100'000, 3);
     std::unordered_map<UInt64, UInt64> reference;
     auto map = std::make_unique<Map>();
@@ -252,6 +262,8 @@ TEST(TwoLevelHashTableGrouped, BucketsLeaveTheArena)
 
 TEST(TwoLevelHashTableGrouped, ExistingKeyAtFillLimitDoesNotGrow)
 {
+    if (!HugePageAllocator::hugePageSize())
+        GTEST_SKIP() << "the buckets grow together only with transparent huge pages";
     auto map = std::make_unique<Map>();
     auto & bucket = map->impls[3];
 

@@ -92,7 +92,15 @@ class HugePageAllocator
 {
 public:
     static void * alloc(size_t size, size_t alignment = 0);
-    static void free(void * buf, size_t size, size_t alignment = 0);
+
+    /// `released` is the sum of the results of `releasePart` for this area.
+    static void free(void * buf, size_t size, size_t alignment = 0, size_t released = 0);
+
+    /// Gives the memory of the whole pages inside the part `[part, part + part_size)` of the area `[area, area + area_size)`
+    /// back to the operating system and stops tracking it, while the rest of the area stays in use.
+    /// The part must not be accessed after that. Returns the number of released bytes, to be passed to `free`.
+    /// Returns 0 and does nothing for an area that is not mapped directly.
+    static size_t releasePart(void * area, size_t area_size, void * part, size_t part_size);
 
     /// The size of a transparent huge page, or 0 if this allocator does not map anything directly on this system.
     static size_t hugePageSize();
