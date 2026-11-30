@@ -238,3 +238,16 @@ TEST(UniqExactParallelMerge, PrepareLeavesTwoLevelDestination)
         ASSERT_FALSE(two_level[s]) << s;
     ASSERT_EQ(sets[0].size(), 200000 + 4 * 20000);
 }
+
+/// An empty destination adopts a large source instead of copying it.
+TEST(UniqExactParallelMerge, EmptyDestinationAdoptsSource)
+{
+    std::vector<TestSet> sets(2);
+    fillSet(sets[1], 0, 200000);
+    ASSERT_TRUE(sets[1].isTwoLevel());
+    std::vector<bool> two_level;
+    prepareAndMerge(sets, two_level);
+
+    ASSERT_EQ(sets[0].size(), 200000);
+    ASSERT_EQ(sets[0].getTwoLevelSet().get(), sets[1].getTwoLevelSet().get());
+}

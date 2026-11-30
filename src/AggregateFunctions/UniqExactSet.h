@@ -161,6 +161,13 @@ public:
 
         auto * first = accessor(places[0]);
 
+        /// An empty destination adopts a large source by pointer in `merge`, without copying it.
+        if (places.size() == 2 && first->size() == 0)
+        {
+            first->merge(*accessor(places[1]), &thread_pool, &is_cancelled);
+            return;
+        }
+
         /// If not all are two-level, fall back to pairwise merge with thread pool.
         bool all_two_level = true;
         for (size_t i = 0; i < places.size(); ++i)
