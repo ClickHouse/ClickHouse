@@ -31,6 +31,7 @@ namespace Setting
 {
     extern const SettingsBool enable_extended_results_for_datetime_functions;
     extern const SettingsBool to_start_of_interval_preserves_argument_type;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace ErrorCodes
@@ -243,6 +244,14 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3}; }
+
+    /// A `Date` rounded to a time is a time in the time zone of the session.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return arguments.empty() || conversionResultDependsOnSetting(setting, arguments[0], result_type, /*creates_result_type=*/ false);
+    }
+
     /// The Origin overload checks that origin <= time_arg for every row. The LowCardinality
     /// dictionary always contains a default value (epoch/0) which would violate this check.
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return overload != ToStartOfIntervalOverload::Origin; }
@@ -742,8 +751,9 @@ class FunctionToStartOfIntervalOverloadResolver final : public IFunctionOverload
 public:
     static constexpr auto name = "toStartOfInterval";
 
-    static constexpr FunctionResultSetting result_settings[]
-        = {Setting::to_start_of_interval_preserves_argument_type, Setting::enable_extended_results_for_datetime_functions};
+    static constexpr FunctionResultSetting result_settings[] = {
+        Setting::to_start_of_interval_preserves_argument_type, Setting::enable_extended_results_for_datetime_functions,
+        Setting::session_timezone};
 
     static FunctionOverloadResolverPtr create(ContextPtr context_) { return std::make_unique<FunctionToStartOfIntervalOverloadResolver>(context_); }
 

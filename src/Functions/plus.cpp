@@ -12,6 +12,7 @@ namespace Setting
 {
 extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
 extern const SettingsBool decimal_check_overflow;
+extern const SettingsTimezone session_timezone;
 }
 
 FormatSettingsEnums::DateTimeOverflowBehavior getDateTimeOverflowBehavior(ContextPtr context)
@@ -76,7 +77,9 @@ struct PlusImpl
 struct NamePlus { static constexpr auto name = "plus"; };
 using FunctionPlus = BinaryArithmeticOverloadResolver<PlusImpl, NamePlus>;
 
-constexpr FunctionResultSetting result_settings[] = {Setting::decimal_check_overflow, Setting::date_time_overflow_behavior};
+/// `session_timezone`: a `Date` plus a `Time` or an interval shorter than a day is a time in the time zone of the session.
+constexpr FunctionResultSetting result_settings[]
+    = {Setting::decimal_check_overflow, Setting::date_time_overflow_behavior, Setting::session_timezone};
 
 REGISTER_FUNCTION(Plus)
 {

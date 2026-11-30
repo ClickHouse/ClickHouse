@@ -226,7 +226,8 @@ bool conversionResultDependsOnSetting(
     const FunctionResultSetting & setting, const DataTypePtr & from, const DataTypePtr & to, bool creates_result_type = true);
 
 /// For `resultDependsOnSetting` of arithmetic: `decimal_check_overflow` applies only to decimals, `date_time_overflow_behavior`
-/// only to dates and times, any other setting always applies.
+/// only to dates and times, and `session_timezone` only when a `Date` or text becomes a time without an explicit time zone. Any
+/// other setting always applies.
 bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type);
 
 bool isDecimalOrNullableDecimal(const DataTypePtr & type);

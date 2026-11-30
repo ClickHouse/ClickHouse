@@ -622,6 +622,18 @@ bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, con
         return has_type([](const IDataType & type) { return isDecimal(type); });
     if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior))
         return has_type([](const IDataType & type) { return isDateOrDate32OrDateTimeOrDateTime64(type) || isTime(type) || isTime64(type); });
+    /// A `Date` or text becomes a time in the time zone of the session, e.g. `d + INTERVAL 1 HOUR` or `d + t` of a `Time`.
+    if (setting == FunctionResultSetting(Setting::session_timezone))
+    {
+        auto has_implicit_time_zone = [](const IDataType & type)
+        {
+            const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
+            return time_zone && !time_zone->hasExplicitTimeZone();
+        };
+        return anyInTypeTree(*result_type, has_implicit_time_zone)
+            && std::ranges::any_of(arguments, [](const DataTypePtr & type)
+                { return anyInTypeTree(*type, [](const IDataType & element) { return isDateOrDate32(element) || isStringOrFixedString(element); }); });
+    }
     return true;
 }
 
