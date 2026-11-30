@@ -153,6 +153,15 @@ public:
         return append_entries_pause_condition && append_entries_pause_condition() ? -1 : 0;
     }
 
+    /// Called by NuRaft for each config entry that it removes from the log store, from the last one
+    /// to the first one, before it truncates the log. The callback gets the log index of the entry.
+    void setRollbackConfigCallback(std::function<void(uint64_t)> callback)
+    {
+        rollback_config_callback = std::move(callback);
+    }
+
+    void rollback_config(const uint64_t log_idx, nuraft::ptr<nuraft::cluster_config> & conf) override; /// NOLINT
+
     nuraft::ptr<nuraft::snapshot> last_snapshot() override;
 
     /// Apply preliminarily saved (save_logical_snp_obj) snapshot to our state.
@@ -366,6 +375,9 @@ private:
 
     /// Set once, before the Raft server starts, and only read afterwards.
     std::function<bool()> append_entries_pause_condition;
+
+    /// Set once, before the Raft server starts, and only read afterwards.
+    std::function<void(uint64_t)> rollback_config_callback;
 
     KeeperSnapshotManagerS3 * snapshot_manager_s3;
 

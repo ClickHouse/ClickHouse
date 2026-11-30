@@ -40,6 +40,7 @@ public:
 
 private:
     friend class KeeperRequestDispatcher;
+    friend class KeeperServerTestAccessor;
 
     /**
      * Tiny wrapper around nuraft::raft_server which adds some functions
@@ -54,7 +55,7 @@ private:
         void setConfig(const nuraft::ptr<nuraft::cluster_config> & new_config);
 
         // Manually reconfigure the cluster
-        // This should be used only for recovery
+        // This should be used only for recovery and to replace a config that was rolled back
         void forceReconfigure(const nuraft::ptr<nuraft::cluster_config> & new_config);
 
         void commit_in_bg() override;
@@ -134,6 +135,9 @@ private:
 
     nuraft::ptr<nuraft::cluster_config> last_local_config;
 
+    /// The config from the XML config file that the state manager had before `loadLatestConfig`.
+    nuraft::ptr<nuraft::cluster_config> initial_config;
+
     LoggerPtr log;
 
     /// Callback func which is called by NuRaft on all internal events.
@@ -149,6 +153,9 @@ private:
     void shutdownRaftServer();
 
     void loadLatestConfig();
+
+    /// Called under the Raft lock when NuRaft removes the config entry at `log_idx` from the log store.
+    void onConfigRolledBack(uint64_t log_idx);
 
     void enterRecoveryMode(nuraft::raft_params & params);
 

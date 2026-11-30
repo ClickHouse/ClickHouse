@@ -387,6 +387,14 @@ ClusterConfigPtr KeeperStateManager::getLatestConfigFromLogStore() const
     return nullptr;
 }
 
+ClusterConfigPtr KeeperStateManager::getLatestConfigFromLogStoreBefore(uint64_t log_idx) const
+{
+    auto entry_with_change = log_store->getLatestConfigChangeBefore(log_idx);
+    if (entry_with_change)
+        return ClusterConfig::deserialize(entry_with_change->get_buf());
+    return nullptr;
+}
+
 std::optional<AuthenticationData> KeeperStateManager::getAuthenticationData() const
 {
     std::lock_guard lock(configuration_wrapper_mutex);

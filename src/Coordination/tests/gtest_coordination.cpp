@@ -40,6 +40,10 @@
 
 #include <Poco/Util/XMLConfiguration.h>
 
+#include <libnuraft/raft_server_handler.hxx>
+
+#include <algorithm>
+#include <chrono>
 #include <future>
 #include <limits>
 #include <sstream>
@@ -59,6 +63,9 @@ namespace DB::CoordinationSetting
     extern const CoordinationSettingsInt64 snapshot_zstd_compression_level;
     extern const CoordinationSettingsUInt64 write_snapshot_version;
     extern const CoordinationSettingsUInt64 write_log_entry_version;
+    extern const CoordinationSettingsBool async_replication;
+    extern const CoordinationSettingsMilliseconds election_timeout_lower_bound_ms;
+    extern const CoordinationSettingsMilliseconds election_timeout_upper_bound_ms;
 }
 
 namespace DB::ErrorCodes
@@ -2280,6 +2287,20 @@ public:
     }
 };
 
+class KeeperServerTestAccessor : public nuraft::raft_server_handler
+{
+public:
+    static nuraft::ptr<nuraft::cluster_config> raftConfig(KeeperServer & server) { return server.raft_instance->get_config(); }
+
+    static nuraft::ptr<nuraft::cluster_config> stateManagerConfig(KeeperServer & server) { return server.state_manager->load_config(); }
+
+    /// Gives the request to the Raft server as if it came from the network.
+    static nuraft::ptr<nuraft::resp_msg> processRequest(KeeperServer & server, nuraft::req_msg & request)
+    {
+        return process_req(server.raft_instance.get(), request);
+    }
+};
+
 }
 
 namespace
@@ -3014,6 +3035,219 @@ TEST(KeeperDispatcher, FourLetterCommandsDrainBeforeShutdown)
     ASSERT_EQ(commands_drained.wait_for(std::chrono::seconds(1)), std::future_status::ready)
         << "finishing a four-letter command did not unblock shutdown";
     commands_drained.get();
+}
+
+namespace
+{
+
+using ServerIds = std::vector<int32_t>;
+
+/// The Raft port of the server `id` in the XML config below. Nothing listens on the ports of the other servers.
+std::string raftEndpoint(int32_t id)
+{
+    return "localhost:" + std::to_string(id - 1);
+}
+
+nuraft::ptr<nuraft::log_entry> makeConfigEntry(uint64_t term, uint64_t log_idx, const ServerIds & ids)
+{
+    auto config = nuraft::cs_new<nuraft::cluster_config>(log_idx, log_idx - 1);
+    for (const auto id : ids)
+        config->get_servers().push_back(nuraft::cs_new<nuraft::srv_config>(id, raftEndpoint(id)));
+    /// The server must replace it with the value of the `async_replication` setting.
+    config->set_async_replication(true);
+    return nuraft::cs_new<nuraft::log_entry>(term, config->serialize(), nuraft::log_val_type::conf);
+}
+
+ServerIds getServerIds(const nuraft::ptr<nuraft::cluster_config> & config)
+{
+    ServerIds ids;
+    for (const auto & server : config->get_servers())
+        ids.push_back(server->get_id());
+    std::ranges::sort(ids);
+    return ids;
+}
+
+/// Server 1 of the cluster {1, 2, 3} that starts with a log that is already on disk.
+/// The test plays the leader: it gives `append_entries` requests directly to the Raft server of server 1.
+struct ServerWithLog
+{
+    ChangelogDirTest dir;
+    DB::KeeperContextPtr keeper_context;
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config;
+    DB::SnapshotsQueue snapshots_queue{1};
+    DB::KeeperSnapshotManagerS3 snapshot_s3;
+    std::unique_ptr<DB::KeeperServer> server;
+
+    ServerWithLog(const std::string & path, const std::vector<nuraft::ptr<nuraft::log_entry>> & log)
+        : dir(path)
+    {
+        std::string xml = R"(<clickhouse><keeper_server>
+            <server_id>1</server_id>
+            <create_snapshot_on_exit>false</create_snapshot_on_exit>
+            <raft_configuration>
+                <server><id>1</id><hostname>localhost</hostname><port>0</port><start_as_follower>true</start_as_follower></server>
+                <server><id>2</id><hostname>localhost</hostname><port>1</port></server>
+                <server><id>3</id><hostname>localhost</hostname><port>2</port></server>
+            </raft_configuration>
+        </keeper_server></clickhouse>)";
+        std::stringstream stream(xml); // NOLINT(readability-isolate-declaration)
+        config = new Poco::Util::XMLConfiguration(stream);
+
+        auto settings = std::make_shared<DB::CoordinationSettings>();
+        (*settings)[DB::CoordinationSetting::async_replication] = false;
+        /// The test is the only leader: server 1 must not start an election and increase its term.
+        (*settings)[DB::CoordinationSetting::election_timeout_lower_bound_ms] = 600000;
+        (*settings)[DB::CoordinationSetting::election_timeout_upper_bound_ms] = 1200000;
+
+        keeper_context = ::makeKeeperContext(false, settings);
+        keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", dir.path));
+        keeper_context->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", dir.path));
+        keeper_context->setStateFileDisk(std::make_shared<DB::DiskLocal>("StateFile", dir.path));
+
+        {
+            DB::KeeperLogStore log_store(DB::LogFileSettings{.force_sync = true}, DB::FlushSettings(), DB::ReadAheadSettings{}, keeper_context);
+            log_store.init(0, 0);
+            for (auto entry : log)
+                log_store.append(entry);
+            log_store.end_of_append_batch(0, 0);
+            waitDurableLogs(log_store);
+        }
+
+        server = std::make_unique<DB::KeeperServer>(
+            DB::KeeperConfiguration::loadFromConfig(*config, true),
+            *config,
+            [](DB::KeeperResponseForSession) {},
+            snapshots_queue,
+            keeper_context,
+            snapshot_s3,
+            [](uint64_t, const DB::KeeperRequestForSession &, int32_t) {});
+        server->startup(*config, /*enable_ipv6=*/ false);
+    }
+
+    ~ServerWithLog()
+    {
+        server->shutdown();
+    }
+
+    nuraft::ptr<nuraft::cluster_config> raftConfig() const { return DB::KeeperServerTestAccessor::raftConfig(*server); }
+
+    nuraft::ptr<nuraft::cluster_config> stateManagerConfig() const { return DB::KeeperServerTestAccessor::stateManagerConfig(*server); }
+
+    void appendEntries(
+        uint64_t term,
+        int32_t leader,
+        uint64_t last_log_idx,
+        uint64_t last_log_term,
+        uint64_t commit_idx,
+        const std::vector<nuraft::ptr<nuraft::log_entry>> & entries = {}) const
+    {
+        nuraft::req_msg request(term, nuraft::msg_type::append_entries_request, leader, 1, last_log_term, last_log_idx, commit_idx);
+        for (const auto & entry : entries)
+            request.log_entries().push_back(entry);
+        auto response = DB::KeeperServerTestAccessor::processRequest(*server, request);
+        ASSERT_TRUE(response != nullptr);
+        ASSERT_TRUE(response->get_accepted());
+    }
+
+    /// On startup the server drops the entries of the requests of the leader until it has committed and preprocessed
+    /// its local log (see `callbackFunc`), so the test sends the first request twice.
+    void waitLocalLogsPreprocessed() const
+    {
+        ASSERT_TRUE(keeper_context->waitLocalLogsPreprocessedOrShutdown(60000));
+    }
+
+    void waitCommitted(uint64_t log_idx) const
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (server->getKeeperStateMachine()->last_commit_index() < log_idx)
+        {
+            ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "Log index " << log_idx << " is not committed";
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
+    /// A config that the server chose itself has the value of the `async_replication` setting (false),
+    /// a committed config has the value of the leader (true in `makeConfigEntry`).
+    void expectConfig(uint64_t log_idx, const ServerIds & ids, bool async_replication = false) const
+    {
+        for (const auto & current : {raftConfig(), stateManagerConfig()})
+        {
+            EXPECT_EQ(current->get_log_idx(), log_idx);
+            EXPECT_EQ(getServerIds(current), ids);
+            EXPECT_EQ(current->is_async_replication(), async_replication);
+        }
+    }
+};
+
+}
+
+/// Server 1 was the leader in term 5 and appended a config without server 3 at index 2, but no other server got it.
+/// Server 2 became the leader in term 6 and committed its own config at index 2.
+/// When server 1 starts, it uses the latest config of its log, so it must stop using it when server 2 overwrites it.
+TEST(CoordinationConfigRollback, RolledBackStartupConfigIsReplaced)
+{
+    ServerWithLog s("./keeper_rolled_back_startup_config", {makeConfigEntry(1, 1, {1, 2, 3}), makeConfigEntry(5, 2, {1, 2})});
+
+    s.expectConfig(2, {1, 2});
+
+    s.appendEntries(/*term=*/ 6, /*leader=*/ 2, /*last_log_idx=*/ 1, /*last_log_term=*/ 1, /*commit_idx=*/ 1, {makeConfigEntry(6, 2, {1, 2, 3})});
+    s.waitLocalLogsPreprocessed();
+    s.expectConfig(2, {1, 2});
+
+    /// The rollback of index 2 must bring back the config at index 1, which is still in the log.
+    s.appendEntries(6, 2, 1, 1, 1, {makeConfigEntry(6, 2, {1, 2, 3})});
+    s.expectConfig(1, {1, 2, 3});
+
+    /// `commit_conf` installs the config of the new leader only if its index is larger than the current one.
+    s.appendEntries(6, 2, 2, 6, 2);
+    s.waitCommitted(2);
+    s.expectConfig(2, {1, 2, 3}, /*async_replication=*/ true);
+
+    /// A rollback of a config entry that the server does not use changes nothing.
+    s.appendEntries(6, 2, 2, 6, 2, {makeConfigEntry(6, 3, {1, 2})});
+    s.expectConfig(2, {1, 2, 3}, true);
+    s.appendEntries(7, 3, 2, 6, 2, {makeConfigEntry(7, 3, {1, 3})});
+    s.expectConfig(2, {1, 2, 3}, true);
+}
+
+/// When one truncation removes several config entries, the server ends with the latest config below all of them.
+TEST(CoordinationConfigRollback, SeveralRolledBackConfigsInOneTruncation)
+{
+    ServerWithLog s(
+        "./keeper_rolled_back_startup_configs",
+        {makeConfigEntry(1, 1, {1, 2, 3}), makeConfigEntry(5, 2, {1, 2}), makeConfigEntry(7, 3, {1, 3})});
+
+    s.expectConfig(3, {1, 3});
+
+    s.appendEntries(8, 2, 1, 1, 1, {makeConfigEntry(8, 2, {1, 2, 3})});
+    s.waitLocalLogsPreprocessed();
+
+    s.appendEntries(8, 2, 1, 1, 1, {makeConfigEntry(8, 2, {1, 2, 3})});
+    s.expectConfig(1, {1, 2, 3});
+
+    s.appendEntries(8, 2, 2, 8, 2);
+    s.waitCommitted(2);
+    s.expectConfig(2, {1, 2, 3}, /*async_replication=*/ true);
+}
+
+/// With no config below the rolled back entry in the log and no snapshot, the server goes back to the config from the XML file.
+TEST(CoordinationConfigRollback, RolledBackFirstConfigIsReplacedWithConfigFromFile)
+{
+    ServerWithLog s("./keeper_rolled_back_first_config", {makeConfigEntry(1, 1, {1, 2})});
+
+    s.expectConfig(1, {1, 2});
+
+    /// Nothing is committed, so the server preprocesses its local log only at the start of the second request.
+    s.appendEntries(2, 2, 0, 0, 0, {makeConfigEntry(2, 1, {1, 2, 3})});
+    s.expectConfig(1, {1, 2});
+
+    s.appendEntries(2, 2, 0, 0, 0, {makeConfigEntry(2, 1, {1, 2, 3})});
+    ASSERT_TRUE(s.keeper_context->localLogsPreprocessed());
+    s.expectConfig(0, {1, 2, 3});
+
+    s.appendEntries(2, 2, 1, 2, 1);
+    s.waitCommitted(1);
+    s.expectConfig(1, {1, 2, 3}, /*async_replication=*/ true);
 }
 
 #endif

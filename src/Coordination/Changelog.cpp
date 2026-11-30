@@ -1737,6 +1737,25 @@ LogEntryPtr LogEntryStorage::getLatestConfigChange() const
     return latest_config;
 }
 
+LogEntryPtr LogEntryStorage::getLatestConfigChangeBefore(uint64_t index) const
+{
+    std::optional<uint64_t> latest_index;
+    for (const auto conf_index : logs_with_config_changes)
+    {
+        if (conf_index < index && (!latest_index || conf_index > *latest_index))
+            latest_index = conf_index;
+    }
+
+    if (!latest_index)
+        return nullptr;
+
+    auto entry = getEntry(*latest_index);
+    if (!entry)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Log entry {} with a config change is not found in the log store", *latest_index);
+
+    return entry;
+}
+
 uint64_t LogEntryStorage::termAt(uint64_t index) const
 {
     if (log_term_infos.empty())
@@ -4582,6 +4601,11 @@ LogEntryPtr Changelog::entryAt(uint64_t index) const
 LogEntryPtr Changelog::getLatestConfigChange() const
 {
     return entry_storage.getLatestConfigChange();
+}
+
+LogEntryPtr Changelog::getLatestConfigChangeBefore(uint64_t index) const
+{
+    return entry_storage.getLatestConfigChangeBefore(index);
 }
 
 nuraft::ptr<nuraft::buffer> Changelog::serializeEntriesToBuffer(uint64_t index, int32_t count)
