@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-parallel-replicas
+# Tags: no-parallel, no-parallel-replicas, no-fasttest
 # Random settings limits: index_granularity=(None, 8192)
 # The singleton memory reservation resource is shared with the other workload tests.
 # The oracles observe the shards' own aggregation, which parallel replicas would move to replica queries.
+# The paced reads take longer than the fast test allows a no-parallel test.
 # With larger granules each part of tp is read as one block, so the spill request may come too late.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
