@@ -1666,6 +1666,10 @@ void mutate(
         break;
     }
 
+    /// The lookup at the start of each attempt may have cached the metadata version preceding the mutation.
+    /// Invalidate it so that the next read sees the committed snapshot even with `iceberg_metadata_staleness_ms`.
+    persistent_table_components.invalidateMetadataCache();
+
     if (max_retries == 0)
         throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Too many unsuccessed retries to create iceberg snapshot");
 }
