@@ -288,8 +288,9 @@ public:
     ObjectColumnJSONParser(const ObjectColumnJSONParser &) = delete;
     ObjectColumnJSONParser & operator=(const ObjectColumnJSONParser &) = delete;
 
-    /// `column` and `type` must outlive the parser. `format_settings` gives `json_type_escape_dots_in_keys` and
-    /// `type_json_skip_null_typed_paths`, which change the text of a row; `function_name` is for the error messages.
+    /// `column` and `type` must outlive the parser. `format_settings` gives `json_type_escape_dots_in_keys`,
+    /// `type_json_skip_null_typed_paths` and `output_format_json_quote_denormals`, which change the text of a row;
+    /// `function_name` is for the error messages.
     void prepare(const ColumnObject & column, const DataTypeObject & type, const FormatSettings & format_settings, const char * function_name);
 
     /// The whole row. Invalidates the elements of the previous row.
@@ -317,6 +318,7 @@ private:
     const char * function_name = "";
     bool escape_dots_in_keys = false;
     bool skip_null_typed_paths = false;
+    bool quote_denormals = false;
     const ObjectView * root = nullptr;
     UnorderedMapWithMemoryTracking<const ColumnObject *, std::unique_ptr<ObjectView>> views;
     UnorderedMapWithMemoryTracking<const IDataType *, std::shared_ptr<const ISerialization>> serializations;

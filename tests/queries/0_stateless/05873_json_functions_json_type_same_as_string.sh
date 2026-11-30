@@ -215,34 +215,46 @@ INSERT INTO tp SELECT 1, j_x, j_x::String FROM tp_0;
 } | build_queries tp "SETTINGS $PRESENTATION" j_x o_x | $CLICKHOUSE_CLIENT
 
 # A float or decimal reads as its text: whole (also negative zero), it is an integer, the string of its digits beyond 64 bits;
-# otherwise a Double. Non-finite values are strings, as in the text with `output_format_json_quote_denormals`.
-F="f32 Float32, fx Float64, dw Decimal(38, 0), d2 Decimal(38, 2)"
+# otherwise a Double. A non-finite value is `null`, or a string with `output_format_json_quote_denormals` (the slice `tq`).
+# `j_d` and `j_s` infer the strings `inf` and `nan` as floats of dynamic paths and of the shared data.
+F="f32 Float32, fx Float64, dw Decimal(38, 0), d2 Decimal(38, 2), af Array(Float64)"
 $CLICKHOUSE_CLIENT -q "
-CREATE TABLE tf_0 (id UInt32, j_x JSON($F)) ENGINE = Memory;
+CREATE TABLE tf_0 (id UInt32, s String) ENGINE = Memory;
 INSERT INTO tf_0 VALUES (1, '{\"f\":1.0,\"f32\":0.0,\"fx\":0.0,\"dw\":0,\"d2\":1.00}'),
     (2, '{\"f\":-0.0,\"f32\":1.5,\"fx\":2.0,\"dw\":123456789012345678901234567890,\"d2\":1.50}'),
     (3, '{\"f\":1e20,\"f32\":-0.0,\"fx\":-0.0,\"dw\":-123456789012345678901234567890,\"d2\":-3.00}'),
     (4, '{\"f\":0.1,\"f32\":1234567800.0,\"fx\":1e300,\"dw\":18446744073709551615,\"d2\":0.01}'),
-    (5, '{\"f\":[1.0,-2.5],\"f32\":0.5,\"fx\":\"inf\",\"dw\":18446744073709551616,\"d2\":123456789012345678901234567890.00}'),
-    (6, '{\"f32\":16777216.0,\"fx\":\"-inf\",\"dw\":9223372036854775807,\"d2\":-123456789012345678901234567890.50}'),
-    (7, '{\"f32\":0.25,\"fx\":\"nan\",\"dw\":-9223372036854775809,\"d2\":99.99}'), (8, '{\"f32\":0.1,\"fx\":0.1,\"dw\":-1,\"d2\":0}'),
+    (5, '{\"f\":[1.0,-2.5],\"f32\":0.5,\"fx\":\"inf\",\"dw\":18446744073709551616,\"d2\":123456789012345678901234567890.00,\"af\":[\"inf\",1.5]}'),
+    (6, '{\"f32\":16777216.0,\"fx\":\"-inf\",\"dw\":9223372036854775807,\"d2\":-123456789012345678901234567890.50,\"af\":[\"-inf\"]}'),
+    (7, '{\"f32\":0.25,\"fx\":\"nan\",\"dw\":-9223372036854775809,\"d2\":99.99}'), (8, '{\"f32\":0.1,\"fx\":0.1,\"dw\":-1,\"d2\":0,\"af\":[0.1,2]}'),
     (9, '{\"f32\":19.99,\"fx\":-19.99,\"dw\":99999999999999999999999999999999999999,\"d2\":-0.5}'),
-    (10, '{\"f32\":1e-7,\"fx\":3.4e38,\"dw\":7,\"d2\":18446744073709551615.00}'), (11, '{\"fx\":1e19,\"f32\":3e10}');
-CREATE TABLE tf (id UInt32, j_x JSON($F), o_x String) ENGINE = Memory;
-INSERT INTO tf SELECT id, j_x, j_x::String FROM tf_0 SETTINGS output_format_json_quote_denormals = 1;
+    (10, '{\"f32\":1e-7,\"fx\":3.4e38,\"dw\":7,\"d2\":18446744073709551615.00}'), (11, '{\"fx\":1e19,\"f32\":3e10}'),
+    (12, '{\"f32\":1e300,\"af\":[\"nan\"]}');
 "
-# `JSONExtractInt` of the string `nan` casts NaN to an integer, which is platform-dependent, so it is not called on `fx`.
-{
-    for f in JSONType JSONExtractBool JSONExtractFloat JSONExtractInt JSONExtractRaw JSONExtractString; do
-        for p in "'f'" "'f', 1" "'f32'" "'fx'" "'dw'" "'d2'"; do
-            [ "$f$p" = "JSONExtractInt'fx'" ] || printf '%s|%s|\n' "$f" ", $p"
+# `JSONExtractInt` of the string `nan` casts NaN to an integer, which is platform-dependent, so it is not called on `fx` and `af`.
+for name in tf tq; do
+    settings=""
+    [ $name = tq ] && settings="SETTINGS output_format_json_quote_denormals = 1"
+    $CLICKHOUSE_CLIENT -q "
+    CREATE TABLE ${name}_1 (id UInt32, j_x JSON($F), j_d JSON, j_s JSON(max_dynamic_paths = 0)) ENGINE = Memory;
+    INSERT INTO ${name}_1 SELECT id, s, s, s FROM tf_0 SETTINGS input_format_json_try_infer_numbers_from_strings = 1;
+    CREATE TABLE $name (id UInt32, j_x JSON($F), j_d JSON, j_s JSON(max_dynamic_paths = 0), o_x String, o_d String, o_s String)
+        ENGINE = Memory;
+    INSERT INTO $name SELECT id, j_x, j_d, j_s, j_x::String, j_d::String, j_s::String FROM ${name}_1 $settings;
+    "
+    {
+        for f in JSONHas JSONType JSONExtractBool JSONExtractFloat JSONExtractInt JSONExtractRaw JSONExtractString; do
+            for p in "'f'" "'f', 1" "'f32'" "'fx'" "'dw'" "'d2'" "'af'" "'af', 1" "materialize('fx')"; do
+                [[ $f = JSONExtractInt && $p = *"'fx'"* ]] || [[ $f = JSONExtractInt && $p = "'af', 1" ]] || printf '%s|%s|\n' "$f" ", $p"
+            done
         done
-    done
-    for p in "'f'" "'f32'" "'fx'" "'dw'" "'d2'"; do printf 'JSONExtract|, %s|Dynamic\n' "$p"; done
-    for ty in "Decimal(38, 0)" "Decimal(38, 2)"; do
-        for p in "'fx'" "'dw'" "'d2'"; do printf 'JSONExtract|, %s|%s\n' "$p" "$ty"; done
-    done
-} | build_queries tf "" j_x o_x | $CLICKHOUSE_CLIENT
+        for p in "'f'" "'f32'" "'fx'" "'dw'" "'d2'" "'af'"; do printf 'JSONExtract|, %s|Dynamic\n' "$p"; done
+        for ty in "Decimal(38, 0)" "Decimal(38, 2)" "Nullable(Float64)"; do
+            for p in "'fx'" "'dw'" "'d2'"; do printf 'JSONExtract|, %s|%s\n' "$p" "$ty"; done
+        done
+        printf 'JSONExtract|, %s|%s\n' "'af'" "Array(Nullable(Float64))"
+    } | build_queries $name "$settings" "j_x j_d j_s" "o_x o_d o_s" | $CLICKHOUSE_CLIENT
+done
 
 # A key named like the internal subcolumn of the distinct paths is looked up like any other key.
 K=__special_subcolumn_name_for_distinct_paths_calculation
