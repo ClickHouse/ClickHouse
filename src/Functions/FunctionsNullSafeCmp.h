@@ -2,6 +2,8 @@
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
+#include <Core/Settings.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionsComparison.h>
 #include <Common/quoteString.h>
@@ -12,6 +14,11 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 namespace DB
 {
+
+namespace Setting
+{
+COMPARISON_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
+}
 
 namespace ErrorCodes
 {
@@ -64,7 +71,16 @@ public:
         return std::make_shared<FunctionsNullSafeCmp>(context ? ComparisonParams(context) : ComparisonParams());
     }
 
+    /// It compares as `equals` does, with the same settings.
+    static constexpr FunctionResultSetting result_settings[] = {COMPARISON_RESULT_SETTINGS(LIST_RESULT_SETTING)};
+
     [[nodiscard]] String getName() const override { return name; }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return arguments.size() != 2 || comparisonResultDependsOnSetting(setting, arguments[0], arguments[1]);
+    }
 
     [[nodiscard]] bool isVariadic() const override { return false; }
 

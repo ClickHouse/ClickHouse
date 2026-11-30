@@ -26,6 +26,11 @@ DROP TABLE IF EXISTS t_add_hours;
 DROP TABLE IF EXISTS t_joda_date;
 DROP TABLE IF EXISTS t_change_hour;
 DROP TABLE IF EXISTS t_make_date_time;
+DROP TABLE IF EXISTS t_relative_seconds;
+DROP TABLE IF EXISTS t_date_diff;
+DROP TABLE IF EXISTS t_date_equals_time;
+DROP TABLE IF EXISTS t_has_date;
+DROP TABLE IF EXISTS t_not_distinct_date;
 DROP TABLE IF EXISTS t_date_of_time;
 DROP TABLE IF EXISTS t_explicit_time_zone;
 
@@ -92,6 +97,19 @@ INSERT INTO t_change_hour SELECT toDate('2024-01-01') + number FROM numbers(10);
 CREATE TABLE t_make_date_time (y UInt16, mo UInt8, d UInt8, h UInt8, mi UInt8, s UInt8) ENGINE = MergeTree
     ORDER BY makeDateTime(y, mo, d, h, mi, s) SETTINGS index_granularity = 1;
 INSERT INTO t_make_date_time SELECT 2024, 1, 1, number, 0, 0 FROM numbers(24);
+-- A `Date` is the midnight of the session, also compared with a time with another time zone.
+CREATE TABLE t_relative_seconds (d Date, INDEX idx toRelativeSecondNum(d) TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_relative_seconds VALUES ('2024-01-02');
+CREATE TABLE t_date_diff (d Date, dt DateTime('UTC'), INDEX idx dateDiff('hour', d, dt) TYPE minmax GRANULARITY 1) ENGINE = MergeTree
+    ORDER BY tuple();
+INSERT INTO t_date_diff VALUES ('2024-01-02', '2024-01-03 00:00:00');
+CREATE TABLE t_date_equals_time (d Date32, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY (17 + equals(d, dt)) SETTINGS index_granularity = 1;
+INSERT INTO t_date_equals_time SELECT toDate32('2024-01-01'), toDateTime('2023-12-31 10:00:00', 'UTC') FROM numbers(10);
+CREATE TABLE t_has_date (a Array(Date32), dt DateTime('UTC')) ENGINE = MergeTree ORDER BY (17 + has(a, dt)) SETTINGS index_granularity = 1;
+INSERT INTO t_has_date SELECT [toDate32('2024-01-01')], toDateTime('2023-12-31 10:00:00', 'UTC') FROM numbers(10);
+CREATE TABLE t_not_distinct_date (d Date32, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY (17 + isNotDistinctFrom(d, dt))
+    SETTINGS index_granularity = 1;
+INSERT INTO t_not_distinct_date SELECT toDate32('2024-01-01'), toDateTime('2023-12-31 10:00:00', 'UTC') FROM numbers(10);
 -- The time zone of a `DateTime64` column is part of its type, and an explicit time zone does not depend on the session.
 CREATE TABLE t_date_of_time (ts DateTime64(3)) ENGINE = MergeTree ORDER BY toDate(ts) SETTINGS index_granularity = 1;
 INSERT INTO t_date_of_time SELECT toDateTime64('2024-01-01 00:00:00', 3) + number * 86400 FROM numbers(10);
@@ -171,6 +189,18 @@ SELECT 'change hour', count() FROM t_change_hour WHERE changeHour(d, 5) = toDate
 SELECT 'make date time expected', count() FROM t_make_date_time
 WHERE makeDateTime(y, mo, d, h, mi, s) = toDateTime('2024-01-01 05:00:00', 'Pacific/Kiritimati') SETTINGS use_primary_key = 0;
 SELECT 'make date time', count() FROM t_make_date_time WHERE makeDateTime(y, mo, d, h, mi, s) = toDateTime('2024-01-01 05:00:00', 'Pacific/Kiritimati');
+SELECT 'relative seconds expected', count() FROM t_relative_seconds
+WHERE toRelativeSecondNum(d) = toUnixTimestamp(toDateTime('2024-01-02 00:00:00', 'Pacific/Kiritimati')) SETTINGS use_skip_indexes = 0;
+SELECT 'relative seconds', count() FROM t_relative_seconds
+WHERE toRelativeSecondNum(d) = toUnixTimestamp(toDateTime('2024-01-02 00:00:00', 'Pacific/Kiritimati'));
+SELECT 'date diff expected', count() FROM t_date_diff WHERE dateDiff('hour', d, dt) = 28 SETTINGS use_skip_indexes = 0;
+SELECT 'date diff', count() FROM t_date_diff WHERE dateDiff('hour', d, dt) = 28;
+SELECT 'date equals time expected', count() FROM t_date_equals_time WHERE (17 + equals(d, dt)) = 18 SETTINGS use_primary_key = 0;
+SELECT 'date equals time', count() FROM t_date_equals_time WHERE (17 + equals(d, dt)) = 18;
+SELECT 'has date expected', count() FROM t_has_date WHERE (17 + has(a, dt)) = 18 SETTINGS use_primary_key = 0;
+SELECT 'has date', count() FROM t_has_date WHERE (17 + has(a, dt)) = 18;
+SELECT 'not distinct date expected', count() FROM t_not_distinct_date WHERE (17 + isNotDistinctFrom(d, dt)) = 18 SETTINGS use_primary_key = 0;
+SELECT 'not distinct date', count() FROM t_not_distinct_date WHERE (17 + isNotDistinctFrom(d, dt)) = 18;
 SET optimize_time_filter_with_preimage = 1;
 
 SELECT 'date of time uses the index', count() FROM t_date_of_time WHERE toDate(ts) = toDate('2024-01-05') SETTINGS force_primary_key = 1;
@@ -201,5 +231,10 @@ DROP TABLE t_add_hours;
 DROP TABLE t_joda_date;
 DROP TABLE t_change_hour;
 DROP TABLE t_make_date_time;
+DROP TABLE t_relative_seconds;
+DROP TABLE t_date_diff;
+DROP TABLE t_date_equals_time;
+DROP TABLE t_has_date;
+DROP TABLE t_not_distinct_date;
 DROP TABLE t_date_of_time;
 DROP TABLE t_explicit_time_zone;

@@ -44,6 +44,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool type_json_skip_null_typed_paths;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace ErrorCodes
@@ -627,10 +628,16 @@ public:
     /// The setting decides which paths count for the same arguments, see `IFunctionBase::updateHash`.
     void updateHash(SipHash & hash) const override { hash.update(skip_null_typed_paths); }
 
-    /// The `JSON` settings apply only to a `JSON` or `Dynamic` value, e.g. not to `x[1]` of an `Array(UInt64)`.
+    /// The `JSON` settings apply only to a `JSON` or `Dynamic` value, e.g. not to `x[1]` of an `Array(UInt64)`. The elements are
+    /// compared with the value, see `comparisonResultDependsOnSetting`.
     [[nodiscard]] bool resultDependsOnSetting(
         const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
     {
+        if (setting == FunctionResultSetting(Setting::session_timezone) && arguments.size() == 2)
+        {
+            const auto * array = typeid_cast<const DataTypeArray *>(removeLowCardinalityAndNullable(arguments[0]).get());
+            return comparisonResultDependsOnSetting(setting, array ? array->getNestedType() : arguments[0], arguments[1]);
+        }
         return std::ranges::any_of(
             arguments, [&](const DataTypePtr & type) { return conversionResultDependsOnSetting(setting, type, result_type); });
     }

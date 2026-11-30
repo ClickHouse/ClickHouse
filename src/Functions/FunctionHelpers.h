@@ -231,7 +231,8 @@ bool conversionResultDependsOnSetting(
 /// For `resultDependsOnSetting` of a comparison of `left` with `right`: no setting applies when text is compared with text, the
 /// spellings of `Bool` apply only when text is compared with a `Bool`, `decimal_check_overflow` only to decimals,
 /// `validate_enum_literals_in_operators` only to enums, `use_variant_default_implementation_for_comparisons` only to `Variant` and
-/// `Dynamic`, and any other setting as in `conversionResultDependsOnSetting` of either side to the other.
+/// `Dynamic`, `session_timezone` also when a `Date` is compared with a time, and any other setting as in
+/// `conversionResultDependsOnSetting` of either side to the other.
 bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypePtr & left, const DataTypePtr & right);
 
 /// For `resultDependsOnSetting` of arithmetic, `least` and `greatest`: `decimal_check_overflow` applies only to decimals,
@@ -245,6 +246,11 @@ bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, con
 /// common type, and `session_timezone` only when a `Date` becomes a time without an explicit time zone. Any other setting always
 /// applies.
 bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & types, const DataTypePtr & result_type);
+
+/// For `resultDependsOnSetting` of a function of times: `session_timezone` applies only when an argument is a `Date` or `Date32`, which
+/// has no time zone and is the midnight of the session, e.g. `toRelativeSecondNum(d)` or `dateDiff('hour', d, dt)`. Any other setting
+/// always applies.
+bool dateResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments);
 
 bool isDecimalOrNullableDecimal(const DataTypePtr & type);
 bool isLowCardinalityType(const IDataType & type);

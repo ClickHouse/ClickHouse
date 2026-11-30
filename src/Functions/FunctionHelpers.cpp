@@ -687,6 +687,16 @@ bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, con
     if (setting == FunctionResultSetting(Setting::use_variant_default_implementation_for_comparisons))
         return either_has(may_hold_any);
 
+    /// A `Date` compared with a time is the midnight of the session in their common type, which can lose the time zone of the time,
+    /// e.g. `DateTime64` of a `Date32` and a `DateTime('UTC')`.
+    if (setting == FunctionResultSetting(Setting::session_timezone))
+    {
+        auto has_date = [](const IDataType & type) { return isDateOrDate32(type); };
+        auto has_time = [](const IDataType & type) { return isDateTime(type) || isDateTime64(type); };
+        if ((anyInTypeTree(*left, has_date) && anyInTypeTree(*right, has_time)) || (anyInTypeTree(*right, has_date) && anyInTypeTree(*left, has_time)))
+            return true;
+    }
+
     /// Text compared with a `Bool` is parsed with its spellings.
     if (setting == FunctionResultSetting(Setting::bool_true_representation)
         || setting == FunctionResultSetting(Setting::bool_false_representation))
@@ -755,6 +765,13 @@ bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, con
                 { return anyInTypeTree(*type, [](const IDataType & element) { return isDateOrDate32(element); }); });
     }
     return true;
+}
+
+bool dateResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments)
+{
+    if (!(setting == FunctionResultSetting(Setting::session_timezone)))
+        return true;
+    return std::ranges::any_of(arguments, [](const DataTypePtr & type) { return isDateOrDate32(removeLowCardinalityAndNullable(type)); });
 }
 
 bool isDecimalOrNullableDecimal(const DataTypePtr & type)

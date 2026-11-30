@@ -1,4 +1,6 @@
+#include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/FunctionDateOrDateTimeToSomething.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -6,6 +8,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
 
 using FunctionToRelativeHourNum = FunctionDateOrDateTimeToSomething<DataTypeUInt32, ToRelativeHourNumImpl<ResultPrecision::Standard>>;
 
@@ -37,7 +44,9 @@ SELECT toRelativeHourNum(toDateTime('2023-01-01 12:00:00')) - toRelativeHourNum(
     FunctionDocumentation::Category category = FunctionDocumentation::Category::DateAndTime;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionToRelativeHourNum>(documentation);
+    /// A `Date` is the midnight of the session.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+    factory.registerFunction(FunctionToRelativeHourNum::name, &FunctionToRelativeHourNum::create, documentation, FunctionFactory::Case::Sensitive, result_settings);
 }
 
 }

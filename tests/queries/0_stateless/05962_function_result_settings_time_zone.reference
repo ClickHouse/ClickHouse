@@ -48,5 +48,15 @@ change hour expected	1
 change hour	1
 make date time expected	1
 make date time	1
+relative seconds expected	1
+relative seconds	1
+date diff expected	1
+date diff	1
+date equals time expected	10
+date equals time	10
+has date expected	10
+has date	10
+not distinct date expected	10
+not distinct date	10
 date of time uses the index	1
 explicit time zone uses the index	1

@@ -8,6 +8,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool type_json_skip_null_typed_paths;
+    extern const SettingsTimezone session_timezone;
 }
 
 struct NameIndexOf { static constexpr auto name = "indexOf"; };
@@ -41,7 +42,7 @@ To find one, test for it: `arrayFirstIndex(x -> isNaN(x), arr)` returns its posi
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Array;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    static constexpr FunctionResultSetting result_settings[] = {Setting::type_json_skip_null_typed_paths};
+    static constexpr FunctionResultSetting result_settings[] = {Setting::type_json_skip_null_typed_paths, Setting::session_timezone};
     factory.registerFunction(FunctionIndexOf::name, &FunctionIndexOf::create, documentation, FunctionFactory::Case::Sensitive, result_settings);
 }
 }
