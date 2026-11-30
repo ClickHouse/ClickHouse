@@ -40,7 +40,7 @@ void rebaseMatchFinderTables(MatchPos * data, size_t count);
 
 ALWAYS_INLINE inline UInt32 hashBytes(UInt32 seq, UInt32 num_bits)
 {
-    return static_cast<UInt32>(seq * 0x1E35A7BD) >> (32 - num_bits);
+    return (seq * 0x1E35A7BD) >> (32 - num_bits);
 }
 
 ALWAYS_INLINE inline void prefetchForWrite(const void * p)
