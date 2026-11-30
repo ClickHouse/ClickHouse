@@ -1837,6 +1837,9 @@ using JSONExtractLeafPathsAndValuesImpl = JSONExtractLeafImpl<JSONParser, true>;
 namespace
 {
 
+/// The parsers accept different text, e.g. of another nesting depth.
+constexpr FunctionResultSetting json_parser_settings[] = {Setting::allow_simdjson};
+
 constexpr FunctionResultSetting json_type_settings[] = {
     Setting::json_type_escape_dots_in_keys, Setting::type_json_skip_null_typed_paths, Setting::allow_simdjson};
 
@@ -1947,7 +1950,7 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, argument, {}, returned_value, example, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameIsValidJSON, IsValidJSONImpl>>(documentation);
+        registerWithResultSettings<JSONOverloadResolver<NameIsValidJSON, IsValidJSONImpl>>(factory, documentation, json_parser_settings);
     }
 
     /// JSONLength

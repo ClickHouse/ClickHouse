@@ -538,7 +538,7 @@ bool isWrittenWithSetting(const FunctionResultSetting & setting, const IDataType
     if (setting == FunctionResultSetting(Setting::date_time_output_format))
         return isDateTime(type) || isDateTime64(type);
     if (setting == FunctionResultSetting(Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands))
-        return isDateTime64(type);
+        return isDateTime64(type) || isTime64(type);
     if (setting == FunctionResultSetting(Setting::interval_output_format))
         return isInterval(type);
     if (setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros))

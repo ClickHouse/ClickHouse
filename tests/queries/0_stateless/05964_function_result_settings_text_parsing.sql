@@ -13,6 +13,8 @@ DROP TABLE IF EXISTS t_json_incomplete;
 DROP TABLE IF EXISTS t_hive_text;
 DROP TABLE IF EXISTS t_null_if;
 DROP TABLE IF EXISTS t_json_array_inference;
+DROP TABLE IF EXISTS t_time64_text;
+DROP TABLE IF EXISTS t_valid_json;
 
 CREATE TABLE t_bool_equals (b Bool, INDEX idx equals(b, 'true') TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple()
     SETTINGS index_granularity = 1;
@@ -41,6 +43,12 @@ INSERT INTO t_json_incomplete VALUES ('{"a":[null]}'), ('{"a":1}');
 CREATE TABLE t_json_array_inference (s String, INDEX idx dynamicType(JSONExtract(s, 'Dynamic')) TYPE minmax GRANULARITY 1)
     ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
 INSERT INTO t_json_array_inference VALUES ('[1,"x"]');
+-- A `Time64` is written with `date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands`, and the parsers of
+-- `allow_simdjson` accept another nesting depth.
+CREATE TABLE t_time64_text (x Time64(6), INDEX idx toString(x) TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_time64_text SELECT toTime64('100:02:03.123000', 6);
+CREATE TABLE t_valid_json (s String, INDEX idx isValidJSON(s) TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_valid_json SELECT concat(repeat('[', 2000), '1', repeat(']', 2000));
 -- `HiveText` writes with the delimiters of the `input_format_hive_text_*` settings.
 CREATE TABLE t_hive_text (a UInt8, b UInt8, INDEX idx formatRowNoNewline('HiveText', a, b) TYPE minmax GRANULARITY 1)
     ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
@@ -93,6 +101,16 @@ SETTINGS use_skip_indexes = 0;
 SELECT 'json array inference', count() FROM t_json_array_inference WHERE dynamicType(JSONExtract(s, 'Dynamic')) != 'Array(Dynamic)';
 SET input_format_json_infer_array_of_dynamic_from_array_of_different_types = 1;
 
+SET date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1;
+SELECT 'time64 text expected', count() FROM t_time64_text WHERE toString(x) = '100:02:03.123' SETTINGS use_skip_indexes = 0;
+SELECT 'time64 text', count() FROM t_time64_text WHERE toString(x) = '100:02:03.123';
+SET date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 0;
+
+SET allow_simdjson = 0;
+SELECT 'valid json expected', count() FROM t_valid_json WHERE isValidJSON(s) = 1 SETTINGS use_skip_indexes = 0;
+SELECT 'valid json', count() FROM t_valid_json WHERE isValidJSON(s) = 1;
+SET allow_simdjson = 1;
+
 SET input_format_hive_text_fields_delimiter = '|';
 SELECT 'hive text expected', count() FROM t_hive_text WHERE formatRowNoNewline('HiveText', a, b) = '1|2' SETTINGS use_skip_indexes = 0;
 SELECT 'hive text', count() FROM t_hive_text WHERE formatRowNoNewline('HiveText', a, b) = '1|2';
@@ -108,3 +126,5 @@ DROP TABLE t_json_incomplete;
 DROP TABLE t_hive_text;
 DROP TABLE t_null_if;
 DROP TABLE t_json_array_inference;
+DROP TABLE t_time64_text;
+DROP TABLE t_valid_json;
