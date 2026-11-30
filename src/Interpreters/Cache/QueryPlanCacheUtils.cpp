@@ -1104,7 +1104,9 @@ bool collectPlanDependencies(
             }
 
             Identifier identifier = parseTableIdentifier(read_from_table->getTable(), context);
-            auto table_node = IdentifierResolver::tryResolveTableIdentifier(identifier, context);
+            /// The serialized step names a resolved table: read it as written, like `resolveTable` does.
+            auto table_node = IdentifierResolver::tryResolveTableIdentifier(
+                identifier, context, /*allow_compound_table_identifier_qualification=*/ false);
             if (!table_node)
             {
                 LOG_DEBUG(getLogger("QueryPlanCache"), "Not caching plan: cannot resolve table {}", read_from_table->getTable());
