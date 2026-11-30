@@ -253,7 +253,8 @@ protected:
         bool ignore_result,
         bool allow_retries) const;
 
-    std::pair<std::shared_ptr<IStorageCredentials>, String> getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
+    std::pair<std::shared_ptr<IStorageCredentials>, String> getCredentialsAndEndpoint(
+        const Poco::JSON::Object::Ptr & response, const String & location) const;
 
     AccessToken retrieveAccessToken(const std::string & client_id, std::string_view client_secret) const;
 

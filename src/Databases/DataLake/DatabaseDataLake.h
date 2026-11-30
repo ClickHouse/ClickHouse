@@ -109,7 +109,8 @@ public:
     /// The settings of the database that all its tables take, also a new table unless the `CREATE TABLE` query sets them.
     SettingsChanges getSettingsForTables() const;
 
-    void applyCatalogSpecificConfiguration(StorageObjectStorageConfiguration & configuration) const;
+    void applyCatalogSpecificConfiguration(
+        StorageObjectStorageConfiguration & configuration, bool vended_gcs_credentials_applied = false) const;
 
     static bool catalogManagesProviderChain(const DataLake::ICatalog & catalog);
     static bool catalogConfiguresStorageAccess(const DataLake::ICatalog & catalog);
@@ -175,6 +176,7 @@ private:
         ASTs args;
         DatabaseDataLakeStorageType storage_type = DatabaseDataLakeStorageType::Other;
         bool static_credentials_applied = false;
+        bool vended_gcs_credentials_applied = false;
     };
 
     TableEngineArgs buildTableEngineArgs(

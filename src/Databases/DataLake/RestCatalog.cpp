@@ -1863,12 +1863,12 @@ bool RestCatalog::getTableMetadataImpl(
     if (!metadata_object)
         throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse result");
 
-    std::string location;
+    const auto location = result.requiresLocation() || result.requiresCredentials()
+        ? metadata_object->optValue<String>("location", "") : String{};
     if (result.requiresLocation())
     {
-        if (metadata_object->has("location"))
+        if (!location.empty())
         {
-            location = metadata_object->get("location").extract<String>();
             result.setLocation(location);
             LOG_DEBUG(log, "Location for table {}: {}", table_name, location);
         }
@@ -1889,12 +1889,9 @@ bool RestCatalog::getTableMetadataImpl(
         result.setSchema(*schema);
     }
 
-    if (result.isDefaultReadableTable() && result.requiresCredentials() && object->has("config"))
+    if (result.isDefaultReadableTable() && result.requiresCredentials() && !location.empty())
     {
-        auto config_object = object->get("config").extract<Poco::JSON::Object::Ptr>();
-        if (!config_object)
-            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse config result");
-        auto [parsed_credentials, parsed_endpoint] = getCredentialsAndEndpoint(config_object, location);
+        auto [parsed_credentials, parsed_endpoint] = getCredentialsAndEndpoint(object, location);
         if (parsed_credentials)
             result.setStorageCredentials(parsed_credentials);
         if (!parsed_endpoint.empty())
@@ -2540,14 +2537,57 @@ void RestCatalog::dropTable(const String & namespace_name, const String & table_
     }
 }
 
-std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const
+std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredentialsAndEndpoint(
+    const Poco::JSON::Object::Ptr & response, const String & location) const
 {
+    static constexpr auto gcs_token_str = "gcs.oauth2.token";
+    static constexpr std::string_view gcs_scheme = "gs://";
+    if (location.starts_with(gcs_scheme))
+    {
+        /// Prefer the most specific credential for this table from `storage-credentials` over the legacy `config`.
+        if (const auto entries = response->getArray("storage-credentials"))
+        {
+            size_t longest_prefix = 0;
+            String token;
+            for (size_t i = 0; i < entries->size(); ++i)
+            {
+                const auto entry = entries->getObject(static_cast<UInt32>(i));
+                if (!entry)
+                    continue;
+
+                const auto prefix = entry->optValue<String>("prefix", "");
+                std::string_view scope = prefix;
+                if (!scope.starts_with(gcs_scheme))
+                    continue;
+                while (scope.size() > gcs_scheme.size() && scope.ends_with('/'))
+                    scope.remove_suffix(1);
+
+                /// Match complete path components so that e.g. `gs://bucket/table2` cannot match `gs://bucket/table`.
+                if (scope.size() <= longest_prefix || !location.starts_with(scope)
+                    || (scope != gcs_scheme && location.size() > scope.size() && location[scope.size()] != '/'))
+                    continue;
+
+                const auto config = entry->getObject("config");
+                if (auto candidate = config ? config->optValue<String>(gcs_token_str, "") : String{}; !candidate.empty())
+                {
+                    longest_prefix = scope.size();
+                    token = std::move(candidate);
+                }
+            }
+            if (!token.empty())
+                return {std::make_shared<GCSCredentials>(token), ""};
+        }
+    }
+
+    const auto object = response->getObject("config");
+    if (!object)
+        return {};
+
     auto storage_type = parseStorageTypeFromLocation(location);
     switch (storage_type)
     {
         case StorageType::S3:
         {
-            static constexpr auto gcs_token_str = "gcs.oauth2.token";
             static constexpr auto access_key_id_str = "s3.access-key-id";
             static constexpr auto secret_access_key_str = "s3.secret-access-key";
             static constexpr auto session_token_str = "s3.session-token";
@@ -2608,10 +2648,11 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
 }
 
 ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCallback(
-    const DB::StorageID & storage_id, const TableMetadata & /* table_metadata */)
+    const DB::StorageID & storage_id, const TableMetadata & table_metadata)
 {
+    const auto table_location = table_metadata.hasLocation() ? table_metadata.getLocation() : String{};
     /// `self` keeps catalog alive while S3 client holds this callback.
-    return [this, self = shared_from_this(), storage_id] () -> std::shared_ptr<IStorageCredentials>
+    return [this, self = shared_from_this(), storage_id, table_location] () -> std::shared_ptr<IStorageCredentials>
     {
         LOG_DEBUG(log, "Update credentials in the catalog");
 
@@ -2637,18 +2678,12 @@ ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCal
         Poco::Dynamic::Var json = parser.parse(json_str);
         const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
 
-        if (!object->has("config"))
-        {
-            LOG_DEBUG(log, "No 'config' in response for table {} – catalog does not support credential vending", table_name);
-            return nullptr;
-        }
+        /// Refresh the credential for the table location the existing GCS client is reading.
+        if (table_location.starts_with("gs://"))
+            return getCredentialsAndEndpoint(object, table_location).first;
 
-        auto config_object = object->get("config").extract<Poco::JSON::Object::Ptr>();
-        if (!config_object)
-        {
-            LOG_DEBUG(log, "Empty 'config' in response for table {}", table_name);
+        if (!object->getObject("config"))
             return nullptr;
-        }
 
         std::string location;
         if (object->has("metadata-location"))
@@ -2661,8 +2696,7 @@ ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCal
             throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Cannot read table {}, because no 'metadata-location' in response", table_name);
         }
 
-        auto [new_credentials, _] = getCredentialsAndEndpoint(config_object, location);
-        return new_credentials;
+        return getCredentialsAndEndpoint(object, location).first;
     };
 }
 
