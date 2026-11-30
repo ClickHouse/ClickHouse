@@ -603,7 +603,9 @@ namespace
     /// renders (`true` as `true` regardless of `bool_true_representation`) would not agree with `CAST` in the query.
     ColumnPtr castColumnWithQuerySettings(const ColumnPtr & column, const DataTypePtr & from, const DataTypePtr & to, const ContextPtr & context)
     {
-        if (from->equals(*to))
+        /// Not `equals`: it ignores custom names, so `Tuple(UInt8, Dynamic)` equals `Tuple(Bool, Dynamic)`,
+        /// and returning the column as is would keep a `UInt8` value 2 that the cast normalizes into `Bool` 1.
+        if (from->getName() == to->getName())
             return column->convertToFullColumnIfConst();
 
         ColumnsWithTypeAndName arguments
