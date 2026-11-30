@@ -1,5 +1,7 @@
 -- { echo }
--- Random settings limits: compile_expressions=(0, 0); ratio_of_defaults_for_sparse_serialization=(1.0, 1.0); optimize_multiif_to_if=(1, 1); optimize_if_transform_const_strings_to_lowcardinality=(0, 0)
+-- Random settings limits: compile_expressions=(0, 0); ratio_of_defaults_for_sparse_serialization=(1.0, 1.0); optimize_multiif_to_if=(1, 1)
+-- The queries read the Nullable(String) result of `if`; constant strings would make it LowCardinality.
+SET optimize_if_transform_const_strings_to_lowcardinality = 0;
 -- A null-map byte is a predicate, not a value: any non-zero byte means NULL. `if` writes 0 and 1, but
 -- Native input keeps the bytes a sender wrote, so `t_bytes` carries them: `s` and `c` hold `id % 3`
 -- (0, 1 and 2), `s2` and `u` twice that, `s3` the bytes 2, 4 and 6. Byte 0 marks the rows holding a
