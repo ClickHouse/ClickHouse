@@ -1,8 +1,11 @@
-# Proposal for splitting ClickHouse PR #135388
+# ClickHouse #135388: AI request logging, archiving and routing
 
-**Status (2026-11-30): draft for community feedback.** Keep the existing PR as a runnable prototype. Wait for a maintainer to agree on the scope of PR 1 before starting its implementation or opening a follow-up PR. Ask for separate decisions on payload capture and multi-provider routing. No approval for those features is implied by acceptance of the request log. Record the feedback here before development.
+## Implementation sequence
 
-[Community scope discussion](https://github.com/ClickHouse/ClickHouse/pull/135388#issuecomment-7267672556) · [Prototype at 71d9e995](https://github.com/0xfei/ClickHouse/tree/71d9e995db1bed8dfc24bccfde906aa51817a26c) · [Upstream comparison base at 9a188141](https://github.com/ClickHouse/ClickHouse/tree/9a18814197fd41bbf1a5514c1220a4d489d73aaf). Start an approved PR 1 from the then-current upstream master and recheck these symbols.
+1. Review the latest maintainer comments and reviews on [#135388](https://github.com/ClickHouse/ClickHouse/pull/135388), starting with the [scope proposal](https://github.com/ClickHouse/ClickHouse/pull/135388#issuecomment-7267672556). Start PR 1 once a maintainer agrees on the scope of request logging. If feedback is pending, keep the prototype in draft. If it is ambiguous, clarify the disputed point in the PR before implementation.
+2. Record the agreed fields, provider coverage and payload boundary. Create a branch from the current `ClickHouse/ClickHouse:master`. Use the [prototype](https://github.com/0xfei/ClickHouse/tree/71d9e995db1bed8dfc24bccfde906aa51817a26c) and its [original base](https://github.com/ClickHouse/ClickHouse/tree/9a18814197fd41bbf1a5514c1220a4d489d73aaf) to identify reusable changes, then verify the call sites against current master. Seek separate decisions on payload archiving and multi-provider routing.
+3. Implement the agreed scope using the [implementation map](#implementation-map). Build the affected targets. Run the 429-then-success test first, reconcile its two attempt rows with `system.query_log`, then run the remaining [regression cases](#verification).
+4. Once verification passes, commit the change and open a new upstream PR. Link #135388 and the maintainer’s scope decision. Include the reproducing SQL, the two observed attempt rows, the corresponding query counters, and the test commands and results.
 
 ## Product decision
 
@@ -22,7 +25,7 @@ One terminal row per admitted provider attempt on a live process. Admission foll
 
 Candidate columns: initial_query_id, query_id, request_id, attempt, event time, duration, function, provider, requested model, input item count, outcome, nullable HTTP status, normalized error code, nullable input/output/cache token counts. Use established SystemLog host/time conventions. Log backoff separately from provider-call duration using the existing backoff counter. Keep raw error text, URLs, credentials, prompts, raw request bodies and raw responses outside this metadata table. Derive any UI total from counts and coverage, including the number of unknown observations.
 
-### Implementation map for the follow-up developer
+### Implementation map
 
 Paths below are repository-relative. The reuse column refers to the pinned prototype. Proposed names such as AIRequestLogElement are for upstream discussion.
 
@@ -39,7 +42,7 @@ Paths below are repository-relative. The reuse column refers to the pinned proto
 
 Defer src/Interpreters/LLMDeploymentRegistry.*, src/Storages/System/StorageSystemLLMDeployments.*, its attachSystemTables.cpp registration, the new llmQuery privilege in src/Access/Common/AccessType.h, routing configuration in src/Core/ServerSettings.cpp and deployment-related config/tests. The 05876–05878 stateless tests cover a separate SQL surface. Consider the AIQuotaTracker.cpp overflow change and 05879 timeout-bound change independently, with a baseline reproducer for each.
 
-### Verification to run on the implementation machine
+### Verification
 
 Use tests/integration/test_ai_functions with the repository's integration runner. Give each SQL statement a unique query ID. Use explicit retry and concurrency settings, deterministic provider responses and a single server for the counter checks. Flush ai_request_log and query_log before reading them. Select the QueryFinish or ExceptionWhileProcessing row for that query/server so QueryStart does not duplicate counts. For distributed coverage, correlate initial_query_id across servers and compare like-for-like local counters; coordinator aggregates can include child work.
 
@@ -62,5 +65,3 @@ For known usage in these fixtures, sum the logged input/output separately and co
 2. **SQL multi-provider routing.** Ask self-hosted operators for use cases involving multiple accounts, regional endpoints or models and why a named collection pointing to their existing gateway is insufficient. Compare an in-process registry with an external gateway that propagates route metadata. The prototype's LLMDeploymentRegistry and StorageSystemLLMDeployments provide a concrete implementation to review. Specify requested alias, resolved provider/deployment/model, configuration version and optional upstream request ID. Pin routing behavior across retry, including whether failover can change model behavior or duplicate spend. Cover permissions for all eligible deployments and credential rotation.
 3. **Resource policy and SQL results.** Separately decide whether provider-account limits should span nodes: the prototype shares routing through Keeper and keeps RPM/TPM/concurrency local to each server. Define semantics on restart, scale-out and in-flight token settlement. Independently evaluate a structured SQL return value if users need to persist business key, answer and provenance in one INSERT SELECT. Prototype tests 05876–05878 belong with that interface.
 4. **Interoperability.** A SQL view or optional exporter can map attempts to observations in an existing trace. Test a fan-out query, a provider retry and re-import of an observation before offering cost rollups. Keep application-level scoring and prompt lifecycle in the user's observability tool.
-
-**Next action:** await maintainer feedback in the linked draft conversation. On agreement, record which fields, payload boundary and provider coverage were accepted, then open the smallest implementation from upstream master. This commit contains the plan only. The verification matrix is for the later implementation.
