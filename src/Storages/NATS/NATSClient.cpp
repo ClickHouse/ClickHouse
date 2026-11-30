@@ -429,6 +429,8 @@ void Connection::connectToServer(const ServerAddress & server)
     const auto addresses = DNSResolver::instance().resolveAddressList(server.host, server.port);
     if (addresses.empty())
         throw Exception(ErrorCodes::CANNOT_CONNECT_NATS, "Cannot resolve the host {}", server.host);
+    /// The handshake is part of the attempt: an address that accepts TCP but fails it (e.g. a stale server or a wrong
+    /// certificate) does not prevent the next address of the same host from being tried.
     for (size_t i = 0; i < addresses.size(); ++i)
     {
         try
@@ -436,21 +438,28 @@ void Connection::connectToServer(const ServerAddress & server)
             /// A new socket for every address: a socket that failed to connect keeps the address family of that attempt.
             socket = std::make_unique<Poco::Net::StreamSocket>();
             socket->connect(addresses[i], settings.connect_timeout);
-            break;
+            socket->setReceiveTimeout(settings.request_timeout);
+            socket->setSendTimeout(settings.request_timeout);
+            socket->setNoDelay(true);
+            socket->setBlocking(false);
+            handshake(server);
+            return;
         }
         catch (...)
         {
             if (i + 1 == addresses.size())
                 throw;
+            LOG_DEBUG(log, "Cannot connect to NATS server {} at {}, trying the next address: {}",
+                server_for_log, addresses[i].toString(), getCurrentExceptionMessage(false));
+            output.clear();
+            input.clear();
+            input_pos = 0;
+            socket.reset();
+            error.clear();
+            uses_tls = false;
+            discovered_servers.clear();
         }
     }
-
-    socket->setReceiveTimeout(settings.request_timeout);
-    socket->setSendTimeout(settings.request_timeout);
-    socket->setNoDelay(true);
-    socket->setBlocking(false);
-
-    handshake(server);
 }
 
 void Connection::handshake(const ServerAddress & server)
@@ -1064,6 +1073,9 @@ std::optional<Message> Connection::receive(Poco::Timespan timeout)
                 sendPingIfNeeded();
                 const auto next_ping = last_ping + settings.ping_interval;
                 readOperation(std::min(deadline, next_ping));
+                /// The server refused something (e.g. a JetStream pull request): nothing more is going to arrive for it.
+                if (!permission_violation.empty())
+                    break;
                 if (messages.empty() && Clock::now() >= deadline)
                     break;
             }
@@ -1150,6 +1162,9 @@ Message Connection::request(const String & subject, std::string_view data, Poco:
 
             sendPingIfNeeded();
             readOperation(std::min(deadline, last_ping + settings.ping_interval));
+            /// The server refused the request: no reply is going to arrive, `throwIfPermissionViolation` reports it.
+            if (!permission_violation.empty())
+                return {};
         }
     });
 
