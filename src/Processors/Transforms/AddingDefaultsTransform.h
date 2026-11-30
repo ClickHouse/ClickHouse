@@ -1,8 +1,10 @@
 #pragma once
 
+#include <Core/ColumnsWithTypeAndName.h>
 #include <Processors/ISimpleTransform.h>
 #include <Storages/ColumnsDescription.h>
 
+#include <functional>
 #include <mutex>
 
 
@@ -21,11 +23,18 @@ using DefaultExpressionsSetsPtr = std::shared_ptr<DefaultExpressionsSets>;
 class AddingDefaultsTransform final : public ISimpleTransform
 {
 public:
+    /// Returns `num_rows` rows of the `extra_inputs` among `read_by_defaults`, the columns (not subcolumns) the defaults
+    /// read. Called only for a chunk where some default is evaluated.
+    using GetExtraInputs = std::function<ColumnsWithTypeAndName(const NameSet & read_by_defaults, size_t num_rows)>;
+
+    /// `extra_inputs_` are columns the input format does not produce, e.g. Hive partition columns.
     AddingDefaultsTransform(
         SharedHeader header,
         const ColumnsDescription & columns_,
         IInputFormat & input_format_,
         ContextPtr context_,
+        const NamesAndTypesList & extra_inputs_ = {},
+        GetExtraInputs get_extra_inputs_ = {},
         DefaultExpressionsSetsPtr default_expressions_sets_ = nullptr);
 
     String getName() const override { return "AddingDefaultsTransform"; }
@@ -40,6 +49,9 @@ private:
     const ColumnDefaults column_defaults;
     IInputFormat & input_format;
     ContextPtr context;
+    GetExtraInputs get_extra_inputs;
+    /// The header and the empty `extra_inputs_`.
+    Block available_columns;
 
     /// The sets of the defaults that read a table (`x IN table`), built once for all chunks rather than per chunk.
     /// The readers of one query that create a transform per file or stream pass the sets of the query

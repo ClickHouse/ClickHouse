@@ -303,6 +303,9 @@ ResolvedExpressionList resolveExpressionList(
     execution_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
     execution_context->setInitiatorVersionIfUnset();
 
+    /// Column defaults are stored SQL: read table names in them as written.
+    execution_context->setAllowCompoundTableIdentifierQualification(false);
+
     ContextMutablePtr analysis_context = execution_context;
     if (enable_experimental_settings)
     {

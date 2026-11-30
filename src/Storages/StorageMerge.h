@@ -317,7 +317,8 @@ private:
         Names required_column_names,
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
-        Aliases & aliases) const;
+        Aliases & aliases,
+        bool cast_drifted_columns) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
