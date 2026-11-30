@@ -4808,11 +4808,11 @@
     "source": "/integrations/data-ingestion/etl-tools"
   },
   {
-    "destination": "/integrations/connectors/data-ingestion/etl-tools/dlt/dlt-oss",
+    "destination": "/integrations/connectors/data-ingestion/etl-tools/dlt",
     "source": "/integrations/data-ingestion/etl-tools/dlt-and-clickhouse"
   },
   {
-    "destination": "/integrations/connectors/data-ingestion/etl-tools/dlt/dlt-oss",
+    "destination": "/integrations/connectors/data-ingestion/etl-tools/dlt",
     "source": "/integrations/connectors/data-ingestion/etl-tools/dlt-and-clickhouse"
   },
   {
@@ -4934,6 +4934,10 @@
   {
     "destination": "/reference/functions/table-functions/deltalake",
     "source": "/integrations/deltalake"
+  },
+  {
+    "destination": "/integrations/connectors/data-ingestion/etl-tools/dlt",
+    "source": "/integrations/dlt"
   },
   {
     "destination": "/integrations/connectors/data-visualization/community-integrations/dot-and-clickhouse",
