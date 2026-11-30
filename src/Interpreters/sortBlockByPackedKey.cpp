@@ -3,10 +3,12 @@
 #include <Columns/RadixSortHelper.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/callWithOrderedBits.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/PODArray.h>
 #include <Common/RadixSort.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/iota.h>
 #include <base/sort.h>
 #include <base/unaligned.h>
@@ -14,7 +16,6 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <deque>
 #include <limits>
 #include <type_traits>
 
@@ -295,7 +296,7 @@ constexpr size_t max_grouped_order_bits = 18;
 /// `stop_at_equal`, equal values end the count at `limit + 1`.
 template <typename GetBits, bool detect_equal, bool stop_at_equal = false>
 NO_INLINE size_t rowsOutOfOrderWithinPackedKeys(
-    const std::vector<PackedSortColumn> & packed_columns, size_t total_bits, const char * data, size_t rows, bool descending,
+    const VectorWithMemoryTracking<PackedSortColumn> & packed_columns, size_t total_bits, const char * data, size_t rows, bool descending,
     size_t limit, bool * strictly)
 {
     using Bits = OrderedBits<GetBits>;
@@ -340,7 +341,7 @@ NO_INLINE size_t rowsOutOfOrderWithinPackedKeys(
 
 /// `limit + 1` if the column cannot be checked; `strictly` is then false.
 size_t rowsOutOfOrderWithinPackedKeys(
-    const std::vector<PackedSortColumn> & packed_columns, size_t total_bits, const IColumn & column, size_t rows, bool descending,
+    const VectorWithMemoryTracking<PackedSortColumn> & packed_columns, size_t total_bits, const IColumn & column, size_t rows, bool descending,
     size_t limit, bool * strictly = nullptr, bool stop_at_equal = false)
 {
     const char * data = column.getRawData().data();
@@ -474,7 +475,7 @@ bool rankWideColumn(
     using Map = HashMap<Bits, UInt32, WideColumnHash<Bits>>;
 
     Map ids(expected_distinct);
-    std::vector<Bits> distinct;
+    VectorWithMemoryTracking<Bits> distinct;
     distinct.reserve(expected_distinct);
     ranks.resize(rows);
 
@@ -495,11 +496,11 @@ bool rankWideColumn(
     }
 
     const size_t num_distinct = distinct.size();
-    std::vector<UInt32> order(num_distinct);
+    VectorWithMemoryTracking<UInt32> order(num_distinct);
     iota(order.data(), num_distinct, UInt32(0));
     ::sort(order.begin(), order.end(), [&](UInt32 lhs, UInt32 rhs) { return distinct[lhs] < distinct[rhs]; });
 
-    std::vector<UInt32> rank_of_id(num_distinct);
+    VectorWithMemoryTracking<UInt32> rank_of_id(num_distinct);
     for (size_t rank = 0; rank < num_distinct; ++rank)
         rank_of_id[order[rank]] = static_cast<UInt32>(descending ? num_distinct - 1 - rank : rank);
 
@@ -570,7 +571,7 @@ bool tryPackColumn(
     bool descending,
     bool is_last,
     size_t bits_left,
-    std::deque<PaddedPODArray<UInt32>> & ranks,
+    DequeWithMemoryTracking<PaddedPODArray<UInt32>> & ranks,
     PackedSortColumn & packed,
     bool & ranked)
 {
@@ -670,7 +671,7 @@ size_t packedSortWork(size_t total_bits, size_t index_bits)
 /// Whether the rows of the block are nearly distinct on the packed columns. Among s distinct rows sampled from rows
 /// that repeat r times on average, about s^2 (r - 1) / 2n pairs are equal: with s = 2 sqrt(n), fewer than
 /// s^2 / 2n = 2 equal pairs mean that most rows are distinct.
-bool packedColumnsNearlyUnique(const std::vector<PackedSortColumn> & columns, size_t rows)
+bool packedColumnsNearlyUnique(const VectorWithMemoryTracking<PackedSortColumn> & columns, size_t rows)
 {
     const size_t sample_size = std::min<size_t>(2 * static_cast<size_t>(std::sqrt(static_cast<double>(rows))), 16384);
     PaddedPODArray<size_t> positions(sample_size);
@@ -690,7 +691,7 @@ bool packedColumnsNearlyUnique(const std::vector<PackedSortColumn> & columns, si
 
 /// Whether the rows repeat at most 16 times on average on the packed columns, counted as in `packedColumnsNearlyUnique`
 /// at hashed positions, which do not align with a period of the keys. A row drawn twice counts as a pair.
-bool packedColumnsRepeatRarely(const std::vector<PackedSortColumn> & columns, size_t rows)
+bool packedColumnsRepeatRarely(const VectorWithMemoryTracking<PackedSortColumn> & columns, size_t rows)
 {
     const size_t sample_size = std::min<size_t>(2 * static_cast<size_t>(std::sqrt(static_cast<double>(rows))), 16384);
     PaddedPODArray<size_t> positions(sample_size);
@@ -710,7 +711,7 @@ bool packedColumnsRepeatRarely(const std::vector<PackedSortColumn> & columns, si
 
 /// Whether the column sort is all radix sorts (ranges of at least 256 rows on average; shorter ones are sorted by
 /// comparisons through the permutation) that move fewer bytes than the radix sort of the packed key.
-bool columnSortIsCheaper(const std::vector<PackedSortColumn> & columns, size_t rows, size_t total_bits, size_t index_bits)
+bool columnSortIsCheaper(const VectorWithMemoryTracking<PackedSortColumn> & columns, size_t rows, size_t total_bits, size_t index_bits)
 {
     size_t work = 0;
     size_t prefix_bits = 0;
@@ -770,8 +771,8 @@ void sortKeysWithIndices(
 }
 
 void sortByPackedKey(
-    std::vector<PackedSortColumn> & packed_columns,
-    std::deque<PaddedPODArray<UInt32>> & ranks,
+    VectorWithMemoryTracking<PackedSortColumn> & packed_columns,
+    DequeWithMemoryTracking<PaddedPODArray<UInt32>> & ranks,
     size_t total_bits,
     size_t rows,
     bool stable,
@@ -901,8 +902,8 @@ size_t trySortByPackedKey(
             return 0;
     }
 
-    std::vector<PackedSortColumn> packed_columns;
-    std::deque<PaddedPODArray<UInt32>> ranks;
+    VectorWithMemoryTracking<PackedSortColumn> packed_columns;
+    DequeWithMemoryTracking<PaddedPODArray<UInt32>> ranks;
     size_t sorted_entries = 0;
     size_t total_bits = 0;
     const size_t index_bits = std::bit_width(rows - 1);
