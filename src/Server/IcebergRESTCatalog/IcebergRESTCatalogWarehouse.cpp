@@ -69,6 +69,16 @@ bool hasReservedComponent(const String & location)
     return false;
 }
 
+/// True if `location` is the directory that catalog assigns to the table with `uuid`.
+bool isCatalogTableLocation(const String & location, const String & uuid)
+{
+    const auto suffix = fmt::format("/{}/{}", RESERVED_TABLES_DIRECTORY, uuid);
+    if (uuid.empty() || !location.ends_with(suffix))
+        return false;
+    /// A reserved component in parent would put this directory inside the directory of another table.
+    return !hasReservedComponent(location.substr(0, location.size() - suffix.size()));
+}
+
 /// S3 client of the warehouse. It accesses the bucket with the warehouse credential.
 /// The endpoint comes from `url_scheme_mappers` in the server config, AWS by default.
 ObjectStoragePtr createObjectStorage([[maybe_unused]] ContextPtr context, [[maybe_unused]] const IcebergRESTCatalogWarehouseDefinition & definition)
@@ -157,6 +167,13 @@ void IcebergRESTCatalogWarehouse::validateLocation(const S3Location & location) 
     }
 }
 
+String IcebergRESTCatalogWarehouse::assignTableLocation(const std::map<String, String> & namespace_properties, const String & uuid) const
+{
+    const auto it = namespace_properties.find("location");
+    const auto & parent = it != namespace_properties.end() ? it->second : base_location;
+    return fmt::format("{}/{}/{}", stripTrailingSlashes(parent), RESERVED_TABLES_DIRECTORY, uuid);
+}
+
 void IcebergRESTCatalogWarehouse::validateNamespaceLocation(const String & location) const
 {
     validateLocation(location);
@@ -212,14 +229,12 @@ std::vector<IcebergNamespaceName> IcebergRESTCatalogWarehouse::listNamespaces(co
 IcebergRESTCatalogWarehouse::CreateTableOutcome IcebergRESTCatalogWarehouse::createTable(
     const IcebergNamespaceName & ns, const String & table, const IcebergTablePointer & pointer, const String & table_root) const
 {
-    validateLocation(table_root);
     return store->createTable(ns, table, pointer, table_root);
 }
 
 std::optional<IcebergRESTCatalogWarehouse::CreateTableOutcome> IcebergRESTCatalogWarehouse::checkForLocationConflict(
     const IcebergNamespaceName & ns, const String & table, const String & table_root) const
 {
-    validateLocation(table_root);
     return store->checkForLocationConflict(ns, table, table_root);
 }
 
@@ -277,20 +292,6 @@ String stripTrailingSlashes(String location)
     while (location.ends_with('/'))
         location.pop_back();
     return location;
-}
-
-String catalogTableLocation(const String & parent, const String & uuid)
-{
-    return fmt::format("{}/{}/{}", stripTrailingSlashes(parent), RESERVED_TABLES_DIRECTORY, uuid);
-}
-
-bool isCatalogTableLocation(const String & location, const String & uuid)
-{
-    const auto suffix = fmt::format("/{}/{}", RESERVED_TABLES_DIRECTORY, uuid);
-    if (uuid.empty() || !location.ends_with(suffix))
-        return false;
-    /// A reserved component in parent would put this directory inside the directory of another table.
-    return !hasReservedComponent(location.substr(0, location.size() - suffix.size()));
 }
 
 IcebergRESTCatalogWarehousePtr createIcebergRESTCatalogWarehouse(

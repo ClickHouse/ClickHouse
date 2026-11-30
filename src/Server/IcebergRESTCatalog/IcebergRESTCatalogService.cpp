@@ -101,16 +101,6 @@ String firstMetadataLocation(const String & location, const String & uuid, Compr
     return fmt::format("{}/metadata/v1-{}{}.metadata.json", location, uuid, getMetadataCompressionSuffix(compression_method));
 }
 
-/// `<namespace location or warehouse base>/__clickhouse_tables/<uuid>`.
-/// Names are not in the path, so a namespace or table name cannot point inside the directory of another table.
-String tableLocation(
-    const IcebergRESTCatalogWarehouse & warehouse, const std::map<String, String> & namespace_properties, const String & uuid)
-{
-    if (const auto it = namespace_properties.find("location"); it != namespace_properties.end())
-        return catalogTableLocation(it->second, uuid);
-    return catalogTableLocation(warehouse.base_location, uuid);
-}
-
 IcebergNamespaceName splitNamespace(const String & value)
 {
     IcebergNamespaceName result;
@@ -807,7 +797,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
         /// Otherwise the catalog builds it from the namespace location or the warehouse base location.
         else
         {
-            location = tableLocation(request.warehouse, *namespace_properties, uuid);
+            location = request.warehouse.assignTableLocation(*namespace_properties, uuid);
         }
 
         std::map<String, String> properties;
