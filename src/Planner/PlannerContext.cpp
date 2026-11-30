@@ -2,13 +2,19 @@
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/Utils.h>
+#include <Columns/ColumnConst.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <IO/WriteHelpers.h>
+#include <base/unit.h>
 
 namespace DB
 {
@@ -230,10 +236,87 @@ const ColumnIdentifier * PlannerContext::getColumnNodeIdentifierOrNull(const Que
     return table_expression_data->getColumnIdentifierOrNull(column_name);
 }
 
-PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node)
+namespace
 {
+
+bool hasGetScalarFunction(const IQueryTreeNode & node)
+{
+    checkStackSize();
+
+    if (const auto * function_node = node.as<FunctionNode>(); function_node && function_node->getFunctionName() == "__getScalar")
+        return true;
+
+    for (const auto & child : node.getChildren())
+    {
+        if (child && hasGetScalarFunction(*child))
+            return true;
+    }
+
+    return false;
+}
+
+/// Replaces each __getScalar call with the value a receiving server folds it into: below 1 MiB, outside the ON of an ASOF root join.
+bool foldScalarsAsReceiversDo(
+    QueryTreeNodePtr & node, const IQueryTreeNode * asof_join_expression, bool in_asof_join_expression, const ContextPtr & context)
+{
+    checkStackSize();
+
+    if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->getFunctionName() == "__getScalar")
+    {
+        if (in_asof_join_expression)
+            return false;
+
+        auto column = tryGetScalarConstantColumn(node, context);
+        if (!column || column->byteSize() >= 1_MiB || assert_cast<const ColumnConst &>(*column).getDataColumn().isDummy())
+            return false;
+
+        node = std::make_shared<ConstantNode>(ConstantValue::wrapToColumnConst(column), node->getResultType());
+        return true;
+    }
+
+    if (const auto * query_node = node->as<QueryNode>())
+    {
+        in_asof_join_expression = false;
+        asof_join_expression = nullptr;
+
+        const auto & join_tree_node = query_node->getJoinTreeNode();
+        const auto * join_node = join_tree_node ? join_tree_node->as<JoinNode>() : nullptr;
+        if (join_node && join_node->getStrictness() == JoinStrictness::Asof && join_node->hasJoinExpression())
+            asof_join_expression = join_node->getJoinExpression().get();
+    }
+    else if (node->getNodeType() == QueryTreeNodeType::UNION || node->getNodeType() == QueryTreeNodeType::LAMBDA)
+    {
+        in_asof_join_expression = false;
+        asof_join_expression = nullptr;
+    }
+
+    bool replaced = false;
+    for (auto & child : node->getChildren())
+    {
+        if (child)
+            replaced |= foldScalarsAsReceiversDo(
+                child, asof_join_expression, in_asof_join_expression || child.get() == asof_join_expression, context);
+    }
+
+    return replaced;
+}
+
+}
+
+PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node) const
+{
+    QueryTreeNodePtr set_source_node_to_hash = set_source_node;
+    const auto set_source_node_type = set_source_node->getNodeType();
+    if ((set_source_node_type == QueryTreeNodeType::QUERY || set_source_node_type == QueryTreeNodeType::UNION)
+        && hasGetScalarFunction(*set_source_node))
+    {
+        auto folded_set_source_node = set_source_node->clone();
+        if (foldScalarsAsReceiversDo(folded_set_source_node, nullptr, false, getQueryContext()))
+            set_source_node_to_hash = std::move(folded_set_source_node);
+    }
+
     /// Here and in other places, ignore the CTE name to make the distributed header compatible (we substitute CTE with a subquery).
-    const auto set_source_hash = set_source_node->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
+    const auto set_source_hash = set_source_node_to_hash->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
     if (set_source_node->as<ConstantNode>())
     {
         /* We need to hash the type of the left operand because we can build different sets for different types.
