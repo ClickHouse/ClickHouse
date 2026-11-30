@@ -645,6 +645,9 @@ def test_caches_with_the_same_configuration(cluster, node_name):
             """
         )
 
+    for table in ["test", "test2"]:
+        node.query(f"SYSTEM WAIT BLOBS CLEANUP '{table}'")
+
     size = int(
         node.query(
             "SELECT value FROM system.metrics WHERE name = 'FilesystemCacheSize'"
@@ -1238,8 +1241,9 @@ def test_proactive_invalidated_entries_cleanup(cluster):
     cache_name = "proactive_invalidated_cleanup"
     # keep_free_space_*_ratio are left at their defaults (disabled), so the only
     # thing that purges invalidated (lazily-removed) priority queue entries is the
-    # dedicated background cleanup task. max_size/max_elements are large enough to
+    # background maintenance task. max_size/max_elements are large enough to
     # hold everything, so no eviction happens (eviction would purge them itself).
+    # The interval is an hour, so only reaching the threshold can wake the task in time.
     node.query(
         f"""
 DROP TABLE IF EXISTS test_proactive_cleanup;
@@ -1254,7 +1258,7 @@ SETTINGS disk = disk(type = cache,
             boundary_alignment = 10,
             path = "test_proactive_invalidated_cleanup",
             invalidated_entries_cleanup_threshold = 5,
-            invalidated_entries_cleanup_interval_ms = 500,
+            invalidated_entries_cleanup_interval_ms = 3600000,
             disk = hdd_blob),
         min_bytes_for_wide_part = 10485760;
     """
@@ -1264,6 +1268,8 @@ SETTINGS disk = disk(type = cache,
 
     node.query("INSERT INTO test_proactive_cleanup SELECT randomString(2000);")
     node.query("SELECT * FROM test_proactive_cleanup FORMAT Null")
+    # The disk's access check file is removed in the background, and its cache entry with it.
+    node.query(f"SYSTEM WAIT BLOBS CLEANUP '{cache_name}'")
 
     cached = int(
         node.query(
@@ -1273,15 +1279,16 @@ SETTINGS disk = disk(type = cache,
     # We need clearly more than the cleanup threshold of invalidated entries.
     assert cached > 5
 
-    def removed_count():
+    def event_value(event):
         return int(
-            node.query(
-                "SELECT sum(value) FROM system.events "
-                "WHERE event = 'FilesystemCacheBackgroundRemovedInvalidatedEntries'"
-            )
+            node.query(f"SELECT sum(value) FROM system.events WHERE event = '{event}'")
         )
 
+    def removed_count():
+        return event_value("FilesystemCacheBackgroundRemovedInvalidatedEntries")
+
     before = removed_count()
+    wake_ups_before = event_value("FilesystemCacheMaintenanceTaskWakeUps")
 
     # Removing the segments invalidates their priority queue entries lazily
     # (without taking the priority write lock), leaving them in the queue.
@@ -1295,6 +1302,7 @@ SETTINGS disk = disk(type = cache,
         time.sleep(0.5)
 
     assert removed >= cached
+    assert event_value("FilesystemCacheMaintenanceTaskWakeUps") > wake_ups_before
 
 
 cache_dynamic_resize_config = """
@@ -1304,6 +1312,7 @@ cache_dynamic_resize_config = """
             <hdd_blob>
                 <type>local_blob_storage</type>
                 <path>/</path>
+                <persistent_removal_log>true</persistent_removal_log>
             </hdd_blob>
             <cache_dynamic_resize>
                 <type>cache</type>
@@ -1685,6 +1694,7 @@ cache_dynamic_resize_slru_config = """
             <hdd_blob>
                 <type>local_blob_storage</type>
                 <path>/</path>
+                <persistent_removal_log>true</persistent_removal_log>
             </hdd_blob>
             <cache_dynamic_resize_slru>
                 <type>cache</type>
@@ -2049,6 +2059,8 @@ def test_reserve_granularity_reclaims_surplus_after_read(cluster):
         "SELECT value FROM test_reserve_granularity WHERE key = 0 SETTINGS max_read_buffer_size = 65536"
     )
 
+    node.query("SYSTEM WAIT BLOBS CLEANUP 'reserve_granularity_cache'")
+
     # The read buffer is destroyed and no background download is configured, so the touched
     # segment is completed and shrunk. `size` is the (boundary-aligned) segment range, while
     # `downloaded_size` is what was actually written; the segment must be partially downloaded
@@ -2096,6 +2108,7 @@ cache_dynamic_settings_config = """
             <hdd_blob>
                 <type>local_blob_storage</type>
                 <path>/</path>
+                <persistent_removal_log>true</persistent_removal_log>
             </hdd_blob>
             <cache_dynamic_resize>
                 <type>cache</type>
@@ -2112,6 +2125,9 @@ cache_dynamic_settings_config = """
                 <idle_client_check_interval_sec>{idle_client_check_interval_sec}</idle_client_check_interval_sec>
                 <expose_prometheus_eviction_metrics>{expose_prometheus_eviction_metrics}</expose_prometheus_eviction_metrics>
                 <expose_prometheus_eviction_metrics_per_user>{expose_prometheus_eviction_metrics_per_user}</expose_prometheus_eviction_metrics_per_user>
+                <invalidated_entries_cleanup_threshold>{invalidated_entries_cleanup_threshold}</invalidated_entries_cleanup_threshold>
+                <invalidated_entries_cleanup_interval_ms>{invalidated_entries_cleanup_interval_ms}</invalidated_entries_cleanup_interval_ms>
+                <invalidated_entries_cleanup_remove_batch>{invalidated_entries_cleanup_remove_batch}</invalidated_entries_cleanup_remove_batch>
                 <path>./cache_dynamic_reload/</path>
             </cache_dynamic_resize>
             <cache_dynamic_resize_disabled>
@@ -2143,6 +2159,9 @@ DYNAMIC_SETTINGS_BASELINE = {
     "idle_client_check_interval_sec": 0,
     "expose_prometheus_eviction_metrics": 0,
     "expose_prometheus_eviction_metrics_per_user": 0,
+    "invalidated_entries_cleanup_threshold": 1000,
+    "invalidated_entries_cleanup_interval_ms": 10000,
+    "invalidated_entries_cleanup_remove_batch": 250,
 }
 
 DYNAMIC_SETTINGS_CHANGED = {
@@ -2155,6 +2174,9 @@ DYNAMIC_SETTINGS_CHANGED = {
     "idle_client_check_interval_sec": 7,
     "expose_prometheus_eviction_metrics": 1,
     "expose_prometheus_eviction_metrics_per_user": 1,
+    "invalidated_entries_cleanup_threshold": 500,
+    "invalidated_entries_cleanup_interval_ms": 20000,
+    "invalidated_entries_cleanup_remove_batch": 7,
 }
 
 
@@ -2197,6 +2219,13 @@ def test_dynamic_settings_apply(cluster):
                 f" from {before[setting]} to {after[setting]}"
             )
             assert node.contains_in_log(message), message
+        message = (
+            f"FileCache({cache_name}): Changed the cleanup of invalidated entries:"
+            f" threshold {after['invalidated_entries_cleanup_threshold']},"
+            f" interval_ms {after['invalidated_entries_cleanup_interval_ms']},"
+            f" remove_batch {after['invalidated_entries_cleanup_remove_batch']}"
+        )
+        assert node.contains_in_log(message), message
 
     def assert_applied(settings):
         columns = ", ".join(settings)

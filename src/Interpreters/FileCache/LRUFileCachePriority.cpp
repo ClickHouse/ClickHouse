@@ -239,11 +239,11 @@ void LRUFileCachePriority::addInvalidatedRef(std::weak_ptr<Entry> entry, LRUQueu
         prev = invalidated_count.fetch_add(1, std::memory_order_relaxed);
     }
 
-    /// `invalidate_notifier` is set once on startup and never changed, so it needs no lock.
-    /// Notify outside `invalidated_mutex` to avoid calling into the schedule pool under it.
-    const size_t threshold = invalidated_threshold.load(std::memory_order_relaxed);
-    if (invalidate_notifier && threshold && prev + 1 == threshold)
-        invalidate_notifier();
+    /// `wake` is called outside `invalidated_mutex`, because it can take the lock of the schedule pool task.
+    /// It is called once, when the count reaches the threshold: the run which it starts sees the later entries too.
+    if (maintenance_task
+        && prev + 1 == priority_settings->invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed))
+        maintenance_task->wake();
 }
 
 LRUFileCachePriority::LRUIterator::LRUIterator(
@@ -861,14 +861,14 @@ bool LRUFileCachePriority::tryIncreasePriority(
     }
 
     PendingPriorityIncrease increase{entry, lru_iterator.get()};
-    if (pending_priority_increases.tryAdd(increase, apply_priority_increases_notifier))
+    if (pending_priority_increases.tryAdd(increase, wake_maintenance_task))
     {
         /// So that the task applies within its maximum delay even if no buffer becomes half full. Checked before exchanging,
         /// so that hits do not write a shared cache line. A hit which misses the reset is caught up by the next one.
         if (!maintenance_task_woken_since_last_apply.load(std::memory_order_relaxed)
             && !maintenance_task_woken_since_last_apply.exchange(true, std::memory_order_relaxed)
-            && apply_priority_increases_notifier)
-            apply_priority_increases_notifier();
+            && wake_maintenance_task)
+            wake_maintenance_task();
         return true;
     }
 
@@ -881,8 +881,8 @@ bool LRUFileCachePriority::tryIncreasePriority(
     {
         ProfileEvents::increment(ProfileEvents::FileSegmentFailToIncreasePriority);
         /// Only a buffer reaching half wakes the maintenance task, and a run of the task may leave this buffer above half.
-        if (apply_priority_increases_notifier)
-            apply_priority_increases_notifier();
+        if (wake_maintenance_task)
+            wake_maintenance_task();
         return false;
     }
     pending_priority_increases.popBufferOfCurrentThread(increases);

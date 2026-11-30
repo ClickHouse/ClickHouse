@@ -6,6 +6,7 @@
 #include <Interpreters/FileCache/Guards.h>
 #include <Interpreters/FileCache/FileCache_fwd.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
+#include <Interpreters/FileCache/FileCachePrioritySettings.h>
 
 #include <atomic>
 #include <chrono>
@@ -17,6 +18,7 @@
 
 namespace DB
 {
+class FileCacheMaintenanceTask;
 struct FileCacheReserveStat;
 class EvictionCandidates;
 class FileSegment;
@@ -404,14 +406,6 @@ public:
 
     virtual void resetEvictionPos(EvictionCursor cursor) = 0;
 
-    /// Hook fired from invalidate() once pending invalidated entries reach
-    /// `threshold` (FileCache wakes its maintenance task). Wrappers propagate it down.
-    virtual void setInvalidateNotifier(size_t threshold, std::function<void()> on_invalidate)
-    {
-        invalidated_threshold.store(threshold, std::memory_order_relaxed);
-        invalidate_notifier = on_invalidate;
-    }
-
     struct BatchPriorityIncreaseSettings
     {
         bool enabled = false;
@@ -426,15 +420,9 @@ public:
         batch_priority_increase_max_batch_size.store(settings.max_batch_size, std::memory_order_relaxed);
     }
 
-    /// Wakes the background maintenance task, which then decides from `getPendingPriorityIncreasesApprox` and
-    /// `hasHalfFullPriorityIncreasesBufferApprox` whether to apply. Called when a buffer becomes half full, and for the first
-    /// increase recorded since the last `applyAllPendingPriorityIncreases`. Set once on startup. Wrappers propagate it down.
-    virtual void setApplyPriorityIncreasesNotifier(std::function<void()> notifier) { apply_priority_increases_notifier = notifier; }
-
-    /// Remove up to `max_batch` invalidated entries (driven by `FileCache`'s maintenance task), each
-    /// under its owning queue's write lock so cleanup serializes with foreground operations.
-    /// Returns the number removed.
-    virtual size_t removeInvalidatedEntries(size_t max_batch) = 0;
+    /// Adds the jobs of this priority to `task` and lets the priority wake it. Called once, by `FileCache` on its
+    /// top-level priority, before `task.start`. `task` and `settings` must outlive this priority.
+    void registerMaintenanceJobs(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings);
 
     virtual void applyAllPendingPriorityIncreases() = 0;
 
@@ -443,9 +431,6 @@ public:
 
     /// Whether a buffer of pending priority increases is at least half full, so that they are worth applying now.
     virtual bool hasHalfFullPriorityIncreasesBufferApprox() const = 0;
-
-    /// The number of invalidated entries which `removeInvalidatedEntries` has not removed yet.
-    virtual size_t getInvalidatedEntriesCountApprox() const = 0;
 
     struct UsageStat
     {
@@ -554,6 +539,18 @@ protected:
     /// return a redirected guard, and by the Overcommit/Split wrappers to throw.
     virtual CachePriorityGuard & getPriorityGuard() const { return priority_guard; }
 
+    /// Lets this priority wake `task` once the threshold of invalidated entries from `settings` is reached in a queue.
+    /// A wrapper must pass the call on to its inner priorities. Only the top-level priority adds jobs.
+    virtual void setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings);
+
+    /// Removes up to `max_batch` invalidated entries and returns the number removed. Each entry is removed under the
+    /// write lock of its queue. A wrapper removes from all its inner priorities.
+    virtual size_t removeInvalidatedEntries(size_t max_batch) = 0;
+
+    /// The approximate number of invalidated entries not removed yet. A wrapper must return the sum over its inner
+    /// priorities: the cleanup job compares it with the threshold at which a single queue wakes the task.
+    virtual size_t getInvalidatedEntriesCountApprox() const = 0;
+
     const QueueType queue_type;
     std::atomic<size_t> max_size = 0;
     std::atomic<size_t> max_elements = 0;
@@ -562,14 +559,31 @@ protected:
 
     OnEvictCallback on_evict_callback;
 
-    /// Fire `invalidate_notifier` once a queue accumulates this many pending invalidated entries.
-    std::atomic<size_t> invalidated_threshold = 0;
-    std::function<void()> invalidate_notifier;
-
     /// Set with release after the buffers are allocated, so that a hit which loads it with acquire and sees it true sees them.
     std::atomic<bool> batch_priority_increase_enabled = false;
     std::atomic<size_t> batch_priority_increase_max_batch_size = BatchPriorityIncreaseSettings{}.max_batch_size;
-    std::function<void()> apply_priority_increases_notifier;
+
+    /// Owned by `FileCache`. Null in a priority without a task, as in a query priority or in a test.
+    FileCacheMaintenanceTask * maintenance_task = nullptr;
+    /// Owned by `FileCache`. Set together with `maintenance_task`.
+    const FileCachePrioritySettings * priority_settings = nullptr;
+    /// Wakes `maintenance_task`. Set together with it.
+    std::function<void()> wake_maintenance_task;
+
+private:
+    /// The same type as `FileCacheMaintenanceTask::TimePoint`, written out to avoid including that header here.
+    using MaintenanceTimePoint = std::chrono::steady_clock::time_point;
+
+    /// Cleans up invalidated entries once the threshold or the interval is reached, and after a full batch until
+    /// a batch is not full. A job of the maintenance task.
+    void cleanUpInvalidatedEntriesIfDue(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time);
+
+    /// Applies pending priority increases once a buffer is half full or the first of them has waited for the
+    /// maximum delay. A job of the maintenance task.
+    void applyPriorityIncreasesIfDue(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time);
+
+    /// Used only in the top-level priority of a cache.
+    MaintenanceTimePoint last_invalidated_entries_cleanup_time;
 };
 
 using IFileCachePriorityPtr = std::unique_ptr<IFileCachePriority>;

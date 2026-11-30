@@ -205,6 +205,8 @@ private:
 
     size_t removeInvalidatedEntries(size_t max_batch) override;
 
+    size_t getInvalidatedEntriesCountApprox() const override { return invalidated_count.load(std::memory_order_relaxed); }
+
     /// The walk itself; the callers release the lock before logging a failure.
     bool collectCandidatesForEvictionImpl(
         EvictionInfo & eviction_info,
@@ -223,8 +225,6 @@ private:
     size_t getPendingPriorityIncreasesApprox() const override { return pending_priority_increases.getSizeApprox(); }
 
     bool hasHalfFullPriorityIncreasesBufferApprox() const override { return pending_priority_increases.hasHalfFullBufferApprox(); }
-
-    size_t getInvalidatedEntriesCountApprox() const override { return invalidated_count.load(std::memory_order_relaxed); }
 
     /// Throws if `sealStructure` was called. Called from every operation which mutates or reads
     /// `queue`, so a wrapper missing an override throws instead of silently using the sealed, unused base queue.

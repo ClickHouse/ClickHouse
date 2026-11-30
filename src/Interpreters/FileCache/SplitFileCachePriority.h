@@ -132,10 +132,12 @@ public:
 protected:
     [[noreturn]] CachePriorityGuard & getPriorityGuard() const override;
 
-    void setInvalidateNotifier(size_t threshold, std::function<void()> on_invalidate) override
+    void setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings) override
     {
-        getPriority(SegmentType::Data).setInvalidateNotifier(threshold, on_invalidate);
-        getPriority(SegmentType::System).setInvalidateNotifier(threshold, on_invalidate);
+        /// The settings are stored in this priority too: the cleanup job of a top-level priority reads them from here.
+        IFileCachePriority::setMaintenanceTask(task, settings);
+        getPriority(SegmentType::Data).setMaintenanceTask(task, settings);
+        getPriority(SegmentType::System).setMaintenanceTask(task, settings);
     }
 
     void setBatchPriorityIncreaseSettings(const BatchPriorityIncreaseSettings & settings) override
@@ -143,13 +145,6 @@ protected:
         IFileCachePriority::setBatchPriorityIncreaseSettings(settings);
         getPriority(SegmentType::Data).setBatchPriorityIncreaseSettings(settings);
         getPriority(SegmentType::System).setBatchPriorityIncreaseSettings(settings);
-    }
-
-    void setApplyPriorityIncreasesNotifier(std::function<void()> notifier) override
-    {
-        IFileCachePriority::setApplyPriorityIncreasesNotifier(notifier);
-        getPriority(SegmentType::Data).setApplyPriorityIncreasesNotifier(notifier);
-        getPriority(SegmentType::System).setApplyPriorityIncreasesNotifier(notifier);
     }
 
     void applyAllPendingPriorityIncreases() override
@@ -170,18 +165,18 @@ protected:
             || getPriority(SegmentType::System).hasHalfFullPriorityIncreasesBufferApprox();
     }
 
-    size_t getInvalidatedEntriesCountApprox() const override
-    {
-        return getPriority(SegmentType::Data).getInvalidatedEntriesCountApprox()
-            + getPriority(SegmentType::System).getInvalidatedEntriesCountApprox();
-    }
-
     size_t removeInvalidatedEntries(size_t max_batch) override
     {
         size_t removed = getPriority(SegmentType::Data).removeInvalidatedEntries(max_batch);
         if (removed < max_batch)
             removed += getPriority(SegmentType::System).removeInvalidatedEntries(max_batch - removed);
         return removed;
+    }
+
+    size_t getInvalidatedEntriesCountApprox() const override
+    {
+        return getPriority(SegmentType::Data).getInvalidatedEntriesCountApprox()
+            + getPriority(SegmentType::System).getInvalidatedEntriesCountApprox();
     }
 
     size_t getHoldSize() override;

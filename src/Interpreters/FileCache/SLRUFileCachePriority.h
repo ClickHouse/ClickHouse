@@ -127,13 +127,13 @@ public:
     CachePriorityGuard & getPriorityGuardForTests() { return getPriorityGuard(); }
 
 protected:
-    void setInvalidateNotifier(size_t threshold, std::function<void()> on_invalidate) override
+    void setMaintenanceTask(FileCacheMaintenanceTask & task, const FileCachePrioritySettings & settings) override
     {
-        /// Remember the hook on this priority as well: `OvercommitFileCachePriority`
-        /// reads it back when wiring newly created per-user priorities.
-        IFileCachePriority::setInvalidateNotifier(threshold, on_invalidate);
-        protected_queue.setInvalidateNotifier(threshold, on_invalidate);
-        probationary_queue.setInvalidateNotifier(threshold, on_invalidate);
+        /// The task is stored in this priority too: `OvercommitFileCachePriority` copies it from here into the
+        /// per-user priorities which it creates later.
+        IFileCachePriority::setMaintenanceTask(task, settings);
+        protected_queue.setMaintenanceTask(task, settings);
+        probationary_queue.setMaintenanceTask(task, settings);
     }
 
     void setBatchPriorityIncreaseSettings(const BatchPriorityIncreaseSettings & settings) override
@@ -141,13 +141,6 @@ protected:
         IFileCachePriority::setBatchPriorityIncreaseSettings(settings);
         protected_queue.setBatchPriorityIncreaseSettings(settings);
         probationary_queue.setBatchPriorityIncreaseSettings(settings);
-    }
-
-    void setApplyPriorityIncreasesNotifier(std::function<void()> notifier) override
-    {
-        IFileCachePriority::setApplyPriorityIncreasesNotifier(notifier);
-        protected_queue.setApplyPriorityIncreasesNotifier(notifier);
-        probationary_queue.setApplyPriorityIncreasesNotifier(notifier);
     }
 
     void applyAllPendingPriorityIncreases() override
@@ -166,17 +159,17 @@ protected:
         return protected_queue.hasHalfFullPriorityIncreasesBufferApprox() || probationary_queue.hasHalfFullPriorityIncreasesBufferApprox();
     }
 
-    size_t getInvalidatedEntriesCountApprox() const override
-    {
-        return protected_queue.getInvalidatedEntriesCountApprox() + probationary_queue.getInvalidatedEntriesCountApprox();
-    }
-
     size_t removeInvalidatedEntries(size_t max_batch) override
     {
         size_t removed = protected_queue.removeInvalidatedEntries(max_batch);
         if (removed < max_batch)
             removed += probationary_queue.removeInvalidatedEntries(max_batch - removed);
         return removed;
+    }
+
+    size_t getInvalidatedEntriesCountApprox() const override
+    {
+        return protected_queue.getInvalidatedEntriesCountApprox() + probationary_queue.getInvalidatedEntriesCountApprox();
     }
 
     size_t getHoldSize() override { return protected_queue.getHoldSize() + probationary_queue.getHoldSize(); }
