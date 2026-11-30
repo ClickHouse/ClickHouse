@@ -175,6 +175,7 @@ void ObjectColumnJSONParser::prepare(
     function_name = function_name_;
     escape_dots_in_keys = format_settings.json.json_type_escape_dots_in_keys;
     skip_null_typed_paths = format_settings.json.type_json_skip_null_typed_paths;
+    quote_denormals = format_settings.json.quote_denormals;
     clearRow();
     views.clear();
     root = &getView(column, type, false);
@@ -317,7 +318,9 @@ ObjectColumnJSONParser::Element ObjectColumnJSONParser::makeValue(const IColumn 
 
         if (!std::isfinite(value))
         {
-            /// The text of a value that is not finite is a string.
+            /// The text of a value that is not finite is `null`, or a string with `output_format_json_quote_denormals`.
+            if (!quote_denormals)
+                return;
             auto str = nonFiniteToString(value);
             result.kind = Element::Kind::String;
             result.value.string = {str.data(), str.size()};
@@ -730,12 +733,10 @@ bool ObjectColumnJSONParser::findMember(const Element & object, std::string_view
     std::string_view path_with_dot = lookup.path_with_dot;
     std::string_view path = path_with_dot.substr(0, path_with_dot.size() - 1);
 
-    if (lookup.literal)
+    if (lookup.literal && view.isPresent(view.paths[*lookup.literal], row))
     {
-        /// A path that can be absent is absent where its value is NULL.
         result = makePathValue(view, *lookup.literal, row);
-        if (!view.paths[*lookup.literal].can_be_absent || result.kind != Element::Kind::Null)
-            return true;
+        return true;
     }
 
     size_t shared_data_begin = (*view.shared_data_offsets)[static_cast<ssize_t>(row) - 1];
