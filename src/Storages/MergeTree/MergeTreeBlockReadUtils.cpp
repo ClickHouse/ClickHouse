@@ -150,9 +150,8 @@ bool injectRequiredColumnsRecursively(
                  && (alter_conversions->isColumnDropped(column_name_in_part, share_nested)
                      || alter_conversions->isColumnDropped(column_in_storage->getNameInStorage(), share_nested))))
         {
-            /// The reader fills the column from the marker; a marker is not a physical column. The inputs of its current default are
-            /// still requested below, for a reader that does not use the marker (a `Nested` leaf of a wide part).
-            /// A subcolumn the marker type lacks is extracted from the converted parent.
+            /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks is extracted from
+            /// the converted parent. A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
             if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
                 add_column(column_in_storage->getNameInStorage());
             else
