@@ -697,8 +697,9 @@ public:
     std::optional<String> getDenseIndexBackingPath() const;
 
 #if USE_ROCKSDB
-    /// `UNIQUE KEY` SST reader shared through the reader cache; direct open
-    /// when the cache is disabled or the part is not cacheable.
+    /// `UNIQUE KEY` SST reader shared through the reader cache, or opened directly when the
+    /// cache is disabled or the part is not cacheable. Buffers are opened per read with the
+    /// reading thread's settings, so cached readers carry no query-specific read state.
     SSTFileReaderPtr getOrOpenSSTReader() const;
 #endif
 

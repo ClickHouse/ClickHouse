@@ -1,8 +1,7 @@
 -- Tags: no-ordinary-database, no-async-insert, no-fasttest, no-replicated-database, no-shared-merge-tree
--- The SST reader cache: a repeated dedup probe of the same part must reuse the
--- already-opened reader instead of reopening the SST (footer + index + filter).
--- A cached reader reads with each probing query's own settings, so a probe
--- that sets a read limit shares it too.
+-- The SST reader cache: a repeated dedup probe of the same part reuses the opened reader
+-- instead of reopening the SST. Each read batch uses a temporary buffer with the probing
+-- query's own settings, so a probe that sets a read limit shares the cached reader too.
 
 SET enable_unique_key = 1;
 

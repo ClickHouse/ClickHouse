@@ -531,16 +531,15 @@ def wait_for(condition, description, retries=120, sleep_time=0.5):
     assert condition(), f"Timed out waiting for {description}"
 
 
-# `async_insert` is on by default; it would run the probe in a background flush
-# with another query_id, hiding its cache events from the INSERT's query_log row.
+# `async_insert` is on by default; it would run the probe in a background flush with another
+# query_id, hiding its cache events from the INSERT's query_log row.
 SYNC_UK_SETTINGS = {**UK_SETTINGS, "async_insert": 0}
 
 
 def test_unique_key_sst_reader_cache_follows_background_move(started_cluster):
-    # A background move keeps the part name, UUID and SST checksum, but the part
-    # now lives on another disk. The SST reader cache must not hand the moved
-    # part the reader opened on the old location (which is removed once the old
-    # part is released), so the first probe after the move is a cache miss.
+    # A background move keeps the part name, UUID and SST checksum, but the part now lives
+    # on another disk, and the old copy is removed. The reader cache must not hand the moved
+    # part the reader opened on the old location, so the first probe after the move is a miss.
     node.query("DROP TABLE IF EXISTS uk_move SYNC")
     node.query(
         """
@@ -560,9 +559,8 @@ def test_unique_key_sst_reader_cache_follows_background_move(started_cluster):
     ).strip().split("\t")
     assert base_uuid != "00000000-0000-0000-0000-000000000000"
 
-    # Pause the move after the clone is written but before it replaces the active
-    # part, and probe the still-local part in that window: this caches a reader
-    # on the location that is about to go away.
+    # Probe the still-local part while the move is paused before the swap: this caches a
+    # reader on the location that is about to go away.
     pre_move_query_id = f"uk_move_pre_{uuid.uuid4().hex}"
     node.query("SYSTEM ENABLE FAILPOINT stop_moving_part_before_swap_with_active")
     try:
@@ -572,8 +570,8 @@ def test_unique_key_sst_reader_cache_follows_background_move(started_cluster):
     finally:
         node.query("SYSTEM DISABLE FAILPOINT stop_moving_part_before_swap_with_active")
 
-    # Every part, including the one written during the pause, ends up on S3; the
-    # moved base part keeps its name and UUID.
+    # Every part, including the one written during the pause, ends up on S3; the moved base
+    # part keeps its name and UUID.
     wait_for(
         lambda: node.query(
             "SELECT countIf(disk_name != 's3_disk') FROM system.parts WHERE database = 'default' AND table = 'uk_move' AND active"
@@ -590,8 +588,7 @@ def test_unique_key_sst_reader_cache_follows_background_move(started_cluster):
         "old local parts removed",
     )
 
-    # Probe the moved parts: the reader must be opened on S3, never reused from
-    # the old local location.
+    # Probe the moved parts: the reader must be opened on S3, never reused from the old location.
     query_id = f"uk_move_probe_{uuid.uuid4().hex}"
     node.query("INSERT INTO uk_move VALUES (20, 'y')", settings=SYNC_UK_SETTINGS, query_id=query_id)
     node.query("SYSTEM FLUSH LOGS query_log")

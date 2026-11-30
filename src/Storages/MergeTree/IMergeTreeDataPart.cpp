@@ -1089,8 +1089,7 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
 #if USE_ROCKSDB
 namespace
 {
-/// Reader cache key of the part's SST, or nullopt when the part has no SST
-/// checksum entry (non-UNIQUE KEY or legacy part): such parts are never cached.
+/// Nullopt when the part has no SST checksum entry (non-UNIQUE KEY or legacy): never cached.
 std::optional<UniqueKeySSTReaderCacheKey> getSSTReaderCacheKey(const IMergeTreeDataPart & part)
 {
     const auto it = part.checksums.files.find(SSTIndexWriter::FILE_NAME);
@@ -2236,8 +2235,8 @@ SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader() const
     if (!cache)
         return direct_open();
 
-    /// Non-Active parts are transient (their SST may still be rewritten under the
-    /// same name); after `clearCaches` the part must not re-populate the cache.
+    /// A non-Active part is transient (its SST may still be rewritten under the same name);
+    /// after `clearCaches` the part must not re-populate the cache.
     if (getState() != MergeTreeDataPartState::Active || cleared_data_in_caches)
         return direct_open();
     const auto key = getSSTReaderCacheKey(*this);
@@ -2251,6 +2250,9 @@ SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader() const
         MemoryTrackerBlockerInThread not_charged_to_the_query;
         return direct_open();
     });
+    /// `clearCaches` may have run while the reader was opening.
+    if (getState() != MergeTreeDataPartState::Active || cleared_data_in_caches)
+        cache->remove(*key);
     ProfileEvents::increment(loaded ? ProfileEvents::UniqueKeySSTReaderCacheMisses : ProfileEvents::UniqueKeySSTReaderCacheHits);
     return reader;
 }

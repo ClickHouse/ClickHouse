@@ -20,8 +20,7 @@
 namespace DB
 {
 
-/// Weight: resident index + filter blocks (preloaded at open) plus a fixed
-/// per-reader cost.
+/// Weight: resident index + filter blocks (preloaded at open) plus a fixed per-reader cost.
 struct UniqueKeySSTReaderWeightFunction
 {
     /// Fixed per-reader cost not in `memoryUsage`: the RocksDB reader objects.
@@ -33,9 +32,8 @@ struct UniqueKeySSTReaderWeightFunction
     }
 };
 
-/// Cache key: the part's physical location (`disk:path` - a background move
-/// preserves the UUID but not the location) plus the SST's content checksum.
-/// A rebuilt SST gets a new hash, so stale entries are unreachable LRU garbage.
+/// The part's physical location (`disk:path` - a background move preserves the UUID but not
+/// the location) plus the SST's content checksum, so a rebuilt SST is unreachable LRU garbage.
 struct UniqueKeySSTReaderCacheKey
 {
     String part_id;
@@ -56,7 +54,7 @@ struct UniqueKeySSTReaderCacheKeyHash
     }
 };
 
-/// Process-wide cache of opened UNIQUE KEY SST readers, keyed by part identity ⊕ SST checksum.
+/// Process-wide cache of opened UNIQUE KEY SST readers.
 class UniqueKeySSTReaderCache
     : public CacheBase<UniqueKeySSTReaderCacheKey, const SSTFileReader, UniqueKeySSTReaderCacheKeyHash, UniqueKeySSTReaderWeightFunction>
 {

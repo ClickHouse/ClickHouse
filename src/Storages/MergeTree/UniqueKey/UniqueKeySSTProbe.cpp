@@ -14,6 +14,7 @@
 #include <Common/Exception.h>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 #include <base/unaligned.h>
@@ -61,9 +62,7 @@ namespace
         return unalignedLoadBigEndian<UInt32>(data);
     }
 
-    /// `readBigAt` is missing in async buffers, and O_DIRECT rejects unaligned reads;
-    /// force plain `pread`, no direct IO, no reader executor.
-    /// TODO(unique-key): adapt to those paths and drop this.
+    /// `readBigAt` needs plain `pread`, no direct IO and no reader executor.
     ReadSettings adjustReadSettings(ReadSettings settings)
     {
         settings.local_fs_settings.method = LocalFSReadMethod::pread;
@@ -73,9 +72,10 @@ namespace
     }
 
     std::unique_ptr<SeekableReadBuffer> openPositionalBuffer(
-        const IDataPartStorage & storage, const String & file_name, const ReadSettings & settings)
+        const IDataPartStorage & storage, const String & file_name, size_t read_size)
     {
-        auto buffer = storage.readFile(file_name, adjustReadSettings(settings), /*read_hint=*/std::nullopt);
+        auto settings = adjustReadSettings(getReadSettings()).adjustBufferSize(read_size);
+        auto buffer = storage.readFile(file_name, settings, read_size);
         if (!buffer->supportsReadAt())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "UNIQUE KEY SST cannot be read from `{}`: the storage does not support "
@@ -84,48 +84,8 @@ namespace
         return buffer;
     }
 
-    /// Reuses one lazily-opened buffer for a single reader operation. RocksDB
-    /// calls `Read` without operation context, so the current wrapper is found
-    /// through a thread-local pointer; nested wrappers restore the previous one.
-    class ReadBufferWrapper;
-    thread_local ReadBufferWrapper * current_read_wrapper = nullptr;
-
-    class ReadBufferWrapper
-    {
-    public:
-        ReadBufferWrapper() : previous(current_read_wrapper) { current_read_wrapper = this; }
-        ~ReadBufferWrapper() { current_read_wrapper = previous; }
-
-        ReadBufferWrapper(const ReadBufferWrapper &) = delete;
-        ReadBufferWrapper & operator=(const ReadBufferWrapper &) = delete;
-
-        size_t readAt(
-            const void * owner,
-            const IDataPartStorage & storage,
-            const String & file_name,
-            uint64_t offset,
-            char * to,
-            size_t n)
-        {
-            if (buffer_owner != owner)
-            {
-                buffer = openPositionalBuffer(storage, file_name, getReadSettings());
-                buffer_owner = owner;
-            }
-            return buffer->readBigAt(to, n, offset, {});
-        }
-
-    private:
-        ReadBufferWrapper * previous;
-        const void * buffer_owner = nullptr;
-        std::unique_ptr<SeekableReadBuffer> buffer;
-    };
-
-    /// `FSRandomAccessFile` over `IDataPartStorage`. Keeps no buffer between
-    /// reader operations: within one operation a buffer is reused (see
-    /// `ReadBufferWrapper`), opened with the reading thread's settings
-    /// (`getReadSettings`), so a reader shared through the cache carries no
-    /// query's state into another.
+    /// `FSRandomAccessFile` over `IDataPartStorage`. Each `Read` or `MultiRead` batch uses its own
+    /// buffer with the reading thread's settings, so concurrent calls need no shared state.
     class ReadBufferBasedRandomAccessFile : public rocksdb::FSRandomAccessFile
     {
     public:
@@ -157,16 +117,8 @@ namespace
                 }
                 n = std::min(n, static_cast<size_t>(file_size - offset));
 
-                size_t bytes_read = 0;
-                if (current_read_wrapper)
-                {
-                    bytes_read = current_read_wrapper->readAt(this, *storage, file_name, offset, scratch, n);
-                }
-                else
-                {
-                    auto buffer = openPositionalBuffer(*storage, file_name, getReadSettings());
-                    bytes_read = buffer->readBigAt(scratch, n, offset, {});
-                }
+                auto buffer = openPositionalBuffer(*storage, file_name, n);
+                const size_t bytes_read = buffer->readBigAt(scratch, n, offset, {});
                 *result = rocksdb::Slice(scratch, bytes_read);
                 return rocksdb::IOStatus::OK();
             }
@@ -176,15 +128,56 @@ namespace
             }
         }
 
+        /// One temporary buffer serves all blocks in a `MultiGet` batch, without operation
+        /// context or thread affinity. The internal allocation is sized to the largest request.
+        rocksdb::IOStatus MultiRead(
+            rocksdb::FSReadRequest * reqs,
+            size_t num_reqs,
+            const rocksdb::IOOptions &,
+            rocksdb::IODebugContext *) override
+        {
+            try
+            {
+                size_t max_read_size = 0;
+                for (size_t i = 0; i < num_reqs; ++i)
+                    max_read_size = std::max(max_read_size, reqs[i].len);
+
+                auto buffer = openPositionalBuffer(*storage, file_name, max_read_size);
+                for (size_t i = 0; i < num_reqs; ++i)
+                {
+                    auto & req = reqs[i];
+                    readOne(*buffer, req.offset, req.len, &req.result, req.scratch);
+                    req.status = rocksdb::IOStatus::OK();
+                }
+                return rocksdb::IOStatus::OK();
+            }
+            catch (...)
+            {
+                return rocksdb::IOStatus::IOError(getCurrentExceptionMessage(/*with_stacktrace=*/false));
+            }
+        }
+
     private:
-        DataPartStoragePtr storage;
-        String file_name;
-        uint64_t file_size;
+        void readOne(
+            SeekableReadBuffer & buffer, uint64_t offset, size_t n, rocksdb::Slice * result, char * scratch) const
+        {
+            if (offset >= file_size)
+            {
+                *result = rocksdb::Slice(scratch, 0);
+                return;
+            }
+            n = std::min(n, static_cast<size_t>(file_size - offset));
+            const size_t bytes_read = buffer.readBigAt(scratch, n, offset, {});
+            *result = rocksdb::Slice(scratch, bytes_read);
+        }
+
+        const DataPartStoragePtr storage;
+        const String file_name;
+        const uint64_t file_size;
     };
 
-    /// Read-only `FileSystem` that opens files through `IDataPartStorage`, so
-    /// remote SSTs are read in place. Only random-access is
-    /// supported; everything else returns `NotSupported`.
+    /// Read-only `FileSystem` over `IDataPartStorage`, so remote SSTs are read in place. Serves
+    /// random-access reads; everything else is `NotSupported`.
     class ReadBufferFileSystem : public rocksdb::FileSystem
     {
     public:
@@ -282,7 +275,7 @@ namespace
             const std::string &, const rocksdb::IOOptions &, bool *, rocksdb::IODebugContext *)
 
     private:
-        DataPartStoragePtr storage;
+        const DataPartStoragePtr storage;
     };
 }
 
@@ -290,7 +283,6 @@ namespace
 
 SSTFileReader::SSTFileReader(const DataPartStoragePtr & storage, const String & sst_file_name)
 {
-    ReadBufferWrapper read_wrapper;
     sst_env = rocksdb::NewCompositeEnv(std::make_shared<ReadBufferFileSystem>(storage));
 
     /// Bloom policy must match `SSTIndexWriter`.
@@ -305,8 +297,7 @@ SSTFileReader::SSTFileReader(const DataPartStoragePtr & storage, const String & 
     auto reader = std::make_unique<rocksdb::SstFileReader>(options);
     auto status = reader->Open(sst_file_name);
     if (!status.ok())
-        /// A corruption means the file itself is damaged, so a caller may rebuild
-        /// it; any other failure may be transient and the file must be kept.
+        /// A corruption is damage to the file itself (rebuildable); anything else may be transient.
         throw Exception(status.IsCorruption() ? ErrorCodes::CORRUPTED_DATA : ErrorCodes::CANNOT_OPEN_FILE,
             "Failed to open UNIQUE KEY SST `{}`: {}", sst_file_name, status.ToString());
     index_reader = std::move(reader);
@@ -354,7 +345,6 @@ std::shared_ptr<const rocksdb::TableProperties> SSTFileReader::getProperties() c
 
 rocksdb::Status SSTFileReader::verifyChecksum() const
 {
-    ReadBufferWrapper read_wrapper;
     return index_reader->VerifyChecksum();
 }
 
@@ -364,10 +354,10 @@ SSTFileReaderPtr openSSTReaderFromStorage(const DataPartStoragePtr & storage, co
 }
 
 SSTProbeTargetPart::SSTProbeTargetPart(
-    const IMergeTreeDataPart * part_,
+    MergeTreeDataPartPtr part_,
     std::shared_ptr<const DeleteBitmap> pinned_bitmap_,
     SSTFileReaderPtr reader_)
-    : part(part_)
+    : part(std::move(part_))
     , pinned_bitmap(std::move(pinned_bitmap_))
     , reader(std::move(reader_))
 {
@@ -384,8 +374,6 @@ void SSTProbeTargetPart::findRowIndexBatch(
     if (!reader)
         throw Exception(ErrorCodes::CANNOT_OPEN_FILE,
             "UNIQUE KEY SST probe target has no readable index (invalid reader)");
-
-    ReadBufferWrapper read_wrapper;
 
     /// Chunk buffers are reused across chunks; all state is call-local.
     std::vector<rocksdb::Slice> chunk_keys;

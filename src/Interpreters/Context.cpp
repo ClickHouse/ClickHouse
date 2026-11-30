@@ -5713,8 +5713,7 @@ void Context::setUniqueKeySSTReaderCache(
         max_cache_size_in_bytes,
         size_ratio);
 #endif
-    /// !USE_ROCKSDB: the reader cache is never registered; silently accept the
-    /// call so startup works on non-RocksDB builds (mirrors setUniqueKeyIndexCache).
+    /// !USE_ROCKSDB: never registered; accept the call so startup works (as setUniqueKeyIndexCache).
 }
 
 void Context::updateUniqueKeySSTReaderCacheConfiguration(
@@ -5735,8 +5734,7 @@ void Context::updateUniqueKeySSTReaderCacheConfiguration(
     {
         if (size == 0)
             return; /// Stay disabled until reload requests a non-zero size.
-        /// Enable on the first reload that requests a non-zero size, so a
-        /// startup `size = 0` is reversible rather than a one-way disable.
+        /// Enable on the first reload with a non-zero size, so a startup `size = 0` is reversible.
         shared->unique_key_sst_reader_cache = std::make_shared<UniqueKeySSTReaderCache>(
             config.getString("unique_key_sst_reader_cache_policy", "SLRU"),
             CurrentMetrics::UniqueKeySSTReaderCacheBytes,

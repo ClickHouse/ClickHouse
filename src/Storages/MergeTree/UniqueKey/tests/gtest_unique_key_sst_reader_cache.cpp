@@ -50,10 +50,8 @@ protected:
         disk = std::make_shared<DiskLocal>("test_disk", base.string());
         volume = std::make_shared<SingleDiskVolume>("test_volume", disk);
 
-        /// The SST writer streams through the context's temporary storage. Set
-        /// it only if no other fixture in this binary already did —
-        /// `setTemporaryStoragePath` throws (LOGICAL_ERROR, aborts in Debug) if
-        /// called twice, so two SST-using suites must guard on the shared state.
+        /// The SST writer streams through the context's temporary storage.
+        /// `setTemporaryStoragePath` throws if called twice, so guard on the shared state.
         if (!getContext().context->getSharedTempDataOnDisk())
         {
             auto shared_tmp = std::filesystem::temp_directory_path() / "ck_uk_probe_gtest_tmp";
@@ -69,9 +67,8 @@ protected:
         std::filesystem::remove_all(base);
     }
 
-    /// Write `num_keys` entries via the real `SSTIndexWriter` and return the
-    /// part storage holding the finished SST. Keys are fixed-width strings so
-    /// lexicographic order matches the strictly-increasing requirement.
+    /// Write `num_keys` entries via the real `SSTIndexWriter`. Keys are fixed-width strings,
+    /// so lexicographic order matches the strictly-increasing requirement.
     DataPartStoragePtr writeSST(const String & part_dir, size_t num_keys)
     {
         std::filesystem::create_directories(base / part_dir);
@@ -102,9 +99,8 @@ TEST_F(UniqueKeySSTReaderCacheTest, WeightReflectsResidentIndexAndFilter)
     EXPECT_EQ(weight(*small), small->memoryUsage() + UniqueKeySSTReaderWeightFunction::UNIQUE_KEY_SST_READER_CACHE_OVERHEAD);
 }
 
-/// A reader keeps no buffer between operations. Concurrent probes each reuse
-/// an operation-local buffer and must still return every row; the reader also
-/// stays usable for whole-file checksum verification.
+/// A shared reader opens a separate buffer for every read batch, so concurrent probes need no
+/// synchronization and must still return every row; the reader also stays usable for verification.
 TEST_F(UniqueKeySSTReaderCacheTest, SharedReaderServesConcurrentProbes)
 {
     constexpr size_t NUM_KEYS = 64;

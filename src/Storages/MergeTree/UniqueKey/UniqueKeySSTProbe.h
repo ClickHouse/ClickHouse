@@ -30,10 +30,9 @@ class DeleteBitmap;
 /// Probe window size, matching RocksDB's per-call `MultiGet` cap.
 constexpr size_t PROBE_BATCH_SIZE = 32;
 
-/// Reads a part's `unique_key_index.sst` through `IDataPartStorage`, so remote
-/// disks work as well. Holds no read buffer or settings between operations:
-/// block reads reuse a buffer scoped to one operation, opened with the reading
-/// thread's settings, so one reader can be shared across queries (the reader cache).
+/// Reads a part's `unique_key_index.sst` through `IDataPartStorage`, so remote disks work too.
+/// Each `Read` or `MultiRead` batch uses a short-lived positional buffer with the reading thread's
+/// settings, so readers can be shared across queries and threads without sharing query-owned buffers.
 class SSTFileReader
 {
 public:
@@ -63,8 +62,8 @@ private:
 
 using SSTFileReaderPtr = std::shared_ptr<const SSTFileReader>;
 
-/// Never returns null. Open failure throws `CORRUPTED_DATA` (corruption -
-/// caller may rebuild) or `CANNOT_OPEN_FILE` (possibly transient - keep file).
+/// Never returns null. Open failure throws `CORRUPTED_DATA` (corruption - caller may rebuild)
+/// or `CANNOT_OPEN_FILE` (possibly transient - keep file).
 SSTFileReaderPtr openSSTReaderFromStorage(const DataPartStoragePtr & storage, const String & sst_file_name);
 
 /// `IProbeTargetPart` backed by `unique_key_index.sst`. The SST's embedded
@@ -74,7 +73,7 @@ class SSTProbeTargetPart : public IProbeTargetPart
 public:
     /// `part_` may be nullptr (the lookup itself needs only the reader).
     SSTProbeTargetPart(
-        const IMergeTreeDataPart * part_,
+        MergeTreeDataPartPtr part_,
         std::shared_ptr<const DeleteBitmap> pinned_bitmap_,
         SSTFileReaderPtr reader_);
 
@@ -83,10 +82,10 @@ public:
         std::vector<std::optional<UInt64>> & out) const override;
 
     [[nodiscard]] bool isRowDead(UInt64 row_number) const override;
-    [[nodiscard]] const IMergeTreeDataPart * getUnderlyingPart() const override { return part; }
+    [[nodiscard]] const MergeTreeDataPartPtr & getUnderlyingPart() const override { return part; }
 
 private:
-    const IMergeTreeDataPart * part;
+    MergeTreeDataPartPtr part;
     std::shared_ptr<const DeleteBitmap> pinned_bitmap;
     SSTFileReaderPtr reader;
 };
