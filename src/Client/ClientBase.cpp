@@ -2073,10 +2073,13 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
 
     // TODO: get the poll_interval from commandline.
     const auto receive_timeout = connection_parameters.timeouts.receive_timeout;
+    /// A zero `receive_timeout` disables the receive deadline, as it does for the socket.
+    const bool has_receive_deadline = receive_timeout.totalMicroseconds() > 0;
     constexpr size_t default_poll_interval = 1000000; /// in microseconds
     constexpr size_t min_poll_interval = 5000; /// in microseconds
-    const size_t poll_interval
-        = std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval));
+    const size_t poll_interval = has_receive_deadline
+        ? std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval))
+        : default_poll_interval;
 
     bool break_on_timeout = connection->getConnectionType() != IServerConnection::Type::LOCAL;
 
@@ -2109,7 +2112,8 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
                 else
                 {
                     double elapsed = receive_watch.elapsedSeconds();
-                    if (break_on_timeout && elapsed > receive_timeout.totalSeconds())
+                    if (break_on_timeout && has_receive_deadline
+                        && receive_watch.elapsedMicroseconds() > static_cast<UInt64>(receive_timeout.totalMicroseconds()))
                     {
                         PreformattedMessage error_message = PreformattedMessage::create
                         (
