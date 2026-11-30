@@ -37,6 +37,9 @@
 #include <algorithm>
 #include <charconv>
 
+#include <fast_float/fast_float.h>
+#include <zmij.h>
+
 
 namespace DB
 {
@@ -84,16 +87,13 @@ bool equalsCaseInsensitive(std::string_view left, std::string_view right)
     return true;
 }
 
-/// A number the way the default parser reads its shortest text: the nearest `double`.
+/// The nearest `double` of a `Decimal` that does not fit `Int64`, as the default parser reads its text.
 template <typename T>
-double numberToDouble(const T & value, UInt32 scale)
+double wideDecimalToDouble(const T & value, UInt32 scale)
 {
     char buffer[128];
     WriteBufferFromPointer out(buffer, sizeof(buffer));
-    if constexpr (is_decimal<T>)
-        writeText(value, scale, out, false);
-    else
-        writeFloatText(value, out);
+    writeText(value, scale, out, false);
     out.finalize();
 
     double result = 0;
@@ -101,6 +101,25 @@ double numberToDouble(const T & value, UInt32 scale)
     if (!tryReadFloatTextPrecise(result, in))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read back the number {}", std::string_view(buffer, out.count()));
     return result;
+}
+
+/// A number the way the default parser reads its shortest text: the nearest `double`.
+template <typename T>
+double numberToDouble(const T & value, UInt32 scale)
+{
+    if constexpr (!is_decimal<T>)
+    {
+        /// The text of a fractional `Float32` or `BFloat16` is the shortest decimal of its `Float32`.
+        auto decimal = zmij::to_decimal(static_cast<Float32>(value));
+        double result = fast_float::integer_times_pow10(decimal.sig, decimal.exp);
+        return decimal.negative ? -result : result;
+    }
+    else if constexpr (sizeof(typename T::NativeType) <= sizeof(Int64))
+        return fast_float::integer_times_pow10(static_cast<Int64>(value.value), -static_cast<int>(scale));
+    else if (value.value >= std::numeric_limits<Int64>::min() && value.value <= std::numeric_limits<Int64>::max())
+        return fast_float::integer_times_pow10(static_cast<Int64>(value.value), -static_cast<int>(scale));
+    else
+        return wideDecimalToDouble(value, scale);
 }
 
 }

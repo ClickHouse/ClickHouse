@@ -221,7 +221,7 @@ INSERT INTO tp SELECT 1, j_x, j_x::String FROM tp_0;
 # A float or decimal reads as its text: whole (also negative zero), it is an integer, the string of its digits beyond 64 bits;
 # otherwise a Double. A non-finite value is `null`, also with `output_format_json_quote_denormals` (the slice `tq`).
 # `j_d` and `j_s` infer the strings `inf` and `nan` as floats of dynamic paths and of the shared data.
-F="f32 Float32, fx Float64, dw Decimal(38, 0), d2 Decimal(38, 2), af Array(Float64)"
+F="f32 Float32, fx Float64, dw Decimal(38, 0), d2 Decimal(38, 2), af Array(Float64), d9 Decimal(9, 4), d18 Decimal(18, 6), dx Decimal(76, 20)"
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE tf_0 (id UInt32, s String) ENGINE = Memory;
 INSERT INTO tf_0 VALUES (1, '{\"f\":1.0,\"f32\":0.0,\"fx\":0.0,\"dw\":0,\"d2\":1.00}'),
@@ -233,7 +233,11 @@ INSERT INTO tf_0 VALUES (1, '{\"f\":1.0,\"f32\":0.0,\"fx\":0.0,\"dw\":0,\"d2\":1
     (7, '{\"f32\":0.25,\"fx\":\"nan\",\"dw\":-9223372036854775809,\"d2\":99.99}'), (8, '{\"f32\":0.1,\"fx\":0.1,\"dw\":-1,\"d2\":0,\"af\":[0.1,2]}'),
     (9, '{\"f32\":19.99,\"fx\":-19.99,\"dw\":99999999999999999999999999999999999999,\"d2\":-0.5}'),
     (10, '{\"f32\":1e-7,\"fx\":3.4e38,\"dw\":7,\"d2\":18446744073709551615.00}'), (11, '{\"fx\":1e19,\"f32\":3e10}'),
-    (12, '{\"f32\":1e300,\"af\":[\"nan\"]}');
+    (12, '{\"f32\":1e300,\"af\":[\"nan\"]}'),
+    (13, '{\"f32\":-2.75,\"d9\":-12345.6789,\"d18\":123456789012.345678,\"dx\":0.05,\"d2\":92233720368547758.07}'),
+    (14, '{\"f32\":-1e-40,\"d9\":0.0001,\"d18\":-0.000001,\"dx\":0.1,\"d2\":92233720368547758.08}'),
+    (15, '{\"f32\":-0.1,\"d9\":99999.9999,\"dx\":-12345678901234567890.12345678901234567890,\"d2\":-92233720368547758.09}'),
+    (16, '{\"f32\":1e-40,\"dx\":0.00000000000000000001,\"d2\":-92233720368547758.08}');
 "
 # `JSONExtractInt` of the string `nan` casts NaN to an integer, which is platform-dependent, so it is not called on `fx` and `af`.
 for name in tf tq; do
@@ -248,13 +252,13 @@ for name in tf tq; do
     "
     {
         for f in JSONHas JSONType JSONExtractBool JSONExtractFloat JSONExtractInt JSONExtractRaw JSONExtractString; do
-            for p in "'f'" "'f', 1" "'f32'" "'fx'" "'dw'" "'d2'" "'af'" "'af', 1" "materialize('fx')"; do
+            for p in "'f'" "'f', 1" "'f32'" "'fx'" "'dw'" "'d2'" "'af'" "'af', 1" "materialize('fx')" "'d9'" "'d18'" "'dx'"; do
                 [[ $f = JSONExtractInt && $p = *"'fx'"* ]] || [[ $f = JSONExtractInt && $p = "'af', 1" ]] || printf '%s|%s|\n' "$f" ", $p"
             done
         done
-        for p in "'f'" "'f32'" "'fx'" "'dw'" "'d2'" "'af'"; do printf 'JSONExtract|, %s|Dynamic\n' "$p"; done
+        for p in "'f'" "'f32'" "'fx'" "'dw'" "'d2'" "'af'" "'dx'"; do printf 'JSONExtract|, %s|Dynamic\n' "$p"; done
         for ty in "Decimal(38, 0)" "Decimal(38, 2)" "Nullable(Float64)"; do
-            for p in "'fx'" "'dw'" "'d2'"; do printf 'JSONExtract|, %s|%s\n' "$p" "$ty"; done
+            for p in "'fx'" "'dw'" "'d2'" "'dx'"; do printf 'JSONExtract|, %s|%s\n' "$p" "$ty"; done
         done
         printf 'JSONExtract|, %s|%s\n' "'af'" "Array(Nullable(Float64))"
     } | build_queries $name "$settings" "j_x j_d j_s" "o_x o_d o_s" | $CLICKHOUSE_CLIENT
