@@ -64,7 +64,6 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/traverseQueryTree.h>
-#include <Databases/enableAllExperimentalSettings.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 
