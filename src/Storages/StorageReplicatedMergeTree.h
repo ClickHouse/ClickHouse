@@ -818,7 +818,7 @@ private:
     /// Add a replica acknowledgment, or only finalize a quorum whose stored acknowledgments already satisfy it.
     void updateQuorum(const String & part_name, bool is_parallel, bool only_if_satisfied = false);
 
-    /// Deletes info from quorum/last_part node for particular partition_id.
+    /// Remove covered quorum watermarks and completed pending quorums for a dropped range.
     void clearQuorumForDropRange(const MergeTreePartInfo & drop_range);
 
     /// Part name is stored in quorum/last_part for corresponding partition_id.

@@ -8005,9 +8005,16 @@ void StorageReplicatedMergeTree::dropPartitions(const zkutil::ZooKeeperPtr & zoo
     std::vector<LogEntryPtr> entries;
     dropAllPartsInPartitions(*zookeeper, partition_ids, entries, query_context, detach);
 
+    /// A wait below can throw after the drop; the cleanup after each wait covers a quorum reached during the wait.
+    for (const auto & entry : entries)
+        clearQuorumForDropRange(MergeTreePartInfo::fromPartName(entry->new_part_name, format_version));
+
     WatchEventByPath watch_events;
     for (const auto & entry : entries)
+    {
         waitForLogEntryToBeProcessedIfNecessary(*entry, query_context, watch_events);
+        clearQuorumForDropRange(MergeTreePartInfo::fromPartName(entry->new_part_name, format_version));
+    }
 }
 
 void StorageReplicatedMergeTree::truncate(
@@ -10729,8 +10736,14 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
         /// Force execution of inserted log entries, because it could be delayed at BackgroundPool.
         background_operations_assignee.trigger();
 
+        /// The partition is already dropped and the wait below can throw.
+        clearQuorumForDropRange(drop_range);
+
         WatchEventByPath watch_events;
         waitForLogEntryToBeProcessedIfNecessary(entry_delete, query_context, watch_events);
+
+        /// Recheck for a quorum reached during the wait.
+        clearQuorumForDropRange(drop_range);
 
         return;
     }
