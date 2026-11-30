@@ -164,6 +164,11 @@ String RandomGenerator::nextDate(const String & separator, const bool allow_func
             default: UNREACHABLE();
         }
     }
+    if (limited_values)
+    {
+        /// One of 100 days
+        return fmt::format("{}2000-{:02}-{:02}{}", separator, randomInt<uint32_t>(1, 4), randomInt<uint32_t>(1, 25), separator);
+    }
     /// The last year stops at the max Date 2149-06-06.
     const uint32_t year = date_years(generator);
     const auto [month, day] = year == 2149 ? nextMonthDay(year, 6, 6) : nextMonthDay(year);
@@ -190,6 +195,11 @@ String RandomGenerator::nextDate32(const String & separator, const bool allow_fu
             default: UNREACHABLE();
         }
     }
+    if (limited_values)
+    {
+        /// One of 100 days
+        return fmt::format("{}2000-{:02}-{:02}{}", separator, randomInt<uint32_t>(1, 4), randomInt<uint32_t>(1, 25), separator);
+    }
     const uint32_t year = this->nextBool() ? date32_lut_years(generator) : date32_years(generator);
     const auto [month, day] = nextMonthDay(year);
     /// A year below 1000 has to keep its leading zeros - `7-03-05` is not parsable.
@@ -214,6 +224,11 @@ String RandomGenerator::nextTime(const String & separator, const bool allow_func
             case 3: return separator + "999:59:59" + separator; /// Max Time
             default: UNREACHABLE();
         }
+    }
+    if (limited_values)
+    {
+        /// One of 96 times
+        return fmt::format("{}{}:{:02}:00{}", separator, hours(generator), 15 * randomInt<uint32_t>(0, 3), separator);
     }
     const int32_t hour = time_hours(generator);
     const uint32_t minute = minutes(generator);
@@ -242,6 +257,12 @@ String RandomGenerator::nextTime64(const String & separator, const bool allow_fu
             default: UNREACHABLE();
         }
     }
+    if (limited_values)
+    {
+        /// One of 96 times
+        return fmt::format(
+            "{}{}:{:02}:00{}{}", separator, hours(generator), 15 * randomInt<uint32_t>(0, 3), nextSubseconds(has_subseconds), separator);
+    }
     const int32_t hour = time_hours(generator);
     const uint32_t minute = minutes(generator);
     const uint32_t second = minutes(generator);
@@ -265,6 +286,17 @@ String RandomGenerator::nextDateTime(const String & separator, const bool allow_
             case 2: return separator + "1970-01-01 00:00:01" + separator; /// One second after epoch
             default: UNREACHABLE();
         }
+    }
+    if (limited_values)
+    {
+        /// One of 96 values: four days, on the hour
+        return fmt::format(
+            "{}2000-01-{:02} {:02}:00:00{}{}",
+            separator,
+            randomInt<uint32_t>(1, 4),
+            hours(generator),
+            nextSubseconds(has_subseconds),
+            separator);
     }
     /// The last year stops at the max DateTime 2106-02-07 06:28:15.
     const uint32_t year = datetime_years(generator);
@@ -321,6 +353,17 @@ String RandomGenerator::nextDateTime64(const String & separator, const bool allo
             default: UNREACHABLE();
         }
     }
+    if (limited_values)
+    {
+        /// One of 96 values: four days, on the hour
+        return fmt::format(
+            "{}2000-01-{:02} {:02}:00:00{}{}",
+            separator,
+            randomInt<uint32_t>(1, 4),
+            hours(generator),
+            nextSubseconds(has_subseconds),
+            separator);
+    }
     const uint32_t year = randomInt<uint32_t>(min_year, max_year);
     const auto [month, day] = nextMonthDay(year);
     const uint32_t hour = hours(generator);
@@ -342,7 +385,7 @@ String RandomGenerator::nextDateTime64(const String & separator, const bool allo
 String RandomGenerator::nextSubseconds(const bool has_subseconds)
 {
     /// Nine digits with leading zeros, otherwise 5 would print as `.5` and values below 0.1 never appear.
-    return has_subseconds ? fmt::format(".{:09}", subseconds(generator)) : "";
+    return has_subseconds ? fmt::format(".{:09}", limited_values ? UINT32_C(0) : subseconds(generator)) : "";
 }
 
 double RandomGenerator::randomGauss(const double mean, const double stddev)

@@ -376,6 +376,9 @@ public:
 
     [[nodiscard]] bool isNotTruncableEngine() const;
 
+    /// Engines that reject every `INSERT`
+    [[nodiscard]] bool isNotWritableEngine() const;
+
     [[nodiscard]] bool isEngineReplaceable() const;
 
     [[nodiscard]] bool isAnotherRelationalDatabaseEngine() const;

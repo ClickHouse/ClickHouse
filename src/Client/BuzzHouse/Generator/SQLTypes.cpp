@@ -2428,7 +2428,12 @@ String appendDecimal(RandomGenerator & rg, const bool use_func, const uint32_t l
     else
     {
         ret += rg.nextBool() ? "-" : "";
-        if (left > 0)
+        if (rg.limited_values)
+        {
+            /// A small integer, so that equal values repeat
+            ret += std::to_string(rg.randomInt<uint32_t>(0, left == 0 ? 0 : (left == 1 ? 9 : 50)));
+        }
+        else if (left > 0)
         {
             std::uniform_int_distribution<uint32_t> next_dist(1, left);
             const uint32_t nlen = next_dist(rg.generator);
@@ -2444,7 +2449,7 @@ String appendDecimal(RandomGenerator & rg, const bool use_func, const uint32_t l
             ret += "0";
         }
         ret += ".";
-        if (right > 0)
+        if (right > 0 && !rg.limited_values)
         {
             std::uniform_int_distribution<uint32_t> next_dist(1, right);
             const uint32_t nlen = next_dist(rg.generator);

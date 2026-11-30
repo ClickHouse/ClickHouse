@@ -352,6 +352,12 @@ bool SQLBase::isNotTruncableEngine() const
         || isGenerateRandomEngine() || isMaterializedPostgreSQLEngine() || isFileLogEngine();
 }
 
+bool SQLBase::isNotWritableEngine() const
+{
+    return isFileLogEngine() || isMergeEngine() || isDictionaryEngine() || isGenerateRandomEngine() || isHudiEngine()
+        || isMaterializedPostgreSQLEngine();
+}
+
 bool SQLBase::isEngineReplaceable() const
 {
     return isMySQLEngine() || isPostgreSQLEngine() || isSQLiteEngine() || isAnyLakeEngine() || isAnyS3Engine() || isAnyAzureEngine()

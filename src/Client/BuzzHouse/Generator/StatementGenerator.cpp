@@ -1631,7 +1631,9 @@ void StatementGenerator::generateInsertToTable(
 
 void StatementGenerator::generateNextInsert(RandomGenerator & rg, const bool in_parallel, Insert * ins)
 {
-    const SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(attached_tables));
+    /// A few times pick any table, to keep the failing paths covered
+    const bool insertable = rg.nextMediumNumber() > 5 && collectionHas<SQLTable>(insertable_tables);
+    const SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(insertable ? insertable_tables : attached_tables));
 
     generateInsertToTable(rg, t, in_parallel, std::nullopt, ins);
     if (ins->tof().has_tfunc() && rg.nextSmallNumber() < 4)
