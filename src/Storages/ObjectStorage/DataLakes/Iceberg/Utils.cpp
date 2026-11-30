@@ -41,6 +41,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Stopwatch.h>
 #include <Common/quoteString.h>
 #include <Core/ColumnWithTypeAndName.h>
@@ -767,14 +768,15 @@ bool commitMetadataFile(
         }
         catch (...)
         {
+            LockMemoryExceptionInThread lock(VariableContext::Global);
             version_hint_error = ". " + getCurrentExceptionMessage(/* with_stacktrace */ false);
         }
 
         if (!version_hint_advanced)
             LOG_WARNING(
                 log,
-                "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it see an older version "
-                "until the next commit{}",
+                "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it do not see this commit "
+                "until the hint is advanced{}",
                 metadata_file_info.path,
                 metadata_file_info.version,
                 version_hint_error);
