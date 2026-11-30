@@ -2544,6 +2544,7 @@ class JobConfigs:
                 # extractor has to re-run this job rather than take a cache hit.
                 "./tests/fuzz/generate_source_dict.sh",
                 "./tests/fuzz/dictionaries/old.dict",
+                "./tests/fuzz/generate_format_seeds.sh",
             ],
         ),
     )

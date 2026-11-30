@@ -5,6 +5,7 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 
+#include <Formats/FormatFactory.h>
 #include <Formats/registerFormats.h>
 
 #include <QueryPipeline/Pipe.h>
@@ -134,6 +135,10 @@ extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv)
 
     registerAggregateFunctions();
     registerFormats();
+
+    /// Without the format in the build every input throws `UNKNOWN_FORMAT`, which is swallowed below.
+    if (!env_format_name.empty())
+        FormatFactory::instance().checkFormatName(env_format_name);
 
     return 0;
 }
