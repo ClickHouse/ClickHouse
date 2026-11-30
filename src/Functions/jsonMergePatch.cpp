@@ -167,7 +167,8 @@ namespace
         ColumnsWithTypeAndName arguments{
             {column, from, ""},
             {DataTypeString().createColumnConst(column->size(), to->getName()), std::make_shared<DataTypeString>(), ""}};
-        auto cast = createFunctionBaseCast(convert_settings, "_CAST", arguments, to, {}, CastType::nonAccurate);
+        auto cast = createFunctionBaseCast(
+            convert_settings, "_CAST", arguments, to, {}, CastType::nonAccurate, /*nulls_from_source_only=*/ false);
         return cast->execute(arguments, to, column->size(), /* dry_run = */ false);
     }
 
