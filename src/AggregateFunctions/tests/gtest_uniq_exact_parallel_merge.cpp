@@ -239,6 +239,26 @@ TEST(UniqExactParallelMerge, PrepareLeavesTwoLevelDestination)
     ASSERT_EQ(sets[0].size(), 200000 + 4 * 20000);
 }
 
+TEST(UniqExactParallelMerge, PrepareConvertsLoneSetOfMoreThan6000Values)
+{
+    auto sets = makeDisjointSets(1, 0, 6001);
+    std::vector<bool> two_level;
+    prepareAndMerge(sets, two_level);
+    ASSERT_TRUE(two_level[0]);
+    ASSERT_EQ(sets[0].size(), 6001);
+
+    sets = makeDisjointSets(1, 0, 6000);
+    prepareAndMerge(sets, two_level);
+    ASSERT_FALSE(two_level[0]);
+    ASSERT_EQ(sets[0].size(), 6000);
+
+    sets = makeDisjointSets(1, 0, 6001);
+    ThreadPool pool(CurrentMetrics::end(), CurrentMetrics::end(), CurrentMetrics::end(), 4);
+    std::atomic<bool> is_cancelled{true};
+    TestSet::parallelizeMergePrepare(pointers(sets), [](TestSet * p) { return p; }, pool, is_cancelled);
+    ASSERT_FALSE(sets[0].isTwoLevel());
+}
+
 /// An empty destination adopts a large source instead of copying it.
 TEST(UniqExactParallelMerge, EmptyDestinationAdoptsSource)
 {

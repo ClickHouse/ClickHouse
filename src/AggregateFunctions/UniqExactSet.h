@@ -124,15 +124,23 @@ public:
 
     /// Prepares `places` for a parallel merge into the first one. If the sets have mixed levels or more than 6000 values on average
     /// (#50748, #52973) and the merged set will be two-level, the destination is converted on the pool; the sources stay as they are.
+    /// A lone set with more than 6000 values is converted too: it can be a state kept for later merges.
     template <typename Places, typename Accessor>
     static void parallelizeMergePrepare(const Places & places, Accessor && accessor, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled)
     {
-        if (places.size() <= 1)
+        if (places.empty())
             return;
 
         auto * first = accessor(places[0]);
         if (!first->isSingleLevel())
             return;
+
+        if (places.size() == 1)
+        {
+            if (first->size() > 6000 && !is_cancelled.load(std::memory_order_seq_cst))
+                first->convertToTwoLevel();
+            return;
+        }
 
         size_t single_level_set_num = 0;
         size_t total_size = 0;
