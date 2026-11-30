@@ -31,13 +31,6 @@ extern "C" int __wrap_main(int argc, char ** argv);
 namespace
 {
 
-struct ThreadContext;
-
-struct FiberParameters
-{
-    ThreadContext * thread;
-};
-
 constinit bool scheduler_started = false;
 constinit bool mixed = false;
 constinit std::atomic<uint64_t> created_threads = 0;
@@ -73,7 +66,7 @@ struct ThreadContext
     {
         if (!silk::FiberScheduler::getCurrentFiberId().raw)
             return nullptr;
-        return static_cast<FiberParameters *>(silk::FiberScheduler::getFiberParameters(silk::FiberScheduler::getCurrentFiber()))->thread;
+        return *static_cast<ThreadContext **>(silk::FiberScheduler::getFiberParameters(silk::FiberScheduler::getCurrentFiber()));
     }
 
     void run()
@@ -100,9 +93,9 @@ void * runInOsThread(void * thread)
     return nullptr;
 }
 
-int runInFiber(FiberParameters * parameters) noexcept
+int runInFiber(ThreadContext ** thread) noexcept
 {
-    parameters->thread->run();
+    (*thread)->run();
     return 0;
 }
 
@@ -128,7 +121,7 @@ int __libcpp_thread_create(__libcpp_thread_t * t, void * (*func)(void *), void *
 {
     auto * thread = new (std::malloc(sizeof(ThreadContext))) ThreadContext{.function = func, .argument = arg};
     const int r = isNextThreadFiber()
-        ? silk::FiberScheduler::run(runInFiber, FiberParameters{thread}, 0, nullptr)
+        ? silk::FiberScheduler::run(runInFiber, auto(thread), 0, nullptr)
         : pthread_create(&thread->os_thread, nullptr, runInOsThread, thread);
     if (!r)
         *t = std::bit_cast<__libcpp_thread_t>(thread);
