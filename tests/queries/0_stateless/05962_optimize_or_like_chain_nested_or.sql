@@ -94,4 +94,7 @@ SELECT count() FROM t_or_like_nested WHERE ((s LIKE '1%0%') OR (s LIKE '2%0%')) 
 SELECT 'Kelvin sign';
 SELECT (s ILIKE 'Key%' OR s ILIKE 'foo%') OR (s ILIKE 'bar%' OR s ILIKE 'baz%') FROM (SELECT materialize(concat(char(226, 132, 170), 'ey')) AS s);
 
+SELECT 'long pattern';
+SELECT (s LIKE concat(repeat('b', 16000), '%') OR s LIKE 'c%') OR (s LIKE 'd%' OR s LIKE 'e%') FROM (SELECT materialize('a') AS s);
+
 DROP TABLE t_or_like_nested;

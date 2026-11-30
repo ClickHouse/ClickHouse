@@ -528,8 +528,11 @@ public:
             /// is preserved instead of failing eagerly during optimization.
             const bool eligible = enough_patterns && !key_data.keep_originals;
 
-            /// Vectorscan's caseless mode matches the Kelvin sign as `k`, where `ilike` may not.
-            const bool keeps_ilike_off_vectorscan = groups_nested_tree && info.needsCaseInsensitive();
+            /// Vectorscan's caseless mode matches the Kelvin sign as `k`, where `ilike` may not, and Vectorscan rejects
+            /// a pattern longer than 16000 bytes whatever `max_hyperscan_regexp_length` is.
+            static constexpr size_t vectorscan_max_pattern_length = 16000;
+            const bool keeps_off_vectorscan = groups_nested_tree
+                && (info.needsCaseInsensitive() || !info.fitsHyperscanLimits(vectorscan_max_pattern_length, 0));
 
             if (eligible && can_use_multi_search)
             {
@@ -543,7 +546,7 @@ public:
                 auto resolver = FunctionFactory::instance().get(func_name, context);
                 match_function->resolveAsFunction(resolver);
             }
-            else if (eligible && !can_use_multi_search && !keeps_ilike_off_vectorscan && allow_hyperscan && haystack_is_string
+            else if (eligible && !can_use_multi_search && !keeps_off_vectorscan && allow_hyperscan && haystack_is_string
                 && info.fitsHyperscanLimits(max_hyperscan_regexp_length, max_hyperscan_regexp_total_length)
                 && !info.hasRawRegexp() && info.allRegexpsValidUTF8() && info.allRegexpsHaveNoEmbeddedNul()
                 && info.allRegexpsHaveNoEndAnchor()
